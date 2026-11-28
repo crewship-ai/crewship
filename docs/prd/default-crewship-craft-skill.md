@@ -149,29 +149,34 @@ explicitly supported formula write path under the existing server-side
 attachment, lease, consent and version controls. The skill can explain the
 current refusal. It cannot grant formula write access.
 
-## Acceptance
+## Reproducible skill acceptance
 
-- Primary gate on a development server. Use the owner's actual workbook
-  staged privately on the build VM. Keep workbook bytes, exports and
-  screenshots with workbook data out of Git. Attach the workbook to the
-  chat and request `L_` → `Loan_` in `L!B8:B577`. Read the formula
-  fields and show that the displayed prefix comes from a formula. With a
-  supported formula write path, save one authorized change and reopen the
-  workbook. Verify all 570 target formulas now contain the new prefix,
-  retain their row references, and remain formulas. Check the receipt and
-  that cells outside the range are unchanged. The current fallback test
-  checks that a formula-write refusal leaves the head and formulas intact
-  and is explained accurately. This fallback does not satisfy the primary gate.
 - Establish the same single default assignment across each supported new
   agent path. Exercise creation retries, transaction rollback, upgrades,
   restores, unassignment across runs, and one custom replacement. Verify the
   first run sees the skill through the normal prompt or file path.
-- Supplement the primary gate with a synthetic workbook with two sheets, literal IDs and formulas.
+- Exercise the last unassign after upgrading a reused Cursor container from
+  a release that did not record generated-file ownership. Remove the old
+  managed rule when its origin can be established. Preserve an adjacent
+  user-authored rule and any rule of unknown ownership.
+- Use a synthetic workbook with two sheets, literal IDs and formulas.
   Confirm bounded reads, a standalone prefix replace with a committed
   receipt, targeted verification and correct zero-match reporting. Exercise
   a moved head, missing consent, a human holding the lease and a lost reply.
   Check that the resulting decisions make no extra copy or unauthorized
   write and that a replay reconciles the same attempt.
+- Request a change to a prefix produced by a formula. With formula writes
+  unavailable, verify that the skill reads the formulas, explains the write
+  limitation and leaves both the formulas and the workbook head intact.
+  Exercise the tool's formula refusal separately and verify its reason.
 - Verify the skill routes a confirmed Word task, a Project artifact and a
   routine draft to the supported tools. Loading the skill leaves tool
   availability and authorization unchanged.
+
+## Private pilot acceptance
+
+The workbook owner has a separate end-to-end acceptance case on a development
+server. It requires the supported formula write path and verifies that matching
+formulas remain formulas and retain their original references after save and
+reopen. The fixture and its case details live in the private pilot plan.
+Public CI uses the synthetic cases above.
