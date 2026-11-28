@@ -43,10 +43,10 @@ requests a Crewship artifact or routine. Use the tools offered in this run.
    formula through a supported operation and preserve its references. For
    example, change `="L_"&E8` to `="Loan_"&E8`. Never replace a formula with
    its displayed value without explicit permission. If formula writes are
-   unavailable, say that the Sheet tool cannot edit those formulas and leave
-   them intact. Zero literal matches do not complete a formula edit. Ask
-   about separate batches before changing anything if the requested scope
-   cannot fit one supported apply.
+   unavailable (`formula_not_allowed`), explain that the Sheet tool cannot
+   edit those formulas and leave them intact. Zero literal matches do not
+   complete a formula edit. Ask about separate batches before changing
+   anything if the requested scope cannot fit one supported apply.
 3. Acquire the edit lease only when ready. Send one `craft_sheet_apply`
    with the lease generation, exact base version and a fresh request ID.
    Follow the tool's stated arguments and limits. On refusal, report the

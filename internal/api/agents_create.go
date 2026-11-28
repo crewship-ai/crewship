@@ -14,6 +14,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/license"
+	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
 type createAgentRequest struct {
@@ -322,6 +323,11 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		replyInternalError(w, h.logger, "insert agent", err)
+		return
+	}
+
+	if err := bundled.AssignDefaultCraftSkill(r.Context(), tx, agentID); err != nil {
+		replyInternalError(w, h.logger, "assign default Craft skill", err)
 		return
 	}
 

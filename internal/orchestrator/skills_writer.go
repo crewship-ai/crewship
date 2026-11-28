@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,11 @@ import (
 // rules from internal/skills/parser.go (lowercase letters, digits,
 // hyphen, underscore — kebab-case).
 var safeSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+
+const (
+	cursorRules      = ".cursor/rules"
+	cursorSkillIndex = ".cursor/.crewship-skill-rules"
+)
 
 // writeAgentSkills materialises every installed skill into the per-CLI
 // discovery paths inside the agent's container. Six of the eight CLIs
@@ -100,6 +106,18 @@ func writeAgentSkills(
 			skipped++
 			continue
 		}
+		// Check legacy ownership before replacing its SKILL.md mirrors.
+		mdcPath := path.Join(cursorRules, skill.Slug+".mdc")
+		if err := writeCursorSkillRule(ctx, container, containerID, workDir, skill, folderRoots); err != nil {
+			if firstWriteErr == nil {
+				firstWriteErr = err
+			}
+			if logger != nil {
+				logger.Warn("write skill failed", "skill", skill.Slug, "path", mdcPath, "error", err)
+			}
+		} else {
+			written++
+		}
 		for _, root := range folderRoots {
 			rel := path.Join(root, skill.Slug, "SKILL.md")
 			if err := writeFileViaContainer(ctx, container, containerID, workDir, rel, skill.Content, containerFileReadable, logger); err != nil {
@@ -113,21 +131,6 @@ func writeAgentSkills(
 			}
 			written++
 		}
-		// Cursor uses .mdc rule files at .cursor/rules/<name>.mdc — same
-		// frontmatter+markdown shape, just a flat filename. Cursor's
-		// rule parser is forgiving of unknown frontmatter keys, so the
-		// SKILL.md body lands without conversion.
-		mdcPath := path.Join(".cursor/rules", skill.Slug+".mdc")
-		if err := writeFileViaContainer(ctx, container, containerID, workDir, mdcPath, skill.Content, containerFileReadable, logger); err != nil {
-			if firstWriteErr == nil {
-				firstWriteErr = err
-			}
-			if logger != nil {
-				logger.Warn("write skill failed", "skill", skill.Slug, "path", mdcPath, "error", err)
-			}
-		} else {
-			written++
-		}
 	}
 	if logger != nil {
 		logger.Debug("agent skills materialised", "written", written, "skipped", skipped, "skills", len(skills))
@@ -139,6 +142,43 @@ func writeAgentSkills(
 		return fmt.Errorf("write agent skills: zero of %d skills landed in any path", len(skills))
 	}
 	return nil
+}
+
+// The index records the last body Crewship wrote at each rule path. A change
+// to that body transfers ownership to the user. Older containers have no
+// index, but the previous writer put identical bytes in the skill mirrors.
+func cursorSkillOwnership(rule, index, slug string, folderRoots []string) string {
+	legacy := make([]string, 0, len(folderRoots))
+	for _, root := range folderRoots {
+		mirrorDir := path.Join(root, slug)
+		mirror := path.Join(mirrorDir, "SKILL.md")
+		legacy = append(legacy, fmt.Sprintf(
+			"[ ! -L '%s' ] && [ -f '%s' ] && [ ! -L '%s' ] && cmp -s '%s' '%s'",
+			mirrorDir, mirror, mirror, rule, mirror))
+	}
+	check := fmt.Sprintf("[ -f '%s' ] && [ ! -L '%s' ] && cmp -s '%s' '%s'", index, index, rule, index)
+	if len(legacy) > 0 {
+		check += fmt.Sprintf(" || { [ ! -e '%s' ] && [ ! -L '%s' ] && { { %s; }; }; }",
+			index, index, strings.Join(legacy, "; } || { "))
+	}
+	return fmt.Sprintf("[ -f '%s' ] && [ ! -L '%s' ] && { %s; }", rule, rule, check)
+}
+
+func writeCursorSkillRule(ctx context.Context, container provider.ContainerProvider, containerID, workDir string,
+	skill SkillBundle, folderRoots []string,
+) error {
+	rule := path.Join(cursorRules, skill.Slug+".mdc")
+	index := path.Join(cursorSkillIndex, skill.Slug)
+	encoded := base64.StdEncoding.EncodeToString([]byte(skill.Content))
+	script := fmt.Sprintf(
+		"if { [ ! -e '%s' ] && [ ! -L '%s' ]; } || { %s; }; then "+
+			"[ ! -L '%s' ] && mkdir -p '%s' '%s' && "+
+			"echo %s | base64 -d > '%s' && chmod 644 '%s' && cp '%s' '%s'; fi",
+		rule, rule, cursorSkillOwnership(rule, index, skill.Slug, folderRoots),
+		index, cursorRules, cursorSkillIndex, encoded, rule, rule, rule, index)
+	return runOrBatch(ctx, container, "file:"+rule, provider.ExecConfig{
+		ContainerID: containerID, Cmd: []string{"sh", "-c", script}, WorkingDir: workDir, User: "1001:1001",
+	})
 }
 
 // pruneStaleSkillFolders removes <root>/<slug>/ entries (and the matching
@@ -165,10 +205,9 @@ func pruneStaleSkillFolders(
 ) {
 	// Cursor rules are flat .mdc files, not folders, so they are listed with
 	// the rest but filtered differently below.
-	const cursorRules = ".cursor/rules"
-	roots := make([]string, 0, len(folderRoots)+1)
+	roots := make([]string, 0, len(folderRoots)+2)
 	roots = append(roots, folderRoots...)
-	roots = append(roots, cursorRules)
+	roots = append(roots, cursorRules, cursorSkillIndex)
 
 	var lsScript strings.Builder
 	for _, root := range roots {
@@ -185,6 +224,7 @@ func pruneStaleSkillFolders(
 	byRoot := parseSkillListing(listing)
 
 	var orphans []string
+	mirrors := make(map[string][]string)
 	for _, root := range folderRoots {
 		for _, name := range byRoot[root] {
 			if !safeSlugRe.MatchString(name) {
@@ -194,8 +234,16 @@ func pruneStaleSkillFolders(
 				continue
 			}
 			orphans = append(orphans, path.Join(root, name))
+			mirrors[name] = append(mirrors[name], root)
 		}
 	}
+	indexed := make(map[string]bool)
+	for _, slug := range byRoot[cursorSkillIndex] {
+		if _, live := keep[slug]; safeSlugRe.MatchString(slug) && !live {
+			indexed[slug] = true
+		}
+	}
+	var prune []string
 	for _, name := range byRoot[cursorRules] {
 		if !strings.HasSuffix(name, ".mdc") {
 			continue
@@ -207,9 +255,18 @@ func pruneStaleSkillFolders(
 		if _, ok := keep[slug]; ok {
 			continue
 		}
-		orphans = append(orphans, path.Join(cursorRules, name))
+		if !indexed[slug] && len(mirrors[slug]) == 0 {
+			continue
+		}
+		rule := path.Join(cursorRules, name)
+		index := path.Join(cursorSkillIndex, slug)
+		prune = append(prune, fmt.Sprintf("if %s; then rm -f '%s'; fi",
+			cursorSkillOwnership(rule, index, slug, mirrors[slug]), rule))
 	}
-	if len(orphans) == 0 {
+	for slug := range indexed {
+		prune = append(prune, fmt.Sprintf("rm -f '%s'", path.Join(cursorSkillIndex, slug)))
+	}
+	if len(orphans) == 0 && len(prune) == 0 {
 		return
 	}
 
@@ -217,9 +274,12 @@ func pruneStaleSkillFolders(
 	for _, p := range orphans {
 		args = append(args, "'"+shellEscape(p)+"'")
 	}
+	if len(args) > 0 {
+		prune = append(prune, "rm -rf "+strings.Join(args, " "))
+	}
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"sh", "-c", "rm -rf " + strings.Join(args, " ")},
+		Cmd:         []string{"sh", "-c", strings.Join(prune, " && ")},
 		WorkingDir:  workDir,
 		User:        "1001:1001",
 	}
@@ -230,7 +290,7 @@ func pruneStaleSkillFolders(
 		return
 	}
 	if logger != nil {
-		logger.Debug("skill prune: removed orphan skill entries", "count", len(orphans))
+		logger.Debug("skill prune: checked stale skill paths")
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/llm"
 	"github.com/crewship-ai/crewship/internal/manifest"
+	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
 const (
@@ -240,17 +241,27 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 		prompt = renderSetupAgentPrompt(setupAgentSystemPromptFallback, runtime.Provider, runtime.Model)
 	}
 	newAgentID := generateCUID()
-	if _, err := db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO agents
-			(id, workspace_id, crew_id, name, slug, role_title, agent_role, cli_adapter,
-			 llm_provider, llm_model, tool_profile, system_prompt_legacy,
-			 timeout_seconds, memory_enabled, suggested_prompts, avatar_seed, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 'LEAD', ?, ?, ?, ?, ?, 1800, 1, ?, ?, ?, ?)`,
-		newAgentID, workspaceID, crewID, setupAgentName, setupAgentSlug, setupAgentRoleTitle,
-		runtime.CLIAdapter, runtime.Provider, runtime.Model, setupAgentToolProfile, prompt,
-		setupAgentSuggestedPrompts, avatarstyle.Seed(nil, setupAgentSlug), now, now,
-	); err != nil {
-		return nil, fmt.Errorf("insert setup agent: %w", err)
+	if err := database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO agents
+				(id, workspace_id, crew_id, name, slug, role_title, agent_role, cli_adapter,
+				 llm_provider, llm_model, tool_profile, system_prompt_legacy,
+				 timeout_seconds, memory_enabled, suggested_prompts, avatar_seed, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 'LEAD', ?, ?, ?, ?, ?, 1800, 1, ?, ?, ?, ?)`,
+			newAgentID, workspaceID, crewID, setupAgentName, setupAgentSlug, setupAgentRoleTitle,
+			runtime.CLIAdapter, runtime.Provider, runtime.Model, setupAgentToolProfile, prompt,
+			setupAgentSuggestedPrompts, avatarstyle.Seed(nil, setupAgentSlug), now, now,
+		)
+		if err != nil {
+			return fmt.Errorf("insert setup agent: %w", err)
+		}
+		created, err := result.RowsAffected()
+		if err != nil || created == 0 {
+			return err
+		}
+		return bundled.AssignDefaultCraftSkill(ctx, tx, newAgentID)
+	}); err != nil {
+		return nil, fmt.Errorf("create setup agent: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `
 		UPDATE agents SET deleted_at = NULL, updated_at = ?

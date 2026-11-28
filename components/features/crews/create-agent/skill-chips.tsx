@@ -7,7 +7,11 @@ import { CreateSurfaceField } from "@/components/layout/create-surface"
 import { apiFetch } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
 
-export interface WorkspaceSkillLite { id: string; name: string; display_name?: string | null; description?: string | null }
+export interface WorkspaceSkillLite { id: string; name: string; display_name?: string | null; description?: string | null; slug?: string; source?: string }
+
+export function isDefaultCraftSkill(skill?: Pick<WorkspaceSkillLite, "slug" | "source">): boolean {
+  return skill?.source === "BUNDLED" && skill.slug === "crewship-craft"
+}
 
 /** Assign each picked skill to a new agent; returns the names that failed. */
 export async function assignSkills(workspaceId: string, agentId: string, skills: WorkspaceSkillLite[]): Promise<string[]> {
@@ -47,7 +51,7 @@ export function SkillChips({ workspaceId, value, onChange, enabled }: {
     let cancelled = false
     apiFetch(`/api/v1/skills?workspace_id=${encodeURIComponent(workspaceId)}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((body: unknown) => { if (!cancelled) setSkills(Array.isArray(body) ? (body as WorkspaceSkillLite[]) : []) })
+      .then((body: unknown) => { if (!cancelled) setSkills(Array.isArray(body) ? (body as WorkspaceSkillLite[]).filter((skill) => !isDefaultCraftSkill(skill)) : []) })
       .catch(() => { if (!cancelled) { setSkills([]); setFailed(true) } })
     return () => { cancelled = true }
   }, [enabled, skills, workspaceId])
@@ -57,13 +61,13 @@ export function SkillChips({ workspaceId, value, onChange, enabled }: {
   const shown = (skills ?? []).filter((s) => !needle || `${s.display_name ?? ""} ${s.name}`.toLocaleLowerCase().includes(needle))
 
   return (
-    <CreateSurfaceField label="Skills" hint={value.length ? `${value.length} picked · assigned right after the agent is created` : "Optional · instructions only; a skill never runs anything by itself"}>
+    <CreateSurfaceField label="Additional skills" hint={value.length ? `${value.length} picked · assigned right after the agent is created` : undefined}>
       {failed ? (
         <p role="alert" className="text-label text-chip-danger-fg">Skills could not be loaded. Add them later under Tools and access.</p>
       ) : skills === null ? (
         <p className="text-label text-muted-foreground">Loading skills…</p>
       ) : skills.length === 0 ? (
-        <p className="text-label text-muted-foreground">No skills in this workspace yet.</p>
+        <p className="text-label text-muted-foreground">No additional skills available.</p>
       ) : (
         <div className="space-y-2">
           {skills.length > 8 && (

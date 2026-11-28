@@ -414,10 +414,16 @@ func TestEnsureOnboardingSetupCrew_SecondCallConvergesOnSameRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
+	assertDefaultCraftAssignment(t, db, first.AgentID, 1)
+	execOrFatal(t, db, "DELETE FROM agent_skills WHERE agent_id = ?", first.AgentID)
+	// Even restoring a soft-deleted setup agent preserves unassignment.
+	execOrFatal(t, db, "UPDATE agents SET deleted_at = datetime('now') WHERE id = ?", first.AgentID)
 	second, err := ensureOnboardingSetupCrew(context.Background(), db, testLogger(), wsID, userID)
 	if err != nil {
 		t.Fatalf("second call: %v", err)
 	}
+
+	assertDefaultCraftAssignment(t, db, second.AgentID, 0)
 
 	if first.CrewID != second.CrewID || first.AgentID != second.AgentID || first.ChatID != second.ChatID {
 		t.Errorf("second call produced different rows: first=%+v second=%+v", first, second)

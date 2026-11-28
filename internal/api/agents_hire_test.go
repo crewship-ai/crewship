@@ -105,6 +105,8 @@ func TestHire_HappyPath_TrustedAutoLogInbox(t *testing.T) {
 		t.Errorf("decision = %q, want %q", resp.Decision, policy.DecisionAutoLogJournal)
 	}
 
+	assertDefaultCraftAssignment(t, db, resp.ID, 1)
+
 	// Verify ephemeral=1 + expires_at populated in the row itself.
 	var eph int
 	var expiresAt sql.NullString

@@ -1,15 +1,86 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 )
+
+func TestWriteAgentSkills_CursorPreservesUserRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	container := &covContainer{route: func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		cmd := exec.CommandContext(ctx, cfg.Cmd[0], cfg.Cmd[1:]...)
+		cmd.Dir, cmd.Stdin = cfg.WorkingDir, cfg.Stdin
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Errorf("skill command failed: %v: %s", err, out)
+			return nil, err
+		}
+		return &provider.ExecResult{Reader: io.NopCloser(bytes.NewReader(out))}, nil
+	}}
+	write := func(rel, contents string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(contents), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(rel, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(dir, rel))
+		if want == "" && os.IsNotExist(err) {
+			return
+		}
+		if err != nil || string(got) != want || want == "" {
+			t.Errorf("%s contains %q, want %q (empty means absent): %v", rel, got, want, err)
+		}
+	}
+	const oldBody = "Legacy installed skill.\n"
+	write(".claude/skills/legacy/SKILL.md", oldBody)
+	write(".agents/skills/legacy/SKILL.md", oldBody)
+	write(".cursor/rules/legacy.mdc", oldBody)
+	write(".claude/skills/custom/SKILL.md", oldBody)
+	write(".cursor/rules/custom.mdc", "Custom instructions.\n")
+	write(".cursor/rules/unknown.mdc", "Unknown origin.\n")
+	write(".cursor/rules/conflict.mdc", "Existing rule under the new slug.\n")
+
+	craft := SkillBundle{Slug: "crewship-craft", Content: "New installed skill.\n"}
+	edited := SkillBundle{Slug: "edited", Content: "Managed initially.\n"}
+	conflict := SkillBundle{Slug: "conflict", Content: "Assigned skill.\n"}
+	if err := writeAgentSkills(ctx, container, "cid", dir, []SkillBundle{craft, edited, conflict}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(".cursor/rules/legacy.mdc", "")
+	check(".cursor/rules/crewship-craft.mdc", craft.Content)
+	check(".cursor/.crewship-skill-rules/crewship-craft", craft.Content)
+	check(".cursor/rules/edited.mdc", edited.Content)
+	check(".cursor/rules/conflict.mdc", "Existing rule under the new slug.\n")
+	write(".cursor/rules/edited.mdc", "Edited by the user.\n")
+
+	if err := writeAgentSkills(ctx, container, "cid", dir, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(".cursor/rules/crewship-craft.mdc", "")
+	check(".cursor/.crewship-skill-rules/crewship-craft", "")
+	check(".cursor/rules/edited.mdc", "Edited by the user.\n")
+	check(".cursor/rules/custom.mdc", "Custom instructions.\n")
+	check(".cursor/rules/unknown.mdc", "Unknown origin.\n")
+	check(".cursor/rules/conflict.mdc", "Existing rule under the new slug.\n")
+}
 
 // fakeContainer captures every writeFileViaContainer call as a virtual
 // filesystem so the test can assert which files landed. The skills

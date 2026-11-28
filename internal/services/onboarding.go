@@ -11,6 +11,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
 var (
@@ -148,6 +149,11 @@ func (s *OnboardingService) Setup(ctx context.Context, p SetupParams) (*SetupRes
 		`, agentID, crewID, p.WorkspaceID, p.AgentName, p.AgentSlug, p.CliAdapter,
 			p.LLMProvider, p.LLMModel, avatarstyle.Seed(nil, p.AgentSlug), p.Now, p.Now); err != nil {
 			s.logger.Error("insert agent", "error", err)
+			return nil, err
+		}
+
+		if err := bundled.AssignDefaultCraftSkill(ctx, tx, agentID); err != nil {
+			s.logger.Error("assign default Craft skill", "error", err)
 			return nil, err
 		}
 

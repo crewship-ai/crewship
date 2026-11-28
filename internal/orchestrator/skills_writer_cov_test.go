@@ -32,7 +32,7 @@ func covSkillsContainer(listings map[string]string, failRM, failWrites, failLS b
 			}
 			return covResult("ls", out.String()), nil
 		}
-		if strings.HasPrefix(script, "sh -c rm -rf ") || strings.HasPrefix(script, "sh -c rm -f ") {
+		if strings.Contains(script, "rm -rf ") || strings.Contains(script, "rm -f ") {
 			if failRM {
 				return nil, errors.New("rm broken")
 			}
@@ -66,7 +66,7 @@ func covListedRoots(script string) []string {
 func covRMCommands(c *covContainer) []string {
 	var out []string
 	for _, call := range c.snapshotCalls() {
-		if script := covScript(call); strings.HasPrefix(script, "rm ") {
+		if script := covScript(call); strings.Contains(script, "rm -rf ") || strings.Contains(script, "rm -f ") {
 			out = append(out, script)
 		}
 	}
@@ -76,11 +76,11 @@ func covRMCommands(c *covContainer) []string {
 func TestPruneStaleSkillFolders_RemovesOrphansKeepsLive(t *testing.T) {
 	t.Parallel()
 	listings := map[string]string{
-		".claude/skills":   "alpha\nstale-one\nBad Name\n..\n",
+		".claude/skills":   "alpha\nstale\nstale-one\nBad Name\n..\n",
 		".agents/skills":   "",
 		".opencode/skills": "",
 		".factory/skills":  "",
-		".cursor/rules":    "stale.mdc\nalpha.mdc\nREADME.txt\nbad name.mdc\n",
+		".cursor/rules":    "stale.mdc\nunknown.mdc\nalpha.mdc\nREADME.txt\nbad name.mdc\n",
 	}
 	c := covSkillsContainer(listings, false, false, false)
 	keep := map[string]struct{}{"alpha": {}}
@@ -102,7 +102,7 @@ func TestPruneStaleSkillFolders_RemovesOrphansKeepsLive(t *testing.T) {
 	if !strings.Contains(rm, ".cursor/rules/stale.mdc") {
 		t.Errorf("orphan .mdc not removed: %q", rm)
 	}
-	if strings.Contains(rm, "README.txt") || strings.Contains(rm, "bad name.mdc") {
+	if strings.Contains(rm, "unknown.mdc") || strings.Contains(rm, "README.txt") || strings.Contains(rm, "bad name.mdc") {
 		t.Errorf("non-mdc / unsafe entries must not be removed: %q", rm)
 	}
 }
