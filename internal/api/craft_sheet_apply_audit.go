@@ -42,10 +42,11 @@ func beginSheetApplyAudit(ctx context.Context, db *sql.DB, a *artifactRunAuthori
 	id := generateCUID()
 	err := db.QueryRowContext(ctx, `INSERT INTO chat_sheet_apply_audits (id, chat_id, run_id, request_id, request_digest)
 		SELECT ?, ?, ?, ?, ? WHERE
-			(SELECT COUNT(*) FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=?) < 256
+			EXISTS (SELECT 1 FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=? AND request_id=?)
+			OR (SELECT COUNT(*) FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=?) < 256
 		ON CONFLICT (chat_id, run_id, request_id) DO UPDATE
 		SET state='pending', reason=NULL, parts=NULL WHERE state='retryable' AND request_digest=excluded.request_digest
-		RETURNING id, state`, id, a.ChatID, a.RunID, input.RequestID, digest[:], a.ChatID, a.RunID).Scan(&audit.ID, &audit.State)
+		RETURNING id, state`, id, a.ChatID, a.RunID, input.RequestID, digest[:], a.ChatID, a.RunID, input.RequestID, a.ChatID, a.RunID).Scan(&audit.ID, &audit.State)
 	if err != sql.ErrNoRows {
 		return audit, err == nil, err
 	}

@@ -313,3 +313,49 @@ func TestSheetITConsentRequiresTheExactBase(t *testing.T) {
 		t.Fatalf("a request on the consented revision: head=%d %s", s.head(), answer)
 	}
 }
+
+func TestSheetITChatRetryKeepsDurableAuditAtCapacity(t *testing.T) {
+	s := newSheetITScenario(t)
+	s.send("Write one value", true)
+	call := s.agent()
+	generation := s.acquire(call)
+	request := sitApply(generation, "retry-at-capacity")
+	apply := s.m.config.AgentApply
+	s.m.config.AgentApply = func(context.Context, CraftNativeDocumentProfile, []byte, json.RawMessage) ([]byte, error) {
+		return nil, ErrCraftNativeSheetBusy
+	}
+	if response, refused := s.toolCall(call, "craft_sheet_apply", request); !refused ||
+		!strings.Contains(response, CraftSheetReasonBusy) || s.head() != 1 {
+		t.Fatalf("expected a retryable apply, got %s", response)
+	}
+	db := s.f.rig.db
+	mustExec(t, db, `WITH RECURSIVE slot(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM slot WHERE n<255)
+		INSERT INTO chat_sheet_apply_audits (id, chat_id, run_id, request_id, request_digest)
+		SELECT printf('slot-%d', n), ?, ?, printf('request-%d', n), randomblob(32) FROM slot`, s.f.a.ChatID, s.resolver.runID)
+	s.m.config.AgentApply = apply
+	saved := s.tool(call, "craft_sheet_apply", request)
+	if s.head() != 2 {
+		t.Fatalf("retry at capacity did not save: %s", saved)
+	}
+	var state string
+	var durable []byte
+	if err := db.QueryRow(`SELECT state, receipt FROM chat_sheet_apply_audits
+		WHERE chat_id=? AND run_id=? AND request_id='retry-at-capacity'`, s.f.a.ChatID, s.resolver.runID).Scan(&state, &durable); err != nil ||
+		state != "saved" || len(durable) == 0 {
+		t.Fatalf("missing durable receipt at capacity: %s, %v", state, err)
+	}
+	s.m.mu.Lock()
+	for _, entry := range s.m.runs {
+		entry.tool = nil
+	}
+	s.m.mu.Unlock()
+	if replay := s.tool(call, "craft_sheet_apply", request); replay != saved || s.head() != 2 {
+		t.Fatalf("receipt replay was not read-only: %s", replay)
+	}
+	generation = s.acquire(call)
+	extra := sitApply(generation, "over-capacity")
+	extra["base_version"] = "2"
+	if response, refused := s.toolCall(call, "craft_sheet_apply", extra); !refused || s.head() != 2 {
+		t.Fatalf("257th apply was executed: %s", response)
+	}
+}

@@ -255,6 +255,11 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 			w.Header().Set("X-Crewship-Sheet-Audit-ID", audit.ID)
 			writeJSON(w, http.StatusOK, saved)
 			return
+		case audit.ID == "":
+			// Strict runs have no Sheet audit domain events.
+		default:
+			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "audit_pending")
+			return
 		}
 	}
 	// A Sheet known only from agent_files is read, never changed: a write needs the chip.
