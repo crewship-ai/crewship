@@ -12512,9 +12512,27 @@ index 078b821e..61e2d8cc 100644
  
  fn group_items(sys: DateSystem, by: PivotDateGroup, start: f64, end: f64) -> Vec<String> {
 diff --git a/crates/xlsx/src/read.rs b/crates/xlsx/src/read.rs
-index b52cbe5b..9500261b 100644
+index b52cbe5b..fb8d1102 100644
 --- a/crates/xlsx/src/read.rs
 +++ b/crates/xlsx/src/read.rs
+@@ -228,6 +228,8 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
+     {
+         checkboxes = crate::feature_bags::checkbox_complements(&x);
+     }
++    // An XLSX with no styles relationship uses the default style. A declared
++    // relationship still goes through optional_xml so damaged parts are reported.
+     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
+         if let Some(x) = cx.optional_xml(&r.target)? {
+             let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+@@ -243,8 +245,6 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
+             cx.palette = palette;
+             wb.cell_styles = named;
+         }
+-    } else {
+-        cx.warn("no styles part");
+     }
+     Ok(())
+ }
 @@ -315,6 +315,30 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
  
  /// The single window modelled by GridCraft: prefer the first visible window,
@@ -12566,6 +12584,60 @@ index b52cbe5b..9500261b 100644
      wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
      if let Some(w) = cx.python.warning() {
          cx.warn(w);
+diff --git a/crates/xlsx/src/tests/controls_tests.rs b/crates/xlsx/src/tests/controls_tests.rs
+index ee56c942..27da72e2 100644
+--- a/crates/xlsx/src/tests/controls_tests.rs
++++ b/crates/xlsx/src/tests/controls_tests.rs
+@@ -195,8 +195,7 @@ fn a_single_quoted_shape_id_is_dropped_from_the_kept_controls_too() {
+         "",
+     );
+     let (wb, report) = read_xlsx(&bytes).unwrap();
+-    // The minimal package has no styles part; nothing about the control is reported.
+-    assert!(report.warnings.iter().all(|w| w == "no styles part"), "{:?}", report.warnings);
++    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+     let sh = wb.sheet(0).unwrap();
+     assert_eq!(sh.controls.len(), 1);
+     assert_eq!((sh.controls[0].kind, sh.controls[0].value, sh.controls[0].name.as_str()), (ControlKind::Slider, 40, "Scroll 1"));
+diff --git a/crates/xlsx/src/tests/fixtures.rs b/crates/xlsx/src/tests/fixtures.rs
+index 703878f4..ebd24a12 100644
+--- a/crates/xlsx/src/tests/fixtures.rs
++++ b/crates/xlsx/src/tests/fixtures.rs
+@@ -43,7 +43,7 @@ fn shared_formulas_and_value_types() {
+     // Rows/cells without r continue from the previous position.
+     assert_eq!(s.value(at("A7")), Value::Number(9.0));
+     assert_eq!(s.value(at("B7")), Value::Number(10.0));
+-    assert!(rep.warnings.iter().any(|w| w.contains("styles")));
++    assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
+ }
+
+ #[test]
+diff --git a/crates/xlsx/src/tests/malformed.rs b/crates/xlsx/src/tests/malformed.rs
+index ae4056fb..d3961eb0 100644
+--- a/crates/xlsx/src/tests/malformed.rs
++++ b/crates/xlsx/src/tests/malformed.rs
+@@ -46,6 +46,22 @@ fn missing_parts() {
+     assert!(rep.warnings.iter().any(|w| w.contains("no worksheets")));
+ }
+
++#[test]
++fn styles_are_optional_but_a_broken_styles_relationship_is_reported() {
++    let sheet = r#"<sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData>"#;
++    let (book, report) = read_xlsx(&minimal(sheet, &[], "", "")).unwrap();
++    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
++    let cell = book.sheet(0).unwrap().cells.get(gridcraft_core::CellRef::new(0, 0)).unwrap();
++    assert_eq!(cell.value, gridcraft_core::Value::Number(42.0));
++    assert_eq!(cell.style, gridcraft_model::StyleId::DEFAULT);
++
++    let rel = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
++    let (_, report) = read_xlsx(&minimal(sheet, &[], rel, "")).unwrap();
++    assert_eq!(report.warnings, ["missing part xl/styles.xml"]);
++    let (_, report) = read_xlsx(&minimal(sheet, &[("xl/styles.xml", "<styleSheet><<<")], rel, "")).unwrap();
++    assert!(report.warnings.iter().any(|warning| warning.starts_with("skipped xl/styles.xml:")), "{:?}", report.warnings);
++}
++
+ #[test]
+ fn workbook_part_selection_and_validation() {
+     let root_rels = super::ROOT_RELS.replace("xl/workbook.xml", "xl/missing.xml");
 diff --git a/crates/xlsx/src/tests/pivot_tests.rs b/crates/xlsx/src/tests/pivot_tests.rs
 index 3ebb5c30..8d8574b5 100644
 --- a/crates/xlsx/src/tests/pivot_tests.rs
