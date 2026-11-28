@@ -100,12 +100,17 @@ describe("SheetChatCard Undo", () => {
     render(wrap(null, <SheetChatCard activity={changed} turnStreaming={false} />))
     expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", expect.stringContaining("pg_1"))
   })
-  it("shows a placeholder while the agent is still changing the Sheet, and nothing for a turn read back", () => {
-    render(wrap(panel(), <SheetChatCard activity={{ state: "running", pageId: "pg_1" }} turnStreaming />))
+  it("shows progress while streaming and an unconfirmed update when the call has no result", () => {
+    const pending = { state: "running" as const }
+    const sheetPanel = panel()
+    const { rerender } = render(wrap(sheetPanel, <SheetChatCard activity={pending} turnStreaming />))
     expect(screen.getByLabelText("Changing the Sheet")).toHaveAttribute("aria-busy", "true")
-    cleanup()
-    const { container } = render(wrap(panel(), <SheetChatCard activity={{ state: "running", pageId: "pg_1" }} turnStreaming={false} />))
-    expect(container.textContent).toBe("")
+
+    rerender(wrap(sheetPanel, <SheetChatCard activity={pending} turnStreaming={false} />))
+    expect(screen.getByRole("status")).toHaveTextContent("The Sheet update wasn’t confirmed.")
+    expect(screen.queryByLabelText("Changing the Sheet")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull()
+    expect(published).not.toHaveBeenCalled()
   })
   it("shows a placeholder while the Sheet loads", () => {
     usePage.mockReturnValue({ page: null, loading: true, notFound: false })
