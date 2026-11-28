@@ -49,6 +49,7 @@ export const SHEET_REFUSAL_TEXT = {
   formula_not_allowed: "Formulas are not allowed in this request.",
   invalid_request: "The agent's request was not valid.",
   engine_failed: "The Sheet engine did not finish the change.",
+  fidelity_loss: "Saving would change parts of the original workbook.",
   busy: "The Sheet engine is busy with other Sheets; nothing was changed. Try again shortly.",
 } as const
 

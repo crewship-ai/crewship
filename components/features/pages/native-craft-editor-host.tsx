@@ -1,6 +1,6 @@
 "use client"
 
-import { readSheetPresence, readSheetRealtimeAuthority, SHEET_PRESENCE_OPERATION_LIMIT, SHEET_REALTIME_CAPABILITIES, type SheetPresence, type SheetRealtimeCapability } from "@/lib/mooring/sheet-realtime"
+import { readSheetPresence, readSheetRealtimeAuthority, SHEET_PRESENCE_OPERATION_LIMIT, SHEET_REALTIME_CAPABILITIES, type SheetPresence, type SheetPresenceKind, type SheetRealtimeCapability } from "@/lib/mooring/sheet-realtime"
 import {agentVersionHref} from '@/lib/mooring/version-href'
 import * as React from "react"
 import {createPortal,flushSync} from "react-dom"
@@ -196,7 +196,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const compact=Boolean(toolbar)
  const realtimeSheet=Boolean(realtimeChatId)
  const [realtimeDetail,setRealtimeDetail]=React.useState<string>()
- const [presenceLabel,setPresenceLabel]=React.useState<string>()
+ const [presenceNotice,setPresenceNotice]=React.useState<string>()
  // Opening the latest version again (after a conflict) is a fresh open of the same page: the unsaved draft stays in this browser and is offered beside it.
  const [reopened,setReopened]=React.useState(0)
  const [attemptState,setAttemptState]=React.useState('')
@@ -261,14 +261,16 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   if(!enabled||!humanId||!workspaceId||!pageId)return
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);fidelity.current={warnings:0,accepted:false}
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setReadVerified(false);setRetainedBuffer(false);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLabel('Connecting…')
-  setRealtimeDetail(undefined);setPresenceLabel(undefined)
+  setRealtimeDetail(undefined);setPresenceNotice(undefined)
   setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false)
   const lifetime=new AbortController()
   // Replaced only by a fresh read admission after the server retires write (#4348).
   let client=createNativeDocumentClient({workspaceId,pageId,...(realtimeChatId?{chatId:realtimeChatId}:{})})
   let realtimeGeneration:string|undefined
-  const presence=new Map<string,{actor:SheetPresence;expires:number;truncated?:boolean}>()
+  type PresenceEntry={actor:SheetPresence;expires:number;kind?:SheetPresenceKind;truncated?:boolean}
+  const presence=new Map<string,PresenceEntry>()
   let presenceTimer:ReturnType<typeof setTimeout>|undefined
+  const paintedPresence=new WeakMap<Runtime,string>()
   const motion=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):undefined
   let sessionApplication:NativeDocumentSnapshot['applicationId']|undefined
   // metadataOnly: the frame is gone after a refused private read, and the lease
@@ -315,17 +317,26 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   const live=(r:Runtime)=>!dead&&!lifetime.signal.aborted&&current===r&&!r.abort.signal.aborted
   function paintPresence(){
    clearTimeout(presenceTimer)
-   const now=Date.now(),actors:SheetPresence[]=[]
-   let next=Infinity,truncated=false
+   const now=Date.now(),writes:PresenceEntry[]=[]
+   const r=current
+   const canPaint=Boolean(r?.ready&&live(r)&&r.capabilities?.includes('presence-v1'))
+   let next=Infinity,notice:string|undefined
    for(const [id,item] of presence){
     if(item.expires<=now){presence.delete(id);continue}
-    truncated ||= item.truncated===true
-    next=Math.min(next,item.expires);actors.push({...item.actor,ttlMs:item.expires-now})
+    next=Math.min(next,item.expires)
+    if(canPaint&&item.kind==='write'&&item.actor.ranges.length)writes.push(item)
+    else notice??=item.kind==='read'?`${item.actor.label} is reading…`:`${item.actor.label} is working…`
    }
-   const r=current
-   if(r?.ready&&live(r))r.port.setPresence?.(actors,motion?.matches??false,truncated)
-   const label=actors.find(actor=>!actor.ranges.length||!r?.capabilities?.includes('presence-v1'))?.label
-   if(!dead)setPresenceLabel(label)
+   if(r&&canPaint){
+    const reducedMotion=motion?.matches??false
+    // Read events and their expiry must not restart an active write highlight.
+    const key=JSON.stringify([reducedMotion,writes])
+    if(paintedPresence.get(r)!==key){
+     r.port.setPresence?.(writes.map(item=>({...item.actor,ttlMs:item.expires-now})),reducedMotion,writes.some(item=>item.truncated))
+     paintedPresence.set(r,key)
+    }
+   }
+   if(!dead)setPresenceNotice(notice)
    if(next!==Infinity)presenceTimer=setTimeout(paintPresence,Math.max(1,next-now))
   }
   function receivePresence(event:string,value:Record<string,unknown>){
@@ -339,9 +350,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     if(snapshot)presence.clear()
     for(const row of parsed){
      if(!row)continue
-     const {phase,presence:actor,truncated}=row
+     const {phase,presence:actor,kind,truncated}=row
      if(phase==='ended'||actor.ttlMs===0)presence.delete(actor.activityId)
-     else if(presence.size<SHEET_PRESENCE_OPERATION_LIMIT||presence.has(actor.activityId))presence.set(actor.activityId,{actor,truncated,expires:Date.now()+actor.ttlMs})
+     else if(presence.size<SHEET_PRESENCE_OPERATION_LIMIT||presence.has(actor.activityId))presence.set(actor.activityId,{actor,kind,truncated,expires:Date.now()+actor.ttlMs})
     }
    }
    paintPresence()
@@ -1573,7 +1584,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {accessCheck&&<p className="px-3 py-2 text-sm text-muted-foreground">Checking access…</p>}
   {/* Over the top edge of the editor, so nothing below moves when a line comes or goes. */}
   <div className="pointer-events-none relative z-10 h-0"><div className="absolute inset-x-2 top-2 flex flex-col items-center gap-1 text-sm">
-   {realtimeSheet&&presenceLabel&&<p role="status" data-testid="sheet-agent-presence">{presenceLabel} is working…</p>}
+   {realtimeSheet&&presenceNotice&&<p role="status" data-testid="sheet-agent-presence">{presenceNotice}</p>}
    {!realtimeSheet&&agentWorking&&<p role="status" data-testid="agent-working" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">The agent is changing the Sheet…</p>}
    {!realtimeSheet&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
     <span>{takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?'You can view this Sheet but not edit it.':takeNotice==='dropped'?'What you typed was not entered. Click the cell and type it again.':view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this Sheet. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?'You are editing this Sheet in another tab or window.':`${view.holder?.display_name.trim()||'Someone'} is editing this Sheet. Use Request edit to ask for it.`}</span>

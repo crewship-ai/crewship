@@ -41,7 +41,7 @@ function makeClient(format:'xlsx'|'xlsm'){
   read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
   lease:vi.fn().mockResolvedValue(vacant),leaseAction:vi.fn<NativeDocumentClient['leaseAction']>(async()=>vacant),
   versions:vi.fn<NativeDocumentClient['versions']>().mockResolvedValue(null),
-  events:vi.fn(()=>new Promise<void>(()=>{})),reauthorize:vi.fn().mockResolvedValue(true),proposals:vi.fn().mockResolvedValue([]),close:vi.fn(),save:vi.fn(),
+  events:vi.fn<NativeDocumentClient['events']>(()=>new Promise<void>(()=>{})),reauthorize:vi.fn().mockResolvedValue(true),proposals:vi.fn().mockResolvedValue([]),close:vi.fn(),save:vi.fn(),
   exportXlsx:vi.fn(async(_signal:AbortSignal,version?:string)=>({blob:new Blob(['PK']),filename:`Plan.${format}`,version:version??'3'})),
  }
 }
@@ -76,7 +76,7 @@ beforeEach(()=>{
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
  refuse=null;refuseFile=false;realtimeCapabilities=false;adoptRefusal=undefined;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
- mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn(),eraseOwnRow:vi.fn()})
+ mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
   seen.push(options)
@@ -105,6 +105,67 @@ beforeEach(()=>{
  })
 })
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.restoreAllMocks();vi.clearAllMocks()})
+
+const presenceFrames=()=>sent.filter(message=>message.type==='gridcraft:presence')
+const presenceEvent=(op_id:string,a1:string,kind?:'read'|'write')=>({
+ op_id,run_id:'run-1',agent:{id:'agent-1',name:'Morgan'},kind,phase:'started',ranges:[{sheet:'Data',a1}],ttl_ms:1500,
+})
+
+describe('agent presence in a chat workbook',()=>{
+ it('keeps the editor focused and a write highlight stable while reads change range or end',async()=>{
+  realtimeCapabilities=true
+  await mount('xlsx',undefined,'chat-1','1')
+  const receive=client.events.mock.calls[0][1]
+  const frame=document.querySelector('iframe')!
+  frame.focus()
+  expect(frame).toHaveFocus()
+  const write=presenceEvent('write-1','B8','write')
+  const read=presenceEvent('read-1','B1:B50','read')
+  act(()=>receive('sheet_agent_presence_snapshot',{operations:[write,read]}))
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is reading…')
+  expect(presenceFrames().at(-1)).toMatchObject({
+   actors:[{activityId:'write-1',ranges:[{sheet:'Data',a1:'B8'}]}],
+  })
+
+  const paintCount=presenceFrames().length
+  act(()=>receive('sheet_agent_presence',{...read,phase:'updated',ranges:[{sheet:'Data',a1:'B8'}]}))
+  act(()=>receive('sheet_agent_presence',{...read,phase:'ended',ranges:[],ttl_ms:0}))
+  expect(presenceFrames()).toHaveLength(paintCount)
+  expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
+  expect(frame).toHaveFocus()
+
+  act(()=>receive('sheet_agent_presence',presenceEvent('write-2','D5','write')))
+  act(()=>receive('sheet_agent_presence',{...write,phase:'ended',ranges:[],ttl_ms:0}))
+  expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-2'}]})
+  await settle(1500)
+  expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
+ })
+
+ it('uses text for legacy presence and clears it and active highlights on read revocation',async()=>{
+  realtimeCapabilities=true
+  await mount('xlsx',undefined,'chat-1','1')
+  const receive=client.events.mock.calls[0][1]
+  act(()=>receive('sheet_agent_presence',presenceEvent('legacy-1','B8')))
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is working…')
+  expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
+  act(()=>receive('sheet_agent_presence',presenceEvent('write-1','D5','write')))
+  expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-1'}]})
+
+  await act(async()=>receive('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
+  act(()=>receive('sheet_agent_presence',presenceEvent('late-1','B8','read')))
+  expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
+  expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
+  expect(document.querySelector('iframe')).toBeNull()
+ })
+
+ it('keeps write presence visible as text if the editor cannot paint ranges',async()=>{
+  await mount('xlsx',undefined,'chat-1')
+  const receive=client.events.mock.calls[0][1]
+  act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is working…')
+  expect(presenceFrames()).toEqual([])
+ })
+})
 
 describe('a Sheet stored as its workbook file',()=>{
  it('opens the stored file as it is, under its own name, without recalculating, and nothing else',async()=>{
