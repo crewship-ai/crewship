@@ -845,7 +845,7 @@ func TestWorkbookSessionSavesTheFileWithTheFidelityCheck(t *testing.T) {
 	}
 	_, err = s.Snapshot(ctx)
 	var loss *FidelityLossError
-	if !errors.As(err, &loss) || len(loss.Parts) != 1 || loss.Parts[0] != (FidelityPart{"pivot_fields", 2}) {
+	if !errors.As(err, &loss) || len(loss.Parts) != 1 || loss.Parts[0] != (FidelityPart{Code: "pivot_fields", Count: 2}) {
 		t.Fatalf("loss %v", err)
 	}
 	if !s.Alive() {

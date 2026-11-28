@@ -5,6 +5,7 @@
  * a claim about the Sheet.
  */
 
+import { sheetFidelityDetails, type SheetFidelityDetail } from "@/lib/mooring/sheet-fidelity"
 import { parseAgentVersionFields, type AgentVersionEvent } from "@/lib/mooring/native-agent-version"
 
 export interface SheetApplyActivity {
@@ -15,6 +16,8 @@ export interface SheetApplyActivity {
   saved?: Omit<AgentVersionEvent, "pageId">
   /** Why the server refused, from its closed list; never the engine's own text. */
   reason?: SheetRefusalReason
+  refusalDetails?: SheetFidelityDetail[]
+  auditId?: string
   /** The agent's operation, to undo it. */
   operationId?: string
   /** What the server says about undoing this change: true offers Undo, false is explained on the card; absent, nothing. */
@@ -94,7 +97,14 @@ export function sheetApplyActivity(result: { content: string; isError?: boolean 
   if (result.isError) {
     // An error says why through the server's closed list; anything else is not shown.
     const body = unwrap(result.content)
-    return object(body) && isSheetRefusalReason(body.reason) ? { state: "failed", reason: body.reason } : { state: "failed" }
+    if (!object(body) || !isSheetRefusalReason(body.reason)) return { state: "failed" }
+    if (body.reason === "fidelity_loss") {
+      return {
+        state: "failed", reason: body.reason, refusalDetails: sheetFidelityDetails(body.parts),
+        ...(ref(body.audit_id) ? { auditId: body.audit_id } : {}),
+      }
+    }
+    return { state: "failed", reason: body.reason }
   }
   const body = unwrap(result.content)
   if (!object(body)) return { state: "failed" }

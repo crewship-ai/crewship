@@ -206,6 +206,29 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	bound.Body = r.Body
 	input, parseErr := parseCraftNativeAgentTool(raw)
+	if parseErr == nil && input.Operation == "apply" {
+		db := m.human.pages.db
+		audit, fresh, err := beginSheetApplyAudit(r.Context(), db, a, input)
+		if err != nil {
+			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "audit_unavailable")
+			return
+		}
+		switch {
+		case fresh:
+			captured := &craftNativeChatBuffer{header: http.Header{}}
+			defer audit.send(r.Context(), db, w, captured)
+			w = captured
+		case audit.State == "pending":
+			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "audit_pending")
+			return
+		case audit.State == "refused":
+			w.Header().Set("X-Crewship-Sheet-Audit-ID", audit.ID)
+			replySheetApplyAuditRefusal(w, audit.ID, audit.Parts)
+			return
+		default:
+			w.Header().Set("X-Crewship-Sheet-Audit-ID", audit.ID)
+		}
+	}
 	// A Sheet known only from agent_files is read, never changed: a write needs the chip.
 	if e.chat.viaAgentFiles && (parseErr != nil || input.Operation != "read") {
 		replyChatSheetRefusal(w, 403, CraftSheetReasonNotAttached)

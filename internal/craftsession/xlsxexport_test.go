@@ -157,7 +157,7 @@ func TestExportXLSXFaithfulRefusesALoss(t *testing.T) {
 	}
 	_, err = ExportXLSXFaithful(context.Background(), exportLauncher("loss", &args), t.TempDir(), native, 0)
 	var loss *FidelityLossError
-	if !errors.As(err, &loss) || !errors.Is(err, ErrFidelityLoss) || !slices.Equal(loss.Parts, []FidelityPart{{"pivot_fields", 120}, {"charts", 1}}) {
+	if !errors.As(err, &loss) || !errors.Is(err, ErrFidelityLoss) || !slices.Equal(loss.Parts, []FidelityPart{{Code: "pivot_fields", Count: 120}, {Code: "charts", Count: 1}}) {
 		t.Fatalf("loss %v", err)
 	}
 	for _, mode := range []string{"ok", "silent3", "crash"} {

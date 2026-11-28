@@ -33,16 +33,14 @@ func (h *ProxyHandler) ChatRunAudit(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Chat not found")
 		return
 	}
+	sheetOnly := r.URL.Query().Get("sheet_only") == "1"
 	var status string
 	var wire []byte
 	err = h.db.QueryRowContext(ctx, `SELECT CASE WHEN status = 'staged' THEN 'incomplete' ELSE status END,
-		CASE WHEN status = 'staged' THEN NULL ELSE wire END
-		FROM chat_run_audits WHERE chat_id = ? AND run_id = ?`, chatID, runID).Scan(&status, &wire)
-	if errors.Is(err, sql.ErrNoRows) {
-		replyError(w, http.StatusNotFound, "Run audit not found")
-		return
-	}
-	if err != nil {
+		CASE WHEN status = 'staged' OR ? THEN NULL ELSE wire END
+		FROM chat_run_audits WHERE chat_id = ? AND run_id = ?`, sheetOnly, chatID, runID).Scan(&status, &wire)
+	archiveMissing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !archiveMissing {
 		replyInternalError(w, h.logger, "read chat run audit", err)
 		return
 	}
@@ -62,9 +60,25 @@ func (h *ProxyHandler) ChatRunAudit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var sheetApply []sheetApplyAudit
+	if status != "omitted" {
+		sheetApply, err = querySheetApplyAudits(ctx, h.db, chatID, runID)
+		if err != nil {
+			replyInternalError(w, h.logger, "read Sheet run audit", err)
+			return
+		}
+	}
+	if archiveMissing {
+		if len(sheetApply) == 0 {
+			replyError(w, http.StatusNotFound, "Run audit not found")
+			return
+		}
+		status = "incomplete"
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, struct {
-		Status string          `json:"status"`
-		Events json.RawMessage `json:"events,omitempty"`
-	}{status, wire})
+		Status     string            `json:"status"`
+		Events     json.RawMessage   `json:"events,omitempty"`
+		SheetApply []sheetApplyAudit `json:"sheet_apply,omitempty"`
+	}{status, wire, sheetApply})
 }

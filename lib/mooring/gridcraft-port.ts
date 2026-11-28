@@ -98,7 +98,10 @@ function saveRefusal(value: Record<string, unknown>): { code: string; parts: Gri
   const bytes = withFile ? fileBytes(value.bytes) : undefined
   if (withFile && !bytes) return null
   if (!exact(value, ["type", "requestId", "code", "error", "parts", ...(withFile ? ["bytes"] : [])]) || value.code !== "fidelity_loss" || !errorText(value.error) || !Array.isArray(parts) || parts.length < 1 || parts.length > MAX_REFUSED_PARTS
-    || !parts.every(p => record(p) && exact(p, ["code", "count"]) && code(p.code) && Number.isSafeInteger(p.count) && (p.count as number) > 0)) return null
+    || !parts.every(p => record(p) && (exact(p, ["code", "count"]) ||
+      (exact(p, ["code", "count", "part", "element", "check"]) || exact(p, ["code", "count", "part", "element", "check", "source"])) &&
+      code(p.part) && code(p.element) && code(p.check) && (!("source" in p) || p.source === "writer")) &&
+      code(p.code) && Number.isSafeInteger(p.count) && (p.count as number) > 0)) return null
   return { code: "fidelity_loss", parts: parts.map(p => ({ code: p.code as string, count: p.count as number })), ...(bytes ? { bytes } : {}) }
 }
 const fileBytes = (value: unknown): Uint8Array | null => value instanceof ArrayBuffer && value.byteLength > 0 && value.byteLength <= GRIDCRAFT_MAX_FILE_BYTES ? new Uint8Array(value) : null

@@ -19,6 +19,10 @@ function resultOf(call: TurnPart, result?: TurnPart): { content: string; isError
   return null
 }
 
+export function sheetActivityOfTool(tool: ToolNode) {
+  return isSheetApplyToolName(toolNameOf(tool.call)) ? sheetApplyActivity(resultOf(tool.call, tool.result)) : null
+}
+
 interface ArtifactToolCardProps {
   call: TurnPart
   result?: TurnPart

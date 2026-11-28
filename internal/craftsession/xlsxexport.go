@@ -32,8 +32,12 @@ func ExportXLSX(ctx context.Context, launch Launcher, tempRoot string, native []
 // FidelityPart is one kind of workbook part an export would lose (pivot_fields, charts, …) and how
 // many; never a name or content.
 type FidelityPart struct {
-	Code  string `json:"code"`
-	Count int    `json:"count"`
+	Code    string `json:"code"`
+	Count   int    `json:"count"`
+	Part    string `json:"part,omitempty"`
+	Element string `json:"element,omitempty"`
+	Check   string `json:"check,omitempty"`
+	Source  string `json:"source,omitempty"`
 }
 
 // ErrFidelityLoss matches a *FidelityLossError.
@@ -62,12 +66,8 @@ func fidelityParts(line []byte) (parts []FidelityPart, ok bool) {
 	if json.Unmarshal(line, &v) != nil || v.Parts == nil || len(*v.Parts) > 32 {
 		return nil, false
 	}
-	for _, p := range *v.Parts {
-		if !fidelityCode.MatchString(p.Code) || p.Count < 1 {
-			return nil, false
-		}
-	}
-	return *v.Parts, true
+	parts, ok = ApproveFidelityParts(*v.Parts, "writer")
+	return parts, ok
 }
 
 // ExportXLSXFaithful is ExportXLSX with the engine's fidelity check (--fidelity): the workbook is
@@ -140,4 +140,44 @@ func exportXLSX(ctx context.Context, launch Launcher, tempRoot string, native []
 		return nil, ErrExportFailed
 	}
 	return data, nil
+}
+
+// ApproveFidelityParts keeps the bounded legacy code/count representation. Only
+// complete, explicitly approved structural descriptions can cross the boundary.
+func ApproveFidelityParts(raw []FidelityPart, source string) ([]FidelityPart, bool) {
+	if len(raw) > 32 {
+		return nil, false
+	}
+	parts := make([]FidelityPart, 0, len(raw))
+	for _, detail := range raw {
+		if !fidelityCode.MatchString(detail.Code) || detail.Count < 1 {
+			return nil, false
+		}
+		part := FidelityPart{Code: detail.Code, Count: detail.Count}
+		key := detail.Part + "/" + detail.Element + "/" + detail.Check
+		if fidelityDetailAllowed(key, source) {
+			part.Part, part.Element, part.Check, part.Source = detail.Part, detail.Element, detail.Check, source
+		}
+		parts = append(parts, part)
+	}
+	return parts, true
+}
+
+func fidelityDetailAllowed(key, source string) bool {
+	switch source {
+	case "writer":
+		switch key {
+		case "content_types/override/workbook_format", "workbook/workbook/non_cell_change",
+			"worksheet/worksheet/non_cell_change", "worksheet/cell/style_changed", "worksheet/cell/python_cell",
+			"worksheet/cell/unsupported_attribute", "worksheet/cell/invalid_cell_type", "worksheet/cell/invalid_style",
+			"worksheet/cell/unexpected_content", "worksheet/formula/unsupported_attributes", "worksheet/formula/unsupported_formula_kind",
+			"worksheet/value/unsupported_attributes", "worksheet/value/unsupported_value_kind", "worksheet/inline_string/unsupported_structure",
+			"worksheet/formula_cache/cache_kind_compatible", "worksheet/formula/invalid_shared_group":
+			return true
+		}
+	case "server_guard":
+		return key == "worksheet/formula/plan_mismatch" || key == "worksheet/worksheet/outside_edit_scope" ||
+			key == "calc_chain/relationships/dependencies_unchanged" || key == "workbook/package/structure_changed"
+	}
+	return false
 }

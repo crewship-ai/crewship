@@ -49,7 +49,13 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
     return activity.reason
       ? <div role="status" data-testid="sheet-refusal" className="max-w-[520px] rounded-xl border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
         Couldn’t update the Sheet.{activity.reason === "fidelity_loss" && " Nothing was saved."}
-        <details><summary>Details</summary>{SHEET_REFUSAL_TEXT[activity.reason]}</details>
+        <details>
+          <summary>Details</summary>
+          {SHEET_REFUSAL_TEXT[activity.reason]}
+          {activity.refusalDetails && activity.refusalDetails.length > 0 && <ul className="ml-4 list-disc">
+            {activity.refusalDetails.map((part, index) => <li key={index}>{part.label} ({part.count})</li>)}
+          </ul>}
+        </details>
       </div>
       : null
   }

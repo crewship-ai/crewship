@@ -34,8 +34,9 @@ import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { reasoningSeconds, safeThinking } from "@/lib/chat-event-contract"
 import { groupTurnParts } from "./turn-grouping"
 import { useArtifactToolCardsEnabled } from "./artifact-context/projects/artifact-viewer-context"
+import { SheetRunAuditFallback } from "./artifact-context/sheet/sheet-run-audit"
 import { useSheetCardsWorkspace } from "./artifact-context/sheet/sheet-panel-context"
-import { ArtifactToolCard, liftArtifactToolNodes } from "./artifact-context/projects/artifact-tool-card"
+import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool } from "./artifact-context/projects/artifact-tool-card"
 import {
   ACTIVITY_STATE_LABEL,
   plainToolName,
@@ -561,6 +562,9 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   const turnTools = grouped.flatMap((node) => node.kind === "activity" ? node.tools : [])
   const nodes = liftArtifactToolNodes(grouped, { projects: artifactCards, sheets: sheetCards || artifactCards })
   const activityAt = turnTools.length > 0 ? nodes.findIndex((node) => node.kind === "activity" || node.kind === "artifact") : -1
+  const sheetActivities = turnTools.flatMap(tool => sheetActivityOfTool(tool) ?? [])
+  const missingSheetResult = sheetActivities.some(activity => activity.state === "running")
+  const knownSheetRefusals = sheetActivities.flatMap(activity => activity.auditId ? [activity.auditId] : [])
 
   return (
     <Message from="assistant">
@@ -645,6 +649,10 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
 
       <TurnEndNote turn={turn} />
 
+      {sheetCards && workspaceId && chatId && turn.runId && !turn.isStreaming &&
+        (missingSheetResult || turn.streamIncomplete) && <SheetRunAuditFallback
+          workspaceId={workspaceId} chatId={chatId} runId={turn.runId} knownRefusals={knownSheetRefusals} />
+      }
       {agentId && workspaceId && chatId && turn.runId && !turn.isStreaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} />}
 
       {/* File creation notification */}

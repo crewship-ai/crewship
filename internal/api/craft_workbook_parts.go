@@ -85,7 +85,7 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 	var differences []string
 	note := func(delta, part string) {
 		if len(differences) < 16 {
-			differences = append(differences, delta+" "+part[:min(len(part), 200)])
+			differences = append(differences, delta+" "+craftWorkbookPartCode(part))
 		}
 	}
 	defer func() {
@@ -185,7 +185,16 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 	}
 	out := make([]craftsession.FidelityPart, 0, len(counts))
 	for code, n := range counts {
-		out = append(out, craftsession.FidelityPart{Code: code, Count: n})
+		part := craftsession.FidelityPart{Code: code, Count: n}
+		switch code {
+		case "worksheet":
+			part.Part, part.Element, part.Check, part.Source = "worksheet", "worksheet", "outside_edit_scope", "server_guard"
+		case "calc_chain":
+			if droppedChain {
+				part.Part, part.Element, part.Check, part.Source = "calc_chain", "relationships", "dependencies_unchanged", "server_guard"
+			}
+		}
+		out = append(out, part)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
 	return out
