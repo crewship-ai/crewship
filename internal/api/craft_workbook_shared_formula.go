@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"sort"
 	"strconv"
 )
 
@@ -62,6 +63,30 @@ func craftSharedFormulaCacheMembers(part *zip.File) (map[craftFormulaCell]bool, 
 				cell = craftFormulaCell{}
 			}
 			stack = stack[:len(stack)-1]
+		}
+	}
+	masters := make([]*craftSharedFormulaGroup, 0, len(groups))
+	for _, group := range groups {
+		if group.master != (nativeAgentEngineArea{}) {
+			masters = append(masters, group)
+		}
+	}
+	sort.Slice(masters, func(i, j int) bool { return masters[i].master.row1 < masters[j].master.row1 })
+	// A workbook with too many intersecting row spans keeps the strict
+	// projection. Bound comparison work even if all masters span one row.
+	comparisons := 0
+	for i, left := range masters {
+		for _, right := range masters[i+1:] {
+			if right.master.row1 > left.master.row2 {
+				break
+			}
+			comparisons++
+			if comparisons > 1_000_000 {
+				return nil, nil
+			}
+			if left.master.col1 <= right.master.col2 && right.master.col1 <= left.master.col2 {
+				left.invalid, right.invalid = true, true
+			}
 		}
 	}
 	out := map[craftFormulaCell]bool{}
