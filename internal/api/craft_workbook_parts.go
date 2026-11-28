@@ -146,7 +146,7 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 				return packageLoss("unreadable candidate worksheet", name)
 			}
 			formulaChanged = formulaChanged || old.formulas != new.formulas
-			if !old.preservedBy(new) {
+			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits) {
 				note("worksheet changed outside allowed edits", name)
 				counts["worksheet"]++
 			}
@@ -259,4 +259,16 @@ func craftWorkbookSigned(file []byte) bool {
 func recordCraftSignatureBreak(ctx context.Context, tx *sql.Tx, workspace, page string, version int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO craft_version_signature_breaks(workspace_id,page_id,version,created_at) VALUES(?,?,?,?)`, workspace, page, version, tsformat.Format(time.Now().UTC()))
 	return err
+}
+
+// Keep the existing projection as the common path. Retry a mismatch with the
+// narrow scalar-cache projection so legacy same-type behavior is preserved.
+func craftWorksheetKeepsScalarCaches(before, after *zip.File, sheet string, edits craftWorkbookEdits) bool {
+	edits.observe = nil // this fallback compares packages without visiting inputs again
+	old, err := craftWorksheetProjectionWithScalarCaches(before, sheet, edits, false, true)
+	if err != nil {
+		return false
+	}
+	new, err := craftWorksheetProjectionWithScalarCaches(after, sheet, edits, false, true)
+	return err == nil && old.preservedBy(new)
 }
