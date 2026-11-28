@@ -25,6 +25,7 @@ var safeSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 const (
 	cursorRules      = ".cursor/rules"
 	cursorSkillIndex = ".cursor/.crewship-skill-rules"
+	cursorRuleDirs   = "[ ! -L '.cursor' ] && [ ! -L '" + cursorRules + "' ] && [ ! -L '" + cursorSkillIndex + "' ]"
 )
 
 // writeAgentSkills materialises every installed skill into the per-CLI
@@ -171,10 +172,10 @@ func writeCursorSkillRule(ctx context.Context, container provider.ContainerProvi
 	index := path.Join(cursorSkillIndex, skill.Slug)
 	encoded := base64.StdEncoding.EncodeToString([]byte(skill.Content))
 	script := fmt.Sprintf(
-		"if { [ ! -e '%s' ] && [ ! -L '%s' ]; } || { %s; }; then "+
+		"if %s && { { [ ! -e '%s' ] && [ ! -L '%s' ]; } || { %s; }; }; then "+
 			"[ ! -L '%s' ] && mkdir -p '%s' '%s' && "+
 			"echo %s | base64 -d > '%s' && chmod 644 '%s' && cp '%s' '%s'; fi",
-		rule, rule, cursorSkillOwnership(rule, index, skill.Slug, folderRoots),
+		cursorRuleDirs, rule, rule, cursorSkillOwnership(rule, index, skill.Slug, folderRoots),
 		index, cursorRules, cursorSkillIndex, encoded, rule, rule, rule, index)
 	return runOrBatch(ctx, container, "file:"+rule, provider.ExecConfig{
 		ContainerID: containerID, Cmd: []string{"sh", "-c", script}, WorkingDir: workDir, User: "1001:1001",
@@ -265,6 +266,9 @@ func pruneStaleSkillFolders(
 	}
 	for slug := range indexed {
 		prune = append(prune, fmt.Sprintf("rm -f '%s'", path.Join(cursorSkillIndex, slug)))
+	}
+	if len(prune) > 0 {
+		prune = []string{"if " + cursorRuleDirs + "; then " + strings.Join(prune, " && ") + "; fi"}
 	}
 	if len(orphans) == 0 && len(prune) == 0 {
 		return

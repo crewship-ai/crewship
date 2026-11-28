@@ -309,6 +309,24 @@ func TestSheetITChatRangeReplaceWithTheRealEngine(t *testing.T) {
 		unchanged.ChangedCells != 0 || unchanged.Undoable || !strings.Contains(string(unchanged.Receipt), `"unchanged":true`) {
 		t.Fatalf("bad zero-match receipt: %s (%v)", first, err)
 	}
+	formula, err := json.Marshal(`="L_formula"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formulaRead, refused := s.read(call, sitCmd("sheet.read", map[string]any{"sheet": "Data", "range": "A5", "formulas": true}))
+	if refused || !strings.Contains(formulaRead, string(formula)) {
+		t.Fatalf("targeted formula read: refused=%v response=%s", refused, formulaRead)
+	}
+	saved := s.stored(2)
+	formulaWrite := map[string]any{
+		"generation": generation, "base_version": "2", "request_id": "formula-prefix",
+		"commands": sitCommands(sitCmd("cell.set", map[string]any{"sheet": "Data", "cell": "A5", "input": `="Loan_formula"`})),
+	}
+	if response, refused := s.toolCall(call, "craft_sheet_apply", formulaWrite); !refused ||
+		!strings.Contains(response, `"reason":"`+CraftSheetReasonFormula+`"`) || s.head() != 2 ||
+		len(s.opsRows()) != 1 || !bytes.Equal(s.stored(2), saved) {
+		t.Fatalf("formula write: refused=%v head=%d response=%s", refused, s.head(), response)
+	}
 
 	read := func(version int64, expected [][]any) {
 		t.Helper()
