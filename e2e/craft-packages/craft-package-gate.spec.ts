@@ -9,8 +9,10 @@ import { execFileSync } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Browser, type Page } from "@playwright/test"
+import { strToU8, zipSync } from "fflate"
 import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
+import workbookParts from "../../lib/mooring/gridcraft-empty-workbook-parts.json" with { type: "json" }
 import { apiAs, loginStorageState, type StorageState } from "../acceptance/prd/auth"
 import * as N from "../acceptance/prd/outage-lostack/native"
 
@@ -198,6 +200,30 @@ for (const app of ["wordcraft", "gridcraft"] as const) {
     }
   })
 }
+
+test("Sheet without a styles part opens for editing without a dialog", async ({ browser }, info) => {
+  const workbook = zipSync(Object.fromEntries(Object.entries(workbookParts)
+    .filter(([name]) => name !== "xl/styles.xml")
+    .map(([name, lines]) => [name, strToU8(lines.filter(line => !line.includes("styles.xml")).join("\n"))])))
+  const log: string[] = []
+  const api = await apiAs(ORIGIN, owner)
+  try {
+    const ref = await N.createNative(api, WORKSPACE, "gridcraft", "Package gate Sheet without styles", workbook)
+    const page = await open(browser, ref, log)
+
+    // Edit through the canvas without dismissing a dialog. GridCraft's modal
+    // blocks the name box, so a successful open alone cannot prove usability.
+    const marker = `gate-no-styles-${Date.now().toString(36)}`
+    const version = await editAndSave(page, "gridcraft", marker, "B2", ref.initVersion)
+    const head = await N.readHead(api, ref)
+    expect(head.version).toBe(version)
+    await expectMarker(page, "gridcraft", head, "B2", marker)
+    await page.context().close()
+  } finally {
+    await info.attach("console", { body: log.join("\n") || "(none)", contentType: "text/plain" })
+    await api.dispose()
+  }
+})
 
 test("Legacy Sheet: convert nonempty JSON, edit, reload and download the original", async ({ browser }, info) => {
   const database = process.env.CRAFT_GATE_LEGACY_DB
