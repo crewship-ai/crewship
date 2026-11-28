@@ -41,7 +41,7 @@ func TestNativeAgentEngineFormulaAllowlist(t *testing.T) {
 		`=OFFSET(A1,1,1)`, `=NOW()`, `=RAND()`, `=CELL("filename")`, `=INFO("directory")`, `=FORMULATEXT(A1)`,
 		`=DDE("excel","book","A1")`, `=CALL("user32","MessageBoxA")`, `=REGISTER.ID("x")`, `=_xlfn.XLOOKUP(A1,B:B,C:C)`,
 		`=SUM(A1)+WEBSERVICE("x")`, `=SUM (A1)+EVIL (1)`, `=[1]Sheet1!A1`, `='[book.xlsx]Sheet1'!A1`,
-		`=Table1[Col]`, `=@A1`, `=SUM(A1`, `="open`, `='open`, "=SUM(A1)\n+1", `=STDEV.S(A1:A3)`,
+		`=A1|Sheet1!A1`, `=A1#`, `={1,2}`, `=Table1[Col]`, `=@A1`, `=SUM(A1`, `="open`, `='open`, "=SUM(A1)\n+1", `=STDEV.S(A1:A3)`,
 		strings.Repeat("=1+", 3000) + "1", `A1+1`, ``, `=`,
 		// other sheets and files, quoted
 		`='C:\x[kniha]L'!A1`, `='[kniha.xlsx]List'!A1`, `='List/1'!A1`, `='a:b'!A1`,

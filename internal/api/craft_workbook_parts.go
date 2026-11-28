@@ -168,7 +168,7 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 			counts[craftWorkbookPartCode(name)]++
 		}
 	}
-	if droppedChain && !formulaChanged {
+	if droppedChain && (craftChatFormula(ctx) == craftChatFormulaLiteral || !formulaChanged) {
 		note("part removed without an edited formula", craftCalcChainPart)
 		counts["calc_chain"]++
 	}

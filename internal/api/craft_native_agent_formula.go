@@ -71,7 +71,7 @@ func nativeAgentEngineFormula(text string) bool {
 			if !closed {
 				return false
 			}
-		case r == '[' || r == ']' || r == '@' || r == '\\':
+		case strings.ContainsRune(`[]@\|{}#;`, r):
 			return false
 		case r == '\'':
 			// A quoted sheet name: letters, digits, spaces and the like up to
@@ -86,7 +86,7 @@ func nativeAgentEngineFormula(text string) bool {
 					closed = true
 					break
 				}
-				if strings.ContainsRune("[]:*?/\\", runes[i]) {
+				if strings.ContainsRune("[]:*?/\\|", runes[i]) {
 					return false
 				}
 			}

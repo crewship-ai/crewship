@@ -355,7 +355,7 @@ func (b *craftNativeChatBuffer) finish(ctx context.Context, w http.ResponseWrite
 				result.Summary = nativeAgentChangeSummary(input.Commands)
 				result.ChangedCells = result.Summary.CellsChanged
 				var compact bytes.Buffer
-				if len(input.Commands) <= craftNativeChatCommandsLimit && json.Compact(&compact, input.Commands) == nil {
+				if !nativeAgentFormulaLike(input.Commands) && len(input.Commands) <= craftNativeChatCommandsLimit && json.Compact(&compact, input.Commands) == nil {
 					result.Commands = json.RawMessage(compact.Bytes())
 				} else {
 					result.CommandsOmitted = true

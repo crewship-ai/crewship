@@ -664,6 +664,13 @@ audit commit together. If a typed inverse cannot be captured or stored, the
 agent's request leaves the head unchanged. Undo retains later changes to each
 cell, including cells whose inputs were changed and later put back.
 
+The authorized chat apply accepts supported in-workbook formulas for
+`cell.set` and `range.setValues`. To change the prefix of a formula’s
+leading string literal, use standalone `range.replace` with the sheet,
+range and `match: "formula_literal_prefix"`. This keeps the rest of the
+formula and its references. The complete batch is saved with typed Undo
+or refused together.
+
 The existing SSE stream sends `sheet_agent_presence_snapshot` with
 `{operations: [...]}` at connection time and `sheet_agent_presence` as
 operations start, refresh or end. Events identify an operation, a run and its

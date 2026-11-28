@@ -10,6 +10,7 @@ import (
 
 type craftWorkbookReplace struct {
 	sheet, address, find, replacement string
+	formulaLiteral                    bool
 	area                              nativeAgentEngineArea
 }
 
@@ -45,9 +46,10 @@ func parseCraftWorkbookReplace(commands json.RawMessage) (*craftWorkbookReplace,
 		var good bool
 		out.area, good = nativeAgentEngineRange(params["range"])
 		if !good || out.area.cells() > nativeAgentReadCells || out.area.width() > nativeAgentWriteCols || out.sheet == "" ||
-			strings.ContainsRune(out.sheet, '\'') || mode != "prefix" || out.find == "" {
+			strings.ContainsRune(out.sheet, '\'') || mode != "prefix" && mode != "formula_literal_prefix" || out.find == "" {
 			return nil, ErrCraftNativeAgentEngine
 		}
+		out.formulaLiteral = mode == "formula_literal_prefix"
 		return &out, nil
 	}
 	return nil, nil
@@ -92,22 +94,24 @@ func (r craftWorkbookReplace) plan(ctx context.Context, inspect CraftNativeAgent
 			var old, next []any
 			for col < len(values) {
 				value, isString := values[col].(string)
-				// The typed Undo read prefixes only literal text with an
-				// apostrophe. Numbers, booleans, blanks and formulas stay put.
-				text, literal := strings.CutPrefix(value, "'")
-				tail, matches := strings.CutPrefix(text, r.find)
-				if !isString || !literal || !matches || r.find == r.replacement {
+				if !isString {
 					break
 				}
-
-				length := 1 + len(r.replacement) + len(tail)
+				replacement, err := r.replaceInput(value)
+				if err != nil {
+					return nil, nil, err
+				}
+				if replacement == "" {
+					break
+				}
+				length := len(replacement)
 				writeBytes += length
 				inverseBytes += len(value)
 				if length > craftsession.MaxInputBytes || writeBytes > nativeAgentCommandBytes ||
 					writeBytes+inverseBytes > craftVersionOpsMaxBytes {
 					return nil, nil, ErrCraftNativeAgentEngine
 				}
-				next = append(next, "'"+r.replacement+tail)
+				next = append(next, replacement)
 				old = append(old, value)
 				col++
 			}
@@ -153,4 +157,51 @@ func (r craftWorkbookReplace) plan(ctx context.Context, inspect CraftNativeAgent
 		return nil, nil, ErrCraftNativeAgentEngine
 	}
 	return writes, original, nil
+}
+
+// replaceInput rewrites either a literal cell or the first string token in a
+// formula. Keeping every byte beyond that token preserves the references.
+func (r craftWorkbookReplace) replaceInput(input string) (string, error) {
+	if r.find == r.replacement {
+		return "", nil
+	}
+	if !r.formulaLiteral {
+		literal, ok := strings.CutPrefix(input, "'")
+		tail, matches := strings.CutPrefix(literal, r.find)
+		if ok && matches {
+			return "'" + r.replacement + tail, nil
+		}
+		return "", nil
+	}
+	expression, ok := strings.CutPrefix(input, "=")
+	if !ok {
+		return "", nil
+	}
+	token := strings.TrimLeft(expression, " ")
+	if !strings.HasPrefix(token, `"`) {
+		return "", nil
+	}
+	var literal strings.Builder
+	for i := 1; i < len(token); i++ {
+		if token[i] != '"' {
+			literal.WriteByte(token[i])
+			continue
+		}
+		if i+1 < len(token) && token[i+1] == '"' {
+			literal.WriteByte('"')
+			i++
+			continue
+		}
+		tail, matches := strings.CutPrefix(literal.String(), r.find)
+		if !matches {
+			return "", nil
+		}
+		newToken := `"` + strings.ReplaceAll(r.replacement+tail, `"`, `""`) + `"`
+		replaced := "=" + expression[:len(expression)-len(token)] + newToken + token[i+1:]
+		if !nativeAgentEngineFormula(input) || !nativeAgentEngineFormula(replaced) {
+			return "", errCraftNativeAgentFormula
+		}
+		return replaced, nil
+	}
+	return "", errCraftNativeAgentFormula
 }

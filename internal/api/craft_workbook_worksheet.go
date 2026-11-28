@@ -24,6 +24,7 @@ type craftWorkbookEdits struct {
 	cells             map[string][]nativeAgentEngineArea
 	allowScalarValues bool // a human save may lack a precise list of edited values
 	observe           func(string, int, int, [32]byte) error
+	observeCell       func(string, int, int) bool
 	sharedString      func(int) (string, error)
 }
 
@@ -185,7 +186,7 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 				state.cells = craftWorksheetEnclose(state.cells, cellBounds)
 				addressed := edits.includes(sheetKey, col, row)
 				var observe func([32]byte) error
-				if addressed && edits.observe != nil {
+				if edits.observe != nil && (addressed || edits.observeCell != nil && edits.observeCell(sheetKey, col, row)) {
 					observe = func(input [32]byte) error { return edits.observe(sheet, col, row, input) }
 				}
 				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype)

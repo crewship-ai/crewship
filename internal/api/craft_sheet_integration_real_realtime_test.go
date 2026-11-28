@@ -169,7 +169,7 @@ func TestSheetITChatToolScalarContractWithTheRealEngine(t *testing.T) {
 	}{
 		{"object", map[string]any{"cell": "B2", "input": map[string]any{"number": 42}, "sheet": "Data"}, CraftSheetReasonInvalid},
 		{"missing", map[string]any{"cell": "B2", "sheet": "Data"}, CraftSheetReasonInvalid},
-		{"formula", map[string]any{"cell": "B2", "input": "=1+1", "sheet": "Data"}, CraftSheetReasonFormula},
+		{"forbidden formula", map[string]any{"cell": "B2", "input": `=WEBSERVICE("u")`, "sheet": "Data"}, CraftSheetReasonFormula},
 	} {
 		args := apply("1", "refuse-"+invalid.name, sitCmd("cell.set", invalid.params))
 		text, refused := s.toolCall(call, "craft_sheet_apply", args)

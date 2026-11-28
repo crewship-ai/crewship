@@ -552,6 +552,23 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	if err != nil || replacement != nil && (!store.Workbook() || e.chat == nil) {
 		return zero, ErrCraftNativeAgentEngine
 	}
+	formulaMode := craftChatFormulaNone
+	if store.Workbook() && e.chat != nil && !e.chat.viaAgentFiles {
+		switch {
+		case replacement != nil && replacement.formulaLiteral:
+			formulaMode = craftChatFormulaLiteral
+		case replacement == nil && nativeAgentFormulaLike(input.Commands):
+			formulaMode = craftChatFormulaSet
+		}
+	}
+	if formulaMode != craftChatFormulaNone {
+		if replacement == nil {
+			if _, err := nativeAgentEngineCommandsFor("gridcraft", input.Commands, false, nativeAgentEngineRules{formulas: true}); err != nil {
+				return zero, err
+			}
+		}
+		ctx = context.WithValue(ctx, craftChatFormulaKey{}, formulaMode)
+	}
 	// A co-write is replayed by the person's editor over their work: only commands it can replay.
 	// Server-side replacement is expanded to replayable writes against the fenced head below.
 	if replacement == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
@@ -660,6 +677,21 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		var complete bool
 		if replacement != nil {
 			inverse, complete = craftInverseFrom(ops, replacedInputs)
+			if complete && formulaMode == craftChatFormulaLiteral {
+				var typed craftTypedInverse
+				if json.Unmarshal(inverse, &typed) != nil {
+					return zero, errCraftNativeAgentUndoUnavailable
+				}
+				expected := craftFormulaInputs{}
+				for _, entry := range typed.Inputs {
+					if !expected.record(entry.Range, entry.Values) {
+						return zero, errCraftNativeAgentUndoUnavailable
+					}
+				}
+				if err := craftVerifyFormulaInputs(native, expected); err != nil {
+					return zero, err
+				}
+			}
 		} else {
 			inverse, complete = craftUndoCapture(active, m.config.AgentInspect, profile, native, ops)
 		}
@@ -682,6 +714,15 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}
 	if len(candidate) == 0 || len(candidate) > limit {
 		return zero, ErrCraftNativeAgentEngine
+	}
+	if formulaMode != craftChatFormulaNone && len(commands) > 0 {
+		expected, ok := craftAppliedFormulaInputs(commands)
+		if !ok {
+			return zero, ErrCraftNativeAgentEngine
+		}
+		if err := craftVerifyFormulaInputs(candidate, expected); err != nil {
+			return zero, err
+		}
 	}
 	sum := sha256.Sum256(candidate)
 	attempt.hash = "sha256:" + hex.EncodeToString(sum[:])

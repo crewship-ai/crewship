@@ -183,6 +183,9 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 		// session's own input policy is the second one and would refuse them too.
 		rules.formulas, rules.restore = true, true
 		ctx = craftsession.WithInputPolicy(ctx, craftsession.InputPolicy(craftNativeAgentInputPolicy(rules)))
+	} else if p.Workbook && craftChatFormula(ctx) != craftChatFormulaNone {
+		rules.formulas = true
+		ctx = craftsession.WithInputPolicy(ctx, craftsession.InputPolicy(craftNativeAgentInputPolicy(rules)))
 	}
 	parsed, err := nativeAgentEngineCommandsFor(p.Application, commands, false, rules)
 	if err != nil {
