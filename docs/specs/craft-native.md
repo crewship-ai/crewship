@@ -667,7 +667,9 @@ cell, including cells whose inputs were changed and later put back.
 The existing SSE stream sends `sheet_agent_presence_snapshot` with
 `{operations: [...]}` at connection time and `sheet_agent_presence` as
 operations start, refresh or end. Events identify an operation, a run and its
-agent, and include up to 32 current ranges and a TTL. A range list marked
+agent, and include up to 32 current ranges and a TTL. The `kind` field is
+`read` for inspection or `write` for changes. It is included in the initial
+snapshot and remains the same through refresh and end. A range list marked
 `truncated` displays the ranges the server could fit. Delivery requires fresh
 private read authority for the referenced Page and chat. Session retirement
 ends the stream and leaves recovery to the existing draft policy.

@@ -27,11 +27,19 @@ type craftSheetPresenceAgent struct {
 	Name string `json:"name"`
 }
 
+type craftSheetPresenceKind string
+
+const (
+	craftSheetPresenceRead  craftSheetPresenceKind = "read"
+	craftSheetPresenceWrite craftSheetPresenceKind = "write"
+)
+
 type craftSheetPresenceEvent struct {
 	OpID      string                  `json:"op_id"`
 	RunID     string                  `json:"run_id"`
 	Agent     craftSheetPresenceAgent `json:"agent"`
 	Phase     string                  `json:"phase"`
+	Kind      craftSheetPresenceKind  `json:"kind"`
 	Ranges    []craftSheetRange       `json:"ranges"`
 	TTL       int64                   `json:"ttl_ms"`
 	Truncated bool                    `json:"truncated,omitempty"`
@@ -140,7 +148,7 @@ func (h craftSheetPresenceHandle) end() {
 	}
 }
 
-func (m *craftNativeAgentManager) sheetPresence(ctx context.Context, e *craftNativeAgentEntry, ranges []craftSheetRange) craftSheetPresenceHandle {
+func (m *craftNativeAgentManager) sheetPresence(ctx context.Context, e *craftNativeAgentEntry, kind craftSheetPresenceKind, ranges []craftSheetRange) craftSheetPresenceHandle {
 	if e.chat == nil || ctx.Err() != nil {
 		return craftSheetPresenceHandle{}
 	}
@@ -160,7 +168,7 @@ func (m *craftNativeAgentManager) sheetPresence(ctx context.Context, e *craftNat
 	return m.human.sheetPresence.start(craftSheetPresenceOperation{
 		scope: craftSheetPresenceScope{page: e.grant.Scope, chat: a.ChatID}, ctx: ctx,
 		entry: e, expires: time.Now().Add(craftNativeChatRunWriteWindow),
-		event: craftSheetPresenceEvent{OpID: id, RunID: a.RunID, Agent: craftSheetPresenceAgent{ID: a.AgentID, Name: name}, Phase: "started", Ranges: ranges, Truncated: truncated, TTL: craftSheetPresenceTTL.Milliseconds()},
+		event: craftSheetPresenceEvent{OpID: id, RunID: a.RunID, Agent: craftSheetPresenceAgent{ID: a.AgentID, Name: name}, Phase: "started", Kind: kind, Ranges: ranges, Truncated: truncated, TTL: craftSheetPresenceTTL.Milliseconds()},
 	})
 }
 

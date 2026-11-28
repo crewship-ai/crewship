@@ -402,7 +402,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 		result := map[string]any{"application": e.grant.Application, "version": strconv.FormatInt(state.LatestVersion, 10), "engine_pin": store.EnginePin()}
 		var activity craftSheetPresenceHandle
 		if store.Workbook() {
-			activity = m.sheetPresence(bound.Context(), e, craftSheetPresenceReadRanges(input.Query))
+			activity = m.sheetPresence(bound.Context(), e, craftSheetPresenceRead, craftSheetPresenceReadRanges(input.Query))
 			defer activity.end()
 		}
 		if len(input.Query) > 0 {
@@ -650,7 +650,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}
 	undoable := store.Workbook() && len(commands) > 0
 	if undoable {
-		defer m.sheetPresence(active, e, craftSheetPresenceWriteRanges(commands)).end()
+		defer m.sheetPresence(active, e, craftSheetPresenceWrite, craftSheetPresenceWriteRanges(commands)).end()
 		ops, err := resolveCraftWorkbookOps(commands)
 		if err != nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)

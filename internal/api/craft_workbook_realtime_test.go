@@ -309,13 +309,63 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 	call := s.agent()
 	generation := s.acquire(call)
 	admission := s.realtimeAdmission()
-	next := craftNativeOpenStreamHandler(t, s.f.rig, s.human, admission.SessionToken, func(w http.ResponseWriter, r *http.Request) {
+	handler := func(w http.ResponseWriter, r *http.Request) {
 		r.SetPathValue("slug", "sheet-own")
 		s.m.human.events(w, r)
-	})
+	}
+	next := craftNativeOpenStreamHandler(t, s.f.rig, s.human, admission.SessionToken, handler)
 	if event, data := next(); event != "sheet_agent_presence_snapshot" || !reflect.DeepEqual(data["operations"], []any{}) {
 		t.Fatalf("initial presence: %s %v", event, data)
 	}
+	engineInspect := s.m.config.AgentInspect
+	readEntered, readRelease, readDone := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
+	stopRead := sync.OnceFunc(func() { close(readRelease) })
+	defer stopRead()
+	s.m.config.AgentInspect = func(ctx context.Context, p CraftNativeDocumentProfile, workbook []byte, query json.RawMessage) (json.RawMessage, error) {
+		close(readEntered)
+		select {
+		case <-readRelease:
+			return engineInspect(ctx, p, workbook, query)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	go func() {
+		_, refused := s.read(call, map[string]any{"command": "cell.get", "params": map[string]any{"sheet": "L", "cell": "B8"}})
+		readDone <- refused
+	}()
+	select {
+	case <-readEntered:
+	case <-time.After(8 * time.Second):
+		t.Fatal("agent did not enter engine Inspect")
+	}
+	event, reading := next()
+	if event != "sheet_agent_presence" || reading["phase"] != "started" || reading["kind"] != "read" || reading["op_id"] == "" {
+		t.Fatalf("read presence: %s %v", event, reading)
+	}
+	snapshot := craftNativeOpenStreamHandler(t, s.f.rig, s.human, admission.SessionToken, handler)
+	if event, data := snapshot(); event != "sheet_agent_presence_snapshot" || !reflect.DeepEqual(data["operations"], []any{reading}) {
+		t.Fatalf("snapshot of active read: %s %v", event, data)
+	}
+	stopRead()
+	select {
+	case refused := <-readDone:
+		if refused {
+			t.Fatal("agent read was refused")
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("agent did not finish the read")
+	}
+	for {
+		event, data := next()
+		if event != "sheet_agent_presence" || data["op_id"] != reading["op_id"] || data["kind"] != "read" {
+			t.Fatalf("read presence changed kind: %s %v", event, data)
+		}
+		if data["phase"] == "ended" {
+			break
+		}
+	}
+	s.m.config.AgentInspect = engineInspect
 	engineApply := s.m.config.AgentApply
 	entered, release, applied := make(chan struct{}), make(chan struct{}), make(chan string, 1)
 	var releaseOnce sync.Once
@@ -340,7 +390,7 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 		t.Fatal("agent did not enter engine Apply")
 	}
 	event, started := next()
-	if event != "sheet_agent_presence" || started["phase"] != "started" || started["op_id"] == "" ||
+	if event != "sheet_agent_presence" || started["phase"] != "started" || started["kind"] != "write" || started["op_id"] == "" ||
 		!reflect.DeepEqual(started["ranges"], []any{map[string]any{"sheet": "L", "a1": "B8"}}) {
 		t.Fatalf("start presence: %s %v", event, started)
 	}
@@ -354,7 +404,7 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 		t.Fatal("agent did not finish")
 	}
 	event, ended := next()
-	if event != "sheet_agent_presence" || ended["phase"] != "ended" || ended["op_id"] != started["op_id"] || !reflect.DeepEqual(ended["ranges"], []any{}) {
+	if event != "sheet_agent_presence" || ended["phase"] != "ended" || ended["kind"] != "write" || ended["op_id"] != started["op_id"] || !reflect.DeepEqual(ended["ranges"], []any{}) {
 		t.Fatalf("end presence: %s %v", event, ended)
 	}
 	mustExec(t, s.f.rig.db, `DELETE FROM artifact_message_refs WHERE chat_id=? AND page_id='sheet-own'`, s.f.a.ChatID)
