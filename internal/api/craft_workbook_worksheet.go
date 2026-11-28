@@ -97,6 +97,14 @@ func craftWorksheetProjection(part *zip.File, sheet string, edits craftWorkbookE
 
 func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edits craftWorkbookEdits, checkFormulas, allowCacheRetype bool) (craftWorksheetState, error) {
 	sheetKey := strings.ToLower(sheet)
+	var sharedCaches map[craftFormulaCell]bool
+	if allowCacheRetype {
+		var err error
+		sharedCaches, err = craftSharedFormulaCacheMembers(part)
+		if err != nil {
+			return craftWorksheetState{}, err
+		}
+	}
 	r, err := part.Open()
 	if err != nil {
 		return craftWorksheetState{}, err
@@ -189,7 +197,7 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 				if edits.observe != nil && (addressed || edits.observeCell != nil && edits.observeCell(sheetKey, col, row)) {
 					observe = func(input [32]byte) error { return edits.observe(sheet, col, row, input) }
 				}
-				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype)
+				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}])
 				if err != nil {
 					return craftWorksheetState{}, err
 				}
@@ -234,7 +242,7 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 // A simple cell has a known scalar type, optional style, a plain formula or
 // value, and no unknown attributes or child elements. An edit can replace its
 // content, while its style and address stay in the projection.
-func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype bool) ([32]byte, bool, error) {
+func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool) ([32]byte, bool, error) {
 	cellType := craftWorkbookAttr(el, "t")
 	simple := true
 	switch cellType {
@@ -265,7 +273,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		if !ok {
 			return [32]byte{}, false, errCraftWorksheetXML
 		}
-		cache := allowCacheRetype && simple && formula.plain && formula.nonempty &&
+		cache := allowCacheRetype && simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
 			child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "v"})
 		node, err := craftReadCellXML(d, child, observe != nil || cache)
 		if err != nil {
@@ -289,6 +297,8 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		}
 		simple = false
 	}
+	scalarCacheCell := simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
+		value.plain && value.nonempty && !inline.present
 	simple = simple && (!formula.present || formula.plain && formula.nonempty) &&
 		(!value.present || value.plain) && (!inline.present || inline.plain && !formula.present && !value.present)
 	if simple && addressed && formula.present && formulas.Hash != nil {
@@ -314,9 +324,9 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		edited.field(style)
 		return edited.sum(), true, nil
 	}
-	if allowCacheRetype && simple && formula.present && value.nonempty &&
+	if allowCacheRetype && scalarCacheCell &&
 		craftValidFormulaCache(cellType, value.text) && craftUniqueFormulaCacheAttrs(el.Attr) {
-		// Both packages must independently prove the same plain formula cell.
+		// Both packages must independently prove the same formula and, for shared formulas, its group.
 		// Only the result's type and value are omitted from this projection.
 		attributes := make([]xml.Attr, 0, len(el.Attr))
 		for _, attribute := range el.Attr {
@@ -375,15 +385,15 @@ func craftValidFormulaCache(kind, value string) bool {
 }
 
 type craftCellXML struct {
-	present, plain, nonempty bool
-	digest                   [32]byte
-	text                     string
+	present, plain, nonempty, textOnly bool
+	digest                             [32]byte
+	text                               string
 }
 
 func craftReadCellXML(d *xml.Decoder, el xml.StartElement, collectInput bool) (craftCellXML, error) {
 	out := craftWorksheetHash{sha256.New()}
 	out.token(el)
-	result := craftCellXML{present: true, plain: len(el.Attr) == 0}
+	result := craftCellXML{present: true, plain: len(el.Attr) == 0, textOnly: true}
 	inline := el.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "is"})
 	var normalized craftWorksheetHash
 	if inline && result.plain {
@@ -400,6 +410,7 @@ func craftReadCellXML(d *xml.Decoder, el xml.StartElement, collectInput bool) (c
 		canonical := tok
 		switch child := tok.(type) {
 		case xml.StartElement:
+			result.textOnly = false
 			if depth >= 256 {
 				return craftCellXML{}, errCraftWorksheetXML
 			}
@@ -435,7 +446,7 @@ func craftReadCellXML(d *xml.Decoder, el xml.StartElement, collectInput bool) (c
 		case xml.Directive:
 			return craftCellXML{}, errCraftWorksheetXML
 		default:
-			result.plain = false
+			result.plain, result.textOnly = false, false
 		}
 		out.token(tok)
 		if normalized.Hash != nil && result.plain {

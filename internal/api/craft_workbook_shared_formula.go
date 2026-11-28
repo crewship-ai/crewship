@@ -1,0 +1,111 @@
+package api
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"encoding/xml"
+	"io"
+	"strconv"
+)
+
+type craftSharedFormulaGroup struct {
+	master  nativeAgentEngineArea
+	members []craftFormulaCell
+	invalid bool
+}
+
+// Shared formula caches can only be compared independently of their formula
+// bytes when the original group has one master and all members lie in its ref.
+// Discover the complete group first so XML order cannot affect the judgment.
+func craftSharedFormulaCacheMembers(part *zip.File) (map[craftFormulaCell]bool, error) {
+	r, err := part.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	d := xml.NewDecoder(r)
+	var stack []xml.Name
+	var cell craftFormulaCell
+	groups := map[uint64]*craftSharedFormulaGroup{}
+	for {
+		token, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch node := token.(type) {
+		case xml.StartElement:
+			if len(stack) == 3 && node.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "c"}) &&
+				stack[1] == (xml.Name{Space: craftSpreadsheetNS, Local: "sheetData"}) &&
+				stack[2] == (xml.Name{Space: craftSpreadsheetNS, Local: "row"}) {
+				col, row, ok := nativeAgentEngineAddress(craftWorkbookAttr(node, "r"))
+				if !ok {
+					return nil, errCraftWorksheetXML
+				}
+				cell = craftFormulaCell{col, row}
+			}
+			if len(stack) == 4 && cell.row != 0 && node.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "f"}) &&
+				craftWorkbookAttr(node, "t") == "shared" {
+				if err := craftObserveSharedFormula(d, node, cell, groups); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			stack = append(stack, node.Name)
+		case xml.EndElement:
+			if len(stack) == 0 {
+				return nil, errCraftWorksheetXML
+			}
+			if len(stack) == 4 {
+				cell = craftFormulaCell{}
+			}
+			stack = stack[:len(stack)-1]
+		}
+	}
+	out := map[craftFormulaCell]bool{}
+	for _, group := range groups {
+		valid := !group.invalid && group.master != (nativeAgentEngineArea{})
+		for _, member := range group.members {
+			valid = valid && craftSharedFormulaContains(group.master, member)
+		}
+		if valid {
+			for _, member := range group.members {
+				out[member] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+func craftObserveSharedFormula(d *xml.Decoder, node xml.StartElement, cell craftFormulaCell, groups map[uint64]*craftSharedFormulaGroup) error {
+	field, err := craftReadCellXML(d, node, false)
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseUint(craftWorkbookAttr(node, "si"), 10, 32)
+	if err != nil {
+		return nil
+	}
+	group := groups[id]
+	if group == nil {
+		group = &craftSharedFormulaGroup{}
+		groups[id] = group
+	}
+	group.members = append(group.members, cell)
+	ref := craftWorkbookAttr(node, "ref")
+	if ref == "" {
+		group.invalid = group.invalid || !field.textOnly || field.nonempty || len(node.Attr) != 2 || !craftUniqueFormulaCacheAttrs(node.Attr)
+		return nil
+	}
+	rangeRef, ok := nativeAgentEngineRange(json.RawMessage(strconv.Quote(ref)))
+	group.invalid = group.invalid || !field.textOnly || !field.nonempty || len(node.Attr) != 3 || !craftUniqueFormulaCacheAttrs(node.Attr) ||
+		!ok || group.master != (nativeAgentEngineArea{}) || !craftSharedFormulaContains(rangeRef, cell)
+	group.master = rangeRef
+	return nil
+}
+
+func craftSharedFormulaContains(area nativeAgentEngineArea, cell craftFormulaCell) bool {
+	return cell.col >= area.col1 && cell.col <= area.col2 && cell.row >= area.row1 && cell.row <= area.row2
+}
