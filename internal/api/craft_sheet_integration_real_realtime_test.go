@@ -337,6 +337,91 @@ func TestSheetITChatRangeReplaceWithTheRealEngine(t *testing.T) {
 	read(3, [][]any{{"L_007", "L_outside"}, {"L_=1+1", nil}, {"l_small", nil}, {"inside L_label", nil}, {`="L_formula"`, nil}, {"L_'quoted", nil}})
 }
 
+func TestSheetITChatRangeReplaceAcrossFormulaCacheTypes(t *testing.T) {
+	engine := newRealSheetEngine(t)
+	adapter := NewCraftNativeSheetAgentAdapter(engine)
+	for _, tc := range []struct {
+		name, formula, cacheType, replace string
+		value                             any
+	}{
+		{"remove prefix with cache retype", "=1+1|2", "str", "", float64(2)},
+		{"L to Loan with cache retype", "=1+1|2", "str", "Loan_", float64(2)},
+		{"numeric cache", "=1+1|2", "n", "Loan_", float64(2)},
+		{"stale numeric cache", "=1+1|3", "n", "Loan_", float64(2)},
+		{"text formula and cache", `="L_formula"|L_formula`, "str", "Loan_", "L_formula"},
+		{"no formula", "", "", "Loan_", nil},
+		{"error cache must not publish", "=1+1|#VALUE!", "e", "Loan_", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := realSheetTestNamedWorkbook(t, "Data", sitCells{
+				"A1": "L_007", "A2": "L_=1+1", "A3": "l_small", "A4": "inside L_label",
+				"A5": tc.formula, "A6": "L_'quoted", "B1": "L_outside",
+			})
+			if tc.cacheType != "" && tc.cacheType != "str" {
+				const part = "xl/worksheets/sheet1.xml"
+				xml := string(sitParts(t, base)[part])
+				base = workbookEdited(t, base, "", map[string]string{
+					part: strings.Replace(xml, `r="A5" t="str"`, `r="A5" t="`+tc.cacheType+`"`, 1),
+				})
+			}
+			s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
+			s.m.config.AgentApply, s.m.config.AgentInspect = adapter.Apply, adapter.Inspect
+			s.send("Replace the exact prefix in Data", true)
+			call := s.agent()
+			generation := s.acquire(call)
+			result, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{
+				"generation": generation, "base_version": "1", "request_id": "replace-cache-retype",
+				"commands": sitCommands(sitCmd("range.replace", map[string]any{
+					"sheet": "Data", "range": "A1:A6", "find": "L_", "replace": tc.replace, "match": "prefix",
+				})),
+			})
+			if tc.cacheType == "e" {
+				if !refused || !strings.Contains(result, "formula_cache_type") || s.head() != 1 ||
+					len(s.opsRows()) != 0 || !bytes.Equal(s.stored(1), base) {
+					t.Fatalf("refusal published or lost the reason: refused=%t head=%d result=%s", refused, s.head(), result)
+				}
+				return
+			}
+			var receipt craftNativeChatApplyResult
+			if refused || json.Unmarshal([]byte(result), &receipt) != nil || receipt.Version != 2 ||
+				receipt.ChangedCells != 3 || !receipt.Undoable || s.head() != 2 {
+				t.Fatalf("range replace: %s", result)
+			}
+			persisted := s.stored(2)
+			warm, release, err := engine.Open(t.Context(), persisted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine.Discard(warm)
+			release()
+			cold, release, err := engine.Open(t.Context(), persisted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			changed, err := cold.ReadRange(t.Context(), "'Data'!A1:B6", false)
+			want := [][]any{
+				{tc.replace + "007", "L_outside"},
+				{tc.replace + "=1+1", nil},
+				{"l_small", nil},
+				{"inside L_label", nil},
+				{tc.value, nil},
+				{tc.replace + "'quoted", nil},
+			}
+			if err != nil || !reflect.DeepEqual(changed.Values, want) {
+				t.Fatalf("cold reopen: got %#v, want %#v (%v)", changed.Values, want, err)
+			}
+			if tc.formula != "" {
+				formula, _, _ := sitFormula(tc.formula)
+				got, err := cold.GetCell(t.Context(), "'Data'!A5")
+				if err != nil || got.Formula != "="+formula || got.Value != tc.value {
+					t.Fatalf("untouched formula after reopen: %+v (%v)", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSheetITChatRangeReplaceWideAndRejectsOversizedPlans(t *testing.T) {
 	engine := newRealSheetEngine(t)
 	adapter := NewCraftNativeSheetAgentAdapter(engine)

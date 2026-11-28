@@ -3701,10 +3701,10 @@ index 00000000..76e48a04
 +}
 diff --git a/apps/gridcraft-web/src/port_session.rs b/apps/gridcraft-web/src/port_session.rs
 new file mode 100644
-index 00000000..0b45a9e0
+index 00000000..ccfa086e
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_session.rs
-@@ -0,0 +1,1385 @@
+@@ -0,0 +1,1386 @@
 +//! The editor's side of mooring protocol 2 on the private port, apart from JavaScript: what
 +//! each host message does to the app and what the editor answers. `port_host` only moves these
 +//! messages across the `MessagePort`.
@@ -4150,6 +4150,7 @@ index 00000000..0b45a9e0
 +                "worksheet" => "worksheet",
 +                "calc_chain" => "calc_chain",
 +                "package" => "package",
++                "formula_cache_type" => "formula_cache_type",
 +                _ => "package_edit",
 +            };
 +            let lost = vec![(code, 1)];
@@ -11180,10 +11181,10 @@ index 561dce41..6dbdc66f 100644
      }
 diff --git a/crates/xlsx/src/package_edit.rs b/crates/xlsx/src/package_edit.rs
 new file mode 100644
-index 00000000..732c9692
+index 00000000..00f21e2b
 --- /dev/null
 +++ b/crates/xlsx/src/package_edit.rs
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,837 @@
 +//! Write cell edits into the exact OPC package from which they were made.
 +//! Nothing outside the edited cells is serialized from GridCraft's model.
 +
@@ -11211,6 +11212,7 @@ index 00000000..732c9692
 +const UNSUPPORTED: EditRefusal = EditRefusal { code: "package_edit" };
 +const PACKAGE: EditRefusal = EditRefusal { code: "package" };
 +const WORKSHEET: EditRefusal = EditRefusal { code: "worksheet" };
++const FORMULA_CACHE_TYPE: EditRefusal = EditRefusal { code: "formula_cache_type" };
 +const CALC_CHAIN: EditRefusal = EditRefusal { code: "calc_chain" };
 +const CHAIN_PART: &str = "xl/calcChain.xml";
 +const TYPES_PART: &str = "[Content_Types].xml";
@@ -11647,6 +11649,32 @@ index 00000000..732c9692
 +    Ok(output)
 +}
 +
++fn valid_scalar_formula_cache(kind: &str, value: &str) -> bool {
++    let value = value.trim();
++    match kind {
++        "n" | "" => value.bytes().all(|b| b.is_ascii_digit() || b".+-Ee".contains(&b))
++            && value.parse::<f64>().is_ok_and(f64::is_finite),
++        "str" => !value.is_empty(),
++        "b" => matches!(value, "0" | "1"),
++        _ => false,
++    }
++}
++
++/// For a verified ordinary formula, change only the serialized cache type and
++/// value. Keep the source formula, style, other attributes, and XML spacing.
++fn retype_formula_cache(row: &[u8], cell: Range<usize>, kind: Range<usize>, cache: Range<usize>, has_explicit_type: bool, ty: &str, value: &str) -> Vec<u8> {
++    let mut output = row[cell.start..kind.start].to_vec();
++    if !has_explicit_type {
++        output.extend_from_slice(format!(" t=\"{ty}\"").as_bytes());
++    } else {
++        output.extend_from_slice(ty.as_bytes());
++    }
++    output.extend_from_slice(&row[kind.end..cache.start]);
++    output.extend_from_slice(value.as_bytes());
++    output.extend_from_slice(&row[cache.end..cell.end]);
++    output
++}
++
 +fn cell_xml(at: CellRef, old: Option<&Cell>, new: Option<&Cell>, source: Option<Element<'_>>, row: &[u8]) -> Result<Vec<u8>> {
 +    let style = |cell: Option<&Cell>| cell.map_or(StyleId::DEFAULT, |cell| cell.style);
 +    if style(old) != style(new) || old.is_some_and(|c| c.py.is_some()) || new.is_some_and(|c| c.py.is_some()) {
@@ -11658,11 +11686,23 @@ index 00000000..732c9692
 +    let mut style_attr = String::new();
 +    let mut old_type = String::new();
 +    let mut original_formula = None;
-+    if let Some(source) = source {
++    let mut original_cache = None;
++    let mut type_value = None;
++    let mut has_inline = false;
++    if let Some(source) = &source {
 +        for attr in source.start.attributes() {
 +            let attr = attr.map_err(|_| WORKSHEET)?;
 +            if !matches!(attr.key.as_ref(), b"r" | b"s" | b"t") {
 +                return Err(UNSUPPORTED);
++            }
++            if attr.key.as_ref() == b"t" {
++                let std::borrow::Cow::Borrowed(value) = attr.value else { return Err(WORKSHEET) };
++                let start = (value.as_ptr() as usize).checked_sub(row.as_ptr() as usize).ok_or(WORKSHEET)?;
++                let span = start..start + value.len();
++                if row.get(span.clone()) != Some(value) {
++                    return Err(WORKSHEET);
++                }
++                type_value = Some(span);
 +            }
 +        }
 +        style_attr = attr(&source.start, b"s")?.unwrap_or_default();
@@ -11672,8 +11712,8 @@ index 00000000..732c9692
 +        {
 +            return Err(UNSUPPORTED);
 +        }
-+        if let Some(body) = source.body {
-+            let cell = &row[body];
++        if let Some(body) = &source.body {
++            let cell = &row[body.clone()];
 +            let mut seen = HashSet::new();
 +            let mut end = 0;
 +            elements(cell, |el| {
@@ -11694,7 +11734,11 @@ index 00000000..732c9692
 +                if tag.as_ref() != b"is" && el.body.as_ref().is_some_and(|span| cell[span.clone()].contains(&b'<')) {
 +                    return Err(UNSUPPORTED);
 +                }
++                if tag.as_ref() == b"v" && original_formula.is_some() {
++                    original_cache = el.body.as_ref().map(|span| body.start + span.start..body.start + span.end);
++                }
 +                if tag.as_ref() == b"is" {
++                    has_inline = true;
 +                    let inner = &cell[el.body.ok_or(WORKSHEET)?];
 +                    let mut text_end = 0;
 +                    elements(inner, |text| {
@@ -11728,6 +11772,7 @@ index 00000000..732c9692
 +    {
 +        return Err(UNSUPPORTED);
 +    }
++    let unchanged_formula = old_formula.is_some() && same_formula(old_formula, new_formula);
 +    let value = new.map_or(&Value::Empty, |cell| &cell.value);
 +    let (ty, value_xml) = match value {
 +        Value::Empty if new_formula.is_none() => ("", String::new()),
@@ -11736,11 +11781,34 @@ index 00000000..732c9692
 +        Value::Text(s) => ("inlineStr", format!("<is><t xml:space=\"preserve\">{}</t></is>", esc(&encode_xstring(s)))),
 +        Value::Bool(b) => ("b", format!("<v>{}</v>", u8::from(*b))),
 +        Value::Error(e) => ("e", format!("<v>{}</v>", esc(&e.to_string()))),
++        _ if unchanged_formula => return Err(FORMULA_CACHE_TYPE),
 +        _ => return Err(UNSUPPORTED),
 +    };
-+    let unchanged_formula = old_formula.is_some() && same_formula(old_formula, new_formula);
-+    if unchanged_formula && (ty != if old_type.is_empty() { "n" } else { &old_type } || ty == "e" || value_xml == "<v></v>") {
-+        return Err(UNSUPPORTED);
++    if unchanged_formula {
++        if ty == "e" || value_xml == "<v></v>" {
++            return Err(FORMULA_CACHE_TYPE);
++        }
++        if ty != if old_type.is_empty() { "n" } else { &old_type } {
++            let source = source.as_ref().ok_or(FORMULA_CACHE_TYPE)?;
++            let cache = original_cache.filter(|_| !has_inline).ok_or(FORMULA_CACHE_TYPE)?;
++            let old_value = std::str::from_utf8(&row[cache.clone()]).map_err(|_| FORMULA_CACHE_TYPE)?;
++            let old_value = quick_xml::escape::unescape(old_value).map_err(|_| FORMULA_CACHE_TYPE)?;
++            let payload = value_xml.strip_prefix("<v>").and_then(|xml| xml.strip_suffix("</v>")).ok_or(FORMULA_CACHE_TYPE)?;
++            if !valid_scalar_formula_cache(&old_type, &old_value)
++                || !valid_scalar_formula_cache(ty, payload)
++                || old_type.is_empty() && type_value.is_some()
++                || old_formula.is_some_and(|f| f.expr.is_none())
++            {
++                return Err(FORMULA_CACHE_TYPE);
++            }
++            let header = source.body.as_ref().ok_or(FORMULA_CACHE_TYPE)?.start - 1;
++            let has_explicit_type = type_value.is_some();
++            let kind = type_value.unwrap_or(header..header);
++            if kind.start < source.whole.start || kind.end > header || header > cache.start {
++                return Err(FORMULA_CACHE_TYPE);
++            }
++            return Ok(retype_formula_cache(row, source.whole.clone(), kind, cache, has_explicit_type, ty, payload));
++        }
 +    }
 +    let style_attr = if style_attr.is_empty() { String::new() } else { format!(" s=\"{}\"", esc_attr(&style_attr)) };
 +    let ty = if ty.is_empty() || ty == "n" && old_type.is_empty() { String::new() } else { format!(" t=\"{ty}\"") };
@@ -11900,6 +11968,46 @@ index 00000000..732c9692
 +            assert_eq!(reopened.sheet(1).unwrap().value(b), Value::from(6.0));
 +            assert_eq!(reopened.sheet(1).unwrap().cells.get(b).unwrap().formula.as_ref().unwrap().text, "Data!C1*3");
 +        }
++    }
++
++    #[test]
++    fn ordinary_formula_cache_retypes_without_touching_surrounding_xml() {
++        let (book, _) = crate::read_xlsx(&package(false, false)).unwrap();
++        let address = CellRef::new(0, 1);
++        let old = book.sheet(1).unwrap().cells.get(address).unwrap().clone();
++        let render = |raw: &str, cell: &Cell| {
++            let mut value = None;
++            elements(raw.as_bytes(), |source| {
++                value = Some(cell_xml(address, Some(&old), Some(cell), Some(source), raw.as_bytes())?);
++                Ok(())
++            })?;
++            value.ok_or(WORKSHEET)
++        };
++        for (old_kind, old_cache, new_cache, new_attr, payload) in [
++            (" t='str'", "2", Value::Number(2.0), " t='n'", "2"),
++            ("", "2", Value::text("2"), " t=\"str\"", "2"),
++            (" t='n'", "1", Value::Bool(true), " t='b'", "1"),
++            (" t='b'", "1", Value::Number(2.0), " t='n'", "2"),
++        ] {
++            let source = format!("<c r='B1' s='0'{old_kind}> <f>Data!C1*3</f> <v>{old_cache}</v> </c>");
++            let mut edited = old.clone();
++            edited.value = new_cache;
++            let result = render(&source, &edited).unwrap();
++            let expected = format!("<c r='B1' s='0'{new_attr}> <f>Data!C1*3</f> <v>{payload}</v> </c>");
++            assert_eq!(result, expected.as_bytes());
++        }
++
++        let mut edited = old.clone();
++        edited.value = Value::Number(2.0);
++        for source in [
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>#VALUE!</v></c>",
++            "<c r='B1' t='b'><f>Data!C1*3</f><v>2</v></c>",
++            "<c r='B1' t='str'><f>Data!C1*3</f><v/></c>",
++        ] {
++            assert_eq!(render(source, &edited).unwrap_err().code, "formula_cache_type", "{source}");
++        }
++        assert_eq!(render("<c r='B1' t='str' cm='1'><f>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
++        assert_eq!(render("<c r='B1' t='str'><f t='shared' si='0'>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
 +    }
 +
 +    #[test]
