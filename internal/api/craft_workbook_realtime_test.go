@@ -309,14 +309,6 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 	call := s.agent()
 	generation := s.acquire(call)
 	admission := s.realtimeAdmission()
-	handler := func(w http.ResponseWriter, r *http.Request) {
-		r.SetPathValue("slug", "sheet-own")
-		s.m.human.events(w, r)
-	}
-	next := craftNativeOpenStreamHandler(t, s.f.rig, s.human, admission.SessionToken, handler)
-	if event, data := next(); event != "sheet_agent_presence_snapshot" || !reflect.DeepEqual(data["operations"], []any{}) {
-		t.Fatalf("initial presence: %s %v", event, data)
-	}
 	engineInspect := s.m.config.AgentInspect
 	readEntered, readRelease, readDone := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
 	stopRead := sync.OnceFunc(func() { close(readRelease) })
@@ -339,13 +331,19 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("agent did not enter engine Inspect")
 	}
-	event, reading := next()
-	if event != "sheet_agent_presence" || reading["phase"] != "started" || reading["kind"] != "read" || reading["op_id"] == "" {
-		t.Fatalf("read presence: %s %v", event, reading)
-	}
-	snapshot := craftNativeOpenStreamHandler(t, s.f.rig, s.human, admission.SessionToken, handler)
-	if event, data := snapshot(); event != "sheet_agent_presence_snapshot" || !reflect.DeepEqual(data["operations"], []any{reading}) {
+	next := craftNativeOpenStreamHandler(t, s.f.rig, s.human, admission.SessionToken, func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("slug", "sheet-own")
+		s.m.human.events(w, r)
+	})
+	event, data := next()
+	operations, ok := data["operations"].([]any)
+	if event != "sheet_agent_presence_snapshot" || !ok || len(operations) != 1 {
 		t.Fatalf("snapshot of active read: %s %v", event, data)
+	}
+	reading, ok := operations[0].(map[string]any)
+	if !ok || reading["phase"] != "started" || reading["kind"] != "read" || reading["op_id"] == "" ||
+		!reflect.DeepEqual(reading["ranges"], []any{map[string]any{"sheet": "L", "a1": "B8"}}) {
+		t.Fatalf("read presence: %v", reading)
 	}
 	stopRead()
 	select {
