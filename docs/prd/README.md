@@ -104,6 +104,7 @@ Start with the [memory guide](../guides/agent-memory.mdx); [restricted context](
 | [agent-memory-on-wake.md](agent-memory-on-wake.md) | Recall at agent wake and its surrounding memory design. |
 | [memory-retrieval-layer.md](memory-retrieval-layer.md) | Retrieval/storage design and implementation choices; private corpora and benchmark research are excluded. |
 | [crewship-guide.md](crewship-guide.md) | Persistent product-specialist design and the scope of its implemented foundation. |
+| [default-crewship-craft-skill.md](default-crewship-craft-skill.md) | Proposed default skill assignment and safe workflow for attached Excel workbooks. |
 | [conversational-onboarding.md](conversational-onboarding.md) | Original conversational onboarding design; its header is historical. |
 
 ## Storage and recovery
