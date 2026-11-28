@@ -309,8 +309,8 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 // its write path. Another workbook package can still serve a preview.
 func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 	return c.Application == craftapps.Sheet && c.DocumentFormat == craftassets.DocumentFormatWorkbook &&
-		c.Engine.SHA256 == "33052c82d83e42f7bd51892d01535863d3f1aad3ccc339e2da6d49d6eb153a70" &&
-		c.Editor.Digest == "a97823bef84bfb3bf2633b736e7a9226511a06747fb0c2fce96b16d912bdfcb7"
+		c.Engine.SHA256 == "9bdfd31575304e0ce9aac2c809449ed755621bea109cf155f526741d6d240f3b" &&
+		c.Editor.Digest == "ed76427dd789894bd7401094508edd5bfbe33dd17c12596b7f6df69f5ccae5d2"
 }
 
 // installer is CraftNativeHTTPConfig.Install: archive nil downloads the
