@@ -32,14 +32,17 @@ func covSkillsContainer(listings map[string]string, failRM, failWrites, failLS b
 			}
 			return covResult("ls", out.String()), nil
 		}
+		if strings.Contains(script, "base64 -d >") {
+			if failWrites {
+				return nil, errors.New("write broken")
+			}
+			return nil, nil
+		}
 		if strings.Contains(script, "rm -rf ") || strings.Contains(script, "rm -f ") {
 			if failRM {
 				return nil, errors.New("rm broken")
 			}
 			return nil, nil
-		}
-		if strings.Contains(script, "base64 -d >") && failWrites {
-			return nil, errors.New("write broken")
 		}
 		return nil, nil
 	}}
@@ -66,7 +69,8 @@ func covListedRoots(script string) []string {
 func covRMCommands(c *covContainer) []string {
 	var out []string
 	for _, call := range c.snapshotCalls() {
-		if script := covScript(call); strings.Contains(script, "rm -rf ") || strings.Contains(script, "rm -f ") {
+		if script := covScript(call); !strings.Contains(script, "base64 -d >") &&
+			(strings.Contains(script, "rm -rf ") || strings.Contains(script, "rm -f ")) {
 			out = append(out, script)
 		}
 	}
@@ -121,7 +125,7 @@ func TestPruneStaleSkillFolders_ListsEveryRootInOneExec(t *testing.T) {
 	for _, call := range c.snapshotCalls() {
 		if len(call.Cmd) == 3 && strings.Contains(call.Cmd[2], "ls -1 ") {
 			listings++
-			for _, want := range append(append([]string{}, roots...), ".cursor/rules") {
+			for _, want := range append(append([]string{}, roots...), cursorRules, cursorSkillIndex, cursorSkillPending) {
 				if !strings.Contains(call.Cmd[2], "'"+want+"'") {
 					t.Errorf("the single listing exec does not cover %q: %q", want, call.Cmd[2])
 				}

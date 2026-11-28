@@ -23,9 +23,11 @@ import (
 var safeSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 
 const (
-	cursorRules      = ".cursor/rules"
-	cursorSkillIndex = ".cursor/.crewship-skill-rules"
-	cursorRuleDirs   = "[ ! -L '.cursor' ] && [ ! -L '" + cursorRules + "' ] && [ ! -L '" + cursorSkillIndex + "' ]"
+	cursorRules        = ".cursor/rules"
+	cursorSkillIndex   = ".cursor/.crewship-skill-rules"
+	cursorSkillPending = cursorSkillIndex + "/.pending"
+	cursorRuleDirs     = "[ ! -L '.cursor' ] && [ ! -L '" + cursorRules + "' ] && [ ! -L '" +
+		cursorSkillIndex + "' ] && [ ! -L '" + cursorSkillPending + "' ]"
 )
 
 // writeAgentSkills materialises every installed skill into the per-CLI
@@ -145,10 +147,15 @@ func writeAgentSkills(
 	return nil
 }
 
-// The index records the last body Crewship wrote at each rule path. A change
-// to that body transfers ownership to the user. Older containers have no
-// index, but the previous writer put identical bytes in the skill mirrors.
-func cursorSkillOwnership(rule, index, slug string, folderRoots []string) string {
+func cursorSkillMatches(rule, body string) string {
+	return fmt.Sprintf("[ -f '%s' ] && [ ! -L '%s' ] && cmp -s '%s' '%s'", body, body, rule, body)
+}
+
+// The current and pending snapshots both prove ownership across a stopped
+// write. Older containers can use the identical bytes in their skill mirrors.
+func cursorSkillOwnership(rule, slug string, folderRoots []string) string {
+	index := path.Join(cursorSkillIndex, slug)
+	pending := path.Join(cursorSkillPending, slug)
 	legacy := make([]string, 0, len(folderRoots))
 	for _, root := range folderRoots {
 		mirrorDir := path.Join(root, slug)
@@ -157,7 +164,7 @@ func cursorSkillOwnership(rule, index, slug string, folderRoots []string) string
 			"[ ! -L '%s' ] && [ -f '%s' ] && [ ! -L '%s' ] && cmp -s '%s' '%s'",
 			mirrorDir, mirror, mirror, rule, mirror))
 	}
-	check := fmt.Sprintf("[ -f '%s' ] && [ ! -L '%s' ] && cmp -s '%s' '%s'", index, index, rule, index)
+	check := "{ " + cursorSkillMatches(rule, index) + "; } || { " + cursorSkillMatches(rule, pending) + "; }"
 	if len(legacy) > 0 {
 		check += fmt.Sprintf(" || { [ ! -e '%s' ] && [ ! -L '%s' ] && { { %s; }; }; }",
 			index, index, strings.Join(legacy, "; } || { "))
@@ -170,13 +177,33 @@ func writeCursorSkillRule(ctx context.Context, container provider.ContainerProvi
 ) error {
 	rule := path.Join(cursorRules, skill.Slug+".mdc")
 	index := path.Join(cursorSkillIndex, skill.Slug)
+	pending := path.Join(cursorSkillPending, skill.Slug)
 	encoded := base64.StdEncoding.EncodeToString([]byte(skill.Content))
-	script := fmt.Sprintf(
-		"if %s && { { [ ! -e '%s' ] && [ ! -L '%s' ]; } || { %s; }; }; then "+
-			"[ ! -L '%s' ] && mkdir -p '%s' '%s' && "+
-			"echo %s | base64 -d > '%s' && chmod 644 '%s' && cp '%s' '%s'; fi",
-		cursorRuleDirs, rule, rule, cursorSkillOwnership(rule, index, skill.Slug, folderRoots),
-		index, cursorRules, cursorSkillIndex, encoded, rule, rule, rule, index)
+	// Preserve the prior snapshot until the replacement is on disk. If an
+	// earlier write already installed its pending rule, finalize that snapshot
+	// before staging another body so it survives a second interruption.
+	script := fmt.Sprintf(`rule='%s'
+index='%s'
+pending='%s'
+if %s && { { [ ! -e "$rule" ] && [ ! -L "$rule" ]; } || { %s; }; }; then
+	(
+		[ ! -L "$index" ] && [ ! -d "$index" ] &&
+		[ ! -L "$pending" ] && [ ! -d "$pending" ] &&
+		mkdir -p '%s' '%s' || exit 1
+		if %s; then
+			mv -f "$pending" "$index" || exit 1
+		fi
+		stage='' candidate=''
+		trap 'rm -f "$stage" "$candidate"' 0
+		stage=$(mktemp '%s/.body.XXXXXXXX') &&
+		candidate=$(mktemp '%s/.crewship-rule.XXXXXXXX') &&
+		printf '%%s' '%s' | base64 -d > "$stage" &&
+		cp "$stage" "$candidate" && chmod 644 "$candidate" &&
+		mv -f "$stage" "$pending" && mv -f "$candidate" "$rule" &&
+		mv -f "$pending" "$index"
+	)
+fi`, rule, index, pending, cursorRuleDirs, cursorSkillOwnership(rule, skill.Slug, folderRoots),
+		cursorRules, cursorSkillPending, cursorSkillMatches(rule, pending), cursorSkillPending, cursorRules, encoded)
 	return runOrBatch(ctx, container, "file:"+rule, provider.ExecConfig{
 		ContainerID: containerID, Cmd: []string{"sh", "-c", script}, WorkingDir: workDir, User: "1001:1001",
 	})
@@ -206,9 +233,9 @@ func pruneStaleSkillFolders(
 ) {
 	// Cursor rules are flat .mdc files, not folders, so they are listed with
 	// the rest but filtered differently below.
-	roots := make([]string, 0, len(folderRoots)+2)
+	roots := make([]string, 0, len(folderRoots)+3)
 	roots = append(roots, folderRoots...)
-	roots = append(roots, cursorRules, cursorSkillIndex)
+	roots = append(roots, cursorRules, cursorSkillIndex, cursorSkillPending)
 
 	var lsScript strings.Builder
 	for _, root := range roots {
@@ -239,9 +266,11 @@ func pruneStaleSkillFolders(
 		}
 	}
 	indexed := make(map[string]bool)
-	for _, slug := range byRoot[cursorSkillIndex] {
-		if _, live := keep[slug]; safeSlugRe.MatchString(slug) && !live {
-			indexed[slug] = true
+	for _, root := range []string{cursorSkillIndex, cursorSkillPending} {
+		for _, slug := range byRoot[root] {
+			if _, live := keep[slug]; safeSlugRe.MatchString(slug) && !live {
+				indexed[slug] = true
+			}
 		}
 	}
 	var prune []string
@@ -260,12 +289,11 @@ func pruneStaleSkillFolders(
 			continue
 		}
 		rule := path.Join(cursorRules, name)
-		index := path.Join(cursorSkillIndex, slug)
 		prune = append(prune, fmt.Sprintf("if %s; then rm -f '%s'; fi",
-			cursorSkillOwnership(rule, index, slug, mirrors[slug]), rule))
+			cursorSkillOwnership(rule, slug, mirrors[slug]), rule))
 	}
 	for slug := range indexed {
-		prune = append(prune, fmt.Sprintf("rm -f '%s'", path.Join(cursorSkillIndex, slug)))
+		prune = append(prune, fmt.Sprintf("rm -f '%s' '%s'", path.Join(cursorSkillIndex, slug), path.Join(cursorSkillPending, slug)))
 	}
 	if len(prune) > 0 {
 		prune = []string{"if " + cursorRuleDirs + "; then " + strings.Join(prune, " && ") + "; fi"}
