@@ -250,17 +250,25 @@ func TestSheetITAgentWriteWithoutItsSheetIsInvalid(t *testing.T) {
 // The engine reports that saving the change would lose parts of the workbook: the agent is told
 // fidelity_loss, nothing is stored and no operations row is written.
 func TestSheetITAgentChangeWithAFidelityLossStoresNothing(t *testing.T) {
-	s := newSheetITScenario(t)
-	s.wb.loss = &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "pivot_fields", Count: 2}}}
-	s.send("Mark item 7 done", true)
-	call := s.agent()
-	generation := s.acquire(call)
-	text, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{"generation": generation, "base_version": "1", "request_id": "sit-loss", "commands": sitCommands(sitCmd("cell.set", map[string]any{"sheet": "L", "cell": "B8", "input": "done"}))})
-	if !refused || !strings.Contains(text, "fidelity_loss") {
-		t.Errorf("a fidelity loss reached the agent as: refused=%v %s", refused, text)
-	}
-	if s.head() != 1 || len(s.opsRows()) != 0 {
-		t.Fatalf("a lossy change was stored: head %d, ops %+v", s.head(), s.opsRows())
+	for _, part := range []craftsession.FidelityPart{
+		{Code: "pivot_fields", Count: 2},
+		{Code: "package_edit", Count: 1, Part: "worksheet", Element: "formula", Check: "invalid_shared_group"},
+	} {
+		t.Run(part.Code, func(t *testing.T) {
+			s := newSheetITScenario(t)
+			s.wb.loss = &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{part}}
+			s.send("Mark item 7 done", true)
+			call := s.agent()
+			generation := s.acquire(call)
+			text, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{"generation": generation, "base_version": "1", "request_id": "sit-loss", "commands": sitCommands(sitCmd("cell.set", map[string]any{"sheet": "L", "cell": "B8", "input": "done"}))})
+			if !refused || !strings.Contains(text, "fidelity_loss") || !strings.Contains(text, part.Code) ||
+				(part.Check != "" && !strings.Contains(text, part.Check)) {
+				t.Errorf("a fidelity loss reached the agent as: refused=%v %s", refused, text)
+			}
+			if s.head() != 1 || len(s.opsRows()) != 0 {
+				t.Fatalf("a lossy change was stored: head %d, ops %+v", s.head(), s.opsRows())
+			}
+		})
 	}
 }
 

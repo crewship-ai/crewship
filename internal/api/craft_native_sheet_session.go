@@ -299,7 +299,14 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 			if part.Code == "calc_chain" {
 				name = craftCalcChainPart
 			}
-			slog.WarnContext(ctx, "craft workbook writer refused", "part", name, "code", part.Code, "count", part.Count)
+			if part.Part != "" {
+				name = part.Part
+			}
+			fields := []slog.Attr{slog.String("part", name), slog.String("code", part.Code), slog.Int("count", part.Count)}
+			if part.Check != "" {
+				fields = append(fields, slog.String("element", part.Element), slog.String("check", part.Check))
+			}
+			slog.LogAttrs(ctx, slog.LevelWarn, "craft workbook writer refused", fields...)
 		}
 		// Nothing was saved; the session still holds the change, so it is not reused.
 		a.engine.Discard(session)

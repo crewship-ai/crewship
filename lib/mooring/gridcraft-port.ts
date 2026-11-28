@@ -18,14 +18,15 @@ export const GRIDCRAFT_SAVE_FAILURES = ["conflict", "too_large", "forbidden", "f
 export type GridcraftSaveFailure = (typeof GRIDCRAFT_SAVE_FAILURES)[number]
 export type GridcraftFormat = "xlsx" | "xlsm"
 export interface GridcraftWarning { code: string; count: number }
+export interface GridcraftFidelityPart extends GridcraftWarning { part?: string; element?: string; check?: string }
 export interface GridcraftOpened { document: string; revision: string; format: GridcraftFormat; calculated: boolean; warnings: GridcraftWarning[] }
 export interface GridcraftSavedFile { requestId: string; document: string; revision: string; name: string; format: GridcraftFormat; bytes: Uint8Array; source: "host" | "editor"; /** The cells the person changed since the saved version, or unknown; absent when the editor does not say. */ touched?: SheetTouched }
 /** The editor would not write the file: fidelity_loss names what it would drop, by part and count (no content). */
 export class GridcraftSaveRefused extends Error {
   /** `bytes`: with fidelity_loss, the file as it would be written. Only for a local draft, never a save. */
-  constructor(readonly code: string, readonly parts: GridcraftWarning[], readonly bytes?: Uint8Array) { super(code); this.name = "GridcraftSaveRefused" }
+  constructor(readonly code: string, readonly parts: GridcraftFidelityPart[], readonly bytes?: Uint8Array) { super(code); this.name = "GridcraftSaveRefused" }
 }
-export interface GridcraftSaveRefusal { requestId: string; revision: string; code: string; parts: GridcraftWarning[]; bytes?: Uint8Array }
+export interface GridcraftSaveRefusal { requestId: string; revision: string; code: string; parts: GridcraftFidelityPart[]; bytes?: Uint8Array }
 export interface GridcraftPortOptions {
   bundle: string
   frame: CapabilityWindow
@@ -90,19 +91,53 @@ function executeConflicts(value: unknown, addressesOnly: boolean): NativeExecute
   return out
 }
 const MAX_REFUSED_PARTS = 32
+const writerFidelityDetails = new Set([
+  "formula_cache_type/worksheet/formula_cache/cache_kind_compatible",
+  "package_edit/content_types/override/workbook_format",
+  "package_edit/workbook/workbook/non_cell_change",
+  "package_edit/worksheet/worksheet/non_cell_change",
+  "package_edit/worksheet/cell/style_changed",
+  "package_edit/worksheet/cell/python_cell",
+  "package_edit/worksheet/cell/unsupported_attribute",
+  "package_edit/worksheet/cell/invalid_cell_type",
+  "package_edit/worksheet/cell/invalid_style",
+  "package_edit/worksheet/cell/unexpected_content",
+  "package_edit/worksheet/cell/unsupported_child",
+  "package_edit/worksheet/cell/nested_content",
+  "package_edit/worksheet/formula/unsupported_attributes",
+  "package_edit/worksheet/formula/unsupported_formula_kind",
+  "package_edit/worksheet/formula/model_xml_mismatch",
+  "package_edit/worksheet/value/unsupported_attributes",
+  "package_edit/worksheet/value/unsupported_value_kind",
+  "package_edit/worksheet/inline_string/unsupported_attributes",
+  "package_edit/worksheet/inline_string/unsupported_structure",
+  "package_edit/worksheet/formula/invalid_shared_group",
+  "package_edit/worksheet/formula/shared_formula_changed",
+])
+function refusalPart(value: unknown): GridcraftFidelityPart | null {
+  if (!record(value) || !code(value.code) || typeof value.count !== "number" || !Number.isSafeInteger(value.count) || value.count < 1) return null
+  const basic = { code: value.code, count: value.count }
+  if (exact(value, ["code", "count"])) return basic
+  if (!exact(value, ["code", "count", "part", "element", "check"])) return null
+  const { part, element, check } = value
+  if (!code(part) || !code(element) || !code(check) || !writerFidelityDetails.has([value.code, part, element, check].join("/"))) return basic
+  return { ...basic, part, element, check }
+}
 /** An error reply to a save-request: any contract code, and for fidelity_loss the parts it would drop. */
-function saveRefusal(value: Record<string, unknown>): { code: string; parts: GridcraftWarning[]; bytes?: Uint8Array } | null {
+function saveRefusal(value: Record<string, unknown>): { code: string; parts: GridcraftFidelityPart[]; bytes?: Uint8Array } | null {
   if (failure(value)) return { code: value.code as string, parts: [] }
   const parts = value.parts, withFile = "bytes" in value
   // The refusal may carry the file as it would be written, for a local draft only.
   const bytes = withFile ? fileBytes(value.bytes) : undefined
   if (withFile && !bytes) return null
-  if (!exact(value, ["type", "requestId", "code", "error", "parts", ...(withFile ? ["bytes"] : [])]) || value.code !== "fidelity_loss" || !errorText(value.error) || !Array.isArray(parts) || parts.length < 1 || parts.length > MAX_REFUSED_PARTS
-    || !parts.every(p => record(p) && (exact(p, ["code", "count"]) ||
-      (exact(p, ["code", "count", "part", "element", "check"]) || exact(p, ["code", "count", "part", "element", "check", "source"])) &&
-      code(p.part) && code(p.element) && code(p.check) && (!("source" in p) || p.source === "writer")) &&
-      code(p.code) && Number.isSafeInteger(p.count) && (p.count as number) > 0)) return null
-  return { code: "fidelity_loss", parts: parts.map(p => ({ code: p.code as string, count: p.count as number })), ...(bytes ? { bytes } : {}) }
+  if (!exact(value, ["type", "requestId", "code", "error", "parts", ...(withFile ? ["bytes"] : [])]) || value.code !== "fidelity_loss" || !errorText(value.error) || !Array.isArray(parts) || parts.length < 1 || parts.length > MAX_REFUSED_PARTS) return null
+  const details: GridcraftFidelityPart[] = []
+  for (const value of parts) {
+    const part = refusalPart(value)
+    if (!part) return null
+    details.push(part)
+  }
+  return { code: "fidelity_loss", parts: details, ...(bytes ? { bytes } : {}) }
 }
 const fileBytes = (value: unknown): Uint8Array | null => value instanceof ArrayBuffer && value.byteLength > 0 && value.byteLength <= GRIDCRAFT_MAX_FILE_BYTES ? new Uint8Array(value) : null
 const deadline = (ms: number) => Number.isFinite(ms) && ms >= 1 && ms <= MAX_DEADLINE_MS

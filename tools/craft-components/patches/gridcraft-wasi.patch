@@ -2594,10 +2594,10 @@ index 00000000..55f4931c
 +}
 diff --git a/apps/gridcraft-web/src/port_host.rs b/apps/gridcraft-web/src/port_host.rs
 new file mode 100644
-index 00000000..0a58126e
+index 00000000..5edac9ef
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_host.rs
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,401 @@
 +//! `?host=port&parent_origin=<canonical HTTP(S) origin>`: a sandboxed, opaque editor frame
 +//! bound to its embedding page over one private `MessagePort` (mooring protocol 2).
 +//!
@@ -2876,6 +2876,10 @@ index 00000000..0a58126e
 +                    }
 +                    array.into()
 +                }
++                Value::FidelityParts(parts) => match js_sys::JSON::parse(&serde_json::Value::Array(parts.clone()).to_string()) {
++                    Ok(value) => value,
++                    Err(_) => return,
++                },
 +                Value::Addresses(list) => {
 +                    let array = js_sys::Array::new();
 +                    for at in list {
@@ -3701,10 +3705,10 @@ index 00000000..76e48a04
 +}
 diff --git a/apps/gridcraft-web/src/port_session.rs b/apps/gridcraft-web/src/port_session.rs
 new file mode 100644
-index 00000000..ccfa086e
+index 00000000..a4425414
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_session.rs
-@@ -0,0 +1,1386 @@
+@@ -0,0 +1,1384 @@
 +//! The editor's side of mooring protocol 2 on the private port, apart from JavaScript: what
 +//! each host message does to the app and what the editor answers. `port_host` only moves these
 +//! messages across the `MessagePort`.
@@ -3734,8 +3738,10 @@ index 00000000..ccfa086e
 +    Bool(bool),
 +    Num(f64),
 +    Bytes(Vec<u8>),
-+    /// `[{code, count}]`: an open's warnings, a refused save's lost parts.
++    /// `[{code, count}]`: an open's warnings.
 +    Warnings(Vec<(&'static str, u64)>),
++    /// The engine's refusal parts with optional writer details.
++    FidelityParts(Vec<serde_json::Value>),
 +    /// `[{sheet, cell, agent, kept}]`: a replay's conflicts (cell content: for the host's card).
 +    Conflicts(Vec<crate::native_execute::Conflict>),
 +    ConflictAddresses(Vec<crate::realtime::ConflictAddress>),
@@ -4143,17 +4149,8 @@ index 00000000..ccfa086e
 +        if announce {
 +            out.push(Out::new("save-request", vec![("requestId", s(request_id)), ("document", s(&document)), ("revision", s(&revision))]));
 +        }
-+        if let Some(code) = encoded.get("parts").and_then(|parts| parts.get(0)).and_then(|part| part.get("code")).and_then(|code| code.as_str()) {
-+            let code = match code {
-+                "xml_signatures" => "xml_signatures",
-+                "vba_signature" => "vba_signature",
-+                "worksheet" => "worksheet",
-+                "calc_chain" => "calc_chain",
-+                "package" => "package",
-+                "formula_cache_type" => "formula_cache_type",
-+                _ => "package_edit",
-+            };
-+            let lost = vec![(code, 1)];
++        if let Some(parts) = encoded.get("parts").and_then(|parts| parts.as_array()).filter(|parts| !parts.is_empty()) {
++            let lost = parts.clone();
 +            if let Some(b) = self.bound.as_mut() {
 +                b.refused = Some(Refused { revision, parts: lost.clone() });
 +            }
@@ -4412,15 +4409,15 @@ index 00000000..ccfa086e
 +struct Refused {
 +    revision: String,
 +    /// What it would have lost.
-+    parts: Vec<(&'static str, u64)>,
++    parts: Vec<serde_json::Value>,
 +}
 +
 +/// The document stays dirty when a save cannot preserve its original package.
-+fn fidelity_loss(request_id: &str, parts: Vec<(&'static str, u64)>) -> Out {
-+    let signed = parts.iter().any(|(code, _)| matches!(*code, "xml_signatures" | "vba_signature"));
++fn fidelity_loss(request_id: &str, parts: Vec<serde_json::Value>) -> Out {
++    let signed = parts.iter().any(|part| matches!(part.get("code").and_then(|code| code.as_str()), Some("xml_signatures" | "vba_signature")));
 +    let reason = if signed { "This signed workbook cannot be changed." } else { "The workbook package cannot preserve this change." };
 +    let mut out = Out::error("save", request_id, "fidelity_loss", reason);
-+    out.fields.push(("parts", Value::Warnings(parts)));
++    out.fields.push(("parts", Value::FidelityParts(parts)));
 +    out
 +}
 +
@@ -4556,7 +4553,12 @@ index 00000000..ccfa086e
 +
 +        let refused = save_now(&mut port, &mut app, "s1");
 +        assert_eq!(refused.get("code"), Some(&s("fidelity_loss")), "{refused:?}");
-+        assert_eq!(refused.get("parts"), Some(&Value::Warnings(vec![("package_edit", 1)])));
++        assert_eq!(
++            refused.get("parts"),
++            Some(&Value::FidelityParts(vec![serde_json::json!({
++                "code": "package_edit", "count": 1, "part": "worksheet", "element": "worksheet", "check": "non_cell_change",
++            })]))
++        );
 +        assert!(refused.get("bytes").is_none());
 +        assert_eq!(port.saves.len(), 0, "a refused save holds no slot");
 +        // The host's retry of the same revision gets the same answer and file; so does the
@@ -6377,7 +6379,7 @@ index 4cd2a22b..52e46b16 100644
          d.calc.recalc_all(&mut wb);
      } else if !changed.is_empty() {
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
-index 1887b06a..9dd7f8b3 100644
+index 1887b06a..4cadd0d1 100644
 --- a/crates/engine/src/cmd/file.rs
 +++ b/crates/engine/src/cmd/file.rs
 @@ -8,10 +8,10 @@ use crate::{DocState, EngineError};
@@ -6503,7 +6505,7 @@ index 1887b06a..9dd7f8b3 100644
      let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
          Some(p) => p,
          None => {
-@@ -214,7 +271,45 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
+@@ -214,7 +271,53 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
      let d = s.doc()?;
      let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
      // The file name goes into a PivotChart's link to its PivotTable.
@@ -6516,7 +6518,15 @@ index 1887b06a..9dd7f8b3 100644
 +    {
 +        let bytes = match crate::package_edit::write_package_cells(&base.bytes, &base.model, &d.wb, fmt) {
 +            Ok(bytes) => bytes,
-+            Err(err) => return Ok(json!({"name": name, "format": fmt, "parts": [{"code": err.code, "count": 1}]})),
++            Err(err) => {
++                let mut part = json!({"code": err.code, "count": 1});
++                if let Some(detail) = err.detail {
++                    part["part"] = json!(detail.part);
++                    part["element"] = json!(detail.element);
++                    part["check"] = json!(detail.check);
++                }
++                return Ok(json!({"name": name, "format": fmt, "parts": [part]}));
++            }
 +        };
 +        let encoded = json!({"name": name, "format": fmt, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len(), "parts": []});
 +        if fidelity {
@@ -6549,7 +6559,7 @@ index 1887b06a..9dd7f8b3 100644
      if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
          s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
      }
-@@ -327,3 +422,58 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
+@@ -327,3 +430,58 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
      s.close_window(id);
      Ok(json!({"closed": true, "document": true}))
  }
@@ -11181,19 +11191,22 @@ index 561dce41..6dbdc66f 100644
      }
 diff --git a/crates/xlsx/src/package_edit.rs b/crates/xlsx/src/package_edit.rs
 new file mode 100644
-index 00000000..00f21e2b
+index 00000000..fb77bd5b
 --- /dev/null
 +++ b/crates/xlsx/src/package_edit.rs
-@@ -0,0 +1,837 @@
+@@ -0,0 +1,1074 @@
 +//! Write cell edits into the exact OPC package from which they were made.
 +//! Nothing outside the edited cells is serialized from GridCraft's model.
 +
-+use std::collections::{BTreeMap, HashSet};
++use std::cell::OnceCell;
++use std::cmp::Reverse;
++use std::collections::{BTreeMap, BinaryHeap, HashSet};
 +use std::io::{Cursor, Write};
 +use std::ops::Range;
 +
 +use gridcraft_core::{CellRef, RangeRef, Value};
-+use gridcraft_model::{Cell, StyleId, Workbook};
++use gridcraft_formula::{BinOp, Expr, RefKind, SheetSel};
++use gridcraft_model::{Cell, Formula, StyleId, Workbook};
 +use quick_xml::Reader;
 +use quick_xml::events::{BytesStart, Event};
 +use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -11202,18 +11215,38 @@ index 00000000..00f21e2b
 +use crate::write::NS_MAIN;
 +use crate::xml::{encode_xstring, esc, esc_attr, num};
 +
-+#[derive(Debug)]
++#[derive(Clone, Copy, Debug)]
 +pub struct EditRefusal {
 +    pub code: &'static str,
++    pub detail: Option<EditDetail>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct EditDetail {
++    pub part: &'static str,
++    pub element: &'static str,
++    pub check: &'static str,
++}
++
++impl EditRefusal {
++    const fn new(code: &'static str) -> Self {
++        Self { code, detail: None }
++    }
++
++    const fn unsupported(part: &'static str, element: &'static str, check: &'static str) -> Self {
++        Self { code: "package_edit", detail: Some(EditDetail { part, element, check }) }
++    }
 +}
 +
 +type Result<T> = std::result::Result<T, EditRefusal>;
 +
-+const UNSUPPORTED: EditRefusal = EditRefusal { code: "package_edit" };
-+const PACKAGE: EditRefusal = EditRefusal { code: "package" };
-+const WORKSHEET: EditRefusal = EditRefusal { code: "worksheet" };
-+const FORMULA_CACHE_TYPE: EditRefusal = EditRefusal { code: "formula_cache_type" };
-+const CALC_CHAIN: EditRefusal = EditRefusal { code: "calc_chain" };
++const PACKAGE: EditRefusal = EditRefusal::new("package");
++const WORKSHEET: EditRefusal = EditRefusal::new("worksheet");
++const FORMULA_CACHE_TYPE: EditRefusal = EditRefusal {
++    code: "formula_cache_type",
++    detail: Some(EditDetail { part: "worksheet", element: "formula_cache", check: "cache_kind_compatible" }),
++};
++const CALC_CHAIN: EditRefusal = EditRefusal::new("calc_chain");
 +const CHAIN_PART: &str = "xl/calcChain.xml";
 +const TYPES_PART: &str = "[Content_Types].xml";
 +const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
@@ -11228,29 +11261,29 @@ index 00000000..00f21e2b
 +    if !(macro_enabled && format == "xlsm"
 +        || !macro_enabled && format == "xlsx" && types.contains("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"))
 +    {
-+        return Err(UNSUPPORTED);
++        return Err(EditRefusal::unsupported("content_types", "override", "workbook_format"));
 +    }
 +    let mut zip = ZipArchive::new(Cursor::new(source)).map_err(|_| PACKAGE)?;
 +    let names = zip.file_names().collect::<std::result::Result<Vec<_>, _>>().map_err(|_| PACKAGE)?;
 +    if types.contains("digital-signature") || names.iter().any(|name| name.to_ascii_lowercase().starts_with("_xmlsignatures/")) {
-+        return Err(EditRefusal { code: "xml_signatures" });
++        return Err(EditRefusal::new("xml_signatures"));
 +    }
 +    if types.contains("vbaprojectsignature")
 +        || !before.vba_signatures.is_empty()
 +        || names.iter().any(|name| name.to_ascii_lowercase().starts_with("xl/vbaprojectsignature"))
 +    {
-+        return Err(EditRefusal { code: "vba_signature" });
++        return Err(EditRefusal::new("vba_signature"));
 +    }
 +
 +    let mut workbook = after.clone();
 +    workbook.sheets.clone_from(&before.sheets);
 +    workbook.active_sheet = before.active_sheet.clone();
 +    if &workbook != before || !before.structure.same(after.structure) || before.sheets.len() != after.sheets.len() {
-+        return Err(UNSUPPORTED);
++        return Err(EditRefusal::unsupported("workbook", "workbook", "non_cell_change"));
 +    }
 +
 +    let chain = names.iter().find(|name| name.eq_ignore_ascii_case(CHAIN_PART));
-+    let mut formula_changed = false;
++    let mut invalidate_chain = false;
 +    let sheets = sheet_parts(&mut package)?;
 +    let mut replacements = BTreeMap::new();
 +    for (old, new) in before.sheets.iter().zip(&after.sheets) {
@@ -11263,7 +11296,7 @@ index 00000000..00f21e2b
 +        shape.view_active = old.view_active;
 +        shape.view_top_left = old.view_top_left;
 +        if &shape != old.as_ref() {
-+            return Err(UNSUPPORTED);
++            return Err(EditRefusal::unsupported("worksheet", "worksheet", "non_cell_change"));
 +        }
 +        let mut edits = BTreeMap::new();
 +        for (at, cell) in new.cells.iter() {
@@ -11280,8 +11313,10 @@ index 00000000..00f21e2b
 +        if edits.is_empty() {
 +            continue;
 +        }
-+        formula_changed |= chain.is_some() && edits.values().any(|(old, new)| {
-+            !same_formula(old.and_then(|c| c.formula.as_deref()), new.and_then(|c| c.formula.as_deref()))
++        invalidate_chain |= chain.is_some() && edits.values().any(|(old, new)| {
++            let old = old.and_then(|cell| cell.formula.as_deref());
++            let new = new.and_then(|cell| cell.formula.as_deref());
++            !same_formula(old, new) && !same_concat_dependency(old, new)
 +        });
 +        let part = sheets.get(&(old.file_id, old.name.clone())).ok_or(WORKSHEET)?;
 +        let data = package.read(part).map_err(|_| PACKAGE)?.ok_or(WORKSHEET)?;
@@ -11294,7 +11329,7 @@ index 00000000..00f21e2b
 +        return Ok(source.to_vec());
 +    }
 +
-+    if formula_changed {
++    if invalidate_chain {
 +        if chain.is_some_and(|name| &name[..] != CHAIN_PART) {
 +            return Err(CALC_CHAIN);
 +        }
@@ -11313,7 +11348,7 @@ index 00000000..00f21e2b
 +        {
 +            return Err(PACKAGE);
 +        }
-+        if formula_changed && name == CHAIN_PART {
++        if invalidate_chain && name == CHAIN_PART {
 +            continue;
 +        }
 +        if let Some(data) = replacements.remove(&normalize(&name)) {
@@ -11405,6 +11440,18 @@ index 00000000..00f21e2b
 +    }
 +}
 +
++// Changing the leading text in a concatenation with the same local cell
++// reference cannot change the calculation chain.
++fn same_concat_dependency(old: Option<&Formula>, new: Option<&Formula>) -> bool {
++    fn dependency(formula: &Formula) -> Option<&gridcraft_formula::Reference> {
++        let Expr::Binary(BinOp::Concat, left, right) = formula.expr.as_deref()? else { return None };
++        let Expr::Ref(reference) = right.as_ref() else { return None };
++        (matches!(left.as_ref(), Expr::Text(_)) && matches!(reference.sheet, SheetSel::Current)
++            && matches!(reference.kind, RefKind::Cell(_))).then_some(reference)
++    }
++    matches!((old.and_then(dependency), new.and_then(dependency)), (Some(old), Some(new)) if old == new)
++}
++
 +fn same_cell(a: &Cell, b: &Cell) -> bool {
 +    a.style == b.style && a.value == b.value && a.py == b.py && same_formula(a.formula.as_deref(), b.formula.as_deref())
 +}
@@ -11412,14 +11459,14 @@ index 00000000..00f21e2b
 +fn sheet_parts(package: &mut Package<'_>) -> Result<BTreeMap<(u32, String), String>> {
 +    let root = package.rels("").map_err(|_| PACKAGE)?;
 +    if root.iter().any(|r| r.kind == "origin" && r.ty.contains("digital-signature")) {
-+        return Err(EditRefusal { code: "xml_signatures" });
++        return Err(EditRefusal::new("xml_signatures"));
 +    }
 +    let workbook = root.iter().find(|r| r.kind == "officeDocument" && !r.external).ok_or(PACKAGE)?;
 +    let xml = package.read_xml(&workbook.target).map_err(|_| PACKAGE)?.ok_or(PACKAGE)?;
 +    let rels = package.rels(&workbook.target).map_err(|_| PACKAGE)?;
 +    for r in rels.iter().filter(|r| r.kind == "vbaProject" && !r.external) {
 +        if package.rels(&r.target).map_err(|_| PACKAGE)?.iter().any(|r| r.kind.starts_with("vbaProjectSignature")) {
-+            return Err(EditRefusal { code: "vba_signature" });
++            return Err(EditRefusal::new("vba_signature"));
 +        }
 +    }
 +    let mut sheets = BTreeMap::new();
@@ -11553,6 +11600,7 @@ index 00000000..00f21e2b
 +    let sheet_data = sheet_data.ok_or(WORKSHEET)?;
 +    let mut written = 0;
 +    let part = &data[sheet_data.clone()];
++    let shared = SharedFormulas { sheet_data: part, members: OnceCell::new() };
 +    let mut last_row = 0;
 +    elements(part, |row| {
 +        if row.start.name().as_ref() != b"row" || attr(&row.start, b"xmlns")?.is_some() {
@@ -11576,7 +11624,7 @@ index 00000000..00f21e2b
 +            return Ok(());
 +        }
 +        let body = row.body.ok_or(WORKSHEET)?;
-+        let patched = edit_row(&part[body.clone()], row_index - 1, row_edits)?;
++        let patched = edit_row(&part[body.clone()], row_index - 1, row_edits, &shared)?;
 +        let body = absolute(sheet_data.start, body);
 +        output.extend_from_slice(&data[written..body.start]);
 +        output.extend_from_slice(&patched);
@@ -11605,7 +11653,7 @@ index 00000000..00f21e2b
 +        out.extend_from_slice(format!("<row r=\"{}\">", row + 1).as_bytes());
 +        while edits.first_key_value().is_some_and(|(at, _)| at.row == row) {
 +            let (at, (old, new)) = edits.pop_first().ok_or(WORKSHEET)?;
-+            out.extend_from_slice(&cell_xml(at, old, new, None, &[])?);
++            out.extend_from_slice(&cell_xml(at, old, new, None, &[], None)?);
 +        }
 +        out.extend_from_slice(b"</row>");
 +    }
@@ -11616,7 +11664,7 @@ index 00000000..00f21e2b
 +    base + range.start..base + range.end
 +}
 +
-+fn edit_row(data: &[u8], row: u32, mut edits: Edits<'_>) -> Result<Vec<u8>> {
++fn edit_row(data: &[u8], row: u32, mut edits: Edits<'_>, shared: &SharedFormulas<'_>) -> Result<Vec<u8>> {
 +    let mut output = Vec::with_capacity(data.len());
 +    let mut written = 0;
 +    let mut last = None;
@@ -11632,21 +11680,133 @@ index 00000000..00f21e2b
 +        output.extend_from_slice(&data[written..cell.whole.start]);
 +        while edits.first_key_value().is_some_and(|(next, _)| *next < at) {
 +            let (next, (old, new)) = edits.pop_first().ok_or(WORKSHEET)?;
-+            output.extend_from_slice(&cell_xml(next, old, new, None, data)?);
++            output.extend_from_slice(&cell_xml(next, old, new, None, data, None)?);
 +        }
 +        written = cell.whole.end;
 +        if let Some((old, new)) = edits.remove(&at) {
-+            output.extend_from_slice(&cell_xml(at, old, new, Some(cell), data)?);
++            output.extend_from_slice(&cell_xml(at, old, new, Some(cell), data, Some(shared))?);
 +        } else {
 +            output.extend_from_slice(&data[cell.whole]);
 +        }
 +        Ok(())
 +    })?;
 +    for (at, (old, new)) in edits {
-+        output.extend_from_slice(&cell_xml(at, old, new, None, data)?);
++        output.extend_from_slice(&cell_xml(at, old, new, None, data, None)?);
 +    }
 +    output.extend_from_slice(&data[written..]);
 +    Ok(output)
++}
++
++const SHARED_GROUP: EditRefusal = EditRefusal::unsupported("worksheet", "formula", "invalid_shared_group");
++
++struct SharedFormulas<'a> {
++    sheet_data: &'a [u8],
++    members: OnceCell<Result<HashSet<CellRef>>>,
++}
++
++impl SharedFormulas<'_> {
++    fn contains(&self, cell: CellRef) -> bool {
++        self.members.get_or_init(|| shared_members(self.sheet_data)).as_ref().is_ok_and(|members| members.contains(&cell))
++    }
++}
++
++#[derive(Default)]
++struct SharedGroup {
++    master: Option<RangeRef>,
++    members: HashSet<CellRef>,
++}
++
++fn shared_members(sheet_data: &[u8]) -> Result<HashSet<CellRef>> {
++    let mut groups = BTreeMap::<u32, SharedGroup>::new();
++    let mut last_row = 0;
++    elements(sheet_data, |row| {
++        let row_index = attr(&row.start, b"r")?.and_then(|r| r.parse::<u32>().ok())
++            .filter(|row| *row > last_row && *row <= gridcraft_core::MAX_ROWS).ok_or(SHARED_GROUP)?;
++        if row.start.name().as_ref() != b"row" || attr(&row.start, b"xmlns")?.is_some() {
++            return Err(SHARED_GROUP);
++        }
++        last_row = row_index;
++        let Some(body) = row.body else { return Ok(()) };
++        let cells = &sheet_data[body];
++        let mut last = None;
++        elements(cells, |cell| {
++            let at = attr(&cell.start, b"r")?.as_deref().and_then(CellRef::parse).ok_or(SHARED_GROUP)?;
++            if cell.start.name().as_ref() != b"c" || attr(&cell.start, b"xmlns")?.is_some() || !at.is_valid()
++                || at.row + 1 != row_index || last.is_some_and(|previous| previous >= at)
++            {
++                return Err(SHARED_GROUP);
++            }
++            last = Some(at);
++            let Some(body) = cell.body else { return Ok(()) };
++            let children = &cells[body];
++            let mut seen_formula = false;
++            elements(children, |formula| {
++                if formula.start.name().as_ref() != b"f" {
++                    return Ok(());
++                }
++                if std::mem::replace(&mut seen_formula, true) {
++                    return Err(SHARED_GROUP);
++                }
++                if attr(&formula.start, b"t")?.as_deref() != Some("shared") {
++                    return Ok(());
++                }
++                if formula.start.attributes().any(|a| a.map_or(true, |a| !matches!(a.key.as_ref(), b"t" | b"si" | b"ref"))) {
++                    return Err(SHARED_GROUP);
++                }
++                let id = attr(&formula.start, b"si")?.filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
++                    .and_then(|s| s.parse::<u32>().ok()).ok_or(SHARED_GROUP)?;
++                let group = groups.entry(id).or_default();
++                group.members.insert(at);
++                let text = formula.body.as_ref().map_or(&[][..], |span| &children[span.clone()]);
++                if let Some(reference) = attr(&formula.start, b"ref")? {
++                    let range = RangeRef::parse(&reference).filter(|range| range.start == at && range.end.is_valid()).ok_or(SHARED_GROUP)?;
++                    if group.master.replace(range).is_some() || text.is_empty() || text.contains(&b'<') {
++                        return Err(SHARED_GROUP);
++                    }
++                } else if !text.is_empty() {
++                    return Err(SHARED_GROUP);
++                }
++                Ok(())
++            })
++        })
++    })?;
++    let mut verified = HashSet::new();
++    let mut master_ranges = Vec::with_capacity(groups.len());
++    for group in groups.into_values() {
++        let range = group.master.ok_or(SHARED_GROUP)?;
++        // A cell within ref can have a formula of its own or be absent. It belongs
++        // to this group only if its own <f t="shared" si="…"> says so.
++        if !group.members.iter().all(|cell| range.contains(*cell)) {
++            return Err(SHARED_GROUP);
++        }
++        verified.extend(group.members);
++        master_ranges.push(range);
++    }
++    if overlapping_masters(&mut master_ranges) {
++        return Err(SHARED_GROUP);
++    }
++    Ok(verified)
++}
++
++fn overlapping_masters(ranges: &mut [RangeRef]) -> bool {
++    ranges.sort_unstable_by_key(|range| range.start);
++    let mut by_column = BTreeMap::new();
++    let mut by_end_row = BinaryHeap::<Reverse<(u32, u32)>>::new();
++    for range in ranges {
++        while let Some(&Reverse((end, start_col))) = by_end_row.peek() {
++            if end >= range.start.row {
++                break;
++            }
++            by_end_row.pop();
++            by_column.remove(&start_col);
++        }
++        if by_column.range(..=range.end.col).next_back().is_some_and(|(_, end_col)| *end_col >= range.start.col) {
++            return true;
++        }
++        by_column.insert(range.start.col, range.end.col);
++        by_end_row.push(Reverse((range.end.row, range.start.col)));
++    }
++    false
 +}
 +
 +fn valid_scalar_formula_cache(kind: &str, value: &str) -> bool {
@@ -11675,10 +11835,13 @@ index 00000000..00f21e2b
 +    output
 +}
 +
-+fn cell_xml(at: CellRef, old: Option<&Cell>, new: Option<&Cell>, source: Option<Element<'_>>, row: &[u8]) -> Result<Vec<u8>> {
++fn cell_xml(at: CellRef, old: Option<&Cell>, new: Option<&Cell>, source: Option<Element<'_>>, row: &[u8], shared: Option<&SharedFormulas<'_>>) -> Result<Vec<u8>> {
 +    let style = |cell: Option<&Cell>| cell.map_or(StyleId::DEFAULT, |cell| cell.style);
-+    if style(old) != style(new) || old.is_some_and(|c| c.py.is_some()) || new.is_some_and(|c| c.py.is_some()) {
-+        return Err(UNSUPPORTED);
++    if style(old) != style(new) {
++        return Err(EditRefusal::unsupported("worksheet", "cell", "style_changed"));
++    }
++    if old.is_some_and(|c| c.py.is_some()) || new.is_some_and(|c| c.py.is_some()) {
++        return Err(EditRefusal::unsupported("worksheet", "cell", "python_cell"));
 +    }
 +    if source.is_none() && old.is_some() {
 +        return Err(WORKSHEET);
@@ -11689,11 +11852,12 @@ index 00000000..00f21e2b
 +    let mut original_cache = None;
 +    let mut type_value = None;
 +    let mut has_inline = false;
++    let mut shared_formula = false;
 +    if let Some(source) = &source {
 +        for attr in source.start.attributes() {
 +            let attr = attr.map_err(|_| WORKSHEET)?;
 +            if !matches!(attr.key.as_ref(), b"r" | b"s" | b"t") {
-+                return Err(UNSUPPORTED);
++                return Err(EditRefusal::unsupported("worksheet", "cell", "unsupported_attribute"));
 +            }
 +            if attr.key.as_ref() == b"t" {
 +                let std::borrow::Cow::Borrowed(value) = attr.value else { return Err(WORKSHEET) };
@@ -11707,10 +11871,11 @@ index 00000000..00f21e2b
 +        }
 +        style_attr = attr(&source.start, b"s")?.unwrap_or_default();
 +        old_type = attr(&source.start, b"t")?.unwrap_or_default();
-+        if !matches!(old_type.as_str(), "" | "n" | "s" | "inlineStr" | "str" | "b" | "e" | "d")
-+            || !style_attr.is_empty() && (!style_attr.bytes().all(|b| b.is_ascii_digit()) || style_attr.parse::<u32>().is_err())
-+        {
-+            return Err(UNSUPPORTED);
++        if !matches!(old_type.as_str(), "" | "n" | "s" | "inlineStr" | "str" | "b" | "e" | "d") {
++            return Err(EditRefusal::unsupported("worksheet", "cell", "invalid_cell_type"));
++        }
++        if !style_attr.is_empty() && (!style_attr.bytes().all(|b| b.is_ascii_digit()) || style_attr.parse::<u32>().is_err()) {
++            return Err(EditRefusal::unsupported("worksheet", "cell", "invalid_style"));
 +        }
 +        if let Some(body) = &source.body {
 +            let cell = &row[body.clone()];
@@ -11718,12 +11883,22 @@ index 00000000..00f21e2b
 +            let mut end = 0;
 +            elements(cell, |el| {
 +                if !cell[end..el.whole.start].iter().all(u8::is_ascii_whitespace) {
-+                    return Err(UNSUPPORTED);
++                    return Err(EditRefusal::unsupported("worksheet", "cell", "unexpected_content"));
 +                }
 +                end = el.whole.end;
 +                let tag = el.start.name();
-+                if !matches!(tag.as_ref(), b"f" | b"v" | b"is") || el.start.attributes().next().is_some() {
-+                    return Err(UNSUPPORTED);
++                if !matches!(tag.as_ref(), b"f" | b"v" | b"is") {
++                    return Err(EditRefusal::unsupported("worksheet", "cell", "unsupported_child"));
++                }
++                if tag.as_ref() == b"f" && attr(&el.start, b"t")?.as_deref() == Some("shared") && shared.is_some() {
++                    shared_formula = true;
++                } else if el.start.attributes().next().is_some() {
++                    let element = match tag.as_ref() {
++                        b"f" => "formula",
++                        b"v" => "value",
++                        _ => "inline_string",
++                    };
++                    return Err(EditRefusal::unsupported("worksheet", element, "unsupported_attributes"));
 +                }
 +                if !seen.insert(tag.as_ref().to_vec()) {
 +                    return Err(WORKSHEET);
@@ -11732,7 +11907,7 @@ index 00000000..00f21e2b
 +                    original_formula = Some(&cell[el.whole.clone()]);
 +                }
 +                if tag.as_ref() != b"is" && el.body.as_ref().is_some_and(|span| cell[span.clone()].contains(&b'<')) {
-+                    return Err(UNSUPPORTED);
++                    return Err(EditRefusal::unsupported("worksheet", "cell", "nested_content"));
 +                }
 +                if tag.as_ref() == b"v" && original_formula.is_some() {
 +                    original_cache = el.body.as_ref().map(|span| body.start + span.start..body.start + span.end);
@@ -11748,19 +11923,19 @@ index 00000000..00f21e2b
 +                            || text.body.is_some_and(|span| inner[span].contains(&b'<'))
 +                            || text.start.attributes().any(|a| a.map_or(true, |a| a.key.as_ref() != b"xml:space"))
 +                        {
-+                            return Err(UNSUPPORTED);
++                            return Err(EditRefusal::unsupported("worksheet", "inline_string", "unsupported_structure"));
 +                        }
 +                        text_end = text.whole.end;
 +                        Ok(())
 +                    })?;
 +                    if text_end == 0 || !inner[text_end..].iter().all(u8::is_ascii_whitespace) {
-+                        return Err(UNSUPPORTED);
++                        return Err(EditRefusal::unsupported("worksheet", "inline_string", "unsupported_structure"));
 +                    }
 +                }
 +                Ok(())
 +            })?;
 +            if !cell[end..].iter().all(u8::is_ascii_whitespace) {
-+                return Err(UNSUPPORTED);
++                return Err(EditRefusal::unsupported("worksheet", "cell", "unexpected_content"));
 +            }
 +        }
 +    }
@@ -11768,11 +11943,21 @@ index 00000000..00f21e2b
 +    let new_formula = new.and_then(|c| c.formula.as_deref());
 +    if old_formula.is_some_and(|f| f.array.is_some() || f.dynamic || f.document_value)
 +        || new_formula.is_some_and(|f| f.array.is_some() || f.dynamic || f.document_value || f.expr.is_none())
-+        || old_formula.is_some() != original_formula.is_some()
 +    {
-+        return Err(UNSUPPORTED);
++        return Err(EditRefusal::unsupported("worksheet", "formula", "unsupported_formula_kind"));
++    }
++    if old_formula.is_some() != original_formula.is_some() {
++        return Err(EditRefusal::unsupported("worksheet", "formula", "model_xml_mismatch"));
 +    }
 +    let unchanged_formula = old_formula.is_some() && same_formula(old_formula, new_formula);
++    if shared_formula {
++        if !unchanged_formula || old_formula.is_none_or(|f| f.expr.is_none()) {
++            return Err(EditRefusal::unsupported("worksheet", "formula", "shared_formula_changed"));
++        }
++        if !shared.is_some_and(|groups| groups.contains(at)) {
++            return Err(SHARED_GROUP);
++        }
++    }
 +    let value = new.map_or(&Value::Empty, |cell| &cell.value);
 +    let (ty, value_xml) = match value {
 +        Value::Empty if new_formula.is_none() => ("", String::new()),
@@ -11782,13 +11967,14 @@ index 00000000..00f21e2b
 +        Value::Bool(b) => ("b", format!("<v>{}</v>", u8::from(*b))),
 +        Value::Error(e) => ("e", format!("<v>{}</v>", esc(&e.to_string()))),
 +        _ if unchanged_formula => return Err(FORMULA_CACHE_TYPE),
-+        _ => return Err(UNSUPPORTED),
++        _ => return Err(EditRefusal::unsupported("worksheet", "value", "unsupported_value_kind")),
 +    };
 +    if unchanged_formula {
 +        if ty == "e" || value_xml == "<v></v>" {
 +            return Err(FORMULA_CACHE_TYPE);
 +        }
-+        if ty != if old_type.is_empty() { "n" } else { &old_type } {
++        let same_kind = ty == if old_type.is_empty() { "n" } else { &old_type };
++        if shared_formula || !same_kind {
 +            let source = source.as_ref().ok_or(FORMULA_CACHE_TYPE)?;
 +            let cache = original_cache.filter(|_| !has_inline).ok_or(FORMULA_CACHE_TYPE)?;
 +            let old_value = std::str::from_utf8(&row[cache.clone()]).map_err(|_| FORMULA_CACHE_TYPE)?;
@@ -11800,6 +11986,12 @@ index 00000000..00f21e2b
 +                || old_formula.is_some_and(|f| f.expr.is_none())
 +            {
 +                return Err(FORMULA_CACHE_TYPE);
++            }
++            if same_kind {
++                let mut output = row[source.whole.start..cache.start].to_vec();
++                output.extend_from_slice(payload.as_bytes());
++                output.extend_from_slice(&row[cache.end..source.whole.end]);
++                return Ok(output);
 +            }
 +            let header = source.body.as_ref().ok_or(FORMULA_CACHE_TYPE)?.start - 1;
 +            let has_explicit_type = type_value.is_some();
@@ -11978,7 +12170,7 @@ index 00000000..00f21e2b
 +        let render = |raw: &str, cell: &Cell| {
 +            let mut value = None;
 +            elements(raw.as_bytes(), |source| {
-+                value = Some(cell_xml(address, Some(&old), Some(cell), Some(source), raw.as_bytes())?);
++                value = Some(cell_xml(address, Some(&old), Some(cell), Some(source), raw.as_bytes(), None)?);
 +                Ok(())
 +            })?;
 +            value.ok_or(WORKSHEET)
@@ -12008,6 +12200,61 @@ index 00000000..00f21e2b
 +        }
 +        assert_eq!(render("<c r='B1' t='str' cm='1'><f>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
 +        assert_eq!(render("<c r='B1' t='str'><f t='shared' si='0'>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
++    }
++
++    #[test]
++    fn shared_formula_cache_preserves_master_and_follower_bytes() {
++        let master = CellRef::new(0, 1);
++        let follower = CellRef::new(1, 1);
++        let formula = |text: &str| Cell {
++            formula: Some(std::sync::Arc::new(Formula::new(text))),
++            value: Value::Number(2.0),
++            ..Default::default()
++        };
++        let old_master = formula("A1+1");
++        let old_follower = formula("A2+1");
++        let next_master = Cell { value: Value::Number(3.0), ..old_master.clone() };
++        let next_follower = Cell { value: Value::text("Loan_&"), ..old_follower.clone() };
++        let rows = "<row r='1'><c r='B1'> <f t='shared' si='9' ref='B1:B2'>A1+1</f><v>2</v> </c></row>\
++                    <row r='2'><c r='B2' t='n'><f si='9' t='shared'/><v>2</v></c></row>";
++        let worksheet = |rows: &str| format!(r#"<worksheet xmlns="{NS_MAIN}"><sheetData>{rows}</sheetData></worksheet>"#);
++        let edits = BTreeMap::from([(master, (Some(&old_master), Some(&next_master))), (follower, (Some(&old_follower), Some(&next_follower)))]);
++        let result = edit_sheet(worksheet(rows).as_bytes(), edits.clone()).unwrap();
++        let expected = rows.replacen("<v>2</v>", "<v>3</v>", 1).replace(
++            "<c r='B2' t='n'><f si='9' t='shared'/><v>2</v>",
++            "<c r='B2' t='str'><f si='9' t='shared'/><v>Loan_&amp;</v>",
++        );
++        assert_eq!(result, worksheet(&expected).as_bytes());
++        let sparse = rows.replace("B1:B2", "B1:B4");
++        assert!(edit_sheet(worksheet(&sparse).as_bytes(), edits.clone()).is_ok());
++        let overlap = format!("{sparse}<row r='3'><c r='B3'><f t='shared' si='10' ref='B3:B4'>A3+1</f><v>2</v></c></row>");
++        assert_eq!(edit_sheet(worksheet(&overlap).as_bytes(), edits.clone()).unwrap_err().detail, SHARED_GROUP.detail);
++        for malformed in [
++            rows.replacen("si='9'", "si='8'", 1),
++            rows.replace("B1:B2", "B1:B1"),
++            rows.replace("<f si='9' t='shared'/>", "<f si='9' t='shared'>A2+1</f>"),
++            rows.replace("<f si='9' t='shared'/>", "<f si='9' t='shared' ref='B2:B2'>A2+1</f>"),
++        ] {
++            assert_eq!(edit_sheet(worksheet(&malformed).as_bytes(), edits.clone()).unwrap_err().detail, SHARED_GROUP.detail);
++        }
++        assert_eq!(edit_sheet(worksheet(&rows.replacen("<v>2</v>", "<v/>", 1)).as_bytes(), edits).unwrap_err().code, "formula_cache_type");
++        let changed = formula("A1+2");
++        let direct = BTreeMap::from([(master, (Some(&old_master), Some(&changed)))]);
++        assert_eq!(
++            edit_sheet(worksheet(rows).as_bytes(), direct).unwrap_err().detail.unwrap().check,
++            "shared_formula_changed",
++        );
++    }
++
++    #[test]
++    fn leading_text_changes_keep_the_same_calculation_chain_dependency() {
++        let old = Formula::new(r#""L_"&$E8"#);
++        let literal = Formula::new(r#""Loan_""<&"&$E8"#);
++        let other = Formula::new(r#""Loan_"&E$8"#);
++        let indirect = Formula::new(r#""Loan_"&INDIRECT("E8")"#);
++        assert!(same_concat_dependency(Some(&old), Some(&literal)));
++        assert!(!same_concat_dependency(Some(&old), Some(&other)));
++        assert!(!same_concat_dependency(Some(&old), Some(&indirect)));
 +    }
 +
 +    #[test]

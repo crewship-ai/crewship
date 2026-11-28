@@ -37,7 +37,39 @@ type FidelityPart struct {
 	Part    string `json:"part,omitempty"`
 	Element string `json:"element,omitempty"`
 	Check   string `json:"check,omitempty"`
-	Source  string `json:"source,omitempty"`
+}
+
+// The whole tuple is validated so engine output cannot introduce workbook data
+// into a refusal's tool payload or logs.
+type writerFidelityDetail struct {
+	code    string
+	part    string
+	element string
+	check   string
+}
+
+var writerFidelityDetails = map[writerFidelityDetail]struct{}{
+	{"formula_cache_type", "worksheet", "formula_cache", "cache_kind_compatible"}: {},
+	{"package_edit", "content_types", "override", "workbook_format"}:              {},
+	{"package_edit", "workbook", "workbook", "non_cell_change"}:                   {},
+	{"package_edit", "worksheet", "worksheet", "non_cell_change"}:                 {},
+	{"package_edit", "worksheet", "cell", "style_changed"}:                        {},
+	{"package_edit", "worksheet", "cell", "python_cell"}:                          {},
+	{"package_edit", "worksheet", "cell", "unsupported_attribute"}:                {},
+	{"package_edit", "worksheet", "cell", "invalid_cell_type"}:                    {},
+	{"package_edit", "worksheet", "cell", "invalid_style"}:                        {},
+	{"package_edit", "worksheet", "cell", "unexpected_content"}:                   {},
+	{"package_edit", "worksheet", "cell", "unsupported_child"}:                    {},
+	{"package_edit", "worksheet", "cell", "nested_content"}:                       {},
+	{"package_edit", "worksheet", "formula", "unsupported_attributes"}:            {},
+	{"package_edit", "worksheet", "formula", "unsupported_formula_kind"}:          {},
+	{"package_edit", "worksheet", "formula", "model_xml_mismatch"}:                {},
+	{"package_edit", "worksheet", "value", "unsupported_attributes"}:              {},
+	{"package_edit", "worksheet", "value", "unsupported_value_kind"}:              {},
+	{"package_edit", "worksheet", "inline_string", "unsupported_attributes"}:      {},
+	{"package_edit", "worksheet", "inline_string", "unsupported_structure"}:       {},
+	{"package_edit", "worksheet", "formula", "invalid_shared_group"}:              {},
+	{"package_edit", "worksheet", "formula", "shared_formula_changed"}:            {},
 }
 
 // ErrFidelityLoss matches a *FidelityLossError.
@@ -61,13 +93,31 @@ var fidelityCode = regexp.MustCompile(`^[a-z_]{1,32}$`)
 // fidelityParts reads the engine's {"parts":[…]} line; ok is false for anything else.
 func fidelityParts(line []byte) (parts []FidelityPart, ok bool) {
 	var v struct {
-		Parts *[]FidelityPart `json:"parts"`
+		Parts *[]json.RawMessage `json:"parts"`
 	}
 	if json.Unmarshal(line, &v) != nil || v.Parts == nil || len(*v.Parts) > 32 {
 		return nil, false
 	}
-	parts, ok = ApproveFidelityParts(*v.Parts, "writer")
-	return parts, ok
+	parts = make([]FidelityPart, 0, len(*v.Parts))
+	for _, raw := range *v.Parts {
+		var basic struct {
+			Code  string `json:"code"`
+			Count int    `json:"count"`
+		}
+		if json.Unmarshal(raw, &basic) != nil || !fidelityCode.MatchString(basic.Code) || basic.Count < 1 {
+			return nil, false
+		}
+		var part FidelityPart
+		if err := json.Unmarshal(raw, &part); err == nil {
+			key := writerFidelityDetail{part.Code, part.Part, part.Element, part.Check}
+			if _, allowed := writerFidelityDetails[key]; allowed {
+				parts = append(parts, part)
+				continue
+			}
+		}
+		parts = append(parts, FidelityPart{Code: basic.Code, Count: basic.Count})
+	}
+	return parts, true
 }
 
 // ExportXLSXFaithful is ExportXLSX with the engine's fidelity check (--fidelity): the workbook is
@@ -140,44 +190,4 @@ func exportXLSX(ctx context.Context, launch Launcher, tempRoot string, native []
 		return nil, ErrExportFailed
 	}
 	return data, nil
-}
-
-// ApproveFidelityParts keeps the bounded legacy code/count representation. Only
-// complete, explicitly approved structural descriptions can cross the boundary.
-func ApproveFidelityParts(raw []FidelityPart, source string) ([]FidelityPart, bool) {
-	if len(raw) > 32 {
-		return nil, false
-	}
-	parts := make([]FidelityPart, 0, len(raw))
-	for _, detail := range raw {
-		if !fidelityCode.MatchString(detail.Code) || detail.Count < 1 {
-			return nil, false
-		}
-		part := FidelityPart{Code: detail.Code, Count: detail.Count}
-		key := detail.Part + "/" + detail.Element + "/" + detail.Check
-		if fidelityDetailAllowed(key, source) {
-			part.Part, part.Element, part.Check, part.Source = detail.Part, detail.Element, detail.Check, source
-		}
-		parts = append(parts, part)
-	}
-	return parts, true
-}
-
-func fidelityDetailAllowed(key, source string) bool {
-	switch source {
-	case "writer":
-		switch key {
-		case "content_types/override/workbook_format", "workbook/workbook/non_cell_change",
-			"worksheet/worksheet/non_cell_change", "worksheet/cell/style_changed", "worksheet/cell/python_cell",
-			"worksheet/cell/unsupported_attribute", "worksheet/cell/invalid_cell_type", "worksheet/cell/invalid_style",
-			"worksheet/cell/unexpected_content", "worksheet/formula/unsupported_attributes", "worksheet/formula/unsupported_formula_kind",
-			"worksheet/value/unsupported_attributes", "worksheet/value/unsupported_value_kind", "worksheet/inline_string/unsupported_structure",
-			"worksheet/formula_cache/cache_kind_compatible", "worksheet/formula/invalid_shared_group":
-			return true
-		}
-	case "server_guard":
-		return key == "worksheet/formula/plan_mismatch" || key == "worksheet/worksheet/outside_edit_scope" ||
-			key == "calc_chain/relationships/dependencies_unchanged" || key == "workbook/package/structure_changed"
-	}
-	return false
 }

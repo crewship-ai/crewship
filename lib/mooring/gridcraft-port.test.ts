@@ -217,6 +217,14 @@ it("rejects a host save the editor refused for fidelity with the code and the pa
   // The next save is asked as usual.
   const again = r.adapter.requestSave(signal(), 30_000); r.receive(savedFile(latest(r).requestId)); await expect(again).resolves.toMatchObject({ revision: "4" })
 })
+it("carries only known writer refusal details across the browser port", async () => {
+  const r = rig(); await open(r)
+  const saving = r.adapter.requestSave(signal(), 30_000)
+  const detail = { code: "package_edit", count: 1, part: "worksheet", element: "formula", check: "invalid_shared_group" }
+  r.receive(lossy(latest(r).requestId, [detail, { ...detail, part: "unknown" }]))
+  await expect(saving).rejects.toMatchObject({ parts: [detail, { code: "package_edit", count: 1 }] })
+  expect(r.port.close).not.toHaveBeenCalled()
+})
 it("tells the host of an editor-started save the editor then refused, and takes no file for it", async () => {
   const onSaveRefused = vi.fn()
   const r = rig({ onSaveRefused }); await open(r)
