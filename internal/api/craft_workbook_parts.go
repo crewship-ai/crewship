@@ -188,10 +188,10 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 		part := craftsession.FidelityPart{Code: code, Count: n}
 		switch code {
 		case "worksheet":
-			part.Part, part.Element, part.Check, part.Source = "worksheet", "worksheet", "outside_edit_scope", "server_guard"
+			part.Part, part.Element, part.Check = "worksheet", "worksheet", "outside_edit_scope"
 		case "calc_chain":
 			if droppedChain {
-				part.Part, part.Element, part.Check, part.Source = "calc_chain", "relationships", "dependencies_unchanged", "server_guard"
+				part.Part, part.Element, part.Check = "calc_chain", "relationships", "dependencies_unchanged"
 			}
 		}
 		out = append(out, part)

@@ -26,14 +26,13 @@ requests a Crewship artifact or routine. Use the tools offered in this run.
    workbook, or use a shell, Python or another tool to edit it.
 2. Plan the edit against the read version. For a bulk literal prefix
    replacement, prefer one standalone `range.replace` and name the exact sheet
-   and range. When the displayed prefix comes from a formula, change the
-   formula through a supported operation and preserve its references. For
-   example, change `="L_"&E8` to `="Loan_"&E8`. Never replace a formula with
-   its displayed value without explicit permission. If formula writes are
-   unavailable (`formula_not_allowed`), explain that the Sheet tool cannot
-   edit those formulas and leave them intact. Zero literal matches do not
-   complete a formula edit. Ask about separate batches before changing
-   anything if the requested scope cannot fit one supported apply.
+   and range. When the prefix comes from the leading string literal of a
+   formula, use `range.replace` with `match: "formula_literal_prefix"`.
+   For example, `="L_"&E8` becomes `="Loan_"&E8` with the reference intact.
+   For other supported formula changes, use `cell.set` or `range.setValues`
+   under the same edit authorization. Keep each formula if the tool refuses it
+   with `formula_not_allowed`. Ask for permission before replacing a formula
+   with its displayed value or splitting an edit into separate batches.
 3. Acquire the edit lease only when ready. Send one `craft_sheet_apply`
    with the lease generation, exact base version and a fresh request ID.
    Follow the tool's stated arguments and limits. On refusal, report the

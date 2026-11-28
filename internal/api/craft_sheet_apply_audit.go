@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -21,11 +22,12 @@ var errSheetApplyAuditRequestConflict = errors.New("sheet apply request id has a
 type sheetApplyAuditKey struct{}
 
 type sheetApplyAudit struct {
-	receipt []byte
-	ID      string                      `json:"id"`
-	State   string                      `json:"state"`
-	Reason  string                      `json:"reason,omitempty"`
-	Parts   []craftsession.FidelityPart `json:"parts,omitempty"`
+	receipt    []byte
+	ID         string                      `json:"id"`
+	State      string                      `json:"state"`
+	Reason     string                      `json:"reason,omitempty"`
+	Parts      []craftsession.FidelityPart `json:"parts,omitempty"`
+	RequestKey string                      `json:"request_key,omitempty"`
 }
 
 func beginSheetApplyAudit(ctx context.Context, db *sql.DB, a *artifactRunAuthority, input craftNativeAgentToolRequest) (sheetApplyAudit, bool, error) {
@@ -67,9 +69,12 @@ type sheetApplyAuditScanner interface{ Scan(...any) error }
 func scanSheetApplyAudit(row sheetApplyAuditScanner) (sheetApplyAudit, error) {
 	var audit sheetApplyAudit
 	var parts []byte
-	if err := row.Scan(&audit.ID, &audit.State, &audit.Reason, &parts); err != nil {
+	var requestID string
+	if err := row.Scan(&audit.ID, &audit.State, &audit.Reason, &parts, &requestID); err != nil {
 		return audit, err
 	}
+	digest := sha256.Sum256([]byte(requestID))
+	audit.RequestKey = hex.EncodeToString(digest[:])
 	var err error
 	audit.Parts, err = decodeSheetApplyParts(parts)
 	return audit, err
@@ -92,9 +97,8 @@ func approvedSheetApplyRefusal(parts []craftsession.FidelityPart) []craftsession
 	}
 	var out []craftsession.FidelityPart
 	for _, part := range parts {
-		safe, ok := craftsession.ApproveFidelityParts([]craftsession.FidelityPart{part}, part.Source)
-		if ok {
-			out = append(out, safe[0])
+		if part.Count > 0 {
+			out = append(out, craftsession.AuditFidelityPart(part))
 		}
 	}
 	return out
@@ -149,7 +153,7 @@ func (a sheetApplyAudit) send(ctx context.Context, db *sql.DB, w http.ResponseWr
 }
 
 func querySheetApplyAudits(ctx context.Context, db *sql.DB, chatID, runID string) ([]sheetApplyAudit, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, state, COALESCE(reason, ''), parts FROM chat_sheet_apply_audits
+	rows, err := db.QueryContext(ctx, `SELECT id, state, COALESCE(reason, ''), parts, request_id FROM chat_sheet_apply_audits
 		WHERE chat_id=? AND run_id=? ORDER BY id LIMIT 256`, chatID, runID)
 	if err != nil {
 		return nil, err

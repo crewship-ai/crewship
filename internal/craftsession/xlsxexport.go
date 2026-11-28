@@ -120,6 +120,30 @@ func fidelityParts(line []byte) (parts []FidelityPart, ok bool) {
 	return parts, true
 }
 
+// AuditFidelityPart keeps only closed structural metadata in durable chat
+// records. Legacy unknown codes become a general refusal without unknown text.
+func AuditFidelityPart(part FidelityPart) FidelityPart {
+	key := writerFidelityDetail{part.Code, part.Part, part.Element, part.Check}
+	_, writer := writerFidelityDetails[key]
+	switch key {
+	case writerFidelityDetail{"formula_plan_mismatch", "worksheet", "formula", "plan_mismatch"},
+		writerFidelityDetail{"worksheet", "worksheet", "worksheet", "outside_edit_scope"},
+		writerFidelityDetail{"calc_chain", "calc_chain", "relationships", "dependencies_unchanged"}:
+		return part
+	}
+	if writer {
+		return part
+	}
+	switch part.Code {
+	case "package", "package_edit", "formula_cache_type", "formula_plan_mismatch", "worksheet", "workbook",
+		"calc_chain", "styles", "content_types", "package_parts", "relationships", "vba_project", "custom_xml",
+		"vba_signature", "xml_signatures", "charts", "pivot_tables", "pivot_fields":
+		return FidelityPart{Code: part.Code, Count: part.Count}
+	default:
+		return FidelityPart{Code: "package_edit", Count: 1}
+	}
+}
+
 // ExportXLSXFaithful is ExportXLSX with the engine's fidelity check (--fidelity): the workbook is
 // returned only when the engine confirms it loses nothing; a loss is a *FidelityLossError. An
 // engine that does not confirm (no fidelity line) is a failed export.

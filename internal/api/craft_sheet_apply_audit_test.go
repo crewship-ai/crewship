@@ -45,8 +45,8 @@ func TestChatSheetApplyAuditKeepsStructuralRefusalWithoutProviderWire(t *testing
 	}
 	captured := &craftNativeChatBuffer{header: http.Header{}}
 	craftWorkbookFidelityRefusal(captured, []craftsession.FidelityPart{
-		{Code: "package_edit", Count: 1, Part: "worksheet", Element: "formula", Check: "invalid_shared_group", Source: "writer"},
-		{Code: "package_edit", Count: 2, Part: "worksheet", Element: "formula", Check: "raw_secret", Source: "writer"},
+		{Code: "package_edit", Count: 1, Part: "worksheet", Element: "formula", Check: "invalid_shared_group"},
+		{Code: "package_edit", Count: 2, Part: "worksheet", Element: "formula", Check: "raw_secret"},
 	})
 	first.send(t.Context(), h.db, httptest.NewRecorder(), captured)
 	result, fresh, err := beginSheetApplyAudit(t.Context(), h.db, a, input)
@@ -59,7 +59,7 @@ func TestChatSheetApplyAuditKeepsStructuralRefusalWithoutProviderWire(t *testing
 		t.Fatalf("unsafe audit: %s", report)
 	}
 	get(http.StatusNotFound, "other-workspace")
-	if _, err := h.db.Exec(`INSERT INTO chat_run_audits (chat_id, run_id, status) VALUES (?, ?, 'omitted')`, chatID, runID); err != nil {
+	if _, err := h.db.Exec(`INSERT INTO chat_run_audits (chat_id, run_id, status, strict_privacy) VALUES (?, ?, 'omitted', 1)`, chatID, runID); err != nil {
 		t.Fatal(err)
 	}
 	if report := get(http.StatusOK, workspaceID); strings.Contains(report, "sheet_apply") {

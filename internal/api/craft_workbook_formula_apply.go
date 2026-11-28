@@ -102,7 +102,7 @@ func craftVerifyFormulaInputs(workbook []byte, expected craftFormulaInputs) erro
 	if len(expected.coverage.cells) == 0 {
 		return nil
 	}
-	loss := &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "formula_plan_mismatch", Count: 1, Part: "worksheet", Element: "formula", Check: "plan_mismatch", Source: "server_guard"}}}
+	loss := &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "formula_plan_mismatch", Count: 1, Part: "worksheet", Element: "formula", Check: "plan_mismatch"}}}
 	z, parts, ok := craftWorkbookPartFiles(workbook)
 	if !ok {
 		return loss

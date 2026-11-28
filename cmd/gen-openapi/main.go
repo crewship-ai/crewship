@@ -878,6 +878,36 @@ func routeSchemaCatalog() map[string]DomainSchema {
 					"description": "Available credential-redacted wire envelopes in capture order. Payloads may be marked omitted.",
 					"items":       map[string]any{"type": "object", "additionalProperties": true},
 				},
+				"sheet_apply": map[string]any{
+					"type":        "array",
+					"description": "Durable Sheet apply outcomes. A pending entry carries no confirmation. Use sheet_only=1 to omit provider events.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"id":          map[string]any{"type": "string"},
+							"request_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
+							"state":       map[string]any{"type": "string", "enum": []string{"pending", "saved", "refused", "retryable"}},
+							"reason":      map[string]any{"type": "string"},
+							"parts": map[string]any{
+								"type": "array",
+								"items": map[string]any{
+									"type": "object",
+									"properties": map[string]any{
+										"code":    map[string]any{"type": "string"},
+										"count":   map[string]any{"type": "integer", "minimum": 1},
+										"part":    map[string]any{"type": "string"},
+										"element": map[string]any{"type": "string"},
+										"check":   map[string]any{"type": "string"},
+									},
+									"required":             []string{"code", "count"},
+									"additionalProperties": false,
+								},
+							},
+						},
+						"required":             []string{"id", "request_key", "state"},
+						"additionalProperties": false,
+					},
+				},
 			},
 			"required":             []string{"status"},
 			"additionalProperties": false,

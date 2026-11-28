@@ -87,3 +87,27 @@ func realSheetTestWorkbookForFormulaGuard(t *testing.T, first, second string) []
 	base := sitWorkbook(sitCells{"B8": "base"}, nil)
 	return workbookEdited(t, base, "", map[string]string{"xl/worksheets/sheet1.xml": sheet})
 }
+
+func TestCraftFormulaVerificationRejectsFormulasInPlannedLiteralCells(t *testing.T) {
+	ops := []any{
+		map[string]any{"command": "cell.set", "params": map[string]any{"sheet": "L", "cell": "B8", "input": `="Loan_"&E8`}},
+		map[string]any{"command": "cell.set", "params": map[string]any{"sheet": "L", "cell": "B9", "input": 8}},
+	}
+	data, _ := json.Marshal(ops)
+	if !nativeAgentFormulaLike(data) {
+		t.Fatal("mixed formula and scalar batch was not recognized")
+	}
+	want, ok := craftAppliedFormulaInputs(data)
+	if !ok {
+		t.Fatal("mixed formula plan not understood")
+	}
+	const expected = `<c r="B8" t="str"><f>"Loan_"&amp;E8</f><v>Loan_8</v></c>`
+	literal := realSheetTestWorkbookForFormulaGuard(t, expected, `<c r="B9"><v>8</v></c>`)
+	if err := craftVerifyFormulaInputs(literal, want); err != nil {
+		t.Fatal(err)
+	}
+	unexpected := realSheetTestWorkbookForFormulaGuard(t, expected, `<c r="B9"><f>4+4</f><v>8</v></c>`)
+	if err := craftVerifyFormulaInputs(unexpected, want); !errors.Is(err, craftsession.ErrFidelityLoss) {
+		t.Fatalf("formula in a literal cell accepted: %v", err)
+	}
+}

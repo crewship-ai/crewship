@@ -320,7 +320,7 @@ func TestSheetITChatRangeReplaceWithTheRealEngine(t *testing.T) {
 	saved := s.stored(2)
 	formulaWrite := map[string]any{
 		"generation": generation, "base_version": "2", "request_id": "formula-prefix",
-		"commands": sitCommands(sitCmd("cell.set", map[string]any{"sheet": "Data", "cell": "A5", "input": `="Loan_formula"`})),
+		"commands": sitCommands(sitCmd("cell.set", map[string]any{"sheet": "Data", "cell": "A5", "input": `=WEBSERVICE("u")`})),
 	}
 	if response, refused := s.toolCall(call, "craft_sheet_apply", formulaWrite); !refused ||
 		!strings.Contains(response, `"reason":"`+CraftSheetReasonFormula+`"`) || s.head() != 2 ||
@@ -488,5 +488,67 @@ func TestSheetITChatRangeReplaceWideAndRejectsOversizedPlans(t *testing.T) {
 	if err := json.Unmarshal([]byte(answer), &result); err != nil || refused || result.ChangedCells != 65 || result.Version != 2 ||
 		!reflect.DeepEqual(result.Summary.Ranges, []string{"'Data'!A1:BM1"}) || applyCalls.Load() != 1 {
 		t.Fatalf("wide replacement: refused=%v engine calls=%d response=%s err=%v", refused, applyCalls.Load(), answer, err)
+	}
+}
+
+func TestSheetITChatFormulaApplyAndNoOpReplayFromDurableReceipt(t *testing.T) {
+	engine := newRealSheetEngine(t)
+	adapter := NewCraftNativeSheetAgentAdapter(engine)
+	base := realSheetTestWorkbook(t, sitCells{"B8": `="L_"&E8|L_8`, "E8": "8", "C8": "5"})
+	s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
+	s.m.config.AgentApply, s.m.config.AgentInspect = adapter.Apply, adapter.Inspect
+	s.send("Edit the attached Sheet", true)
+	call := s.agent()
+	generation := s.acquire(call)
+	request := map[string]any{
+		"generation": generation, "base_version": "1", "request_id": "mixed-formula",
+		"commands": sitCommands(
+			sitCmd("cell.set", map[string]any{"sheet": "L", "cell": "B8", "input": `="Loan_"&E8`}),
+			sitCmd("cell.set", map[string]any{"sheet": "L", "cell": "C8", "input": 8}),
+		),
+	}
+	saved := s.tool(call, "craft_sheet_apply", request)
+	if s.head() != 2 {
+		t.Fatalf("head: %d, receipt: %s", s.head(), saved)
+	}
+	// Simulate losing the in-process attempts. A receipt lookup must not use
+	// the old entry or require the model to acquire a new lease to replay.
+	s.m.mu.Lock()
+	for _, entry := range s.m.runs {
+		entry.tool = nil
+	}
+	s.m.mu.Unlock()
+	s.m.config.AgentApply = func(context.Context, CraftNativeDocumentProfile, []byte, json.RawMessage) ([]byte, error) {
+		t.Error("durable replay invoked the engine")
+		return nil, ErrCraftNativeAgentEngine
+	}
+	if replay := s.tool(call, "craft_sheet_apply", request); replay != saved || s.head() != 2 {
+		t.Fatalf("replay changed the published result: %s / %s", saved, replay)
+	}
+	changed := map[string]any{}
+	for k, v := range request {
+		changed[k] = v
+	}
+	changed["commands"] = sitCommands(sitCmd("cell.set", map[string]any{"sheet": "L", "cell": "B8", "input": "different"}))
+	if response, refused := s.toolCall(call, "craft_sheet_apply", changed); !refused ||
+		!strings.Contains(response, CraftSheetReasonStale) || s.head() != 2 {
+		t.Fatalf("changed payload accepted: %s", response)
+	}
+
+	generation = s.acquire(call)
+	noop := map[string]any{
+		"generation": generation, "base_version": "2", "request_id": "noop-formula",
+		"commands": sitCommands(sitCmd("range.replace", map[string]any{
+			"sheet": "L", "range": "B8", "find": "L_", "replace": "Loan_", "match": "formula_literal_prefix",
+		})),
+	}
+	result := s.tool(call, "craft_sheet_apply", noop)
+	s.m.mu.Lock()
+	for _, entry := range s.m.runs {
+		entry.tool = nil
+	}
+	s.m.mu.Unlock()
+	if repeat := s.tool(call, "craft_sheet_apply", noop); repeat != result || s.head() != 2 {
+		t.Fatalf("no-op replay changed the result or head: %s / %s", result, repeat)
 	}
 }
