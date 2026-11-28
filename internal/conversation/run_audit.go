@@ -16,10 +16,14 @@ const (
 // incomplete to readers until the conversation and agent log are durable.
 // The archive is owned by the chat, so backups and deletion share its lifecycle.
 func (s *Store) BeginRunAudit(ctx context.Context, chatID, runID string) (bool, error) {
+	return s.BeginRunAuditWithPrivacy(ctx, chatID, runID, false)
+}
+
+func (s *Store) BeginRunAuditWithPrivacy(ctx context.Context, chatID, runID string, strict bool) (bool, error) {
 	if s.db == nil {
 		return false, nil
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_run_audits (chat_id, run_id) VALUES (?, ?)`, chatID, runID)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_run_audits (chat_id, run_id, strict_privacy) VALUES (?, ?, ?)`, chatID, runID, strict)
 	return err == nil, err
 }
 

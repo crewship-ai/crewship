@@ -50,7 +50,7 @@ func TestSheetITRealtimeTypedWorksheetInputEquality(t *testing.T) {
 		structure, _, err = craftWorksheetCell(d, token.(xml.StartElement), false, false, craftWorksheetHash{}, func(value [32]byte) error {
 			input = value
 			return nil
-		}, shared, false, false)
+		}, shared, false, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -24,7 +24,7 @@ type craftWorkbookEdits struct {
 	cells             map[string][]nativeAgentEngineArea
 	allowScalarValues bool // a human save may lack a precise list of edited values
 	observe           func(string, int, int, [32]byte) error
-	observeCell       func(string, int, int) bool
+	observeFormula    func(string, int, int, craftCellXML) error
 	sharedString      func(int) (string, error)
 }
 
@@ -194,10 +194,14 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 				state.cells = craftWorksheetEnclose(state.cells, cellBounds)
 				addressed := edits.includes(sheetKey, col, row)
 				var observe func([32]byte) error
-				if edits.observe != nil && (addressed || edits.observeCell != nil && edits.observeCell(sheetKey, col, row)) {
+				if addressed && edits.observe != nil {
 					observe = func(input [32]byte) error { return edits.observe(sheet, col, row, input) }
 				}
-				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}])
+				var observeFormula func(craftCellXML) error
+				if addressed && edits.observeFormula != nil {
+					observeFormula = func(formula craftCellXML) error { return edits.observeFormula(sheet, col, row, formula) }
+				}
+				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula)
 				if err != nil {
 					return craftWorksheetState{}, err
 				}
@@ -242,7 +246,7 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 // A simple cell has a known scalar type, optional style, a plain formula or
 // value, and no unknown attributes or child elements. An edit can replace its
 // content, while its style and address stay in the projection.
-func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool) ([32]byte, bool, error) {
+func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error) ([32]byte, bool, error) {
 	cellType := craftWorkbookAttr(el, "t")
 	simple := true
 	switch cellType {
@@ -275,7 +279,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		}
 		cache := allowCacheRetype && simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
 			child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "v"})
-		node, err := craftReadCellXML(d, child, observe != nil || cache)
+		node, err := craftReadCellXML(d, child, observe != nil || observeFormula != nil || cache)
 		if err != nil {
 			return [32]byte{}, false, err
 		}
@@ -304,6 +308,11 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 	if simple && addressed && formula.present && formulas.Hash != nil {
 		formulas.field(craftWorkbookAttr(el, "r"))
 		_, _ = formulas.Write(formula.digest[:])
+	}
+	if observeFormula != nil {
+		if err := observeFormula(formula); err != nil {
+			return [32]byte{}, false, err
+		}
 	}
 	if simple && observe != nil {
 		input, err := craftTypedWorksheetInput(cellType, formula, value, inline, sharedString)

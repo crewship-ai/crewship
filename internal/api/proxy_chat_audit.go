@@ -35,10 +35,11 @@ func (h *ProxyHandler) ChatRunAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	sheetOnly := r.URL.Query().Get("sheet_only") == "1"
 	var status string
+	var strict bool
 	var wire []byte
 	err = h.db.QueryRowContext(ctx, `SELECT CASE WHEN status = 'staged' THEN 'incomplete' ELSE status END,
-		CASE WHEN status = 'staged' OR ? THEN NULL ELSE wire END
-		FROM chat_run_audits WHERE chat_id = ? AND run_id = ?`, sheetOnly, chatID, runID).Scan(&status, &wire)
+		CASE WHEN status = 'staged' OR ? THEN NULL ELSE wire END, strict_privacy
+		FROM chat_run_audits WHERE chat_id = ? AND run_id = ?`, sheetOnly, chatID, runID).Scan(&status, &wire, &strict)
 	archiveMissing := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !archiveMissing {
 		replyInternalError(w, h.logger, "read chat run audit", err)
@@ -61,7 +62,7 @@ func (h *ProxyHandler) ChatRunAudit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var sheetApply []sheetApplyAudit
-	if status != "omitted" {
+	if !strict {
 		sheetApply, err = querySheetApplyAudits(ctx, h.db, chatID, runID)
 		if err != nil {
 			replyInternalError(w, h.logger, "read Sheet run audit", err)

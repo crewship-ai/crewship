@@ -24,18 +24,24 @@ func craftChatFormula(ctx context.Context) craftChatFormulaMode {
 
 type craftFormulaCell struct{ col, row int }
 
-type craftFormulaInputs map[string]map[craftFormulaCell]string
+type craftFormulaInputs struct {
+	formulas map[string]map[craftFormulaCell]string
+	coverage craftWorkbookEdits
+}
 
-func (inputs craftFormulaInputs) record(address string, values [][]any) bool {
+func (inputs *craftFormulaInputs) record(address string, values [][]any) bool {
 	sheet, area, ok := craftSheetAddress(address)
-	if !ok {
+	if !ok || !inputs.coverage.add(address) {
 		return false
 	}
 	sheet = strings.ToLower(sheet)
-	if inputs[sheet] == nil {
-		inputs[sheet] = map[craftFormulaCell]string{}
+	if inputs.formulas == nil {
+		inputs.formulas = map[string]map[craftFormulaCell]string{}
 	}
-	cells := inputs[sheet]
+	if inputs.formulas[sheet] == nil {
+		inputs.formulas[sheet] = map[craftFormulaCell]string{}
+	}
+	cells := inputs.formulas[sheet]
 	for cell := range cells {
 		if cell.col >= area.col1 && cell.col <= area.col2 && cell.row >= area.row1 && cell.row <= area.row2 {
 			delete(cells, cell)
@@ -49,7 +55,7 @@ func (inputs craftFormulaInputs) record(address string, values [][]any) bool {
 		}
 	}
 	if len(cells) == 0 {
-		delete(inputs, sheet)
+		delete(inputs.formulas, sheet)
 	}
 	return true
 }
@@ -57,11 +63,11 @@ func (inputs craftFormulaInputs) record(address string, values [][]any) bool {
 func craftAppliedFormulaInputs(commands json.RawMessage) (craftFormulaInputs, bool) {
 	resolved, err := resolveCraftWorkbookOps(commands)
 	if err != nil {
-		return nil, false
+		return craftFormulaInputs{}, false
 	}
 	var ops []craftUndoOp
 	if json.Unmarshal(resolved, &ops) != nil {
-		return nil, false
+		return craftFormulaInputs{}, false
 	}
 	out := craftFormulaInputs{}
 	for _, op := range ops {
@@ -71,29 +77,29 @@ func craftAppliedFormulaInputs(commands json.RawMessage) (craftFormulaInputs, bo
 		case "cell.set":
 			var input any
 			if json.Unmarshal(op.Params["cell"], &address) != nil || json.Unmarshal(op.Params["input"], &input) != nil {
-				return nil, false
+				return craftFormulaInputs{}, false
 			}
 			rows = [][]any{{input}}
 		case "range.setValues":
 			if json.Unmarshal(op.Params["range"], &address) != nil || json.Unmarshal(op.Params["values"], &rows) != nil {
-				return nil, false
+				return craftFormulaInputs{}, false
 			}
 		case "range.clear":
 			if json.Unmarshal(op.Params["range"], &address) != nil {
-				return nil, false
+				return craftFormulaInputs{}, false
 			}
 		default:
-			return nil, false
+			return craftFormulaInputs{}, false
 		}
 		if !out.record(address, rows) {
-			return nil, false
+			return craftFormulaInputs{}, false
 		}
 	}
 	return out, true
 }
 
 func craftVerifyFormulaInputs(workbook []byte, expected craftFormulaInputs) error {
-	if len(expected) == 0 {
+	if len(expected.coverage.cells) == 0 {
 		return nil
 	}
 	loss := &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "formula_plan_mismatch", Count: 1, Part: "worksheet", Element: "formula", Check: "plan_mismatch", Source: "server_guard"}}}
@@ -105,25 +111,25 @@ func craftVerifyFormulaInputs(workbook []byte, expected craftFormulaInputs) erro
 	if err != nil {
 		return loss
 	}
-	edits := craftWorkbookEdits{observeCell: func(sheet string, col, row int) bool {
-		_, ok := expected[sheet][craftFormulaCell{col, row}]
-		return ok
-	}}
+	edits := expected.coverage
 	var checked int
-	edits.observe = func(sheet string, col, row int, actual [32]byte) error {
-		want, ok := expected[strings.ToLower(sheet)][craftFormulaCell{col, row}]
-		if !ok {
-			return loss
+	edits.observeFormula = func(sheet string, col, row int, formula craftCellXML) error {
+		want, planned := expected.formulas[strings.ToLower(sheet)][craftFormulaCell{col, row}]
+		if !planned {
+			if formula.present {
+				return loss
+			}
+			return nil
 		}
-		digest, _ := craftTypedWorksheetInput("", craftCellXML{present: true, text: want}, craftCellXML{}, craftCellXML{}, nil)
-		if actual != digest {
+		if !formula.plain || !formula.present || formula.text != want {
 			return loss
 		}
 		checked++
 		return nil
 	}
+	visited := 0
 	for path, sheet := range sheets {
-		if expected[strings.ToLower(sheet)] == nil {
+		if expected.coverage.cells[strings.ToLower(sheet)] == nil {
 			continue
 		}
 		if parts[path] == nil {
@@ -132,8 +138,12 @@ func craftVerifyFormulaInputs(workbook []byte, expected craftFormulaInputs) erro
 		if _, err := craftWorksheetProjection(parts[path], sheet, edits, false); err != nil {
 			return loss
 		}
+		visited++
 	}
-	for _, cells := range expected {
+	if visited != len(expected.coverage.cells) {
+		return loss
+	}
+	for _, cells := range expected.formulas {
 		checked -= len(cells)
 	}
 	if checked != 0 {

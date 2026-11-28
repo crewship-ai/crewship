@@ -133,6 +133,12 @@ func (s *NativeStore) SaveAttempt(ctx context.Context, l EditLease, base int64, 
 // transaction of a new version (never for an unchanged repeat or a refusal);
 // its error rolls the version back.
 func (s *NativeStore) SaveAttemptRecorded(ctx context.Context, l EditLease, base int64, editorRevision, contentHash string, raw []byte, attemptID string, record NativeRecord) (NativeSaveReceipt, error) {
+	return s.SaveAttemptWithUnchangedRecord(ctx, l, base, editorRevision, contentHash, raw, attemptID, record, nil)
+}
+
+// SaveAttemptWithUnchangedRecord records a no-op receipt in the same fenced
+// transaction even when the attempted save does not advance the version.
+func (s *NativeStore) SaveAttemptWithUnchangedRecord(ctx context.Context, l EditLease, base int64, editorRevision, contentHash string, raw []byte, attemptID string, record, unchangedRecord NativeRecord) (NativeSaveReceipt, error) {
 	if err := s.ready(); err != nil {
 		return NativeSaveReceipt{}, err
 	}
@@ -161,7 +167,7 @@ func (s *NativeStore) SaveAttemptRecorded(ctx context.Context, l EditLease, base
 			return actor, nil
 		}
 	}
-	receipt, unchanged, err := s.publishSnapshot(ctx, l.Scope, base, contentHash, raw, message, a, record, nil)
+	receipt, unchanged, err := s.publishSnapshot(ctx, l.Scope, base, contentHash, raw, message, a, record, unchangedRecord)
 	if errors.Is(err, artifacts.ErrVersionConflict) {
 		// Attempt idempotence: this same identified attempt already committed.
 		// Another attempt with the same revision and bytes is not a repeat, and

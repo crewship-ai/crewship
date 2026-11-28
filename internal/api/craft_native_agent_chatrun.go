@@ -152,7 +152,16 @@ func (c *craftNativeChatRun) rememberApply(input craftNativeAgentToolRequest, re
 		return
 	}
 	if version, err := craftNativeVersion(receipt.Version); err == nil {
-		c.lastApply.Store(&craftNativeChatApplyKey{requestID: input.RequestID, base: input.BaseVersion, version: version})
+		key := &craftNativeChatApplyKey{requestID: input.RequestID, base: input.BaseVersion, version: version}
+		for {
+			last := c.lastApply.Load()
+			if last != nil && last.version > version {
+				return
+			}
+			if c.lastApply.CompareAndSwap(last, key) {
+				return
+			}
+		}
 	}
 }
 
@@ -209,6 +218,10 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 	if parseErr == nil && input.Operation == "apply" {
 		db := m.human.pages.db
 		audit, fresh, err := beginSheetApplyAudit(r.Context(), db, a, input)
+		if errors.Is(err, errSheetApplyAuditRequestConflict) {
+			replyChatSheetRefusal(w, http.StatusConflict, CraftSheetReasonStale)
+			return
+		}
 		if err != nil {
 			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "audit_unavailable")
 			return
@@ -218,6 +231,7 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 			captured := &craftNativeChatBuffer{header: http.Header{}}
 			defer audit.send(r.Context(), db, w, captured)
 			w = captured
+			bound = bound.WithContext(context.WithValue(bound.Context(), sheetApplyAuditKey{}, audit))
 		case audit.State == "pending":
 			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "audit_pending")
 			return
@@ -225,8 +239,22 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 			w.Header().Set("X-Crewship-Sheet-Audit-ID", audit.ID)
 			replySheetApplyAuditRefusal(w, audit.ID, audit.Parts)
 			return
-		default:
+		case audit.State == "saved":
+			if err := m.toolAuthority(bound.Context(), e); err != nil {
+				craftNativeDocumentError(w, err)
+				return
+			}
+			var saved craftNativeChatApplyResult
+			var receipt mooring.NativeSaveReceipt
+			if json.Unmarshal(audit.receipt, &saved) != nil || json.Unmarshal(saved.Receipt, &receipt) != nil {
+				replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "audit_pending")
+				return
+			}
+			saved.restoreCommands(input)
+			e.chat.rememberApply(input, receipt)
 			w.Header().Set("X-Crewship-Sheet-Audit-ID", audit.ID)
+			writeJSON(w, http.StatusOK, saved)
+			return
 		}
 	}
 	// A Sheet known only from agent_files is read, never changed: a write needs the chip.
@@ -355,35 +383,13 @@ func (b *craftNativeChatBuffer) finish(ctx context.Context, w http.ResponseWrite
 		var slug string
 		_ = m.human.pages.db.QueryRow(`SELECT slug FROM pages WHERE id=? AND workspace_id=?`, e.grant.Scope.ArtifactID, e.grant.Scope.WorkspaceID).Scan(&slug)
 		if versionErr == nil && version > 0 && slug != "" {
-			result := craftNativeChatApplyResult{PageID: e.grant.Scope.ArtifactID, Slug: slug, Version: version, ContentHash: receipt.ContentHash, Receipt: json.RawMessage(b.body.Bytes())}
-			result.BaseVersion, _ = strconv.ParseInt(receipt.BaseVersion, 10, 64)
-			result.OperationID = nativeAgentOperationID(e, input.RequestID)
-			var replacement *craftNativeChangeSummary
 			e.callMu.Lock()
+			var attempt *craftNativeAgentToolAttempt
 			if e.tool != nil {
-				if attempt := e.tool.requests[input.RequestID]; attempt != nil {
-					result.Undoable = attempt.undoable
-					result.SignatureInvalidated = attempt.signatureInvalidated
-					replacement = attempt.replacementSummary
-				}
+				attempt = e.tool.requests[input.RequestID]
 			}
+			result := buildChatApplyResult(e, input, receipt, attempt, slug, attempt != nil && attempt.signatureInvalidated)
 			e.callMu.Unlock()
-			if replacement != nil {
-				result.Summary = *replacement
-				result.CommandsOmitted = !receipt.Unchanged && replacement.CellsChanged > 0
-				if !receipt.Unchanged {
-					result.ChangedCells = replacement.CellsChanged
-				}
-			} else {
-				result.Summary = nativeAgentChangeSummary(input.Commands)
-				result.ChangedCells = result.Summary.CellsChanged
-				var compact bytes.Buffer
-				if !nativeAgentFormulaLike(input.Commands) && len(input.Commands) <= craftNativeChatCommandsLimit && json.Compact(&compact, input.Commands) == nil {
-					result.Commands = json.RawMessage(compact.Bytes())
-				} else {
-					result.CommandsOmitted = true
-				}
-			}
 			writeJSON(w, http.StatusOK, result)
 			return
 		}
@@ -412,6 +418,44 @@ func (b *craftNativeChatBuffer) finish(ctx context.Context, w http.ResponseWrite
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(b.body.Bytes())
+}
+
+func buildChatApplyResult(e *craftNativeAgentEntry, input craftNativeAgentToolRequest, receipt mooring.NativeSaveReceipt, attempt *craftNativeAgentToolAttempt, slug string, signed bool) craftNativeChatApplyResult {
+	version, _ := strconv.ParseInt(receipt.Version, 10, 64)
+	base, _ := strconv.ParseInt(receipt.BaseVersion, 10, 64)
+	wire, _ := json.Marshal(receipt)
+	result := craftNativeChatApplyResult{
+		PageID: e.grant.Scope.ArtifactID, Slug: slug, Version: version, BaseVersion: base,
+		ContentHash: receipt.ContentHash, Receipt: wire, OperationID: nativeAgentOperationID(e, input.RequestID),
+		SignatureInvalidated: signed && !receipt.Unchanged,
+	}
+	if attempt != nil {
+		result.Undoable = attempt.undoable && !receipt.Unchanged
+		if replacement := attempt.replacementSummary; replacement != nil {
+			result.Summary = *replacement
+			result.CommandsOmitted = !receipt.Unchanged && replacement.CellsChanged > 0
+			if !receipt.Unchanged {
+				result.ChangedCells = replacement.CellsChanged
+			}
+			return result
+		}
+	}
+	result.Summary = nativeAgentChangeSummary(input.Commands)
+	result.ChangedCells = result.Summary.CellsChanged
+	result.restoreCommands(input)
+	return result
+}
+
+func (r *craftNativeChatApplyResult) restoreCommands(input craftNativeAgentToolRequest) {
+	if replace, _ := parseCraftWorkbookReplace(input.Commands); replace != nil || r.CommandsOmitted {
+		return
+	}
+	var compact bytes.Buffer
+	if !nativeAgentFormulaLike(input.Commands) && len(input.Commands) <= craftNativeChatCommandsLimit && json.Compact(&compact, input.Commands) == nil {
+		r.Commands = json.RawMessage(compact.Bytes())
+	} else {
+		r.CommandsOmitted = true
+	}
 }
 
 // replyChatRunEngineFailure reports only controlled labels, never tool data or engine errors.
@@ -467,7 +511,7 @@ func craftNativeChatReason(status int, body []byte, input craftNativeAgentToolRe
 func nativeAgentFormulaLike(commands json.RawMessage) bool {
 	var entries []struct {
 		Params struct {
-			Input  string              `json:"input"`
+			Input  json.RawMessage     `json:"input"`
 			Values [][]json.RawMessage `json:"values"`
 		} `json:"params"`
 	}
@@ -475,7 +519,8 @@ func nativeAgentFormulaLike(commands json.RawMessage) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if nativeAgentFormulaText(entry.Params.Input) {
+		var input string
+		if json.Unmarshal(entry.Params.Input, &input) == nil && nativeAgentFormulaText(input) {
 			return true
 		}
 		for _, row := range entry.Params.Values {

@@ -730,7 +730,12 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	// There is one publication attempt. Any repeat reconciles this exact saved
 	// snapshot; it never reruns the original engine or advances the base.
 	attempt.undoable = undoable
-	receipt, err := store.SaveAttemptRecorded(active, attempt.lease, base, attempt.revision, attempt.hash, candidate, "", record)
+	var noOpRecord mooring.NativeRecord
+	if audit, ok := ctx.Value(sheetApplyAuditKey{}).(sheetApplyAudit); ok {
+		noOpRecord = audit.record(e, store, input, attempt, store.Workbook() && craftWorkbookSigned(native))
+		record = appendSheetApplyRecord(record, noOpRecord)
+	}
+	receipt, err := store.SaveAttemptWithUnchangedRecord(active, attempt.lease, base, attempt.revision, attempt.hash, candidate, "", record, noOpRecord)
 	if errors.Is(err, artifacts.ErrVersionConflict) && store.Workbook() && e.chat != nil {
 		forgetNativeAgentAttempt(e, input.RequestID, attempt)
 		return zero, errCraftRealtimeAgentMoved

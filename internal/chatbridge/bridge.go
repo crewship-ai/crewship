@@ -1591,7 +1591,7 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	req.CapturedExit = func(at string) { capturedCompletedAt = at }
 	runCtx, chatWork := b.bindHostChatWork(ctx, &req, runID)
 	defer chatWork.Close()
-	auditEnabled, auditErr := b.convStore.BeginRunAudit(runCtx, chatID, runID)
+	auditEnabled, auditErr := b.convStore.BeginRunAuditWithPrivacy(runCtx, chatID, runID, req.StrictContentPrivacyEnabled())
 	if auditEnabled {
 		req.RecordChatAudit = func(ctx context.Context, status string, wire []byte) error {
 			return b.convStore.FinishRunAudit(ctx, chatID, runID, status, wire)
