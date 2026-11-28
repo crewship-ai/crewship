@@ -9,15 +9,15 @@ import (
 func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	pilot := craftassets.Component{
 		Application: "gridcraft", DocumentFormat: craftassets.DocumentFormatWorkbook,
-		Engine: craftassets.File{SHA256: "9bdfd31575304e0ce9aac2c809449ed755621bea109cf155f526741d6d240f3b"},
-		Editor: craftassets.Editor{Digest: "ed76427dd789894bd7401094508edd5bfbe33dd17c12596b7f6df69f5ccae5d2"},
+		Engine: craftassets.File{SHA256: "ed771109af7ca790dbbeaa68d3e229e8c4555be0e812273f9729f58c3b4b7961"},
+		Editor: craftassets.Editor{Digest: "9e7330f0e10aacc365eb89826981faa1fb224a2e0b01b20561354df4df989c1c"},
 	}
 	if !craftRealtimeChatSheetPin(pilot) {
 		t.Fatal("the verified GridCraft pair should be admitted")
 	}
 	otherEngine, otherEditor, previous, native := pilot, pilot, pilot, pilot
-	otherEngine.Engine.SHA256 = "33052c82d83e42f7bd51892d01535863d3f1aad3ccc339e2da6d49d6eb153a70"
-	otherEditor.Editor.Digest = "a97823bef84bfb3bf2633b736e7a9226511a06747fb0c2fce96b16d912bdfcb7"
+	otherEngine.Engine.SHA256 = "9bdfd31575304e0ce9aac2c809449ed755621bea109cf155f526741d6d240f3b"
+	otherEditor.Editor.Digest = "ed76427dd789894bd7401094508edd5bfbe33dd17c12596b7f6df69f5ccae5d2"
 	previous.Engine, previous.Editor = otherEngine.Engine, otherEditor.Editor
 	native.DocumentFormat = ""
 	for name, component := range map[string]craftassets.Component{
