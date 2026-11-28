@@ -66,6 +66,9 @@ it("adopts a merged reconcile using the original capture and never exact-ACKs it
 it("keeps presence metadata bounded and excludes cell data", () => {
   const presence = { op_id: "op-1", run_id: "run-1", agent: { id: "agent-1", name: "Morgan" }, phase: "started", ranges: [{ sheet: "Data", a1: "A2:A10", value: "hidden" }], ttl_ms: 1500 }
   expect(readSheetPresence(presence)).toEqual({ phase: "started", presence: { actorId: "agent-1", label: "Morgan", activityId: "op-1", ttlMs: 1500, ranges: [{ sheet: "Data", a1: "A2:A10" }] } })
+  expect(readSheetPresence({ ...presence, kind: "read" })?.kind).toBe("read")
+  expect(readSheetPresence({ ...presence, kind: "write" })?.kind).toBe("write")
+  expect(readSheetPresence({ ...presence, kind: "future" })?.kind).toBeUndefined()
   expect(readSheetPresence({ ...presence, ttl_ms: 999_999 })).toBeUndefined()
 })
 

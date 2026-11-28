@@ -13,6 +13,7 @@ export const SHEET_SUPPORTED_CAPABILITIES = [...SHEET_REALTIME_CAPABILITIES, SHE
 export type SheetRealtimeCapability = typeof SHEET_SUPPORTED_CAPABILITIES[number]
 export type SheetRange = { sheet: string; a1: string }
 export type SheetPresence = { actorId: string; label: string; activityId: string; ranges: SheetRange[]; ttlMs: number }
+export type SheetPresenceKind = "read" | "write"
 
 export const sheetRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(value)
@@ -37,7 +38,7 @@ export function sheetRanges(value: unknown, limit = 256): SheetRange[] | undefin
   return ranges
 }
 
-export function readSheetPresence(value: unknown): { phase: "started" | "updated" | "ended"; presence: SheetPresence; truncated?: boolean } | undefined {
+export function readSheetPresence(value: unknown): { phase: "started" | "updated" | "ended"; presence: SheetPresence; kind?: SheetPresenceKind; truncated?: boolean } | undefined {
   if (!sheetRecord(value) || !identifier(value.op_id) || !identifier(value.run_id) || !sheetRecord(value.agent)
     || !identifier(value.agent.id) || !label(value.agent.name, 128)) return
   const { phase, ttl_ms: ttl, truncated } = value
@@ -45,7 +46,8 @@ export function readSheetPresence(value: unknown): { phase: "started" | "updated
   if (phase !== "started" && phase !== "updated" && phase !== "ended") return
   const ranges = sheetRanges(value.ranges, SHEET_PRESENCE_RANGE_LIMIT)
   if (!ranges || typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 120_000) return
-  return { phase, ...(truncated === true ? { truncated } : {}), presence: { actorId: value.agent.id, label: value.agent.name, activityId: value.op_id, ranges, ttlMs: ttl } }
+  const kind = value.kind === "read" || value.kind === "write" ? value.kind : undefined
+  return { phase, ...(kind ? { kind } : {}), ...(truncated === true ? { truncated } : {}), presence: { actorId: value.agent.id, label: value.agent.name, activityId: value.op_id, ranges, ttlMs: ttl } }
 }
 
 export type MergedSheetSave = { receipt: NativeSaveReceipt; contentHash: string; bytes: Uint8Array; agentRanges: SheetRange[]; headRanges: SheetRange[]; overlap: SheetRange[] }

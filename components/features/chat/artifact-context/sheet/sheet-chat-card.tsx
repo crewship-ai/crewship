@@ -39,16 +39,21 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
   useEffect(() => { if (page && shown && activity.state === "done" && activity.saved) publishAgentVersion({ pageId: page.id, ...activity.saved }) }, [page?.id, savedVersion]) // eslint-disable-line react-hooks/exhaustive-deps -- once per saved version
   useEffect(() => { if (live && page && panel) panel.noteChanged(page.id) }, [live, page?.id, panel?.noteChanged]) // eslint-disable-line react-hooks/exhaustive-deps -- once per Sheet becoming live
   if (!workspaceId) return null
+  if (activity.reason === "engine_failed" || (activity.state === "running" && !turnStreaming)) {
+    return <p role="status" data-testid="sheet-update-unconfirmed" className="max-w-[520px] px-1 text-sm text-muted-foreground">The Sheet update wasn’t confirmed.</p>
+  }
   if (activity.state === "failed") {
     // The message did not let the agent change the Sheet: a plain line on how to allow it, never a second Sheet chip.
     if (activity.reason === "not_attached") return <p role="status" data-testid="sheet-refusal" className="max-w-[520px] px-1 text-xs text-muted-foreground">Allow edits in your next message.</p>
     // Say why only when the server gave a reason from its list; otherwise the step shows its own error.
     return activity.reason
-      ? <div role="status" data-testid="sheet-refusal" className="max-w-[520px] rounded-xl border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">Couldn’t update the Sheet.<details><summary>Details</summary>{SHEET_REFUSAL_TEXT[activity.reason]}</details></div>
+      ? <div role="status" data-testid="sheet-refusal" className="max-w-[520px] rounded-xl border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+        Couldn’t update the Sheet.{activity.reason === "fidelity_loss" && " Nothing was saved."}
+        <details><summary>Details</summary>{SHEET_REFUSAL_TEXT[activity.reason]}</details>
+      </div>
       : null
   }
   if (activity.state === "running") {
-    if (!turnStreaming) return null
     return <div className={CARD} aria-busy="true" aria-label="Changing the Sheet" data-testid="sheet-chat-card">
       <Skeleton className="size-8 rounded-[28%]" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-40" /><Skeleton className="h-3 w-28" /></div>
