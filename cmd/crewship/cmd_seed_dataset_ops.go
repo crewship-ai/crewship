@@ -213,16 +213,16 @@ func (d opsDataset) automation() (string, string, error) {
 	if e != nil {
 		return "", "", errors.New("could not read dispatch issue")
 	}
-	var issue string
+	var issue boardRecord
 	for _, r := range rows {
 		if r.Title == seeddata.BoardIssue && r.CrewID == d.crew && r.Description == seeddata.BoardDescription {
-			if issue != "" {
+			if issue.ID != "" {
 				return "", "", errors.New("ambiguous dispatch issue")
 			}
-			issue = r.ID
+			issue = r
 		}
 	}
-	if issue == "" {
+	if issue.ID == "" {
 		return "MISSING", "", errors.New("dispatch issue unavailable")
 	}
 	const path = "/api/v1/automations"
@@ -230,7 +230,7 @@ func (d opsDataset) automation() (string, string, error) {
 	if e = opsRequest(d.c, "GET", path, nil, &list); e != nil {
 		return "", "", e
 	}
-	matcher := automation.Matcher{MissionIDs: []string{issue}}
+	matcher := automation.Matcher{MissionIDs: []string{issue.ID}}
 	action := automation.Action{RoutineSlug: seeddata.OpsReceiver}
 	const event = "mission.status_change"
 	for _, a := range list.Automations {
@@ -238,7 +238,7 @@ func (d opsDataset) automation() (string, string, error) {
 			if !a.Enabled || a.EventType != event || !reflect.DeepEqual(a.Matcher, matcher) || a.Action.RoutineSlug != action.RoutineSlug {
 				return "", "", errors.New("existing automation differs from catalog")
 			}
-			return "EXISTING", a.ID, nil
+			return "EXISTING", a.ID, d.automationReceipt(a.ID, issue)
 		}
 	}
 	var created automation.Automation
@@ -246,7 +246,47 @@ func (d opsDataset) automation() (string, string, error) {
 	if e == nil && created.ID == "" {
 		e = errors.New("missing automation ID")
 	}
-	return "CREATED", created.ID, e
+	if e != nil {
+		return "", "", e
+	}
+	return "CREATED", created.ID, d.automationReceipt(created.ID, issue)
+}
+
+// Exercise one transition on the catalog issue. A subsequent seed only
+// observes its receipt and preserves the issue's current disposition.
+func (d opsDataset) automationReceipt(id string, issue boardRecord) error {
+	ctx, cancel := context.WithTimeout(d.ctx, 90*time.Second)
+	defer cancel()
+	c := d.c.WithContext(ctx)
+	for {
+		var feed struct {
+			Rows []struct {
+				ID  string
+				By  string `json:"triggered_by_id"`
+				Via string `json:"triggered_via"`
+			}
+		}
+		if e := opsRequest(c, "GET", d.root+"/pipeline-runs?limit=200", nil, &feed); e != nil {
+			return e
+		}
+		for _, r := range feed.Rows {
+			if r.By == id && r.Via == "automation" {
+				return d.verifyReceipt(r.ID, "automation", id)
+			}
+		}
+		if issue.Status == "BACKLOG" && issue.Identifier != "" {
+			path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
+			if e := opsRequest(c, "PATCH", path, map[string]string{"status": "TODO"}, nil); e != nil {
+				return e
+			}
+			issue.Status = "TODO"
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("no completed dispatch automation receipt")
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 type opsWebhook struct {
@@ -325,13 +365,13 @@ func (d opsDataset) verifyReceipt(run, source, sourceID string) error {
 		}
 		e := opsRequest(c, "GET", d.root+"/pipeline-runs/"+url.PathEscape(run), nil, &r)
 		if e == nil {
-			if r.ID != run || r.Slug != seeddata.OpsReceiver || r.Via != source || r.By != sourceID {
+			if r.ID != run || r.Slug != seeddata.OpsReceiver {
 				return errors.New("receipt run has unexpected source")
 			}
-			if r.Status == "completed" && r.Output == "true" && r.Outcome == "SUCCEEDED" {
+			if r.Status == "completed" && r.Output == "true" && r.Outcome == "SUCCEEDED" && r.Via == source && r.By == sourceID {
 				return nil
 			}
-			switch r.Status {
+			switch strings.ToLower(r.Status) {
 			case "pending", "queued", "running":
 			default:
 				return errors.New("receiver did not complete with expected result")
@@ -427,11 +467,10 @@ func (d opsDataset) backup() (string, string, error) {
 		if r.Scope != "crew" || !r.Encrypted {
 			continue
 		}
-		var info struct{ Manifest backup.Manifest }
-		if e := opsRequest(d.c, "GET", path+"/inspect?path="+url.QueryEscape(r.Path), nil, &info); e != nil {
+		var m backup.Manifest
+		if e := opsRequest(d.c, "GET", path+"/inspect?path="+url.QueryEscape(r.Path), nil, &m); e != nil {
 			return "", "", e
 		}
-		m := info.Manifest
 		if len(m.Encryption.Recipients) == 1 && m.Encryption.Recipients[0] == recipient && len(m.Contents.Crews) == 1 && m.Contents.Crews[0].ID == d.crew {
 			file = r.Path
 			break

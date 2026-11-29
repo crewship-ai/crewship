@@ -20,6 +20,12 @@ func TestSeedDatasetOperations(t *testing.T) {
 	grants := map[string]string{}
 	minted, reviews := 0, 0
 	receiptOutput := "true"
+	identity, e := opsIdentity(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	verifiedBackup := false
+	queued := true
 	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -29,7 +35,27 @@ func TestSeedDatasetOperations(t *testing.T) {
 		case path == "/api/v1/workspaces/ws/pipeline-webhooks" && r.Method == "GET":
 			fmt.Fprintf(w, `[{"id":"webhook","name":%q,"enabled":true,"target_pipeline_id":"pipeline","last_run_id":"run"}]`, seeddata.OpsWebhook)
 		case path == "/api/v1/workspaces/ws/pipeline-runs/run":
+			if queued {
+				queued = false
+				fmt.Fprintf(w, `{"id":"run","pipeline_slug":%q,"status":"QUEUED"}`, seeddata.OpsReceiver)
+				return
+			}
 			fmt.Fprintf(w, `{"id":"run","pipeline_slug":%q,"triggered_via":"webhook","triggered_by_id":"webhook","outcome":"SUCCEEDED","status":"completed","output":%q}`, seeddata.OpsReceiver, receiptOutput)
+		case path == "/api/v1/admin/backups" && r.Method == "GET":
+			io.WriteString(w, `{"data":[{"path":"demo-bundle","scope":"crew","encrypted":true}]}`)
+		case path == "/api/v1/admin/backups/inspect":
+			fmt.Fprintf(w, `{"contents":{"crews":[{"id":"crew"}]},"encryption":{"recipients":[%q]}}`, identity.Recipient().String())
+		case path == "/api/v1/admin/backups/verify":
+			io.WriteString(w, `{"valid":true,"size_bytes":100,"manifest":{"contents":{"crews":[{"id":"crew"}]},"checksums":{"payload_sha256":"fixture-checksum"}}}`)
+		case path == "/api/v1/admin/backups/restore":
+			var b struct {
+				Dry      bool `json:"dry_run"`
+				Identity string
+			}
+			if json.NewDecoder(r.Body).Decode(&b) != nil || !b.Dry || b.Identity != identity.String() {
+				t.Error("invalid restore dry run")
+			}
+			verifiedBackup = true
 		case path == "/api/v1/agents":
 			json.NewEncoder(w).Encode([]any{map[string]string{"id": "agent", "agent_role": "LEAD", "crew_id": "crew"}})
 		case path == "/api/v1/agents/agent/chats":
@@ -76,7 +102,10 @@ func TestSeedDatasetOperations(t *testing.T) {
 	}))
 	defer srv.Close()
 	d := opsDataset{ctx: context.Background(), c: cli.NewClient(srv.URL, "owner-token", ""), ws: "ws", crew: "crew", dir: dir, root: "/api/v1/workspaces/ws"}
-	d.identity, _ = opsIdentity(dir)
+	d.identity = identity
+	if status, id, e := d.backup(); e != nil || status != "EXISTING" || id != "fixture-checksum" || !verifiedBackup {
+		t.Fatalf("backup verification: %s %s %v", status, id, e)
+	}
 	for _, want := range []string{"CREATED", "EXISTING"} {
 		status, id, e := d.share()
 		if e != nil || status != want || id != "grant-2" {
