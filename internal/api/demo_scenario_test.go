@@ -180,3 +180,37 @@ func TestDemoSchedules(t *testing.T) {
 		}
 	}
 }
+
+func TestDemoSystemNotice(t *testing.T) {
+	f := newInstanceFixture(t)
+	var err error
+	f.r, err = NewRouter(f.db, "this-is-a-32-char-test-secret-pad", newTestLogger(), func(r *Router) { r.demoWorkspace = "ws-old" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(want string) string {
+		t.Helper()
+		resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id=ws-old", `{"key":"system_notice","version":1}`)
+		var result struct{ Status, ID string }
+		if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil || result.Status != want {
+			t.Fatalf("expected %s, got %s", want, resp.Body.String())
+		}
+		return result.ID
+	}
+	post("MISSING")
+	mustExec(t, f.db, `UPDATE workspaces SET deleted_at=datetime('now') WHERE id='ws-new'`)
+	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='wsadmin'`)
+	post("MISSING")
+	mustExec(t, f.db, `UPDATE users SET instance_role=NULL WHERE id='wsadmin'`)
+	if f.audited("audit.workspace_verified") {
+		t.Fatal("shared instance recorded verification")
+	}
+	first := post("CREATED")
+	if first == "" || post("EXISTING") != first || !f.audited("audit.workspace_verified") {
+		t.Fatal("missing stable verification receipt")
+	}
+	var evidence int
+	if err := f.db.QueryRow(`SELECT count(*) FROM inbox_items i JOIN instance_audit_logs a ON a.id=json_extract(i.payload_json,'$.verification_id') WHERE i.id=? AND i.target_user_id=a.user_id AND a.target_workspace_id=i.workspace_id AND json_extract(a.metadata,'$.verified_entries')>0`, first).Scan(&evidence); err != nil || evidence != 1 {
+		t.Fatalf("evidence %d, %v", evidence, err)
+	}
+}

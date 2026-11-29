@@ -337,6 +337,9 @@ export function safeChatURL(item: InboxItem): string | null {
 export function jumpFor(
   item: InboxItem,
 ): { label: string; icon: LucideIcon; href: string } | null {
+  if (item.kind === "message" && payloadString(item, "subkind") === "audit_verification") {
+    return { label: "Open audit history", icon: ArrowUpRight, href: "/admin?tab=audit" }
+  }
   if (item.kind === "message" && payloadString(item, "subkind") === "agent_request_result") {
     const page = payloadString(item, "page_id")
     if (page) {

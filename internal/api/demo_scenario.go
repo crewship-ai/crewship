@@ -83,6 +83,8 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	var created bool
 	var scenarioErr error
 	switch input.Key {
+	case "system_notice":
+		id, created, scenarioErr = r.verifyDemoJournal(ctx, UserFromContext(ctx).ID)
 	case "missed_schedule", "paused_schedule":
 		store := pipeline.NewStore(r.db)
 		executor := pipeline.NewExecutor(store, pipeline.NewResolver(r.db), nil, r.Journal())
