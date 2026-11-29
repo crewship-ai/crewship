@@ -167,6 +167,11 @@ func TestDemoSchedules(t *testing.T) {
 			}
 			id = got
 		}
+		resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id=ws-old", `{"key":"`+key+`","version":1}`)
+		var replay struct{ Status, ID string }
+		if err := json.Unmarshal(resp.Body.Bytes(), &replay); err != nil || replay.Status != "EXISTING" || replay.ID != id {
+			t.Fatalf("HTTP replay: %s", resp.Body.String())
+		}
 		var reason string
 		var failures, missed int
 		err = f.db.QueryRow(`SELECT COALESCE(s.disabled_reason,''),s.consecutive_failures,s.last_missed_count FROM pipeline_schedules s JOIN inbox_items i ON s.id=json_extract(i.payload_json,'$.schedule_id') WHERE i.id=? AND s.workspace_id='ws-old'`, id).Scan(&reason, &failures, &missed)

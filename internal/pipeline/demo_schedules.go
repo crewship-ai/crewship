@@ -20,7 +20,8 @@ func (s *PipelineScheduler) demoTarget(ctx context.Context, ws, owner string) (*
 		if err := json.Unmarshal([]byte(demoScheduleDefinition), &dsl); err != nil {
 			return nil, 0, err
 		}
-		result, err := s.executor.RunDefinition(ctx, &dsl, RunInput{WorkspaceID: ws, Mode: ModeDryRun, Inputs: map[string]any{"batch": `{"count":3}`}})
+		var result *RunResult
+		result, err = s.executor.RunDefinition(ctx, &dsl, RunInput{WorkspaceID: ws, Mode: ModeDryRun, Inputs: map[string]any{"batch": `{"count":3}`}})
 		if err != nil {
 			return nil, 0, err
 		}
