@@ -7,7 +7,7 @@
 
 import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { sheetFidelityDetails, type SheetFidelityDetail } from "@/lib/mooring/sheet-fidelity"
-import { parseAgentVersionFields, type AgentVersionEvent } from "@/lib/mooring/native-agent-version"
+import { matchesNativeAgentCommit, parseAgentVersionFields, type AgentVersionEvent } from "@/lib/mooring/native-agent-version"
 
 export interface SheetApplyActivity {
   state: "running" | "done" | "failed"
@@ -137,14 +137,9 @@ export function gridCraftWriteActivity(result: { content: string; isError?: bool
     return activity.reason === "storage_headroom" ? activity : null
   }
   const body = unwrap(raw, false)
-  if (!object(body) || !object(body.receipt)) return null
+  if (!object(body)) return null
   const activity = sheetResultActivity(body)
   const { pageId, saved, operationId, summary } = activity
-  const receipt = body.receipt
-  if (!pageId || !operationId || !summary || !saved?.baseVersion || !saved.contentHash ||
-    receipt.issuedBy !== "crewship" || receipt.phase !== "committed" || receipt.durability !== "node" ||
-    receipt.applicationId !== "gridcraft" || receipt.pageId !== pageId || receipt.version !== saved.version ||
-    receipt.baseVersion !== saved.baseVersion || receipt.contentHash !== saved.contentHash ||
-    receipt.unchanged === true || BigInt(saved.version) <= BigInt(saved.baseVersion)) return null
+  if (!pageId || !operationId || !summary || !matchesNativeAgentCommit(body.receipt, "gridcraft", pageId, saved)) return null
   return activity
 }

@@ -1,6 +1,7 @@
 "use client"
 
-import { readSheetPresence, readSheetRealtimeAuthority, SHEET_PRESENCE_OPERATION_LIMIT, SHEET_REALTIME_CAPABILITIES, type SheetPresence, type SheetPresenceKind, type SheetRealtimeCapability } from "@/lib/mooring/sheet-realtime"
+import { createNativeAgentPresence } from "@/lib/mooring/native-agent-presence"
+import { readSheetPresence, readSheetRealtimeAuthority, SHEET_PRESENCE_OPERATION_LIMIT, SHEET_REALTIME_CAPABILITIES, type SheetRealtimeCapability } from "@/lib/mooring/sheet-realtime"
 import {agentVersionHref} from '@/lib/mooring/version-href'
 import * as React from "react"
 import {createPortal,flushSync} from "react-dom"
@@ -268,8 +269,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Replaced only by a fresh read admission after the server retires write (#4348).
   let client=createNativeDocumentClient({workspaceId,pageId,...(realtimeChatId?{chatId:realtimeChatId}:{})})
   let realtimeGeneration:string|undefined
-  type PresenceEntry={actor:SheetPresence;expires:number;kind?:SheetPresenceKind;truncated?:boolean}
-  const presence=new Map<string,PresenceEntry>()
+  const presence=createNativeAgentPresence(SHEET_PRESENCE_OPERATION_LIMIT,readSheetPresence)
   let presenceTimer:ReturnType<typeof setTimeout>|undefined
   const paintedPresence=new WeakMap<Runtime,string>()
   const motion=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):undefined
@@ -318,13 +318,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   const live=(r:Runtime)=>!dead&&!lifetime.signal.aborted&&current===r&&!r.abort.signal.aborted
   function paintPresence(){
    clearTimeout(presenceTimer)
-   const now=Date.now(),writes:PresenceEntry[]=[]
+   const now=Date.now()
+   const {entries,nextExpiry}=presence.active(now),writes:typeof entries=[]
    const r=current
    const canPaint=Boolean(r?.ready&&live(r)&&r.capabilities?.includes('presence-v1'))
-   let next=Infinity,notice:string|undefined
-   for(const [id,item] of presence){
-    if(item.expires<=now){presence.delete(id);continue}
-    next=Math.min(next,item.expires)
+   let notice:string|undefined
+   for(const item of entries){
     if(canPaint&&item.kind==='write'&&item.actor.ranges.length)writes.push(item)
     else notice??=item.kind==='read'?`${item.actor.label} is reading…`:`${item.actor.label} is working…`
    }
@@ -338,7 +337,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     }
    }
    if(!dead)setPresenceNotice(notice)
-   if(next!==Infinity)presenceTimer=setTimeout(paintPresence,Math.max(1,next-now))
+   if(nextExpiry!==Infinity)presenceTimer=setTimeout(paintPresence,Math.max(1,nextExpiry-now))
   }
   let streamedAgentVersion:string|undefined
   function deliverStreamedAgentVersion(){
@@ -350,23 +349,13 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(event==='presence_disconnected')presence.clear()
    else {
     const snapshot=event==='sheet_agent_presence_snapshot'
-    const rows=snapshot?value.operations:[value]
-    if(!Array.isArray(rows)||rows.length>SHEET_PRESENCE_OPERATION_LIMIT)return
-    const parsed=rows.map(readSheetPresence)
-    if(parsed.some(row=>!row))return
+    if(!presence.update(snapshot?value.operations:[value],snapshot,Date.now()))return
     if(snapshot){
-     presence.clear()
      const version=value.committed_version
      if(validNativeVersion(version)&&version!=='0'&&(!streamedAgentVersion||BigInt(version)>BigInt(streamedAgentVersion))){
       streamedAgentVersion=version
       deliverStreamedAgentVersion()
      }
-    }
-    for(const row of parsed){
-     if(!row)continue
-     const {phase,presence:actor,kind,truncated}=row
-     if(phase==='ended'||actor.ttlMs===0)presence.delete(actor.activityId)
-     else if(presence.size<SHEET_PRESENCE_OPERATION_LIMIT||presence.has(actor.activityId))presence.set(actor.activityId,{actor,kind,truncated,expires:Date.now()+actor.ttlMs})
     }
    }
    paintPresence()

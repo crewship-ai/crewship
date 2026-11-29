@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { nextPaint, createAgentVersionQueue, parseAgentVersionFields, publishAgentVersion, subscribeAgentVersions, AGENT_CHANGED_FINISH, AGENT_CHANGED_RELOAD, type AgentVersionEvent, type AgentVersionHost } from "./native-agent-version"
+import { matchesNativeAgentCommit, nextPaint, createAgentVersionQueue, parseAgentVersionFields, publishAgentVersion, subscribeAgentVersions, AGENT_CHANGED_FINISH, AGENT_CHANGED_RELOAD, type AgentVersionEvent, type AgentVersionHost } from "./native-agent-version"
 
 const HASH = "sha256:" + "a".repeat(64)
 const cmds = [{ command: "cell.set" as const, params: { a: 1 } }]
@@ -259,4 +259,13 @@ describe("an error while bringing in an agent version", () => {
     expect(r.notices).not.toContain(AGENT_CHANGED_RELOAD)
     expect(r.notices.at(-1)).toBe(AGENT_CHANGED_FINISH)
   })
+})
+
+it("binds a native commit receipt to its application and Page and ignores no-ops", () => {
+  const saved = { version: "2", baseVersion: "1", contentHash: "sha256:" + "f".repeat(64) }
+  const receipt = { applicationId: "wordcraft", pageId: "word-page", ...saved, durability: "node", issuedBy: "crewship", phase: "committed" }
+  expect(matchesNativeAgentCommit(receipt, "wordcraft", "word-page", saved)).toBe(true)
+  expect(matchesNativeAgentCommit(receipt, "gridcraft", "word-page", saved)).toBe(false)
+  expect(matchesNativeAgentCommit(receipt, "wordcraft", "elsewhere", saved)).toBe(false)
+  expect(matchesNativeAgentCommit({ ...receipt, unchanged: true }, "wordcraft", "word-page", saved)).toBe(false)
 })

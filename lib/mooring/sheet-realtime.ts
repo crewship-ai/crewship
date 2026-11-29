@@ -1,6 +1,7 @@
 import type { NativeSaveReceipt, NativeSaveRequest } from "./single-editor-save"
 
 import { validNativeVersion } from "./native-draft"
+import { readNativeAgentPresence, type NativeAgentPresence } from "./native-agent-presence"
 
 export const SHEET_MERGE_RANGE_LIMIT = 256
 export const SHEET_PRESENCE_RANGE_LIMIT = 32
@@ -12,11 +13,9 @@ export const SHEET_PRESENCE_TRUNCATED_CAPABILITY = "agent-capture-fence-v1"
 export const SHEET_SUPPORTED_CAPABILITIES = [...SHEET_REALTIME_CAPABILITIES, SHEET_PRESENCE_TRUNCATED_CAPABILITY] as const
 export type SheetRealtimeCapability = typeof SHEET_SUPPORTED_CAPABILITIES[number]
 export type SheetRange = { sheet: string; a1: string }
-export type SheetPresence = { actorId: string; label: string; activityId: string; ranges: SheetRange[]; ttlMs: number }
-export type SheetPresenceKind = "read" | "write"
+export type SheetPresence = NativeAgentPresence<SheetRange>
 
 export const sheetRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
-const identifier = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(value)
 const label = (value: unknown, limit: number): value is string => typeof value === "string" && value.length > 0 && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value)
 const range = /^\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}(?::\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6})?$/
 const hash = /^sha256:[a-f0-9]{64}$/
@@ -38,16 +37,8 @@ export function sheetRanges(value: unknown, limit = 256): SheetRange[] | undefin
   return ranges
 }
 
-export function readSheetPresence(value: unknown): { phase: "started" | "updated" | "ended"; presence: SheetPresence; kind?: SheetPresenceKind; truncated?: boolean } | undefined {
-  if (!sheetRecord(value) || !identifier(value.op_id) || !identifier(value.run_id) || !sheetRecord(value.agent)
-    || !identifier(value.agent.id) || !label(value.agent.name, 128)) return
-  const { phase, ttl_ms: ttl, truncated } = value
-  if (truncated !== undefined && typeof truncated !== "boolean") return
-  if (phase !== "started" && phase !== "updated" && phase !== "ended") return
-  const ranges = sheetRanges(value.ranges, SHEET_PRESENCE_RANGE_LIMIT)
-  if (!ranges || typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 120_000) return
-  const kind = value.kind === "read" || value.kind === "write" ? value.kind : undefined
-  return { phase, ...(kind ? { kind } : {}), ...(truncated === true ? { truncated } : {}), presence: { actorId: value.agent.id, label: value.agent.name, activityId: value.op_id, ranges, ttlMs: ttl } }
+export function readSheetPresence(value: unknown) {
+  return readNativeAgentPresence(value, ranges => sheetRanges(ranges, SHEET_PRESENCE_RANGE_LIMIT))
 }
 
 export type MergedSheetSave = { receipt: NativeSaveReceipt; contentHash: string; bytes: Uint8Array; agentRanges: SheetRange[]; headRanges: SheetRange[]; overlap: SheetRange[] }

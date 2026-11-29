@@ -233,3 +233,19 @@ export function parseAgentVersionFields(body: Record<string, unknown>): Pick<Age
     && body.commands.every(c => typeof c === "object" && c !== null && !Array.isArray(c) && typeof (c as { command?: unknown }).command === "string")) out.commands = body.commands as NativeExecuteCommand[]
   return out
 }
+
+/** Accept only a new revision bound to the application, Page and version in the tool result. */
+export function matchesNativeAgentCommit(
+  receipt: unknown,
+  applicationId: string,
+  pageId: string,
+  saved: Omit<AgentVersionEvent, "pageId"> | undefined,
+): boolean {
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || !saved ||
+    !isNativeVersionText(saved.version) || !isNativeVersionText(saved.baseVersion) || !saved.contentHash) return false
+  const proof = receipt as Record<string, unknown>
+  return proof.issuedBy === "crewship" && proof.phase === "committed" && proof.durability === "node" &&
+    proof.applicationId === applicationId && proof.pageId === pageId && proof.version === saved.version &&
+    proof.baseVersion === saved.baseVersion && proof.contentHash === saved.contentHash &&
+    proof.unchanged !== true && BigInt(saved.version) > BigInt(saved.baseVersion)
+}
