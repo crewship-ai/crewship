@@ -51,7 +51,7 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 		return
 	}
 	// Send a file only after both read and export audits succeed.
-	sendExport := func(data []byte, ext, mediaType string) {
+	sendExport := func(data []byte, format, mediaType string) {
 		if !d.auditRead(w, r, entry) {
 			return
 		}
@@ -61,13 +61,13 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 			craftNativeDocumentError(w, errCraftNativeAccess)
 			return
 		}
-		if err = recordCraftSheetExported(r.Context(), d, entry, source.UserID, version, data); err != nil {
+		if err = recordCraftSheetExported(r.Context(), d, entry, source.UserID, version, format, data); err != nil {
 			replyError(w, 500, "the export could not be audited")
 			return
 		}
 		h := w.Header()
 		h.Set("Content-Type", mediaType)
-		h.Set("Content-Disposition", craftExportDisposition(capture.record.Name, ext))
+		h.Set("Content-Disposition", craftExportDisposition(capture.record.Name, format))
 		h.Set("Content-Length", strconv.Itoa(len(data)))
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Craft-Version", strconv.FormatInt(version, 10))
@@ -80,7 +80,7 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 		return
 	}
 	native := file.Content
-	convert, err := d.exporter()
+	convert, err := d.faithfulExporter()
 	if err != nil {
 		craftNativeDocumentError(w, mooring.ErrNativeDisabled)
 		return
@@ -101,11 +101,14 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 	data, err := convert(ctx, native)
 	cancel()
 	if err != nil {
-		if errors.Is(err, craftsession.ErrTooLarge) {
+		switch {
+		case errors.Is(err, craftsession.ErrTooLarge):
 			replyError(w, 413, "the exported workbook is larger than the export limit")
-			return
+		case errors.Is(err, craftsession.ErrFidelityLoss):
+			replyError(w, 422, "the workbook could not be exported without losing parts")
+		default:
+			replyError(w, 500, "the workbook could not be exported")
 		}
-		replyError(w, 500, "the workbook could not be exported")
 		return
 	}
 	sendExport(data, "xlsx", mooring.WorkbookMediaTypeXLSX)
@@ -152,8 +155,9 @@ func (d *craftNativeDocumentsHTTP) exportSource(w http.ResponseWriter, r *http.R
 	return file, m.Version, true
 }
 
-// exporter is the one-shot Sheet engine conversion (the import's engine module).
-func (d *craftNativeDocumentsHTTP) exporter() (func(context.Context, []byte) ([]byte, error), error) {
+// faithfulExporter converts legacy JSON with the qualified engine's
+// fidelity check. A conversion may hand out bytes only after that check.
+func (d *craftNativeDocumentsHTTP) faithfulExporter() (func(context.Context, []byte) ([]byte, error), error) {
 	im := d.importer()
 	if im.export != nil {
 		return im.export, nil
@@ -167,37 +171,17 @@ func (d *craftNativeDocumentsHTTP) exporter() (func(context.Context, []byte) ([]
 		return nil, err
 	}
 	return func(ctx context.Context, native []byte) ([]byte, error) {
-		return craftsession.ExportXLSX(ctx, launch, im.tempRoot, native, 0)
+		return craftsession.ExportXLSXFaithful(ctx, launch, im.tempRoot, native, 0)
 	}, nil
 }
 
-// faithfulExporter is exporter with the engine's fidelity check: a workbook that would lose parts
-// (pivot fields, charts, …) is a *craftsession.FidelityLossError, never bytes.
-func (d *craftNativeDocumentsHTTP) faithfulExporter() (func(context.Context, []byte) ([]byte, error), error) {
-	im := d.importer()
-	if im.exportFaithful != nil {
-		return im.exportFaithful, nil
-	}
-	profile, ok := d.profile("gridcraft")
-	if !ok {
-		return nil, mooring.ErrNativeDisabled
-	}
-	launch, err := im.launch(profile)
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context, native []byte) ([]byte, error) {
-		return craftsession.ExportXLSXFaithful(ctx, launch, im.tempRoot, native, mooring.MaxWorkbookBytes)
-	}, nil
-}
-
-func recordCraftSheetExported(ctx context.Context, d *craftNativeDocumentsHTTP, entry *craftNativeSession, userID string, version int64, data []byte) error {
+func recordCraftSheetExported(ctx context.Context, d *craftNativeDocumentsHTTP, entry *craftNativeSession, userID string, version int64, format string, data []byte) error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(data)
-	meta, err := json.Marshal(map[string]any{"version": strconv.FormatInt(version, 10), "format": "xlsx", "bytes": len(data), "sha256": hex.EncodeToString(sum[:8])})
+	meta, err := json.Marshal(map[string]any{"version": strconv.FormatInt(version, 10), "format": format, "bytes": len(data), "sha256": hex.EncodeToString(sum[:8])})
 	if err != nil {
 		return err
 	}
