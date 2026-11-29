@@ -41,6 +41,14 @@ func TestSeedDatasetOperations(t *testing.T) {
 				return
 			}
 			fmt.Fprintf(w, `{"id":"run","pipeline_slug":%q,"triggered_via":"webhook","triggered_by_id":"webhook","outcome":"SUCCEEDED","status":"completed","output":%q}`, seeddata.OpsReceiver, receiptOutput)
+		case path == "/api/v1/journal":
+			if r.URL.Query().Get("cursor") == "" {
+				io.WriteString(w, `{"entries":[],"next_cursor":"older"}`)
+			} else {
+				io.WriteString(w, `{"entries":[{"payload":{"pipeline_id":"pipeline","run_id":"older-run"}}]}`)
+			}
+		case path == "/api/v1/workspaces/ws/pipeline-runs/older-run":
+			io.WriteString(w, `{"id":"older-run","status":"completed","outcome":"SUCCEEDED","output":"true","triggered_via":"automation","triggered_by_id":"rule"}`)
 		case path == "/api/v1/admin/backups" && r.Method == "GET":
 			io.WriteString(w, `{"data":[{"path":"demo-bundle","scope":"crew","encrypted":true}]}`)
 		case path == "/api/v1/admin/backups/inspect":
@@ -105,6 +113,13 @@ func TestSeedDatasetOperations(t *testing.T) {
 	defer srv.Close()
 	d := opsDataset{ctx: context.Background(), c: cli.NewClient(srv.URL, "owner-token", ""), ws: "ws", crew: "crew", dir: dir, root: "/api/v1/workspaces/ws"}
 	d.identity = identity
+	if status, id, e := d.automationReceipt("EXISTING", "rule", "pipeline", boardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e != nil || status != "EXISTING" || id != "rule" {
+		t.Fatal(status, id, e)
+	}
+	if status, _, e := d.automationReceipt("EXISTING", "other-rule", "pipeline", boardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e == nil || status != "MISSING" {
+		t.Fatal("missing proof must preserve existing issue")
+	}
+
 	if status, id, e := d.backup(); e != nil || status != "EXISTING" || id != "fixture-checksum" || !verifiedBackup {
 		t.Fatalf("backup verification: %s %s %v", status, id, e)
 	}

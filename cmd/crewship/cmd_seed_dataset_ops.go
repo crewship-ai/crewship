@@ -206,7 +206,8 @@ func (d opsDataset) receiver() (string, string, error) {
 }
 
 func (d opsDataset) automation() (string, string, error) {
-	if _, e := d.receipt(); e != nil {
+	receiver, e := d.receipt()
+	if e != nil {
 		return "", "", e
 	}
 	rows, e := boardRows(d.c, "/api/v1/issues", url.Values{"q": {seeddata.BoardIssue}, "crew_id": {d.crew}})
@@ -238,7 +239,7 @@ func (d opsDataset) automation() (string, string, error) {
 			if !a.Enabled || a.EventType != event || !reflect.DeepEqual(a.Matcher, matcher) || a.Action.RoutineSlug != action.RoutineSlug {
 				return "", "", errors.New("existing automation differs from catalog")
 			}
-			return "EXISTING", a.ID, d.automationReceipt(a.ID, issue)
+			return d.automationReceipt("EXISTING", a.ID, receiver, issue)
 		}
 	}
 	var created automation.Automation
@@ -249,41 +250,71 @@ func (d opsDataset) automation() (string, string, error) {
 	if e != nil {
 		return "", "", e
 	}
-	return "CREATED", created.ID, d.automationReceipt(created.ID, issue)
+	return d.automationReceipt("CREATED", created.ID, receiver, issue)
 }
 
 // Exercise one transition on the catalog issue. A subsequent seed only
 // observes its receipt and preserves the issue's current disposition.
-func (d opsDataset) automationReceipt(id string, issue boardRecord) error {
+func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRecord) (string, string, error) {
 	ctx, cancel := context.WithTimeout(d.ctx, 90*time.Second)
 	defer cancel()
 	c := d.c.WithContext(ctx)
+	// A newly created rule gets one opportunity to move a pristine catalog
+	// issue. A conflict or a previously created rule must never move it.
+	if status == "CREATED" && issue.Status == "BACKLOG" && issue.Identifier != "" {
+		path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
+		if e := opsRequest(c, "PATCH", path, map[string]any{"status": "TODO", "expected_revision": 1}, nil); e != nil {
+			if e == opsHTTPError(409) {
+				return "MISSING", id, errors.New("dispatch issue changed before the automation proof")
+			}
+			return "", id, e
+		}
+	}
 	for {
-		var feed struct {
-			Rows []struct {
-				ID  string
-				By  string `json:"triggered_by_id"`
-				Via string `json:"triggered_via"`
+		cursor := ""
+		for {
+			var page struct {
+				Entries []struct {
+					Payload struct {
+						Pipeline string `json:"pipeline_id"`
+						Run      string `json:"run_id"`
+					}
+				}
+				Next string `json:"next_cursor"`
 			}
-		}
-		if e := opsRequest(c, "GET", d.root+"/pipeline-runs?limit=200", nil, &feed); e != nil {
-			return e
-		}
-		for _, r := range feed.Rows {
-			if r.By == id && r.Via == "automation" {
-				return d.verifyReceipt(r.ID, "automation", id)
+			if e := opsRequest(c, "GET", "/api/v1/journal?entry_type=pipeline.run.completed&limit=200&cursor="+url.QueryEscape(cursor), nil, &page); e != nil {
+				return "", id, e
 			}
-		}
-		if issue.Status == "BACKLOG" && issue.Identifier != "" {
-			path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
-			if e := opsRequest(c, "PATCH", path, map[string]string{"status": "TODO"}, nil); e != nil {
-				return e
+			for _, entry := range page.Entries {
+				if entry.Payload.Pipeline != receiver || entry.Payload.Run == "" {
+					continue
+				}
+				var r struct {
+					ID, Status, Output, Outcome string
+					Via                         string `json:"triggered_via"`
+					By                          string `json:"triggered_by_id"`
+				}
+				if e := opsRequest(c, "GET", d.root+"/pipeline-runs/"+url.PathEscape(entry.Payload.Run), nil, &r); e != nil {
+					return "", id, e
+				}
+				if r.ID == entry.Payload.Run && r.By == id && r.Via == "automation" && r.Status == "completed" && r.Outcome == "SUCCEEDED" && r.Output == "true" {
+					return status, id, nil
+				}
 			}
-			issue.Status = "TODO"
+			if page.Next == "" {
+				break
+			}
+			if page.Next == cursor {
+				return "", id, errors.New("routine history cursor did not advance")
+			}
+			cursor = page.Next
+		}
+		if status == "EXISTING" {
+			return "MISSING", id, errors.New("no verified dispatch automation receipt in routine history")
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("no completed dispatch automation receipt")
+			return "MISSING", id, errors.New("timed out waiting for the dispatch automation receipt")
 		case <-time.After(2 * time.Second):
 		}
 	}
