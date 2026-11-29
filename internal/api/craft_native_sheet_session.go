@@ -337,6 +337,9 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 			a.engine.Discard(session)
 			return nil, sheetApplyPhase(ctx, sheetApplyVerify, &craftsession.FidelityLossError{Parts: lost})
 		}
+		if proof, ok := ctx.Value(craftWorkbookFidelityProofKey{}).(*craftWorkbookFidelityProof); ok {
+			proof.record(ctx, raw, snapshot, edits)
+		}
 	}
 	a.engine.Retain(session, snapshot)
 	a.markSeen(sheetKey(snapshot))
