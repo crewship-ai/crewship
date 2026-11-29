@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/inbox"
 )
 
@@ -81,6 +82,9 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	var created bool
 	var scenarioErr error
 	switch input.Key {
+	case "memory_proposal":
+		worker := consolidate.Consolidator{DB: r.db, Journal: r.Journal(), Logger: r.logger}
+		id, created, scenarioErr = worker.EnsureDemoHandoffProposal(inbox.WithInternalDelivery(ctx), r.demoWorkspace, r.storagePath)
 	case "digest":
 		id, created, scenarioErr = inbox.EnsureWorkspaceDigest(ctx, r.db, r.logger, r.demoWorkspace)
 	case "destructive_op", "cost_threshold", "target_environment", "custom":
