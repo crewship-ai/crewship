@@ -116,3 +116,13 @@ func TestSeedDatasetFullProducerRecoversLostReceipt(t *testing.T) {
 		t.Fatalf("submitted %d starts", starts)
 	}
 }
+
+func TestSeedDatasetFullRequiresEveryShowcaseEditor(t *testing.T) {
+	for _, stats := range []showcaseStats{{Unavailable: 1}, {Created: 3, Unavailable: 1}, {Skipped: 2, Incomplete: 1}} {
+		var out bytes.Buffer
+		err := runDatasetPhases(&out, []datasetPhase{{"showcase", func() (bool, error) { return datasetShowcaseOutcome(stats, nil) }}})
+		if err == nil || out.String() != "FAILED showcase\n" {
+			t.Fatalf("%+v produced %q, %v", stats, out.String(), err)
+		}
+	}
+}

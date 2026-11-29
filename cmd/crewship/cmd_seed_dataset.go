@@ -173,17 +173,10 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 			return written > 0, err
 		}},
 		{"team-chat", func() (bool, error) { r, err := seedTeamChat(ctx, client, base); return r.channelCreated, err }},
-		{"showcase", func() (bool, error) {
-			stats, err := seedShowcase(ctx, client, cmd.ErrOrStderr())
-			if err == nil && stats.Incomplete > 0 {
-				err = fmt.Errorf("%d showcase objects are incomplete", stats.Incomplete)
-			}
-			if stats.Unavailable > 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "SKIP showcase/unavailable %d objects unavailable on server\n", stats.Unavailable)
-			}
-			return stats.Created+stats.Completed > 0, err
-		}},
 		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
+		{"showcase", func() (bool, error) {
+			return datasetShowcaseOutcome(seedShowcase(ctx, client, cmd.ErrOrStderr()))
+		}},
 	}
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
@@ -297,4 +290,14 @@ func seedDatasetProducer(client *cli.Client, ws, slug string) (datasetStepResult
 		return result, fmt.Errorf("dataset producer %s did not complete", slug)
 	}
 	return result, nil
+}
+
+func datasetShowcaseOutcome(stats showcaseStats, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	if stats.Incomplete != 0 || stats.Unavailable != 0 {
+		return false, fmt.Errorf("required showcase objects: %d incomplete, %d unavailable", stats.Incomplete, stats.Unavailable)
+	}
+	return stats.Created+stats.Completed > 0, nil
 }
