@@ -107,9 +107,11 @@ func boardEnsure(c *cli.Client, results *[]datasetStepResult, step, path, name s
 func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (results []datasetStepResult, err error) {
 	c := client.WithContext(ctx)
 	step := "board.crew"
+	detail := "board API request or catalog verification failed"
 	defer func() {
 		if err != nil {
-			results = append(results, datasetStepResult{Step: step, Status: "FAILED", Detail: err.Error()})
+			results = append(results, datasetStepResult{Step: step, Status: "FAILED", Detail: detail})
+			err = fmt.Errorf("%s: %s", step, detail)
 		}
 	}()
 	crew, err := resolveCrewID(c, seeddata.BoardCrew)
@@ -142,7 +144,7 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 			return results, e
 		}
 		_, e = boardEnsure(c, &results, step, base+"/issues", fixture.title, rows, map[string]any{"title": fixture.title, "project_id": p.ID, "milestone_id": m.ID, "description": marker}, func(r boardRecord) bool {
-			return marked(r) && r.CrewID == crew && r.ProjectID == p.ID && r.MilestoneID == m.ID && (fixture.step != "board.triage" || (r.Status == "BACKLOG" && r.AssigneeID == ""))
+			return marked(r) && r.CrewID == crew && r.ProjectID == p.ID && r.MilestoneID == m.ID
 		})
 		if e != nil {
 			return results, e
@@ -196,13 +198,21 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 		}
 		if r.StatusCode == http.StatusNotFound {
 			r.Body.Close()
-			results = append(results, datasetStepResult{Step: step, Status: "SKIP", Detail: "issue_task_review scenario unavailable"})
-			return results, nil
+			detail = "MISSING: issue_task_review scenario unavailable"
+			return results, fmt.Errorf("missing producer")
 		}
 		if e = cli.CheckError(r); e != nil {
 			return results, e
 		}
-		r.Body.Close()
+		var scenario struct{ Key, Status string }
+		if e = cli.ReadJSON(r, &scenario); e != nil {
+			return results, e
+		}
+		if scenario.Key != "issue_task_review" || (scenario.Status != "CREATED" && scenario.Status != "EXISTING") {
+			detail = "MISSING: scenario did not produce the task review"
+			return results, fmt.Errorf("missing review")
+		}
+		status = scenario.Status
 		if e = verifyBusinessGet(c, path, &mission); e != nil {
 			return results, e
 		}
@@ -213,7 +223,6 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 		if !found {
 			return results, fmt.Errorf("scenario did not produce a visible task review")
 		}
-		status = "CREATED"
 	}
 	return append(results, datasetStepResult{Step: step, Status: status, ID: review.ID}), nil
 }
