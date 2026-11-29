@@ -32,6 +32,20 @@ func TestDemoScenarioAuthority(t *testing.T) {
 	for _, body := range []string{`{"key":"custom","version":2}`, `{"key":"custom","version":1,"actor":"boss"}`, valid + valid, `{"key":"unknown","version":1}`} {
 		wantCode(t, f.do(f.boss, "POST", path, body), 400, "invalid scenario input")
 	}
+	for _, tc := range []struct {
+		scopes, key string
+		want        int
+	}{
+		{`["workspace:admin"]`, "custom", 200},
+		{`["agents:write"]`, "custom", 403},
+		{`["workspace:admin"]`, "system_notice", 403},
+		{`["instance:admin","workspace:admin"]`, "system_notice", 200},
+	} {
+		if _, err := f.db.Exec("UPDATE cli_tokens SET scopes=? WHERE user_id='boss'", tc.scopes); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, f.do(f.boss, "POST", path, `{"key":"`+tc.key+`","version":1}`), tc.want, tc.scopes)
+	}
 	env["CREWSHIP_DEMO_WORKSPACE_ID"] = "ws-new"
 	configure()
 	wantCode(t, f.do(carol, "POST", demoScenarioPath+"?workspace_id=ws-new", `{"key":"backup_incident","version":1}`), 403, "instance scenario requires instance administrator")
