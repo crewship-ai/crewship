@@ -18,7 +18,7 @@ export interface NativeDraft {
   lossy?: Array<{ code: string; count: number }>
 }
 export type NativeFileFormat = "xlsx" | "xlsm"
-export interface NativeRecovery { draft: NativeDraft; actions: readonly ["compare", "copy"] | readonly ["download"]; /** Journal row this recovery was read from; only `discardRecovered` uses it. */ source?: { id: string; snapshot: string }; overlap?: SheetRange[] }
+export interface NativeRecovery { draft: NativeDraft; actions: readonly ["compare", "copy"] | readonly ["download"]; /** Journal row this recovery was read from; only `discardRecovered` uses it. */ source?: { id: string; snapshot: string }; overlap?: SheetRange[]; tabOnly?: boolean }
 export interface NativeDraftJournal {
   /** `final`: the capture of a retiring editor. It may repeat what is stored. */
   persist(draft: NativeDraft, final?: boolean): Promise<void>
@@ -179,6 +179,7 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
         for (const row of await journal.load()) {
           if (row.id === id || row.schema !== 1 || row.epoch !== "native-v1") continue
           const decoded = decode(row.snapshot)
+          if (!decoded && scope.applicationId === "gridcraft") throw fail()
           if (decoded?.draft.applicationId === scope.applicationId) recovered.push({ ...decoded, actions: decoded.draft.lossy ? ["download"] : ["compare", "copy"], source: { id: row.id, snapshot: row.snapshot } })
         }
         return recovered
