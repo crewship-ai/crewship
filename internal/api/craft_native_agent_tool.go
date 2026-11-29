@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/crewship-ai/crewship/internal/craftsession"
 	"io"
 	"net/http"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -345,6 +345,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 		var receipt mooring.NativeSaveReceipt
 		applyCtx := bound.Context()
 		if store.Workbook() && e.chat != nil {
+			applyCtx = craftsession.WithWriteTiming(applyCtx)
 			var cancel context.CancelFunc
 			applyCtx, cancel = context.WithTimeout(applyCtx, craftNativeChatRunEngineWindow)
 			defer cancel()
@@ -517,6 +518,7 @@ func nativeAgentDocumentBytes(state artifacts.VersionState) ([]byte, error) {
 
 func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeAgentEntry, store *mooring.NativeStore, profile CraftNativeDocumentProfile, input craftNativeAgentToolRequest) (mooring.NativeSaveReceipt, error) {
 	var zero mooring.NativeSaveReceipt
+	started := time.Now()
 	canonical, _ := json.Marshal(input)
 	fingerprint := sha256.Sum256(canonical)
 	base, _ := craftNativeVersion(input.BaseVersion)
@@ -678,6 +680,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		defer upload.Close()
 		active = upload.Context(active)
 	}
+	craftsession.RecordWritePhase(active, "prep", 1, time.Since(started))
 	undoable := store.Workbook() && len(commands) > 0
 	var ops, inverse json.RawMessage
 	if undoable {
@@ -687,6 +690,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
 			return zero, err
 		}
+		started = time.Now()
 		var complete bool
 		if replacement != nil {
 			inverse, complete = craftInverseFrom(ops, replacedInputs)
@@ -708,9 +712,20 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		} else {
 			inverse, complete = craftUndoCapture(active, inspect, profile, native, ops)
 		}
+		craftsession.RecordWritePhase(active, "undo_verify", 1, time.Since(started))
 		if !complete || !craftVersionOpsFit(ops, inverse) || record == nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
 			return zero, errCraftNativeAgentUndoUnavailable
+		}
+	}
+	var proof *craftFormulaProjection
+	var expected craftFormulaInputs
+	var expectedOK bool
+	if formulaMode != craftChatFormulaNone && len(commands) > 0 {
+		expected, expectedOK = craftAppliedFormulaInputs(commands)
+		if expectedOK {
+			proof = &craftFormulaProjection{expected: expected}
+			active = context.WithValue(active, craftFormulaProjectionKey{}, proof)
 		}
 	}
 	candidate := native
@@ -728,12 +743,18 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		return zero, sheetApplyEngineFailure(active, sheetApplySnapshot, craftsession.ErrInvalidOutput)
 	}
 	if formulaMode != craftChatFormulaNone && len(commands) > 0 {
-		expected, ok := craftAppliedFormulaInputs(commands)
-		if !ok {
+		if !expectedOK {
 			return zero, sheetApplyPhase(active, sheetApplyVerify, ErrCraftNativeAgentEngine)
 		}
-		if err := craftVerifyFormulaInputs(candidate, expected); err != nil {
-			return zero, sheetApplyPhase(active, sheetApplyVerify, err)
+		started = time.Now()
+		if proof.matches(candidate) {
+			craftsession.RecordWritePhase(active, "formula_verify_reused", 1, time.Since(started))
+		} else {
+			err := craftVerifyFormulaInputs(candidate, expected)
+			craftsession.RecordWritePhase(active, "formula_verify", 1, time.Since(started))
+			if err != nil {
+				return zero, sheetApplyPhase(active, sheetApplyVerify, err)
+			}
 		}
 	}
 	if hosted.clearAddress != "" {
@@ -767,7 +788,12 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}
 	// Re-check the Q16 mandate in the transaction that can publish a version.
 	publishing := context.WithValue(active, craftNativeAgentDirectWriteKey{}, true)
+	publishing = artifacts.WithVersionTransactionTiming(publishing, func(elapsed time.Duration) {
+		craftsession.RecordWritePhase(active, "db_tx", 1, elapsed)
+	})
+	started = time.Now()
 	receipt, err := store.SaveAttemptWithUnchangedRecord(publishing, attempt.lease, base, attempt.revision, attempt.hash, candidate, "", record, noOpRecord)
+	craftsession.RecordWritePhase(active, "db_save", 1, time.Since(started))
 	if errors.Is(err, artifacts.ErrVersionConflict) && store.Workbook() && e.chat != nil {
 		if strictBase {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)

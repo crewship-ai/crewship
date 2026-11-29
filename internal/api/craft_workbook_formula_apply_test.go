@@ -111,3 +111,47 @@ func TestCraftFormulaVerificationRejectsFormulasInPlannedLiteralCells(t *testing
 		t.Fatalf("formula in a literal cell accepted: %v", err)
 	}
 }
+
+func TestCraftFormulaProjectionRequiresCompleteMatchingCandidate(t *testing.T) {
+	const before = `<c r="B8"><f>E8+1</f><v>9</v></c>`
+	const after = `<c r="B8"><f>E8+2</f><v>10</v></c>`
+	base := realSheetTestWorkbookForFormulaGuard(t, before, "")
+	candidate := realSheetTestWorkbookForFormulaGuard(t, after, "")
+	var plan craftFormulaInputs
+	if !plan.record("'L'!B8", [][]any{{"=E8+2"}}) {
+		t.Fatal("could not build formula plan")
+	}
+	proof := &craftFormulaProjection{expected: plan}
+	ctx := context.WithValue(t.Context(), craftFormulaProjectionKey{}, proof)
+	if lost := craftWorkbookPartsLost(ctx, base, candidate, plan.coverage); lost != nil {
+		t.Fatalf("valid write failed the package check: %v", lost)
+	}
+	if !proof.matches(candidate) || proof.matches(base) {
+		t.Fatal("proof must cover only the exact validated candidate")
+	}
+	unrelatedEdit := realSheetTestWorkbookForFormulaGuard(t, after, `<c r="B9"><v>10</v></c>`)
+	refused := &craftFormulaProjection{expected: plan}
+	refusedCtx := context.WithValue(t.Context(), craftFormulaProjectionKey{}, refused)
+	if lost := craftWorkbookPartsLost(refusedCtx, base, unrelatedEdit, plan.coverage); len(lost) == 0 || refused.matches(unrelatedEdit) {
+		t.Fatal("a correct formula must not excuse an unrelated workbook change")
+	}
+	for _, tc := range []struct {
+		name string
+		file []byte
+	}{
+		{"unchanged", base},
+		{"wrong formula", realSheetTestWorkbookForFormulaGuard(t, `<c r="B8"><f>E8+3</f><v>10</v></c>`, "")},
+		{"missing formula", realSheetTestWorkbookForFormulaGuard(t, `<c r="B8"><v>10</v></c>`, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proof := &craftFormulaProjection{expected: plan}
+			ctx := context.WithValue(t.Context(), craftFormulaProjectionKey{}, proof)
+			if lost := craftWorkbookPartsLost(ctx, base, tc.file, plan.coverage); lost != nil {
+				t.Fatalf("package check treats the planned cell as editable: %v", lost)
+			}
+			if proof.matches(tc.file) || !errors.Is(craftVerifyFormulaInputs(tc.file, plan), craftsession.ErrFidelityLoss) {
+				t.Fatal("unproved candidate must fail the separate formula check")
+			}
+		})
+	}
+}

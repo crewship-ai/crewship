@@ -355,12 +355,20 @@ func (s *VersionStore) Apply(ctx context.Context, k VersionKey, r VersionRequest
 	return
 }
 
+type versionTransactionTimingKey struct{}
+
+// WithVersionTransactionTiming observes the duration of ApplyChanged's write transaction.
+func WithVersionTransactionTiming(ctx context.Context, observe func(time.Duration)) context.Context {
+	return context.WithValue(ctx, versionTransactionTimingKey{}, observe)
+}
+
 // ApplyChanged is Apply for a writer whose repeat must not grow history. When
 // the base is the head and the head already holds exactly these files, it
 // writes and charges nothing and reports unchanged with the head as the receipt
 // version. The same authority and writer fence run first, so a caller that
 // could not save learns nothing. Any other request is an ordinary Apply.
 func (s *VersionStore) ApplyChanged(ctx context.Context, k VersionKey, r VersionRequest, a VersionAuthorize) (out VersionReceipt, unchanged bool, err error) {
+	started := time.Now()
 	err = s.writeTransaction(ctx, k, a, func(tx *sql.Tx, actor string) error {
 		same, e := headHolds(ctx, tx, k, r)
 		if e != nil {
@@ -376,6 +384,9 @@ func (s *VersionStore) ApplyChanged(ctx context.Context, k VersionKey, r Version
 		out, e = s.publish(ctx, tx, k, r, actor, 0)
 		return e
 	})
+	if observe, ok := ctx.Value(versionTransactionTimingKey{}).(func(time.Duration)); ok {
+		observe(time.Since(started))
+	}
 	if err != nil {
 		return VersionReceipt{}, false, err
 	}

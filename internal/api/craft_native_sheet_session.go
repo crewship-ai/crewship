@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -249,7 +250,9 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 			}
 		}
 	}
+	started := time.Now()
 	session, release, err := a.engine.Open(ctx, raw)
+	craftsession.RecordWritePhase(ctx, "wasi_open", 1, time.Since(started))
 	if err != nil {
 		if errors.Is(err, ErrCraftNativeSheetBusy) {
 			return nil, ErrCraftNativeSheetBusy
@@ -291,7 +294,9 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 		}
 		steps = steps[n:]
 	}
+	started = time.Now()
 	snapshot, err := session.Snapshot(ctx)
+	craftsession.RecordWritePhase(ctx, "export", 1, time.Since(started))
 	var loss *craftsession.FidelityLossError
 	if errors.As(err, &loss) {
 		for _, part := range loss.Parts {
@@ -325,7 +330,10 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	}
 	// Verify the export independently, using the resolved edit ranges.
 	if workbook {
-		if lost := craftWorkbookPartsLost(ctx, raw, snapshot, edits); lost != nil {
+		started = time.Now()
+		lost := craftWorkbookPartsLost(ctx, raw, snapshot, edits)
+		craftsession.RecordWritePhase(ctx, "package_fidelity", 1, time.Since(started))
+		if lost != nil {
 			a.engine.Discard(session)
 			return nil, sheetApplyPhase(ctx, sheetApplyVerify, &craftsession.FidelityLossError{Parts: lost})
 		}
@@ -663,6 +671,14 @@ type sheetApplyStep = struct {
 
 // applyWrites writes steps (cells and blocks, no clears) in the fewest engine batches.
 func (a *CraftNativeSheetAgentAdapter) applyWrites(ctx context.Context, session CraftNativeSheetSession, steps []sheetApplyStep) error {
+	if craftChatFormula(ctx) == craftChatFormulaLiteral && len(steps) == 1 && sheetFormulaRectangle(steps[0]) {
+		// The literal-prefix planner has already verified every input as a
+		// formula. A single rectangle lets an automatic workbook recalculate
+		// its dependents once, preserving the separate path for ordinary text.
+		step := steps[0]
+		_, err := session.Apply(ctx, []CraftNativeSheetWrite{{Range: step.rng, Values: step.values}})
+		return err
+	}
 	writes := make([]sheetWrite, 0, len(steps))
 	for _, st := range steps {
 		if st.cell != "" {
@@ -704,6 +720,29 @@ func (a *CraftNativeSheetAgentAdapter) applyWrites(ctx context.Context, session 
 		batch, batchCells = append(batch, op), batchCells+cells
 	}
 	return flush()
+}
+
+func sheetFormulaRectangle(step sheetApplyStep) bool {
+	if step.rng == "" || len(step.values) == 0 {
+		return false
+	}
+	width := len(step.values[0])
+	cells := len(step.values) * width
+	if cells < 2 || cells > sheetWriteMaxCells {
+		return false
+	}
+	for _, row := range step.values {
+		if len(row) != width {
+			return false
+		}
+		for _, v := range row {
+			formula, ok := v.(string)
+			if !ok || !strings.HasPrefix(formula, "=") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // craftNativeSheetWorkbook: raw is a workbook file (a zip), not the native JSON document.
