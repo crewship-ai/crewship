@@ -73,6 +73,17 @@ func TestDemoGateDecisions(t *testing.T) {
 			}
 			id = v.ID
 		}
+		if key == "target_environment" {
+			if _, err := f.db.Exec("UPDATE approvals_queue SET timeout_at='2000-01-01T00:00:00Z' WHERE id=?", id); err != nil {
+				t.Fatal(err)
+			}
+			resp := f.do(f.boss, "POST", path, body)
+			var got struct{ Status, ID string }
+			if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil || got.Status != "MISSING" || got.ID != "" {
+				t.Fatalf("expired review: %s", resp.Body.String())
+			}
+			continue
+		}
 		decision, want := "approved", "published"
 		if key == "destructive_op" {
 			want = "retired"

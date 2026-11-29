@@ -29,6 +29,9 @@ func (r *Router) requestDemoRelease(ctx context.Context, key, owner string) (str
 		if string(existing.Kind) != key {
 			return "", false, fmt.Errorf("unexpected approval kind")
 		}
+		if state == "draft" && (existing.Status != harbormaster.StatusPending || existing.TimeoutAt == nil || !existing.TimeoutAt.After(time.Now())) {
+			return "", false, nil
+		}
 		return id, false, nil
 	}
 	if !errors.Is(err, harbormaster.ErrNotFound) && !errors.Is(err, sql.ErrNoRows) {
