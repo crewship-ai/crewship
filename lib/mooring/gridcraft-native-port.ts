@@ -18,6 +18,8 @@ export interface GridcraftNativePortOptions extends NativeEditorPortOptions {
   onCalculated?(): void
   /** Deadline for the editor to hand over a saved file. */
   saveTimeoutMs?: number
+  /** In a live Sheet, take the keyboard save's export after the prior save settles. */
+  refreshManualCapture?: boolean
   /** The editor would not save this revision without dropping parts of the workbook (null once a save is stored). */
   onSaveRefused?(refusal: GridcraftNativeRefusal | null): void
 }
@@ -30,8 +32,9 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
   const scope = { ...options.scope }
   const saveTimeoutMs = options.saveTimeoutMs ?? 120_000
   // Files the editor gave, by request id, each with the hash of its exact bytes.
-  type Capture = { file: GridcraftSavedFile; hash?: string }
+  type Capture = { file: GridcraftSavedFile; checkpoint: number; hash?: string }
   const files = new Map<string, Capture>()
+  let checkpoint = 0
   let lastAcknowledged = BigInt(scope.baseVersion), dirty = false, opened = false
   // The editor's current revision, and the one it refused to save (fidelity_loss holds per revision).
   let current: string | undefined, refused: { revision: string; error: GridcraftSaveRefused } | undefined
@@ -43,7 +46,7 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
   }
   const revisionOf = (file: { document: string; revision: string }) => `${file.document}:${file.revision}`
   function remember(file: GridcraftSavedFile) {
-    const capture: Capture = { file: { ...file, bytes: file.bytes.slice() } }
+    const capture: Capture = { file: { ...file, bytes: file.bytes.slice() }, checkpoint }
     files.set(file.requestId, capture)
     if (files.size > 16) files.delete(files.keys().next().value!)
     return capture
@@ -99,7 +102,12 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       if (requestId !== undefined) {
         const kept = files.get(requestId)
         if (!kept || kept.file.source !== "editor") throw new Error("unknown_native_save_ticket")
-        return snapshotOf(kept)
+        if (!options.refreshManualCapture && kept.checkpoint === checkpoint) return snapshotOf(kept)
+        // The editor can send a keyboard export made just before the ACK, and
+        // the host can receive it just after. A requested export follows the
+        // prior ACK on the same port, so both use the same package checkpoint.
+        inner.saveFailed(requestId, "conflict")
+        files.delete(requestId)
       }
       // Autosave asks the editor once per revision after a fidelity refusal; Ctrl+S in the editor always asks.
       if (refused && refused.revision === current) throw refused.error
@@ -115,6 +123,7 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       if (!kept || revisionOf(kept.file) !== save.receipt.editorRevision
         || BigInt(save.receipt.version) <= lastAcknowledged) throw new Error("native_merge_unavailable")
       const result = await inner.adoptMerged(save, captureId, signal)
+      checkpoint++
       lastAcknowledged = BigInt(save.receipt.version)
       files.delete(captureId)
       current = result.revision
@@ -137,14 +146,23 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       // reply settles only the ticket whose bytes were used for that save.
       if (kept.hash !== saved.contentHash) return acknowledgementFailed("hash")
       if (superseded()) return acknowledgementFailed("version")
+      if (kept.checkpoint !== checkpoint) {
+        // An exact ACK for the previous package would make the frame require
+        // reload, even for a duplicate receipt of the same stored revision.
+        if (!unchanged || BigInt(saved.version) !== lastAcknowledged) return acknowledgementFailed("checkpoint")
+        inner.saveFailed(captureId, "conflict")
+        files.delete(captureId)
+        return true
+      }
       if (!inner.ack(captureId, saved.version)) return acknowledgementFailed("port_ticket")
+      checkpoint++
       files.delete(captureId); lastAcknowledged = BigInt(saved.version)
       if (refused) { refused = undefined; report(null) }
       return true
     },
     saveFailed(requestId) {
       const sent = inner.saveFailed(requestId, "failed")
-      if (sent) files.delete(requestId)
+      files.delete(requestId)
       return sent
     },
     setReadOnly: (readOnly, signal) => inner.setReadOnly(readOnly, signal),

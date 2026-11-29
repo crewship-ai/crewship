@@ -284,7 +284,7 @@ async function watchEditor(page: Page) {
 
 const cellSet = (cell: string, input: string) => ({ command: "cell.set", params: { cell, input } })
 
-for (const race of ["saved revision", "same cell", "other cell", "other sheet", "head-only change", "late head-only edit", "undeclared head edit"] as const) {
+for (const race of ["saved revision", "same cell", "other cell", "other sheet", "after local captures", "head-only change", "late head-only edit", "undeclared head edit"] as const) {
   test(`Sheet adopts canonical bytes for ${race}`, async ({ browser }) => {
     const context = await browser.newContext({ baseURL: origin, storageState: await loginStorageState(origin, account), viewport: native.VIEWPORT, acceptDownloads: true })
     try {
@@ -351,7 +351,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       }
       await expect.poll(() => Boolean(socket), { message: "real chat WebSocket connected" }).toBe(true)
       const adoptions = () => page.evaluate(() => window.sheetTestEvents.filter(event => event.type === "gridcraft:merged-adopted"))
-      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
+      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || race === "after local captures" || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
       await page.route("**/craft/document/save?**", async route => {
         const request = route.request().postDataJSON() as typeof binding & {
           attemptId: string; baseVersion: string; editorRevision: string; contentHash: string; bytes: string
@@ -387,6 +387,19 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         } })
       })
 
+      if (race === "after local captures") {
+        await editCell(page, frame, "draft before the agent starts", "B2")
+        const captures = () => page.evaluate(() => window.sheetTestFiles.length)
+        const before = await captures()
+        for (let capture = 1; capture <= 4; capture++) {
+          await page.evaluate(() => {
+            Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+            document.dispatchEvent(new Event("visibilitychange"))
+            Reflect.deleteProperty(document, "visibilityState")
+          })
+          await expect.poll(captures).toBe(before + capture)
+        }
+      }
       if (race === "late head-only edit") {
         await send(base + 1, operation)
         await receivedCapture
@@ -429,7 +442,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe(overlaps ? "agent" : "human")
       const [, sheet, address] = /^'([^']+)'!([A-Z]+\d+)$/.exec(operation.params.cell)!
       expect((await workbookCell(page, head.bytes, sheet, address)).value).toBe("agent")
-      if (headOnly) {
+      if (headOnly || race === "after local captures") {
         await panel.getByRole("button", { name: "Close Sheet" }).click()
         await page.getByTestId("sheet-chat-card").getByRole("button", { name: `Open ${name}`, exact: true }).click()
         await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion)

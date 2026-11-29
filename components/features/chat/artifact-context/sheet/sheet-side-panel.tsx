@@ -42,7 +42,7 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, onStatus, agentPending, opener, realtimeChatId }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId }: {
   realtimeChatId?: string
   workspaceId: string
   pageId: string
@@ -54,6 +54,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   dirtyRef?: MutableRefObject<boolean>
   /** Filled with the way to give the person's edit access back before a message lets the agent change the Sheet. */
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
+  prepareLeaveRef?: MutableRefObject<(() => Promise<boolean>) | null>
   onStatus?: (status: NativeCraftHostStatus | undefined) => void
   /** A message let the agent change this Sheet and the agent has not taken it yet. */
   agentPending?: boolean
@@ -62,8 +63,9 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
 }) {
   const { page } = usePage(workspaceId, `@${pageId}`)
   const [status, setStatus] = useState<NativeCraftHostStatus>()
-  const prepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
-  const prepareLeave = useCallback(() => prepareLeaveRef.current?.() ?? Promise.resolve(!realtimeChatId), [realtimeChatId])
+  const localPrepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
+  const prepareLeaveRef = suppliedPrepareLeaveRef ?? localPrepareLeaveRef
+  const prepareLeave = useCallback(() => prepareLeaveRef.current?.() ?? Promise.resolve(!realtimeChatId), [prepareLeaveRef, realtimeChatId])
   useUnsavedNavigationGuard(Boolean(status?.holderIsMe || status?.dirty), "", prepareLeave)
   useEffect(() => { if (dirtyRef) dirtyRef.current = Boolean(status?.dirty) }, [dirtyRef, status?.dirty])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
@@ -75,7 +77,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     if (realtimeChatId && status?.dirty && prepareLeaveRef.current && await prepareLeave()) { onClose(); return }
     if (status?.dirty && !(await confirmLeaveUnsavedSheet())) return
     onClose()
-  }, [status?.dirty, onClose, prepareLeave, realtimeChatId])
+  }, [status?.dirty, onClose, prepareLeave, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)
   const [slow, setSlow] = useState(false)

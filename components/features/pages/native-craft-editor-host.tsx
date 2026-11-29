@@ -691,7 +691,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const finish=()=>{setLargeOpen(undefined);clearTimeout(timer);clearTimeout(totalTimer);abort.signal.removeEventListener('abort',canceled);document.removeEventListener('securitypolicyviolation',onViolation)}
    ready.then(finish,finish)
    let port:NativeEditorPort
-   try{port=(file?(o:Parameters<typeof createNativeEditorPort>[0])=>createGridcraftNativePort({...o,fileName:file.fileName,saveTimeoutMs:budget.stepMs,onCalculated(){if(liveMount())setOpenedFile(f=>f?{...f,calculated:true}:f)},onOpened(opened){if(!liveMount())return;fidelity.current={warnings:opened.warnings.length,accepted:false};setOpenedFile(opened)},onSaveRefused(refusal){if(!liveMount())return;setFidelityLoss(refusal?refusal.parts:null);setFidelityKept(false)
+   try{port=(file?(o:Parameters<typeof createNativeEditorPort>[0])=>createGridcraftNativePort({...o,fileName:file.fileName,refreshManualCapture:realtimeSheet,saveTimeoutMs:budget.stepMs,onCalculated(){if(liveMount())setOpenedFile(f=>f?{...f,calculated:true}:f)},onOpened(opened){if(!liveMount())return;fidelity.current={warnings:opened.warnings.length,accepted:false};setOpenedFile(opened)},onSaveRefused(refusal){if(!liveMount())return;setFidelityLoss(refusal?refusal.parts:null);setFidelityKept(false)
      // The file as it would be written is kept in this browser as an incomplete copy, only to download.
      const at=r,journal=at?.journal
      if(!refusal?.bytes||!refusal.format||!refusal.editorRevision||!at||!journal||!live(at))return
@@ -704,7 +704,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     },
     onChanged(revision){if(!r||!liveMount()||sessionApplication==='gridcraft'&&r.revision===revision)return;r.revision=revision;if(r.ready&&r.writable&&!r.blocked){r.edit++;r.ackedVersion=undefined;r.coordinator?.edited(revision);display(r)}},
     onSaveRequest(request){
-     if(!r||!liveMount()||!r.writable||r.blocked||!r.coordinator)return
+     if(!r||!liveMount())return
+     if(!r.writable||r.blocked||!r.coordinator){
+      if(workbookFile(snapshot)&&request.requestId)r.port.saveFailed(request.requestId,'Editing is unavailable.')
+      return
+     }
      const coordinator=r.coordinator
      r.ackedVersion=undefined
      void coordinator.save(request.requestId).catch(()=>{
@@ -1192,6 +1196,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      keptRecoveries=true
      setRecoveries(rows=>[...rows,recovery])
     }}:{}),
+    ...(workbook?{onDiscardCapture(captureId:string){if(live(r))r.port.saveFailed(captureId,'This capture is no longer needed.')}}:{}),
     onTransportSettled(){agentQueue.settled()},
     onRetiredTicket(requestId){if(live(r))r.port.saveFailed(requestId,'The server did not save this change.')},
     onState(state){r.phase=state;display(r);

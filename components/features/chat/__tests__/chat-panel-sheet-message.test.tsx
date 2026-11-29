@@ -38,21 +38,23 @@ vi.mock("../composer/chat-composer", async () => {
     return <button type="button" onClick={() => void (extra.metadata ? sendMessage("Update it", extra.metadata) : sendMessage("Update it"))}>Send message</button>
   } }
 })
-const editor = vi.hoisted(() => ({ handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false }))
+const editor = vi.hoisted(() => ({ handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false, dirty: false, prepareLeave: null as (() => Promise<boolean>) | null }))
 // What the editor reports once it opened: version 3, shown to a reader.
 const opened = { ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
   const { useEffect } = await import("react")
-  return { SheetSidePanel: ({ handBackRef, onStatus }: { handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+  return { SheetSidePanel: ({ pageId, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+    if (dirtyRef) dirtyRef.current = editor.dirty
+    if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
     useEffect(() => { if (!editor.silent) onStatus?.({ ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the editor opens
-    return <div data-testid="sheet-editor" />
+    return <div data-testid="sheet-editor" data-page-id={pageId} />
   } }
 })
 vi.mock("../turn-renderer", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
-  return { TurnRenderer: () => { const panel = useSheetPanel(); return panel ? <button type="button" onClick={() => panel.open("pg_1")}>Open Sheet</button> : null } }
+  return { TurnRenderer: () => { const panel = useSheetPanel(); return panel ? <><button type="button" onClick={() => panel.open("pg_1")}>Open Sheet</button><button type="button" onClick={() => panel.open("pg_2")}>Open second workbook</button></> : null } }
 })
 vi.mock("sonner", () => ({ toast }))
 
@@ -70,6 +72,8 @@ beforeEach(() => {
   phone.value = false
   editor.handBack = null
   editor.silent = false
+  editor.dirty = false
+  editor.prepareLeave = null
   chat.sendMessage.mockReset()
   chat.sendMessage.mockReturnValue(true)
   toast.error.mockReset()
@@ -330,4 +334,22 @@ describe("sent while the Sheet's editor is still opening", () => {
     act(() => { editor.status?.(opened) })
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "3" }] }))
   })
+})
+
+it("keeps a dirty Sheet mounted until its draft is protected before opening another", async () => {
+  let finishCapture!: (kept: boolean) => void
+  const capture = vi.fn(() => new Promise<boolean>(resolve => { finishCapture = resolve }))
+  editor.dirty = true
+  editor.prepareLeave = capture
+  await openSheet()
+  const shown = () => screen.getByTestId("sheet-editor")
+  const openSecond = () => fireEvent.click(screen.getByRole("button", { name: "Open second workbook" }))
+  openSecond()
+  expect(capture).toHaveBeenCalledTimes(1)
+  expect(shown()).toHaveAttribute("data-page-id", "pg_1")
+  await act(async () => { finishCapture(false) })
+  expect(shown()).toHaveAttribute("data-page-id", "pg_1")
+  openSecond()
+  await act(async () => { finishCapture(true) })
+  expect(shown()).toHaveAttribute("data-page-id", "pg_2")
 })

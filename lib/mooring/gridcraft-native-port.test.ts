@@ -10,12 +10,12 @@ beforeEach(() => vi.stubGlobal("crypto", webcrypto))
 afterEach(() => { vi.unstubAllGlobals() })
 const bundle = "a".repeat(64)
 const file = new Uint8Array([0x50, 0x4b, 3, 4, 7, 7])
-function rig() {
+function rig(refreshManualCapture = false) {
   const port = { postMessage: vi.fn(), onmessage: null, start: vi.fn(), close: vi.fn() } satisfies NativeStructuredPort
   const frame = { postMessage: vi.fn() }
   const options: NativeEditorPortOptions = { applicationId: "gridcraft", enginePin: "pinned-engine", bundle, frame, scope: { workspaceId: "w", pageId: "p", baseVersion: "1", generation: "9", sessionId: "s" }, createChannel: () => ({ port1: port, port2: {} }), onChanged: vi.fn(), onSaveRequest: vi.fn(), onError: vi.fn(), requireAccessProtocol: true }
   const onOpened = vi.fn(), onCalculated = vi.fn()
-  const adapter = createGridcraftNativePort({ ...options, fileName: "Plan.xlsm", onOpened, onCalculated })
+  const adapter = createGridcraftNativePort({ ...options, fileName: "Plan.xlsm", refreshManualCapture, onOpened, onCalculated })
   const receive = (data: unknown) => (port as NativeStructuredPort).onmessage?.({ data })
   adapter.loaded(); adapter.handleWindowMessage({ source: frame, origin: "null", data: { type: "gridcraft:hello", protocol: 2, bundle } })
   receive({ type: "gridcraft:ready", version: "v", accessProtocol: 1, readOnly: true })
@@ -93,7 +93,7 @@ it("fails an editor-started save the host could not store with a contract code",
   expect(r.adapter.saveFailed("editor-8", "Saving was not confirmed.")).toBe(true)
   expect(latest(r)).toEqual({ type: "gridcraft:save-failed", requestId: "editor-8", code: "failed", error: "" })
 })
-it("acknowledges each capture of the same revision with its own receipt", async () => {
+it("releases a duplicate capture without acknowledging the previous package again", async () => {
   const r = rig(); await bootstrap(r)
   const a = r.adapter.snapshot(signal()); const first = latest(r)
   const b = r.adapter.snapshot(signal()); const second = latest(r)
@@ -105,7 +105,7 @@ it("acknowledges each capture of the same revision with its own receipt", async 
   expect(latest(r)).toEqual({ type: "gridcraft:save-ack", requestId: first.requestId, document: "doc", revision: "3", version: "2" })
   const unchanged = { ...committed, baseVersion: "2", unchanged: true as const }
   expect(await r.adapter.ack(unchanged, repeated.captureId)).toBe(true)
-  expect(latest(r)).toEqual({ type: "gridcraft:save-ack", requestId: second.requestId, document: "doc", revision: "3", version: "2" })
+  expect(latest(r)).toEqual({ type: "gridcraft:save-failed", requestId: second.requestId, code: "conflict", error: "" })
 })
 it("names the editor's revision as its native state, so an untouched workbook is never saved as a rewritten file", async () => {
   // The editor's file of an unedited workbook is not the stored file byte for byte; the coordinator
@@ -176,4 +176,23 @@ it("tells the host when a save the person started in the editor was refused for 
   r.receive(lossy("editor-9", [{ code: "pivot_tables", count: 1 }]))
   expect(r.onSaveRefused).toHaveBeenCalledWith({ code: "fidelity_loss", parts: [{ code: "pivot_tables", count: 1 }] })
   expect(r.options.onSaveRequest).not.toHaveBeenCalled()
+})
+
+it("recaptures realtime Ctrl+S even if a stale keyboard export arrives after the prior ACK", async () => {
+  const r = rig(true); await bootstrap(r)
+  const first = r.adapter.snapshot(signal())
+  r.receive(saved(latest(r).requestId))
+  const firstFile = await first
+  const keyboardExport = saved("manual", "4")
+  expect(await r.adapter.ack(await receipt(r, firstFile.editorRevision, firstFile.bytes), firstFile.captureId)).toBe(true)
+  r.receive({ type: "gridcraft:save-request", requestId: "manual", document: "doc", revision: keyboardExport.revision })
+  r.receive(keyboardExport)
+  const refreshed = r.adapter.snapshot(signal(), "manual")
+  expect(latest(r)).toMatchObject({ type: "gridcraft:save-request" })
+  expect(r.port.postMessage.mock.calls.at(-2)?.[0]).toMatchObject({ type: "gridcraft:save-failed", requestId: "manual" })
+  r.receive(saved(latest(r).requestId, "5"))
+  const freshFile = await refreshed
+  expect(freshFile.editorRevision).toBe("doc:5")
+  expect(await r.adapter.ack(await receipt(r, freshFile.editorRevision, freshFile.bytes, "3"), freshFile.captureId)).toBe(true)
+  expect(latest(r)).toMatchObject({ type: "gridcraft:save-ack", version: "3", revision: "5" })
 })

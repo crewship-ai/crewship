@@ -1439,6 +1439,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     return attach
   }, [artifactScope, sheetIntakeOn, ensureSessionForSend, documentsAvailability.gridcraftWorkbook])
   const sheetDirty = useRef(false)
+  const prepareSheetLeave = useRef<(() => Promise<boolean>) | null>(null)
   const sheetCurrent = useRef<string | null>(null)
   sheetCurrent.current = sheetTarget?.pageId ?? null
   const openSheet = useCallback((pageId: string, byPerson = true) => {
@@ -1459,7 +1460,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     // Replacing a Sheet with unsaved changes needs the same yes as closing it.
     if (sheetCurrent.current && sheetCurrent.current !== pageId && sheetDirty.current) {
-      void confirmLeaveUnsavedSheet().then(ok => { if (ok) show() })
+      const previous = sheetCurrent.current
+      const prepare = prepareSheetLeave.current
+      void (prepare ? prepare() : confirmLeaveUnsavedSheet()).then(ok => {
+        if (ok && sheetCurrent.current === previous && prepareSheetLeave.current === prepare) show()
+      })
       return
     }
     show()
@@ -2140,7 +2145,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         style={{ "--chat-panel-width": `${panelWidth}%` } as CSSProperties}
         className={viewerAsideClass({ expanded: documentExpanded, overlay: chatArtifactProjects(), beside: sheetBeside })}>
         {sheetShown ? null : viewerPanel}
-        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
+        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
           expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => { setSheet(null); const opener = sheetOpener.current; requestAnimationFrame(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); else focusComposer() }) }} opener={sheetOpener.current} />}
       </aside>
       <div style={{ display: viewerOpen ? "none" : "contents" }} inert={viewerOpen}>

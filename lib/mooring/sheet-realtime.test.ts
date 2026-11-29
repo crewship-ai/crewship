@@ -240,3 +240,84 @@ it.each(["head_range_conflict", "stale_base"])("protects edits entered after cap
     expect(r.controller.confirmedVersion()).toBeUndefined()
   } finally { await r.controller.close() }
 })
+
+it("publishes disjoint edits after discarding local captures at the GridCraft limit", async () => {
+  const outstanding = new Set<string>()
+  let sequence = 0
+  let revision = 4
+  const release = (captureId: string) => { outstanding.delete(captureId) }
+  const save = vi.fn(async (request: NativeSaveRequest) => merged(request))
+  const controller = createSingleEditorSave({
+    ...submitted, idleMs: 30_000,
+    journal: {
+      async persist() {}, async confirm() {}, async recovery() { return [] }, onRetire() { return () => {} },
+      async close() {}, async revokeRead() {}, async discardRecovered() {},
+    },
+    engine: { async snapshot() {
+      if (outstanding.size === 4) throw Error("native_save_backpressure")
+      const captureId = `capture-${++sequence}`
+      outstanding.add(captureId)
+      return { bytes: Uint8Array.of(80, 75, 3, 4, revision), editorRevision: `doc:${revision}`, captureId }
+    } },
+    transport: { save },
+    async adoptMerged(_save, captureId) {
+      expect(outstanding.has(captureId)).toBe(true)
+      outstanding.clear()
+      return { nativeState: "doc:6", dirty: false }
+    },
+    onDiscardCapture: release,
+    onState() {},
+  })
+  try {
+    controller.edited("doc:4")
+    for (let i = 0; i < 4; i++) await controller.captureLocal()
+    revision++
+    controller.edited("doc:5")
+    expect(await controller.catchUp("2")).toBe(true)
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ baseVersion: "1", editorRevision: "doc:5", bytes: Uint8Array.of(80, 75, 3, 4, 5) }), expect.any(AbortSignal))
+    expect(controller.confirmedVersion()).toBe("3")
+    expect(outstanding.size).toBe(0)
+  } finally { await controller.close() }
+})
+
+it("captures a second publication after the first receipt installs the new package", async () => {
+  let releaseFirst!: () => void
+  const firstResponse = new Promise<void>(resolve => { releaseFirst = resolve })
+  let started!: () => void
+  const firstStarted = new Promise<void>(resolve => { started = resolve })
+  const save = vi.fn(async (request: NativeSaveRequest) => exactReceipt(request))
+    .mockImplementationOnce(async request => {
+      started()
+      await firstResponse
+      return exactReceipt(request)
+    })
+  let installed = "1"
+  const snapshots: string[] = []
+  const controller = createSingleEditorSave({
+    ...submitted, idleMs: 30_000,
+    journal: {
+      async persist() {}, async confirm() {}, async recovery() { return [] }, onRetire() { return () => {} },
+      async close() {}, async revokeRead() {}, async discardRecovered() {},
+    },
+    engine: { async snapshot() {
+      snapshots.push(installed)
+      return { bytes: Uint8Array.of(80, 75, 3, 4, snapshots.length), editorRevision: `doc:${snapshots.length}`, captureId: `capture-${snapshots.length}` }
+    } },
+    transport: { save },
+    async adoptMerged() { throw Error("unexpected merge") },
+    onReceipt(receipt) { installed = receipt.version },
+    onState() {},
+  })
+  try {
+    const first = controller.save("first")
+    await firstStarted
+    const second = controller.save("second")
+    // Let a queued snapshot run while the previous transport is still open.
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    releaseFirst()
+    await Promise.all([first, second])
+    expect(snapshots).toEqual(["1", "2"])
+    expect(save.mock.calls.map(([request]) => request.baseVersion)).toEqual(["1", "2"])
+    expect(controller.confirmedVersion()).toBe("3")
+  } finally { releaseFirst(); await controller.close() }
+})

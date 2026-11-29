@@ -73,6 +73,7 @@ export interface SingleEditorSaveOptions {
   onReceipt?(receipt: NativeSaveReceipt, captureId?: string): void | Promise<unknown>
   onTransportSettled?(): void
   onRetiredTicket?(requestId: string): void
+  onDiscardCapture?(captureId: string): void
   idleMs?: number
   /** A workbook Sheet (the file is the document): its format as opened. */
   format?: NativeFileFormat
@@ -109,6 +110,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let reconcileTimer: ReturnType<typeof setTimeout> | undefined, reconcileAsks = 0
   let preparations = Promise.resolve(), draftWrites = Promise.resolve()
+  let mergedPublications = Promise.resolve()
   let lastPersistedSequence = 0, manualCount = 0
   // Sequences whose journal write has not settled, including ones past the deadline.
   const unsettledWrites = new Set<number>()
@@ -340,6 +342,10 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       else scheduleReconcile()
     }, backoff[Math.min(reconcileAsks, backoff.length - 1)])
   }
+  function discardCapture(captureId: string | undefined) {
+    if (captureId === undefined || captureId === unconfirmed?.captureId || captureId === owedReceipt?.captureId || captureId === pending?.attempt.captureId) return
+    try { options.onDiscardCapture?.(captureId) } catch { /* The draft lifecycle does not depend on the port. */ }
+  }
   async function transmit(attempt: Prepared, reconcile: boolean) {
     if (!active || !writable || pending) return
     if (!reconcile) attempt = { ...attempt, draft: { ...attempt.draft, attemptId: attemptNonce() } }
@@ -380,6 +386,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       } else { unconfirmed = attempt; emit("uncertain", "unconfirmed") }
     } finally {
       if (pending === operation) pending = undefined
+      if (reconcile) discardCapture(attempt.captureId)
       complete()
       scheduleReconcile()
       scheduleIfNeeded()
@@ -427,7 +434,13 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     clearTimeout(timer)
     preparingCount++
     const sequence = ++nextPreparation
-    const preparing = preparations.then(async (): Promise<Prepared | undefined> => {
+    let captureId: string | undefined
+    // GridCraft's merge and exact ACK both replace the package behind an export.
+    // Start every publication from the package installed by the preceding one.
+    // Local protection can still capture while an unresolved request is in flight.
+    const serializePublication = Boolean(options.adoptMerged) && !localOnly
+    const predecessor = serializePublication ? mergedPublications : undefined
+    async function capture(): Promise<Prepared | undefined> {
       // A newer idle request supersedes queued autosaves, but never an active
       // snapshot or an explicit manual ticket. Capture locally even while the
       // transport is pending/uncertain; those fences apply only to sending.
@@ -438,6 +451,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       const rebasesAsked = rebases
       try {
         const snapshot = await options.engine.snapshot(lifetime.signal, requestId)
+        captureId = snapshot.captureId
         if (!active || !beforeHeldInput(snapshot.revision)) return
         // Taken before the other author's change was replayed: neither kept nor sent; a fresh capture follows.
         if (rebasesAsked !== rebases) { lastFailedPreparation = sequence; scheduleIfNeeded(); return }
@@ -477,10 +491,22 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         lastFailedPreparation = sequence
         if (active) emit(writable ? "draft" : "read-only", stage)
       }
-    })
-    const ready = preparing.finally(() => { preparingCount-- })
-    preparations = ready.then(() => {}, () => {})
-    const sending = ready.then(async attempt => {
+    }
+    function prepare() {
+      const preparing = preparations.then(capture)
+      preparations = preparing.then(() => {}, () => {})
+      return preparing
+    }
+    let reconciledBeforeCapture = false
+    const snapshot = predecessor ? predecessor.then(async () => {
+      if (pending) await pending.done
+      if (explicit && active && writable && !held && !blocked && unconfirmed && options.transport.reconcile) {
+        await transmit(unconfirmed, true)
+        reconciledBeforeCapture = true
+      }
+      return prepare()
+    }) : prepare()
+    const sending = snapshot.finally(() => { preparingCount-- }).then(async attempt => {
       if (localOnly) { scheduleIfNeeded(); return }
       if (!attempt || !active) { if (manual) throw active ? new Error("native_snapshot_failed") : retired(); return }
       // A manual ticket owns this exact prepared snapshot. Wait for the bounded
@@ -494,7 +520,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       const fence = () => explicit && recoverableSaveRefusal(blocked) ? undefined : blocked
       const unavailable = () => readRevoked ? "read_revoked" : !active ? "native_session_retired" : !writable ? "write_revoked" : held ? "native_save_held" : replaying ? "rebasing" : fence() ?? (unconfirmed ? "unconfirmed" : pending ? "pending" : undefined)
       const refused = (reason: string) => reason === "read_revoked" ? new NativeSaveError("read_revoked") : new Error(reason)
-      let lookedUp = false
+      let lookedUp = reconciledBeforeCapture
       for (;;) {
         if (manual) while (pending && active && writable && !fence() && !unconfirmed) await pending.done
         // Ctrl+S during an unknown outcome first asks about the original attempt,
@@ -581,12 +607,22 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         }
         blocked = undefined
       }
+      const beforeSend = unavailable()
+      if (beforeSend) {
+        if (manual) throw refused(beforeSend)
+        return
+      }
       await transmit(attempt, false)
       // This press's own refusal (a new quota one included) fails its ticket.
       const outcome = unavailable() ?? blocked
       if (manual && outcome) throw refused(outcome)
     })
-    return manual ? sending.finally(() => { manualCount--; scheduleIfNeeded(); notifyStateWaiters() }) : sending
+    const finished = sending.finally(() => {
+      discardCapture(captureId)
+      if (manual) { manualCount--; scheduleIfNeeded(); notifyStateWaiters() }
+    })
+    if (serializePublication) mergedPublications = finished.catch(() => {})
+    return finished
   }
   function waitForCleanSaved(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -643,7 +679,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       lifetime.signal.addEventListener("abort", abort, { once: true })
       if (lifetime.signal.aborted) { abort(); return }
       // Lost during a hold, the capture from before it is the draft; the buffer is not.
-      void (heldEdits !== undefined ? preReturn : save()).then(async () => {
+      void (heldEdits !== undefined ? preReturn : save(undefined, undefined, false, true)).then(async () => {
         const captured = active && (heldEdits !== undefined ? keptEdits >= heldEdits : lastPersistedSequence >= sequence)
         if (captured && !finished) { clearTimeout(deadline); await proveLost(); await retireUntouched(); await retireOwed() }
         finish(captured)
