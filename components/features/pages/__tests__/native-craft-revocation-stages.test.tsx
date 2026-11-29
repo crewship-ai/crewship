@@ -4,7 +4,8 @@
 // against a scripted server, so no stage can be taken for another.
 import {webcrypto} from 'node:crypto'
 import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
-import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
+import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
+import type {NativeDraftJournal} from '@/lib/mooring/native-draft'
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZE_DEADLINE_MS,NATIVE_REAUTHORIZE_INTERVAL_MS} from '@/lib/mooring/native-revocation-bounds'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
@@ -14,7 +15,10 @@ type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
-vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:m.port}))
+vi.mock('@/lib/mooring/native-editor-port',async()=>({
+ ...await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port'),
+ createNativeEditorPort:m.port,
+}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:m.journal}))
 vi.mock('@/lib/artifact-drafts',async()=>({...await vi.importActual('@/lib/artifact-drafts'),captureLocalDraftPage:m.capture,purgeLocalDraftPage:m.purge}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
@@ -92,7 +96,7 @@ function scriptedServer(){
  }
  return s
 }
-let server:ReturnType<typeof scriptedServer>,options:NativeEditorPortOptions[],journal:{persist:ReturnType<typeof vi.fn>,confirm:ReturnType<typeof vi.fn>,recovery:ReturnType<typeof vi.fn>,discardRecovered:ReturnType<typeof vi.fn>,onRetire:ReturnType<typeof vi.fn>,close:ReturnType<typeof vi.fn>,revokeRead:ReturnType<typeof vi.fn>,eraseOwnRow:ReturnType<typeof vi.fn>}
+let server:ReturnType<typeof scriptedServer>,options:NativeEditorPortOptions[],journal:{persist:Mock<NativeDraftJournal['persist']>,confirm:ReturnType<typeof vi.fn>,recovery:ReturnType<typeof vi.fn>,discardRecovered:ReturnType<typeof vi.fn>,onRetire:ReturnType<typeof vi.fn>,close:ReturnType<typeof vi.fn>,revokeRead:ReturnType<typeof vi.fn>,eraseOwnRow:ReturnType<typeof vi.fn>}
 const recovered={draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'old',generation:'1',baseVersion:'1',editorRevision:'old',bytes:new Uint8Array([99])},actions:['compare','copy'] as const}
 const frame=()=>document.querySelector('iframe') as HTMLIFrameElement|null
 // The host conceals a frame by opacity first (#5060, #5073); visibility follows only after
@@ -123,7 +127,7 @@ async function opened(){
  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)
  await advance(50)
  server.push('lease',lease());await advance(50)
- fireEvent.click(screen.getByRole('button',{name:'Take over editing'}))
+ fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
  await settle(()=>contentVisible()&&offered())
  expect(contentVisible()).toBe(true)
  expect(offered()).toBe(true)
@@ -141,7 +145,7 @@ beforeEach(()=>{
  vi.useFakeTimers({shouldAdvanceTime:false})
  vi.stubGlobal('crypto',webcrypto)
  server=scriptedServer();options=[]
- journal={persist:vi.fn().mockResolvedValue(undefined),confirm:vi.fn().mockResolvedValue(undefined),recovery:vi.fn().mockResolvedValue([recovered]),discardRecovered:vi.fn().mockResolvedValue(undefined),onRetire:vi.fn(()=>()=>{}),close:vi.fn().mockResolvedValue(undefined),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn().mockResolvedValue(undefined)}
+ journal={persist:vi.fn<NativeDraftJournal['persist']>().mockResolvedValue(undefined),confirm:vi.fn().mockResolvedValue(undefined),recovery:vi.fn().mockResolvedValue([recovered]),discardRecovered:vi.fn().mockResolvedValue(undefined),onRetire:vi.fn(()=>()=>{}),close:vi.fn().mockResolvedValue(undefined),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn().mockResolvedValue(undefined)}
  m.journal.mockResolvedValue(journal);m.capture.mockResolvedValue({local:[],artifacts:[],documents:[{key:['row']}]});m.purge.mockResolvedValue(undefined)
  m.port.mockImplementation((o:NativeEditorPortOptions)=>{options.push(o);queueMicrotask(()=>o.onReady?.('qualified'));return {loaded:vi.fn(),handleWindowMessage:vi.fn(),bootstrap:vi.fn().mockResolvedValue({bytes:encoder.encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}),snapshot:vi.fn().mockResolvedValue({bytes:encoder.encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>v),close:vi.fn()}})
 })
@@ -199,7 +203,7 @@ describe('silent stream',()=>{
   await advance(NATIVE_REAUTHORIZE_INTERVAL_MS-300)
   expect(server.count('reauthorize')).toBe(0);expect(contentVisible()).toBe(true);expect(offered()).toBe(true)
   await advance(600)
-  // T1: the refusal arrived. T2: hidden and withdrawn before any proof of read loss.
+  // The refusal arrived: hidden and withdrawn before any proof of read loss.
   expect(server.count('reauthorize')).toBe(1);expect(contentVisible()).toBe(false);expect(offered()).toBe(false)
   await advance(60_000)
   expect(server.count('document')).toBe(0)
@@ -261,7 +265,7 @@ describe('offline',()=>{
   expect(journal.revokeRead).not.toHaveBeenCalled();expect(m.purge).not.toHaveBeenCalled()
   server.calls.length=0;server.reachable=true
   await advance(NATIVE_ADMISSION_DEADLINE_MS+1_000)
-  // T3: nothing is read, and only the positive proof erases. Whichever of the kept
+  // Nothing is read, and only the positive proof erases. Whichever of the kept
   // draft's watch and the admission retry reaches the server first may ask for it.
   expect(server.count('draft-key')).toBeGreaterThan(0);expect(server.count('document')).toBe(0);expect(offered()).toBe(false)
   expect(m.purge).toHaveBeenCalledOnce()
@@ -372,6 +376,24 @@ describe('a draft kept after write loss',()=>{
   await advance(5*60_000)
   expect(server.count('draft-key')).toBe(0)
   // The journal identity is per module: the next test signs in again.
+  await suspendOtherDocumentDrafts('human')
+ })
+ // The session ends while an edit is unsaved and the page tears the editor down before
+ // it confirmed read-only. The edit is already in the journal and the port is closed, so the end of the session goes
+ // on; before, every retry awaited the same failed retirement and the tab stayed on Keep this tab open.
+ it('a session end whose editor is torn down before it confirmed read-only keeps the captured draft and finishes',async()=>{
+  await opened()
+  const port=m.port.mock.results.at(-1)!.value as {setReadOnly:ReturnType<typeof vi.fn>}
+  port.setReadOnly.mockImplementation((value:boolean,signal:AbortSignal)=>value?new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('native_access_unconfirmed')),{once:true})):Promise.resolve(false))
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+  await settle(()=>journal.persist.mock.calls.length>0)
+  let outcome:'pending'|'done'|'failed'='pending'
+  void suspendOtherDocumentDrafts(null).then(()=>{outcome='done'},()=>{outcome='failed'})
+  await settle(()=>journal.persist.mock.calls.at(-1)?.[1]===true)
+  expect(journal.persist.mock.calls.at(-1)?.[1],'the edit is captured as the final draft first').toBe(true)
+  cleanup()
+  await settle(()=>outcome!=='pending')
+  expect(outcome).toBe('done')
   await suspendOtherDocumentDrafts('human')
  })
  it('marks the capture of a retiring editor as final, and an edit as not',async()=>{
@@ -693,7 +715,7 @@ describe('lease handoff',()=>{
   server.push('lease',{...lease(),handoff_requested_by:[{actor_id:'user:other',display_name:'Eva',kind:'human',request_id:'r1'}]});await advance(50)
   server.stall=new Set<Route>(['action'])
   act(()=>options.at(-1)!.onChanged('final','doc'))
-  fireEvent.click(screen.getByRole('button',{name:/Hand over/}))
+  fireEvent.click(screen.getByRole('button',{name:/Hand over|Pass editing/}))
   await settle(()=>server.count('action')>0)
   expect(server.count('action')).toBe(1)
   await advance(NATIVE_ADMISSION_DEADLINE_MS-2_000)
@@ -701,5 +723,36 @@ describe('lease handoff',()=>{
   await advance(2_000)
   expect(screen.getByRole('alert')).toHaveTextContent('The connection timed out')
   expect(journal.revokeRead).not.toHaveBeenCalled()
+ })
+})
+// The session ends while the Sheet holds unsaved work. The editor's own
+// capture for retirement failing is no reason to block the app: a confirmed local capture keeps the work, and only when
+// that cannot be confirmed either does the suspension refuse (the tab, and its buffer, stay).
+describe('the end of the session over unsaved work',()=>{
+ it('keeps the work in the local journal when the retiring capture fails, and lets the sign-out go on',async()=>{
+  await opened()
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+  let refused=0
+  const kept=journal.persist.getMockImplementation()
+  journal.persist.mockImplementation(async(...args)=>{if(args[1]===true&&refused++===0)throw new Error('storage_busy');return kept?.(...args)})
+  let outcome:'kept'|'refused'|undefined
+  await act(async()=>{await suspendOtherDocumentDrafts(null).then(()=>{outcome='kept'},()=>{outcome='refused'})})
+  await advance(2_000)
+  expect(refused,'the retiring capture was refused once').toBeGreaterThan(0)
+  expect(outcome,'a confirmed local capture is enough to end the session').toBe('kept')
+  const finals=journal.persist.mock.calls.filter(call=>call[1]===true)
+  expect(finals.length,'a second, local capture was taken').toBeGreaterThanOrEqual(2)
+  await suspendOtherDocumentDrafts('human')
+ })
+ it('still refuses when not even the local capture can be confirmed, so nothing is lost silently',async()=>{
+  await opened()
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+  journal.persist.mockImplementation(async(...args)=>{if(args[1]===true)throw new Error('storage_gone')})
+  let outcome:'kept'|'refused'|undefined
+  await act(async()=>{await suspendOtherDocumentDrafts(null).then(()=>{outcome='kept'},()=>{outcome='refused'})})
+  await advance(2_000)
+  expect(outcome).toBe('refused')
+  journal.persist.mockResolvedValue(undefined)
+  await suspendOtherDocumentDrafts('human').catch(()=>{})
  })
 })

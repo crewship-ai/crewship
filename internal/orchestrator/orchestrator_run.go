@@ -103,6 +103,20 @@ func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, execID s
 	}
 }
 
+// privateExecTerminalCode is the post-stream check for the private direct
+// exec. A cancelled observer must still supply provider termination proof
+// before its caller can release custody.
+func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, execID string, logger *slog.Logger) (int, error) {
+	if execID == "" {
+		return 0, ErrPrivateRunUnqualified
+	}
+	running, code, err := o.awaitExecTerminalWithLogger(ctx, execID, logger)
+	if err != nil || running {
+		return 0, ErrPrivateRunUnqualified
+	}
+	return code, nil
+}
+
 // execPreflight runs a single pre-flight setup exec under a bounded per-op
 // deadline derived from ctx, draining and closing the result reader. Errors
 // (including deadline) are returned for the caller's existing warn-and-continue
@@ -1109,7 +1123,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			scrubHandler(event)
 		}
 	})
-	rawOutput := o.streamOutput(execCtx, result, req, tappedHandler, secretValues)
+	rawOutput, outputErr := o.streamOutput(execCtx, result, req, tappedHandler, secretValues)
 	// Drain the stream scrubber's overlap buffer now the stream has ended,
 	// so any secret straddling the final chunk (or short output held back
 	// entirely) is scrubbed and the redacted tail still reaches the user.
@@ -1201,9 +1215,26 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return fmt.Errorf("run aborted: agent repeated the same tool call %d times (stuck loop)", loopGuardThreshold)
 	}
 
-	// A cancelled observer does not prove its execution stopped. Keep exact
-	// runtime ownership until both the run location and exec are confirmed gone.
-	if ctx.Err() != nil {
+	var running bool
+	var exitCode int
+	var inspErr error
+	if req.strictContentPrivacy {
+		// Only inspection of this exact direct exec can release private
+		// custody. A cancellation racing the guard above can interrupt the
+		// inspection, but cannot let uninitialized results stand for proof.
+		exitCode, inspErr = o.privateExecTerminalCode(ctx, result.ExecID, o.loggerForRun(req))
+		if inspErr != nil {
+			return inspErr
+		}
+		privateExecMayLive = false
+	} else if req.HostOutputDir == "" && ctx.Err() == nil {
+		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, result.ExecID, o.loggerForRun(req))
+	}
+
+	// A Stop can arrive while the legacy exec is being inspected after EOF.
+	// Check cancellation after that wait so it still takes the exact-stop path.
+	// A cancelled observer alone does not prove its execution stopped.
+	if req.HostOutputDir == "" && ctx.Err() != nil && !req.strictContentPrivacy {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cleanCancel()
 		location := RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}
@@ -1258,12 +1289,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		terminalCtx, terminalCancel := context.WithTimeout(context.WithoutCancel(ctx), preflightExecTimeout)
 		defer terminalCancel()
 		ctx = terminalCtx
-
+		running, exitCode, inspErr = false, stoppedExit, nil
 	}
 
-	var running bool
-	var exitCode int
-	var inspErr error
 	if req.HostOutputDir != "" {
 		snapshot, snapshotErr := o.ReadRetainedRunResult(ctx, RunState{ID: runState.ID, ContainerID: runState.ContainerID, ExecID: result.ExecID, Output: runState.Output})
 		if snapshotErr != nil || !snapshot.Complete || snapshot.Result.Reason != "exited" {
@@ -1281,18 +1309,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			req.CapturedExit(snapshot.Result.CompletedAt)
 		}
 		exitCode = snapshot.Result.ExitCode
-	} else {
-		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, result.ExecID, o.loggerForRun(req))
 	}
-	if inspErr == nil && !running {
-		privateExecMayLive = false
-	}
-	if req.strictContentPrivacy && (inspErr != nil || running) {
-		// A tmux stop/probe cannot confirm this direct exec's death. Keep
-		// its original hold and publish no terminal/stopped/online claim.
-		return ErrPrivateRunUnqualified
-	}
-
 	if inspErr != nil {
 		// ExecInspect itself failed — daemon unreachable, exec id already
 		// reaped, whatever — so `running` and `exitCode` above are their zero
@@ -1340,10 +1357,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// the command exited non-zero — the default warn+ filter surfaces
 	// failures without consumers having to parse payload.
 	endSeverity := "info"
-	if exitCode != 0 || inBand.failed() {
+	if exitCode != 0 || inBand.failed() || outputErr != nil {
 		endSeverity = "warn"
 	}
 	endPayload := map[string]any{"exit_code": exitCode, "running": running}
+	if outputErr != nil {
+		endPayload["run_record_incomplete"] = true
+	}
 	if inBand.failed() {
 		// An exit-0 run the agent itself called failed must not read as a clean
 		// exec in Crow's Nest just because the process was polite about it.
@@ -1469,6 +1489,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// never confirms a chat cancellation someone else asked for.
 		status = "cancelled"
 		execErr = ErrAgentStopped
+	} else if outputErr != nil && exitCode == 0 {
+		status = "error"
+		execErr = outputErr
 	} else if exitCode != 0 {
 		status = "error"
 		o.loggerForRun(req).Warn("agent exited with error", "agent_id", req.AgentID, "exit_code", exitCode)
@@ -1585,7 +1608,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	// — a recall failure logs and continues so a flaky Ollama embed
 	// service never blocks a run. Budget is 2 KB of the 8 KB headroom
 	// reserved in promptBuf.Grow above.
-	if recaller := o.getEpisodicRecall(); recaller != nil && req.UserMessage != "" && !req.strictContentPrivacy {
+	if recaller := o.getEpisodicRecall(); recaller != nil && req.UserMessage != "" && !req.strictContentPrivacy && !req.withoutMemory {
 		recallCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		rendered, err := recaller.Recall(recallCtx, EpisodicRecallInput{
 			WorkspaceID: req.WorkspaceID,
@@ -1846,15 +1869,17 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		var ipcCfg *SidecarIPCConfig
 		if ipcBaseURL != "" {
 			ipcCfg = &SidecarIPCConfig{
-				GridCraftEnabled: o.gridCraftEnabled,
-				BaseURL:          ipcBaseURL,
-				Token:            internalAPIToken,
-				AgentID:          req.AgentID,
-				AgentSlug:        req.AgentSlug,
-				CrewID:           req.CrewID,
-				WorkspaceID:      req.WorkspaceID,
-				ChatID:           req.ChatID,
-				ContainerID:      req.ContainerID,
+				GridCraftEnabled:    o.gridCraftEnabled,
+				CraftSheetEnabled:   o.craftSheetEnabled,
+				GridCraftMCPEnabled: o.gridCraftMCPPilot != nil,
+				BaseURL:             ipcBaseURL,
+				Token:               internalAPIToken,
+				AgentID:             req.AgentID,
+				AgentSlug:           req.AgentSlug,
+				CrewID:              req.CrewID,
+				WorkspaceID:         req.WorkspaceID,
+				ChatID:              req.ChatID,
+				ContainerID:         req.ContainerID,
 				// #812: the boot agent's own per-agent token. req.CrewMembers
 				// excludes self, so the boot agent's identity would otherwise be
 				// missing from the sidecar's token→identity roster.
@@ -2224,7 +2249,8 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// under "mcp" key, Cursor .cursor/mcp.json, Droid .factory/mcp.json).
 	// Adapters that don't support MCP (currently none after the multi-CLI
 	// wave; unknownAdapter only) make this a no-op.
-	hasMCP := req.CrewMCPConfigJSON != "" || req.AgentMCPConfigJSON != "" || len(req.MCPServers) > 0
+	req.GridCraftMCPRead = req.GridCraftMCPRead && o.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter)
+	hasMCP := req.GridCraftMCPRead || req.CrewMCPConfigJSON != "" || req.AgentMCPConfigJSON != "" || len(req.MCPServers) > 0
 	mcpAdapter := getAdapter(req.CLIAdapter)
 	if mcpAdapter.SupportsMCP() {
 		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {

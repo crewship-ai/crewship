@@ -330,9 +330,13 @@ var BackupTables = []string{
 	"artifact_design_documents",
 	"artifact_version_blobs",
 	"artifact_versions",
-	"artifact_library_publications", // FK artifact_version_heads
-	"artifact_library_pins",         // FK artifact_version_heads; library_page_id is a soft Page reference
-	"artifact_library_pin_files",    // FK artifact_library_pins
+	"craft_version_ops",              // durable workbook replay history; FK pages and workspaces
+	"craft_version_undos",            // durable Undo results; FK pages, workspaces and users
+	"craft_version_signature_breaks", // stored version signature warnings; FK pages and workspaces
+	"craft_workbook_migrations",      // immutable conversion receipt; FK to the native profile and source version/blob
+	"artifact_library_publications",  // FK artifact_version_heads
+	"artifact_library_pins",          // FK artifact_version_heads; library_page_id is a soft Page reference
+	"artifact_library_pin_files",     // FK artifact_library_pins
 	"artifact_data_collections",
 	"artifact_data_documents",
 	"artifact_data_runs",
@@ -463,6 +467,9 @@ func tableHasColumn(ctx context.Context, tx *sql.Tx, table, col string) (bool, e
 // are followed up with custom queries below.
 func workspaceFilterSQL(table, workspaceID string) (string, []any, bool) {
 	switch table {
+	case "craft_version_ops", "craft_version_undos", "craft_version_signature_breaks":
+		// Workbook metadata follows its retained version, including workspace scope.
+		return "workspace_id = ? AND EXISTS (SELECT 1 FROM artifact_versions v WHERE v.workspace_id = " + table + ".workspace_id AND v.page_id = " + table + ".page_id AND v.version = " + table + ".version)", []any{workspaceID}, true
 	case "artifact_project_comment_replies":
 		return "comment_id IN (SELECT id FROM artifact_project_comments WHERE workspace_id=?)", []any{workspaceID}, true
 	case "workspaces":
@@ -1338,6 +1345,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			return stats, fmt.Errorf("backup: probe %s: %w", table, err)
 		}
 		if !exists {
+			if table == "craft_workbook_migrations" {
+				return stats, fmt.Errorf("backup: target schema cannot preserve Sheet conversion history")
+			}
 			// Target lacks this table — skip rather than failing so a
 			// bundle from a newer schema can restore (partially) here.
 			continue

@@ -55,17 +55,17 @@ func TestCraftNativeAgentCLIRejectsUnsafeCommandsBeforeExecution(t *testing.T) {
 		})
 	}
 	p.Application = "gridcraft"
-	for _, cell := range []string{"../file", "A0", "XFE1", "A1048577", "A1:B2", "Sheet1!A1"} {
+	for _, cell := range []string{"../file", "A0", "XFE1", "A1048577", "A1:B2", "Sheet1!", "Sheet1!../A1"} {
 		q, _ := json.Marshal([]any{map[string]any{"command": "cell.set", "params": map[string]any{"cell": cell, "input": "x"}}})
 		if _, err := a.Apply(context.Background(), p, []byte(`{"sheets":[]}`), q); err == nil {
 			t.Fatalf("invalid cell address %q accepted", cell)
 		}
 		nativeAgentNotExecuted(t, marker)
 	}
-	for _, input := range []json.RawMessage{json.RawMessage(`null`), json.RawMessage(`true`), json.RawMessage(`12`), json.RawMessage(`"=WEBSERVICE(\"file:///etc/passwd\")"`), json.RawMessage(`"+WEBSERVICE(\"https://example.invalid\")"`), json.RawMessage(`"-IMPORTDATA(\"/etc/passwd\")"`), json.RawMessage(`" =A1+1"`), json.RawMessage(`"=1+1"`)} {
+	for _, input := range []json.RawMessage{json.RawMessage(`[]`), json.RawMessage(`{}`), json.RawMessage(`1e1000`), json.RawMessage(`"=WEBSERVICE(\"file:///etc/passwd\")"`), json.RawMessage(`"+WEBSERVICE(\"https://example.invalid\")"`), json.RawMessage(`"-IMPORTDATA(\"/etc/passwd\")"`), json.RawMessage(`" =A1+1"`), json.RawMessage(`"=1+1"`)} {
 		q := json.RawMessage(`[{"command":"cell.set","params":{"cell":"A1","input":` + string(input) + `}}]`)
 		if _, err := a.Apply(context.Background(), p, []byte(`{"sheets":[]}`), q); err == nil {
-			t.Fatalf("unsafe formula or non-string input accepted: %s", input)
+			t.Fatalf("unsafe formula or invalid input accepted: %s", input)
 		}
 		nativeAgentNotExecuted(t, marker)
 	}

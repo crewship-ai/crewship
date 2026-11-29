@@ -57,11 +57,25 @@ func (m *craftNativeHTTP) checkEntry(ctx context.Context, tx *sql.Tx, entry *cra
 	// generations move for every change whose recipients include this user or
 	// this Page. The broad workspace delivery epoch is deliberately not compared;
 	// it also moves for other Pages, other grantees and new members (dev3 F1).
-	if proof.application != entry.application || proof.memberID != entry.memberID || proof.memberRevision != entry.memberRevision {
+	if proof.application != entry.application || (entry.application == "wordcraft" && proof.pin != entry.pin) || proof.memberID != entry.memberID || proof.memberRevision != entry.memberRevision {
 		return proof, errCraftNativeAccess
 	}
 	if err = craftNativeGenerationsCurrent(ctx, tx, entry); err != nil {
 		return proof, err
+	}
+	if entry.chatID != "" {
+		linked, err := craftRealtimeChatLinked(ctx, tx, entry.scope, entry.chatID, entry.source.UserID)
+		if err != nil {
+			return proof, err
+		}
+		if !linked || !proof.privateRead {
+			return proof, errCraftNativeAccess
+		}
+	}
+	if write {
+		if err = m.checkChatSheetWrite(ctx, tx, entry.scope, entry.application); err != nil {
+			return proof, err
+		}
 	}
 	boot, now, err := m.clock.Now()
 	if err != nil || boot != entry.boot || now < 0 || now >= entry.deadline {

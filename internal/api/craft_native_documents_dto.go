@@ -9,8 +9,11 @@ type craftNativeDocumentQuotaResponse struct {
 }
 type craftNativeDocumentResponse struct {
 	Version       string                           `json:"version"`
+	LegacySource  bool                             `json:"legacySource,omitempty"`
+	Format        string                           `json:"format,omitempty"`
 	Bytes         []byte                           `json:"bytes"`
 	ApplicationID string                           `json:"applicationId"`
+	EngineBuild   string                           `json:"engineBuild,omitempty"`
 	EnginePin     string                           `json:"enginePin"`
 	EditorBundle  string                           `json:"editorBundle"`
 	EditorURL     string                           `json:"editorURL"`

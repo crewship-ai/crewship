@@ -13,6 +13,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -64,12 +65,16 @@ func Check(ctx context.Context, tx *sql.Tx, writeBytes int64) error {
 	if pages < 0 || pageSize <= 0 || reserved < 0 || reserve < 0 {
 		return ErrInsufficient
 	}
+	databaseBytes := uint64(pages) * uint64(pageSize)
+	required := uint64(reserve) + databaseBytes + 2*(uint64(reserved)+uint64(writeBytes))
 	stats, err := (*usage.Load())(filepath.Dir(path))
-	if err != nil {
-		return errors.Join(ErrInsufficient, err)
-	}
-	required := uint64(reserve) + uint64(pages)*uint64(pageSize) + 2*(uint64(reserved)+uint64(writeBytes))
-	if stats.FreeBytes < required {
+	if err != nil || stats.FreeBytes < required {
+		slog.WarnContext(ctx, "artifact write refused by disk headroom check",
+			"probe_ok", err == nil, "available_bytes", stats.FreeBytes, "required_bytes", required,
+			"reserve_bytes", reserve, "database_bytes", databaseBytes, "reserved_upload_bytes", reserved, "write_bytes", writeBytes)
+		if err != nil {
+			return errors.Join(ErrInsufficient, err)
+		}
 		return ErrInsufficient
 	}
 	return nil

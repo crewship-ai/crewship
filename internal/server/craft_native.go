@@ -1,17 +1,28 @@
 package server
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftassets"
 	"github.com/crewship-ai/crewship/internal/editororigin"
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 func nativeCraftHTTPConfig(cfg *config.Config, craft *craftApps, editor *editororigin.Handler) (goapi.CraftNativeHTTPConfig, error) {
+	return nativeCraftHTTPConfigWith(cfg, craft, editor, &sheetSessions{})
+}
+
+// nativeCraftHTTPConfigWith lets the server keep the session set it must close.
+func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *editororigin.Handler, sessions *sheetSessions) (goapi.CraftNativeHTTPConfig, error) {
 	craft = craftAppsOr(cfg, craft)
 	out := goapi.CraftNativeHTTPConfig{Enabled: craft.enabled(), Profiles: make(map[string]goapi.CraftNativeDocumentProfile), Policy: craft.policy(), Components: make(map[string]craftapps.Component)}
 	for app, c := range craft.components {
@@ -21,14 +32,18 @@ func nativeCraftHTTPConfig(cfg *config.Config, craft *craftApps, editor *editoro
 	// agents setting (or the operator's explicit one) admits each task.
 	out.AgentsEnabled = out.Enabled
 	if out.AgentsEnabled {
-		engine := goapi.NewCraftNativeAgentCLIAdapter()
-		out.AgentApply, out.AgentInspect = engine.Apply, engine.Inspect
+		out.AgentApply, out.AgentInspect = nativeCraftAgentEngine(sessions)
+		out.SheetComputed = sessions.computed
+		out.SheetTrusted = sessions.trusted
 	}
 	for key, p := range craft.operator {
 		if editor == nil || !editor.HasBundle(p.EditorBundle) || editor.IndexURL(p.EditorBundle) != p.EditorURL {
 			return goapi.CraftNativeHTTPConfig{}, errors.New("qualified native editor bundle is not served at its exact pin")
 		}
 		out.Profiles[key] = goapi.CraftNativeDocumentProfile{Application: p.Application, EngineRevision: p.EngineRevision, CLIPath: p.CLIPath, CLISHA256: p.CLISHA256, EditorBundle: p.EditorBundle, EditorURL: p.EditorURL}
+	}
+	if err := sheetWorkbookRequired(os.Getenv("CREWSHIP_SHEET_WORKBOOK"), craft.installed); err != nil {
+		return goapi.CraftNativeHTTPConfig{}, err
 	}
 	for app, inst := range craft.installed {
 		p, c, err := craft.activate(editor, inst)
@@ -40,15 +55,75 @@ func nativeCraftHTTPConfig(cfg *config.Config, craft *craftApps, editor *editoro
 		}
 		out.Profiles[app], out.Components[app] = p, c
 	}
+	out.RequireWordCompatibility = craft.requireWordCompatibility
+	if craft.retainedWord != nil {
+		profile, _, err := craft.activate(editor, craft.retainedWord)
+		if err != nil {
+			craft.logger.Error("retained WordCraft profile cannot run", "error", err)
+		} else {
+			out.RetainedWordProfiles = []goapi.CraftNativeDocumentProfile{profile}
+		}
+	}
 	if craft.installable() && editor != nil {
 		out.Install = craft.installer(editor)
 	}
-	out.Enabled = len(out.Profiles) > 0 || out.Install != nil
+	out.Enabled = len(out.Profiles) > 0 || len(out.RetainedWordProfiles) > 0 || out.Install != nil
 	out.AgentsEnabled = out.Enabled
+	if out.AgentsEnabled {
+		out.GridCraftMCPReader = sessions.hostedGridCraftManager
+	}
 	if !out.Enabled {
 		out.AgentApply, out.AgentInspect = nil, nil
 	}
 	return out, nil
+}
+
+const gridCraftMCPReadPilotSetting = "gridcraft_mcp_read_pilot"
+const gridCraftMCPWritePilotSetting = "gridcraft_mcp_write_pilot"
+
+type gridCraftMCPSettingsReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// The existing instance-admin settings API can change this selector without
+// restarting the server or its sidecars. A missing or malformed row is off.
+func gridCraftMCPPilot(db *sql.DB) func(context.Context, string, string) bool {
+	if db == nil {
+		return nil
+	}
+	return func(ctx context.Context, agentID, crewID string) bool {
+		return gridCraftMCPPilotAllows(ctx, db, gridCraftMCPReadPilotSetting, agentID, crewID)
+	}
+}
+
+func gridCraftMCPWritePilot(db *sql.DB) func(context.Context, *sql.Tx, string, string) bool {
+	return func(ctx context.Context, tx *sql.Tx, agentID, crewID string) bool {
+		var reader gridCraftMCPSettingsReader = db
+		if tx != nil {
+			reader = tx
+		}
+		return gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPReadPilotSetting, agentID, crewID) &&
+			gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPWritePilotSetting, agentID, crewID)
+	}
+}
+
+func gridCraftMCPPilotAllows(ctx context.Context, db gridCraftMCPSettingsReader, setting, agentID, crewID string) bool {
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key=? AND length(CAST(value AS BLOB))<=1024`, setting).Scan(&raw); err != nil {
+		return false
+	}
+	var target struct {
+		Agent string `json:"agent_id"`
+		Crew  string `json:"crew_id"`
+	}
+	if json.Unmarshal([]byte(raw), &target) != nil ||
+		target.Agent == "" && target.Crew == "" ||
+		strings.TrimSpace(target.Agent) != target.Agent || strings.TrimSpace(target.Crew) != target.Crew ||
+		target.Agent != "" && !mooring.ValidWireIdentifier(target.Agent) ||
+		target.Crew != "" && !mooring.ValidWireIdentifier(target.Crew) {
+		return false
+	}
+	return (target.Agent == "" || target.Agent == agentID) && (target.Crew == "" || target.Crew == crewID)
 }
 
 // Only native bundle paths get this additional credentialless gate. Existing
@@ -88,4 +163,20 @@ func nativeCraftCredentialGate(cfg *config.Config, craft *craftApps, editor *edi
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// sheetWorkbookRequired is the development and test switch CREWSHIP_SHEET_WORKBOOK=1: it asks for
+// workbook Sheets, which only a Sheet package with document_format "workbook" provides (the
+// package alone decides in a release). Asked without one, the server does not start.
+func sheetWorkbookRequired(value string, installed map[string]*craftassets.Installed) error {
+	switch value {
+	case "":
+		return nil
+	case "1":
+		if inst := installed["gridcraft"]; inst != nil && inst.Component.DocumentFormat == craftassets.DocumentFormatWorkbook {
+			return nil
+		}
+		return errors.New(`CREWSHIP_SHEET_WORKBOOK=1 needs an installed Sheet package whose manifest names document_format "workbook"; the installed one keeps native documents`)
+	}
+	return errors.New("CREWSHIP_SHEET_WORKBOOK must be 1 or unset")
 }

@@ -32,14 +32,17 @@ func covSkillsContainer(listings map[string]string, failRM, failWrites, failLS b
 			}
 			return covResult("ls", out.String()), nil
 		}
-		if strings.HasPrefix(script, "sh -c rm -rf ") || strings.HasPrefix(script, "sh -c rm -f ") {
+		if strings.Contains(script, "base64 -d >") {
+			if failWrites {
+				return nil, errors.New("write broken")
+			}
+			return nil, nil
+		}
+		if strings.Contains(script, "rm -rf ") || strings.Contains(script, "rm -f ") {
 			if failRM {
 				return nil, errors.New("rm broken")
 			}
 			return nil, nil
-		}
-		if strings.Contains(script, "base64 -d >") && failWrites {
-			return nil, errors.New("write broken")
 		}
 		return nil, nil
 	}}
@@ -66,7 +69,8 @@ func covListedRoots(script string) []string {
 func covRMCommands(c *covContainer) []string {
 	var out []string
 	for _, call := range c.snapshotCalls() {
-		if script := covScript(call); strings.HasPrefix(script, "rm ") {
+		if script := covScript(call); !strings.Contains(script, "base64 -d >") &&
+			(strings.Contains(script, "rm -rf ") || strings.Contains(script, "rm -f ")) {
 			out = append(out, script)
 		}
 	}
@@ -76,11 +80,11 @@ func covRMCommands(c *covContainer) []string {
 func TestPruneStaleSkillFolders_RemovesOrphansKeepsLive(t *testing.T) {
 	t.Parallel()
 	listings := map[string]string{
-		".claude/skills":   "alpha\nstale-one\nBad Name\n..\n",
+		".claude/skills":   "alpha\nstale\nstale-one\nBad Name\n..\n",
 		".agents/skills":   "",
 		".opencode/skills": "",
 		".factory/skills":  "",
-		".cursor/rules":    "stale.mdc\nalpha.mdc\nREADME.txt\nbad name.mdc\n",
+		".cursor/rules":    "stale.mdc\nunknown.mdc\nalpha.mdc\nREADME.txt\nbad name.mdc\n",
 	}
 	c := covSkillsContainer(listings, false, false, false)
 	keep := map[string]struct{}{"alpha": {}}
@@ -102,7 +106,7 @@ func TestPruneStaleSkillFolders_RemovesOrphansKeepsLive(t *testing.T) {
 	if !strings.Contains(rm, ".cursor/rules/stale.mdc") {
 		t.Errorf("orphan .mdc not removed: %q", rm)
 	}
-	if strings.Contains(rm, "README.txt") || strings.Contains(rm, "bad name.mdc") {
+	if strings.Contains(rm, "unknown.mdc") || strings.Contains(rm, "README.txt") || strings.Contains(rm, "bad name.mdc") {
 		t.Errorf("non-mdc / unsafe entries must not be removed: %q", rm)
 	}
 }
@@ -121,7 +125,7 @@ func TestPruneStaleSkillFolders_ListsEveryRootInOneExec(t *testing.T) {
 	for _, call := range c.snapshotCalls() {
 		if len(call.Cmd) == 3 && strings.Contains(call.Cmd[2], "ls -1 ") {
 			listings++
-			for _, want := range append(append([]string{}, roots...), ".cursor/rules") {
+			for _, want := range append(append([]string{}, roots...), cursorRules, cursorSkillIndex, cursorSkillPending) {
 				if !strings.Contains(call.Cmd[2], "'"+want+"'") {
 					t.Errorf("the single listing exec does not cover %q: %q", want, call.Cmd[2])
 				}

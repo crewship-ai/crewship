@@ -113,6 +113,7 @@ var manifests = map[string]skillManifest{
 	"crewship/crewship-artifacts": {category: "CODING", icon: "blocks"},
 	"crewship/crewship-design":    {category: "DESIGN", icon: "layers"},
 	"crewship/crewship-craft":     {category: "WRITING", icon: "pen"},
+	"crewship/crewship-excel":     {category: "DATA", icon: "table"},
 }
 
 // Install upserts every embedded SKILL.md into the skills table. Idempotent:
@@ -169,13 +170,18 @@ func Install(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	return nil
 }
 
+type skillStore interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // upsert writes (or refreshes) a single bundled skill. The lookup key is
 // the (vendor, slug) pair, not the bare slug — bundled skills are owned
 // by their vendor and re-running install must not collide with a
 // user-imported skill of the same slug under "community/".
 func upsert(
 	ctx context.Context,
-	db *sql.DB,
+	db skillStore,
 	parsed *skills.ParsedSkill,
 	vendor, slug string,
 	vmeta vendorMeta,

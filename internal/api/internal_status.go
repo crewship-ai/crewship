@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/policy"
+	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
 // nilIfEmpty returns nil for empty strings, otherwise a pointer to the string.
@@ -576,6 +577,10 @@ func (h *InternalHandler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("internal create agent", "error", err)
 		replyError(w, http.StatusInternalServerError, "failed to create agent")
+		return
+	}
+	if err := bundled.AssignDefaultCraftSkill(r.Context(), tx, agentID); err != nil {
+		replyInternalError(w, h.logger, "assign default Craft skill to internal agent", err)
 		return
 	}
 	audit := gate.auditFields()

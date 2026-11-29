@@ -1,5 +1,6 @@
 "use client"
 
+import { useFoldWhile } from "@/hooks/use-fold-while"
 import { useAttachmentScopePrefix } from "@/hooks/use-attachment-scope"
 import { AttachmentLifecycle } from "@/components/features/chat/composer/attachment-lifecycle"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -30,6 +31,7 @@ import { SidebarCollapseButton, SIDEBAR_WIDTH_COLLAPSED } from "@/components/lay
 import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { navigationAllowed } from "@/hooks/use-navigation-guard"
 import { Segmented } from "@/components/ui/segmented"
 import { deriveSessionTitle } from "@/lib/chat-title"
 import { useComposerStore } from "@/stores/composer-store"
@@ -209,25 +211,24 @@ function ChatClientBody() {
   const [leftCollapsed, setLeftCollapsed] = useState(false)
   const artifactFocus = useArtifactStore((s) => s.open && s.focus)
   const [pickerSignal, setPickerSignal] = useState(0)
-  const leftCollapsedRef = useRef(leftCollapsed)
-  useEffect(() => { leftCollapsedRef.current = leftCollapsed }, [leftCollapsed])
-  const beforeArtifactFocusFold = useRef<boolean | null>(null)
-  useEffect(() => {
-    if (artifactFocus && beforeArtifactFocusFold.current === null) {
-      beforeArtifactFocusFold.current = leftCollapsedRef.current
-      setLeftCollapsed(true)
-    } else if (!artifactFocus && beforeArtifactFocusFold.current !== null) {
-      setLeftCollapsed(beforeArtifactFocusFold.current)
-      beforeArtifactFocusFold.current = null
-    }
-  }, [artifactFocus])
+  // An artifact in focus or an expanded Sheet takes the surface: the list folds meanwhile and comes back as it was.
+  const [sheetExpanded, setSheetExpanded] = useState(false)
+  useFoldWhile(artifactFocus || sheetExpanded, leftCollapsed, setLeftCollapsed)
   const tree = useChatTreeData<ChatClientAgent>({
     ensureSlug: pathAgentSlug,
     kind: scopeKindParam(scope),
   })
 
   const { workspaceId } = useWorkspace()
-  const isMobile = useChatCompactLayout()
+  const compactRequested = useChatCompactLayout()
+  const [isMobile, setCompactLayout] = useState(compactRequested)
+  const latestCompactRequest = useRef(compactRequested)
+  latestCompactRequest.current = compactRequested
+  useEffect(() => {
+    if (compactRequested === isMobile) return
+    const apply = () => setCompactLayout(latestCompactRequest.current)
+    if (navigationAllowed(apply)) apply()
+  }, [compactRequested, isMobile])
   // The phone bar (below md) is where SubBar takes over the title and the
   // Crews path gives way; the compact chat layout starts wider, at 900 px.
   const isPhone = useIsMobile()
@@ -470,14 +471,17 @@ function ChatClientBody() {
   const [pickedThread, setPickedThread] = useState<{ workspaceId: string | null; agentId: string; thread: ChatTreeThread } | null>(null)
   const selectThread = useCallback(
     (a: ChatTreeAgent, t: ChatTreeThread, push = true) => {
-      setMobilePanel("chat")
-      setAgentSlug(a.slug)
-      setSessionId(t.id)
-      setPickedThread({ workspaceId, agentId: a.id, thread: t })
-      writeUrl(a.slug, t.id, push)
-      markThreadRead(a.id, t.id)
+      const select = () => {
+        setMobilePanel("chat")
+        setAgentSlug(a.slug)
+        setSessionId(t.id)
+        setPickedThread({ workspaceId, agentId: a.id, thread: t })
+        writeUrl(a.slug, t.id, push)
+        markThreadRead(a.id, t.id)
+      }
+      if (!push || t.id === sessionId || navigationAllowed(select)) select()
     },
-    [writeUrl, markThreadRead, workspaceId],
+    [writeUrl, markThreadRead, workspaceId, sessionId],
   )
 
   /**
@@ -518,7 +522,7 @@ function ChatClientBody() {
   const autoTitledRef = useRef<Set<string>>(new Set())
   const attachmentPrefix = useAttachmentScopePrefix()
   const autoTitleSession = useCallback(
-    (sid: string, text: string) => {
+    (sid: string, text: string, names?: string[]) => {
       if (!agent || !workspaceId || !sid) return
       if (autoTitledRef.current.has(sid)) return
       const existing = (threadsRef.current[agent.id] ?? []).find((t) => t.id === sid)
@@ -527,7 +531,7 @@ function ChatClientBody() {
       // in the store at onSend time — the composer clears them one step later,
       // on onSent. Only consulted when the text says nothing usable, which is
       // the "here, look at this" message whose whole content is a file name.
-      const attachmentNames = (useComposerStore.getState().attachments[attachmentPrefix + sid] ?? []).map((a) => a.name)
+      const attachmentNames = names ?? (useComposerStore.getState().attachments[attachmentPrefix + sid] ?? []).map((a) => a.name)
       const title = deriveSessionTitle({ text, attachmentNames })
       // An untitled session reads worse than a good name and better than "…".
       if (!title) return
@@ -563,6 +567,9 @@ function ChatClientBody() {
   // before the fan-out lists it, so returning to one must load it like any chat.
   const sentDraftsRef = useRef<Set<string>>(new Set())
 
+  // A workbook opened as a Sheet names an untitled chat: its attachment chip is gone by the first send.
+  const handleSheetFromFile = useCallback((sid: string, fileName: string) => autoTitleSession(sid, "", [fileName]), [autoTitleSession])
+
   const handleSend = useCallback(
     (sid: string, text: string) => {
       sentDraftsRef.current.add(sid)
@@ -577,18 +584,21 @@ function ChatClientBody() {
 
   const startConversation = useCallback(
     (a: ChatTreeAgent, push = true) => {
+      const start = () => {
       // A locally minted id, not a POST. The server accepts a client-supplied
       // session_id and inserts OR IGNOREs on it, so the row appears when the
       // first message is sent — opening a conversation you never write in
       // must not leave one behind. Same contract chat-page-client relies on.
-      const draft = randomUUIDv4()
-      scopeChosenRef.current = true
-      setScope("direct")
-      setMobilePanel("chat")
-      setDraftConversation({ agent: a, id: draft })
-      setAgentSlug(a.slug)
-      setSessionId(draft)
-      writeUrl(a.slug, draft, push)
+        const draft = randomUUIDv4()
+        scopeChosenRef.current = true
+        setScope("direct")
+        setMobilePanel("chat")
+        setDraftConversation({ agent: a, id: draft })
+        setAgentSlug(a.slug)
+        setSessionId(draft)
+        writeUrl(a.slug, draft, push)
+      }
+      if (!push || navigationAllowed(start)) start()
     },
     [writeUrl],
   )
@@ -864,6 +874,8 @@ function ChatClientBody() {
           onMobilePanelChange={setMobilePanel}
           onNewConversation={() => startConversation(agent)}
           onSend={handleSend}
+          onSheetFromFile={handleSheetFromFile}
+          onSheetExpandedChange={setSheetExpanded}
           onReplySettled={handleReplySettled}
         />
       </ChatAgentProvider>

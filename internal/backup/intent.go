@@ -53,6 +53,8 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"artifact_project_origins":         IntentInclude,
 	"artifact_project_run_consents":    IntentExcludeRuntime,
 	"artifact_project_message_intents": IntentExcludeRuntime,
+	"artifact_chat_refs":               IntentExcludeRuntime, // private chat references require fresh admission after a portable restore
+	"agent_files":                      IntentExcludeRuntime, // fresh attachment required for agent access on a target
 	"artifact_message_refs":            IntentExcludeRuntime, // checked chat references must be re-admitted after restore, never replayed
 
 	"artifact_version_heads": IntentInclude, // immutable storage family and separate latest/shared pins
@@ -87,9 +89,14 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"mooring_edit_lease_workspaces": IntentExcludeRuntime, // issued target fences outlive Page deletion
 	"mooring_edit_lease_requests":   IntentExcludeRuntime,
 
-	"craft_native_documents":        IntentInclude,        // immutable native compatibility pins, never runtime authority
-	"craft_native_proposals":        IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
-	"craft_native_retired_attempts": IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
+	"craft_version_ops":              IntentInclude,        // history of saved versions, with the same Page scope
+	"craft_version_undos":            IntentInclude,        // durable Undo results
+	"craft_version_signature_breaks": IntentInclude,        // signature warnings for saved versions
+	"craft_workbook_migrations":      IntentInclude,        // durable Sheet conversion and exact source references
+	"craft_native_documents":         IntentInclude,        // immutable native compatibility pins, never runtime authority
+	"craft_native_proposals":         IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
+	"craft_native_retired_attempts":  IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
+	"craft_realtime_attempts":        IntentExcludeRuntime, // receipts and fences expire with the originating chat editor admission
 
 	// Workbook content and immutable receipts travel; live authority does not.
 	"gridcraft_heads":        IntentInclude,
@@ -349,9 +356,13 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// IntentExcludeOperational entry below.
 
 	// === Operational state (DO NOT export) ==========================
-	"audit_logs":     IntentExcludeOperational,
-	"backup_locks":   IntentExcludeOperational,
-	"backup_catalog": IntentExcludeOperational,
+	"audit_logs": IntentExcludeOperational,
+	// Full database snapshots retain the private chat run archive. Portable
+	// workspace and crew exports omit its more tightly scoped diagnostics.
+	"chat_run_audits":         IntentExcludeOperational,
+	"chat_sheet_apply_audits": IntentExcludeOperational,
+	"backup_locks":            IntentExcludeOperational,
+	"backup_catalog":          IntentExcludeOperational,
 	// backup_restore_origins records "this workspace was created by
 	// restoring that bundle" so the DR resume can be authorised on
 	// evidence (#1716). It is a fact about THIS instance's history: a

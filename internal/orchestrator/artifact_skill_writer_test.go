@@ -1,11 +1,15 @@
 package orchestrator
 
 import (
-	"encoding/base64"
+	"bytes"
+	"fmt"
 	"io/fs"
-	"strings"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/skills"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
@@ -15,32 +19,41 @@ func TestArtifactSkillReleaseReachesEveryCLIDiscoveryFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := covSkillsContainer(nil, false, false, false)
-	if err := writeAgentSkills(t.Context(), c, "fixture", "/work", []SkillBundle{{Slug: "crewship-artifacts", Vendor: "crewship", Content: string(body)}}, covQuietLogger()); err != nil {
+	dir := t.TempDir()
+	c := &covContainer{route: func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		cmd := exec.CommandContext(t.Context(), cfg.Cmd[0], cfg.Cmd[1:]...)
+		cmd.Dir, cmd.Stdin = cfg.WorkingDir, cfg.Stdin
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("run skill writer: %w: %s", err, out)
+		}
+		return covResult("write-skill", string(out)), nil
+	}}
+	if err := writeAgentSkills(t.Context(), c, "fixture", dir, []SkillBundle{{Slug: "crewship-artifacts", Vendor: "crewship", Content: string(body)}}, covQuietLogger()); err != nil {
 		t.Fatal(err)
 	}
-	written := 0
-	for _, call := range c.snapshotCalls() {
-		script := covScript(call)
-		before, _, ok := strings.Cut(script, " | base64 -d >")
-		if !ok {
-			continue
-		}
-		_, encoded, ok := strings.Cut(before, " && echo ")
-		if !ok {
-			t.Fatal("missing encoded skill")
-		}
-		actual, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil || string(actual) != string(body) {
-			t.Fatalf("skill changed during materialization: %v", err)
-		}
-		parsed, err := skills.ParseSKILLMD(string(actual))
-		if err != nil || parsed.Meta.Version != "1.1.0" {
-			t.Fatalf("CLI lost package release: %v", err)
-		}
-		written++
-	}
-	if written != 5 {
-		t.Fatalf("wrote %d CLI files, want 5", written)
+	for _, path := range []string{
+		".claude/skills/crewship-artifacts/SKILL.md",
+		".agents/skills/crewship-artifacts/SKILL.md",
+		".opencode/skills/crewship-artifacts/SKILL.md",
+		".factory/skills/crewship-artifacts/SKILL.md",
+		".cursor/rules/crewship-artifacts.mdc",
+	} {
+		t.Run(path, func(t *testing.T) {
+			actual, err := os.ReadFile(filepath.Join(dir, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(actual, body) {
+				t.Fatal("materialized skill differs from the bundled file")
+			}
+			parsed, err := skills.ParseSKILLMD(string(actual))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parsed.Meta.Version != "1.1.0" {
+				t.Errorf("skill version = %q, want 1.1.0", parsed.Meta.Version)
+			}
+		})
 	}
 }

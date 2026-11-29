@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
@@ -116,6 +117,10 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		defer ticker.Stop()
 		ticks = ticker.C
 	}
+	if entry.chatID != "" {
+		m.streamSheetPresence(r, entry, ticks, send, retire)
+		return
+	}
 	for {
 		// Repeat original-source, scope and current Page read authority immediately
 		// before each metadata delivery. No document bytes flow through this stream.
@@ -161,6 +166,81 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		case <-r.Context().Done():
 			return
 		case <-ticks:
+		}
+	}
+}
+
+// streamSheetPresence runs only for admissions with verified private read of
+// the page and its chat. It uses the heartbeat to repeat both reader and run
+// authorization and to refresh the expiry displayed in a connected editor.
+func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativeSession, ticks <-chan time.Time, send func(string, any) bool, retire func()) {
+	scope := craftSheetPresenceScope{page: entry.scope, chat: entry.chatID}
+	var previous map[string]craftSheetPresenceEvent
+	var announced int64
+	for {
+		pending, wake := m.sheetPresence.observe(scope)
+		operations := make([]craftSheetPresenceEvent, 0, len(pending))
+		current := make(map[string]craftSheetPresenceEvent, len(pending))
+		for _, op := range pending {
+			if m.agents.toolAuthority(op.ctx, op.entry) == nil {
+				event := op.event
+				operations = append(operations, event)
+				current[event.OpID] = event
+			}
+		}
+		fresh, err := m.bound(r)
+		if err != nil {
+			retire()
+			return
+		}
+		if fresh.realtimeWrite && !m.realtimeLeaseView(r, fresh).CanWrite {
+			if !send("session_retired", map[string]any{"delivery": "stopped", "reason": "write_revoked", "draft": "retain"}) {
+				return
+			}
+			return
+		}
+		if previous != nil {
+			for _, event := range operations {
+				if _, known := previous[event.OpID]; known {
+					event.Phase = "updated"
+				}
+				if !send("sheet_agent_presence", event) {
+					return
+				}
+			}
+			for id, event := range previous {
+				if _, active := current[id]; active {
+					continue
+				}
+				event.Phase, event.Ranges, event.TTL, event.Truncated = "ended", []craftSheetRange{}, 0, false
+				if !send("sheet_agent_presence", event) {
+					return
+				}
+			}
+		}
+		// Version operations are written in the same transaction as the workbook.
+		// Read the durable history on wake, heartbeat, and initial connection
+		// so a missing tool result or reconnect cannot hide a committed change.
+		var committed int64
+		err = m.pages.db.QueryRowContext(r.Context(), `SELECT COALESCE(MAX(version),0) FROM craft_version_ops
+			WHERE workspace_id=? AND page_id=? AND chat_id=? AND actor_kind='agent'`,
+			scope.page.WorkspaceID, scope.page.ArtifactID, scope.chat).Scan(&committed)
+		if previous == nil || (err == nil && committed > announced) {
+			snapshot := craftSheetPresenceSnapshot{Operations: operations}
+			if err == nil && committed > 0 {
+				snapshot.CommittedVersion = strconv.FormatInt(committed, 10)
+			}
+			if !send("sheet_agent_presence_snapshot", snapshot) {
+				return
+			}
+			announced = committed
+		}
+		previous = current
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticks:
+		case <-wake:
 		}
 	}
 }

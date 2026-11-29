@@ -35,6 +35,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
 // journalEntryOnboardingProposalApplied marks the one journal entry Apply
@@ -629,6 +630,9 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 			agent.CLIAdapter, agent.LLMProvider, agent.LLMModel, agent.ToolProfile,
 			agent.SystemPrompt, storedSecret, avatarstyle.Seed(nil, agent.Slug), now, now); err != nil {
 			return nil, payload, "", fmt.Errorf("create proposal agent %s: %w", agent.Name, err)
+		}
+		if err := bundled.AssignDefaultCraftSkill(ctx, tx, agentID); err != nil {
+			return nil, payload, "", fmt.Errorf("assign default Craft skill to %s: %w", agent.Name, err)
 		}
 		agentIDs = append(agentIDs, agentID)
 	}

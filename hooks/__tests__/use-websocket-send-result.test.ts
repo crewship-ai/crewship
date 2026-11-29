@@ -38,6 +38,10 @@ class MockWebSocket {
     this.onclose?.({ code, reason })
   }
 
+  receive(type: string) {
+    this.onmessage?.({ data: JSON.stringify({ type }) })
+  }
+
   simulateOpen() {
     this.readyState = MockWebSocket.OPEN
     this.onopen?.()
@@ -58,6 +62,65 @@ describe("useWebSocket send() result", () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.stubGlobal("WebSocket", undefined)
+  })
+
+  it("waits for a fresh socket carrying the same original credential", async () => {
+    const fresh = { token: "new", originalCredential: { binding: "original", expiresAt: Date.now() + 900_000 } }
+    const getToken = vi.fn().mockResolvedValueOnce({
+      token: "old", originalCredential: { binding: "original", expiresAt: Date.now() + 30_000 },
+    }).mockResolvedValueOnce(fresh)
+    const { result } = renderHook(() => useWebSocket({ url: "ws://localhost:8080/ws", getToken }))
+    await act(async () => {})
+    act(() => { mockInstances[0].simulateOpen() })
+    const refresh = vi.fn(async () => true)
+    let renewal: boolean | Promise<boolean> = false
+    await act(async () => { renewal = result.current.ensureCredentialWindow(300_000, refresh) })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(mockInstances[0].readyState).toBe(MockWebSocket.CLOSED)
+    expect(result.current.send({ type: "send_message" })).toBe(false)
+    act(() => { mockInstances[1].simulateOpen() })
+    expect(result.current.send({ type: "send_message" })).toBe(false)
+    expect(mockInstances[1].sent[1]).toBe(JSON.stringify({ type: "ping" }))
+    // The Go hub marshals its heartbeat as a ServerMessage with a null payload.
+    act(() => { mockInstances[1].onmessage?.({ data: '{"type":"pong","payload":null}' }) })
+    expect(result.current.status).toBe("connected")
+    expect(await renewal).toBe(true)
+    expect(mockInstances[1].sent[0]).toBe(JSON.stringify({ type: "auth", token: "new" }))
+    expect(result.current.ensureCredentialWindow(300_000, refresh)).toBe(true)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not send if the refreshed session is revoked before the authenticated pong", async () => {
+    const getToken = vi.fn().mockResolvedValueOnce({
+      token: "old", originalCredential: { binding: "original", expiresAt: Date.now() + 30_000 },
+    }).mockResolvedValueOnce({
+      token: "new", originalCredential: { binding: "original", expiresAt: Date.now() + 900_000 },
+    })
+    const { result } = renderHook(() => useWebSocket({ url: "ws://localhost:8080/ws", getToken }))
+    await act(async () => {})
+    act(() => { mockInstances[0].simulateOpen() })
+    let renewal: boolean | Promise<boolean> = false
+    await act(async () => { renewal = result.current.ensureCredentialWindow(300_000, async () => true) })
+    act(() => { mockInstances[1].simulateOpen() })
+    expect(result.current.send({ type: "send_message" })).toBe(false)
+    act(() => { mockInstances[1].receive("session_revoked") })
+    expect(await renewal).toBe(false)
+    expect(mockInstances[1].sent.map(data => JSON.parse(data).type)).toEqual(["auth", "ping"])
+  })
+
+  it("keeps the send blocked when the refresh belongs to a different login", async () => {
+    const getToken = vi.fn().mockResolvedValueOnce({
+      token: "old", originalCredential: { binding: "original", expiresAt: Date.now() + 30_000 },
+    }).mockResolvedValueOnce({
+      token: "different", originalCredential: { binding: "another-login", expiresAt: Date.now() + 900_000 },
+    })
+    const { result } = renderHook(() => useWebSocket({ url: "ws://localhost:8080/ws", getToken }))
+    await act(async () => {})
+    act(() => { mockInstances[0].simulateOpen() })
+    let allowed: boolean | undefined
+    await act(async () => { allowed = await result.current.ensureCredentialWindow(300_000, async () => true) })
+    expect(allowed).toBe(false)
+    expect(mockInstances).toHaveLength(1)
   })
 
   it("returns false and does not touch the socket when not OPEN", async () => {

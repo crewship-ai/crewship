@@ -776,9 +776,10 @@ describe("useChat", () => {
     expect(result.current.turns[0].isStreaming).toBe(true)
     expect(result.current.turns[0].parts[0].isStreaming).toBe(true)
 
-    act(() => {
-      result.current.stopGeneration()
-    })
+    act(() => { result.current.stopGeneration() })
+    expect(result.current.stopping).toBe(true)
+    const cancel = mockSend.mock.calls.findLast(([frame]) => frame.type === "cancel_message")?.[0]
+    act(() => onMessage({ type: "cancel_result", payload: { ...JSON.parse(cancel?.payload), cancelled: true } }))
 
     // Turn AND every streaming part are flipped off in one update.
     expect(result.current.turns[0].isStreaming).toBe(false)
@@ -801,9 +802,10 @@ describe("useChat", () => {
     })
     flushFrames()
 
-    act(() => {
-      result.current.stopGeneration()
-    })
+    act(() => { result.current.stopGeneration() })
+    expect(result.current.stopping).toBe(true)
+    const cancel = mockSend.mock.calls.findLast(([frame]) => frame.type === "cancel_message")?.[0]
+    act(() => onMessage({ type: "cancel_result", payload: { ...JSON.parse(cancel?.payload), cancelled: true } }))
 
     // After cancel, late deltas race against the server's cancel ack.
     // They must NOT extend the cancelled turn or create a new one.

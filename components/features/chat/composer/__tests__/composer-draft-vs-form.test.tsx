@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 // =============================================================================
 // The composer and the ask sheet are two ways to send, and only ONE of them
@@ -31,6 +31,7 @@ vi.mock("sonner", () => ({
 
 import { ChatComposer } from "../chat-composer"
 import { useComposerStore } from "@/stores/composer-store"
+import { attachmentScopePrefix } from "@/hooks/use-attachment-scope"
 import type { AskForm, AskValues } from "../../asks/types"
 
 /** Stand-in for lib/ask-template.ts — see asks/__tests__/ask-form-sheet.test.tsx. */
@@ -168,6 +169,37 @@ describe("a form submit leaves the composer's own draft alone", () => {
     // the store that survives a reload.
     expect((textarea as HTMLTextAreaElement).value).toBe(TYPED)
     expect(useComposerStore.getState().drafts[draftKey]).toBe(TYPED)
+  })
+
+  it("keeps text and attachments added after a send while awaiting its receipt", async () => {
+    let accept!: (saved: boolean) => void
+    sendMessage.mockImplementationOnce(() => new Promise<boolean>(resolve => { accept = resolve }))
+    const key = attachmentScopePrefix("user-a", "ws-test") + "sess-1"
+    const onSent = vi.fn()
+    const attachment = (id: string, name: string) => ({
+      id, name, size: 1234, type: "application/pdf", status: "ready" as const,
+      path: `attachments/sess-1/${name}`,
+    })
+    useComposerStore.getState().addAttachments(key, [attachment("sent-file", "first.pdf")])
+    const view = render(<ChatComposer {...baseProps} onSent={onSent} />)
+    fireEvent.change(screen.getByPlaceholderText("Message Riley..."), { target: { value: "First message" } })
+    fireEvent.submit(document.querySelector("form")!)
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1))
+    expect(sendMessage.mock.calls[0][0]).toContain("first.pdf")
+
+    fireEvent.change(screen.getByPlaceholderText("Message Riley..."), { target: { value: "New draft" } })
+    act(() => useComposerStore.getState().addAttachments(key, [attachment("new-file", "next.pdf")]))
+    await act(async () => { accept(true) })
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1))
+    expect(screen.getByPlaceholderText("Message Riley...")).toHaveValue("New draft")
+    expect(useComposerStore.getState().drafts[draftKey]).toBe("New draft")
+    expect(useComposerStore.getState().attachments[key]?.map(a => a.id)).toEqual(["new-file"])
+    expect(sendMessage.mock.calls[0][0]).not.toContain("next.pdf")
+
+    view.unmount()
+    render(<ChatComposer {...baseProps} />)
+    expect(screen.getByPlaceholderText("Message Riley...")).toHaveValue("New draft")
+    expect(useComposerStore.getState().attachments[key]?.map(a => a.id)).toEqual(["new-file"])
   })
 
   it("still clears the composer when the typed message is the one sent", async () => {

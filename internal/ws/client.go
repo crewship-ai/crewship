@@ -143,6 +143,9 @@ func (c *Client) remoteAddr() string {
 // once a write has already entered a blocking syscall.
 const defaultWriteWait = 10 * time.Second
 
+// SheetConsentStaleReason identifies the recoverable Sheet admission refusal.
+const SheetConsentStaleReason = "consent_stale"
+
 func (c *Client) writePump() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer func() {
@@ -425,9 +428,15 @@ const CrewProvisioningEventType = "crew_provisioning"
 // agentBusyNotice is the user-facing text of the sender-only busy rejection.
 const agentBusyNotice = "The agent is busy with another run right now. Please wait for it to finish."
 
+// agentBusySavedNotice answers a send that was saved and marked not run.
+const agentBusySavedNotice = "Your message is saved. The agent is busy with another run, so it did not run yet. Send it again once the agent is free."
+
 type sendMessagePayload struct {
 	ChatID  string `json:"session_id"`
 	Content string `json:"content"`
+	// ReceiptID correlates a browser Sheet send with its saved-message
+	// event. It is local to the sending socket and carries no authority.
+	ReceiptID string `json:"receipt_id,omitempty"`
 	// MaxTurns caps the adapter agent loop for this run (`--max-turns` CLI
 	// flag). 0/omitted leaves the adapter default in place. Clamped via
 	// clampMaxTurns before use — this arrives from an untrusted client.
@@ -793,7 +802,33 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		var askStateMu sync.Mutex
 		askAccepted := false
 		askError := ""
+		var sheetReceipt sync.Once
+		var sheetConsentRefused bool
 		streamFn := func(ev ChatEvent) {
+			if ev.Type == "error" && run == nil && payload.Metadata["artifact_refs"] != nil && payload.Metadata["resend_of"] == nil {
+				if metadata, _ := ev.Metadata.(map[string]any); metadata["reason"] == SheetConsentStaleReason && metadata["message_id"] == nil {
+					// This pre-admission refusal belongs to the sender and must
+					// neither begin a run nor enter the session replay buffer.
+					sheetConsentRefused = true
+					if len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 {
+						ev.Metadata = map[string]any{"reason": SheetConsentStaleReason, "receipt_id": payload.ReceiptID}
+					}
+					data, _ := json.Marshal(ServerMessage{Type: "chat_event", Channel: channel, Payload: ev})
+					// The writer drains the queue under its write deadline. A
+					// disconnect cancels the wait instead of dropping this reply.
+					c.safeSend(data)
+					return
+				}
+			}
+			if ev.Type == "user_message" && len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 && payload.Metadata["artifact_refs"] != nil {
+				metadata, _ := ev.Metadata.(map[string]any)
+				if messageID, _ := metadata["message_id"].(string); messageID != "" && metadata["author_user_id"] == c.userID {
+					sheetReceipt.Do(func() {
+						data, _ := json.Marshal(ServerMessage{Type: "sheet_send_accepted", Channel: channel, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
+						c.safeSend(data)
+					})
+				}
+			}
 			if submissionID != "" {
 				askStateMu.Lock()
 				if ev.Type == "user_message" {
@@ -828,6 +863,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			},
 		)
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)
+		if sheetConsentRefused && run == nil {
+			return
+		}
 		if err != nil {
 			var submissionError *askforms.SubmissionError
 			if errors.As(err, &submissionError) {
@@ -872,13 +910,21 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			if errors.Is(err, ErrAgentBusy) {
 				c.hub.logger.Info("send rejected: agent busy",
 					"session_id", payload.ChatID, "user_id", c.userID)
+				meta := map[string]any{"chat_id": payload.ChatID}
+				notice := agentBusyNotice
+				var saved *MessageNotRun
+				if errors.As(err, &saved) {
+					// The message is saved as not run; the client offers "Send again" for it.
+					meta["message_id"], meta["status"] = saved.MessageID, "not_run"
+					notice = agentBusySavedNotice
+				}
 				busy, merr := json.Marshal(ServerMessage{
 					Type:    "chat_event",
 					Channel: channel,
 					Payload: ChatEvent{
 						Type:     AgentBusyEventType,
-						Content:  agentBusyNotice,
-						Metadata: map[string]any{"chat_id": payload.ChatID},
+						Content:  notice,
+						Metadata: meta,
 					},
 				})
 				if merr == nil {

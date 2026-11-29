@@ -10,6 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/storageheadroom"
 )
 
 // The Edit predicate for Dashboard data (#4732) is exactly the source-save
@@ -169,7 +170,11 @@ func TestDashboardDataEditorWriteHonoursStorageAdmission(t *testing.T) {
 			before := dashboardDataSnapshot(t, h, page)
 			got := dashboardRequest(t, h, ws, "data-editor", "POST", "sales", "", dashboardEditWrite)
 			want := httptest.NewRecorder()
-			artifactStorageRefusal(want, artifacts.ErrStorageQuota)
+			wantErr := artifacts.ErrStorageQuota
+			if limit == "disk reserve" {
+				wantErr = storageheadroom.ErrInsufficient
+			}
+			artifactStorageRefusal(want, wantErr)
 			if got.Code != want.Code || got.Body.String() != want.Body.String() {
 				t.Fatalf("editor write past %s = %d %s, want %d %s", limit, got.Code, got.Body, want.Code, want.Body)
 			}

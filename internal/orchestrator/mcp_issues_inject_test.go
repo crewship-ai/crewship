@@ -62,7 +62,7 @@ func TestIssuesMCPAllSupportedWritersEmitAuthenticatedEndpoint(t *testing.T) {
 	}
 	t.Run("claude", func(t *testing.T) {
 		capture := &covContainer{route: covHealthySidecar}
-		if err := setupMCPConfig(t.Context(), capture, "synthetic-container", "agent-x", "issues-run", "", "", nil, covQuietLogger()); err != nil {
+		if err := setupMCPConfig(t.Context(), capture, "synthetic-container", "agent-x", "issues-run", "", "", nil, false, covQuietLogger()); err != nil {
 			t.Fatal(err)
 		}
 		combined := ""

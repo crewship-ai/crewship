@@ -106,10 +106,10 @@ it("removes chat recovery after a real sign-out even when the drafts step fails"
     mockFetch.mockResolvedValueOnce(user("ana"))
     render(<AuthProvider><Probe /></AuthProvider>)
     await waitFor(() => expect(auth.session?.user.id).toBe("ana"))
-    suspendDocuments.mockRejectedValueOnce(new Error("idb"))
+    suspendDocuments.mockRejectedValue(new Error("idb"))
     mockFetch.mockResolvedValueOnce(signedOut())
     act(() => { channel().onmessage?.({ data: { type: "signout", human: "ana" } }) })
     await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull())
     expect(replace).not.toHaveBeenCalled()
-  } finally { sessionStorage.removeItem(key); replace.mockRestore() }
+  } finally { sessionStorage.removeItem(key); replace.mockRestore(); suspendDocuments.mockReset().mockResolvedValue(undefined) }
 })

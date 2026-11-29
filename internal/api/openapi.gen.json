@@ -3643,6 +3643,64 @@
         },
         "type": "object"
       },
+      "ChatArtifactReference": {
+        "properties": {
+          "application": {
+            "description": "The native Craft application of the page (gridcraft for a Sheet); absent for other pages.",
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source": {
+            "description": "message: a message of the chat attached the page (message_id names it). upload: a Sheet opened from a file in this chat (initialize with X-Craft-Chat) that no message has attached yet; message_id is empty.",
+            "enum": [
+              "message",
+              "upload"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "page_id",
+          "slug",
+          "name",
+          "created_at",
+          "source"
+        ],
+        "type": "object"
+      },
+      "ChatArtifactReferencePage": {
+        "properties": {
+          "next_cursor": {
+            "description": "Present when more references may follow; pass it back as cursor.",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "$ref": "#/components/schemas/ChatArtifactReference"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "refs"
+        ],
+        "type": "object"
+      },
       "ChatDecisionAnswer": {
         "additionalProperties": false,
         "properties": {
@@ -9303,6 +9361,9 @@
             "type": "boolean"
           },
           "gridcraft_native": {
+            "type": "boolean"
+          },
+          "gridcraft_workbook": {
             "type": "boolean"
           },
           "wordcraft_native": {
@@ -16177,6 +16238,80 @@
         ],
         "type": "object"
       },
+      "NativeCraftAgentAccess": {
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "default_allowed": {
+            "description": "Start the consent switch on: allowed, and the Sheet came into this very chat (uploaded or attached here). It permits nothing; consent is still the sent message.",
+            "type": "boolean"
+          },
+          "detail": {
+            "description": "A finer code for the caller, who may read the Sheet: workspace_flag_off, chat_not_private, not_a_sheet, not_owner, not_in_personal_space, no_write_access, agent_unavailable, agents_app_disabled, or an application status reason. New codes may be added.",
+            "type": "string"
+          },
+          "head_version": {
+            "description": "The Sheet's latest confirmed revision, the one an agent would start from, allowed or not. Only for a caller who may read it (not Read or Comment grantees); absent before the first revision.",
+            "pattern": "^[1-9][0-9]{0,17}$",
+            "type": "string"
+          },
+          "holder": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "human",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              "mine": {
+                "description": "The caller's own editor holds it.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "mine"
+            ],
+            "type": "object"
+          },
+          "max_sheets": {
+            "description": "How many Sheets one message may attach for the agent to change; with more it may change none.",
+            "type": "integer"
+          },
+          "message": {
+            "description": "The reason as a sentence.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the agent may not change this Sheet: the reason the agent itself would be told. Absent when allowed.",
+            "enum": [
+              "feature_off",
+              "agent_policy",
+              "not_attached",
+              "holder_human",
+              "engine_failed",
+              "preview_only"
+            ],
+            "type": "string"
+          },
+          "saved_at": {
+            "description": "When that revision was saved (ISO 8601 UTC).",
+            "type": "string"
+          },
+          "saved_by_name": {
+            "description": "Who saved it, named as in the version history.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed",
+          "max_sheets",
+          "default_allowed"
+        ],
+        "type": "object"
+      },
       "NativeCraftAgentStopReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -16482,9 +16617,24 @@
           "editorURL": {
             "type": "string"
           },
+          "engineBuild": {
+            "description": "Qualified workbook engine build, when named by the installed package.",
+            "type": "string"
+          },
           "enginePin": {
             "pattern": "^[a-f0-9]{64}$",
             "type": "string"
+          },
+          "format": {
+            "enum": [
+              "xlsx",
+              "xlsm"
+            ],
+            "type": "string"
+          },
+          "legacySource": {
+            "description": "The original native Sheet remains available for download.",
+            "type": "boolean"
           },
           "quota": {
             "$ref": "#/components/schemas/NativeCraftDocumentQuota"
@@ -16645,6 +16795,23 @@
             ],
             "type": "string"
           },
+          "chatRef": {
+            "description": "The Sheet was added to the chat named by X-Craft-Chat, in the transaction that stored version 1.",
+            "type": "boolean"
+          },
+          "contentHash": {
+            "description": "A workbook Sheet started from an uploaded file: that file's SHA-256, computed by the server.",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "format": {
+            "description": "A workbook Sheet started from an uploaded file: the file's format.",
+            "enum": [
+              "xlsx",
+              "xlsm"
+            ],
+            "type": "string"
+          },
           "generation": {
             "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
             "maxLength": 19,
@@ -16757,6 +16924,9 @@
           },
           "mine": {
             "type": "boolean"
+          },
+          "realtime_sheet": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -16771,6 +16941,211 @@
           "handoff_requested_kind",
           "handoff_requested_by",
           "can_share"
+        ],
+        "type": "object"
+      },
+      "NativeCraftMergedSheetSave": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_ranges": {
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftSheetRange"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "bytes": {
+            "description": "Base64 of the complete native document, at most 32 MiB decoded; never an HTML export.",
+            "format": "byte",
+            "maxLength": 44739244,
+            "type": "string"
+          },
+          "head_content_hash": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "head_ranges": {
+            "description": "Proved net cell changes from the authorized head that are outside the effective agent ranges. Excludes the submitting attempt and inputs restored to their base.",
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftSheetRange"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "merged"
+            ],
+            "type": "string"
+          },
+          "overlap": {
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftSheetRange"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/NativeCraftSnapshotReceipt"
+          },
+          "submitted": {
+            "additionalProperties": false,
+            "properties": {
+              "attempt_id": {
+                "pattern": "^[A-Za-z0-9_-]{8,64}$",
+                "type": "string"
+              },
+              "base_version": {
+                "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+                "maxLength": 19,
+                "pattern": "^[1-9][0-9]{0,18}$",
+                "type": "string"
+              },
+              "content_hash": {
+                "pattern": "^sha256:[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "editor_revision": {
+                "description": "Opaque snapshot revision/RPC correlation binding, at most 256 UTF-8 bytes.",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "attempt_id",
+              "base_version",
+              "editor_revision",
+              "content_hash"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "submitted",
+          "receipt",
+          "head_content_hash",
+          "bytes",
+          "overlap",
+          "agent_ranges",
+          "head_ranges"
+        ],
+        "type": "object"
+      },
+      "NativeCraftOperations": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "head": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "head_content_hash": {
+            "description": "SHA-256 of the head's stored workbook bytes.",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "replayable": {
+            "description": "Every version after from has its operations, so they replay over the editor's own work.",
+            "type": "boolean"
+          },
+          "to": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "versions": {
+            "description": "Oldest first, from+1 to the head.",
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftOperationsVersion"
+            },
+            "maxItems": 50,
+            "type": "array"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "head",
+          "head_content_hash",
+          "replayable",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "NativeCraftOperationsVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_kind": {
+            "enum": [
+              "agent",
+              "human",
+              "system"
+            ],
+            "type": "string"
+          },
+          "actor_name": {
+            "description": "The display name of the agent, or of the person who undid an agent change, that saved this version; empty otherwise.",
+            "type": "string"
+          },
+          "base_version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "calculate": {
+            "enum": [
+              "saved",
+              "calculated"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "engine_pin": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "ops": {
+            "description": "The resolved engine commands (addresses and literals) the agent change applied, in order; present only when replayable. Carries cell content.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "replayable": {
+            "type": "boolean"
+          },
+          "signature_invalidated": {
+            "description": "The workbook's XML package signature was kept byte for byte but no longer matches the changed workbook; absent when it has none.",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "base_version",
+          "actor_kind",
+          "actor_name",
+          "replayable"
         ],
         "type": "object"
       },
@@ -16794,6 +17169,14 @@
             "type": "string"
           },
           "enginePin": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "xlsx",
+              "xlsm",
+              "native"
+            ],
             "type": "string"
           },
           "version": {
@@ -16963,7 +17346,7 @@
             "type": "string"
           },
           "attemptId": {
-            "description": "Optional client nonce of one save attempt. Reconcile with it, by the live lease holder, answers 410 when version base+1 is not this attempt and retires the attempt, so it can never commit later; a save of a retired attempt is refused with 409. Without the live lease or beyond 8 retired attempts per page nothing is recorded and reconcile answers 409 (unconfirmed).",
+            "description": "Client nonce of one save attempt. Required for real-time chat workbook saves and reconciliation. An exact committed attempt returns its original receipt even if the head advanced. A proved absent attempt is retired and answered with 410; a late save of it is refused with 409.",
             "pattern": "^[A-Za-z0-9_-]{8,64}$",
             "type": "string"
           },
@@ -17180,8 +17563,21 @@
             ],
             "type": "string"
           },
+          "can_write": {
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "Canonical decimal int64 in1..9223372036854775807. Never convert to a JavaScript number.",
+            "maxLength": 19,
+            "nullable": false,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
           "page_id": {
             "type": "string"
+          },
+          "realtime_sheet": {
+            "type": "boolean"
           },
           "session_id": {
             "type": "string"
@@ -17196,8 +17592,21 @@
           "session_token",
           "session_id",
           "application_id",
-          "page_id"
+          "page_id",
+          "realtime_sheet",
+          "can_write"
         ],
+        "type": "object"
+      },
+      "NativeCraftSessionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "chat_id": {
+            "description": "The caller's private chat linked to this workbook. Omit for ordinary native admission.",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "NativeCraftShareReceipt": {
@@ -17288,6 +17697,96 @@
         ],
         "type": "object"
       },
+      "NativeCraftSheetPresence": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "op_id": {
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "started",
+              "updated",
+              "ended"
+            ],
+            "type": "string"
+          },
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftSheetRange"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "ttl_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "op_id",
+          "run_id",
+          "agent",
+          "phase",
+          "ranges",
+          "ttl_ms"
+        ],
+        "type": "object"
+      },
+      "NativeCraftSheetPresenceSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftSheetPresence"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "operations"
+        ],
+        "type": "object"
+      },
+      "NativeCraftSheetRange": {
+        "additionalProperties": false,
+        "properties": {
+          "a1": {
+            "type": "string"
+          },
+          "sheet": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "a1"
+        ],
+        "type": "object"
+      },
       "NativeCraftSnapshotReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -17352,6 +17851,10 @@
           "sessionId": {
             "type": "string"
           },
+          "signature_invalidated": {
+            "description": "A workbook Sheet only: its XML package signature was kept byte for byte but no longer matches the changed workbook; absent when it has none.",
+            "type": "boolean"
+          },
           "unchanged": {
             "description": "No version was created: version equals baseVersion, which already holds this snapshot.",
             "enum": [
@@ -17398,7 +17901,7 @@
             "type": "string"
           },
           "attemptId": {
-            "description": "Optional client nonce of one save attempt. Reconcile with it, by the live lease holder, answers 410 when version base+1 is not this attempt and retires the attempt, so it can never commit later; a save of a retired attempt is refused with 409. Without the live lease or beyond 8 retired attempts per page nothing is recorded and reconcile answers 409 (unconfirmed).",
+            "description": "Client nonce of one save attempt. Required for real-time chat workbook saves and reconciliation. An exact committed attempt returns its original receipt even if the head advanced. A proved absent attempt is retired and answered with 410; a late save of it is refused with 409.",
             "pattern": "^[A-Za-z0-9_-]{8,64}$",
             "type": "string"
           },
@@ -17464,11 +17967,62 @@
         ],
         "type": "object"
       },
+      "NativeCraftUndoReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "restored": {
+            "description": "Cells that got their value from before the agent's change back.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "signature_invalidated": {
+            "description": "The workbook's XML package signature was kept byte for byte but no longer matches the changed workbook; absent when it has none.",
+            "type": "boolean"
+          },
+          "skipped": {
+            "description": "Cells kept because they were touched since the agent's change.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "restored",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "NativeCraftUndoRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "description": "The operation_id of the agent change, as its apply result and the operations listing name it.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "type": "object"
+      },
       "NativeCraftVersion": {
         "additionalProperties": false,
         "properties": {
           "author": {
             "$ref": "#/components/schemas/NativeCraftVersionAuthor"
+          },
+          "contentHash": {
+            "description": "Workbook Sheets only: SHA-256 of the version's file.",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
           },
           "createdAt": {
             "type": "string"
@@ -17476,6 +18030,15 @@
           "current": {
             "description": "True only for the newest version, the one the editor opens.",
             "type": "boolean"
+          },
+          "format": {
+            "description": "Workbook Sheets only: the version's file format; native marks a version from before workbook files (readable, not restorable).",
+            "enum": [
+              "xlsx",
+              "xlsm",
+              "native"
+            ],
+            "type": "string"
           },
           "proposal": {
             "allOf": [
@@ -17489,6 +18052,11 @@
             "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
             "maxLength": 19,
             "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "size": {
+            "description": "Workbook Sheets only: the version's file size in bytes.",
+            "pattern": "^[0-9]+$",
             "type": "string"
           },
           "version": {
@@ -17571,8 +18139,20 @@
           "editorURL": {
             "type": "string"
           },
+          "engineBuild": {
+            "description": "Qualified workbook engine build, when named by the installed package.",
+            "type": "string"
+          },
           "enginePin": {
             "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "xlsx",
+              "xlsm",
+              "native"
+            ],
             "type": "string"
           },
           "proposal": {
@@ -17620,7 +18200,7 @@
             "type": "string"
           },
           "truncated": {
-            "description": "True when older versions exist beyond this listing. They stay stored and restorable.",
+            "description": "True when older versions exist beyond this listing. They stay stored.",
             "type": "boolean"
           },
           "versions": {
@@ -17653,6 +18233,218 @@
         "required": [
           "id",
           "author"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWorkbookImportAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "converting"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWorkbookImportArchive": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "charts": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entries": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "external_links": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "formulas": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "largest_part_elements": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "macros": {
+            "type": "boolean"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pivot_tables": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uncompressed_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "worksheets": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entries",
+          "uncompressed_bytes",
+          "worksheets",
+          "cells",
+          "formulas",
+          "largest_part_elements",
+          "macros",
+          "external_links",
+          "pivot_tables",
+          "charts"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWorkbookImportDocument": {
+        "properties": {
+          "sheets": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sheets"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWorkbookImportLostCells": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sheet": {
+            "description": "One-based position in the source workbook.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sheet",
+          "name",
+          "kind",
+          "count"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWorkbookImportStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "$ref": "#/components/schemas/NativeCraftWorkbookImportArchive"
+          },
+          "cells": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "code": {
+            "enum": [
+              "not_xlsx",
+              "too_large",
+              "truncated",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "document_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "lost": {
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftWorkbookImportLostCells"
+            },
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "converting",
+              "ready",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWorkbookImportUpload": {
+        "description": "Raw .xlsx workbook, up to 64 MiB.",
+        "format": "binary",
+        "type": "string"
+      },
+      "NativeCraftWorkbookMigrationReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
         ],
         "type": "object"
       },
@@ -71732,6 +72524,166 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/chats/{chatId}/artifact-refs": {
+      "get": {
+        "description": "List the artifacts the person attached to messages of this chat, oldest first, each only while the caller may see that page; a hidden one is neither listed nor counted. A chat the caller may not read answers 404 like one that does not exist. Metadata only, never content.",
+        "operationId": "get_api_v1_chats_chatId_artifact-refs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatArtifactReferencePage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List chat artifact references",
+        "tags": [
+          "chats"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/chats/{chatId}/decisions": {
       "get": {
         "description": "List chat decisions (GET /api/v1/chats/{chatId}/decisions).",
@@ -76019,6 +76971,260 @@
           }
         ],
         "summary": "Get chat run preflight",
+        "tags": [
+          "chats"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/chats/{chatId}/runs/{runId}/audit": {
+      "get": {
+        "description": "Get chat run audit (GET /api/v1/chats/{chatId}/runs/{runId}/audit).",
+        "operationId": "get_api_v1_chats_chatId_runs_runId_audit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sheet_only",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "events": {
+                      "description": "Available credential-redacted wire envelopes in capture order. Payloads may be marked omitted.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "sheet_apply": {
+                      "description": "Durable Sheet apply outcomes. A pending entry carries no confirmation. Use sheet_only=1 to omit provider events.",
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "parts": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "check": {
+                                  "type": "string"
+                                },
+                                "code": {
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "element": {
+                                  "type": "string"
+                                },
+                                "part": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "count"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "request_key": {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          "state": {
+                            "enum": [
+                              "pending",
+                              "saved",
+                              "refused",
+                              "retryable"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "request_key",
+                          "state"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "enum": [
+                        "archived",
+                        "incomplete",
+                        "omitted"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "enum": [
+                    "private, no-store"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get chat run audit",
         "tags": [
           "chats"
         ],
@@ -129089,6 +130295,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -139396,6 +140620,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -139710,6 +140944,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -144826,6 +146070,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -146136,6 +147390,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -146660,6 +147924,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -146678,6 +147952,140 @@
           "pages"
         ],
         "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/agent-access": {
+      "get": {
+        "description": "Say whether an agent may change this Sheet if the calling human attaches it to the next message of their own private chat, and the reason when not. Advice for a user interface, never a permission: every agent call checks everything again. A document the caller may not read answers 403 like one that does not exist.",
+        "operationId": "get_api_v1_pages_slug_craft_agent-access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The caller's own private chat the Sheet would be attached in.",
+            "in": "query",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftAgentAccess"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Check Craft agent access",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
       }
     },
     "/api/v1/pages/{slug}/craft/availability": {
@@ -146958,6 +148366,242 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/pages/{slug}/craft/document/export.xlsx": {
+      "get": {
+        "description": "Download a native Sheet as one Excel workbook (.xlsx) written by the Sheet engine: the confirmed head, or with `version` a saved version. Same private `X-Craft-Session` admission, Edit-or-administrator authority and workspace OWNER/ADMIN read audit as Read Craft document; whoever that read refuses gets the same answer and nothing is converted. Each export is audited as `artifact.sheet_exported` with the version, size and digest prefix, never cell values. The file is named after the Page (Content-Disposition) and X-Craft-Version names the exported version. A Word document answers 422, a workbook over the export limit 413, a busy server 503 with Retry-After.",
+        "operationId": "get_api_v1_pages_slug_craft_document_export.xlsx",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version.",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Export Sheet as xlsx",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/pages/{slug}/craft/document/import": {
       "post": {
         "description": "Import page craft document (POST /api/v1/pages/{slug}/craft/document/import).",
@@ -147128,6 +148772,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -147146,6 +148808,530 @@
           "pages"
         ],
         "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/document/migrate-workbook": {
+      "post": {
+        "description": "Submit page craft document migrate workbook (POST /api/v1/pages/{slug}/craft/document/migrate-workbook).",
+        "operationId": "post_api_v1_pages_slug_craft_document_migrate-workbook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftWorkbookMigrationReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Submit page craft document migrate workbook",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/document/operations": {
+      "get": {
+        "description": "List the versions of a workbook Sheet after a base version up to the head, with the resolved operations of each version an agent change saved, so an editor holding unsaved work replays them over its own state and saves over the head. replayable is false when any version in between has no operations (a person's save of the whole file, a restore). Requires the private `X-Craft-Session` admission and the same read rule as List Craft document versions; operations carry cell content and are never logged. 400 for a from that is not a version, 413 too_many beyond 50 versions (reload), 404 for a Sheet not kept as its workbook file.",
+        "operationId": "get_api_v1_pages_slug_craft_document_operations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftOperations"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List Craft document operations",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/pages/{slug}/craft/document/original-workbook": {
+      "get": {
+        "description": "Get page craft document original workbook (GET /api/v1/pages/{slug}/craft/document/original-workbook).",
+        "operationId": "get_api_v1_pages_slug_craft_document_original-workbook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Exact original native Sheet JSON bytes, returned as an attachment.",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get page craft document original workbook",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
       }
     },
     "/api/v1/pages/{slug}/craft/document/reconcile": {
@@ -147187,7 +149373,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NativeCraftSnapshotReceipt"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NativeCraftSnapshotReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NativeCraftMergedSheetSave"
+                    }
+                  ]
                 }
               }
             },
@@ -147508,6 +149701,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -147550,6 +149761,33 @@
               "pattern": "^[a-f0-9]{64}$",
               "type": "string"
             }
+          },
+          {
+            "description": "Workbook Sheet only. ASCII JSON list of at most 2000 sheet-qualified ranges, up to 64 KiB, or unknown.",
+            "in": "header",
+            "name": "X-Craft-Touched",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workbook Sheet only. Audits an explicit choice to keep the local snapshot. The base still must equal the head.",
+            "in": "header",
+            "name": "X-Craft-Rebase",
+            "schema": {
+              "enum": [
+                "keep-local"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required with Content-Encoding: gzip. Exact JSON request length after decompression.",
+            "in": "header",
+            "name": "X-Craft-Uncompressed-Length",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -147567,7 +149805,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NativeCraftSnapshotReceipt"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NativeCraftSnapshotReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NativeCraftMergedSheetSave"
+                    }
+                  ]
                 }
               }
             },
@@ -147698,6 +149943,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -147902,6 +150165,438 @@
           }
         ],
         "summary": "Share Craft document version",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/document/undo": {
+      "get": {
+        "description": "Get page craft document undo (GET /api/v1/pages/{slug}/craft/document/undo).",
+        "operationId": "get_api_v1_pages_slug_craft_document_undo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftUndoReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get page craft document undo",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      },
+      "post": {
+        "description": "Undo one agent change of a workbook Sheet as the person's new version. The caller holds the edit lease (X-Craft-Session, X-Craft-Generation). Cells that still hold what the agent wrote get their old values back, formulas included; cells changed since are kept and counted in skipped. 201 for the new version, 200 for a repeat of the same operation_id (the same version) or when no cell was left to put back. 404 not_found for an unknown operation, 409 not_undoable when the server did not keep what the change replaced, 409 moved when the Sheet moved on meanwhile.",
+        "operationId": "post_api_v1_pages_slug_craft_document_undo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission.",
+            "in": "header",
+            "name": "X-Craft-Generation",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeCraftUndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftUndoReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftUndoReceipt"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Undo Craft agent change",
         "tags": [
           "pages"
         ],
@@ -148350,8 +151045,19 @@
             "content": {
               "text/event-stream": {
                 "schema": {
-                  "description": "SSE event: lease with NativeCraftLease JSON, or session_retired with delivery=stopped, reason=authority_changed|write_revoked and draft=retain|purge; write_revoked (always with draft=retain) means read remains and write was removed, and the client may request a fresh read admission. Generic auth failures do not imply draft purge.",
-                  "type": "string"
+                  "description": "SSE event: lease with NativeCraftLease JSON for ordinary sessions. Real-time chat workbook sessions receive sheet_agent_presence_snapshot (NativeCraftSheetPresenceSnapshot) and sheet_agent_presence (NativeCraftSheetPresence). Either mode can receive session_retired with delivery=stopped, reason=authority_changed|write_revoked and draft=retain|purge; write_revoked (always with draft=retain) means read remains and write was removed, and the client may request a fresh read admission. Generic auth failures do not imply draft purge.",
+                  "type": "string",
+                  "x-crewship-sse-event-data-schemas": {
+                    "lease": {
+                      "$ref": "#/components/schemas/NativeCraftLease"
+                    },
+                    "sheet_agent_presence": {
+                      "$ref": "#/components/schemas/NativeCraftSheetPresence"
+                    },
+                    "sheet_agent_presence_snapshot": {
+                      "$ref": "#/components/schemas/NativeCraftSheetPresenceSnapshot"
+                    }
+                  }
                 }
               }
             },
@@ -148466,6 +151172,728 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/pages/{slug}/craft/import": {
+      "post": {
+        "description": "Import page craft (POST /api/v1/pages/{slug}/craft/import).",
+        "operationId": "post_api_v1_pages_slug_craft_import",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeCraftWorkbookImportUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftWorkbookImportAccepted"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Import page craft",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/import/{id}": {
+      "get": {
+        "description": "Get page craft import (GET /api/v1/pages/{slug}/craft/import/{id}).",
+        "operationId": "get_api_v1_pages_slug_craft_import_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftWorkbookImportStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get page craft import",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/pages/{slug}/craft/import/{id}/document": {
+      "get": {
+        "description": "Get page craft import document (GET /api/v1/pages/{slug}/craft/import/{id}/document).",
+        "operationId": "get_api_v1_pages_slug_craft_import_id_document",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftWorkbookImportDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get page craft import document",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/pages/{slug}/craft/import/{id}/initialize": {
+      "post": {
+        "description": "Submit page craft import initialize (POST /api/v1/pages/{slug}/craft/import/{id}/initialize).",
+        "operationId": "post_api_v1_pages_slug_craft_import_id_initialize",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional chat owned by the caller. Attach the new Sheet in the same transaction as version 1.",
+            "in": "header",
+            "name": "X-Craft-Chat",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftInitializeReceipt"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Submit page craft import initialize",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/pages/{slug}/craft/initialize": {
       "post": {
         "description": "Submit page craft initialize (POST /api/v1/pages/{slug}/craft/initialize).",
@@ -148475,6 +151903,14 @@
             "in": "path",
             "name": "slug",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional chat owned by the caller. Attach the new Sheet in the same transaction as version 1.",
+            "in": "header",
+            "name": "X-Craft-Chat",
             "schema": {
               "type": "string"
             }
@@ -148626,6 +152062,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -150374,6 +153828,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -150591,7 +154063,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NativeCraftEmptyRequest"
+                "$ref": "#/components/schemas/NativeCraftSessionRequest"
               }
             }
           },
@@ -152103,6 +155575,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -152246,6 +155728,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -152532,6 +156024,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -161861,6 +165363,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -170096,6 +173616,24 @@
               }
             },
             "description": "Internal Server Error"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -172184,6 +175722,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbookError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -172837,6 +176385,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbookError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [
@@ -188624,6 +192182,24 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
           }
         },
         "security": [

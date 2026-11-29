@@ -1,3 +1,5 @@
+export const STORAGE_HEADROOM_MESSAGE = "The server doesn't have enough space to save. Nothing was changed."
+
 /**
  * One reader for the two error shapes crewshipd actually emits.
  *

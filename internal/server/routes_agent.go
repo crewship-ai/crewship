@@ -317,5 +317,6 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	messages = s.projectResolvedNotRun(r.Context(), id, messages)
 	writeJSON(w, http.StatusOK, map[string]interface{}{"chat_id": id, "messages": messages})
 }

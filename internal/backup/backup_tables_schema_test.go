@@ -47,6 +47,8 @@ var workspaceTablesNotBundled = map[string]string{
 	"artifact_storage_reservations":    "in-flight upload reservations expire within minutes and never survive a restore",
 	"artifact_storage_workspaces":      "target-local capacity counters; restored payload rows recharge them through triggers",
 	"artifact_project_message_intents": "original-message run authority requires fresh admission after restore",
+	"artifact_chat_refs":               "the destination must admit chat attachments against its live authority",
+	"agent_files":                      "initialize agent file access by attaching the Sheet on the destination",
 	"artifact_message_refs":            "checked chat references require fresh admission after restore; bundles must not replay them",
 	"artifact_project_run_consents":    "live original-run Page permissions cannot travel in a bundle",
 	"page_grant_retired_issuances":     "target-local memory of retired grants must survive logical replacement; a bundle must neither reset it nor bring a copy",
@@ -78,6 +80,7 @@ var workspaceTablesNotBundled = map[string]string{
 
 	"mooring_edit_leases":           "editor capabilities belong to their installation; retain target-local generation tombstones",
 	"craft_native_retired_attempts": "fences in-flight save attempts of live editor admissions; those requests never survive a restore",
+	"craft_realtime_attempts":       "reconcile receipts and retirement fences belong to one expiring chat editor admission; saved versions and audit history travel independently",
 	"mooring_edit_lease_workspaces": "target-local issuance fences survive Page deletion; restore must not replace their workspace",
 
 	// --- Migration artefacts / archives (derived, never read by the app) ---

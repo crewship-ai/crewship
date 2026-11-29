@@ -26,7 +26,7 @@ func (r *Router) RegisterSlidesHuman(enabled bool) {
 	r.mux.Handle("GET /api/v1/pages/{slug}/slides", authed(wsCtx(http.HandlerFunc(h.read))))
 	// openapi: responses 200,400,401,403,404,409,500
 	r.mux.Handle("GET /api/v1/pages/{slug}/slides/revisions/{revision}", authed(wsCtx(http.HandlerFunc(h.read))))
-	// openapi: responses 200,400,401,403,404,409,429,500
+	// openapi: responses 200,400,401,403,404,409,429,500,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/slides/initialize", roleInline, h.initialize)
 }
 

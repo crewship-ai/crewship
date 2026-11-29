@@ -4,15 +4,17 @@ import { activitySchema, checkpointSchema, outputSchema, parseChatEvent, safeThi
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "@/lib/toast"
-import { useWebSocket, type WSReason, type WSStatus, type WSMessage } from "@/hooks/use-websocket"
+import { useWebSocket, type WSReason, type WSStatus, type WSMessage, type WSTicket } from "@/hooks/use-websocket"
 import { checkChatMessageSize } from "@/components/features/chat/hooks/use-message-submit"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
-import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
+import { apiFetch, AUTH_EVENT, tryRefresh } from "@/lib/api-fetch"
 import { projectInputVersionIds } from "@/components/features/chat/files/project-input-metadata"
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
 import { AskSubmissionError, askSubmissionError } from "@/lib/ask-submission-error"
 import { ASK_SUBMISSION_METADATA_KEY } from "@/components/features/chat/asks/ask-envelope"
-import { ARTIFACT_CREW_NOT_ALLOWED } from "@/lib/artifact-refusal"
+import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
+import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } from "@/lib/chat-not-run"
+export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
@@ -236,7 +238,7 @@ interface UseChatOptions {
    *  hook now re-fetches on every (re)connect so a stale ticket from
    *  before a backend restart can't trap the connection in an infinite
    *  retry loop. */
-  getToken: () => Promise<string | null>
+  getToken: () => Promise<string | WSTicket | null>
   sessionId: string
   /** The local user's id. Used to drop the echo of our OWN broadcast
    *  user_message (the server fans every message out to all session
@@ -252,7 +254,9 @@ interface UseChatOptions {
   /** The server echoed our persisted user message; a rejected send has no echo. */
   onOwnMessageSaved?: (content: string, metadata?: Record<string, unknown>) => void
   /** The server refused this chat's in-flight send (busy agent or denied send). */
-  onSendRefused?: (reason: string) => void
+  /** A send the server refused: the reason, and for one it did not save, its words (the composer gives the message back). */
+  onSendRefused?: (reason: string, message?: string) => void
+  validateSheetConsent?: (refs: readonly unknown[]) => boolean
 }
 
 /** Map a structured history part to a renderable TurnPart, coercing unknown
@@ -380,12 +384,16 @@ export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
  * Handles streaming text/thinking/tool events, turn grouping, history loading,
  * message editing, regeneration, and stop/cancel.
  */
-export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, executionProfile, getExecutionProfile, workspaceId }: UseChatOptions) {
+export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId }: UseChatOptions) {
   const completedReplyRef = useRef(onReplyCompleted)
   completedReplyRef.current = onReplyCompleted
   const ownMessageSavedRef = useRef(onOwnMessageSaved)
   ownMessageSavedRef.current = onOwnMessageSaved
   const sendRefusedRef = useRef(onSendRefused)
+  // True from our send until the server confirms it saved the message (its echo to us): an error before that refused
+  // a message the server did not keep, so the composer gets it back.
+  const awaitingOwnEchoRef = useRef(false)
+  const optimisticSheetTurnRef = useRef<string | null>(null)
   sendRefusedRef.current = onSendRefused
   const replySoundSinceRef = useRef(Date.now())
   const replyHasTextRef = useRef(false)
@@ -442,6 +450,31 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   }, [authorityKey, rejectPendingAsks])
   const isStreamingRef = useRef(false)
   isStreamingRef.current = isStreaming
+  const pendingSheetSendRef = useRef<{
+    id: string
+    turnId: string
+    timer: ReturnType<typeof setTimeout>
+    resolve: (sent: boolean) => void
+  } | null>(null)
+  const settleSheetSend = useCallback((accepted: boolean, receiptId?: string, uncertain = false) => {
+    const pending = pendingSheetSendRef.current
+    if (!pending || (receiptId !== undefined && receiptId !== pending.id)) return
+    pendingSheetSendRef.current = null
+    clearTimeout(pending.timer)
+    if (!accepted) {
+      setTurns(turns => turns.filter(turn => turn.id !== pending.turnId))
+      isStreamingRef.current = false
+      setIsStreaming(false)
+      awaitingOwnEchoRef.current = false
+    }
+    pending.resolve(accepted)
+    if (uncertain) {
+      toast.error("Delivery could not be confirmed. Check the conversation before sending again. Your draft is still here.", {
+        action: { label: "Check conversation", onClick: () => onStreamResetRef.current?.() },
+      })
+    }
+  }, [])
+  useEffect(() => () => { settleSheetSend(false) }, [authorityKey, settleSheetSend])
   // Observed legacy activity can open a turn without our local send state.
   // Its synchronous terminal fence also prevents stale React turns arming Stop.
   const legacyActivityRef = useRef(false)
@@ -466,11 +499,23 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   // unsolicited stream events (multi-tab observation, history replay)
   // still flow through.
   const cancelledRef = useRef(false)
-  // Stop sent on the canonical stream and no terminal turn state confirmed
-  // yet. Kept apart from the turns: a stop can precede the first event of its
-  // turn, and a history reload replaces the turns while the stop is pending.
+  // A Stop request can precede the first reply event. Keep its private
+  // confirmation separate from the turns and correlate it to this socket.
   const [stopPending, setStopPending] = useState(false)
   const stopPendingRef = useRef(false)
+  const stopRequestRef = useRef<{
+    id: string
+    done?: { metadata?: Record<string, unknown> }
+    historyEnded: boolean
+    timer: ReturnType<typeof setTimeout>
+  } | null>(null)
+  const clearStopRequest = useCallback(() => {
+    const pending = stopRequestRef.current
+    stopRequestRef.current = null
+    if (pending) clearTimeout(pending.timer)
+    return pending
+  }, [])
+  useEffect(() => () => { clearStopRequest() }, [authorityKey, clearStopRequest])
 
   // --- Resumable-stream reassembly ---------------------------------------
   // Streamed chat events carry a per-session monotonic seq (see internal/ws).
@@ -530,6 +575,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     textBufferRef.current = ""
     thinkingBufferRef.current = ""
     cancelledRef.current = false
+    clearStopRequest()
     stopPendingRef.current = false
     setStopPending(false)
     pendingTextRef.current = ""
@@ -541,7 +587,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     pendingRef.current.clear()
     historyLoadedRef.current = false
     adoptNextSeqRef.current = false
-  }, [])
+  }, [clearStopRequest])
 
   useEffect(() => {
     const changedScope = authorityRef.current !== authorityKey
@@ -724,6 +770,13 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       // rendered it optimistically in sendMessage. Without this guard the
       // sender sees their message twice.
       if (authorUserId && currentUserIdRef.current && authorUserId === currentUserIdRef.current) {
+        const optimistic = optimisticSheetTurnRef.current
+        if (awaitingOwnEchoRef.current && optimistic && typeof metadata?.message_id === "string") {
+          const originalMessageId = metadata.message_id
+          setTurns(turns => turns.map(turn => turn.id === optimistic ? { ...turn, originalMessageId } : turn))
+        }
+        optimisticSheetTurnRef.current = null
+        awaitingOwnEchoRef.current = false
         ownMessageSavedRef.current?.(content, metadata)
         return
       }
@@ -1059,6 +1112,12 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   )
 
   const handleDoneEvent = useCallback((metadata?: Record<string, unknown>) => {
+    if (stopRequestRef.current) {
+      // The legacy observer can end while its exec still owns capacity.
+      // Only the private cancel_result can confirm that the process stopped.
+      stopRequestRef.current.done = { metadata }
+      return
+    }
     // The "done" WS event may carry { trace_id } in metadata — the
     // backend stamps the active OTel trace id there so the assistant
     // turn ties back to the routine run that produced it. Lifted onto
@@ -1067,7 +1126,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     // A done marked no_reply legitimately carries no assistant turn (group
     // chat where the agent wasn't @mentioned) — never synthesize an error
     // for it.
-    const noReply = metadata?.no_reply === true
+    const noReply = metadata?.no_reply === true || metadata?.reason === "detached_still_running" || metadata?.reason === "host_capture_unconfirmed"
     const repliedAt = typeof metadata?.replied_at === "string" ? metadata.replied_at : ""
     const stamp = Date.parse(repliedAt)
     const now = Date.now()
@@ -1182,6 +1241,17 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     [],
   )
 
+  // The busy agent did not run a message the server saved: the chat shows the note the history holds, once per message.
+  const handleNotRunEvent = useCallback((messageId: string, content: string, metadata?: Record<string, unknown>) => {
+    replyHasTextRef.current = false
+    const id = NOT_RUN_PREFIX + messageId
+    const at = new Date()
+    setTurns(prev => [...prev.filter(turn => turn.id !== id), { id, role: "system", metadata, parts: [{ id: uuid(), type: "error", content, timestamp: at }], isStreaming: false, timestamp: at }])
+    textBufferRef.current = ""
+    thinkingBufferRef.current = ""
+    setIsStreaming(false)
+  }, [])
+
   const handleErrorEvent = useCallback((content: string) => {
     replyHasTextRef.current = false
     setTurns((prev) => {
@@ -1269,18 +1339,40 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         case "image": handleImageEvent(content, metadata); break
         case "result": handleResultEvent(content, metadata); break
         case "system": handleSystemEvent(content, metadata); break
-        case "done": handleDoneEvent(metadata); break
-        case "crew_provisioning": handleCrewProvisioningEvent(content, metadata); break
-        case "user_message": handleUserMessageEvent(content, metadata); break
-        case "error":
-          handleErrorEvent(content)
-          // A typed refusal tells the composer to give the typed message back.
-          if (metadata?.code === ARTIFACT_CREW_NOT_ALLOWED) sendRefusedRef.current?.(ARTIFACT_CREW_NOT_ALLOWED)
+        case "done": awaitingOwnEchoRef.current = false; handleDoneEvent(metadata); break
+        case "crew_provisioning": {
+          handleCrewProvisioningEvent(content, metadata)
+          // A build that could not start leaves the saved message not run.
+          const saved = notRunMessage(metadata)
+          if (saved) { awaitingOwnEchoRef.current = false; handleNotRunEvent(saved, content || NOT_RUN_FALLBACK) }
           break
+        }
+        case "user_message": handleUserMessageEvent(content, metadata); break
+        case "error": {
+          const saved = notRunMessage(metadata)
+          const unsaved = awaitingOwnEchoRef.current
+          awaitingOwnEchoRef.current = false
+          // The server saved the message and did not run it: its note and Send again.
+          if (saved) { handleNotRunEvent(saved, content || NOT_RUN_FALLBACK, metadata); break }
+          handleErrorEvent(content)
+          // A typed refusal tells the composer to give the typed message back; so does any error before the server
+          // saved the message, with its words. An error during a run of a saved message leaves the composer alone.
+          if (metadata?.code === ARTIFACT_CREW_NOT_ALLOWED) sendRefusedRef.current?.(ARTIFACT_CREW_NOT_ALLOWED)
+          else if (unsaved) sendRefusedRef.current?.(SEND_REFUSED, content || undefined)
+          break
+        }
         // Cross-user run exclusivity (backend: chatbridge.HandleChatMessage):
         // another sender's message is already being processed for this chat.
         // Reuses the error rendering shape — additive case only, no new UI.
-        case "agent_busy": handleErrorEvent(content); sendRefusedRef.current?.("busy"); break
+        // The server saved the message as not run (message_id): its note and Send again, the composer stays as it is.
+        // Without one it was not saved, the old refusal: the composer gets the message back.
+        case "agent_busy": {
+          const saved = notRunMessage(metadata)
+          awaitingOwnEchoRef.current = false
+          if (saved) { handleNotRunEvent(saved, content || NOT_RUN_FALLBACK); sendRefusedRef.current?.("busy_saved") }
+          else { handleErrorEvent(content); sendRefusedRef.current?.(SEND_REFUSED_BUSY) }
+          break
+        }
       }
       if (activeRunIdRef.current) {
         const runId = activeRunIdRef.current
@@ -1293,7 +1385,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     [
       scheduleTextFlush, flushPendingText, handleStatusEvent, handleThinkingEvent,
       handleToolCallEvent, handleToolResultEvent, handleImageEvent, handleResultEvent,
-      handleSystemEvent, handleDoneEvent, handleCrewProvisioningEvent, handleUserMessageEvent,
+      handleSystemEvent, handleDoneEvent, handleCrewProvisioningEvent, handleUserMessageEvent, handleNotRunEvent,
       handleErrorEvent,
     ],
   )
@@ -1398,7 +1490,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       })
       isStreamingRef.current = !terminalTurn(cursor.state)
       setIsStreaming(isStreamingRef.current)
-      if (terminalTurn(cursor.state)) { stopPendingRef.current = false; setStopPending(false) }
+      if (terminalTurn(cursor.state)) {
+        stopPendingRef.current = false
+        setStopPending(false)
+        clearStopRequest()
+      }
     }
     if (cursor.resetThrough !== undefined && cursor.through >= cursor.resetThrough) cursor.resetThrough = undefined
     const incomplete = cursor.pending.size > 0 || cursor.resetThrough !== undefined
@@ -1406,13 +1502,71 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     if (cursor.pending.size) requestCanonicalHistory(event.run_id)
     else cursor.refreshes = 0
     return true
-  }, [requestCanonicalHistory])
+  }, [requestCanonicalHistory, clearStopRequest])
+
+  const finishStoppedLegacyTurn = useCallback(() => {
+    const localRequestPending = isStreamingRef.current
+    // Block deltas already in flight from reopening the stopped turn.
+    setIsStreaming(false)
+    isStreamingRef.current = false
+    legacyActivityRef.current = false
+    cancelledRef.current = true
+    // Drop any buffered-but-uncommitted tokens and cancel their frame so
+    // a late flush can't re-open the turn we're closing here.
+    pendingTextRef.current = ""
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = null
+    }
+    setTurns((prev) => {
+      let stopped = false
+      const next = prev.map((turn): ChatTurn => {
+        if (turn.role !== "assistant" || !turn.isStreaming || (turn.turnState && terminalTurn(turn.turnState))) return turn
+        stopped = true
+        return { ...turn, turnState: "cancelled", isStreaming: false, cancelRequested: false, parts: stripStatusParts(turn.parts) }
+      })
+      // Stop can precede the first legacy status/text frame after our send.
+      // A completed assistant turn or idle conversation must not gain a note.
+      if (!stopped && localRequestPending && prev.at(-1)?.role === "user") {
+        next.push({ id: uuid(), role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date() })
+      }
+      return next
+    })
+  }, [])
+
+  const settleStopRequest = useCallback((id: string, cancelled: boolean) => {
+    if (stopRequestRef.current?.id !== id) return
+    const pending = clearStopRequest()
+    if (cancelled && canonicalActiveRef.current) return // The durable turn carries its own terminal state.
+    stopPendingRef.current = false
+    setStopPending(false)
+    if (cancelled) {
+      finishStoppedLegacyTurn()
+      return
+    }
+    if (pending?.done) handleDoneEvent(pending.done.metadata)
+    else if (pending?.historyEnded) handleDoneEvent({ no_reply: true })
+    setTurns(previous => previous.map(turn => turn.cancelRequested ? { ...turn, cancelRequested: false } : turn))
+    toast.warning("The server could not confirm that the agent stopped. The run may still be active.")
+  }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent])
 
   const handleMessage = useCallback(
     (msg: { type: string; payload?: string | Record<string, unknown>; channel?: string; [key: string]: unknown }) => {
       if (!isCurrentAuthority()) return
       const channelSessionId = msg.channel?.startsWith("session:") ? msg.channel.slice(8) : undefined
       const envSeq = typeof msg.seq === "number" ? (msg.seq as number) : 0
+      if (msg.type === "cancel_result") {
+        const payload = typeof msg.payload === "object" && msg.payload
+        if (payload && payload.session_id === sessionId && typeof payload.request_id === "string" && typeof payload.cancelled === "boolean") {
+          settleStopRequest(payload.request_id, payload.cancelled)
+        }
+        return
+      }
+      if (msg.type === "sheet_send_accepted") {
+        const id = typeof msg.payload === "object" && msg.payload?.receipt_id
+        if (channelSessionId === sessionId && typeof id === "string") settleSheetSend(true, id)
+        return
+      }
 
       // Submission receipts are addressed to this session and do not wait for
       // history replay or stream sequencing. Only the matching author/id can
@@ -1420,6 +1574,23 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (msg.type === "chat_event" && channelSessionId === sessionId) {
         const event = msg.payload && typeof msg.payload === "object" ? msg.payload as Record<string, unknown> : {}
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata as Record<string, unknown> : {}
+        if (event.type === "error" && metadata.reason === SHEET_CONSENT_STALE && metadata.message_id === undefined && envSeq === 0) {
+          const pending = pendingSheetSendRef.current
+          if (pending) {
+            if (metadata.receipt_id !== pending.id) return
+            settleSheetSend(false, pending.id)
+          } else {
+            const turnId = optimisticSheetTurnRef.current
+            if (metadata.receipt_id !== undefined || !awaitingOwnEchoRef.current || !turnId) return
+            awaitingOwnEchoRef.current = false
+            isStreamingRef.current = false
+            setIsStreaming(false)
+            setTurns(turns => turns.filter(turn => turn.id !== turnId))
+          }
+          optimisticSheetTurnRef.current = null
+          sendRefusedRef.current?.(SHEET_CONSENT_STALE)
+          return
+        }
         if (event.type === "ask_submission_error" && typeof metadata.submission_id === "string") {
           settleAsk(metadata.submission_id, askSubmissionError({ error: event.content, ask_errors: metadata.ask_errors }))
           return
@@ -1515,7 +1686,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         if (!channelSessionId || channelSessionId !== sessionId) return
         // An uncorrelated error cannot prove this submission was refused.
         // Its correlated receipt, disconnect, or timeout will settle it.
-        if (pendingAsksRef.current.size) return
+        if (pendingAsksRef.current.size || pendingSheetSendRef.current) return
         if (!isStreamingRef.current) return
         const payload = msg.payload
         let reason = ""
@@ -1528,7 +1699,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         }
         flushPendingText()
         handleErrorEvent(reason)
-        sendRefusedRef.current?.(/already being processed/i.test(reason) ? "busy" : "refused")
+        awaitingOwnEchoRef.current = false
+        sendRefusedRef.current?.(/already being processed/i.test(reason) ? SEND_REFUSED_BUSY : SEND_REFUSED, reason || undefined)
         return
       }
 
@@ -1577,6 +1749,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       sessionId,
       isCurrentAuthority,
       settleAsk,
+      settleSheetSend,
+      settleStopRequest,
       handleAssignmentEvent,
       flushPendingText,
       ingestChatEvent,
@@ -1618,7 +1792,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     subscribeAndResume()
   }, [subscribeAndResume])
 
-  const { status, reason, send, retry } = useWebSocket({
+  const { status, reason, send, retry, ensureCredentialWindow } = useWebSocket({
     enabled: authorityReadable && realtimeEnabled && executionProfile !== "restricted" && executionProfile !== "pending",
     url: wsUrl,
     getToken,
@@ -1627,8 +1801,22 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   })
   sendRef.current = send
   useEffect(() => {
-    if (status !== "connected") rejectPendingAsks("The connection was lost before this form was confirmed. Check the conversation before sending again.")
-  }, [status, rejectPendingAsks])
+    if (status !== "connected") {
+      rejectPendingAsks("The connection was lost before this form was confirmed. Check the conversation before sending again.")
+      const optimistic = optimisticSheetTurnRef.current
+      if (!pendingSheetSendRef.current && optimistic && awaitingOwnEchoRef.current) {
+        awaitingOwnEchoRef.current = false
+        isStreamingRef.current = false
+        setIsStreaming(false)
+        setTurns(turns => turns.filter(turn => turn.id !== optimistic))
+        sendRefusedRef.current?.(SHEET_SEND_UNCONFIRMED)
+      }
+      optimisticSheetTurnRef.current = null
+      settleSheetSend(false, undefined, true)
+      const pendingStop = stopRequestRef.current
+      if (pendingStop && isCurrentAuthority()) settleStopRequest(pendingStop.id, false)
+    }
+  }, [status, rejectPendingAsks, settleSheetSend, settleStopRequest, isCurrentAuthority])
   useEffect(() => {
     if (!authorityReadable || !canSend) rejectPendingAsks("This conversation is no longer available. Your form was not confirmed.")
   }, [authorityReadable, canSend, rejectPendingAsks])
@@ -1686,8 +1874,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
    *  It is also stamped on the optimistic turn, so the "via <form>" badge is
    *  on screen the moment the message is — the reload path recovers the same
    *  thing from the persisted message (messagesToTurns above). */
-  const sendMessage = useCallback(
-    (content: string, metadata?: Record<string, unknown>) => {
+  const sendPreparedMessage = useCallback(
+    (content: string, metadata?: Record<string, unknown>, refreshedSheet = false) => {
       if (!canSend || !isCurrentAuthority()) return false
       const profile = getExecutionProfile?.() ?? executionProfile
       if (!content.trim() || isStreaming || profile === "pending") return false
@@ -1746,13 +1934,22 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
       const ask = metadata?.[ASK_SUBMISSION_METADATA_KEY]
       const submissionId = ask && typeof ask === "object" && "submission_id" in ask && typeof ask.submission_id === "string" ? ask.submission_id : undefined
-      if (pendingAsksRef.current.size) return false
+      if (pendingAsksRef.current.size || pendingSheetSendRef.current) return false
       const optimisticId = uuid()
+      const receiptId = refreshedSheet ? uuid() : undefined
       let confirmation: Promise<boolean> | undefined
       if (submissionId) {
         confirmation = new Promise<boolean>((resolve, reject) => {
           const timer = setTimeout(() => settleAsk(submissionId, new AskSubmissionError("Delivery could not be confirmed. Check the conversation before sending again.")), 30000)
           pendingAsksRef.current.set(submissionId, { turnId: optimisticId, resolve, reject, timer })
+        })
+      }
+      if (receiptId) {
+        const sizeCheck = checkChatMessageSize(sessionId, content.trim(), metadata, receiptId)
+        if (!sizeCheck.ok) { toast.error(sizeCheck.message); return false }
+        confirmation = new Promise<boolean>(resolve => {
+          const timer = setTimeout(() => settleSheetSend(false, receiptId, true), 15000)
+          pendingSheetSendRef.current = { id: receiptId, turnId: optimisticId, resolve, timer }
         })
       }
       const sent = send({
@@ -1763,13 +1960,17 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         payload: JSON.stringify({
           session_id: sessionId,
           content: content.trim(),
+          ...(receiptId ? { receipt_id: receiptId } : {}),
           ...(metadata ? { metadata } : {}),
         }),
       })
       if (sent === false) {
         if (submissionId) settleAsk(submissionId, new AskSubmissionError("Not connected — your answers are still here."))
+        if (receiptId) settleSheetSend(false, receiptId)
         return confirmation ?? false
       }
+      awaitingOwnEchoRef.current = true
+      optimisticSheetTurnRef.current = Array.isArray(metadata?.artifact_refs) && metadata.artifact_refs.length > 0 ? optimisticId : null
 
       const userTurn: ChatTurn = {
         id: optimisticId,
@@ -1792,62 +1993,95 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
       return confirmation ?? true
     },
-    [canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk],
+    [canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend],
   )
 
-  const stopGeneration = useCallback(() => {
-    if (!isCurrentAuthority()) return
-    // One cancel per stop on the canonical stream: a press while one is pending sends nothing.
-    if (canonicalActiveRef.current) {
-      if (!isStreamingRef.current || stopPendingRef.current) return
-    } else if (!isStreamingRef.current && !legacyActivityRef.current && !pendingTextRef.current) return
-    restrictedAbortRef.current?.abort()
-    restrictedAbortRef.current = null
-    send({
-      type: "cancel_message",
-      payload: JSON.stringify({ session_id: sessionId }),
-    })
-    if (canonicalActiveRef.current) {
-      stopPendingRef.current = true
-      setStopPending(true)
-      setTurns(previous => previous.map(turn => turn.isStreaming ? { ...turn, cancelRequested: true } : turn))
-      return // A Stop request is not a server terminal acknowledgement.
-    }
-    const localRequestPending = isStreamingRef.current
-    // Flip local streaming state immediately so the UI returns to the
-    // input-ready state even if the WS is dropped before the server's
-    // cancel ack arrives. Closing assistant turns mark them no longer
-    // streaming so the typing indicator stops. The cancelled flag blocks
-    // any deltas already in flight from re-opening the cancelled turn
-    // or appending parts to it; cleared by the next sendMessage.
-    setIsStreaming(false)
-    isStreamingRef.current = false
-    legacyActivityRef.current = false
-    cancelledRef.current = true
-    // Drop any buffered-but-uncommitted tokens and cancel their frame so
-    // a late flush can't re-open the turn we're closing here.
-    pendingTextRef.current = ""
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current)
-      rafIdRef.current = null
-    }
-    setTurns((prev) => {
-      let stopped = false
-      const next = prev.map((turn): ChatTurn => {
-        if (turn.role !== "assistant" || !turn.isStreaming || (turn.turnState && terminalTurn(turn.turnState))) return turn
-        stopped = true
-        // This is the local legacy stop, not a persisted server acknowledgement.
-        // Keep its empty note after removing transient progress rows.
-        return { ...turn, turnState: "cancelled", isStreaming: false, parts: stripStatusParts(turn.parts) }
-      })
-      // Stop can precede the first legacy status/text frame after our send.
-      // A completed assistant turn or idle conversation must not gain a note.
-      if (!stopped && localRequestPending && prev.at(-1)?.role === "user") {
-        next.push({ id: uuid(), role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date() })
+  const sendMessage = useCallback((content: string, metadata?: Record<string, unknown>) => {
+    if (!canSend || !content.trim() || !isCurrentAuthority() || isStreamingRef.current) return false
+    const refs = metadata?.artifact_refs
+    if (!Array.isArray(refs) || !refs.length) return sendPreparedMessage(content, metadata)
+
+    // An attached Sheet in this envelope represents explicit edit consent.
+    // Leave five minutes for preparation and publication on the same login.
+    const prepared = ensureCredentialWindow(5 * 60_000, async () => await tryRefresh() === "ok")
+    const sendIfReady = (ready: boolean, refreshed: boolean) => {
+      if (sessionIdRef.current !== sessionId || !isCurrentAuthority() || isStreamingRef.current) return false
+      if (!ready) {
+        toast.error("Could not renew the sign-in for this Sheet change. Your message is still here.")
+        return false
       }
-      return next
+      if (validateSheetConsent && !validateSheetConsent(refs)) {
+        toast.error("The attached Sheet or permission changed. Review it before sending your message.")
+        return false
+      }
+      return sendPreparedMessage(content, metadata, refreshed)
+    }
+    return typeof prepared === "boolean" ? sendIfReady(prepared, false) : prepared.then(ready => sendIfReady(ready, true))
+  }, [canSend, ensureCredentialWindow, isCurrentAuthority, sendPreparedMessage, sessionId, validateSheetConsent])
+
+  /**
+   * Send again: the server runs the saved message once more (resend_of) with its Sheet, which it checks
+   * again; no second message is made. False when the note is gone, the chat is busy or the send did not leave.
+   */
+  const resendNotRun = useCallback((messageId: string, renewedRefs?: readonly { page_id: string; version: string }[]) => {
+    if (!canSend || !isCurrentAuthority() || isStreaming) return false
+    // Restricted chats do not run over the socket, and a pending profile is not decided yet.
+    const profile = getExecutionProfile?.() ?? executionProfile
+    if (profile === "restricted" || profile === "pending") return false
+    const at = turns.findIndex(turn => turn.id === NOT_RUN_PREFIX + messageId)
+    if (at < 0) return false
+    const preceding = turns.slice(0, at)
+    const stalePage = staleSheetOfNotRun(turns[at].metadata)
+    if (stalePage && (renewedRefs?.length !== 1 || renewedRefs[0].page_id !== stalePage ||
+      (validateSheetConsent && !validateSheetConsent(renewedRefs)))) return false
+    const original = preceding.find(turn => turn.role === "user" && (turn.id === messageId || turn.originalMessageId === messageId))
+      ?? (stalePage ? undefined : preceding.reverse().find(turn => turn.role === "user"))
+    const content = original?.parts.find(part => part.type === "text")?.content?.trim()
+    if (!content) return false
+    const refs = stalePage ? renewedRefs : original?.metadata?.artifact_refs
+    const sent = send({
+      type: "send_message",
+      channel: "session:" + sessionId,
+      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) } }),
     })
-  }, [send, sessionId, isCurrentAuthority])
+    if (sent === false) return false
+    setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))
+    isStreamingRef.current = true
+    setIsStreaming(true)
+    textBufferRef.current = ""
+    thinkingBufferRef.current = ""
+    cancelledRef.current = false
+    stopPendingRef.current = false
+    setStopPending(false)
+    replyHasTextRef.current = false
+    return true
+  }, [canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent])
+
+  const stopGeneration = useCallback(() => {
+    if (!isCurrentAuthority() || stopPendingRef.current) return
+    if (!isStreamingRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
+    if (restrictedAbortRef.current) {
+      restrictedAbortRef.current.abort()
+      restrictedAbortRef.current = null
+      finishStoppedLegacyTurn()
+      return
+    }
+    const id = uuid()
+    const sent = send({ type: "cancel_message", payload: JSON.stringify({ session_id: sessionId, request_id: id }) })
+    if (sent === false) {
+      toast.warning("Stop could not be sent because the connection is unavailable.")
+      return
+    }
+    const timer = setTimeout(() => {
+      if (sessionIdRef.current === sessionId && isCurrentAuthority()) settleStopRequest(id, false)
+    }, 95_000)
+    stopRequestRef.current = { id, historyEnded: false, timer }
+    stopPendingRef.current = true
+    setStopPending(true)
+    isStreamingRef.current = true
+    setIsStreaming(true)
+    setTurns(previous => previous.map(turn => turn.isStreaming ? { ...turn, cancelRequested: true } : turn))
+  }, [send, sessionId, isCurrentAuthority, finishStoppedLegacyTurn, settleStopRequest])
 
   // Regenerate the last assistant response by re-sending the last user message.
   const regenerateLastTurn = useCallback(() => {
@@ -2039,11 +2273,15 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       })
     })
     const live = loaded.some(turn => turn.isStreaming) || [...canonicalRef.current.values()].some(cursor => cursor.state !== undefined && !terminalTurn(cursor.state))
-    isStreamingRef.current = live
+    // Durable canonical history can settle a stop. Legacy history can show
+    // that the observer ended, but only the private result settles its Stop.
+    if (!live && canonicalActiveRef.current) clearStopRequest()
+    const pendingStop = stopRequestRef.current
+    if (!live && pendingStop) pendingStop.historyEnded = true
+    isStreamingRef.current = live || pendingStop !== null
     legacyActivityRef.current = false
-    setIsStreaming(live)
-    // History can be what confirms the stop: nothing left running ends it.
-    if (!live) { stopPendingRef.current = false; setStopPending(false) }
+    setIsStreaming(isStreamingRef.current)
+    if (!isStreamingRef.current) { stopPendingRef.current = false; setStopPending(false) }
     textBufferRef.current = ""
     thinkingBufferRef.current = ""
     // History is now the base. Release any in-flight run events that arrived via
@@ -2055,7 +2293,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (next) { cursor.pending.delete(next.seq); ingestCanonicalEvent(next) }
     }
     drainPending()
-  }, [drainPending, ingestCanonicalEvent, clearStreamState, isCurrentAuthority, sessionId])
+  }, [drainPending, ingestCanonicalEvent, clearStreamState, clearStopRequest, isCurrentAuthority, sessionId])
 
   // markHistoryUnavailable opens the streaming gate WITHOUT replacing turns, for
   // when the history fetch fails outright. Without this a transient history 5xx
@@ -2112,6 +2350,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     /** Stop was requested and the server has not confirmed a terminal state yet. */
     stopping: isStreaming && stopPending,
     regenerateLastTurn,
+    resendNotRun,
     editAndResend,
     loadHistory,
     markHistoryUnavailable,

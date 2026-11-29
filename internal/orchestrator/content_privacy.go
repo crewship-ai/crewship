@@ -30,6 +30,9 @@ func (r AgentRunRequest) WithStrictContentPrivacy() AgentRunRequest {
 	return r
 }
 
+// StrictContentPrivacyEnabled reports the trusted run's output policy before admission.
+func (r AgentRunRequest) StrictContentPrivacyEnabled() bool { return r.strictContentPrivacy }
+
 // privateRunLogger is request-local sink selection, never a mutation of the
 // orchestrator's shared logger. Helpers retain the selection after detachment.
 var privateRunLogger = slog.New(slog.NewTextHandler(io.Discard, nil))

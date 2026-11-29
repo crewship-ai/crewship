@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+const toastWarning = vi.hoisted(() => vi.fn())
 const socket = vi.hoisted(() => ({ message: (_value: unknown) => {}, send: vi.fn() }))
 vi.mock("@/hooks/use-websocket", async importOriginal => ({
   ...await importOriginal<typeof import("@/hooks/use-websocket")>(),
@@ -17,7 +18,7 @@ vi.mock("@/hooks/use-auth", () => ({
   useSession: () => ({ data: null, status: "unauthenticated" }),
   useSessionSafe: () => ({ data: null, status: "unauthenticated" }),
 }))
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: toastWarning } }))
 
 import { useChat } from "@/hooks/use-chat"
 import { TurnRenderer } from "../turn-renderer"
@@ -49,6 +50,12 @@ function mount() {
 function legacy(type: string, content = "") {
   act(() => socket.message({ type: "chat_event", channel: "session:stop-export", payload: { type, content } }))
 }
+function stopResult(cancelled: boolean, override: Record<string, unknown> = {}) {
+  const request = socket.send.mock.calls.findLast(([frame]) => frame.type === "cancel_message")?.[0]
+  const payload = JSON.parse(request?.payload) as { session_id: string; request_id: string }
+  act(() => socket.message({ type: "cancel_result", payload: { ...payload, cancelled, ...override } }))
+}
+
 function flushFrames() {
   act(() => {
     const pending = [...frames.values()]
@@ -73,6 +80,7 @@ async function copyTranscript() {
 beforeEach(() => {
   frames = new Map(); nextFrame = 0
   socket.send.mockReset().mockReturnValue(true)
+  toastWarning.mockClear()
   writeText.mockReset().mockResolvedValue()
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++nextFrame, callback); return nextFrame })
   vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id) })
@@ -86,6 +94,9 @@ describe("real stopped turn state through transcript and Markdown export", () =>
     fireEvent.click(screen.getByRole("button", { name: "Send fixture message" }))
     if (status) legacy("status", "Preparing reply")
     fireEvent.click(screen.getByRole("button", { name: "Stop fixture reply" }))
+    expect(current.stopping).toBe(true)
+    expect(screen.queryByText("Stopped before any reply.")).not.toBeInTheDocument()
+    stopResult(true)
     const stopped = current.turns.filter(turn => turn.role === "assistant")
     expect(stopped).toHaveLength(1)
     expect(stopped[0]).toMatchObject({ turnState: "cancelled", isStreaming: false, parts: [] })
@@ -102,6 +113,7 @@ describe("real stopped turn state through transcript and Markdown export", () =>
     legacy("text", "Already received")
     flushFrames()
     fireEvent.click(screen.getByRole("button", { name: "Stop fixture reply" }))
+    stopResult(true)
     expect(screen.getByText("Stopped. The reply above is partial.")).toBeInTheDocument()
     const md = await copyTranscript()
     expect(md).toContain("Already received")
@@ -116,11 +128,52 @@ describe("real stopped turn state through transcript and Markdown export", () =>
     flushFrames()
     legacy("text", " buffered text not yet published")
     fireEvent.click(screen.getByRole("button", { name: "Stop fixture reply" }))
+    stopResult(true)
     flushFrames()
     const md = await copyTranscript()
     expect(md).toContain("Visible partial reply")
     expect(md).not.toContain("private raw reasoning")
     expect(md).not.toContain("buffered text not yet published")
+  })
+
+  it("keeps Stop pending until a matching result and reports unconfirmed custody", async () => {
+    mount()
+    fireEvent.click(screen.getByRole("button", { name: "Send fixture message" }))
+    legacy("text", "Unfinished reply")
+    flushFrames()
+    fireEvent.click(screen.getByRole("button", { name: "Stop fixture reply" }))
+    act(() => socket.message({ type: "chat_event", channel: "session:stop-export", payload: {
+      type: "done", metadata: { reason: "detached_still_running" },
+    } }))
+    stopResult(true, { session_id: "different-chat" })
+    stopResult(true, { request_id: "different-request" })
+    expect(current.stopping).toBe(true)
+    expect(screen.queryByText(/Stopped\./)).not.toBeInTheDocument()
+
+    stopResult(false)
+    expect(current.stopping).toBe(false)
+    expect(current.turns.find(turn => turn.role === "assistant")?.turnState).not.toBe("cancelled")
+    expect(current.turns.find(turn => turn.role === "assistant")?.parts.some(part => part.content === "Unfinished reply")).toBe(true)
+    expect(await copyTranscript()).toContain("Unfinished reply")
+    expect(toastWarning).toHaveBeenCalledWith(expect.stringContaining("could not confirm"))
+  })
+
+  it("retains the stored reply ID and metadata when completion wins the Stop race", () => {
+    mount()
+    fireEvent.click(screen.getByRole("button", { name: "Send fixture message" }))
+    legacy("text", "Reply finished naturally")
+    flushFrames()
+    fireEvent.click(screen.getByRole("button", { name: "Stop fixture reply" }))
+    const metadata = { message_id: "stored-assistant-id", trace_id: "stored-trace", detail: "preserved" }
+    act(() => socket.message({ type: "chat_event", channel: "session:stop-export", payload: { type: "done", metadata } }))
+    expect(current.stopping).toBe(true)
+    stopResult(false)
+    expect(current.stopping).toBe(false)
+    expect(current.turns.filter(turn => turn.role === "assistant")).toMatchObject([
+      { id: metadata.message_id, metadata, isStreaming: false },
+    ])
+    expect(current.turns.at(-1)?.turnState).not.toBe("cancelled")
+    expect(screen.queryByText(/Stopped\./)).not.toBeInTheDocument()
   })
 
   it("does not invent a terminal turn for idle Stop", () => {
@@ -138,6 +191,7 @@ describe("real stopped turn state through transcript and Markdown export", () =>
     expect(current.isStreaming).toBe(false)
     expect(current.turns[0].isStreaming).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: "Stop fixture reply" }))
+    stopResult(true)
     expect(current.turns[0]).toMatchObject({ isStreaming: false, turnState: "cancelled" })
     expect(screen.getByText("Stopped. The reply above is partial.")).toBeInTheDocument()
     expect(await copyTranscript()).toContain("Observed reply from another tab\nStopped. The reply above is partial.")
@@ -192,7 +246,7 @@ describe("real stopped turn state through transcript and Markdown export", () =>
         { type: "text", content: "Answer" },
       ],
     }]))
-    expect(await copyTranscript()).toContain("## Riley\n> _Thinking:_ Checked the file\n> _Tool:_ `Read`\nAnswer\n")
+    expect(await copyTranscript()).toContain("## Riley\n> _Thinking:_ Checked the file\n> _Step:_ Read a file\nAnswer\n")
     expect(writeText.mock.calls[0][0]).not.toContain("tool output not exported")
   })
 

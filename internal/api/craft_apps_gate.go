@@ -38,7 +38,18 @@ func (g *craftAppsGate) allows(ctx context.Context, application string, op craft
 
 // agentsAllow requires both the application and the agents switch.
 func (g *craftAppsGate) agentsAllow(ctx context.Context, application string, op craftapps.Operation) bool {
-	return g.mode(ctx, craftapps.Agents).Allows(op) && (application == "" || g.allows(ctx, application, op))
+	if g == nil {
+		return true
+	}
+	return g.agentsAllowWith(ctx, g.db, application, op)
+}
+
+func (g *craftAppsGate) agentsAllowWith(ctx context.Context, reader craftapps.Querier, application string, op craftapps.Operation) bool {
+	if g == nil {
+		return true
+	}
+	return g.policy.Mode(ctx, reader, craftapps.Agents).Allows(op) &&
+		(application == "" || g.policy.Mode(ctx, reader, application).Allows(op))
 }
 
 // reason is the refusal code for a subject that is not open.

@@ -1190,6 +1190,10 @@ func TestCrewTemplate_ListGetDeploy(t *testing.T) {
 		t.Errorf("agent count = %d, want >=2", dep.AgentCount)
 	}
 
+	for _, agentID := range dep.AgentIDs {
+		assertDefaultCraftAssignment(t, db, agentID, 1)
+	}
+
 	// Deploy: duplicate slug
 	dupReq := httptest.NewRequest("POST", "/api/v1/crew-templates/"+first+"/deploy",
 		bytes.NewBufferString(`{"crew_name":"Eng Squad"}`))

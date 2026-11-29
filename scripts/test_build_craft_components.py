@@ -8,10 +8,54 @@ import tarfile
 import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location('build_craft_components', Path(__file__).with_name('build-craft-components.py'))
 build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build)
+
+
+class RustBuildEnvironment(unittest.TestCase):
+    def test_resolves_cargo_home_and_drops_ambient_compiler_settings(self):
+        with tempfile.TemporaryDirectory() as d:
+            overrides = {
+                'CARGO_ENCODED_RUSTFLAGS': 'ignored',
+                'CARGO_PROFILE_RELEASE_OPT_LEVEL': '0',
+                'CARGO_INCREMENTAL': '1',
+                'RUSTC_WRAPPER': 'ignored',
+                'RUSTC_WORKSPACE_WRAPPER': 'ignored',
+            }
+            env = build.gridcraft_cargo_env({**overrides, 'CARGO_HOME': d})
+            self.assertEqual(env['CARGO_HOME'], str(Path(d).resolve()))
+            self.assertTrue(overrides.keys().isdisjoint(env))
+
+    def test_maps_cargo_home_outside_home_without_splitting_paths(self):
+        env = {'CARGO_HOME': '/cache with spaces/cargo'}
+        with mock.patch.object(Path, 'home', return_value=Path('/users/builder')):
+            mapped = build.remap(
+                env, Path('/build/session/gridcraft-src'), Path('/build/session/fonts'),
+                Path('/build/target-gridcraft'), 'gridcraft')
+        self.assertEqual(mapped['CARGO_ENCODED_RUSTFLAGS'].split('\x1f'), [
+            '--remap-path-prefix=/users/builder=/home',
+            '--remap-path-prefix=/cache with spaces/cargo=/home/.cargo',
+            '--remap-path-prefix=/build/target-gridcraft=/target',
+            '--remap-path-prefix=/build/session/gridcraft-src=/gridcraft',
+            '--remap-path-prefix=/build/session/fonts=/craft-fonts',
+        ])
+        self.assertNotIn('CARGO_ENCODED_RUSTFLAGS', env)
+
+    def test_keeps_the_published_wordcraft_remap_order(self):
+        env = {'CARGO_HOME': '/runner/.cargo'}
+        with mock.patch.object(Path, 'home', return_value=Path('/runner')):
+            mapped = build.remap(
+                env, Path('/runner/build/wordcraft-src'), Path('/runner/build/fonts'),
+                Path('/runner/build/target-wordcraft'), 'wordcraft')
+        self.assertEqual(mapped, {
+            **env,
+            'RUSTFLAGS': '--remap-path-prefix=/runner/build/wordcraft-src=/wordcraft '
+                         '--remap-path-prefix=/runner/build/fonts=/craft-fonts '
+                         '--remap-path-prefix=/runner=/home',
+        })
 
 
 class LicensePolicy(unittest.TestCase):
@@ -37,6 +81,60 @@ class LicensePolicy(unittest.TestCase):
         self.assertIn('file 3', str(refused.exception))
         self.assertNotIn('ok 1', str(refused.exception))
 
+    def test_word_jpeg_exception_requires_the_exact_registry_crate_and_carries_notices(self):
+        crate = build.WORD_JPEG_LICENSE
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            pinned_entry = '[[package]]\n' + ''.join(
+                f'{key} = {json.dumps(value)}\n' for key, value in build.WORD_JPEG_LOCK_PIN.items())
+            lock.write_text(pinned_entry)
+            notices = build.check_licenses([crate], 'wordcraft', lock)
+            root = 'jpeg-encoder-0.7.1/'
+            self.assertEqual(set(notices), {root + name for name in ('LICENSE-IJG', 'LICENSE-MIT', 'ATTRIBUTION.md')})
+            self.assertIn(b'This software is based in part on the work of the Independent JPEG Group.',
+                          notices[root + 'ATTRIBUTION.md'])
+            for app, dependency in [('gridcraft', crate), ('wordcraft', {**crate, 'version': '0.7.2'}),
+                                    ('wordcraft', {**crate, 'name': 'other'}), ('wordcraft', {**crate, 'license': 'IJG'})]:
+                with self.subTest(app=app, dependency=dependency), self.assertRaises(ValueError):
+                    build.check_licenses([dependency], app, lock)
+            lock.write_text(pinned_entry.replace(build.WORD_JPEG_LOCK_PIN['checksum'], '0' * 64))
+            with self.assertRaises(ValueError):
+                build.check_licenses([crate], 'wordcraft', lock)
+
+
+class WordArtifactInventory(unittest.TestCase):
+    def test_records_only_artifacts_for_the_requested_wasm_target(self):
+        target = 'wasm32-unknown-unknown'
+        directory = Path('/tmp/build-word')
+        entries = [
+            ('wordcraft-web', 'bin', directory / target / 'release/wordcraft-web.wasm'),
+            ('jpeg-encoder', 'lib', directory / target / 'release/deps/libjpeg_encoder.rlib'),
+            ('harfbuzz-subset-sys', 'lib', directory / 'release/deps/libharfbuzz_subset_sys.rlib'),
+            ('host-build-script', 'custom-build', directory / target / 'release/build/build-script'),
+        ]
+        lines = [json.dumps({'reason': 'compiler-artifact', 'package_id': name,
+                            'target': {'kind': [kind]}, 'filenames': [str(path)]})
+                 for name, kind, path in entries]
+        with mock.patch.object(build.subprocess, 'Popen') as popen:
+            proc = popen.return_value.__enter__.return_value
+            proc.stdout = io.StringIO('\n'.join(lines))
+            proc.wait.return_value = 0
+            artifacts = {}
+            build.cargo_build('cargo', Path('/tmp/source'), {}, directory, target, 'wordcraft-web', artifacts)
+        self.assertEqual(artifacts, {target: {'wordcraft-web', 'jpeg-encoder'}})
+
+    def test_uses_only_the_observed_crates_and_requires_the_target_root(self):
+        names = ['wordcraft-cli', 'wordcraft-web', 'jpeg-encoder', 'webpki-roots']
+        packages = [{'id': name, 'name': name, 'version': '1', 'license': 'MIT'} for name in names]
+        packages[-1]['license'] = 'CDLA-Permissive-2.0'
+        component = {'cli_package': names[0], 'web_package': names[1]}
+        artifacts = {'wasm32-wasip1': {names[0], names[2]}, 'wasm32-unknown-unknown': {names[1]}}
+        with mock.patch.object(build, 'run', return_value=json.dumps({'packages': packages}).encode()):
+            crates = build.crate_inventory(component, Path('/tmp/source'), 'cargo', {}, artifacts)
+            self.assertEqual([c['name'] for c in crates], sorted(names[:3]))
+            artifacts['wasm32-unknown-unknown'] = {names[0]}
+            with self.assertRaisesRegex(ValueError, 'artifact evidence does not match'):
+                build.crate_inventory(component, Path('/tmp/source'), 'cargo', {}, artifacts)
 
 class FontLicenses(unittest.TestCase):
     def test_only_ofl_1_1_fonts_pass(self):
@@ -67,6 +165,24 @@ class SBOM(unittest.TestCase):
         serde = next(c for c in bom['components'] if c['name'] == 'serde')
         self.assertEqual(serde['licenses'], [{'expression': 'MIT OR Apache-2.0'}])
         self.assertIn('craft-fonts', {c['name'] for c in bom['components']})
+
+
+class DocumentFormat(unittest.TestCase):
+    def test_a_workbook_component_says_so_and_a_native_one_says_nothing(self):
+        self.assertEqual(build.document_format({'application': 'gridcraft', 'document_format': 'workbook'}), {'document_format': 'workbook'})
+        self.assertEqual(build.document_format({'application': 'wordcraft'}), {})
+
+    def test_an_unknown_format_or_a_word_workbook_fails(self):
+        for c in [{'application': 'gridcraft', 'document_format': 'native'},
+                  {'application': 'gridcraft', 'document_format': ''},
+                  {'application': 'wordcraft', 'document_format': 'workbook'}]:
+            with self.assertRaises(ValueError):
+                build.document_format(c)
+
+    def test_the_committed_sheet_recipe_is_a_workbook(self):
+        recipe = build.load_recipe()
+        sheet = next(c for c in recipe['components'] if c['application'] == 'gridcraft')
+        self.assertEqual(build.document_format(sheet), {'document_format': 'workbook'})
 
 
 class ExpectedCatalog(unittest.TestCase):

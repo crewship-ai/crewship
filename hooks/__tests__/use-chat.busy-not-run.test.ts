@@ -1,0 +1,213 @@
+// A message sent while the agent was busy elsewhere vanished on reload. The server now saves it as not run
+// (agent_busy with its message_id); the chat shows the same note the history holds (notrun-<id>) with Send again, which
+// runs that saved message once more (send_message with resend_of) and never adds a second one. A busy reply without
+// a message_id is the old bounce: nothing was saved.
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { act, renderHook } from "@testing-library/react"
+
+const transport = vi.hoisted(() => ({ status: "connected", send: vi.fn(), ensure: vi.fn(), onMessage: undefined as undefined | ((message: unknown) => void) }))
+vi.mock("@/hooks/use-websocket", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/hooks/use-websocket")>(),
+  useWebSocket: (options: { onMessage?: (message: unknown) => void }) => {
+    transport.onMessage = options.onMessage
+    return { status: transport.status, send: transport.send, retry: vi.fn(), ensureCredentialWindow: transport.ensure }
+  },
+}))
+
+import { resendableNotRun, useChat, type ChatTurn } from "@/hooks/use-chat"
+
+const SAVED = "Your message is saved. The agent is busy with another run, so it did not run yet. Send it again once the agent is free."
+const refs = [{ page_id: "page-1", version: "1" }]
+const event = (type: string, content: string, metadata: Record<string, unknown>) =>
+  transport.onMessage?.({ type: "chat_event", channel: "session:chat-1", payload: { type, content, metadata } })
+const sends = () => transport.send.mock.calls.map(([frame]) => frame).filter(frame => frame.type === "send_message").map(frame => JSON.parse(frame.payload))
+
+function start() {
+  const refused = vi.fn()
+  const hook = renderHook(() => useChat({ wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1", onSendRefused: refused }))
+  act(() => { hook.result.current.sendMessage("Doplň Loan ID", { artifact_refs: refs }) })
+  return { ...hook, refused }
+}
+
+beforeEach(() => {
+  transport.status = "connected"
+  transport.send.mockReset()
+  transport.ensure.mockReset().mockReturnValue(true)
+})
+
+it.each(["allow turned off", "sheet removed", "version changed"])("does not send after refresh when %s", async () => {
+  let ready!: (ok: boolean) => void
+  transport.ensure.mockReturnValue(new Promise<boolean>(resolve => { ready = resolve }))
+  let allowed = true
+  const { result } = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1",
+    validateSheetConsent: () => allowed,
+  }))
+  let sent: boolean | Promise<boolean> = false
+  act(() => { sent = result.current.sendMessage("Edit my Sheet", { artifact_refs: refs }) })
+  expect(sends()).toHaveLength(0)
+  allowed = false
+  await act(async () => { ready(true); expect(await sent).toBe(false) })
+  expect(sends()).toHaveLength(0)
+})
+
+it("keeps the draft unconfirmed after a refreshed send disconnects and does not send again", async () => {
+  transport.ensure.mockResolvedValue(true)
+  const view = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1",
+    validateSheetConsent: () => true,
+  }))
+  let sent: boolean | Promise<boolean> = false
+  await act(async () => { sent = view.result.current.sendMessage("Edit my Sheet", { artifact_refs: refs }) })
+  expect(sends()).toHaveLength(1)
+  expect(sends()[0].receipt_id).toEqual(expect.any(String))
+  transport.status = "disconnected"
+  await act(async () => { view.rerender() })
+  expect(await sent).toBe(false)
+  transport.status = "connected"
+  await act(async () => { view.rerender() })
+  expect(sends()).toHaveLength(1)
+})
+
+it("clears a refreshed send only on its matching saved receipt", async () => {
+  transport.ensure.mockResolvedValue(true)
+  const { result } = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1",
+    validateSheetConsent: () => true,
+  }))
+  let sent: boolean | undefined
+  let completion: Promise<unknown>
+  await act(async () => {
+    completion = Promise.resolve(result.current.sendMessage("Edit my Sheet", { artifact_refs: refs })).then(value => { sent = value })
+  })
+  const id = sends()[0].receipt_id
+  act(() => { transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:other", payload: { receipt_id: id } }) })
+  act(() => { transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:chat-1", payload: { receipt_id: "other" } }) })
+  expect(sent).toBeUndefined()
+  await act(async () => {
+    transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:chat-1", payload: { receipt_id: id } })
+    await completion
+  })
+  expect(sent).toBe(true)
+})
+
+it("settles a refreshed Sheet refusal only for the matching receipt", async () => {
+  transport.ensure.mockResolvedValue(true)
+  const refused = vi.fn()
+  const { result } = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1", onSendRefused: refused,
+  }))
+  let sent: boolean | Promise<boolean> = false
+  await act(async () => { sent = result.current.sendMessage("Edit my Sheet", { artifact_refs: refs }) })
+  const id = sends()[0].receipt_id
+  act(() => { event("error", "Stale", { reason: "consent_stale", receipt_id: "different" }) })
+  expect(refused).not.toHaveBeenCalled()
+  expect(result.current.isStreaming).toBe(true)
+  act(() => { event("error", "Stale", { reason: "consent_stale", receipt_id: id }) })
+  expect(await sent).toBe(false)
+  expect(refused).toHaveBeenCalledExactlyOnceWith("consent_stale")
+  expect(result.current.turns).toEqual([])
+  expect(result.current.isStreaming).toBe(false)
+})
+
+it("reuses the acknowledged saved turn only after fresh consent for the same Sheet", () => {
+  const { result, refused } = start()
+  act(() => {
+    event("user_message", "Doplň Loan ID", { author_user_id: "user-1", message_id: "saved-race" })
+    event("error", "Saved, allow again", { reason: "consent_stale", status: "not_run", message_id: "saved-race", artifact_refs: refs })
+  })
+  expect(refused).not.toHaveBeenCalled()
+  expect(result.current.resendNotRun("saved-race")).toBe(false)
+  expect(result.current.resendNotRun("saved-race", [{ page_id: "another", version: "2" }])).toBe(false)
+  act(() => {
+    expect(result.current.resendNotRun("saved-race", [{ page_id: "page-1", version: "2" }])).toBe(true)
+  })
+  expect(sends().at(-1)?.metadata).toEqual({ resend_of: "saved-race", artifact_refs: [{ page_id: "page-1", version: "2" }] })
+  expect(result.current.turns.filter(turn => turn.role === "user")).toHaveLength(1)
+})
+
+it("makes an ordinary unacknowledged Sheet send recoverable on disconnect", async () => {
+  const view = start()
+  transport.status = "disconnected"
+  await act(async () => { view.rerender() })
+  expect(view.refused).toHaveBeenCalledExactlyOnceWith("sheet_send_unconfirmed")
+  expect(view.result.current.isStreaming).toBe(false)
+  expect(view.result.current.turns).toEqual([])
+})
+
+describe("a message the busy agent did not run", () => {
+  it("shows the saved message's note, not an agent error, and keeps the composer as it is", () => {
+    const { result, refused } = start()
+    act(() => { event("agent_busy", SAVED, { chat_id: "chat-1", message_id: "m1", status: "not_run" }) })
+    const last = result.current.turns.at(-1)!
+    expect(last).toMatchObject({ id: "notrun-m1", role: "system", isStreaming: false })
+    expect(last.parts[0]).toMatchObject({ type: "error", content: SAVED })
+    expect(result.current.turns.filter(turn => turn.role === "assistant")).toEqual([])
+    expect(result.current.isStreaming).toBe(false)
+    expect(refused).toHaveBeenCalledWith("busy_saved")
+    expect(resendableNotRun(result.current.turns)).toBe("m1")
+  })
+
+  it("Send again runs the saved message with its Sheet, without a second message", () => {
+    const { result } = start()
+    act(() => { event("agent_busy", SAVED, { chat_id: "chat-1", message_id: "m1", status: "not_run" }) })
+    transport.send.mockClear()
+    let sent: boolean | undefined
+    act(() => { sent = result.current.resendNotRun("m1") })
+    expect(sent).toBe(true)
+    expect(sends()).toEqual([{ session_id: "chat-1", content: "Doplň Loan ID", metadata: { resend_of: "m1", artifact_refs: refs } }])
+    expect(result.current.turns.filter(turn => turn.role === "user")).toHaveLength(1)
+    expect(result.current.turns.some(turn => turn.id === "notrun-m1")).toBe(false)
+    expect(result.current.isStreaming).toBe(true)
+    // Busy again: the same message keeps its one note.
+    act(() => { event("agent_busy", SAVED, { chat_id: "chat-1", message_id: "m1", status: "not_run" }) })
+    expect(result.current.turns.filter(turn => turn.id === "notrun-m1")).toHaveLength(1)
+    expect(result.current.turns.filter(turn => turn.role === "user")).toHaveLength(1)
+  })
+
+  it("a busy reply without a saved message is the old refusal: the composer gets its message back", () => {
+    const { result, refused } = start()
+    act(() => { event("agent_busy", "The agent is busy with another run right now. Please wait for it to finish.", { chat_id: "chat-1" }) })
+    expect(refused).toHaveBeenCalledWith("busy")
+    expect(result.current.turns.some(turn => turn.id.startsWith("notrun-"))).toBe(false)
+    expect(resendableNotRun(result.current.turns)).toBeUndefined()
+  })
+
+  it("offers Send again from history only while no agent reply follows the note", () => {
+    const at = new Date()
+    const user: ChatTurn = { id: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Doplň", timestamp: at }], isStreaming: false, timestamp: at, metadata: { artifact_refs: refs } }
+    const note: ChatTurn = { id: "notrun-m1", role: "system", parts: [{ id: "n", type: "error", content: SAVED, timestamp: at }], isStreaming: false, timestamp: at }
+    const reply: ChatTurn = { id: "a1", role: "assistant", parts: [{ id: "r", type: "text", content: "Hotovo", timestamp: at }], isStreaming: false, timestamp: at }
+    expect(resendableNotRun([user, note])).toBe("m1")
+    expect(resendableNotRun([user, note, reply])).toBeUndefined()
+    expect(resendableNotRun([user])).toBeUndefined()
+  })
+
+  // Every run the server refused after saving the message (runtime, build, review) is not run too.
+  it.each([
+    ["error", { reason: "runtime_unavailable" }],
+    ["crew_provisioning", { status: "failed" }],
+  ])("a %s for a saved message gets the same note and Send again", (type, extra) => {
+    const { result, refused } = start()
+    act(() => { event("user_message", "Doplň Loan ID", { author_user_id: "user-1", message_id: "m2" }) })
+    act(() => { event(type, "Your message was saved but did not run: no runtime is available.", { ...extra, message_id: "m2", status: "not_run", not_run_reason: "runtime_unavailable" }) })
+    expect(result.current.turns.filter(turn => turn.id === "notrun-m2")).toHaveLength(1)
+    expect(resendableNotRun(result.current.turns)).toBe("m2")
+    expect(refused).not.toHaveBeenCalledWith("refused", expect.anything())
+  })
+
+  it("a stale Sheet send returns to the composer without an error turn", () => {
+    const { refused, result } = start()
+    act(() => { event("error", "The Sheet changed after you allowed it. Allow it again.", { reason: "consent_stale" }) })
+    expect(refused).toHaveBeenCalledExactlyOnceWith("consent_stale")
+    expect(result.current.turns).toEqual([])
+    expect(result.current.isStreaming).toBe(false)
+  })
+
+  it("an error during a run of a saved message leaves the composer alone", () => {
+    const { refused } = start()
+    act(() => { event("user_message", "Doplň Loan ID", { author_user_id: "user-1", message_id: "m3" }) })
+    act(() => { event("error", "The agent stopped.", {}) })
+    expect(refused).not.toHaveBeenCalled()
+  })
+})

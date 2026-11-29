@@ -67,6 +67,8 @@ export type PromptInputProps = Omit<
   globalDrop?: boolean;
   // Render a hidden input with given name and keep it in sync for native form posts. Default false.
   syncHiddenInput?: boolean;
+  /** Controlled composers can clear only the fields accepted by their send. */
+  resetOnSubmit?: boolean;
   // Minimal constraints
   maxFiles?: number;
   // bytes
@@ -91,6 +93,7 @@ export const PromptInput = memo(({
   multiple,
   globalDrop,
   syncHiddenInput,
+  resetOnSubmit = true,
   maxFiles,
   maxFileSize,
   onError,
@@ -358,27 +361,27 @@ export const PromptInput = memo(({
         if (result instanceof Promise) {
           try {
             await result;
-            if (!usingProvider) form.reset();
-            clear();
-            if (usingProvider) {
-              controller.textInput.clear();
+            if (resetOnSubmit) {
+              if (!usingProvider) form.reset();
+              clear();
+              if (usingProvider) controller.textInput.clear();
             }
           } catch {
             // Don't clear on error - user may want to retry
           }
         } else {
           // Sync function completed without throwing, clear inputs
-          if (!usingProvider) form.reset();
-          clear();
-          if (usingProvider) {
-            controller.textInput.clear();
+          if (resetOnSubmit) {
+            if (!usingProvider) form.reset();
+            clear();
+            if (usingProvider) controller.textInput.clear();
           }
         }
       } catch {
         // Don't clear on error - user may want to retry
       }
     },
-    [usingProvider, controller, files, onSubmit, clear]
+    [usingProvider, controller, files, onSubmit, clear, resetOnSubmit]
   );
 
   // Render with or without local provider

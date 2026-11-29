@@ -41,6 +41,10 @@ type MemoryConfig struct {
 // crewshipd so /keeper/execute can exec commands in the correct container.
 type IPCConfig struct {
 	GridCraftEnabled bool `json:"gridcraft_enabled,omitempty"`
+	// CraftSheetEnabled offers the chat run's native Sheet tools (craft_sheet_*).
+	CraftSheetEnabled bool `json:"craft_sheet_enabled,omitempty"`
+	// GridCraftMCPEnabled selects the hosted Sheet MCP for the run.
+	GridCraftMCPEnabled bool `json:"gridcraft_mcp_enabled,omitempty"`
 	// CrewOnly exposes only read-only fleet telemetry to agent-less scripts.
 	CrewOnly    bool   `json:"crew_only,omitempty"`
 	BaseURL     string `json:"base_url"`
@@ -164,8 +168,10 @@ type RouteAuth struct {
 // It provides an HTTP forward proxy with credential injection,
 // optional memory search API, and assignment routing for lead agents.
 type Server struct {
-	peerPatterns peerCredentialPatterns
-	httpServer   *http.Server
+	// craftSheetPrewarm remembers the run tokens whose Sheet prewarm was sent.
+	craftSheetPrewarm sync.Map
+	peerPatterns      peerCredentialPatterns
+	httpServer        *http.Server
 	// runCapabilities holds the host-minted capability of each run without a
 	// human (#5339), attached to that run's artifact tool calls only.
 	runCapabilities  runCapabilities
@@ -664,6 +670,12 @@ func (s *Server) buildHandler(proxy *Proxy) http.Handler {
 				// calls resolve to its OWN .memory tier (CRE-137: alex's
 				// writes used to land in sam's directory).
 				s.handleMemoryMCPForAgent(w, r, strings.TrimPrefix(r.URL.Path, "/mcp/memory/"))
+				return
+			case r.Method == http.MethodPost && r.URL.Path == "/mcp/gridcraft":
+				s.handleGridCraftMCP(w, r)
+				return
+			case r.Method == http.MethodGet && r.URL.Path == "/mcp/gridcraft":
+				s.handleGridCraftMCP(w, r)
 				return
 			case r.Method == http.MethodPost && r.URL.Path == "/mcp/craft-native":
 				s.handleNativeCraftMCP(w, r)

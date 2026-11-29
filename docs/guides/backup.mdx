@@ -214,6 +214,8 @@ Runtime authority is never carried: editing leases and lease requests, delivery 
 
 ## Create a workspace backup
 
+The manifest marks private chat run archives as omitted with `contents.chat_run_audits_omitted`. An encrypted instance backup retains the archives in its database snapshot.
+
 ```bash
 crewship backup create --scope=workspace
 # Passphrase: ********
@@ -1050,7 +1052,7 @@ Once the restored copy is ready, Crewship switches it into place atomically.
 The report prints **Previous data directory (retained)** and includes
 `previous_data_dir` in JSON. That path holds the complete original, including
 its database and secrets. If the target contains workbooks, recovery also
-requires `--discard-workbooks` because the recovered instance will lack them.
+requires `--discard-workbooks` to acknowledge the loss of workbook history absent from the bundle.
 Keep the retained directory protected until you have verified the recovered
 instance and decided how long to keep the original.
 

@@ -85,6 +85,11 @@ func TestInternalCreateAgentAuditsCaller(t *testing.T) {
 			if rr.Code >= 300 {
 				t.Fatalf("create = %d: %s", rr.Code, rr.Body.String())
 			}
+			var created struct{ ID string }
+			if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil || created.ID == "" {
+				t.Fatalf("created agent: %s, %v", rr.Body.String(), err)
+			}
+			assertDefaultCraftAssignment(t, db, created.ID, 1)
 			var raw string
 			if err := db.QueryRow(`SELECT metadata FROM audit_logs WHERE action='agent.created'`).Scan(&raw); err != nil {
 				t.Fatal(err)

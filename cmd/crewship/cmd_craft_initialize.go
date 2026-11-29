@@ -42,13 +42,18 @@ func craftInitialize(cmd *cobra.Command, args []string) error {
 	}
 	native, err := io.ReadAll(io.LimitReader(input, craftNativeBytesLimit+1))
 	if err != nil || len(native) == 0 || len(native) > craftNativeBytesLimit {
-		return fmt.Errorf("native document must contain 1 to32MiB of native bytes")
+		return fmt.Errorf("document file must contain 1 byte to 32 MiB")
 	}
 	c, err := pageClient()
 	if err != nil {
 		return err
 	}
-	c = c.WithContext(cmd.Context())
+	return craftInitializeBytes(cmd, args, c.WithContext(cmd.Context()), application, native)
+}
+
+// craftInitializeBytes publishes native document bytes into an empty owned
+// Page and runs the admission, as `craft initialize` and `craft import` do.
+func craftInitializeBytes(cmd *cobra.Command, args []string, c *cli.Client, application string, native []byte) error {
 	body := struct {
 		Application string `json:"application_id" yaml:"application_id"`
 		Bytes       []byte `json:"bytes" yaml:"bytes"`

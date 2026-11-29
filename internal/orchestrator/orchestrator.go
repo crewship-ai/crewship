@@ -86,12 +86,14 @@ type AgentRunRequest struct {
 	// on the parent. This does not bypass either admission limit.
 	NoAdmissionWait bool
 
-	AgentID   string
-	AgentSlug string
-	AgentRole string // AGENT, LEAD
-	CrewID    string
-	CrewSlug  string
-	ChatID    string
+	// GridCraftMCPRead is set by the chat bridge after validating an attachment.
+	GridCraftMCPRead bool `json:"-"`
+	AgentID          string
+	AgentSlug        string
+	AgentRole        string // AGENT, LEAD
+	CrewID           string
+	CrewSlug         string
+	ChatID           string
 	// RunID names THIS ATTEMPT, and is the runtime identity every per-run
 	// path is derived from: the tmux session, the args / env / script / FIFO
 	// / exit files under /tmp, the wait-for channel, the scratch dir, and the
@@ -162,7 +164,13 @@ type AgentRunRequest struct {
 	// a turn of their own. Default false — a new dispatch path is watchable by
 	// construction, which is the point of #1823.
 	SuppressSessionStream bool
+	// RequireCompleteChatOutput protects the durable transcript owned by the chat bridge.
+	RequireCompleteChatOutput bool
+	// RecordChatAudit stores bounded, credential-redacted capture under the caller's chat and run.
+	// Privacy-restricted runs pass an omitted status and no content.
+	RecordChatAudit       func(context.Context, string, []byte) error
 	strictContentPrivacy  bool              // Host-only; JSON cannot create or clear this policy.
+	withoutMemory         bool              // Host-only: no memory read, no memory tools (WithoutMemory).
 	mooringDocumentTools  bool              // Host-only actual D1 task: fixed MCP surface, no builtin tools.
 	nativeCraftTools      bool              // Host-only confirmed whole-native-document task.
 	NetworkMode           string            // "free" (default) or "restricted" — crew-level network policy
@@ -561,6 +569,8 @@ type StatsRegisterFunc func(containerID, crewID, workspaceID string)
 type Orchestrator struct {
 	agentInboxEnabled        func(string) bool
 	gridCraftEnabled         bool // startup-only, experimental offline workbook tools
+	craftSheetEnabled        bool // startup-only, native Sheet tools for chat runs
+	gridCraftMCPPilot        func(context.Context, string, string) bool
 	hostOutputRoot           string
 	hostOutputCapacityBytes  int64
 	hostOutputCapacityRuns   int
@@ -1748,6 +1758,19 @@ func (o *Orchestrator) SetFeedbackPreferenceReader(reader func(context.Context, 
 
 // SetGridCraftEnabled is called only during server construction, before runs.
 func (o *Orchestrator) SetGridCraftEnabled(enabled bool) { o.gridCraftEnabled = enabled }
+
+// SetCraftSheetEnabled is called only during server construction, before runs:
+// it makes the sidecar list the native Sheet tools of a chat run.
+func (o *Orchestrator) SetCraftSheetEnabled(enabled bool) { o.craftSheetEnabled = enabled }
+
+// SetGridCraftMCPPilot installs the startup-only pilot selector.
+func (o *Orchestrator) SetGridCraftMCPPilot(pilot func(context.Context, string, string) bool) {
+	o.gridCraftMCPPilot = pilot
+}
+
+func (o *Orchestrator) GridCraftMCPReadEnabled(ctx context.Context, agentID, crewID, adapter string) bool {
+	return o != nil && o.gridCraftMCPPilot != nil && adapter == (claudeCodeAdapter{}).Name() && o.gridCraftMCPPilot(ctx, agentID, crewID)
+}
 
 // SetAgentInboxEnabled is wired during host construction. Sidecar discovery
 // receives a snapshot when constructing the run's IPC configuration.
