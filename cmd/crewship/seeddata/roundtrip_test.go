@@ -121,6 +121,16 @@ func TestSeeddataLoaders_RoundTripThroughTypedStructs(t *testing.T) {
 	})
 }
 
+func TestSeedAgents_RunTimeout(t *testing.T) {
+	t.Parallel()
+
+	for _, agent := range Agents {
+		if agent.TimeoutSeconds != 7200 {
+			t.Errorf("agent %s timeout_seconds = %d, want 7200", agent.Slug, agent.TimeoutSeconds)
+		}
+	}
+}
+
 // TestSeeddataYAML_AllExpectedFilesPresent pins the file list so a
 // future cleanup that drops one of the 5 catalogues without updating
 // the loaders surfaces here. Better to fail loud at test time than
