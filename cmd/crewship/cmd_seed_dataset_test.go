@@ -126,3 +126,15 @@ func TestSeedDatasetFullRequiresEveryShowcaseEditor(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedDatasetFullClosedWordPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		missing int
+		fail    bool
+	}{{4, false}, {5, true}} {
+		_, err := datasetShowcaseOutcome(showcaseStats{Unavailable: tc.missing, ClosedWord: 4}, nil)
+		if (err != nil) != tc.fail {
+			t.Errorf("missing %d, error %v", tc.missing, err)
+		}
+	}
+}

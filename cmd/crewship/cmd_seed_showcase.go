@@ -49,6 +49,7 @@ type showcaseStats struct {
 	// later step was refused; the next run retries that step. Unavailable: the
 	// server cannot hold it right now; nothing was created.
 	Created, Completed, Skipped, Incomplete, Unavailable int
+	ClosedWord                                           int
 }
 
 var showcaseCraftLabel = map[string]string{"wordcraft": "native Word (WordCraft)", "gridcraft": "native Sheet (GridCraft)"}
@@ -63,7 +64,7 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 
 	seedShowcaseFlags(client, out)
 
-	available, statusErr := seedShowcaseCraftAvailability(client)
+	available, wordClosed, statusErr := seedShowcaseCraftAvailability(client)
 	for _, item := range seeddata.ShowcaseCrafts {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -74,6 +75,9 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 			continue
 		}
 		if !available[item.Application] {
+			if item.Application == "wordcraft" && wordClosed {
+				stats.ClosedWord++
+			}
 			fmt.Fprintf(out, "  = %s: skipped (%s is not available on this server)\n", item.Slug, showcaseCraftLabel[item.Application])
 			stats.Unavailable++
 			continue
@@ -209,23 +213,24 @@ func seedShowcaseFlags(client *cli.Client, out io.Writer) {
 // an unavailable one is skipped before an empty Page is created for it. An
 // unanswered question is an error, not a "no": the line then says the check
 // failed rather than that the engine is missing.
-func seedShowcaseCraftAvailability(client *cli.Client) (map[string]bool, error) {
+func seedShowcaseCraftAvailability(client *cli.Client) (map[string]bool, bool, error) {
 	resp, err := client.Get("/api/v1/documents/status")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, seedPageError(resp)
+		return nil, false, seedPageError(resp)
 	}
 	var status struct {
-		Word bool `json:"wordcraft_native" yaml:"wordcraft_native"`
-		Grid bool `json:"gridcraft_native" yaml:"gridcraft_native"`
+		Applications map[string]string `json:"applications"`
+		Word         bool              `json:"wordcraft_native" yaml:"wordcraft_native"`
+		Grid         bool              `json:"gridcraft_native" yaml:"gridcraft_native"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&status); err != nil {
-		return nil, fmt.Errorf("unreadable answer: %w", err)
+		return nil, false, fmt.Errorf("unreadable answer: %w", err)
 	}
-	return map[string]bool{"wordcraft": status.Word, "gridcraft": status.Grid}, nil
+	return map[string]bool{"wordcraft": status.Word, "gridcraft": status.Grid}, status.Applications["wordcraft"] == "closed", nil
 }
 
 // showcasePage is the part of GET /api/v1/pages/{slug} that says whether the
