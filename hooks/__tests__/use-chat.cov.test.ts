@@ -674,12 +674,12 @@ describe("buffered-frame cancellation", () => {
     act(() => {
       result.current.stopGeneration()
     })
-    flushFrames() // cancelled callback must not commit anything
+    const cancel = mockSend.mock.calls.findLast(([frame]) => frame.type === "cancel_message")?.[0]
+    const payload = JSON.parse(cancel?.payload) as { session_id: string; request_id: string }
+    expect(payload).toEqual({ session_id: SESSION, request_id: expect.any(String) })
+    dispatch({ type: "cancel_result", payload: { ...payload, cancelled: true } })
+    flushFrames() // the confirmed Stop dropped the callback
     expect(result.current.turns).toHaveLength(0)
-    expect(mockSend).toHaveBeenCalledWith({
-      type: "cancel_message",
-      payload: JSON.stringify({ session_id: SESSION }),
-    })
   })
 
   it("session change cancels the pending frame so old-session text never commits", () => {

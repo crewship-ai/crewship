@@ -126,6 +126,52 @@ func TestRunAgentCancellationDoesNotConfirmNaturalLegacyExit(t *testing.T) {
 	}
 }
 
+type stopWhileInspectingContainer struct {
+	*covContainer
+	stop     context.CancelCauseFunc
+	inspects int
+}
+
+func (c *stopWhileInspectingContainer) ExecInspect(ctx context.Context, id string) (bool, int, error) {
+	if id != "agent-exec" {
+		return c.covContainer.ExecInspect(ctx, id)
+	}
+	c.inspects++
+	if c.inspects == 1 {
+		c.stop(ws.ErrExplicitStopRequested)
+		return true, -1, nil
+	}
+	return false, 143, nil
+}
+
+func TestRunAgentStopWhileWaitingForDetachedExecConfirmsCancellation(t *testing.T) {
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	c := &stopWhileInspectingContainer{
+		covContainer: covNewRunContainer(covRunOpts{stream: "{}\n", tmuxStopOut: "ABSENT"}),
+		stop:         stop,
+	}
+	state := newMemState()
+	o := New(c, state, covQuietLogger())
+	req := covRunReq()
+	req.RunID = "stop-during-terminal-inspect"
+	var observed []int
+	req.OnExecTerminal = func(code int) { observed = append(observed, code) }
+
+	if err := o.RunAgent(ctx, req, nil); !errors.Is(err, ErrExecutionStopConfirmed) {
+		t.Fatalf("Stop after the stream ended was not confirmed: %v", err)
+	}
+	if got := covRunStatus(t, state, req.RunID); got != "cancelled" {
+		t.Fatalf("run status = %s, want cancelled", got)
+	}
+	if len(observed) != 1 || observed[0] != 143 {
+		t.Fatalf("observed exit = %v, want [143]", observed)
+	}
+	if len(o.runSem) != 0 {
+		t.Fatal("confirmed stop retained capacity")
+	}
+}
+
 // confirmedCancellationFixture is an execution-aware provider fixture: the
 // cancelled context alone cannot manufacture runtime termination evidence.
 type confirmedCancellationFixture struct {

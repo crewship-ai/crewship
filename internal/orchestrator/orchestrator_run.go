@@ -103,6 +103,20 @@ func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, execID s
 	}
 }
 
+// privateExecTerminalCode is the post-stream check for the private direct
+// exec. A cancelled observer must still supply provider termination proof
+// before its caller can release custody.
+func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, execID string, logger *slog.Logger) (int, error) {
+	if execID == "" {
+		return 0, ErrPrivateRunUnqualified
+	}
+	running, code, err := o.awaitExecTerminalWithLogger(ctx, execID, logger)
+	if err != nil || running {
+		return 0, ErrPrivateRunUnqualified
+	}
+	return code, nil
+}
+
 // execPreflight runs a single pre-flight setup exec under a bounded per-op
 // deadline derived from ctx, draining and closing the result reader. Errors
 // (including deadline) are returned for the caller's existing warn-and-continue
@@ -1201,9 +1215,26 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return fmt.Errorf("run aborted: agent repeated the same tool call %d times (stuck loop)", loopGuardThreshold)
 	}
 
-	// A cancelled observer does not prove its execution stopped. Keep exact
-	// runtime ownership until both the run location and exec are confirmed gone.
-	if ctx.Err() != nil {
+	var running bool
+	var exitCode int
+	var inspErr error
+	if req.strictContentPrivacy {
+		// Only inspection of this exact direct exec can release private
+		// custody. A cancellation racing the guard above can interrupt the
+		// inspection, but cannot let uninitialized results stand for proof.
+		exitCode, inspErr = o.privateExecTerminalCode(ctx, result.ExecID, o.loggerForRun(req))
+		if inspErr != nil {
+			return inspErr
+		}
+		privateExecMayLive = false
+	} else if req.HostOutputDir == "" && ctx.Err() == nil {
+		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, result.ExecID, o.loggerForRun(req))
+	}
+
+	// A Stop can arrive while the legacy exec is being inspected after EOF.
+	// Check cancellation after that wait so it still takes the exact-stop path.
+	// A cancelled observer alone does not prove its execution stopped.
+	if req.HostOutputDir == "" && ctx.Err() != nil && !req.strictContentPrivacy {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cleanCancel()
 		location := RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}
@@ -1258,12 +1289,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		terminalCtx, terminalCancel := context.WithTimeout(context.WithoutCancel(ctx), preflightExecTimeout)
 		defer terminalCancel()
 		ctx = terminalCtx
-
+		running, exitCode, inspErr = false, stoppedExit, nil
 	}
 
-	var running bool
-	var exitCode int
-	var inspErr error
 	if req.HostOutputDir != "" {
 		snapshot, snapshotErr := o.ReadRetainedRunResult(ctx, RunState{ID: runState.ID, ContainerID: runState.ContainerID, ExecID: result.ExecID, Output: runState.Output})
 		if snapshotErr != nil || !snapshot.Complete || snapshot.Result.Reason != "exited" {
@@ -1281,18 +1309,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			req.CapturedExit(snapshot.Result.CompletedAt)
 		}
 		exitCode = snapshot.Result.ExitCode
-	} else {
-		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, result.ExecID, o.loggerForRun(req))
 	}
-	if inspErr == nil && !running {
-		privateExecMayLive = false
-	}
-	if req.strictContentPrivacy && (inspErr != nil || running) {
-		// A tmux stop/probe cannot confirm this direct exec's death. Keep
-		// its original hold and publish no terminal/stopped/online claim.
-		return ErrPrivateRunUnqualified
-	}
-
 	if inspErr != nil {
 		// ExecInspect itself failed — daemon unreachable, exec id already
 		// reaped, whatever — so `running` and `exitCode` above are their zero

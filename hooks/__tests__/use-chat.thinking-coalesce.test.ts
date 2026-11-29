@@ -150,7 +150,7 @@ describe("useChat thinking coalescence across transient parts", () => {
     expect(parts.some((p) => p.type === "error")).toBe(true)
   })
 
-  it("prunes the transient status line on local stop", () => {
+  it("prunes the transient status line after a confirmed stop", () => {
     const { result } = renderHook(() =>
       useChat({ wsUrl: "ws://x/ws", getToken: async () => "t", sessionId: "s1" }),
     )
@@ -161,6 +161,8 @@ describe("useChat thinking coalescence across transient parts", () => {
       result.current.stopGeneration()
     })
 
+    const cancel = mockSend.mock.calls.findLast(([frame]) => frame.type === "cancel_message")?.[0]
+    act(() => getOnMessage()({ type: "cancel_result", payload: { ...JSON.parse(cancel?.payload), cancelled: true } }))
     const parts = result.current.turns[0].parts
     expect(parts.some((p) => p.type === "status")).toBe(false)
     // The partial thinking is kept (never lose content), just finalized.
