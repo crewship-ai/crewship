@@ -57,16 +57,13 @@ func (m *Manager) ReserveHostedExclusive() (release func(), err error) {
 	if !m.hostedGate.TryLock() {
 		return nil, ErrBusy
 	}
-	m.mu.Lock()
-	idle := make([]*Session, 0, len(m.open))
-	for key, entry := range m.open {
-		idle = append(idle, entry.sess)
-		delete(m.open, key)
+	// An opposite-mode admission can also drain these workers. Serialize
+	// their exit so admission cannot overlook a worker already removed.
+	if b := m.cfg.WorkerBudget; b != nil {
+		b.mu.Lock()
+		defer b.mu.Unlock()
 	}
-	m.mu.Unlock()
-	for _, session := range idle {
-		session.Close()
-	}
+	m.closeIdle()
 	return sync.OnceFunc(m.hostedGate.Unlock), nil
 }
 

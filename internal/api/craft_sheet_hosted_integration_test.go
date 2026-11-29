@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/work"
@@ -311,5 +313,98 @@ func TestHostedGridcraftMCPAttachedReceiver(t *testing.T) {
 	enabled.Store(false)
 	if response := call(validBearer, "tools/call", args); !strings.Contains(response, CraftSheetReasonFeatureOff) || strings.Contains(response, "A_") {
 		t.Fatalf("warm receiver ignored pilot disable: %s", response)
+	}
+}
+
+func TestHostedGridcraftWorkerBudgetReal(t *testing.T) {
+	engine := os.Getenv("GRIDCRAFT_ENGINE_WASM")
+	module, err := os.ReadFile(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(module)
+	pin := hex.EncodeToString(digest[:])
+	var budget craftsession.WorkerBudget
+	var worker *craftengine.Worker
+	launchWorker := craftsession.ExecLauncher("gridcraft", engine, pin, 4096)
+	launch := func(ctx context.Context, dir string, args []string) (*craftengine.Worker, error) {
+		if worker != nil {
+			select {
+			case <-worker.Done():
+			default:
+				t.Error("hosted and legacy worker processes overlapped")
+			}
+		}
+		next, err := launchWorker(ctx, dir, args)
+		if err == nil {
+			worker = next
+		}
+		return next, err
+	}
+	legacy := craftsession.NewManager(craftsession.Config{Launch: launch, WorkerBudget: &budget})
+	defer legacy.Close()
+	hosted := craftsession.NewManager(craftsession.Config{Launch: launch, WorkerBudget: &budget, HostedGridcraft: true, MaxSessions: 1})
+	defer hosted.Close()
+
+	ctx := t.Context()
+	legacyWorkbook := realSheetTestWorkbook(t, sitCells{"B8": "8"})
+	hostedWorkbook := realSheetTestWorkbook(t, sitCells{"B8": "9"})
+	loadLegacy := func() ([]byte, error) { return legacyWorkbook, nil }
+	loadHosted := func() ([]byte, error) { return hostedWorkbook, nil }
+	key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "hosted-chat", Version: 1, EnginePin: pin}
+
+	logWorkerMemory := func(name string) {
+		t.Helper()
+		status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", worker.Pid()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(status), "\n") {
+			if strings.HasPrefix(line, "VmHWM:") {
+				t.Logf("%s worker %s", name, line)
+				return
+			}
+		}
+		t.Fatal("worker high-water RSS unavailable")
+	}
+
+	old, releaseOld, err := legacy.Acquire(ctx, "legacy-chat", loadLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseOld()
+	logWorkerMemory("legacy")
+	if _, release, err := hosted.OpenHostedWrite(ctx, key, loadHosted); !errors.Is(err, craftsession.ErrBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("hosted write during active legacy chat: %v", err)
+	}
+	releaseOld()
+
+	write, releaseWrite, err := hosted.OpenHostedWrite(ctx, key, loadHosted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseWrite()
+	if old.Alive() || !write.Alive() {
+		t.Fatal("idle legacy worker survived hosted write admission")
+	}
+	if _, release, err := legacy.Acquire(ctx, "legacy-chat", loadLegacy); !errors.Is(err, craftsession.ErrBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("legacy request during active hosted write: %v", err)
+	}
+	logWorkerMemory("hosted")
+	releaseWrite()
+
+	_, releaseRetry, err := legacy.Acquire(ctx, "legacy-chat", loadLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseRetry()
+	if write.Alive() {
+		t.Fatal("closed hosted worker survived legacy retry")
 	}
 }

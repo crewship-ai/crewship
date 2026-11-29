@@ -20,6 +20,7 @@ import (
 // session that holds the last saved version is found again without opening it.
 type sheetSessions struct {
 	mu       sync.Mutex
+	budget   craftsession.WorkerBudget
 	managers map[string]*craftsession.Manager
 	adapters map[*craftsession.Manager]*goapi.CraftNativeSheetAgentAdapter
 	// dirs hold the engine modules of installed packages; removed on Close.
@@ -86,6 +87,7 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 		// the engine is busy.
 		MaxSessions:     maxSessions,
 		HostedGridcraft: hosted,
+		WorkerBudget:    &s.budget,
 		// Formulas stay off until the owner enables them: the policy is the
 		// same rule the command validation applies, a second line of defence.
 		InputPolicy: craftsession.InputPolicy(goapi.CraftNativeAgentInputPolicy(false)),

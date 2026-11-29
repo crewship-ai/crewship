@@ -71,8 +71,12 @@ func fakeEngine() {
 		if json.Unmarshal(line, &req) != nil {
 			continue
 		}
-		if req.Method == "initialize" {
-			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": map[string]any{}})
+		if req.Method == "initialize" || req.Method == "crewship.info" {
+			result := map[string]any{}
+			if req.Method == "crewship.info" {
+				result["profile"] = HostedGridcraftProfile
+			}
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": result})
 			out.Write(b)
 			out.WriteByte('\n')
 			out.Flush()

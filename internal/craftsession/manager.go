@@ -27,6 +27,8 @@ type Launcher func(ctx context.Context, dir string, engineArgs []string) (*craft
 // Config bounds a Manager.
 type Config struct {
 	Launch Launcher
+	// WorkerBudget coordinates worker residency with managers in the other mode.
+	WorkerBudget *WorkerBudget
 	// HostedGridcraft selects the restricted GridCraft workbook RPC profile.
 	HostedGridcraft bool
 	// TempRoot holds one private directory per open document ("" uses the system temp directory).
@@ -97,7 +99,26 @@ func NewManager(cfg Config) *Manager {
 // is none or the engine died. The caller must call release when done; a session
 // in use is never closed to make room. load returns the last SAVED version of
 // the document, so a lost session never loses anything saved.
-func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, error)) (s *Session, release func(), err error) {
+func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, error)) (*Session, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	admitRelease, err := m.cfg.WorkerBudget.acquire(m)
+	if err != nil {
+		return nil, nil, err
+	}
+	session, release, err := m.acquire(ctx, key, load)
+	if err != nil {
+		admitRelease()
+		return nil, nil, err
+	}
+	return session, sync.OnceFunc(func() {
+		release()
+		admitRelease()
+	}), nil
+}
+
+func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, error)) (s *Session, release func(), err error) {
 	for {
 		m.mu.Lock()
 		e := m.open[key]
@@ -135,7 +156,7 @@ func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, 
 		m.open[key] = e
 		m.mu.Unlock()
 		if evicted != nil {
-			if m.cfg.HostedGridcraft {
+			if m.cfg.HostedGridcraft || m.cfg.WorkerBudget != nil {
 				evicted.Close()
 			} else {
 				go evicted.Close()
@@ -318,6 +339,9 @@ func (m *Manager) reap() {
 			if m.cfg.HostedGridcraft && !m.hostedGate.TryRLock() {
 				continue
 			}
+			if b := m.cfg.WorkerBudget; b != nil {
+				b.mu.Lock()
+			}
 			m.mu.Lock()
 			var idle []*Session
 			for k, e := range m.open {
@@ -334,6 +358,9 @@ func (m *Manager) reap() {
 			m.mu.Unlock()
 			for _, s := range idle {
 				s.Close()
+			}
+			if b := m.cfg.WorkerBudget; b != nil {
+				b.mu.Unlock()
 			}
 			if m.cfg.HostedGridcraft {
 				m.hostedGate.RUnlock()
@@ -353,6 +380,11 @@ func (m *Manager) Len() int {
 func (m *Manager) Close() {
 	close(m.stop)
 	m.wg.Wait()
+	if b := m.cfg.WorkerBudget; b != nil {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.managers, m)
+	}
 	m.mu.Lock()
 	var all []*Session
 	for k, e := range m.open {
