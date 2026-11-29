@@ -979,3 +979,45 @@ func TestEnsureWorkspaceDigest(t *testing.T) {
 		t.Fatalf("state %q %v", state, err)
 	}
 }
+
+func TestEnsureWorkspaceDigestDuringScheduledWrite(t *testing.T) {
+	db := newDigestTestDB(t)
+	ctx := t.Context()
+	seedRun(t, db, "recent", "SUCCEEDED", time.Now().UTC().Format(time.RFC3339Nano))
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	item := digestItem("ws1", digestCounts{Succeeded: 1}, DefaultDigestWindow)
+	if err = WriteThreadedTx(ctx, tx, item); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE inbox_items SET state='read' WHERE workspace_id='ws1'"); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		id      string
+		created bool
+		err     error
+	}
+	started := make(chan struct{})
+	done := make(chan result, 1)
+	go func() {
+		close(started)
+		id, created, err := EnsureWorkspaceDigest(ctx, db, quietLogger(), "ws1")
+		done <- result{id, created, err}
+	}()
+	<-started
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || got.created || got.id == "" {
+		t.Fatalf("result %+v", got)
+	}
+	var state string
+	if err = db.QueryRow("SELECT state FROM inbox_items WHERE id=?", got.id).Scan(&state); err != nil || state != "read" {
+		t.Fatalf("state %q, err %v", state, err)
+	}
+}

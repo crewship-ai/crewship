@@ -130,22 +130,34 @@ func RunDigestSweepOnce(ctx context.Context, db *sql.DB, logger *slog.Logger, no
 // EnsureWorkspaceDigest returns the current workspace card, creating it from real
 // recent outcomes when available. Replays preserve read and resolution history.
 func EnsureWorkspaceDigest(ctx context.Context, db *sql.DB, logger *slog.Logger, workspace string) (id string, created bool, err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
 	lookup := func() error {
-		return db.QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE workspace_id=? AND kind='message' AND source_id=? AND json_extract(payload_json,'$.subkind')=?`, workspace, digestSourceID(workspace), DigestSubkind).Scan(&id)
+		return tx.QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE workspace_id=? AND kind='message' AND source_id=? AND json_extract(payload_json,'$.subkind')=?`, workspace, digestSourceID(workspace), DigestSubkind).Scan(&id)
 	}
 	if err := lookup(); !errors.Is(err, sql.ErrNoRows) {
 		return id, false, err
 	}
 	since := time.Now().UTC().Add(-DefaultDigestWindow).Format(time.RFC3339Nano)
-	counts, err := digestCountsForWorkspace(ctx, db, workspace, since)
+	counts, err := digestCountsForWorkspace(ctx, tx, workspace, since)
 	if err != nil || counts.total() == 0 {
 		return "", false, err
 	}
-	if err := writeDigestItem(ctx, db, logger, workspace, counts, DefaultDigestWindow); err != nil {
+	item := digestItem(workspace, counts, DefaultDigestWindow)
+	if err := WriteThreadedTx(ctx, tx, item); err != nil {
 		return "", false, err
 	}
-	err = lookup()
-	return id, true, err
+	if err := lookup(); err != nil {
+		return "", false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	// The on-demand scenario is delivered only in the demo workspace inbox.
+	return id, true, nil
 }
 
 // digestActiveWorkspaces returns the distinct workspace ids with at least
@@ -179,7 +191,11 @@ func digestActiveWorkspaces(ctx context.Context, db *sql.DB, since string) ([]st
 // digestCountsForWorkspace tallies one workspace's SUCCEEDED/NO_CHANGE
 // runs across both entry points (§9.6: outcome is set at two sources,
 // assignments for issue/session runs and pipeline_runs for routines).
-func digestCountsForWorkspace(ctx context.Context, db *sql.DB, workspaceID, since string) (digestCounts, error) {
+type digestReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func digestCountsForWorkspace(ctx context.Context, db digestReader, workspaceID, since string) (digestCounts, error) {
 	var c digestCounts
 	err := db.QueryRowContext(ctx, `
 		SELECT
@@ -196,12 +212,16 @@ func digestCountsForWorkspace(ctx context.Context, db *sql.DB, workspaceID, sinc
 // notice) — a digest is informational for anyone in the workspace, not a
 // decision addressed to a role, so it carries no who_can_act beyond that.
 func writeDigestItem(ctx context.Context, db *sql.DB, logger *slog.Logger, workspaceID string, counts digestCounts, window time.Duration) error {
+	return WriteThreaded(ctx, db, logger, digestItem(workspaceID, counts, window))
+}
+
+func digestItem(workspaceID string, counts digestCounts, window time.Duration) Item {
 	title := fmt.Sprintf("%d routine run(s) completed quietly", counts.total())
 	body := fmt.Sprintf(
 		"In the last %s: %d succeeded, %d needed no change. Recorded in the Journal; nothing here needs a decision.",
 		window.Round(time.Minute), counts.Succeeded, counts.NoChange,
 	)
-	return WriteThreaded(ctx, db, logger, Item{
+	return Item{
 		WorkspaceID: workspaceID,
 		Kind:        KindMessage,
 		SourceID:    digestSourceID(workspaceID),
@@ -222,7 +242,7 @@ func writeDigestItem(ctx context.Context, db *sql.DB, logger *slog.Logger, works
 		Actions: []Action{
 			{ID: "view", Label: "View recent activity", Effect: "Opens the Journal filtered to this window", Irreversible: false},
 		},
-	})
+	}
 }
 
 // StartDigestScheduler starts the periodic sweep and returns immediately —
