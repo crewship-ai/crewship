@@ -29,8 +29,8 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 		t.Fatal("the hosted clear_range pair should be admitted")
 	}
 	preserveLayout := clear
-	preserveLayout.Engine.SHA256 = "f9ea68f06449df22320a7ac50d4075460c92edb20b2f2b580b30276ae250ba7b"
-	preserveLayout.Editor.Digest = "9060520af05786a4f8795cc593765be3b698d3813075d86f7a5ade411cc9c011"
+	preserveLayout.Engine.SHA256 = "ccca994f0afb0d791b71791cbb987fbd7cead16f239f395247a4197f5c7b40ee"
+	preserveLayout.Editor.Digest = "aa85051db36c4d775f599b90d3555ff1e476f5b66c09666019accdb751fe96ea"
 	if !craftRealtimeChatSheetPin(preserveLayout) {
 		t.Fatal("the verified layout-preserving GridCraft pair should be admitted")
 	}

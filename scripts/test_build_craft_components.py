@@ -15,6 +15,49 @@ build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build)
 
 
+class RustBuildEnvironment(unittest.TestCase):
+    def test_resolves_cargo_home_and_drops_ambient_compiler_settings(self):
+        with tempfile.TemporaryDirectory() as d:
+            overrides = {
+                'CARGO_ENCODED_RUSTFLAGS': 'ignored',
+                'CARGO_PROFILE_RELEASE_OPT_LEVEL': '0',
+                'CARGO_INCREMENTAL': '1',
+                'RUSTC_WRAPPER': 'ignored',
+                'RUSTC_WORKSPACE_WRAPPER': 'ignored',
+            }
+            env = build.gridcraft_cargo_env({**overrides, 'CARGO_HOME': d})
+            self.assertEqual(env['CARGO_HOME'], str(Path(d).resolve()))
+            self.assertTrue(overrides.keys().isdisjoint(env))
+
+    def test_maps_cargo_home_outside_home_without_splitting_paths(self):
+        env = {'CARGO_HOME': '/cache with spaces/cargo'}
+        with mock.patch.object(Path, 'home', return_value=Path('/users/builder')):
+            mapped = build.remap(
+                env, Path('/build/session/gridcraft-src'), Path('/build/session/fonts'),
+                Path('/build/target-gridcraft'), 'gridcraft')
+        self.assertEqual(mapped['CARGO_ENCODED_RUSTFLAGS'].split('\x1f'), [
+            '--remap-path-prefix=/users/builder=/home',
+            '--remap-path-prefix=/cache with spaces/cargo=/home/.cargo',
+            '--remap-path-prefix=/build/target-gridcraft=/target',
+            '--remap-path-prefix=/build/session/gridcraft-src=/gridcraft',
+            '--remap-path-prefix=/build/session/fonts=/craft-fonts',
+        ])
+        self.assertNotIn('CARGO_ENCODED_RUSTFLAGS', env)
+
+    def test_keeps_the_published_wordcraft_remap_order(self):
+        env = {'CARGO_HOME': '/runner/.cargo'}
+        with mock.patch.object(Path, 'home', return_value=Path('/runner')):
+            mapped = build.remap(
+                env, Path('/runner/build/wordcraft-src'), Path('/runner/build/fonts'),
+                Path('/runner/build/target-wordcraft'), 'wordcraft')
+        self.assertEqual(mapped, {
+            **env,
+            'RUSTFLAGS': '--remap-path-prefix=/runner/build/wordcraft-src=/wordcraft '
+                         '--remap-path-prefix=/runner/build/fonts=/craft-fonts '
+                         '--remap-path-prefix=/runner=/home',
+        })
+
+
 class LicensePolicy(unittest.TestCase):
     def test_permissive_expressions_pass(self):
         for expression in ['MIT', 'MIT OR Apache-2.0', 'MIT/Apache-2.0', 'Apache-2.0 / MIT', 'BSD-3-Clause/MIT',

@@ -140,9 +140,25 @@ def fetch_fonts(recipe, temp):
     return fonts
 
 
-def remap(env, *pairs):
+def gridcraft_cargo_env(env):
+    ignored = {'CARGO_ENCODED_RUSTFLAGS', 'CARGO_INCREMENTAL', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER'}
+    env = {k: v for k, v in env.items() if k not in ignored and not k.startswith('CARGO_PROFILE_')}
+    env['CARGO_HOME'] = str(Path(env.get('CARGO_HOME') or Path.home() / '.cargo').resolve())
+    return env
+
+
+def remap(env, source, fonts, target_dir, application):
     env = dict(env)
-    env['RUSTFLAGS'] = ' '.join(f'--remap-path-prefix={a}={b}' for a, b in pairs)
+    sources = [(source, '/' + application), (fonts, '/craft-fonts')]
+    if application == 'gridcraft':
+        # Keep CI's existing dependency paths when Cargo's cache is outside
+        # HOME. Put narrower remaps last so they win over HOME.
+        pairs = [(Path.home(), '/home'), (env['CARGO_HOME'], '/home/.cargo'), (target_dir, '/target'), *sources]
+        env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(f'--remap-path-prefix={a}={b}' for a, b in pairs)
+    else:
+        # The published WordCraft pin uses this order.
+        pairs = [*sources, (Path.home(), '/home')]
+        env['RUSTFLAGS'] = ' '.join(f'--remap-path-prefix={a}={b}' for a, b in pairs)
     return env
 
 
@@ -177,7 +193,7 @@ def cargo_build(cargo, source, env, target_dir, target, package, artifacts):
 
 
 def build_engine(c, source, fonts, cargo, env, target_dir, artifacts):
-    env = remap(env, (source, '/' + c['application']), (fonts, '/craft-fonts'), (Path.home(), '/home'))
+    env = remap(env, source, fonts, target_dir, c['application'])
     env.update(CARGO_TARGET_DIR=str(target_dir), CRAFT_FONTS_DIR=str(fonts), CRAFT_FONTS_REQUIRED='1')
     # The build identity the engine reports with --version: the pinned source and its patch.
     env.update(CRAFT_SOURCE_COMMIT=c['commit'], CRAFT_PATCH_SHA256=c['patch_sha256'])
@@ -191,7 +207,7 @@ def build_engine(c, source, fonts, cargo, env, target_dir, artifacts):
 
 def build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, temp, rustc_version, bindgen_version, artifacts):
     app, package = c['application'], c['web_package']
-    env = remap(env, (source, '/' + app), (fonts, '/craft-fonts'), (Path.home(), '/home'))
+    env = remap(env, source, fonts, target_dir, app)
     env.update(CARGO_TARGET_DIR=str(target_dir), CRAFT_FONTS_DIR=str(fonts))
     profile = {'profile': 'release'}
     if app == 'wordcraft':
@@ -454,20 +470,21 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
         components = []
         for c in recipe['components']:
             app = c['application']
+            component_env = gridcraft_cargo_env(env) if app == 'gridcraft' else env
             source = fetch_source(c, temp)
             target_dir = build_root / ('target-' + app)
             version = tomllib.loads((source / 'Cargo.toml').read_text()).get('workspace', {}).get('package', {}).get('version') \
                 or tomllib.loads((source / 'apps' / c['cli_package'] / 'Cargo.toml').read_text())['package']['version']
             artifacts = {} if app == 'wordcraft' else None
-            engine = add_file(stage, f'{app}/engine.wasm', build_engine(c, source, fonts, cargo, env, target_dir, artifacts))
-            editor_dir, editor_digest = build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, temp,
+            engine = add_file(stage, f'{app}/engine.wasm', build_engine(c, source, fonts, cargo, component_env, target_dir, artifacts))
+            editor_dir, editor_digest = build_editor(c, source, fonts, cargo, component_env, target_dir, bindgen, binaryen, temp,
                                                      rustc_version, config['tools']['wasm-bindgen']['version'], artifacts)
             editor_files = [add_file(stage, f'{app}/editor/{editor_digest}/{p.relative_to(editor_dir)}', p.read_bytes())
                             for p in sorted(editor_dir.rglob('*')) if p.is_file()]
             notices = [add_file(stage, f'{app}/licenses/{name}', (source / name).read_bytes()) for name in c['notices']]
             for name, raw in font_notices(fonts).items():
                 notices.append(add_file(stage, f'{app}/licenses/craft-fonts/{name}', raw))
-            crates = crate_inventory(c, source, cargo, env, artifacts)
+            crates = crate_inventory(c, source, cargo, component_env, artifacts)
             for name, raw in check_licenses(crates, app, source / 'Cargo.lock').items():
                 notices.append(add_file(stage, f'{app}/licenses/{name}', raw))
             notices.append(add_file(stage, f'{app}/licenses/crates.json', json.dumps(crates, indent=1).encode() + b'\n'))
