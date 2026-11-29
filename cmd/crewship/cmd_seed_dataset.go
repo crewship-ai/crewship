@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -172,14 +173,22 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 			err = seedAgentMemoryCount(ctx, client, owned, &written)
 			return written > 0, err
 		}},
-		{"team-chat", func() (bool, error) { r, err := seedTeamChat(ctx, client, base); return r.channelCreated, err }},
-		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
-		{"showcase", func() (bool, error) {
-			return datasetShowcaseOutcome(seedShowcase(ctx, client, cmd.ErrOrStderr()))
+		{"team-chat", func() (bool, error) {
+			r, err := seedTeamChatRoster(ctx, client, base, true)
+			return r.channelCreated, err
 		}},
+		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
 	}
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
+	}
+	showcaseErr := runDatasetPhases(cmd.OutOrStdout(), []datasetPhase{{"showcase", func() (bool, error) {
+		return datasetShowcaseOutcome(seedShowcase(ctx, client, cmd.ErrOrStderr()))
+	}}})
+	// The human-chat and memory scenarios also run on installations where
+	// a separate document editor is unavailable.
+	if err := seedDatasetLiveChats(ctx, client, dir, cmd.OutOrStdout()); err != nil {
+		return errors.Join(showcaseErr, err)
 	}
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {
@@ -194,7 +203,7 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 			return err
 		}
 	}
-	return nil
+	return showcaseErr
 }
 
 type datasetPhase struct {

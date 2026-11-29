@@ -263,6 +263,10 @@ func teamSeedAvatar(ctx context.Context, client *cli.Client, key string) error {
 }
 
 func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSeedResult, error) {
+	return seedTeamChatRoster(ctx, caller, base, false)
+}
+
+func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, mention bool) (teamSeedResult, error) {
 	result := teamSeedResult{}
 	owner := caller.WithContext(ctx).WithTimeout(30 * time.Second)
 	owner.Verbose = false
@@ -565,6 +569,11 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 			return result, err
 		}
 		result.People = append(result.People, teamSeedPersonResult{Key: person.Key, Email: person.Email, UserID: account.UserID, Role: person.Role, DirectID: direct.ID})
+	}
+	if mention && len(people) > 0 {
+		if err := send(actors[people[0].Key], state.ChannelID, "team-chat-demo-mention-v1", "@"+me.Email+" mohl bys prosím potvrdit převzetí ukázkové nabídky?"); err != nil {
+			return result, err
+		}
 	}
 	result.WorkspaceID = w
 	result.ChannelID = state.ChannelID
