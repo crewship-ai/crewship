@@ -67,7 +67,7 @@ func (s *PipelineScheduler) EnsureDemoSchedule(ctx context.Context, ws, owner, k
 		return "", false, err
 	}
 	const annual = "0 0 1 1 *"
-	input := SaveScheduleInput{WorkspaceID: ws, Name: "Demo missed dispatch count", CronExpr: annual, Timezone: "UTC", TargetPipelineID: p.ID, TargetPipelineVersion: &version, Inputs: map[string]any{"batch": `{"count":3}`}, Enabled: true, CatchupPolicy: CatchupSkip, CreatorKind: ScheduleCreatorHuman, CreatorUserID: owner}
+	input := SaveScheduleInput{WorkspaceID: ws, Name: "Demo missed dispatch count", CronExpr: annual, Timezone: "UTC", TargetPipelineID: p.ID, TargetPipelineVersion: &version, Inputs: map[string]any{"batch": `{"count":3}`}, Enabled: paused, CatchupPolicy: CatchupSkip, CreatorKind: ScheduleCreatorHuman, CreatorUserID: owner}
 	now := time.Now().UTC()
 	if paused {
 		input.Name = "Demo paused dispatch count"
@@ -91,7 +91,7 @@ func (s *PipelineScheduler) EnsureDemoSchedule(ctx context.Context, ws, owner, k
 		return "", false, err
 	}
 	// Never fire the mutable stored target or a subsequently attached wake probe.
-	if sched.WorkspaceID != ws || sched.TargetPipelineID != p.ID || sched.TargetPipelineVersion == nil || *sched.TargetPipelineVersion != version || sched.WakePipelineID != "" || sched.ChatOriginID != "" || sched.CronExpr != annual || sched.CatchupPolicy != CatchupSkip || !sched.Enabled {
+	if sched.WorkspaceID != ws || sched.TargetPipelineID != p.ID || sched.TargetPipelineVersion == nil || *sched.TargetPipelineVersion != version || sched.WakePipelineID != "" || sched.ChatOriginID != "" || sched.CronExpr != annual || sched.CatchupPolicy != CatchupSkip || sched.Enabled != paused {
 		return "", false, nil
 	}
 	if paused {

@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/consolidate"
+	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
 func TestDemoScenarioAuthority(t *testing.T) {
@@ -156,13 +158,14 @@ func TestDemoSchedules(t *testing.T) {
 	}
 	for _, key := range []string{"missed_schedule", "paused_schedule"} {
 		var id string
-		for _, status := range []string{"CREATED", "EXISTING"} {
-			resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id=ws-old", `{"key":"`+key+`","version":1}`)
-			var got struct{ Status, ID string }
-			if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil || got.Status != status || got.ID == "" || id != "" && got.ID != id {
-				t.Fatalf("%s: %s", key, resp.Body.String())
+		store := pipeline.NewStore(f.db)
+		sched := pipeline.NewPipelineScheduler(pipeline.NewScheduleStore(f.db), store, pipeline.NewExecutor(store, pipeline.NewResolver(f.db), nil, f.r.Journal()), newTestLogger())
+		for _, wantCreated := range []bool{true, false} {
+			got, created, err := sched.EnsureDemoSchedule(inbox.WithInternalDelivery(t.Context()), "ws-old", "boss", key)
+			if err != nil || created != wantCreated || got == "" || id != "" && id != got {
+				t.Fatalf("%s: id=%q created=%v err=%v", key, got, created, err)
 			}
-			id = got.ID
+			id = got
 		}
 		var reason string
 		var failures, missed int
