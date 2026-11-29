@@ -21,7 +21,7 @@ func gridCraftMCPAccess(name string) gridCraftMCPToolAccess {
 	switch name {
 	case "read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula":
 		return gridCraftMCPRead
-	case "write_range", "set_cell", "clear_range":
+	case "write_range", "set_cell", "clear_range", "format_range":
 		return gridCraftMCPWrite
 	default:
 		return gridCraftMCPUnavailable
@@ -54,7 +54,7 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 	}
 
 	if gridCraftMCPAccess(call.Name) == gridCraftMCPWrite {
-		args, ok := nativeAgentEngineParams(call.Arguments, nil, "range", "values", "parse", "cell", "input", "read_receipt")
+		args, ok := nativeAgentEngineParams(call.Arguments, nil, "range", "values", "parse", "cell", "input", "read_receipt", "bold", "italic", "fillColor", "numberFormat")
 		if !ok {
 			return call, CraftSheetReasonInvalid
 		}
@@ -84,6 +84,8 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 		required = []string{"cell", "input"}
 	case "clear_range":
 		required = []string{"range"}
+	case "format_range":
+		required, optional = []string{"range"}, []string{"bold", "italic", "fillColor", "numberFormat"}
 	}
 	args, ok := nativeAgentEngineParams(call.Arguments, required, optional...)
 	if !ok || !nativeAgentEngineOptionalSheet(args) {
@@ -97,7 +99,7 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 			}
 		}
 	}
-	for _, key := range []string{"formulas", "formatted", "parse"} {
+	for _, key := range []string{"formulas", "formatted", "parse", "bold", "italic"} {
 		if !nativeAgentEngineOptionalBool(args, key) || string(args[key]) == "null" {
 			return call, CraftSheetReasonInvalid
 		}
@@ -114,6 +116,19 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 			return call, CraftSheetReasonInvalid
 		}
 		if (call.Name == "read_range" || call.Name == "clear_range") && area.cells() > nativeAgentReadCells {
+			return call, CraftSheetReasonTooLarge
+		}
+	}
+
+	if call.Name == "format_range" {
+		if string(args["fillColor"]) == "null" || string(args["numberFormat"]) == "null" {
+			return call, CraftSheetReasonInvalid
+		}
+		var f gridCraftRangeFormat
+		if json.Unmarshal(call.Arguments, &f) != nil || !f.valid() {
+			return call, CraftSheetReasonInvalid
+		}
+		if area.cells() > gridCraftFormatCellLimit {
 			return call, CraftSheetReasonTooLarge
 		}
 	}

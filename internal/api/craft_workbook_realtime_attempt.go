@@ -30,6 +30,7 @@ type craftRealtimeMerged struct {
 	Overlap         []craftSheetRange        `json:"overlap"`
 	AgentRanges     []craftSheetRange        `json:"agent_ranges"`
 	HeadRanges      []craftSheetRange        `json:"head_ranges"`
+	StyleRanges     []craftSheetRange        `json:"style_ranges,omitempty"`
 }
 
 type craftRealtimeAttemptMetadata struct {
@@ -38,6 +39,7 @@ type craftRealtimeAttemptMetadata struct {
 	Overlap     []craftSheetRange `json:"overlap"`
 	AgentRanges []craftSheetRange `json:"agent_ranges"`
 	HeadRanges  []craftSheetRange `json:"head_ranges"`
+	StyleRanges []craftSheetRange `json:"style_ranges,omitempty"`
 }
 
 // Both publication branches and reconciliation check the same wire limits.
@@ -46,12 +48,12 @@ func (m craftRealtimeAttemptMetadata) validate(candidate []byte) error {
 		return artifacts.ErrVersionQuota
 	}
 	if m.Merged {
-		for _, ranges := range [][]craftSheetRange{m.Overlap, m.AgentRanges, m.HeadRanges} {
+		if m.Overlap == nil || m.AgentRanges == nil || m.HeadRanges == nil {
+			return errCraftRealtimeUnproved
+		}
+		for _, ranges := range [][]craftSheetRange{m.Overlap, m.AgentRanges, m.HeadRanges, m.StyleRanges} {
 			if len(ranges) > craftRealtimeRangeLimit {
 				return errCraftRealtimeTooManyRanges
-			}
-			if ranges == nil {
-				return errCraftRealtimeUnproved
 			}
 			for _, r := range ranges {
 				if _, ok := craftWireSheetRange(r); !ok {
@@ -216,6 +218,6 @@ func (a craftRealtimeAttempt) response(receipt mooring.NativeSaveReceipt, bytes 
 	}
 	return craftRealtimeMerged{
 		Kind: "merged", Submitted: a.submitted, Receipt: result, HeadContentHash: receipt.ContentHash,
-		Bytes: bytes, Overlap: meta.Overlap, AgentRanges: meta.AgentRanges, HeadRanges: meta.HeadRanges,
+		Bytes: bytes, Overlap: meta.Overlap, AgentRanges: meta.AgentRanges, HeadRanges: meta.HeadRanges, StyleRanges: meta.StyleRanges,
 	}
 }

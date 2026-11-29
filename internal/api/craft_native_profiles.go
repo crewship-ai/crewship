@@ -43,6 +43,9 @@ type CraftNativeDocumentProfile struct {
 	// Workbook keeps a Sheet as its xlsx or xlsm file (mooring.NativeFormatWorkbook): only with an
 	// editor that opens and saves the file itself. Sheet (gridcraft) only.
 	Workbook bool
+	// GridCraftMCPFormat admits the exact bundled editor that can adopt
+	// a style change without losing the person's pending inputs.
+	GridCraftMCPFormat bool
 	// ChatSheetPreviewOnly is set by the bundled release until its exact editor and engine are qualified for concurrent chat editing.
 	ChatSheetPreviewOnly bool
 }

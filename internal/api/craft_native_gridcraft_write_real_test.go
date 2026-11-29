@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,7 +52,7 @@ func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
 		`<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>` +
 		`<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
 		`<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`
-	base = workbookEdited(t, base, "", map[string]string{
+	return workbookEdited(t, base, "", map[string]string{
 		sheetPart:       sheet,
 		"xl/styles.xml": styles,
 		typesPart: strings.Replace(string(parts[typesPart]), "</Types>",
@@ -59,14 +60,25 @@ func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
 		relsPart: strings.Replace(string(parts[relsPart]), "</Relationships>",
 			`<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`, 1),
 	})
-	exerciseHostedGridCraftWrite(t, base, 2, false, true)
 }
 
-func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear bool) {
+func TestHostedGridcraftMCPFormatOwnerWorkbook(t *testing.T) {
+	path, address := os.Getenv("GRIDCRAFT_FORMAT_PRIVATE_WORKBOOK"), os.Getenv("GRIDCRAFT_FORMAT_TEST_RANGE")
+	if path == "" || address == "" {
+		t.Skip("private workbook and test range were not supplied")
+	}
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal("could not read the private workbook")
+	}
+	exerciseHostedGridCraftWrite(t, base, 2, false, false, address, false)
+}
+
+func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear bool, formatAddress string, formatWithEditor bool) {
 	t.Helper()
 	var fullDisk atomic.Bool
-	if checkStorageRefusal {
-		// The synthetic transaction must not depend on free space on the CI host.
+	if checkStorageRefusal || formatAddress != "" {
+		// The transaction must not depend on free space on the CI host.
 		restoreProbe := storageheadroom.SetUsageForTest(func(string) (diskusage.Stats, error) {
 			if fullDisk.Load() {
 				return diskusage.Stats{}, nil
@@ -98,6 +110,11 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 	legacy := newRealSheetEngine(t)
 	adapter := NewCraftNativeSheetAgentAdapter(legacy)
 	s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
+	if formatAddress != "" {
+		profile := s.m.documents.profiles["gridcraft"]
+		profile.GridCraftMCPFormat = true
+		s.m.documents.profiles["gridcraft"] = profile
+	}
 	s.m.config.AgentApply, s.m.config.AgentInspect = adapter.Apply, adapter.Inspect
 	human := s.humanSession()
 	s.send("Change the attached workbook", true)
@@ -215,6 +232,111 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		t.Fatal("write admitted without a read receipt", reason)
 	}
 	receipt := read(5)
+	if formatAddress != "" {
+		if !strings.Contains(string(catalog), `"name":"format_range"`) {
+			t.Fatal("format tool missing from the write catalog")
+		}
+		format := func(id int, token string) (craftNativeChatApplyResult, string) {
+			return receiveTool(id, token, "format_range", map[string]any{
+				"range": address, "bold": true, "italic": true, "fillColor": "#336699", "numberFormat": "0.00",
+			})
+		}
+		if _, reason := format(19, ""); reason != "read_receipt_required" || s.head() != 1 {
+			t.Fatal("format accepted a call without a read receipt")
+		}
+		var editor craftNativeSessionResponse
+		var pending []byte
+		if formatWithEditor {
+			editor = s.realtimeAdmission()
+			// Exercise the CoWrite grant as well as the editor's realtime
+			// authority. The pending buffer still has the pre-agent styles.
+			s.humanLease(human)
+			const worksheet = "xl/worksheets/sheet1.xml"
+			original := string(sitParts(t, base)[worksheet])
+			edited := strings.Replace(original, "<t>retained</t>", "<t>human input</t>", 1)
+			if original == edited {
+				t.Fatal("test pending input was not constructed")
+			}
+			pending = workbookEdited(t, base, "", map[string]string{worksheet: edited})
+		}
+		result, reason := format(20, receipt)
+		if reason != "" || result.Version != 2 || result.ChangedCells != count || !result.Undoable || s.head() != 2 || len(s.opsRows()) != 1 {
+			t.Fatalf("format receipt version=%d cells=%d undoable=%t reason=%q head=%d", result.Version, result.ChangedCells, result.Undoable, reason, s.head())
+		}
+		if again, reason := format(20, receipt); reason != "" || !bytes.Equal(result.Receipt, again.Receipt) || s.head() != 2 {
+			t.Fatal("format did not replay the original receipt")
+		}
+		if _, reason := format(21, receipt); reason != gridCraftMCPStaleVersion || s.head() != 2 {
+			t.Fatal("format accepted a stale read receipt")
+		}
+		formatted := s.stored(2)
+		originalStyles := sitParts(t, base)["xl/styles.xml"]
+		newStyles := sitParts(t, formatted)["xl/styles.xml"]
+		if len(originalStyles) == 0 || bytes.Equal(originalStyles, newStyles) || !bytes.Contains(newStyles, []byte("FF336699")) {
+			t.Fatal("format did not add a solid fill to the styles part")
+		}
+		if formatWithEditor {
+			w := s.humanSaveWith(editor.SessionToken, editor.Generation, "1", pending, "pending-style-save", "",
+				map[string]string{"X-Craft-Touched": `["'L'!E8"]`})
+			var merged craftRealtimeMerged
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &merged) != nil ||
+				merged.Kind != "merged" || s.head() != 3 || len(merged.Overlap) != 0 ||
+				len(merged.StyleRanges) != 1 || merged.StyleRanges[0] != (craftSheetRange{Sheet: "L", A1: "B8:B9"}) {
+				t.Fatalf("pending human save after format: status=%d head=%d %s", w.Code, s.head(), w.Body.String())
+			}
+			saved := s.stored(3)
+			parts := sitParts(t, saved)
+			if !bytes.Equal(merged.Bytes, saved) || !bytes.Equal(parts["xl/styles.xml"], newStyles) {
+				t.Fatal("merged version changed the canonical response or the agent's style definitions")
+			}
+			const worksheet = "xl/worksheets/sheet1.xml"
+			indices := regexp.MustCompile(`<c r="B[89]" s="[0-9]+"`)
+			want := indices.FindAll(sitParts(t, formatted)[worksheet], 3)
+			got := indices.FindAll(parts[worksheet], 3)
+			if len(want) != 2 || len(got) != 2 || !bytes.Equal(got[0], want[0]) || !bytes.Equal(got[1], want[1]) {
+				t.Fatal("merged version lost the formatted cell indices")
+			}
+			cold := newRealSheetEngine(t)
+			doc, release, err := cold.Open(t.Context(), saved)
+			if err != nil {
+				t.Fatal("cold reopen failed for the merged version")
+			}
+			defer release()
+			value, err := doc.ReadRange(t.Context(), "'L'!E8", false)
+			if err != nil || len(value.Values) != 1 || len(value.Values[0]) != 1 || value.Values[0][0] != "human input" {
+				t.Fatal("merged version lost the pending human input")
+			}
+			return
+		}
+
+		undo := s.undo(human, s.humanLease(human), result.OperationID)
+		var restored craftUndoReceipt
+		if undo.Code != http.StatusCreated || s.head() != 3 || len(s.opsRows()) != 2 ||
+			json.Unmarshal(undo.Body.Bytes(), &restored) != nil || restored.Restored != int64(count) || restored.Skipped != 0 {
+			t.Fatalf("format Undo status=%d head=%d restored=%d skipped=%d", undo.Code, s.head(), restored.Restored, restored.Skipped)
+		}
+		reverted := s.stored(3)
+		if !bytes.Equal(base, reverted) {
+			t.Fatal("format Undo did not restore the original XLSX bytes")
+		}
+		for i, snapshot := range [][]byte{formatted, reverted} {
+			cold := newRealSheetEngine(t)
+			_, release, err := cold.Open(t.Context(), snapshot)
+			if err != nil {
+				t.Fatalf("cold reopen failed for v%d", i+2)
+			}
+			release()
+		}
+		return
+	}
+
+	if strings.Contains(string(catalog), `"name":"format_range"`) {
+		t.Fatal("format listed for an editor without style adoption")
+	}
+	if _, reason := receiveTool(19, receipt, "format_range", map[string]any{"range": address, "bold": true}); reason != gridCraftMCPCapabilityUnavailable {
+		t.Fatal("format admitted for an editor without style adoption")
+	}
+
 	if clear {
 		clearRange := func(id int) (craftNativeChatApplyResult, string) {
 			return receiveTool(id, receipt, "clear_range", map[string]any{"range": address})

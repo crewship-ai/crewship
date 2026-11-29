@@ -114,7 +114,7 @@ func (d *craftNativeDocumentsHTTP) saveRealtimeWorkbook(ctx context.Context, s *
 					return nil, err
 				}
 			}
-			candidate, ops, meta.Overlap, meta.AgentRanges, meta.HeadRanges, err = d.mergeRealtimeWorkbook(ctx, s, a, base, baseFile.Content, head.Content, submitted, changed)
+			candidate, ops, err = d.mergeRealtimeWorkbook(ctx, s, a, base, baseFile.Content, head.Content, submitted, changed, &meta)
 			if err != nil {
 				return nil, err
 			}
@@ -160,20 +160,20 @@ func (d *craftNativeDocumentsHTTP) saveRealtimeWorkbook(ctx context.Context, s *
 	return nil, errCraftRealtimeUnproved
 }
 
-func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s *mooring.NativeStore, a craftRealtimeAttempt, headVersion int64, base, head, submitted []byte, changed []craftRealtimeCell) ([]byte, json.RawMessage, []craftSheetRange, []craftSheetRange, []craftSheetRange, error) {
+func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s *mooring.NativeStore, a craftRealtimeAttempt, headVersion int64, base, head, submitted []byte, changed []craftRealtimeCell, meta *craftRealtimeAttemptMetadata) ([]byte, json.RawMessage, error) {
 	entry := a.entry
 	db := d.human.pages.db
 	var agent string
 	if err := db.QueryRowContext(ctx, `SELECT agent_id FROM chats WHERE id=? AND workspace_id=? AND created_by=? AND visibility='private'`, entry.chatID, entry.scope.WorkspaceID, entry.source.UserID).Scan(&agent); err != nil {
-		return nil, nil, nil, nil, nil, errCraftRealtimeUnproved
+		return nil, nil, errCraftRealtimeUnproved
 	}
 	history, err := craftReadRealtimeChanges(ctx, db, entry.scope, entry.source.UserID, agent, entry.chatID, s.EnginePin(), a.base, headVersion)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, err
 	}
-	effects, err := craftProveRealtimeHistory(ctx, s, entry.scope, history.versions, headVersion, base, head)
+	effects, styleRanges, err := craftProveRealtimeHistory(ctx, s, entry.scope, history.versions, headVersion, base, head)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, err
 	}
 	agentCells, headCells := make([]craftRealtimeCell, 0), make([]craftRealtimeCell, 0)
 	for cell, effect := range effects {
@@ -185,11 +185,11 @@ func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s 
 	}
 	agentRanges, err := craftCompactSheetRanges(craftRealtimeRowRanges(agentCells))
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, err
 	}
 	headRanges, err := craftCompactSheetRanges(craftRealtimeRowRanges(headCells))
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, err
 	}
 	kept, overlapCells := make([]craftRealtimeCell, 0, len(changed)), make([]craftRealtimeCell, 0)
 	for _, cell := range changed {
@@ -199,19 +199,20 @@ func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s 
 			continue
 		}
 		if effect.base != effect.head {
-			return nil, nil, nil, nil, nil, errCraftRealtimeUnproved
+			return nil, nil, errCraftRealtimeUnproved
 		}
 		kept = append(kept, cell)
 	}
 	overlap, err := craftCompactSheetRanges(craftRealtimeRowRanges(overlapCells))
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, err
 	}
 	profile, ok := d.profile(entry.application)
 	agents := d.human.agents
 	if !ok || agents == nil || agents.config.AgentApply == nil || agents.config.AgentInspect == nil {
-		return nil, nil, nil, nil, nil, errCraftRealtimeUnproved
+		return nil, nil, errCraftRealtimeUnproved
 	}
 	candidate, err := craftRealtimeReplay(ctx, agents, profile, head, submitted, kept)
-	return candidate, craftRealtimeOps(kept), overlap, agentRanges, headRanges, err
+	meta.Overlap, meta.AgentRanges, meta.HeadRanges, meta.StyleRanges = overlap, agentRanges, headRanges, styleRanges
+	return candidate, craftRealtimeOps(kept), err
 }

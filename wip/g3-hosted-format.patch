@@ -1,0 +1,2171 @@
+diff --git a/components/features/chat/artifact-context/sheet/sheet-tool-result.ts b/components/features/chat/artifact-context/sheet/sheet-tool-result.ts
+index 3cb7fcbaf..b97dacb6e 100644
+--- a/components/features/chat/artifact-context/sheet/sheet-tool-result.ts
++++ b/components/features/chat/artifact-context/sheet/sheet-tool-result.ts
+@@ -72,7 +72,7 @@ export function isSheetApplyToolName(name: string | undefined | null): boolean {
+ }
+ 
+ export function isGridCraftWriteToolName(name: string): boolean {
+-  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell" || name === "mcp__gridcraft__clear_range"
++  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell" || name === "mcp__gridcraft__clear_range" || name === "mcp__gridcraft__format_range"
+ }
+ 
+ const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)
+diff --git a/internal/api/craft_gridcraft_format.go b/internal/api/craft_gridcraft_format.go
+new file mode 100644
+index 000000000..959082161
+--- /dev/null
++++ b/internal/api/craft_gridcraft_format.go
+@@ -0,0 +1,110 @@
++package api
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"strings"
++)
++
++var gridCraftFormatTool = json.RawMessage(`{
++  "name": "format_range",
++  "description": "Change the formatting of existing cells on the attached Sheet. Supports built-in number formats, bold, italic and solid #RRGGBB fill. Undo can restore the exact original styles while this version is still current.",
++  "inputSchema": {
++    "type": "object",
++    "additionalProperties": false,
++    "required": ["range"],
++    "properties": {
++      "range": {"type": "string", "description": "A bounded A1 cell or rectangle of existing cells, optionally qualified with a sheet name. At most 1000 cells."},
++      "bold": {"type": "boolean"},
++      "italic": {"type": "boolean"},
++      "fillColor": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
++      "numberFormat": {"enum": ["General", "Number", "Percentage", "Short Date", "Text", "0.00", "0.00%"]}
++    }
++  }
++}`)
++
++const gridCraftExactFormatInverse = "exact_format_base_v1"
++
++type gridCraftFormatUndo struct {
++	Kind  string `json:"kind"`
++	Cells int    `json:"cells"`
++}
++
++type gridCraftFormatArgs struct {
++	Range string `json:"range"`
++	gridCraftRangeFormat
++}
++
++type gridCraftFormatOperation struct {
++	Command string              `json:"command"`
++	Params  gridCraftFormatArgs `json:"params"`
++}
++
++type gridCraftFormatPlan struct {
++	sheet, address string
++	area           nativeAgentEngineArea
++	format         gridCraftRangeFormat
++	changed        int
++}
++
++func newGridCraftFormatPlan(call gridCraftMCPToolCall, defaultSheet string) (gridCraftMCPPreparedWrite, error) {
++	var args gridCraftFormatArgs
++	if json.Unmarshal(call.Arguments, &args) != nil || !args.valid() {
++		return gridCraftMCPPreparedWrite{}, craftNativeChatRefusal{reason: CraftSheetReasonInvalid}
++	}
++	address, _ := json.Marshal(args.Range)
++	area, ok := gridCraftMCPArea(address)
++	if !ok || area.cells() > gridCraftFormatCellLimit {
++		return gridCraftMCPPreparedWrite{}, craftNativeChatRefusal{reason: CraftSheetReasonInvalid}
++	}
++	if i := strings.LastIndexByte(args.Range, '!'); i >= 0 {
++		defaultSheet = args.Range[:i]
++		if len(defaultSheet) >= 2 && defaultSheet[0] == '\'' && defaultSheet[len(defaultSheet)-1] == '\'' {
++			defaultSheet = strings.ReplaceAll(defaultSheet[1:len(defaultSheet)-1], "''", "'")
++		}
++	}
++	rangeOnly := gridCraftMCPLocalAddress(address)
++	params := map[string]json.RawMessage{}
++	params["sheet"], _ = json.Marshal(defaultSheet)
++	params["range"], _ = json.Marshal(rangeOnly)
++	qualified, err := nativeAgentSheetAddress("", params, "range")
++	if err != nil {
++		return gridCraftMCPPreparedWrite{}, err
++	}
++	// The journal carries a validated format request so a concurrent save
++	// can prove the exact style-only transition from the immutable versions.
++	commands, _ := json.Marshal([]gridCraftFormatOperation{{
++		Command: "range.format",
++		Params:  gridCraftFormatArgs{Range: qualified, gridCraftRangeFormat: args.gridCraftRangeFormat},
++	}})
++	return gridCraftMCPPreparedWrite{
++		commands: commands, address: qualified,
++		format: &gridCraftFormatPlan{sheet: defaultSheet, address: qualified, area: area, format: args.gridCraftRangeFormat},
++	}, nil
++}
++
++func (p *gridCraftFormatPlan) apply(ctx context.Context, raw []byte) ([]byte, error) {
++	out, count, err := writeGridCraftFormatPackage(ctx, raw, p.sheet, p.area, p.format)
++	if err != nil {
++		if errors.Is(err, errGridCraftFormatUnsupported) {
++			return nil, craftNativeChatRefusal{reason: CraftSheetReasonNotUndoable}
++		}
++		return nil, sheetApplyPhase(ctx, sheetApplyWrite, err)
++	}
++	p.changed = count
++	return out, nil
++}
++
++func gridCraftVersionFormat(ops string) *gridCraftFormatPlan {
++	var batch []gridCraftFormatOperation
++	if json.Unmarshal([]byte(ops), &batch) != nil || len(batch) != 1 || batch[0].Command != "range.format" {
++		return nil
++	}
++	args := batch[0].Params
++	sheet, area, ok := craftSheetAddress(args.Range)
++	if !ok || !args.valid() || area.cells() > gridCraftFormatCellLimit {
++		return nil
++	}
++	return &gridCraftFormatPlan{sheet: sheet, address: args.Range, area: area, format: args.gridCraftRangeFormat}
++}
+diff --git a/internal/api/craft_gridcraft_format_package.go b/internal/api/craft_gridcraft_format_package.go
+new file mode 100644
+index 000000000..9417ab220
+--- /dev/null
++++ b/internal/api/craft_gridcraft_format_package.go
+@@ -0,0 +1,619 @@
++package api
++
++import (
++	"archive/zip"
++	"bytes"
++	"context"
++	"encoding/json"
++	"encoding/xml"
++	"errors"
++	"fmt"
++	"io"
++	"sort"
++	"strconv"
++	"strings"
++
++	"github.com/crewship-ai/crewship/internal/craftsession"
++)
++
++const gridCraftSheetXMLNamespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
++const gridCraftFormatPartLimit = 32 << 20
++const gridCraftFormatCellLimit = 1000
++
++var errGridCraftFormatUnsupported = errors.New("workbook style structure is unsupported")
++
++// Only these built-in Excel IDs have a fixed meaning without adding a custom
++// numFmt definition or depending on the server's locale.
++var gridCraftNumberFormats = map[string]int{
++	"General": 0, "Number": 2, "Percentage": 10, "Short Date": 14,
++	"Text": 49, "0.00": 2, "0.00%": 10,
++}
++
++type gridCraftRangeFormat struct {
++	Bold         *bool  `json:"bold"`
++	Italic       *bool  `json:"italic"`
++	FillColor    string `json:"fillColor"`
++	NumberFormat string `json:"numberFormat"`
++}
++
++func (f gridCraftRangeFormat) valid() bool {
++	if f.Bold == nil && f.Italic == nil && f.FillColor == "" && f.NumberFormat == "" {
++		return false
++	}
++	if f.FillColor != "" {
++		if len(f.FillColor) != 7 || f.FillColor[0] != '#' {
++			return false
++		}
++		if _, err := strconv.ParseUint(f.FillColor[1:], 16, 24); err != nil {
++			return false
++		}
++	}
++	if f.NumberFormat != "" {
++		_, ok := gridCraftNumberFormats[f.NumberFormat]
++		return ok
++	}
++	return true
++}
++
++type gridCraftXMLSpan struct {
++	token                     xml.StartElement
++	start, open, closeAt, end int
++	children                  []gridCraftXMLSpan
++}
++
++func (s gridCraftXMLSpan) attr(name string) (string, bool) {
++	for _, attr := range s.token.Attr {
++		if attr.Name.Space == "" && attr.Name.Local == name {
++			return attr.Value, true
++		}
++	}
++	return "", false
++}
++
++func (s gridCraftXMLSpan) child(name string) (gridCraftXMLSpan, bool) {
++	var child gridCraftXMLSpan
++	for _, node := range s.children {
++		if node.token.Name.Space != gridCraftSheetXMLNamespace || node.token.Name.Local != name {
++			continue
++		}
++		if child.open != 0 {
++			return gridCraftXMLSpan{}, false
++		}
++		child = node
++	}
++	return child, child.open != 0
++}
++
++// Decode only the shallow records needed for editing. The original XML spans
++// are used for output, so attributes, namespace declarations and extensions
++// that the adapter never modifies are not round-tripped through a serializer.
++func readGridCraftXML(raw []byte, maxDepth int) (gridCraftXMLSpan, error) {
++	d := xml.NewDecoder(bytes.NewReader(raw))
++	var stack []gridCraftXMLSpan
++	var root gridCraftXMLSpan
++	for {
++		start := int(d.InputOffset())
++		tok, err := d.Token()
++		if err == io.EOF {
++			break
++		}
++		if err != nil {
++			return gridCraftXMLSpan{}, errGridCraftFormatUnsupported
++		}
++		end := int(d.InputOffset())
++		switch node := tok.(type) {
++		case xml.StartElement:
++			span := gridCraftXMLSpan{start: start, open: end}
++			if len(stack) < maxDepth {
++				span.token = node.Copy()
++			}
++			stack = append(stack, span)
++		case xml.EndElement:
++			span := stack[len(stack)-1]
++			stack = stack[:len(stack)-1]
++			span.closeAt, span.end = start, end
++			if len(stack) == 0 {
++				if root.open != 0 {
++					return gridCraftXMLSpan{}, errGridCraftFormatUnsupported
++				}
++				root = span
++			} else if len(stack) < maxDepth {
++				parent := &stack[len(stack)-1]
++				parent.children = append(parent.children, span)
++			}
++		case xml.Directive:
++			return gridCraftXMLSpan{}, errGridCraftFormatUnsupported
++		}
++	}
++	if root.open == 0 || len(stack) != 0 {
++		return gridCraftXMLSpan{}, errGridCraftFormatUnsupported
++	}
++	return root, nil
++}
++
++type gridCraftXMLChange struct {
++	start, end  int
++	replacement []byte
++}
++
++func setGridCraftXMLAttr(tag []byte, name, value string) ([]byte, error) {
++	// An opening tag may contain a quoted string that resembles an attribute.
++	// Step past each quoted value before matching the next attribute name.
++	i := bytes.IndexAny(tag, " \t\r\n/>")
++	if i < 1 || len(tag) < i+1 || tag[0] != '<' || tag[len(tag)-1] != '>' {
++		return nil, errGridCraftFormatUnsupported
++	}
++	replacement := -1
++	last := -1
++	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
++	for i < len(tag)-1 {
++		for i < len(tag)-1 && isSpace(tag[i]) {
++			i++
++		}
++		if tag[i] == '/' || tag[i] == '>' {
++			break
++		}
++		begin := i
++		for i < len(tag)-1 && !isSpace(tag[i]) && tag[i] != '=' {
++			i++
++		}
++		key := string(tag[begin:i])
++		for i < len(tag)-1 && isSpace(tag[i]) {
++			i++
++		}
++		if tag[i] != '=' {
++			return nil, errGridCraftFormatUnsupported
++		}
++		i++
++		for i < len(tag)-1 && isSpace(tag[i]) {
++			i++
++		}
++		if tag[i] != '\'' && tag[i] != '"' {
++			return nil, errGridCraftFormatUnsupported
++		}
++		quote := tag[i]
++		i++
++		begin = i
++		for i < len(tag)-1 && tag[i] != quote {
++			i++
++		}
++		if i == len(tag)-1 {
++			return nil, errGridCraftFormatUnsupported
++		}
++		if key == name {
++			if replacement != -1 {
++				return nil, errGridCraftFormatUnsupported
++			}
++			replacement, last = begin, i
++		}
++		i++
++	}
++	if replacement == -1 {
++		replacement, last = i, i
++		value = " " + name + `="` + value + `"`
++	}
++	var out bytes.Buffer
++	out.Grow(len(tag) + len(value))
++	out.Write(tag[:replacement])
++	out.WriteString(value)
++	out.Write(tag[last:])
++	return out.Bytes(), nil
++}
++
++func emitGridCraftXML(raw []byte, changes []gridCraftXMLChange) []byte {
++	var out bytes.Buffer
++	out.Grow(len(raw))
++	offset := 0
++	for _, change := range changes {
++		out.Write(raw[offset:change.start])
++		out.Write(change.replacement)
++		offset = change.end
++	}
++	out.Write(raw[offset:])
++	return out.Bytes()
++}
++
++type gridCraftStyleList struct {
++	node  gridCraftXMLSpan
++	added [][]byte
++	index map[string]int
++}
++
++func newGridCraftStyleList(raw []byte, root gridCraftXMLSpan, list, kind string) (gridCraftStyleList, error) {
++	node, ok := root.child(list)
++	if !ok || node.open >= node.end || node.closeAt < node.open || len(node.children) == 0 {
++		return gridCraftStyleList{}, errGridCraftFormatUnsupported
++	}
++	count, hasCount := node.attr("count")
++	if hasCount && count != strconv.Itoa(len(node.children)) {
++		return gridCraftStyleList{}, errGridCraftFormatUnsupported
++	}
++	out := gridCraftStyleList{node: node, index: make(map[string]int, len(node.children))}
++	for i, child := range node.children {
++		if child.token.Name.Space != gridCraftSheetXMLNamespace || child.token.Name.Local != kind {
++			return gridCraftStyleList{}, errGridCraftFormatUnsupported
++		}
++		key := string(raw[child.start:child.end])
++		if _, ok := out.index[key]; !ok {
++			out.index[key] = i
++		}
++	}
++	return out, nil
++}
++
++func (l *gridCraftStyleList) intern(raw []byte) int {
++	key := string(raw)
++	if i, ok := l.index[key]; ok {
++		return i
++	}
++	i := len(l.node.children) + len(l.added)
++	l.added = append(l.added, raw)
++	l.index[key] = i
++	return i
++}
++
++func (l *gridCraftStyleList) changes(raw []byte) ([]gridCraftXMLChange, error) {
++	if len(l.added) == 0 {
++		return nil, nil
++	}
++	tag, err := setGridCraftXMLAttr(raw[l.node.start:l.node.open], "count", strconv.Itoa(len(l.node.children)+len(l.added)))
++	if err != nil {
++		return nil, err
++	}
++	return []gridCraftXMLChange{
++		{start: l.node.start, end: l.node.open, replacement: tag},
++		{start: l.node.closeAt, end: l.node.closeAt, replacement: bytes.Join(l.added, nil)},
++	}, nil
++}
++
++func gridCraftFormatFont(raw []byte, font gridCraftXMLSpan, f gridCraftRangeFormat) ([]byte, error) {
++	if font.open >= font.end || font.closeAt < font.open {
++		return nil, errGridCraftFormatUnsupported
++	}
++	var flags []byte
++	if f.Bold != nil && *f.Bold {
++		flags = append(flags, "<b/>"...)
++	}
++	if f.Italic != nil && *f.Italic {
++		flags = append(flags, "<i/>"...)
++	}
++	edits := []gridCraftXMLChange{{start: font.open - font.start, end: font.open - font.start, replacement: flags}}
++	for _, child := range font.children {
++		if child.token.Name.Space != gridCraftSheetXMLNamespace {
++			continue
++		}
++		if child.token.Name.Local == "b" && f.Bold != nil || child.token.Name.Local == "i" && f.Italic != nil {
++			edits = append(edits, gridCraftXMLChange{start: child.start - font.start, end: child.end - font.start})
++		}
++	}
++	return emitGridCraftXML(raw[font.start:font.end], edits), nil
++}
++
++func gridCraftFormatPart(file *zip.File) ([]byte, error) {
++	if file == nil || file.UncompressedSize64 > gridCraftFormatPartLimit {
++		return nil, errGridCraftFormatUnsupported
++	}
++	r, err := file.Open()
++	if err != nil {
++		return nil, errGridCraftFormatUnsupported
++	}
++	defer r.Close()
++	return io.ReadAll(r)
++}
++
++func writeGridCraftFormatPackage(ctx context.Context, raw []byte, sheet string, area nativeAgentEngineArea, f gridCraftRangeFormat) ([]byte, int, error) {
++	if !f.valid() || area.cells() < 1 || area.cells() > gridCraftFormatCellLimit || len(craftWorkbookEditSignatures(raw)) != 0 {
++		return nil, 0, errGridCraftFormatUnsupported
++	}
++	archive, files, ok := craftWorkbookPartFiles(raw)
++	if !ok {
++		return nil, 0, errGridCraftFormatUnsupported
++	}
++	sheets, err := craftsession.WorkbookWorksheetParts(archive)
++	if err != nil {
++		return nil, 0, errGridCraftFormatUnsupported
++	}
++	sheetPart := ""
++	for part, name := range sheets {
++		if strings.EqualFold(name, sheet) {
++			if sheetPart != "" {
++				return nil, 0, errGridCraftFormatUnsupported
++			}
++			sheetPart = part
++		}
++	}
++	if !gridCraftStylesRelated(files["xl/_rels/workbook.xml.rels"]) {
++		return nil, 0, errGridCraftFormatUnsupported
++	}
++	const stylesPart = "xl/styles.xml"
++	styleXML, err := gridCraftFormatPart(files[stylesPart])
++	if err != nil {
++		return nil, 0, err
++	}
++	sheetXML, err := gridCraftFormatPart(files[sheetPart])
++	if err != nil {
++		return nil, 0, err
++	}
++	styleXML, sheetXML, changed, err := formatGridCraftSheet(ctx, styleXML, sheetXML, area, f)
++	if err != nil || changed == 0 {
++		return raw, changed, err
++	}
++	replacements := map[string][]byte{stylesPart: styleXML, sheetPart: sheetXML}
++	var out bytes.Buffer
++	z := zip.NewWriter(&out)
++	if err := z.SetComment(archive.Comment); err != nil {
++		return nil, 0, err
++	}
++	for _, part := range archive.File {
++		if err := ctx.Err(); err != nil {
++			return nil, 0, err
++		}
++		bytes, ok := replacements[part.Name]
++		if !ok {
++			if err := z.Copy(part); err != nil {
++				return nil, 0, err
++			}
++			continue
++		}
++		h := part.FileHeader
++		entry, err := z.CreateHeader(&h)
++		if err != nil {
++			return nil, 0, err
++		}
++		if _, err := entry.Write(bytes); err != nil {
++			return nil, 0, err
++		}
++	}
++	if err := z.Close(); err != nil {
++		return nil, 0, err
++	}
++	return out.Bytes(), changed, nil
++}
++
++func formatGridCraftSheet(ctx context.Context, styles, sheet []byte, area nativeAgentEngineArea, f gridCraftRangeFormat) ([]byte, []byte, int, error) {
++	root, err := readGridCraftXML(styles, 4)
++	if err != nil || root.token.Name != (xml.Name{Space: gridCraftSheetXMLNamespace, Local: "styleSheet"}) {
++		return nil, nil, 0, errGridCraftFormatUnsupported
++	}
++	if namespace, _ := root.attr("xmlns"); namespace != gridCraftSheetXMLNamespace {
++		return nil, nil, 0, errGridCraftFormatUnsupported
++	}
++	fonts, err := newGridCraftStyleList(styles, root, "fonts", "font")
++	if err != nil {
++		return nil, nil, 0, err
++	}
++	fills, err := newGridCraftStyleList(styles, root, "fills", "fill")
++	if err != nil {
++		return nil, nil, 0, err
++	}
++	formats, err := newGridCraftStyleList(styles, root, "cellXfs", "xf")
++	if err != nil {
++		return nil, nil, 0, err
++	}
++	replacements := make(map[int]int)
++	formatIndex := func(original int) (int, error) {
++		if v, ok := replacements[original]; ok {
++			return v, nil
++		}
++		var err error
++		if original < 0 || original >= len(formats.node.children) {
++			return 0, errGridCraftFormatUnsupported
++		}
++		xf := formats.node.children[original]
++		tag := styles[xf.start:xf.open]
++		if f.Bold != nil || f.Italic != nil {
++			// Setting applyFont on an inherited cell XF could replace the
++			// effective font, including properties outside this request.
++			apply, set := xf.attr("applyFont")
++			if set && apply != "1" && apply != "true" {
++				return 0, errGridCraftFormatUnsupported
++			}
++			id, _ := xf.attr("fontId")
++			if !set && !gridCraftFormatHasLocalFont(root, xf, id) {
++				return 0, errGridCraftFormatUnsupported
++			}
++			i, parseErr := strconv.Atoi(id)
++			if parseErr != nil || i < 0 || i >= len(fonts.node.children) {
++				return 0, errGridCraftFormatUnsupported
++			}
++			entry, fontErr := gridCraftFormatFont(styles, fonts.node.children[i], f)
++			if fontErr != nil {
++				return 0, fontErr
++			}
++			tag, err = setGridCraftXMLAttr(tag, "fontId", strconv.Itoa(fonts.intern(entry)))
++			if err == nil {
++				tag, err = setGridCraftXMLAttr(tag, "applyFont", "1")
++			}
++		}
++		if f.FillColor != "" && err == nil {
++			fill := fmt.Sprintf(`<fill><patternFill patternType="solid"><fgColor rgb="FF%s"/><bgColor indexed="64"/></patternFill></fill>`, strings.ToUpper(f.FillColor[1:]))
++			tag, err = setGridCraftXMLAttr(tag, "fillId", strconv.Itoa(fills.intern([]byte(fill))))
++			if err == nil {
++				tag, err = setGridCraftXMLAttr(tag, "applyFill", "1")
++			}
++		}
++		if f.NumberFormat != "" && err == nil {
++			tag, err = setGridCraftXMLAttr(tag, "numFmtId", strconv.Itoa(gridCraftNumberFormats[f.NumberFormat]))
++			if err == nil {
++				tag, err = setGridCraftXMLAttr(tag, "applyNumberFormat", "1")
++			}
++		}
++		if err != nil {
++			return 0, err
++		}
++		index := formats.intern(append(tag, styles[xf.open:xf.end]...))
++		replacements[original] = index
++		return index, nil
++	}
++	sheetChanges, err := gridCraftFormatCellTags(ctx, sheet, area, formatIndex)
++	if err != nil {
++		return nil, nil, 0, err
++	}
++	if len(sheetChanges) == 0 {
++		return styles, sheet, 0, nil
++	}
++	var styleChanges []gridCraftXMLChange
++	for _, list := range []*gridCraftStyleList{&fonts, &fills, &formats} {
++		changes, err := list.changes(styles)
++		if err != nil {
++			return nil, nil, 0, err
++		}
++		styleChanges = append(styleChanges, changes...)
++	}
++	// The original SpreadsheetML order is not rewritten. Sort the edits by
++	// their source positions, even for a producer with a different order.
++	sort.Slice(styleChanges, func(i, j int) bool { return styleChanges[i].start < styleChanges[j].start })
++	return emitGridCraftXML(styles, styleChanges), emitGridCraftXML(sheet, sheetChanges), len(sheetChanges), nil
++}
++
++// With no explicit applyFont, prove there is no difference between the
++// referenced parent style's font and the cell's own font.
++func gridCraftFormatHasLocalFont(root, xf gridCraftXMLSpan, fontID string) bool {
++	parent, hasParent := xf.attr("xfId")
++	if !hasParent {
++		return true
++	}
++	styles, ok := root.child("cellStyleXfs")
++	index, err := strconv.Atoi(parent)
++	if !ok || err != nil || index < 0 || index >= len(styles.children) {
++		return false
++	}
++	base := styles.children[index]
++	baseFontID, hasFont := base.attr("fontId")
++	return base.token.Name == (xml.Name{Space: gridCraftSheetXMLNamespace, Local: "xf"}) && hasFont && baseFontID == fontID
++}
++
++func gridCraftStylesRelated(part *zip.File) bool {
++	raw, err := gridCraftFormatPart(part)
++	if err != nil {
++		return false
++	}
++	root, err := readGridCraftXML(raw, 2)
++	const packageRelationship = "http://schemas.openxmlformats.org/package/2006/relationships"
++	const documentStyleRelationship = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
++	if err != nil || root.token.Name != (xml.Name{Space: packageRelationship, Local: "Relationships"}) {
++		return false
++	}
++	found := false
++	for _, child := range root.children {
++		if child.token.Name != (xml.Name{Space: packageRelationship, Local: "Relationship"}) {
++			continue
++		}
++		kind, _ := child.attr("Type")
++		if kind != documentStyleRelationship {
++			continue
++		}
++		target, _ := child.attr("Target")
++		mode, _ := child.attr("TargetMode")
++		if found || (target != "styles.xml" && target != "/xl/styles.xml") || (mode != "" && mode != "Internal") {
++			return false
++		}
++		found = true
++	}
++	return found
++}
++
++func gridCraftFormatCellTags(ctx context.Context, raw []byte, area nativeAgentEngineArea, formatIndex func(int) (int, error)) ([]gridCraftXMLChange, error) {
++	d := xml.NewDecoder(bytes.NewReader(raw))
++	var path []xml.Name
++	var changes []gridCraftXMLChange
++	selected := make(map[string]struct{}, area.cells())
++	inheritedColumns := make(map[int]bool)
++	rowHasStyle := false
++	row := 0
++	at := func(depth int, name string) bool {
++		return len(path) > depth && path[depth] == (xml.Name{Space: gridCraftSheetXMLNamespace, Local: name})
++	}
++	for {
++		if err := ctx.Err(); err != nil {
++			return nil, err
++		}
++		start := int(d.InputOffset())
++		tok, err := d.Token()
++		if err == io.EOF {
++			break
++		}
++		if err != nil {
++			return nil, errGridCraftFormatUnsupported
++		}
++		switch tag := tok.(type) {
++		case xml.Directive:
++			return nil, errGridCraftFormatUnsupported
++		case xml.StartElement:
++			path = append(path, tag.Name)
++			node := gridCraftXMLSpan{token: tag}
++			switch {
++			case !at(0, "worksheet"):
++				return nil, errGridCraftFormatUnsupported
++			case len(path) == 2 && at(1, "sheetProtection"):
++				return nil, errGridCraftFormatUnsupported
++			case len(path) == 3 && at(1, "mergeCells") && at(2, "mergeCell"):
++				ref, _ := node.attr("ref")
++				merged, ok := nativeAgentEngineRange(json.RawMessage(strconv.Quote(ref)))
++				if !ok || merged.col1 <= area.col2 && area.col1 <= merged.col2 && merged.row1 <= area.row2 && area.row1 <= merged.row2 {
++					return nil, errGridCraftFormatUnsupported
++				}
++			case len(path) == 3 && at(1, "cols") && at(2, "col"):
++				style, exists := node.attr("style")
++				if !exists || style == "0" {
++					continue
++				}
++				minAttr, _ := node.attr("min")
++				maxAttr, _ := node.attr("max")
++				left, a := strconv.Atoi(minAttr)
++				right, b := strconv.Atoi(maxAttr)
++				if a != nil || b != nil || left < 1 || right < left {
++					return nil, errGridCraftFormatUnsupported
++				}
++				for col := max(left, area.col1); col <= min(right, area.col2); col++ {
++					inheritedColumns[col] = true
++				}
++			case len(path) == 3 && at(1, "sheetData") && at(2, "row"):
++				rowNumber, _ := node.attr("r")
++				style, exists := node.attr("s")
++				row, _ = strconv.Atoi(rowNumber)
++				rowHasStyle = exists && style != "0"
++			case len(path) == 4 && at(1, "sheetData") && at(2, "row") && at(3, "c"):
++				ref, _ := node.attr("r")
++				col, cellRow, ok := nativeAgentEngineAddress(ref)
++				if !ok || row != cellRow {
++					return nil, errGridCraftFormatUnsupported
++				}
++				if cellRow < area.row1 || cellRow > area.row2 || col < area.col1 || col > area.col2 {
++					continue
++				}
++				if _, exists := selected[ref]; exists {
++					return nil, errGridCraftFormatUnsupported
++				}
++				selected[ref] = struct{}{}
++				old := 0
++				if style, exists := node.attr("s"); exists {
++					old, err = strconv.Atoi(style)
++					if err != nil {
++						return nil, errGridCraftFormatUnsupported
++					}
++				} else if rowHasStyle || inheritedColumns[col] {
++					return nil, errGridCraftFormatUnsupported
++				}
++				next, err := formatIndex(old)
++				if err != nil {
++					return nil, err
++				}
++				if old != next {
++					end := int(d.InputOffset())
++					startTag, err := setGridCraftXMLAttr(raw[start:end], "s", strconv.Itoa(next))
++					if err != nil {
++						return nil, err
++					}
++					changes = append(changes, gridCraftXMLChange{start: start, end: end, replacement: startTag})
++				}
++			}
++		case xml.EndElement:
++			path = path[:len(path)-1]
++		}
++	}
++	if len(selected) != area.cells() {
++		return nil, errGridCraftFormatUnsupported
++	}
++	return changes, nil
++}
+diff --git a/internal/api/craft_gridcraft_format_test.go b/internal/api/craft_gridcraft_format_test.go
+new file mode 100644
+index 000000000..1b3be8daa
+--- /dev/null
++++ b/internal/api/craft_gridcraft_format_test.go
+@@ -0,0 +1,60 @@
++package api
++
++import (
++	"bytes"
++	"encoding/json"
++	"errors"
++	"strings"
++	"testing"
++)
++
++func TestGridCraftFormatAppendsStylesAndPreservesCellInputs(t *testing.T) {
++	const styles = `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><name val="Calibri"/><color theme="1"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs><cellXfs count="1"><xf fontId="0" fillId="0" numFmtId="0" borderId="0" xfId="0"><alignment horizontal="center"/></xf></cellXfs></styleSheet>`
++	const sheet = `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="8"><c r="A8"><v>3</v></c><c r="B8"><f>A8+1</f><v>4</v></c><c r="C8" t="inlineStr"><is><t>hello</t></is></c></row></sheetData></worksheet>`
++	area, ok := nativeAgentEngineRange(json.RawMessage(`"B8:C8"`))
++	if !ok {
++		t.Fatal("invalid test range")
++	}
++	on := true
++	format := gridCraftRangeFormat{Bold: &on, Italic: &on, FillColor: "#336699", NumberFormat: "0.00"}
++	editedStyles, editedSheet, count, err := formatGridCraftSheet(t.Context(), []byte(styles), []byte(sheet), area, format)
++	if err != nil || count != 2 {
++		t.Fatalf("format failed with %d changed cells and error %v", count, err)
++	}
++	for _, want := range []string{
++		`<font><name val="Calibri"/><color theme="1"/></font>`,
++		`<font><b/><i/><name val="Calibri"/><color theme="1"/></font>`,
++		`<fgColor rgb="FF336699"/>`, `fontId="1" fillId="1" numFmtId="2"`,
++		`borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1"><alignment horizontal="center"/>`,
++	} {
++		if !bytes.Contains(editedStyles, []byte(want)) {
++			t.Errorf("missing style XML %q", want)
++		}
++	}
++	withoutStyles := strings.ReplaceAll(string(editedSheet), ` s="1"`, "")
++	if withoutStyles != sheet || bytes.Count(editedSheet, []byte(` s="1"`)) != 2 {
++		t.Fatal("format changed cells beyond the two style indices")
++	}
++	repeatStyles, repeatSheet, repeatCount, err := formatGridCraftSheet(t.Context(), editedStyles, editedSheet, area, format)
++	if err != nil || repeatCount != 0 || !bytes.Equal(editedStyles, repeatStyles) || !bytes.Equal(editedSheet, repeatSheet) {
++		t.Fatalf("applying the same format to the same cells was not a no-op: count=%d error=%v", repeatCount, err)
++	}
++
++	protected := strings.Replace(sheet, "</worksheet>", `<sheetProtection sheet="1"/></worksheet>`, 1)
++	_, _, _, err = formatGridCraftSheet(t.Context(), []byte(styles), []byte(protected), area, format)
++	if !errors.Is(err, errGridCraftFormatUnsupported) {
++		t.Fatal("protected worksheet accepted an agent formatting operation")
++	}
++
++	parentFont := strings.Replace(styles, `<fonts count="1">`, `<fonts count="2"><font><color rgb="FFFF0000"/></font>`, 1)
++	parentFont = strings.Replace(parentFont, `<cellStyleXfs count="1"><xf fontId="0"/>`, `<cellStyleXfs count="1"><xf fontId="1"/>`, 1)
++	for _, inherited := range []string{
++		strings.Replace(parentFont, `borderId="0" xfId="0"`, `borderId="0" xfId="0" applyFont="0"`, 1),
++		parentFont,
++	} {
++		_, _, _, err := formatGridCraftSheet(t.Context(), []byte(inherited), []byte(sheet), area, format)
++		if !errors.Is(err, errGridCraftFormatUnsupported) {
++			t.Fatal("format accepted an inherited font with unproven effective properties")
++		}
++	}
++}
+diff --git a/internal/api/craft_native_agent_tool.go b/internal/api/craft_native_agent_tool.go
+index 6d604acb4..365cda736 100644
+--- a/internal/api/craft_native_agent_tool.go
++++ b/internal/api/craft_native_agent_tool.go
+@@ -575,9 +575,9 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
+ 		}
+ 		ctx = context.WithValue(ctx, craftChatFormulaKey{}, formulaMode)
+ 	}
+-	// A co-write is replayed by the person's editor over their work: only commands it can replay.
+-	// Server-side replacement is expanded to replayable writes against the fenced head below.
+-	if replacement == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
++	// Value co-writes use replayable commands. Replacement resolves them below.
++	// Hosted formatting is adopted through the verified style ranges of the next realtime save.
++	if replacement == nil && hosted.format == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
+ 		if _, replayable := craftNativeAgentResolvedOps(input.Commands); !replayable {
+ 			return zero, mooring.ErrEditLeaseBusy
+ 		}
+@@ -681,7 +681,17 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
+ 	undoable := store.Workbook() && len(commands) > 0
+ 	var ops, inverse json.RawMessage
+ 	if undoable {
+-		defer m.sheetPresence(active, e, craftSheetPresenceWrite, craftSheetPresenceWriteRanges(commands)).end()
++		var ranges []craftSheetRange
++		if format := hosted.format; format != nil {
++			if r, ok := craftSheetPresenceRange(format.sheet, format.address); ok {
++				ranges = []craftSheetRange{r}
++			}
++		} else {
++			ranges = craftSheetPresenceWriteRanges(commands)
++		}
++		defer m.sheetPresence(active, e, craftSheetPresenceWrite, ranges).end()
++	}
++	if undoable && hosted.format == nil {
+ 		ops, err = resolveCraftWorkbookOps(commands)
+ 		if err != nil {
+ 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
+@@ -736,6 +746,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
+ 			return zero, sheetApplyPhase(active, sheetApplyVerify, err)
+ 		}
+ 	}
++	replayable := true
+ 	if hosted.clearAddress != "" {
+ 		var summary craftNativeChangeSummary
+ 		ops, inverse, summary, err = gridCraftMCPClearEffects(native, candidate, hosted.clearAddress, inverse)
+@@ -747,12 +758,21 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
+ 		if !undoable {
+ 			candidate = native
+ 		}
++	} else if format := hosted.format; format != nil {
++		attempt.replacementSummary = &craftNativeChangeSummary{
++			CellsChanged: format.changed, Sheets: []string{format.sheet}, Ranges: []string{format.address},
++		}
++		undoable = format.changed > 0
++		if undoable {
++			inverse, _ = json.Marshal(gridCraftFormatUndo{Kind: gridCraftExactFormatInverse, Cells: format.changed})
++			ops, replayable = commands, false
++		}
+ 	} else if strictBase {
+ 		summary := nativeAgentChangeSummary(commands)
+ 		attempt.replacementSummary = &summary
+ 	}
+ 	if undoable {
+-		record = craftNativeAgentWorkbookRecord(e, store, base, input.RequestID, ops, inverse, record)
++		record = craftNativeAgentWorkbookRecord(e, store, base, input.RequestID, ops, inverse, replayable, record)
+ 	}
+ 	sum := sha256.Sum256(candidate)
+ 	attempt.hash = "sha256:" + hex.EncodeToString(sum[:])
+@@ -1107,7 +1127,7 @@ func craftResolvedWriteRange(address string, rangeRaw, valuesRaw json.RawMessage
+ 
+ // craftNativeAgentWorkbookRecord adds to the agent's version record the operations it applied,
+ // for a Sheet kept as its workbook file.
+-func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.NativeStore, base int64, requestID string, ops, inverse json.RawMessage, record mooring.NativeRecord) mooring.NativeRecord {
++func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.NativeStore, base int64, requestID string, ops, inverse json.RawMessage, replayable bool, record mooring.NativeRecord) mooring.NativeRecord {
+ 	agent := e.grant.AgentID
+ 	var chat, run string
+ 	if e.chat != nil {
+@@ -1124,8 +1144,12 @@ func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.Nat
+ 				return err
+ 			}
+ 		}
++		calculation := "saved"
++		if replayable {
++			calculation = "calculated"
++		}
+ 		return recordCraftVersionOps(ctx, tx, craftVersionOps{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: r.Version, BaseVersion: base,
+-			ActorKind: "agent", ActorID: agent, ChatID: chat, RunID: run, OperationID: operation, EnginePin: pin, Calculate: "calculated", Replayable: true, Ops: ops, Inverse: inverse})
++			ActorKind: "agent", ActorID: agent, ChatID: chat, RunID: run, OperationID: operation, EnginePin: pin, Calculate: calculation, Replayable: replayable, Ops: ops, Inverse: inverse})
+ 	}
+ }
+ 
+diff --git a/internal/api/craft_native_gridcraft_mcp.go b/internal/api/craft_native_gridcraft_mcp.go
+index f3a2c67fe..afdc74572 100644
+--- a/internal/api/craft_native_gridcraft_mcp.go
++++ b/internal/api/craft_native_gridcraft_mcp.go
+@@ -160,7 +160,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
+ 			return
+ 		}
+ 		if gridCraftMCPAccess(call.Name) == gridCraftMCPWrite {
+-			if !writePilot {
++			if !writePilot || call.Name == "format_range" && !qualified.profile.GridCraftMCPFormat {
+ 				refuse(gridCraftMCPCapabilityUnavailable)
+ 				return
+ 			}
+@@ -220,7 +220,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
+ 		refuse(gridCraftMCPCapabilityUnavailable)
+ 		return
+ 	}
+-	result, reason := gridCraftMCPReadResult(ctx, reader, req.Method, call, resource.URI, writeSession || writePilot && req.Method == "initialize")
++	result, reason := gridCraftMCPReadResult(ctx, reader, req.Method, call, resource.URI, writeSession || writePilot && req.Method == "initialize", qualified.profile.GridCraftMCPFormat)
+ 	// Workbook content might have taken a long time to read. Release it only
+ 	// while the original principal can still read this attachment.
+ 	if m.toolAuthority(ctx, e) != nil {
+@@ -342,7 +342,7 @@ func gridCraftMCPResource(uri string) bool {
+ 	return uri == "gridcraft://workbook" || uri == "gridcraft://commands" || uri == "gridcraft://functions"
+ }
+ 
+-func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.Session, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, string) {
++func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.Session, method string, call gridCraftMCPToolCall, uri string, writeEnabled, formatEnabled bool) (any, string) {
+ 	const maxResult = 1 << 20
+ 	switch method {
+ 	case "initialize", "tools/list", "resources/list":
+@@ -376,6 +376,9 @@ func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.Session, m
+ 					}
+ 				}
+ 			}
++			if writeEnabled && formatEnabled {
++				tools = append(tools, gridCraftMCPDeclareReadReceipt(gridCraftFormatTool))
++			}
+ 			return map[string]any{"tools": tools}, ""
+ 		case "resources/list":
+ 			resources := make([]json.RawMessage, 0, len(catalog.Resources))
+diff --git a/internal/api/craft_native_gridcraft_mcp_tools.go b/internal/api/craft_native_gridcraft_mcp_tools.go
+index 41a85bcd8..82d3c0b8c 100644
+--- a/internal/api/craft_native_gridcraft_mcp_tools.go
++++ b/internal/api/craft_native_gridcraft_mcp_tools.go
+@@ -21,7 +21,7 @@ func gridCraftMCPAccess(name string) gridCraftMCPToolAccess {
+ 	switch name {
+ 	case "read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula":
+ 		return gridCraftMCPRead
+-	case "write_range", "set_cell", "clear_range":
++	case "write_range", "set_cell", "clear_range", "format_range":
+ 		return gridCraftMCPWrite
+ 	default:
+ 		return gridCraftMCPUnavailable
+@@ -54,7 +54,7 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
+ 	}
+ 
+ 	if gridCraftMCPAccess(call.Name) == gridCraftMCPWrite {
+-		args, ok := nativeAgentEngineParams(call.Arguments, nil, "range", "values", "parse", "cell", "input", "read_receipt")
++		args, ok := nativeAgentEngineParams(call.Arguments, nil, "range", "values", "parse", "cell", "input", "read_receipt", "bold", "italic", "fillColor", "numberFormat")
+ 		if !ok {
+ 			return call, CraftSheetReasonInvalid
+ 		}
+@@ -84,6 +84,8 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
+ 		required = []string{"cell", "input"}
+ 	case "clear_range":
+ 		required = []string{"range"}
++	case "format_range":
++		required, optional = []string{"range"}, []string{"bold", "italic", "fillColor", "numberFormat"}
+ 	}
+ 	args, ok := nativeAgentEngineParams(call.Arguments, required, optional...)
+ 	if !ok || !nativeAgentEngineOptionalSheet(args) {
+@@ -97,7 +99,7 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
+ 			}
+ 		}
+ 	}
+-	for _, key := range []string{"formulas", "formatted", "parse"} {
++	for _, key := range []string{"formulas", "formatted", "parse", "bold", "italic"} {
+ 		if !nativeAgentEngineOptionalBool(args, key) || string(args[key]) == "null" {
+ 			return call, CraftSheetReasonInvalid
+ 		}
+@@ -118,6 +120,19 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
+ 		}
+ 	}
+ 
++	if call.Name == "format_range" {
++		if string(args["fillColor"]) == "null" || string(args["numberFormat"]) == "null" {
++			return call, CraftSheetReasonInvalid
++		}
++		var f gridCraftRangeFormat
++		if json.Unmarshal(call.Arguments, &f) != nil || !f.valid() {
++			return call, CraftSheetReasonInvalid
++		}
++		if area.cells() > gridCraftFormatCellLimit {
++			return call, CraftSheetReasonTooLarge
++		}
++	}
++
+ 	rules := nativeAgentEngineRules{formulas: formulas}
+ 	var err error
+ 	switch call.Name {
+diff --git a/internal/api/craft_native_gridcraft_mcp_tools_test.go b/internal/api/craft_native_gridcraft_mcp_tools_test.go
+index b4204d347..f43c0b3c1 100644
+--- a/internal/api/craft_native_gridcraft_mcp_tools_test.go
++++ b/internal/api/craft_native_gridcraft_mcp_tools_test.go
+@@ -14,6 +14,11 @@ func TestGridCraftMCPHostToolPolicy(t *testing.T) {
+ 		{"clear contents", `{"name":"clear_range","arguments":{"range":"'L'!B8:B9"}}`, ""},
+ 		{"clear budget", `{"name":"clear_range","arguments":{"range":"B8:B10008"}}`, CraftSheetReasonTooLarge},
+ 		{"clear range hides unrelated inputs", `{"name":"clear_range","arguments":{"range":"A1","input":"x"}}`, CraftSheetReasonInvalid},
++		{"bounded formatting", `{"name":"format_range","arguments":{"range":"L!B8:B9","bold":false,"italic":true,"numberFormat":"0.00","fillColor":"#336699"}}`, ""},
++		{"formatting budget", `{"name":"format_range","arguments":{"range":"A1:A1001","bold":true}}`, CraftSheetReasonTooLarge},
++		{"other formatting", `{"name":"format_range","arguments":{"range":"A1","fontSize":24}}`, CraftSheetReasonInvalid},
++		{"custom number format", `{"name":"format_range","arguments":{"range":"A1","numberFormat":"0.000"}}`, CraftSheetReasonInvalid},
++		{"null fill", `{"name":"format_range","arguments":{"range":"A1","fillColor":null,"bold":true}}`, CraftSheetReasonInvalid},
+ 		{"desktop command", `{"name":"execute_command","arguments":{"command":"file.save"}}`, gridCraftMCPCapabilityUnavailable},
+ 		{"foreign document", `{"name":"read_range","arguments":{"doc":"other","range":"B8"}}`, CraftSheetReasonInvalid},
+ 		{"foreign window", `{"name":"set_cell","arguments":{"window":"other","cell":"B8","input":1}}`, CraftSheetReasonInvalid},
+diff --git a/internal/api/craft_native_gridcraft_mcp_write.go b/internal/api/craft_native_gridcraft_mcp_write.go
+index b409c6b46..1e46d3970 100644
+--- a/internal/api/craft_native_gridcraft_mcp_write.go
++++ b/internal/api/craft_native_gridcraft_mcp_write.go
+@@ -26,12 +26,14 @@ type gridCraftMCPWriteEngine struct {
+ 	apply        CraftNativeAgentApply
+ 	inspect      CraftNativeAgentInspect
+ 	clearAddress string
++	format       *gridCraftFormatPlan
+ }
+ 
+ type gridCraftMCPPreparedWrite struct {
+ 	commands json.RawMessage
+ 	worker   json.RawMessage
+ 	address  string
++	format   *gridCraftFormatPlan
+ }
+ 
+ // gridCraftMCPWrite receives the observed revision and invocation identity from
+@@ -214,6 +216,9 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
+ 	if err != nil {
+ 		return zero, sheetApplyPhase(active, sheetApplyPlan, err)
+ 	}
++	if plan.format != nil {
++		closeSession()
++	}
+ 	if e.tool == nil {
+ 		e.tool = &craftNativeAgentToolState{requests: make(map[string]*craftNativeAgentToolAttempt)}
+ 	}
+@@ -243,10 +248,14 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
+ 	}
+ 	active = context.WithValue(active, gridCraftMCPWriteKey{}, gridCraftMCPWriteEngine{
+ 		apply: func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
++			if plan.format != nil {
++				return plan.format.apply(ctx, base)
++			}
+ 			return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan)
+ 		},
+ 		inspect:      gridCraftMCPUndoReader{session}.inspect,
+ 		clearAddress: clearAddress,
++		format:       plan.format,
+ 	})
+ 	receipt, err := m.applyTool(active, e, store, profile, input)
+ 	if err != nil {
+@@ -341,6 +350,9 @@ func gridCraftMCPPlan(ctx context.Context, reader *craftsession.Session, call gr
+ 	if json.Unmarshal(info, &worker) != nil || worker.DefaultSheet == "" {
+ 		return gridCraftMCPPreparedWrite{}, craftsession.ErrInvalidOutput
+ 	}
++	if call.Name == "format_range" {
++		return newGridCraftFormatPlan(call, worker.DefaultSheet)
++	}
+ 	raw, err := reader.HostedCall(ctx, "crewship.prepare", call)
+ 	reply, err := gridCraftMCPWorkerResult(raw, err)
+ 	if err != nil {
+diff --git a/internal/api/craft_native_gridcraft_write_real_test.go b/internal/api/craft_native_gridcraft_write_real_test.go
+index 949423d8b..099decba0 100644
+--- a/internal/api/craft_native_gridcraft_write_real_test.go
++++ b/internal/api/craft_native_gridcraft_write_real_test.go
+@@ -14,6 +14,7 @@ import (
+ 	"io"
+ 	"net/http"
+ 	"os"
++	"regexp"
+ 	"strings"
+ 	"sync/atomic"
+ 	"testing"
+@@ -32,12 +33,21 @@ func TestHostedGridcraftMCPWriteTransaction(t *testing.T) {
+ 	base := realSheetTestWorkbook(t, sitCells{
+ 		"B8": `="L_"&E8|L_8`, "B9": `="L_"&E9|L_9`, "E8": "8", "E9": "9",
+ 	})
+-	exerciseHostedGridCraftWrite(t, base, 2, true, false)
++	exerciseHostedGridCraftWrite(t, base, 2, true, false, "", false)
+ }
+ 
+ const clearTestFilter = `<autoFilter ref="A7:B9"><filterColumn colId="0"><filters><filter val="keep"/></filters></filterColumn></autoFilter>`
+ 
+ func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
++	exerciseHostedGridCraftWrite(t, hostedGridCraftStyledWorkbook(t), 2, false, true, "", false)
++}
++
++func TestHostedGridcraftMCPFormatKeepsPendingHumanEdit(t *testing.T) {
++	exerciseHostedGridCraftWrite(t, hostedGridCraftStyledWorkbook(t), 2, false, false, "L!B8:B9", true)
++}
++
++func hostedGridCraftStyledWorkbook(t *testing.T) []byte {
++	t.Helper()
+ 	base := realSheetTestWorkbook(t, sitCells{"A7": "Category", "B7": "Amount", "A8": "keep", "A9": "hide", "B8": "8", "B9": "9", "E8": "retained"})
+ 	parts := sitParts(t, base)
+ 	const sheetPart = "xl/worksheets/sheet1.xml"
+@@ -51,7 +61,7 @@ func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
+ 		`<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>` +
+ 		`<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+ 		`<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`
+-	base = workbookEdited(t, base, "", map[string]string{
++	return workbookEdited(t, base, "", map[string]string{
+ 		sheetPart:       sheet,
+ 		"xl/styles.xml": styles,
+ 		typesPart: strings.Replace(string(parts[typesPart]), "</Types>",
+@@ -59,14 +69,25 @@ func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
+ 		relsPart: strings.Replace(string(parts[relsPart]), "</Relationships>",
+ 			`<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`, 1),
+ 	})
+-	exerciseHostedGridCraftWrite(t, base, 2, false, true)
+ }
+ 
+-func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear bool) {
++func TestHostedGridcraftMCPFormatOwnerWorkbook(t *testing.T) {
++	path, address := os.Getenv("GRIDCRAFT_FORMAT_PRIVATE_WORKBOOK"), os.Getenv("GRIDCRAFT_FORMAT_TEST_RANGE")
++	if path == "" || address == "" {
++		t.Skip("private workbook and test range were not supplied")
++	}
++	base, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal("could not read the private workbook")
++	}
++	exerciseHostedGridCraftWrite(t, base, 2, false, false, address, false)
++}
++
++func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear bool, formatAddress string, formatWithEditor bool) {
+ 	t.Helper()
+ 	var fullDisk atomic.Bool
+-	if checkStorageRefusal {
+-		// The synthetic transaction must not depend on free space on the CI host.
++	if checkStorageRefusal || formatAddress != "" {
++		// The transaction must not depend on free space on the CI host.
+ 		restoreProbe := storageheadroom.SetUsageForTest(func(string) (diskusage.Stats, error) {
+ 			if fullDisk.Load() {
+ 				return diskusage.Stats{}, nil
+@@ -96,6 +117,11 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
+ 	legacy := newRealSheetEngine(t)
+ 	adapter := NewCraftNativeSheetAgentAdapter(legacy)
+ 	s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
++	if formatAddress != "" {
++		profile := s.m.documents.profiles["gridcraft"]
++		profile.GridCraftMCPFormat = true
++		s.m.documents.profiles["gridcraft"] = profile
++	}
+ 	s.m.config.AgentApply, s.m.config.AgentInspect = adapter.Apply, adapter.Inspect
+ 	human := s.humanSession()
+ 	s.send("Change the attached workbook", true)
+@@ -141,6 +167,9 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
+ 		return envelope.Result, reply.Header.Get("Mcp-Session-Id")
+ 	}
+ 	address := fmt.Sprintf("L!B8:B%d", count+7)
++	if formatAddress != "" {
++		address = formatAddress
++	}
+ 	values := make([][]string, count)
+ 	for i := range values {
+ 		values[i] = []string{fmt.Sprintf(`="Loan_"&E%d`, i+8)}
+@@ -213,6 +242,111 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
+ 		t.Fatal("write admitted without a read receipt", reason)
+ 	}
+ 	receipt := read(5)
++	if formatAddress != "" {
++		if !strings.Contains(string(catalog), `"name":"format_range"`) {
++			t.Fatal("format tool missing from the write catalog")
++		}
++		format := func(id int, token string) (craftNativeChatApplyResult, string) {
++			return receiveTool(id, token, "format_range", map[string]any{
++				"range": address, "bold": true, "italic": true, "fillColor": "#336699", "numberFormat": "0.00",
++			})
++		}
++		if _, reason := format(19, ""); reason != "read_receipt_required" || s.head() != 1 {
++			t.Fatal("format accepted a call without a read receipt")
++		}
++		var editor craftNativeSessionResponse
++		var pending []byte
++		if formatWithEditor {
++			editor = s.realtimeAdmission()
++			// Exercise the CoWrite grant as well as the editor's realtime
++			// authority. The pending buffer still has the pre-agent styles.
++			s.humanLease(human)
++			const worksheet = "xl/worksheets/sheet1.xml"
++			original := string(sitParts(t, base)[worksheet])
++			edited := strings.Replace(original, "<t>retained</t>", "<t>human input</t>", 1)
++			if original == edited {
++				t.Fatal("test pending input was not constructed")
++			}
++			pending = workbookEdited(t, base, "", map[string]string{worksheet: edited})
++		}
++		result, reason := format(20, receipt)
++		if reason != "" || result.Version != 2 || result.ChangedCells != count || !result.Undoable || s.head() != 2 || len(s.opsRows()) != 1 {
++			t.Fatalf("format receipt version=%d cells=%d undoable=%t reason=%q head=%d", result.Version, result.ChangedCells, result.Undoable, reason, s.head())
++		}
++		if again, reason := format(20, receipt); reason != "" || !bytes.Equal(result.Receipt, again.Receipt) || s.head() != 2 {
++			t.Fatal("format did not replay the original receipt")
++		}
++		if _, reason := format(21, receipt); reason != gridCraftMCPStaleVersion || s.head() != 2 {
++			t.Fatal("format accepted a stale read receipt")
++		}
++		formatted := s.stored(2)
++		originalStyles := sitParts(t, base)["xl/styles.xml"]
++		newStyles := sitParts(t, formatted)["xl/styles.xml"]
++		if len(originalStyles) == 0 || bytes.Equal(originalStyles, newStyles) || !bytes.Contains(newStyles, []byte("FF336699")) {
++			t.Fatal("format did not add a solid fill to the styles part")
++		}
++		if formatWithEditor {
++			w := s.humanSaveWith(editor.SessionToken, editor.Generation, "1", pending, "pending-style-save", "",
++				map[string]string{"X-Craft-Touched": `["'L'!E8"]`})
++			var merged craftRealtimeMerged
++			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &merged) != nil ||
++				merged.Kind != "merged" || s.head() != 3 || len(merged.Overlap) != 0 ||
++				len(merged.StyleRanges) != 1 || merged.StyleRanges[0] != (craftSheetRange{Sheet: "L", A1: "B8:B9"}) {
++				t.Fatalf("pending human save after format: status=%d head=%d %s", w.Code, s.head(), w.Body.String())
++			}
++			saved := s.stored(3)
++			parts := sitParts(t, saved)
++			if !bytes.Equal(merged.Bytes, saved) || !bytes.Equal(parts["xl/styles.xml"], newStyles) {
++				t.Fatal("merged version changed the canonical response or the agent's style definitions")
++			}
++			const worksheet = "xl/worksheets/sheet1.xml"
++			indices := regexp.MustCompile(`<c r="B[89]" s="[0-9]+"`)
++			want := indices.FindAll(sitParts(t, formatted)[worksheet], 3)
++			got := indices.FindAll(parts[worksheet], 3)
++			if len(want) != 2 || len(got) != 2 || !bytes.Equal(got[0], want[0]) || !bytes.Equal(got[1], want[1]) {
++				t.Fatal("merged version lost the formatted cell indices")
++			}
++			cold := newRealSheetEngine(t)
++			doc, release, err := cold.Open(t.Context(), saved)
++			if err != nil {
++				t.Fatal("cold reopen failed for the merged version")
++			}
++			defer release()
++			value, err := doc.ReadRange(t.Context(), "'L'!E8", false)
++			if err != nil || len(value.Values) != 1 || len(value.Values[0]) != 1 || value.Values[0][0] != "human input" {
++				t.Fatal("merged version lost the pending human input")
++			}
++			return
++		}
++
++		undo := s.undo(human, s.humanLease(human), result.OperationID)
++		var restored craftUndoReceipt
++		if undo.Code != http.StatusCreated || s.head() != 3 || len(s.opsRows()) != 2 ||
++			json.Unmarshal(undo.Body.Bytes(), &restored) != nil || restored.Restored != int64(count) || restored.Skipped != 0 {
++			t.Fatalf("format Undo status=%d head=%d restored=%d skipped=%d", undo.Code, s.head(), restored.Restored, restored.Skipped)
++		}
++		reverted := s.stored(3)
++		if !bytes.Equal(base, reverted) {
++			t.Fatal("format Undo did not restore the original XLSX bytes")
++		}
++		for i, snapshot := range [][]byte{formatted, reverted} {
++			cold := newRealSheetEngine(t)
++			_, release, err := cold.Open(t.Context(), snapshot)
++			if err != nil {
++				t.Fatalf("cold reopen failed for v%d", i+2)
++			}
++			release()
++		}
++		return
++	}
++
++	if strings.Contains(string(catalog), `"name":"format_range"`) {
++		t.Fatal("format listed for an editor without style adoption")
++	}
++	if _, reason := receiveTool(19, receipt, "format_range", map[string]any{"range": address, "bold": true}); reason != gridCraftMCPCapabilityUnavailable {
++		t.Fatal("format admitted for an editor without style adoption")
++	}
++
+ 	if clear {
+ 		clearRange := func(id int) (craftNativeChatApplyResult, string) {
+ 			return receiveTool(id, receipt, "clear_range", map[string]any{"range": address})
+diff --git a/internal/api/craft_native_profiles.go b/internal/api/craft_native_profiles.go
+index 3070b432d..3ca4aa32a 100644
+--- a/internal/api/craft_native_profiles.go
++++ b/internal/api/craft_native_profiles.go
+@@ -43,6 +43,9 @@ type CraftNativeDocumentProfile struct {
+ 	// Workbook keeps a Sheet as its xlsx or xlsm file (mooring.NativeFormatWorkbook): only with an
+ 	// editor that opens and saves the file itself. Sheet (gridcraft) only.
+ 	Workbook bool
++	// GridCraftMCPFormat admits the exact bundled editor that can adopt
++	// a style change without losing the person's pending inputs.
++	GridCraftMCPFormat bool
+ 	// ChatSheetPreviewOnly is set by the bundled release until its exact editor and engine are qualified for concurrent chat editing.
+ 	ChatSheetPreviewOnly bool
+ }
+diff --git a/internal/api/craft_workbook_realtime.go b/internal/api/craft_workbook_realtime.go
+index ca34b0fbe..b5592d16b 100644
+--- a/internal/api/craft_workbook_realtime.go
++++ b/internal/api/craft_workbook_realtime.go
+@@ -114,7 +114,7 @@ func (d *craftNativeDocumentsHTTP) saveRealtimeWorkbook(ctx context.Context, s *
+ 					return nil, err
+ 				}
+ 			}
+-			candidate, ops, meta.Overlap, meta.AgentRanges, meta.HeadRanges, err = d.mergeRealtimeWorkbook(ctx, s, a, base, baseFile.Content, head.Content, submitted, changed)
++			candidate, ops, err = d.mergeRealtimeWorkbook(ctx, s, a, base, baseFile.Content, head.Content, submitted, changed, &meta)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+@@ -160,20 +160,20 @@ func (d *craftNativeDocumentsHTTP) saveRealtimeWorkbook(ctx context.Context, s *
+ 	return nil, errCraftRealtimeUnproved
+ }
+ 
+-func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s *mooring.NativeStore, a craftRealtimeAttempt, headVersion int64, base, head, submitted []byte, changed []craftRealtimeCell) ([]byte, json.RawMessage, []craftSheetRange, []craftSheetRange, []craftSheetRange, error) {
++func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s *mooring.NativeStore, a craftRealtimeAttempt, headVersion int64, base, head, submitted []byte, changed []craftRealtimeCell, meta *craftRealtimeAttemptMetadata) ([]byte, json.RawMessage, error) {
+ 	entry := a.entry
+ 	db := d.human.pages.db
+ 	var agent string
+ 	if err := db.QueryRowContext(ctx, `SELECT agent_id FROM chats WHERE id=? AND workspace_id=? AND created_by=? AND visibility='private'`, entry.chatID, entry.scope.WorkspaceID, entry.source.UserID).Scan(&agent); err != nil {
+-		return nil, nil, nil, nil, nil, errCraftRealtimeUnproved
++		return nil, nil, errCraftRealtimeUnproved
+ 	}
+ 	history, err := craftReadRealtimeChanges(ctx, db, entry.scope, entry.source.UserID, agent, entry.chatID, s.EnginePin(), a.base, headVersion)
+ 	if err != nil {
+-		return nil, nil, nil, nil, nil, err
++		return nil, nil, err
+ 	}
+-	effects, err := craftProveRealtimeHistory(ctx, s, entry.scope, history.versions, headVersion, base, head)
++	effects, styleRanges, err := craftProveRealtimeHistory(ctx, s, entry.scope, history.versions, headVersion, base, head)
+ 	if err != nil {
+-		return nil, nil, nil, nil, nil, err
++		return nil, nil, err
+ 	}
+ 	agentCells, headCells := make([]craftRealtimeCell, 0), make([]craftRealtimeCell, 0)
+ 	for cell, effect := range effects {
+@@ -185,11 +185,11 @@ func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s
+ 	}
+ 	agentRanges, err := craftCompactSheetRanges(craftRealtimeRowRanges(agentCells))
+ 	if err != nil {
+-		return nil, nil, nil, nil, nil, err
++		return nil, nil, err
+ 	}
+ 	headRanges, err := craftCompactSheetRanges(craftRealtimeRowRanges(headCells))
+ 	if err != nil {
+-		return nil, nil, nil, nil, nil, err
++		return nil, nil, err
+ 	}
+ 	kept, overlapCells := make([]craftRealtimeCell, 0, len(changed)), make([]craftRealtimeCell, 0)
+ 	for _, cell := range changed {
+@@ -199,19 +199,20 @@ func (d *craftNativeDocumentsHTTP) mergeRealtimeWorkbook(ctx context.Context, s
+ 			continue
+ 		}
+ 		if effect.base != effect.head {
+-			return nil, nil, nil, nil, nil, errCraftRealtimeUnproved
++			return nil, nil, errCraftRealtimeUnproved
+ 		}
+ 		kept = append(kept, cell)
+ 	}
+ 	overlap, err := craftCompactSheetRanges(craftRealtimeRowRanges(overlapCells))
+ 	if err != nil {
+-		return nil, nil, nil, nil, nil, err
++		return nil, nil, err
+ 	}
+ 	profile, ok := d.profile(entry.application)
+ 	agents := d.human.agents
+ 	if !ok || agents == nil || agents.config.AgentApply == nil || agents.config.AgentInspect == nil {
+-		return nil, nil, nil, nil, nil, errCraftRealtimeUnproved
++		return nil, nil, errCraftRealtimeUnproved
+ 	}
+ 	candidate, err := craftRealtimeReplay(ctx, agents, profile, head, submitted, kept)
+-	return candidate, craftRealtimeOps(kept), overlap, agentRanges, headRanges, err
++	meta.Overlap, meta.AgentRanges, meta.HeadRanges, meta.StyleRanges = overlap, agentRanges, headRanges, styleRanges
++	return candidate, craftRealtimeOps(kept), err
+ }
+diff --git a/internal/api/craft_workbook_realtime_attempt.go b/internal/api/craft_workbook_realtime_attempt.go
+index 6f270dcda..d18acc9c0 100644
+--- a/internal/api/craft_workbook_realtime_attempt.go
++++ b/internal/api/craft_workbook_realtime_attempt.go
+@@ -30,6 +30,7 @@ type craftRealtimeMerged struct {
+ 	Overlap         []craftSheetRange        `json:"overlap"`
+ 	AgentRanges     []craftSheetRange        `json:"agent_ranges"`
+ 	HeadRanges      []craftSheetRange        `json:"head_ranges"`
++	StyleRanges     []craftSheetRange        `json:"style_ranges,omitempty"`
+ }
+ 
+ type craftRealtimeAttemptMetadata struct {
+@@ -38,6 +39,7 @@ type craftRealtimeAttemptMetadata struct {
+ 	Overlap     []craftSheetRange `json:"overlap"`
+ 	AgentRanges []craftSheetRange `json:"agent_ranges"`
+ 	HeadRanges  []craftSheetRange `json:"head_ranges"`
++	StyleRanges []craftSheetRange `json:"style_ranges,omitempty"`
+ }
+ 
+ // Both publication branches and reconciliation check the same wire limits.
+@@ -46,13 +48,13 @@ func (m craftRealtimeAttemptMetadata) validate(candidate []byte) error {
+ 		return artifacts.ErrVersionQuota
+ 	}
+ 	if m.Merged {
+-		for _, ranges := range [][]craftSheetRange{m.Overlap, m.AgentRanges, m.HeadRanges} {
++		if m.Overlap == nil || m.AgentRanges == nil || m.HeadRanges == nil {
++			return errCraftRealtimeUnproved
++		}
++		for _, ranges := range [][]craftSheetRange{m.Overlap, m.AgentRanges, m.HeadRanges, m.StyleRanges} {
+ 			if len(ranges) > craftRealtimeRangeLimit {
+ 				return errCraftRealtimeTooManyRanges
+ 			}
+-			if ranges == nil {
+-				return errCraftRealtimeUnproved
+-			}
+ 			for _, r := range ranges {
+ 				if _, ok := craftWireSheetRange(r); !ok {
+ 					return errCraftRealtimeUnproved
+@@ -216,6 +218,6 @@ func (a craftRealtimeAttempt) response(receipt mooring.NativeSaveReceipt, bytes
+ 	}
+ 	return craftRealtimeMerged{
+ 		Kind: "merged", Submitted: a.submitted, Receipt: result, HeadContentHash: receipt.ContentHash,
+-		Bytes: bytes, Overlap: meta.Overlap, AgentRanges: meta.AgentRanges, HeadRanges: meta.HeadRanges,
++		Bytes: bytes, Overlap: meta.Overlap, AgentRanges: meta.AgentRanges, HeadRanges: meta.HeadRanges, StyleRanges: meta.StyleRanges,
+ 	}
+ }
+diff --git a/internal/api/craft_workbook_realtime_history.go b/internal/api/craft_workbook_realtime_history.go
+index 1d2788320..3b4a1e418 100644
+--- a/internal/api/craft_workbook_realtime_history.go
++++ b/internal/api/craft_workbook_realtime_history.go
+@@ -1,6 +1,7 @@
+ package api
+ 
+ import (
++	"bytes"
+ 	"context"
+ 
+ 	"github.com/crewship-ai/crewship/internal/craftsession"
+@@ -21,35 +22,46 @@ func (e craftRealtimeEffect) effectiveAgent() bool { return e.lastAgent && e.bas
+ // Inspect each authenticated journal step against the two immutable versions.
+ // Declared ranges bound the proof but never masquerade as actual edits. Keep
+ // the first and last raw inputs plus the last actor with a real effect.
+-func craftProveRealtimeHistory(ctx context.Context, s *mooring.NativeStore, scope mooring.EditLeaseScope, steps []craftRealtimeVersion, headVersion int64, base, head []byte) (map[craftRealtimeCell]craftRealtimeEffect, error) {
++func craftProveRealtimeHistory(ctx context.Context, s *mooring.NativeStore, scope mooring.EditLeaseScope, steps []craftRealtimeVersion, headVersion int64, base, head []byte) (map[craftRealtimeCell]craftRealtimeEffect, []craftSheetRange, error) {
+ 	effects := make(map[craftRealtimeCell]craftRealtimeEffect)
++	var styleRanges []craftSheetRange
+ 	before := base
+ 	for _, entry := range steps {
+ 		if err := ctx.Err(); err != nil {
+-			return nil, err
++			return nil, nil, err
+ 		}
+ 		after := head
+ 		if entry.version != headVersion {
+ 			m, _, err := s.ReadVersion(ctx, scope, entry.version)
+ 			if err != nil {
+-				return nil, errCraftRealtimeUnproved
++				return nil, nil, errCraftRealtimeUnproved
+ 			}
+ 			file, err := s.DocumentFile(m)
+ 			if err != nil {
+-				return nil, errCraftRealtimeUnproved
++				return nil, nil, errCraftRealtimeUnproved
+ 			}
+ 			after = file.Content
+ 		}
++		if f := entry.format; f != nil {
++			expected, changed, err := writeGridCraftFormatPackage(ctx, before, f.sheet, f.area, f.format)
++			r, ok := craftSheetPresenceRange(f.sheet, f.address)
++			if err != nil || !ok || changed == 0 || !bytes.Equal(expected, after) {
++				return nil, nil, errCraftRealtimeUnproved
++			}
++			styleRanges = append(styleRanges, r)
++			before = after
++			continue
++		}
+ 		if lost := craftWorkbookPartsLost(ctx, before, after, entry.edits); lost != nil {
+-			return nil, &craftsession.FidelityLossError{Parts: lost}
++			return nil, nil, &craftsession.FidelityLossError{Parts: lost}
+ 		}
+ 		old, err := craftRealtimeInputs(before, entry.edits, craftRealtimeHistoryCellLimit)
+ 		if err != nil {
+-			return nil, err
++			return nil, nil, err
+ 		}
+ 		newer, err := craftRealtimeInputs(after, entry.edits, craftRealtimeHistoryCellLimit)
+ 		if err != nil {
+-			return nil, err
++			return nil, nil, err
+ 		}
+ 		remember := func(cell craftRealtimeCell, from, to [32]byte) {
+ 			if from == to {
+@@ -70,9 +82,10 @@ func craftProveRealtimeHistory(ctx context.Context, s *mooring.NativeStore, scop
+ 			remember(cell, value, [32]byte{})
+ 		}
+ 		if len(effects) > craftRealtimeHistoryCellLimit {
+-			return nil, errCraftRealtimeUnproved
++			return nil, nil, errCraftRealtimeUnproved
+ 		}
+ 		before = after
+ 	}
+-	return effects, nil
++	styleRanges, err := craftCompactSheetRanges(styleRanges)
++	return effects, styleRanges, err
+ }
+diff --git a/internal/api/craft_workbook_realtime_merge.go b/internal/api/craft_workbook_realtime_merge.go
+index d5cc458f0..746fff137 100644
+--- a/internal/api/craft_workbook_realtime_merge.go
++++ b/internal/api/craft_workbook_realtime_merge.go
+@@ -126,6 +126,7 @@ type craftRealtimeVersion struct {
+ 	version int64
+ 	agent   bool
+ 	edits   craftWorkbookEdits
++	format  *gridCraftFormatPlan
+ }
+ 
+ type craftRealtimeChanges struct {
+@@ -157,14 +158,20 @@ func craftReadRealtimeChanges(ctx context.Context, db *sql.DB, scope mooring.Edi
+ 		next = version
+ 		entry := craftRealtimeVersion{version: version, agent: kind == "agent"}
+ 		if entry.agent {
+-			if actor != agent || run == "" || !replayable {
++			if actor != agent || run == "" {
+ 				return out, errCraftRealtimeUnproved
+ 			}
++			if !replayable {
++				entry.format = gridCraftVersionFormat(ops)
++				if entry.format == nil {
++					return out, errCraftRealtimeUnproved
++				}
++			}
+ 			out.hasAgent = true
+ 		} else if kind != "human" || actor != user || run != "" {
+ 			return out, errCraftRealtimeUnproved
+ 		}
+-		if ops != "[]" || entry.agent {
++		if entry.format == nil && (ops != "[]" || entry.agent) {
+ 			reads, ok := craftUndoReads(json.RawMessage(ops))
+ 			if !ok {
+ 				return out, errCraftRealtimeUnproved
+diff --git a/internal/api/craft_workbook_undo.go b/internal/api/craft_workbook_undo.go
+index 69e3ee9c2..a2c1261ef 100644
+--- a/internal/api/craft_workbook_undo.go
++++ b/internal/api/craft_workbook_undo.go
+@@ -477,6 +477,8 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
+ 		return
+ 	}
+ 	rawOps, rawInverse := json.RawMessage(ops), json.RawMessage(inverse)
++	var formatUndo gridCraftFormatUndo
++	exactFormat := json.Unmarshal(rawInverse, &formatUndo) == nil && formatUndo.Kind == gridCraftExactFormatInverse
+ 	legacyInverse := strings.HasPrefix(strings.TrimSpace(inverse), "[")
+ 	state, err := s.Read(ctx, scope)
+ 	if err != nil {
+@@ -495,7 +497,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
+ 		hosted = agents.config.GridCraftMCPReader(profile)
+ 	}
+ 	var prepared *craftHostedUndo
+-	if hosted != nil && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {
++	if hosted != nil && !exactFormat && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {
+ 		key := craftsession.HostedWorkbookKey{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: agentVersion, EnginePin: s.EnginePin()}
+ 		prepared, err = prepareHostedWorkbookUndo(ctx, hosted, key, profile, f.Content, rawOps, rawInverse)
+ 		if errors.Is(err, craftsession.ErrBusy) {
+@@ -510,7 +512,23 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
+ 	var candidate []byte
+ 	var commands []json.RawMessage
+ 	var restored, skipped int
+-	if prepared != nil {
++	if exactFormat {
++		if formatUndo.Cells < 1 || formatUndo.Cells > gridCraftFormatCellLimit || state.LatestVersion != agentVersion {
++			replyCode(w, 409, "not_undoable", "formatting can only be undone while that version is current")
++			return
++		}
++		original, _, err := s.ReadVersion(ctx, scope, baseVersion)
++		if err != nil {
++			craftNativeDocumentError(w, err)
++			return
++		}
++		file, err := s.DocumentFile(original)
++		if err != nil {
++			craftNativeDocumentError(w, err)
++			return
++		}
++		candidate, restored = file.Content, formatUndo.Cells
++	} else if prepared != nil {
+ 		candidate, commands, restored, skipped = prepared.candidate, prepared.commands, prepared.restored, prepared.skipped
+ 	} else {
+ 		if hosted != nil {
+@@ -604,7 +622,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
+ 			scope.WorkspaceID, scope.ArtifactID, operation, version, skipped, restored, user, tsformat.Format(time.Now().UTC()))
+ 		return err
+ 	}
+-	if len(commands) == 0 {
++	if len(commands) == 0 && !exactFormat {
+ 		if realtime {
+ 			err = s.WithConcurrentWorkbookAuthority(ctx, lease, func(tx *sql.Tx) error {
+ 				var head int64
+@@ -643,12 +661,17 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
+ 				return err
+ 			}
+ 		}
++		calculation := "calculated"
++		if exactFormat {
++			calculation = "saved"
++			undoOps = json.RawMessage("[]")
++		}
+ 		// The editor holding the lease replays the undo like an agent change: the commands it sent
+ 		// to the engine, in the editor's execute names. No inverse: an undo is not undone again.
+ 		var name string
+ 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(full_name,'') FROM users WHERE id=?`, user).Scan(&name)
+ 		if err := recordCraftVersionOps(ctx, tx, craftVersionOps{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: rc.Version, BaseVersion: state.LatestVersion,
+-			ActorKind: "human", ActorID: user, ActorName: name, ChatID: entry.chatID, OperationID: "undo:" + operation, EnginePin: s.EnginePin(), Calculate: "calculated", Replayable: replayable, Ops: undoOps}); err != nil {
++			ActorKind: "human", ActorID: user, ActorName: name, ChatID: entry.chatID, OperationID: "undo:" + operation, EnginePin: s.EnginePin(), Calculate: calculation, Replayable: replayable, Ops: undoOps}); err != nil {
+ 			return err
+ 		}
+ 		return recordUndo(ctx, tx, rc.Version)
+@@ -706,7 +729,11 @@ func craftUndoTouchedSince(ctx context.Context, db *sql.DB, scope mooring.EditLe
+ 			t.all = true
+ 		}
+ 		next = v
+-		t.add(json.RawMessage(ops.String))
++		// Formatting leaves raw inputs alone. Their Undo can preserve the
++		// current styles while restoring the typed contents.
++		if gridCraftVersionFormat(ops.String) == nil {
++			t.add(json.RawMessage(ops.String))
++		}
+ 	}
+ 	if requireComplete && next != head {
+ 		t.all = true
+diff --git a/internal/server/craft_apps.go b/internal/server/craft_apps.go
+index 3255da1f4..03ad59c15 100644
+--- a/internal/server/craft_apps.go
++++ b/internal/server/craft_apps.go
+@@ -302,12 +302,19 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
+ 	}
+ 	return goapi.CraftNativeDocumentProfile{Application: c.Application, EngineRevision: c.EngineRevision, EngineBuild: build, Engine: engine,
+ 		CLISHA256: c.Engine.SHA256, EditorBundle: c.Editor.Digest, EditorURL: editor.IndexURL(c.Editor.Digest), EngineModule: &goapi.EngineModuleSource{Load: inst.EngineLoader()}, CompatEditors: craftCompatEditors[c.Application], Bundled: true,
+-		Workbook: workbook, ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
++		Workbook: workbook, GridCraftMCPFormat: craftHostedGridCraftFormatPin(c), ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
+ }
+ 
+ const hostedGridCraftEngineSHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb67683fe8eaf1f2697ba7d4"
+ 
+ const hostedGridCraftClearEngineSHA256 = "c83efc475f252ad63b83ad3765fc3da40df31792d6682167aebf819e280c8451"
++const hostedGridCraftFormatEngineSHA256 = "817893be210cfe89f7573f989c5eb8ac88285a66e3b2b422de6e019418c0a5c4"
++const hostedGridCraftFormatEditorSHA256 = "626c89f29f5ad71a57112cfb9da8b90aee2653cdc91eacfe9d1c31771d0c5c33"
++
++func craftHostedGridCraftFormatPin(c craftassets.Component) bool {
++	return c.Application == craftapps.Sheet && c.DocumentFormat == craftassets.DocumentFormatWorkbook &&
++		c.Engine.SHA256 == hostedGridCraftFormatEngineSHA256 && c.Editor.Digest == hostedGridCraftFormatEditorSHA256
++}
+ 
+ // Only the editor and engine built with head-ranges-v1 may enable
+ // its write path. Another workbook package can still serve a preview.
+@@ -322,6 +329,8 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
+ 		return c.Editor.Digest == "e11f45e9f2ff64f656f74448fc3a5a6971c289a38d0d5dc6487b86fca8a2f42d"
+ 	case hostedGridCraftClearEngineSHA256:
+ 		return c.Editor.Digest == "1776c7506c2f9b155296637d839dd3f198bc8b4a35267f7466ff5c0d0cb84e16"
++	case hostedGridCraftFormatEngineSHA256:
++		return craftHostedGridCraftFormatPin(c)
+ 	default:
+ 		return false
+ 	}
+diff --git a/internal/server/craft_apps_realtime_test.go b/internal/server/craft_apps_realtime_test.go
+index 5e7958924..0673ae004 100644
+--- a/internal/server/craft_apps_realtime_test.go
++++ b/internal/server/craft_apps_realtime_test.go
+@@ -28,6 +28,14 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
+ 	if !craftRealtimeChatSheetPin(clear) {
+ 		t.Fatal("the hosted clear_range pair should be admitted")
+ 	}
++	format := clear
++	format.Engine.SHA256 = "817893be210cfe89f7573f989c5eb8ac88285a66e3b2b422de6e019418c0a5c4"
++	format.Editor.Digest = "626c89f29f5ad71a57112cfb9da8b90aee2653cdc91eacfe9d1c31771d0c5c33"
++	if !craftRealtimeChatSheetPin(format) || !craftHostedGridCraftFormatPin(format) || craftHostedGridCraftFormatPin(clear) {
++		t.Fatal("only the exact editor and WASI pair should enable hosted formatting")
++	}
++	formatEngine, formatEditor := format, format
++	formatEngine.Editor, formatEditor.Engine = clear.Editor, clear.Engine
+ 	clearEngine, clearEditor := clear, clear
+ 	clearEngine.Editor, clearEditor.Engine = hosted.Editor, hosted.Engine
+ 	pilotEngine, hostedEngine := pilot, hosted
+@@ -46,9 +54,11 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
+ 		"hosted engine with pilot editor":     hostedEngine,
+ 		"clear engine with previous editor":   clearEngine,
+ 		"previous engine with clear editor":   clearEditor,
++		"format engine with clear editor":     formatEngine,
++		"clear engine with format editor":     formatEditor,
+ 	} {
+ 		t.Run(name, func(t *testing.T) {
+-			if craftRealtimeChatSheetPin(component) {
++			if craftRealtimeChatSheetPin(component) || craftHostedGridCraftFormatPin(component) {
+ 				t.Fatal("an unmatched package was admitted to realtime editing")
+ 			}
+ 		})
+diff --git a/internal/server/craft_native_sheet_engine.go b/internal/server/craft_native_sheet_engine.go
+index 54df2d753..02691b39b 100644
+--- a/internal/server/craft_native_sheet_engine.go
++++ b/internal/server/craft_native_sheet_engine.go
+@@ -34,7 +34,7 @@ func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craft
+ func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
+ 	engine := profile.CLISHA256
+ 	if profile.Application != "gridcraft" || !profile.Workbook ||
+-		(engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256) {
++		(engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256 && engine != hostedGridCraftFormatEngineSHA256) {
+ 		return nil
+ 	}
+ 	return s.managerMode(profile, true)
+diff --git a/internal/skills/bundled/crewship/crewship-excel/SKILL.md b/internal/skills/bundled/crewship/crewship-excel/SKILL.md
+index 1221d50b1..0af313182 100644
+--- a/internal/skills/bundled/crewship/crewship-excel/SKILL.md
++++ b/internal/skills/bundled/crewship/crewship-excel/SKILL.md
+@@ -21,7 +21,9 @@ If the person authorized a change and GridCraft offers `write_range`,
+ send one bounded write for the range you read. A string beginning with
+ `=` is a formula. Preserve its references and alter only the requested
+ part. Never replace a formula with its cached or displayed text. Use
+-`set_cell` for an authorized single-cell edit when offered. Use `clear_range` to clear contents while keeping cell formatting.
++`set_cell` for an authorized single-cell edit when offered. Use `clear_range` to clear contents
++while keeping cell formatting. When offered, use `format_range` on existing
++cells for a built-in number format, bold, italic, or a solid fill.
+ 
+ If GridCraft offers only reads, report that limitation for edit requests.
+ If native GridCraft is absent and this run offers `craft_sheet_*` for the
+diff --git a/lib/mooring/gridcraft-port.test.ts b/lib/mooring/gridcraft-port.test.ts
+index 5a3b289fe..2c47e6193 100644
+--- a/lib/mooring/gridcraft-port.test.ts
++++ b/lib/mooring/gridcraft-port.test.ts
+@@ -345,10 +345,10 @@ it("updates a merged capture only through a correlated adoption and replays agen
+         generation: "1", sessionId: "session", editorRevision: "doc-1:4", baseVersion: "2", version: "3",
+         contentHash, candidateHash: contentHash, durability: "node" as const, issuedBy: "crewship" as const, phase: "committed" as const,
+       },
+-      contentHash, bytes: new Uint8Array(workbook()), agentRanges: [{ sheet: "L", a1: "B3:B5" }], headRanges: [{ sheet: "L", a1: "C2" }], overlap: [],
++      contentHash, bytes: new Uint8Array(workbook()), agentRanges: [{ sheet: "L", a1: "B3:B5" }], headRanges: [{ sheet: "L", a1: "C2" }], styleRanges: [{ sheet: "L", a1: "D8" }], overlap: [],
+     }
+     const adoption = r.adapter.adoptMerged(merged, capture.requestId, signal())
+-    expect(latest(r)).toMatchObject({ type: "gridcraft:adopt-merged", document: "doc-1", captureId: capture.requestId, captureRevision: "4", version: "3", agentRanges: merged.agentRanges, headRanges: merged.headRanges })
++    expect(latest(r)).toMatchObject({ type: "gridcraft:adopt-merged", document: "doc-1", captureId: capture.requestId, captureRevision: "4", version: "3", agentRanges: merged.agentRanges, headRanges: merged.headRanges, styleRanges: merged.styleRanges })
+     r.receive({ type: "gridcraft:merged-adopted", requestId: latest(r).requestId, document: "doc-1", captureId: capture.requestId, revision: "6", savedRevision: "saved-5", version: "3", dirty: true })
+     await expect(adoption).resolves.toEqual({ revision: "doc-1:6", savedRevision: "doc-1:saved-5", dirty: true })
+     expect(r.adapter.ack(capture.requestId, "3")).toBe(false)
+diff --git a/lib/mooring/gridcraft-port.ts b/lib/mooring/gridcraft-port.ts
+index fd70336c1..7a69822d5 100644
+--- a/lib/mooring/gridcraft-port.ts
++++ b/lib/mooring/gridcraft-port.ts
+@@ -377,6 +377,7 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
+       return await rpc("adopt", {
+         type: "gridcraft:adopt-merged", captureId, document: file.document, captureRevision: file.revision,
+         version: save.receipt.version, contentHash: save.contentHash, bytes, agentRanges: save.agentRanges, headRanges: save.headRanges,
++        ...(save.styleRanges?.length ? { styleRanges: save.styleRanges } : {}),
+       }, signal, timeoutMs, [bytes]) as SheetMergedAdopted
+     },
+     setPresence(actors, reducedMotion, truncated) {
+diff --git a/lib/mooring/sheet-realtime.test.ts b/lib/mooring/sheet-realtime.test.ts
+index d11ee2cd3..40d1c0976 100644
+--- a/lib/mooring/sheet-realtime.test.ts
++++ b/lib/mooring/sheet-realtime.test.ts
+@@ -32,6 +32,9 @@ it("binds the merged reply to the original attempt and verifies the canonical by
+   const { head_ranges: _head, ...legacy } = value
+   expect(await readMergedSheetSave(legacy, submitted)).toBeUndefined()
+   expect((await readMergedSheetSave({ ...value, head_ranges: [] }, submitted))?.headRanges).toEqual([])
++  const styles = [{ sheet: "Data", a1: "E2" }]
++  expect((await readMergedSheetSave({ ...value, style_ranges: styles }, submitted))?.styleRanges).toEqual(styles)
++  expect(await readMergedSheetSave({ ...value, style_ranges: [{ sheet: "Data", a1: "invalid" }] }, submitted)).toBeUndefined()
+   expect(await readMergedSheetSave(value, submitted)).toMatchObject({ bytes: Uint8Array.of(80, 75, 4), agentRanges: [{ sheet: "Other", a1: "B2" }] })
+   expect(await readMergedSheetSave(value, { ...submitted, attemptId: "another-attempt" })).toBeUndefined()
+   expect(await readMergedSheetSave({ ...value, bytes: "AAAA" }, submitted)).toBeUndefined()
+diff --git a/lib/mooring/sheet-realtime.ts b/lib/mooring/sheet-realtime.ts
+index 43a4f5581..02e749cd2 100644
+--- a/lib/mooring/sheet-realtime.ts
++++ b/lib/mooring/sheet-realtime.ts
+@@ -50,7 +50,7 @@ export function readSheetPresence(value: unknown): { phase: "started" | "updated
+   return { phase, ...(kind ? { kind } : {}), ...(truncated === true ? { truncated } : {}), presence: { actorId: value.agent.id, label: value.agent.name, activityId: value.op_id, ranges, ttlMs: ttl } }
+ }
+ 
+-export type MergedSheetSave = { receipt: NativeSaveReceipt; contentHash: string; bytes: Uint8Array; agentRanges: SheetRange[]; headRanges: SheetRange[]; overlap: SheetRange[] }
++export type MergedSheetSave = { receipt: NativeSaveReceipt; contentHash: string; bytes: Uint8Array; agentRanges: SheetRange[]; headRanges: SheetRange[]; styleRanges?: SheetRange[]; overlap: SheetRange[] }
+ 
+ export async function readMergedSheetSave(raw: unknown, submitted: NativeSaveRequest): Promise<MergedSheetSave | undefined> {
+   if (submitted.applicationId !== "gridcraft" || !sheetRecord(raw) || raw.kind !== "merged" || !sheetRecord(raw.submitted) || !sheetRecord(raw.receipt)) return
+@@ -69,7 +69,8 @@ export async function readMergedSheetSave(raw: unknown, submitted: NativeSaveReq
+   const agentRanges = sheetRanges(raw.agent_ranges, SHEET_MERGE_RANGE_LIMIT)
+   const overlap = sheetRanges(raw.overlap, SHEET_MERGE_RANGE_LIMIT)
+   const headRanges = sheetRanges(raw.head_ranges, SHEET_MERGE_RANGE_LIMIT)
+-  if (!agentRanges || !headRanges || !overlap || typeof raw.bytes !== "string" || raw.bytes.length > Math.ceil(MAX_WORKBOOK_BYTES / 3) * 4) return
++  const styleRanges = raw.style_ranges === undefined ? [] : sheetRanges(raw.style_ranges, SHEET_MERGE_RANGE_LIMIT)
++  if (!agentRanges || !headRanges || !overlap || !styleRanges || typeof raw.bytes !== "string" || raw.bytes.length > Math.ceil(MAX_WORKBOOK_BYTES / 3) * 4) return
+   try {
+     const decoded = atob(raw.bytes)
+     if (!decoded.length || decoded.length > MAX_WORKBOOK_BYTES) return
+@@ -77,6 +78,6 @@ export async function readMergedSheetSave(raw: unknown, submitted: NativeSaveReq
+     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+     const actual = "sha256:" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
+     if (actual !== contentHash) return
+-    return { receipt: receipt as unknown as NativeSaveReceipt, contentHash, bytes, agentRanges, headRanges, overlap }
++    return { receipt: receipt as unknown as NativeSaveReceipt, contentHash, bytes, agentRanges, headRanges, overlap, ...(styleRanges.length ? { styleRanges } : {}) }
+   } catch { return }
+ }
+diff --git a/tools/craft-components/catalog.txt b/tools/craft-components/catalog.txt
+index 482ddf9d1..bbd43552c 100644
+--- a/tools/craft-components/catalog.txt
++++ b/tools/craft-components/catalog.txt
+@@ -1 +1 @@
+-gridcraft=0.19.1+97f2754c1ddf=43ba2dd87f98ffeaf80b9074d4dd1b53f75ae3d4e6bc057becf4d550026e51a6,wordcraft=0.18.1+5796c665b9fe=a8d3fbb8646dcf4360cdbac46329f392cc1456fe917aea8cf5f188d33881b7ac
++gridcraft=0.19.1+97f2754c1ddf=410df3fc5b762ded24a47ddc07d44f81c129ade530e25164d7a03fb0258fa5e8,wordcraft=0.18.1+5796c665b9fe=a8d3fbb8646dcf4360cdbac46329f392cc1456fe917aea8cf5f188d33881b7ac
+diff --git a/tools/craft-components/components.json b/tools/craft-components/components.json
+index a4f51f281..de0d81321 100644
+--- a/tools/craft-components/components.json
++++ b/tools/craft-components/components.json
+@@ -24,7 +24,7 @@
+       "commit": "97f2754c1ddf4caddff865015563d7f342b34c52",
+       "patch": "patches/gridcraft-wasi.patch",
+       "document_format": "workbook",
+-      "patch_sha256": "f0458573096fee1b6045ecee6fd4e36ee818601b88bc09a2d2ea20edb9d5b858",
++      "patch_sha256": "7267d1fda2ec849e480c8deca051df402073b826b13e1d3e143d6e687656dfd3",
+       "cli_package": "gridcraft-cli",
+       "web_package": "gridcraft-web",
+       "license": {"name": "GridCraft", "spdx": "MIT OR Apache-2.0"},
+diff --git a/tools/craft-components/patches/gridcraft-wasi.patch b/tools/craft-components/patches/gridcraft-wasi.patch
+index fbc28d788..4da8f3590 100644
+--- a/tools/craft-components/patches/gridcraft-wasi.patch
++++ b/tools/craft-components/patches/gridcraft-wasi.patch
+@@ -2612,7 +2612,7 @@ index 00000000..55f4931c
+ +}
+ diff --git a/apps/gridcraft-web/src/port_host.rs b/apps/gridcraft-web/src/port_host.rs
+ new file mode 100644
+-index 00000000..5edac9ef
++index 0000000..a61a30a
+ --- /dev/null
+ +++ b/apps/gridcraft-web/src/port_host.rs
+ @@ -0,0 +1,401 @@
+@@ -2636,7 +2636,7 @@ index 00000000..5edac9ef
+ +//!   `executed`. For `keep:"agent"`, `captureRevision` is an optional decimal live revision from
+ +//!   the archived save. A changed live revision returns `stale_revision` without replay.
+ +//! - `adopt-merged {requestId, captureId, document, captureRevision, version, contentHash, bytes,
+-+//!   agentRanges, headRanges}` answers `merged-adopted`. Both range lists are required.
+++//!   agentRanges, headRanges, styleRanges?}` answers `merged-adopted`. Style ranges are optional.
+ +//! - `presence {document, actors, reducedMotion, truncated?}` paints an advisory snapshot.
+ +//!   `truncated` may be set when the host sends a subset of the activity ranges.
+ +//! - `changed {document, revision, dirty}`, `dirty {dirty}`, `closed {}`, `edit-attempt`,
+@@ -2965,7 +2965,7 @@ index 00000000..5edac9ef
+ +        let limit = match key.as_str() {
+ +            "actors" => port_protocol::MAX_ACTORS,
+ +            "ranges" => port_protocol::MAX_ACTOR_RANGES,
+-+            "agentRanges" | "headRanges" => port_protocol::MAX_MERGE_RANGES,
+++            "agentRanges" | "headRanges" | "styleRanges" => port_protocol::MAX_MERGE_RANGES,
+ +            _ => 0,
+ +        };
+ +        Some((key, read_field(&value, depth + 1, limit)))
+@@ -3019,10 +3019,10 @@ index 00000000..5edac9ef
+ +}
+ diff --git a/apps/gridcraft-web/src/port_protocol.rs b/apps/gridcraft-web/src/port_protocol.rs
+ new file mode 100644
+-index 00000000..76e48a04
++index 0000000..8298f22
+ --- /dev/null
+ +++ b/apps/gridcraft-web/src/port_protocol.rs
+-@@ -0,0 +1,698 @@
++@@ -0,0 +1,702 @@
+ +//! Mooring protocol 2 on the private port: the exact shape of every message a host sends,
+ +//! checked before anything acts on it, and the editor's ledger of saves awaiting the host.
+ +//!
+@@ -3062,7 +3062,7 @@ index 00000000..76e48a04
+ +pub enum Inbound {
+ +    AdoptMerged {
+ +        request_id: String, capture_id: String, document: String, capture_revision: String,
+-+        version: String, content_hash: String, bytes: usize, agent_ranges: Vec<SheetRange>, head_ranges: Vec<SheetRange>,
+++        version: String, content_hash: String, bytes: usize, agent_ranges: Vec<SheetRange>, head_ranges: Vec<SheetRange>, style_ranges: Vec<SheetRange>,
+ +    },
+ +    ExecuteAgent { request_id: String, commands: String, base_revision: String, capture_revision: Option<u64> },
+ +    Presence { document: String, actors: Vec<PresenceActor>, reduced_motion: bool },
+@@ -3112,7 +3112,7 @@ index 00000000..76e48a04
+ +        "gridcraft:adopt-merged" => &[
+ +            ("requestId", Str, true), ("captureId", Str, true), ("document", Str, true),
+ +            ("captureRevision", Str, true), ("version", Version, true), ("contentHash", Str, true),
+-+            ("bytes", Bytes, true), ("agentRanges", List, true), ("headRanges", List, true),
+++            ("bytes", Bytes, true), ("agentRanges", List, true), ("headRanges", List, true), ("styleRanges", List, false),
+ +        ],
+ +        "gridcraft:presence" => &[
+ +            ("document", Str, true), ("actors", List, true), ("reducedMotion", Bool, true), ("truncated", Bool, false),
+@@ -3195,8 +3195,12 @@ index 00000000..76e48a04
+ +            }
+ +            let agent_ranges = get("agentRanges").and_then(|ranges| parse_ranges(ranges, MAX_MERGE_RANGES)).ok_or("adopt-merged: invalid agent ranges.")?;
+ +            let head_ranges = get("headRanges").and_then(|ranges| parse_ranges(ranges, MAX_MERGE_RANGES)).ok_or("adopt-merged: invalid head ranges.")?;
+++            let style_ranges = match get("styleRanges") {
+++                Some(ranges) => parse_ranges(ranges, MAX_MERGE_RANGES).ok_or("adopt-merged: invalid style ranges.")?,
+++                None => Vec::new(),
+++            };
+ +            Inbound::AdoptMerged {
+-+                request_id, capture_id, document, capture_revision, version, content_hash, bytes: *bytes, agent_ranges, head_ranges,
+++                request_id, capture_id, document, capture_revision, version, content_hash, bytes: *bytes, agent_ranges, head_ranges, style_ranges,
+ +            }
+ +        }
+ +        "gridcraft:open" => {
+@@ -3723,10 +3727,10 @@ index 00000000..76e48a04
+ +}
+ diff --git a/apps/gridcraft-web/src/port_session.rs b/apps/gridcraft-web/src/port_session.rs
+ new file mode 100644
+-index 00000000..a4425414
++index 0000000..761d8d7
+ --- /dev/null
+ +++ b/apps/gridcraft-web/src/port_session.rs
+-@@ -0,0 +1,1384 @@
++@@ -0,0 +1,1425 @@
+ +//! The editor's side of mooring protocol 2 on the private port, apart from JavaScript: what
+ +//! each host message does to the app and what the editor answers. `port_host` only moves these
+ +//! messages across the `MessagePort`.
+@@ -3817,7 +3821,7 @@ index 00000000..a4425414
+ +enum Queued {
+ +    Adopt {
+ +        request_id: String, capture_id: String, document: String, capture_revision: String,
+-+        version: String, content_hash: String, bytes: Vec<u8>, agent_ranges: Vec<port_protocol::SheetRange>, head_ranges: Vec<port_protocol::SheetRange>,
+++        version: String, content_hash: String, bytes: Vec<u8>, agent_ranges: Vec<port_protocol::SheetRange>, head_ranges: Vec<port_protocol::SheetRange>, style_ranges: Vec<port_protocol::SheetRange>,
+ +    },
+ +    ExecuteAgent { request_id: String, commands: String, base_revision: String, capture_revision: Option<u64> },
+ +    Open { request_id: String, name: String, bytes: Vec<u8>, calculate: bool, auto_fit: bool },
+@@ -3887,7 +3891,7 @@ index 00000000..a4425414
+ +    pub fn receive(&mut self, message: Inbound, bytes: impl FnOnce() -> Vec<u8>) -> Vec<Out> {
+ +        let full = self.queue.len() >= MAX_QUEUED;
+ +        match message {
+-+            Inbound::AdoptMerged { request_id, capture_id, document, capture_revision, version, content_hash, bytes: size, agent_ranges, head_ranges } => {
+++            Inbound::AdoptMerged { request_id, capture_id, document, capture_revision, version, content_hash, bytes: size, agent_ranges, head_ranges, style_ranges } => {
+ +                if full || self.queue.iter().any(|event| matches!(event, Queued::Adopt { .. })) {
+ +                    return vec![Out::error("merged-adopted", &request_id, "busy", "A merged workbook already awaits adoption.")];
+ +                }
+@@ -3895,7 +3899,7 @@ index 00000000..a4425414
+ +                    return vec![Out::error("merged-adopted", &request_id, "too_large", "The merged workbook exceeds the host file limit.")];
+ +                }
+ +                self.queue.push_back(Queued::Adopt {
+-+                    request_id, capture_id, document, capture_revision, version, content_hash, bytes: bytes(), agent_ranges, head_ranges,
+++                    request_id, capture_id, document, capture_revision, version, content_hash, bytes: bytes(), agent_ranges, head_ranges, style_ranges,
+ +                });
+ +            }
+ +            Inbound::ExecuteAgent { request_id, commands, base_revision, capture_revision } => {
+@@ -3987,8 +3991,8 @@ index 00000000..a4425414
+ +                    out.push(self.open(app, &request_id, &name, &bytes, calculate, auto_fit))
+ +                }
+ +                Queued::Save { request_id, announce } => out.extend(self.save(app, &request_id, announce)),
+-+                Queued::Adopt { request_id, capture_id, document, capture_revision, version, content_hash, bytes, agent_ranges, head_ranges } => {
+-+                    out.push(self.adopt(app, &request_id, &capture_id, &document, &capture_revision, &version, &content_hash, bytes, &agent_ranges, &head_ranges));
+++                Queued::Adopt { request_id, capture_id, document, capture_revision, version, content_hash, bytes, agent_ranges, head_ranges, style_ranges } => {
+++                    out.push(self.adopt(app, &request_id, &capture_id, &document, &capture_revision, &version, &content_hash, bytes, &agent_ranges, &head_ranges, &style_ranges));
+ +                }
+ +                Queued::ExecuteAgent { request_id, commands, base_revision, capture_revision } => {
+ +                    out.push(self.execute_agent(app, &request_id, &commands, &base_revision, capture_revision));
+@@ -4215,7 +4219,7 @@ index 00000000..a4425414
+ +    fn adopt(
+ +        &mut self, app: &mut SheetApp, request_id: &str, capture_id: &str, document: &str,
+ +        capture_revision: &str, version: &str, content_hash: &str, bytes: Vec<u8>,
+-+        agent_ranges: &[port_protocol::SheetRange], head_ranges: &[port_protocol::SheetRange],
+++        agent_ranges: &[port_protocol::SheetRange], head_ranges: &[port_protocol::SheetRange], style_ranges: &[port_protocol::SheetRange],
+ +    ) -> Out {
+ +        let refuse = |code| Out::error("merged-adopted", request_id, code, "The merged workbook could not be adopted safely.");
+ +        let Some(bound) = self.bound.as_ref().filter(|b| b.document.to_string() == document && !b.needs_reload) else {
+@@ -4240,7 +4244,7 @@ index 00000000..a4425414
+ +        if self.held.replaying() {
+ +            return refuse("busy");
+ +        }
+-+        let update = match crate::realtime::adopt(app, &bound.name, bytes, &capture.package, agent_ranges, head_ranges) {
+++        let update = match crate::realtime::adopt(app, &bound.name, bytes, &capture.package, agent_ranges, head_ranges, style_ranges) {
+ +            Ok(update) => update,
+ +            Err(code) => return refuse(code),
+ +        };
+@@ -4574,7 +4578,7 @@ index 00000000..a4425414
+ +        assert_eq!(
+ +            refused.get("parts"),
+ +            Some(&Value::FidelityParts(vec![serde_json::json!({
+-+                "code": "package_edit", "count": 1, "part": "worksheet", "element": "worksheet", "check": "non_cell_change",
+++                "code": "package_edit", "count": 1, "part": "worksheet", "element": "pivots", "check": "non_cell_change",
+ +            })]))
+ +        );
+ +        assert!(refused.get("bytes").is_none());
+@@ -5007,7 +5011,7 @@ index 00000000..a4425414
+ +            port.receive(Inbound::AdoptMerged {
+ +                request_id: "merge-1".into(), capture_id: id.into(), document: doc.into(),
+ +                capture_revision: revision.into(), version: "2".into(), content_hash: hash.into(),
+-+                bytes: bytes.len(), agent_ranges: vec![range("C2")], head_ranges,
+++                bytes: bytes.len(), agent_ranges: vec![range("C2")], head_ranges, style_ranges: vec![],
+ +            }, || bytes.clone());
+ +            port.sync(app).into_iter().find(|o| o.kind == "merged-adopted").unwrap()
+ +        };
+@@ -5036,6 +5040,47 @@ index 00000000..a4425414
+ +    }
+ +
+ +    #[test]
+++    fn adopt_merged_keeps_later_input_on_a_formatted_cell() {
+++        use gridcraft_engine::core::{CellRef, Value as CellValue};
+++        let (mut port, mut app) = (PortSession::default(), app());
+++        let opened = open(&mut port, &mut app, "Plan.xlsx", stale_xlsx(), false);
+++        let document = str_of(&opened, "document");
+++        app.set_read_only(false);
+++        app.run("cell.set", json!({"cell":"C2","input":"captured"})).unwrap();
+++        let saved = save_now(&mut port, &mut app, "capture-style");
+++        let revision = str_of(&saved, "revision");
+++        let capture = port.saves.capture("capture-style", document, revision).unwrap();
+++        let mut merged = (*capture.package.model).clone();
+++        let cell = CellRef::parse("C2").unwrap();
+++        let previous = merged.sheets[0].cell(cell).unwrap().style;
+++        let bold = merged.styles.derive(previous, |style| style.font.bold = true);
+++        let sheet = merged.sheet_mut(0).unwrap();
+++        let mut formatted = sheet.cell(cell).unwrap().clone();
+++        formatted.style = bold;
+++        sheet.set_cell(cell, formatted);
+++        let bytes = gridcraft_engine::io::save_bytes(&merged, "Plan.xlsx").unwrap();
+++        app.run("cell.set", json!({"cell":"C2","input":"later input"})).unwrap();
+++
+++        let adopt = |port: &mut PortSession, app: &mut SheetApp, style_ranges| {
+++            port.receive(Inbound::AdoptMerged {
+++                request_id: "merge-style".into(), capture_id: "capture-style".into(), document: document.into(),
+++                capture_revision: revision.into(), version: "2".into(), content_hash: workbook_hash(&bytes),
+++                bytes: bytes.len(), agent_ranges: Vec::new(), head_ranges: Vec::new(), style_ranges,
+++            }, || bytes.clone());
+++            port.sync(app).into_iter().find(|o| o.kind == "merged-adopted").unwrap()
+++        };
+++        assert_eq!(adopt(&mut port, &mut app, vec![range("D2")]).get("code"), Some(&s("not_replayable")));
+++        let out = adopt(&mut port, &mut app, vec![range("C2")]);
+++        assert!(out.get("code").is_none(), "{out:?}");
+++        assert_eq!(out.get("dirty"), Some(&Value::Bool(true)));
+++        assert_eq!(typed_cell(&app, "C2"), CellValue::text("later input"));
+++        let doc = app.session.active().unwrap();
+++        let live_style = doc.wb.sheets[0].cell(cell).unwrap().style;
+++        assert!(doc.wb.styles.get(live_style).font.bold);
+++        assert_eq!(doc.saved.sheets[0].cell(cell).unwrap().value, CellValue::text("captured"));
+++    }
+++
+++    #[test]
+ +    fn head_only_undo_never_overwrites_input_entered_after_capture() {
+ +        use gridcraft_engine::core::{CellRef, Value as CellValue};
+ +        for open_editor in [false, true] {
+@@ -5064,7 +5109,7 @@ index 00000000..a4425414
+ +            port.receive(Inbound::AdoptMerged {
+ +                request_id: "merge".into(), capture_id: "capture".into(), document: document.into(),
+ +                capture_revision: revision.into(), version: "2".into(), content_hash: workbook_hash(&bytes),
+-+                bytes: bytes.len(), agent_ranges: Vec::new(), head_ranges: vec![range("C2")],
+++                bytes: bytes.len(), agent_ranges: Vec::new(), head_ranges: vec![range("C2")], style_ranges: vec![],
+ +            }, || bytes);
+ +            let out = port.sync(&mut app).into_iter().find(|out| out.kind == "merged-adopted").unwrap();
+ +            assert_eq!(out.get("code"), Some(&s("head_range_conflict")));
+@@ -5113,10 +5158,10 @@ index 00000000..a4425414
+ +}
+ diff --git a/apps/gridcraft-web/src/realtime.rs b/apps/gridcraft-web/src/realtime.rs
+ new file mode 100644
+-index 00000000..1193f2fb
++index 0000000..3d975e5
+ --- /dev/null
+ +++ b/apps/gridcraft-web/src/realtime.rs
+-@@ -0,0 +1,283 @@
++@@ -0,0 +1,304 @@
+ +//! Staged updates of a hosted workbook. Workbook identities and typed cell
+ +//! changes are verified before publishing any of the new state into the app.
+ +
+@@ -5139,6 +5184,7 @@ index 00000000..1193f2fb
+ +struct RangeScopes<'a> {
+ +    agent: &'a [Target],
+ +    head: &'a [Target],
+++    styles: &'a [Target],
+ +}
+ +
+ +impl RangeScopes<'_> {
+@@ -5217,13 +5263,21 @@ index 00000000..1193f2fb
+ +    Ok(())
+ +}
+ +
+-+fn local_edits(base: &Workbook, live: &Workbook, budget: &mut usize) -> Result<Vec<CellEdit>, &'static str> {
+++fn local_edits(base: &Workbook, live: &Workbook, budget: &mut usize, allowed_styles: &[Target]) -> Result<Vec<CellEdit>, &'static str> {
+ +    if !base.structure.same(live.structure) || !same_sheet_ids(base, live, false) {
+ +        return Err("not_replayable");
+ +    }
+ +    let mut shape = live.clone();
+ +    shape.sheets.clone_from(&base.sheets);
+ +    shape.active_sheet = base.active_sheet.clone();
+++    if !allowed_styles.is_empty() {
+++        // The faithful writer can append styles. Existing IDs must keep
+++        // their meaning for any pending cells and history entries.
+++        if !base.styles.iter().eq(live.styles.iter().take(base.styles.len())) {
+++            return Err("not_replayable");
+++        }
+++        shape.styles.clone_from(&base.styles);
+++    }
+ +    if &shape != base {
+ +        return Err("not_replayable");
+ +    }
+@@ -5242,13 +5296,16 @@ index 00000000..1193f2fb
+ +        }
+ +        for address in old.cells.diff(&new.cells) {
+ +            let (old, new) = (old.cell(address), new.cell(address));
+-+            if native_execute::same_content(old, new) {
+-+                if style(old) != style(new) {
+++            if style(old) != style(new) {
+++                if !intersects(allowed_styles, index, address) {
+ +                    return Err("not_replayable");
+ +                }
+++                *budget = budget.checked_sub(1).ok_or("not_replayable")?;
+++            }
+++            if native_execute::same_content(old, new) {
+ +                continue;
+ +            }
+-+            if style(old) != style(new) || [old, new].into_iter().flatten().any(|c| {
+++            if [old, new].into_iter().flatten().any(|c| {
+ +                c.py.is_some() || c.formula.as_ref().is_some_and(|f| f.array.is_some() || f.dynamic || f.document_value)
+ +            }) {
+ +                return Err("not_replayable");
+@@ -5282,7 +5339,7 @@ index 00000000..1193f2fb
+ +    let mut budget = MAX_CHANGES;
+ +    let mut collisions = BTreeSet::new();
+ +    let mut rebase = |source: &Workbook| -> Result<(Arc<Workbook>, Calc), &'static str> {
+-+        let mut pending = local_edits(captured, source, &mut budget)?;
+++        let mut pending = local_edits(captured, source, &mut budget, &[])?;
+ +        for edit in &pending {
+ +            if scopes.head_only(edit.sheet, edit.address) {
+ +                return Err("head_range_conflict");
+@@ -5305,8 +5362,18 @@ index 00000000..1193f2fb
+ +        let mut changed = Vec::new();
+ +        for edit in pending {
+ +            let sheet = merged.sheet_mut(edit.sheet).ok_or("stale_base")?;
+++            let saved_style = style(sheet.cell(edit.address));
+++            let apply_style = intersects(scopes.styles, edit.sheet, edit.address);
+ +            match edit.cell {
+-+                Some(cell) => sheet.set_cell(edit.address, cell),
+++                Some(mut cell) => {
+++                    if apply_style {
+++                        cell.style = saved_style;
+++                    }
+++                    sheet.set_cell(edit.address, cell);
+++                }
+++                None if apply_style && saved_style != StyleId::DEFAULT => {
+++                    sheet.set_cell(edit.address, Cell { style: saved_style, ..Cell::default() });
+++                }
+ +                None => { sheet.remove_cell(edit.address); }
+ +            }
+ +            changed.push((edit.sheet, edit.address));
+@@ -5349,18 +5416,17 @@ index 00000000..1193f2fb
+ +
+ +pub(crate) fn adopt(
+ +    app: &SheetApp, name: &str, bytes: Vec<u8>, captured: &WorkbookPackage,
+-+    agent_ranges: &[SheetRange], head_ranges: &[SheetRange],
+++    agent_ranges: &[SheetRange], head_ranges: &[SheetRange], style_ranges: &[SheetRange],
+ +) -> Result<Update, &'static str> {
+ +    let doc = active_doc(app)?;
+ +    let agent = resolve_targets(&captured.model, agent_ranges)?;
+ +    let head = resolve_targets(&captured.model, head_ranges)?;
+-+    let scopes = RangeScopes { agent: &agent, head: &head };
+++    let styles = resolve_targets(&captured.model, style_ranges)?;
+++    let scopes = RangeScopes { agent: &agent, head: &head, styles: &styles };
+ +    let mut staging = Session::new();
+ +    staging.import_bytes_with(name, &bytes, false, false).map_err(|_| "open_failed")?;
+ +    let imported = staging.active().ok_or("open_failed")?;
+-+    if imported.package_base.is_none() || !same_sheet_ids(&captured.model, &imported.wb, true)
+-+        || imported.wb.styles != captured.model.styles
+-+    {
+++    if imported.package_base.is_none() || !same_sheet_ids(&captured.model, &imported.wb, true) {
+ +        return Err("not_replayable");
+ +    }
+ +    let mut baseline = (*imported.wb).clone();
+@@ -5368,7 +5434,7 @@ index 00000000..1193f2fb
+ +    // Imported changes need provenance from the agent or the prior host head.
+ +    // The head scope grants no precedence over post-capture input.
+ +    let mut check_budget = MAX_CHANGES;
+-+    if local_edits(&captured.model, &baseline, &mut check_budget)?.iter().any(|edit| {
+++    if local_edits(&captured.model, &baseline, &mut check_budget, &styles)?.iter().any(|edit| {
+ +        !intersects(&agent, edit.sheet, edit.address) && !intersects(&head, edit.sheet, edit.address)
+ +    }) {
+ +        return Err("stale_base");
+@@ -5383,7 +5449,7 @@ index 00000000..1193f2fb
+ +    let list = native_execute::parse_from(commands, native_execute::REPLAYABLE).map_err(|_| "not_replayable")?;
+ +    native_execute::replayable(&list, &doc.saved).map_err(|_| "not_replayable")?;
+ +    let targets = native_execute::written(&list, &doc.saved).ok_or("not_replayable")?;
+-+    let scopes = RangeScopes { agent: &targets, head: &[] };
+++    let scopes = RangeScopes { agent: &targets, head: &[], styles: &[] };
+ +    protect_draft(app, doc, &scopes)?;
+ +    let mut staging = Session::new();
+ +    staging.add_document(DocState::from_saved((*doc.saved).clone(), None, doc.title.clone(), Trust::FromFile));

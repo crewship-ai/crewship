@@ -497,6 +497,8 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		return
 	}
 	rawOps, rawInverse := json.RawMessage(ops), json.RawMessage(inverse)
+	var formatUndo gridCraftFormatUndo
+	exactFormat := json.Unmarshal(rawInverse, &formatUndo) == nil && formatUndo.Kind == gridCraftExactFormatInverse
 	legacyInverse := strings.HasPrefix(strings.TrimSpace(inverse), "[")
 	state, err := s.Read(ctx, scope)
 	if err != nil {
@@ -515,7 +517,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		hosted = agents.config.GridCraftMCPReader(profile)
 	}
 	var prepared *craftHostedUndo
-	if hosted != nil && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {
+	if hosted != nil && !exactFormat && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {
 		key := craftsession.HostedWorkbookKey{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: agentVersion, EnginePin: s.EnginePin()}
 		prepared, err = prepareHostedWorkbookUndo(ctx, hosted, key, profile, f.Content, rawOps, rawInverse)
 		if errors.Is(err, craftsession.ErrBusy) {
@@ -530,7 +532,23 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 	var candidate []byte
 	var commands []json.RawMessage
 	var restored, skipped int
-	if prepared != nil {
+	if exactFormat {
+		if formatUndo.Cells < 1 || formatUndo.Cells > gridCraftFormatCellLimit || state.LatestVersion != agentVersion {
+			replyCode(w, 409, "not_undoable", "formatting can only be undone while that version is current")
+			return
+		}
+		original, _, err := s.ReadVersion(ctx, scope, baseVersion)
+		if err != nil {
+			craftNativeDocumentError(w, err)
+			return
+		}
+		file, err := s.DocumentFile(original)
+		if err != nil {
+			craftNativeDocumentError(w, err)
+			return
+		}
+		candidate, restored = file.Content, formatUndo.Cells
+	} else if prepared != nil {
 		candidate, commands, restored, skipped = prepared.candidate, prepared.commands, prepared.restored, prepared.skipped
 	} else {
 		if hosted != nil {
@@ -624,7 +642,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 			scope.WorkspaceID, scope.ArtifactID, operation, version, skipped, restored, user, tsformat.Format(time.Now().UTC()))
 		return err
 	}
-	if len(commands) == 0 {
+	if len(commands) == 0 && !exactFormat {
 		if realtime {
 			err = s.WithConcurrentWorkbookAuthority(ctx, lease, func(tx *sql.Tx) error {
 				var head int64
@@ -663,12 +681,17 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 				return err
 			}
 		}
+		calculation := "calculated"
+		if exactFormat {
+			calculation = "saved"
+			undoOps = json.RawMessage("[]")
+		}
 		// The editor holding the lease replays the undo like an agent change: the commands it sent
 		// to the engine, in the editor's execute names. No inverse: an undo is not undone again.
 		var name string
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(full_name,'') FROM users WHERE id=?`, user).Scan(&name)
 		if err := recordCraftVersionOps(ctx, tx, craftVersionOps{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: rc.Version, BaseVersion: state.LatestVersion,
-			ActorKind: "human", ActorID: user, ActorName: name, ChatID: entry.chatID, OperationID: "undo:" + operation, EnginePin: s.EnginePin(), Calculate: "calculated", Replayable: replayable, Ops: undoOps}); err != nil {
+			ActorKind: "human", ActorID: user, ActorName: name, ChatID: entry.chatID, OperationID: "undo:" + operation, EnginePin: s.EnginePin(), Calculate: calculation, Replayable: replayable, Ops: undoOps}); err != nil {
 			return err
 		}
 		return recordUndo(ctx, tx, rc.Version)
@@ -726,7 +749,11 @@ func craftUndoTouchedSince(ctx context.Context, db *sql.DB, scope mooring.EditLe
 			t.all = true
 		}
 		next = v
-		t.add(json.RawMessage(ops.String))
+		// Formatting leaves raw inputs alone. Their Undo can preserve the
+		// current styles while restoring the typed contents.
+		if gridCraftVersionFormat(ops.String) == nil {
+			t.add(json.RawMessage(ops.String))
+		}
 	}
 	if requireComplete && next != head {
 		t.all = true

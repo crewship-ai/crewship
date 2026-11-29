@@ -32,6 +32,9 @@ it("binds the merged reply to the original attempt and verifies the canonical by
   const { head_ranges: _head, ...legacy } = value
   expect(await readMergedSheetSave(legacy, submitted)).toBeUndefined()
   expect((await readMergedSheetSave({ ...value, head_ranges: [] }, submitted))?.headRanges).toEqual([])
+  const styles = [{ sheet: "Data", a1: "E2" }]
+  expect((await readMergedSheetSave({ ...value, style_ranges: styles }, submitted))?.styleRanges).toEqual(styles)
+  expect(await readMergedSheetSave({ ...value, style_ranges: [{ sheet: "Data", a1: "invalid" }] }, submitted)).toBeUndefined()
   expect(await readMergedSheetSave(value, submitted)).toMatchObject({ bytes: Uint8Array.of(80, 75, 4), agentRanges: [{ sheet: "Other", a1: "B2" }] })
   expect(await readMergedSheetSave(value, { ...submitted, attemptId: "another-attempt" })).toBeUndefined()
   expect(await readMergedSheetSave({ ...value, bytes: "AAAA" }, submitted)).toBeUndefined()

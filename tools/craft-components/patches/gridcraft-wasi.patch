@@ -2612,7 +2612,7 @@ index 00000000..55f4931c
 +}
 diff --git a/apps/gridcraft-web/src/port_host.rs b/apps/gridcraft-web/src/port_host.rs
 new file mode 100644
-index 00000000..5edac9ef
+index 0000000..a61a30a
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_host.rs
 @@ -0,0 +1,401 @@
@@ -2636,7 +2636,7 @@ index 00000000..5edac9ef
 +//!   `executed`. For `keep:"agent"`, `captureRevision` is an optional decimal live revision from
 +//!   the archived save. A changed live revision returns `stale_revision` without replay.
 +//! - `adopt-merged {requestId, captureId, document, captureRevision, version, contentHash, bytes,
-+//!   agentRanges, headRanges}` answers `merged-adopted`. Both range lists are required.
++//!   agentRanges, headRanges, styleRanges?}` answers `merged-adopted`. Style ranges are optional.
 +//! - `presence {document, actors, reducedMotion, truncated?}` paints an advisory snapshot.
 +//!   `truncated` may be set when the host sends a subset of the activity ranges.
 +//! - `changed {document, revision, dirty}`, `dirty {dirty}`, `closed {}`, `edit-attempt`,
@@ -2965,7 +2965,7 @@ index 00000000..5edac9ef
 +        let limit = match key.as_str() {
 +            "actors" => port_protocol::MAX_ACTORS,
 +            "ranges" => port_protocol::MAX_ACTOR_RANGES,
-+            "agentRanges" | "headRanges" => port_protocol::MAX_MERGE_RANGES,
++            "agentRanges" | "headRanges" | "styleRanges" => port_protocol::MAX_MERGE_RANGES,
 +            _ => 0,
 +        };
 +        Some((key, read_field(&value, depth + 1, limit)))
@@ -3019,10 +3019,10 @@ index 00000000..5edac9ef
 +}
 diff --git a/apps/gridcraft-web/src/port_protocol.rs b/apps/gridcraft-web/src/port_protocol.rs
 new file mode 100644
-index 00000000..76e48a04
+index 0000000..8298f22
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_protocol.rs
-@@ -0,0 +1,698 @@
+@@ -0,0 +1,702 @@
 +//! Mooring protocol 2 on the private port: the exact shape of every message a host sends,
 +//! checked before anything acts on it, and the editor's ledger of saves awaiting the host.
 +//!
@@ -3062,7 +3062,7 @@ index 00000000..76e48a04
 +pub enum Inbound {
 +    AdoptMerged {
 +        request_id: String, capture_id: String, document: String, capture_revision: String,
-+        version: String, content_hash: String, bytes: usize, agent_ranges: Vec<SheetRange>, head_ranges: Vec<SheetRange>,
++        version: String, content_hash: String, bytes: usize, agent_ranges: Vec<SheetRange>, head_ranges: Vec<SheetRange>, style_ranges: Vec<SheetRange>,
 +    },
 +    ExecuteAgent { request_id: String, commands: String, base_revision: String, capture_revision: Option<u64> },
 +    Presence { document: String, actors: Vec<PresenceActor>, reduced_motion: bool },
@@ -3112,7 +3112,7 @@ index 00000000..76e48a04
 +        "gridcraft:adopt-merged" => &[
 +            ("requestId", Str, true), ("captureId", Str, true), ("document", Str, true),
 +            ("captureRevision", Str, true), ("version", Version, true), ("contentHash", Str, true),
-+            ("bytes", Bytes, true), ("agentRanges", List, true), ("headRanges", List, true),
++            ("bytes", Bytes, true), ("agentRanges", List, true), ("headRanges", List, true), ("styleRanges", List, false),
 +        ],
 +        "gridcraft:presence" => &[
 +            ("document", Str, true), ("actors", List, true), ("reducedMotion", Bool, true), ("truncated", Bool, false),
@@ -3195,8 +3195,12 @@ index 00000000..76e48a04
 +            }
 +            let agent_ranges = get("agentRanges").and_then(|ranges| parse_ranges(ranges, MAX_MERGE_RANGES)).ok_or("adopt-merged: invalid agent ranges.")?;
 +            let head_ranges = get("headRanges").and_then(|ranges| parse_ranges(ranges, MAX_MERGE_RANGES)).ok_or("adopt-merged: invalid head ranges.")?;
++            let style_ranges = match get("styleRanges") {
++                Some(ranges) => parse_ranges(ranges, MAX_MERGE_RANGES).ok_or("adopt-merged: invalid style ranges.")?,
++                None => Vec::new(),
++            };
 +            Inbound::AdoptMerged {
-+                request_id, capture_id, document, capture_revision, version, content_hash, bytes: *bytes, agent_ranges, head_ranges,
++                request_id, capture_id, document, capture_revision, version, content_hash, bytes: *bytes, agent_ranges, head_ranges, style_ranges,
 +            }
 +        }
 +        "gridcraft:open" => {
@@ -3817,7 +3821,7 @@ index 00000000..0ed73d3a
 +enum Queued {
 +    Adopt {
 +        request_id: String, capture_id: String, document: String, capture_revision: String,
-+        version: String, content_hash: String, bytes: Vec<u8>, agent_ranges: Vec<port_protocol::SheetRange>, head_ranges: Vec<port_protocol::SheetRange>,
++        version: String, content_hash: String, bytes: Vec<u8>, agent_ranges: Vec<port_protocol::SheetRange>, head_ranges: Vec<port_protocol::SheetRange>, style_ranges: Vec<port_protocol::SheetRange>,
 +    },
 +    ExecuteAgent { request_id: String, commands: String, base_revision: String, capture_revision: Option<u64> },
 +    Open { request_id: String, name: String, bytes: Vec<u8>, calculate: bool, auto_fit: bool },
@@ -3887,7 +3891,7 @@ index 00000000..0ed73d3a
 +    pub fn receive(&mut self, message: Inbound, bytes: impl FnOnce() -> Vec<u8>) -> Vec<Out> {
 +        let full = self.queue.len() >= MAX_QUEUED;
 +        match message {
-+            Inbound::AdoptMerged { request_id, capture_id, document, capture_revision, version, content_hash, bytes: size, agent_ranges, head_ranges } => {
++            Inbound::AdoptMerged { request_id, capture_id, document, capture_revision, version, content_hash, bytes: size, agent_ranges, head_ranges, style_ranges } => {
 +                if full || self.queue.iter().any(|event| matches!(event, Queued::Adopt { .. })) {
 +                    return vec![Out::error("merged-adopted", &request_id, "busy", "A merged workbook already awaits adoption.")];
 +                }
@@ -3895,7 +3899,7 @@ index 00000000..0ed73d3a
 +                    return vec![Out::error("merged-adopted", &request_id, "too_large", "The merged workbook exceeds the host file limit.")];
 +                }
 +                self.queue.push_back(Queued::Adopt {
-+                    request_id, capture_id, document, capture_revision, version, content_hash, bytes: bytes(), agent_ranges, head_ranges,
++                    request_id, capture_id, document, capture_revision, version, content_hash, bytes: bytes(), agent_ranges, head_ranges, style_ranges,
 +                });
 +            }
 +            Inbound::ExecuteAgent { request_id, commands, base_revision, capture_revision } => {
@@ -3987,8 +3991,8 @@ index 00000000..0ed73d3a
 +                    out.push(self.open(app, &request_id, &name, &bytes, calculate, auto_fit))
 +                }
 +                Queued::Save { request_id, announce } => out.extend(self.save(app, &request_id, announce)),
-+                Queued::Adopt { request_id, capture_id, document, capture_revision, version, content_hash, bytes, agent_ranges, head_ranges } => {
-+                    out.push(self.adopt(app, &request_id, &capture_id, &document, &capture_revision, &version, &content_hash, bytes, &agent_ranges, &head_ranges));
++                Queued::Adopt { request_id, capture_id, document, capture_revision, version, content_hash, bytes, agent_ranges, head_ranges, style_ranges } => {
++                    out.push(self.adopt(app, &request_id, &capture_id, &document, &capture_revision, &version, &content_hash, bytes, &agent_ranges, &head_ranges, &style_ranges));
 +                }
 +                Queued::ExecuteAgent { request_id, commands, base_revision, capture_revision } => {
 +                    out.push(self.execute_agent(app, &request_id, &commands, &base_revision, capture_revision));
@@ -4215,7 +4219,7 @@ index 00000000..0ed73d3a
 +    fn adopt(
 +        &mut self, app: &mut SheetApp, request_id: &str, capture_id: &str, document: &str,
 +        capture_revision: &str, version: &str, content_hash: &str, bytes: Vec<u8>,
-+        agent_ranges: &[port_protocol::SheetRange], head_ranges: &[port_protocol::SheetRange],
++        agent_ranges: &[port_protocol::SheetRange], head_ranges: &[port_protocol::SheetRange], style_ranges: &[port_protocol::SheetRange],
 +    ) -> Out {
 +        let refuse = |code| Out::error("merged-adopted", request_id, code, "The merged workbook could not be adopted safely.");
 +        let Some(bound) = self.bound.as_ref().filter(|b| b.document.to_string() == document && !b.needs_reload) else {
@@ -4240,7 +4244,7 @@ index 00000000..0ed73d3a
 +        if self.held.replaying() {
 +            return refuse("busy");
 +        }
-+        let update = match crate::realtime::adopt(app, &bound.name, bytes, &capture.package, agent_ranges, head_ranges) {
++        let update = match crate::realtime::adopt(app, &bound.name, bytes, &capture.package, agent_ranges, head_ranges, style_ranges) {
 +            Ok(update) => update,
 +            Err(code) => return refuse(code),
 +        };
@@ -5032,7 +5036,7 @@ index 00000000..0ed73d3a
 +            port.receive(Inbound::AdoptMerged {
 +                request_id: "merge-1".into(), capture_id: id.into(), document: doc.into(),
 +                capture_revision: revision.into(), version: "2".into(), content_hash: hash.into(),
-+                bytes: bytes.len(), agent_ranges: vec![range("C2")], head_ranges,
++                bytes: bytes.len(), agent_ranges: vec![range("C2")], head_ranges, style_ranges: vec![],
 +            }, || bytes.clone());
 +            port.sync(app).into_iter().find(|o| o.kind == "merged-adopted").unwrap()
 +        };
@@ -5058,6 +5062,47 @@ index 00000000..0ed73d3a
 +        assert_eq!(typed_cell(&app, "D2"), CellValue::text("007"));
 +        assert_eq!(app.cell_draft().unwrap().text, "typing");
 +        assert_eq!(adopt(&mut port, &mut app, "capture-1", document, &hash, vec![range("B3")]).get("code"), Some(&s("stale_base")));
++    }
++
++    #[test]
++    fn adopt_merged_keeps_later_input_on_a_formatted_cell() {
++        use gridcraft_engine::core::{CellRef, Value as CellValue};
++        let (mut port, mut app) = (PortSession::default(), app());
++        let opened = open(&mut port, &mut app, "Plan.xlsx", stale_xlsx(), false);
++        let document = str_of(&opened, "document");
++        app.set_read_only(false);
++        app.run("cell.set", json!({"cell":"C2","input":"captured"})).unwrap();
++        let saved = save_now(&mut port, &mut app, "capture-style");
++        let revision = str_of(&saved, "revision");
++        let capture = port.saves.capture("capture-style", document, revision).unwrap();
++        let mut merged = (*capture.package.model).clone();
++        let cell = CellRef::parse("C2").unwrap();
++        let previous = merged.sheets[0].cell(cell).unwrap().style;
++        let bold = merged.styles.derive(previous, |style| style.font.bold = true);
++        let sheet = merged.sheet_mut(0).unwrap();
++        let mut formatted = sheet.cell(cell).unwrap().clone();
++        formatted.style = bold;
++        sheet.set_cell(cell, formatted);
++        let bytes = gridcraft_engine::io::save_bytes(&merged, "Plan.xlsx").unwrap();
++        app.run("cell.set", json!({"cell":"C2","input":"later input"})).unwrap();
++
++        let adopt = |port: &mut PortSession, app: &mut SheetApp, style_ranges| {
++            port.receive(Inbound::AdoptMerged {
++                request_id: "merge-style".into(), capture_id: "capture-style".into(), document: document.into(),
++                capture_revision: revision.into(), version: "2".into(), content_hash: workbook_hash(&bytes),
++                bytes: bytes.len(), agent_ranges: Vec::new(), head_ranges: Vec::new(), style_ranges,
++            }, || bytes.clone());
++            port.sync(app).into_iter().find(|o| o.kind == "merged-adopted").unwrap()
++        };
++        assert_eq!(adopt(&mut port, &mut app, vec![range("D2")]).get("code"), Some(&s("not_replayable")));
++        let out = adopt(&mut port, &mut app, vec![range("C2")]);
++        assert!(out.get("code").is_none(), "{out:?}");
++        assert_eq!(out.get("dirty"), Some(&Value::Bool(true)));
++        assert_eq!(typed_cell(&app, "C2"), CellValue::text("later input"));
++        let doc = app.session.active().unwrap();
++        let live_style = doc.wb.sheets[0].cell(cell).unwrap().style;
++        assert!(doc.wb.styles.get(live_style).font.bold);
++        assert_eq!(doc.saved.sheets[0].cell(cell).unwrap().value, CellValue::text("captured"));
 +    }
 +
 +    #[test]
@@ -5089,7 +5134,7 @@ index 00000000..0ed73d3a
 +            port.receive(Inbound::AdoptMerged {
 +                request_id: "merge".into(), capture_id: "capture".into(), document: document.into(),
 +                capture_revision: revision.into(), version: "2".into(), content_hash: workbook_hash(&bytes),
-+                bytes: bytes.len(), agent_ranges: Vec::new(), head_ranges: vec![range("C2")],
++                bytes: bytes.len(), agent_ranges: Vec::new(), head_ranges: vec![range("C2")], style_ranges: vec![],
 +            }, || bytes);
 +            let out = port.sync(&mut app).into_iter().find(|out| out.kind == "merged-adopted").unwrap();
 +            assert_eq!(out.get("code"), Some(&s("head_range_conflict")));
@@ -5164,6 +5209,7 @@ index 0000000..291e8d8
 +struct RangeScopes<'a> {
 +    agent: &'a [Target],
 +    head: &'a [Target],
++    styles: &'a [Target],
 +}
 +
 +impl RangeScopes<'_> {
@@ -5242,13 +5288,21 @@ index 0000000..291e8d8
 +    Ok(())
 +}
 +
-+fn local_edits(base: &Workbook, live: &Workbook, budget: &mut usize) -> Result<Vec<CellEdit>, &'static str> {
++fn local_edits(base: &Workbook, live: &Workbook, budget: &mut usize, allowed_styles: &[Target]) -> Result<Vec<CellEdit>, &'static str> {
 +    if !base.structure.same(live.structure) || !same_sheet_ids(base, live, false) {
 +        return Err("not_replayable");
 +    }
 +    let mut shape = live.clone();
 +    shape.sheets.clone_from(&base.sheets);
 +    shape.active_sheet = base.active_sheet.clone();
++    if !allowed_styles.is_empty() {
++        // The faithful writer can append styles. Existing IDs must keep
++        // their meaning for any pending cells and history entries.
++        if !base.styles.iter().eq(live.styles.iter().take(base.styles.len())) {
++            return Err("not_replayable");
++        }
++        shape.styles.clone_from(&base.styles);
++    }
 +    if &shape != base {
 +        return Err("not_replayable");
 +    }
@@ -5267,13 +5321,16 @@ index 0000000..291e8d8
 +        }
 +        for address in old.cells.diff(&new.cells) {
 +            let (old, new) = (old.cell(address), new.cell(address));
-+            if native_execute::same_content(old, new) {
-+                if style(old) != style(new) {
++            if style(old) != style(new) {
++                if !intersects(allowed_styles, index, address) {
 +                    return Err("not_replayable");
 +                }
++                *budget = budget.checked_sub(1).ok_or("not_replayable")?;
++            }
++            if native_execute::same_content(old, new) {
 +                continue;
 +            }
-+            if style(old) != style(new) || [old, new].into_iter().flatten().any(|c| {
++            if [old, new].into_iter().flatten().any(|c| {
 +                c.py.is_some() || c.formula.as_ref().is_some_and(|f| f.array.is_some() || f.dynamic || f.document_value)
 +            }) {
 +                return Err("not_replayable");
@@ -5307,7 +5364,7 @@ index 0000000..291e8d8
 +    let mut budget = MAX_CHANGES;
 +    let mut collisions = BTreeSet::new();
 +    let mut rebase = |source: &Workbook| -> Result<(Arc<Workbook>, Calc), &'static str> {
-+        let mut pending = local_edits(captured, source, &mut budget)?;
++        let mut pending = local_edits(captured, source, &mut budget, &[])?;
 +        for edit in &pending {
 +            if scopes.head_only(edit.sheet, edit.address) {
 +                return Err("head_range_conflict");
@@ -5330,8 +5387,18 @@ index 0000000..291e8d8
 +        let mut changed = Vec::new();
 +        for edit in pending {
 +            let sheet = merged.sheet_mut(edit.sheet).ok_or("stale_base")?;
++            let saved_style = style(sheet.cell(edit.address));
++            let apply_style = intersects(scopes.styles, edit.sheet, edit.address);
 +            match edit.cell {
-+                Some(cell) => sheet.set_cell(edit.address, cell),
++                Some(mut cell) => {
++                    if apply_style {
++                        cell.style = saved_style;
++                    }
++                    sheet.set_cell(edit.address, cell);
++                }
++                None if apply_style && saved_style != StyleId::DEFAULT => {
++                    sheet.set_cell(edit.address, Cell { style: saved_style, ..Cell::default() });
++                }
 +                None => { sheet.remove_cell(edit.address); }
 +            }
 +            changed.push((edit.sheet, edit.address));
@@ -5374,18 +5441,17 @@ index 0000000..291e8d8
 +
 +pub(crate) fn adopt(
 +    app: &SheetApp, name: &str, bytes: Vec<u8>, captured: &WorkbookPackage,
-+    agent_ranges: &[SheetRange], head_ranges: &[SheetRange],
++    agent_ranges: &[SheetRange], head_ranges: &[SheetRange], style_ranges: &[SheetRange],
 +) -> Result<Update, &'static str> {
 +    let doc = active_doc(app)?;
 +    let agent = resolve_targets(&captured.model, agent_ranges)?;
 +    let head = resolve_targets(&captured.model, head_ranges)?;
-+    let scopes = RangeScopes { agent: &agent, head: &head };
++    let styles = resolve_targets(&captured.model, style_ranges)?;
++    let scopes = RangeScopes { agent: &agent, head: &head, styles: &styles };
 +    let mut staging = Session::new();
 +    staging.import_bytes_with(name, &bytes, false, false).map_err(|_| "open_failed")?;
 +    let imported = staging.active().ok_or("open_failed")?;
-+    if imported.package_base.is_none() || !same_sheet_ids(&captured.model, &imported.wb, true)
-+        || imported.wb.styles != captured.model.styles
-+    {
++    if imported.package_base.is_none() || !same_sheet_ids(&captured.model, &imported.wb, true) {
 +        return Err("not_replayable");
 +    }
 +    let mut baseline = (*imported.wb).clone();
@@ -5393,7 +5459,7 @@ index 0000000..291e8d8
 +    // Imported changes need provenance from the agent or the prior host head.
 +    // The head scope grants no precedence over post-capture input.
 +    let mut check_budget = MAX_CHANGES;
-+    if local_edits(&captured.model, &baseline, &mut check_budget)?.iter().any(|edit| {
++    if local_edits(&captured.model, &baseline, &mut check_budget, &styles)?.iter().any(|edit| {
 +        !intersects(&agent, edit.sheet, edit.address) && !intersects(&head, edit.sheet, edit.address)
 +    }) {
 +        return Err("stale_base");

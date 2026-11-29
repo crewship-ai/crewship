@@ -90,7 +90,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if gridCraftMCPAccess(call.Name) == gridCraftMCPWrite {
-			if !writePilot {
+			if !writePilot || call.Name == "format_range" && !qualified.profile.GridCraftMCPFormat {
 				refuse(gridCraftMCPCapabilityUnavailable)
 				return
 			}
@@ -150,7 +150,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 		refuse(gridCraftMCPCapabilityUnavailable)
 		return
 	}
-	result, reason := gridCraftMCPReadResult(ctx, reader, req.Method, call, resource.URI, writeSession || writePilot && req.Method == "initialize")
+	result, reason := gridCraftMCPReadResult(ctx, reader, req.Method, call, resource.URI, writeSession || writePilot && req.Method == "initialize", qualified.profile.GridCraftMCPFormat)
 	// Workbook content might have taken a long time to read. Release it only
 	// while the original principal can still read this attachment.
 	if m.toolAuthority(ctx, e) != nil {
@@ -266,6 +266,9 @@ func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedRead
 						}
 					}
 				}
+			}
+			if writeEnabled && formatEnabled {
+				tools = append(tools, gridCraftMCPDeclareReadReceipt(gridCraftFormatTool))
 			}
 			return map[string]any{"tools": tools}, ""
 		case "resources/list":

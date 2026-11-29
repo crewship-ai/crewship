@@ -21,7 +21,9 @@ If the person authorized a change and GridCraft offers `write_range`,
 send one bounded write for the range you read. A string beginning with
 `=` is a formula. Preserve its references and alter only the requested
 part. Never replace a formula with its cached or displayed text. Use
-`set_cell` for an authorized single-cell edit when offered. Use `clear_range` to clear contents while keeping cell formatting.
+`set_cell` for an authorized single-cell edit when offered. Use `clear_range` to clear contents
+while keeping cell formatting. When offered, use `format_range` on existing
+cells for a built-in number format, bold, italic, or a solid fill.
 
 If GridCraft offers only reads, report that limitation for edit requests.
 If native GridCraft is absent and this run offers `craft_sheet_*` for the

@@ -60,7 +60,8 @@ export async function readMergedSheetSave(raw: unknown, submitted: NativeSaveReq
   const agentRanges = sheetRanges(raw.agent_ranges, SHEET_MERGE_RANGE_LIMIT)
   const overlap = sheetRanges(raw.overlap, SHEET_MERGE_RANGE_LIMIT)
   const headRanges = sheetRanges(raw.head_ranges, SHEET_MERGE_RANGE_LIMIT)
-  if (!agentRanges || !headRanges || !overlap || typeof raw.bytes !== "string" || raw.bytes.length > Math.ceil(MAX_WORKBOOK_BYTES / 3) * 4) return
+  const styleRanges = raw.style_ranges === undefined ? [] : sheetRanges(raw.style_ranges, SHEET_MERGE_RANGE_LIMIT)
+  if (!agentRanges || !headRanges || !overlap || !styleRanges || typeof raw.bytes !== "string" || raw.bytes.length > Math.ceil(MAX_WORKBOOK_BYTES / 3) * 4) return
   try {
     const decoded = atob(raw.bytes)
     if (!decoded.length || decoded.length > MAX_WORKBOOK_BYTES) return
@@ -68,6 +69,6 @@ export async function readMergedSheetSave(raw: unknown, submitted: NativeSaveReq
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
     const actual = "sha256:" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
     if (actual !== contentHash) return
-    return { receipt: receipt as unknown as NativeSaveReceipt, contentHash, bytes, agentRanges, headRanges, overlap }
+    return { receipt: receipt as unknown as NativeSaveReceipt, contentHash, bytes, agentRanges, headRanges, overlap, ...(styleRanges.length ? { styleRanges } : {}) }
   } catch { return }
 }

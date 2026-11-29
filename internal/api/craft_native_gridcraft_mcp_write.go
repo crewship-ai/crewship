@@ -26,12 +26,14 @@ type gridCraftMCPWriteEngine struct {
 	apply        CraftNativeAgentApply
 	inspect      CraftNativeAgentInspect
 	clearAddress string
+	format       *gridCraftFormatPlan
 }
 
 type gridCraftMCPPreparedWrite struct {
 	commands json.RawMessage
 	worker   json.RawMessage
 	address  string
+	format   *gridCraftFormatPlan
 }
 
 // gridCraftMCPWrite receives the observed revision and invocation identity from
@@ -225,6 +227,9 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if err != nil {
 		return zero, sheetApplyPhase(active, sheetApplyPlan, err)
 	}
+	if plan.format != nil {
+		closeSession()
+	}
 	if e.tool == nil {
 		e.tool = &craftNativeAgentToolState{requests: make(map[string]*craftNativeAgentToolAttempt)}
 	}
@@ -254,10 +259,14 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	}
 	active = context.WithValue(active, gridCraftMCPWriteKey{}, gridCraftMCPWriteEngine{
 		apply: func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
+			if plan.format != nil {
+				return plan.format.apply(ctx, base)
+			}
 			return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan)
 		},
 		inspect:      gridCraftMCPUndoReader{session}.inspect,
 		clearAddress: clearAddress,
+		format:       plan.format,
 	})
 	receipt, err := m.applyTool(active, e, store, profile, input)
 	if err != nil {
@@ -351,6 +360,9 @@ func gridCraftMCPPlan(ctx context.Context, reader *craftsession.HostedWriter, ca
 	}
 	if json.Unmarshal(info, &worker) != nil || worker.DefaultSheet == "" {
 		return gridCraftMCPPreparedWrite{}, craftsession.ErrInvalidOutput
+	}
+	if call.Name == "format_range" {
+		return newGridCraftFormatPlan(call, worker.DefaultSheet)
 	}
 	raw, err := reader.HostedCall(ctx, "crewship.prepare", call)
 	reply, err := gridCraftMCPWorkerResult(raw, err)

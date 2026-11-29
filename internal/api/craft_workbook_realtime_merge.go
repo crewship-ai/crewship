@@ -126,6 +126,7 @@ type craftRealtimeVersion struct {
 	version int64
 	agent   bool
 	edits   craftWorkbookEdits
+	format  *gridCraftFormatPlan
 }
 
 type craftRealtimeChanges struct {
@@ -157,14 +158,20 @@ func craftReadRealtimeChanges(ctx context.Context, db *sql.DB, scope mooring.Edi
 		next = version
 		entry := craftRealtimeVersion{version: version, agent: kind == "agent"}
 		if entry.agent {
-			if actor != agent || run == "" || !replayable {
+			if actor != agent || run == "" {
 				return out, errCraftRealtimeUnproved
+			}
+			if !replayable {
+				entry.format = gridCraftVersionFormat(ops)
+				if entry.format == nil {
+					return out, errCraftRealtimeUnproved
+				}
 			}
 			out.hasAgent = true
 		} else if kind != "human" || actor != user || run != "" {
 			return out, errCraftRealtimeUnproved
 		}
-		if ops != "[]" || entry.agent {
+		if entry.format == nil && (ops != "[]" || entry.agent) {
 			reads, ok := craftUndoReads(json.RawMessage(ops))
 			if !ok {
 				return out, errCraftRealtimeUnproved

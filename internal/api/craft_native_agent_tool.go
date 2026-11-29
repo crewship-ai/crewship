@@ -577,9 +577,9 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		}
 		ctx = context.WithValue(ctx, craftChatFormulaKey{}, formulaMode)
 	}
-	// A co-write is replayed by the person's editor over their work: only commands it can replay.
-	// Server-side replacement is expanded to replayable writes against the fenced head below.
-	if replacement == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
+	// Value co-writes use replayable commands. Replacement resolves them below.
+	// Hosted formatting is adopted through the verified style ranges of the next realtime save.
+	if replacement == nil && hosted.format == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
 		if _, replayable := craftNativeAgentResolvedOps(input.Commands); !replayable {
 			return zero, mooring.ErrEditLeaseBusy
 		}
@@ -684,7 +684,17 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	undoable := store.Workbook() && len(commands) > 0
 	var ops, inverse json.RawMessage
 	if undoable {
-		defer m.sheetPresence(active, e, craftSheetPresenceWrite, craftSheetPresenceWriteRanges(commands)).end()
+		var ranges []craftSheetRange
+		if format := hosted.format; format != nil {
+			if r, ok := craftSheetPresenceRange(format.sheet, format.address); ok {
+				ranges = []craftSheetRange{r}
+			}
+		} else {
+			ranges = craftSheetPresenceWriteRanges(commands)
+		}
+		defer m.sheetPresence(active, e, craftSheetPresenceWrite, ranges).end()
+	}
+	if undoable && hosted.format == nil {
 		ops, err = resolveCraftWorkbookOps(commands)
 		if err != nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
@@ -768,12 +778,21 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		if !undoable {
 			candidate = native
 		}
+	} else if format := hosted.format; format != nil {
+		attempt.replacementSummary = &craftNativeChangeSummary{
+			CellsChanged: format.changed, Sheets: []string{format.sheet}, Ranges: []string{format.address},
+		}
+		undoable = format.changed > 0
+		if undoable {
+			inverse, _ = json.Marshal(gridCraftFormatUndo{Kind: gridCraftExactFormatInverse, Cells: format.changed})
+			ops, replayable = commands, false
+		}
 	} else if strictBase {
 		summary := nativeAgentChangeSummary(commands)
 		attempt.replacementSummary = &summary
 	}
 	if undoable {
-		record = craftNativeAgentWorkbookRecord(e, store, base, input.RequestID, ops, inverse, record)
+		record = craftNativeAgentWorkbookRecord(e, store, base, input.RequestID, ops, inverse, replayable, record)
 	}
 	sum := sha256.Sum256(candidate)
 	attempt.hash = "sha256:" + hex.EncodeToString(sum[:])
@@ -1133,7 +1152,7 @@ func craftResolvedWriteRange(address string, rangeRaw, valuesRaw json.RawMessage
 
 // craftNativeAgentWorkbookRecord adds to the agent's version record the operations it applied,
 // for a Sheet kept as its workbook file.
-func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.NativeStore, base int64, requestID string, ops, inverse json.RawMessage, record mooring.NativeRecord) mooring.NativeRecord {
+func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.NativeStore, base int64, requestID string, ops, inverse json.RawMessage, replayable bool, record mooring.NativeRecord) mooring.NativeRecord {
 	agent := e.grant.AgentID
 	var chat, run string
 	if e.chat != nil {
@@ -1150,8 +1169,12 @@ func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.Nat
 				return err
 			}
 		}
+		calculation := "saved"
+		if replayable {
+			calculation = "calculated"
+		}
 		return recordCraftVersionOps(ctx, tx, craftVersionOps{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: r.Version, BaseVersion: base,
-			ActorKind: "agent", ActorID: agent, ChatID: chat, RunID: run, OperationID: operation, EnginePin: pin, Calculate: "calculated", Replayable: true, Ops: ops, Inverse: inverse})
+			ActorKind: "agent", ActorID: agent, ChatID: chat, RunID: run, OperationID: operation, EnginePin: pin, Calculate: calculation, Replayable: replayable, Ops: ops, Inverse: inverse})
 	}
 }
 
