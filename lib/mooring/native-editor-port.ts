@@ -43,7 +43,7 @@ export interface NativeEditorPort {
   bootstrap(bytes: Uint8Array, signal: AbortSignal, timeoutMs?: number): Promise<NativeEditorSnapshot>
   snapshot(signal: AbortSignal, manualRequestId?: string): Promise<NativeEditorSnapshot>
   validate(draft: NativeDraft, signal: AbortSignal): Promise<void>
-  adoptMerged?(save: MergedSheetSave, captureId: string, signal: AbortSignal): Promise<SheetMergedAdopted>
+  adoptMerged?(save: MergedSheetSave, captureId: string, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
   setPresence?(actors: SheetPresence[], reducedMotion: boolean, truncated?: boolean): void
   ack(receipt: NativeSaveReceipt, captureId?: string): Promise<boolean>
   saveFailed(requestId: string, error: string): boolean

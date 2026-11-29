@@ -12,6 +12,7 @@ import type {GridcraftNativePortOptions} from '@/lib/mooring/gridcraft-native-po
 import type {NativeEditorPort,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {SHEET_HEAD_RANGES_CAPABILITY,SHEET_REALTIME_CAPABILITIES,type SheetRealtimeCapability} from '@/lib/mooring/sheet-realtime'
 import {publishAgentVersion} from '@/lib/mooring/native-agent-version'
+import {requestSheetUndo} from '@/lib/mooring/native-undo'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
 import {PendingSheetDraftCapture} from '@/lib/local-draft-seal'
 import {NativeCraftEditorHost,fidelityPartsText,nativeOpenBudget,sheetWarningText,workbookFile} from '../native-craft-editor-host'
@@ -40,6 +41,7 @@ function makeClient(format:'xlsx'|'xlsm'){
   open:vi.fn().mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft'}),
   read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
   lease:vi.fn().mockResolvedValue(vacant),leaseAction:vi.fn<NativeDocumentClient['leaseAction']>(async()=>vacant),
+  undo:vi.fn<NativeDocumentClient["undo"]>(),
   versions:vi.fn<NativeDocumentClient['versions']>().mockResolvedValue(null),
   events:vi.fn<NativeDocumentClient['events']>(()=>new Promise<void>(()=>{})),reauthorize:vi.fn().mockResolvedValue(true),proposals:vi.fn().mockResolvedValue([]),close:vi.fn(),save:vi.fn(),
   exportXlsx:vi.fn(async(_signal:AbortSignal,version?:string)=>({blob:new Blob(['PK']),filename:`Plan.${format}`,version:version??'3'})),
@@ -47,6 +49,7 @@ function makeClient(format:'xlsx'|'xlsm'){
 }
 let realtimeCapabilities: boolean | readonly SheetRealtimeCapability[]
 let adoptRefusal: "head_range_conflict" | undefined
+let adoptDelay=0
 let executed:Record<string,unknown>|null=null
 let client:ReturnType<typeof makeClient>
 // Fake timers, as in native-craft-startup: the host's deadlines and polls advance with the test, and hashes it started settle in between.
@@ -75,7 +78,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- refuse=null;refuseFile=false;realtimeCapabilities=false;adoptRefusal=undefined;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ refuse=null;refuseFile=false;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -94,7 +97,7 @@ beforeEach(()=>{
     else if(m.type==='gridcraft:save-request'&&refuse)wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,code:'fidelity_loss',error:"would drop charts in 'Q3'",parts:refuse,...(refuseFile?{bytes:new Uint8Array([0x50,0x4b,9,9]).buffer}:{})}})
     else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,4,Number(revision)]).buffer}})
     else if(m.type==='gridcraft:open')wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,document:'doc',revision:'1',format:(m.name as string).endsWith('.xlsm')?'xlsm':'xlsx',calculated:opened.calculated,warnings:opened.warnings}})
-   },0)
+   },m.type==='gridcraft:adopt-merged'?adoptDelay:0)
   }}
   wires.push(wire)
   const frame={postMessage(){queueMicrotask(()=>wire.onmessage?.({data:{type:'gridcraft:ready',version:'diagnostic',accessProtocol:1,readOnly:true,build:ENGINE_BUILD,...(realtimeCapabilities?{capabilities:realtimeCapabilities===true?SHEET_REALTIME_CAPABILITIES:realtimeCapabilities}:{})}}))}}
@@ -251,6 +254,40 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(sent.some(message=>message.type==='gridcraft:execute')).toBe(false)
   expect(screen.getByText('Agent edited Data!B2:B258. Your copy is saved in this browser.')).toBeVisible()
   expect(screen.getByRole('button',{name:'Download my copy'})).toBeEnabled()
+ })
+ it('keeps a slow Undo adoption open for the next edit and save',async()=>{
+  realtimeCapabilities=true
+  adoptDelay=12_000
+  await mount('xlsx',undefined,'chat-1','1')
+  client.undo.mockResolvedValue(Response.json({version:'4',restored:1,skipped:0},{status:201}))
+  const canonical=Buffer.from([80,75,3,4,99])
+  const hash='sha256:'+createHash('sha256').update(canonical).digest('hex')
+  client.save.mockImplementationOnce(async(request:NativeSaveRequest)=>{
+   const {bytes: _bytes,attemptId,...scope}=request
+   return {kind:'merged',submitted:{attempt_id:attemptId,base_version:'3',editor_revision:request.editorRevision,content_hash:request.contentHash},
+    receipt:{...scope,baseVersion:'4',version:'4',unchanged:true,contentHash:hash,candidateHash:hash,durability:'node',phase:'committed',issuedBy:'crewship'},
+    head_content_hash:hash,bytes:canonical.toString('base64'),overlap:[],agent_ranges:[],head_ranges:[{sheet:'Data',a1:'B8'}]}
+  })
+  const frame=document.querySelector('iframe')
+  const undo=await requestSheetUndo('diagnostic-page','agent-operation')
+  expect(undo).toBeInstanceOf(Response)
+  const {version}=await (undo as Response).json()
+  act(()=>publishAgentVersion({pageId:'diagnostic-page',version}))
+  await settle(13_000)
+  expect(wires[0].close).not.toHaveBeenCalled()
+  expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','saved')
+  expect(document.querySelector('iframe')).toBe(frame)
+
+  client.save.mockImplementationOnce(async(request:NativeSaveRequest)=>{
+   const {bytes: _bytes,attemptId: _attempt,...scope}=request
+   return {...scope,version:'5',candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}
+  })
+  revision='5'
+  act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  await settle(11_000)
+  expect(client.save).toHaveBeenLastCalledWith(expect.objectContaining({baseVersion:'4',editorRevision:'doc:5'}),expect.any(AbortSignal))
+  expect(sent).toContainEqual(expect.objectContaining({type:'gridcraft:save-ack',version:'5',revision:'5'}))
+  expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','saved')
  })
  it('keeps a late head-only edit, never marks it saved, and offers recovery',async()=>{
   realtimeCapabilities=true

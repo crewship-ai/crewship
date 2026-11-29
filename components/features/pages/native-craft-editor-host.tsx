@@ -1179,7 +1179,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const coordinator=createSingleEditorSave({workspaceId,pageId,applicationId:snapshot.applicationId,...(workbook?{format:workbook.format,idleMs:WORKBOOK_IDLE_MS}:{}),enginePin:snapshot.enginePin,baseVersion:snapshot.version,loaded:{bytes:snapshot.bytes,...(r.mountedState?{mountedState:r.mountedState}:{})},generation:r.generation,sessionId,journal:wrapJournal(journal,r),engine:{snapshot:(signal,id)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.snapshot(signal,id),validate:(draft,signal)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.validate(draft,signal)},transport:client,
     ...(realtimeOpen?{async adoptMerged(save,captureId){
      if(!live(r)||!r.writable||!r.port.adoptMerged)throw Error('native_merge_unavailable')
-     const adopted=await r.port.adoptMerged(save,captureId,r.abort.signal).catch((error:unknown)=>{
+     // Adoption imports the canonical XLSX just as opening a workbook does.
+     const adoptionBudget=nativeOpenBudget(save.bytes.byteLength,'file').stepMs
+     const adopted=await r.port.adoptMerged(save,captureId,r.abort.signal,adoptionBudget).catch((error:unknown)=>{
       if(live(r)&&error instanceof Error&&(error.message==='head_range_conflict'||error.message==='stale_base'))r.port.saveFailed(captureId,'The updated Sheet could not be opened.')
       throw error
      })

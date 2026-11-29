@@ -118,11 +118,11 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       return snapshotOf(remember(file))
     },
     async validate() { if (!opened) throw new Error("native_validation_unavailable") },
-    async adoptMerged(save, captureId, signal) {
+    async adoptMerged(save, captureId, signal, timeoutMs) {
       const kept = files.get(captureId)
       if (!kept || revisionOf(kept.file) !== save.receipt.editorRevision
         || BigInt(save.receipt.version) <= lastAcknowledged) throw new Error("native_merge_unavailable")
-      const result = await inner.adoptMerged(save, captureId, signal)
+      const result = await inner.adoptMerged(save, captureId, signal, timeoutMs)
       checkpoint++
       lastAcknowledged = BigInt(save.receipt.version)
       files.delete(captureId)

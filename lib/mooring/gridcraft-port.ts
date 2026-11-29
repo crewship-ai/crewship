@@ -57,7 +57,7 @@ export interface GridcraftPort {
   ack(requestId: string, version: string): boolean
   saveFailed(requestId: string, code: GridcraftSaveFailure): boolean
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
-  adoptMerged(save: MergedSheetSave, captureId: string, signal: AbortSignal): Promise<SheetMergedAdopted>
+  adoptMerged(save: MergedSheetSave, captureId: string, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
   setPresence(actors: SheetPresence[], reducedMotion: boolean, truncated?: boolean): void
   execute(commands: NativeExecuteCommand[], options: NativeExecuteOptions, signal: AbortSignal): Promise<NativeExecuteResult>
   readonly document: string | undefined
@@ -369,15 +369,15 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
       if (!readOnly && bound === undefined) throw new Error("native_open_required")
       return await rpc("access", { type: "gridcraft:set-access", readOnly }, signal, timeoutMs, undefined, readOnly) as boolean
     },
-    async adoptMerged(save, captureId, signal) {
+    async adoptMerged(save, captureId, signal, adoptTimeoutMs = timeoutMs) {
       const file = unanswered.get(captureId)
-      if (!capabilities.includes("merge-capture-v1") || !capabilities.includes(SHEET_HEAD_RANGES_CAPABILITY) || !file || file.document !== bound || confirmedReadOnly
+      if (!deadline(adoptTimeoutMs) || !capabilities.includes("merge-capture-v1") || !capabilities.includes(SHEET_HEAD_RANGES_CAPABILITY) || !file || file.document !== bound || confirmedReadOnly
         || `${file.document}:${file.revision}` !== save.receipt.editorRevision) throw new Error("native_merge_unavailable")
       const bytes = new Uint8Array(save.bytes).buffer
       return await rpc("adopt", {
         type: "gridcraft:adopt-merged", captureId, document: file.document, captureRevision: file.revision,
         version: save.receipt.version, contentHash: save.contentHash, bytes, agentRanges: save.agentRanges, headRanges: save.headRanges,
-      }, signal, timeoutMs, [bytes]) as SheetMergedAdopted
+      }, signal, adoptTimeoutMs, [bytes]) as SheetMergedAdopted
     },
     setPresence(actors, reducedMotion, truncated) {
       if (!bound || !capabilities.includes("presence-v1")) return
