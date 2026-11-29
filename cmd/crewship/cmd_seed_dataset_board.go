@@ -107,10 +107,11 @@ func boardEnsure(c *cli.Client, results *[]datasetStepResult, step, path, name s
 func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (results []datasetStepResult, err error) {
 	c := client.WithContext(ctx)
 	step := "board.crew"
+	failureStatus := "FAILED"
 	detail := "board API request or catalog verification failed"
 	defer func() {
 		if err != nil {
-			results = append(results, datasetStepResult{Step: step, Status: "FAILED", Detail: detail})
+			results = append(results, datasetStepResult{Step: step, Status: failureStatus, Detail: detail})
 			err = fmt.Errorf("%s: %s", step, detail)
 		}
 	}()
@@ -198,7 +199,8 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 		}
 		if r.StatusCode == http.StatusNotFound {
 			r.Body.Close()
-			detail = "MISSING: issue_task_review scenario unavailable"
+			failureStatus = "MISSING"
+			detail = "issue_task_review scenario unavailable"
 			return results, fmt.Errorf("missing producer")
 		}
 		if e = cli.CheckError(r); e != nil {
@@ -209,7 +211,10 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 			return results, e
 		}
 		if scenario.Key != "issue_task_review" || (scenario.Status != "CREATED" && scenario.Status != "EXISTING") {
-			detail = "MISSING: scenario did not produce the task review"
+			if scenario.Key == "issue_task_review" && scenario.Status == "MISSING" {
+				failureStatus = "MISSING"
+			}
+			detail = "scenario did not produce the task review"
 			return results, fmt.Errorf("missing review")
 		}
 		status = scenario.Status

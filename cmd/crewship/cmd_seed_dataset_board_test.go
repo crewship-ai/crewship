@@ -30,7 +30,7 @@ func TestSeedDatasetBoard(t *testing.T) {
 		}
 		for _, row := range rows {
 			if row.Step == "board.inbox-review" {
-				if (i == 0 && row.Status != "FAILED") || (i == 1 && (row.Status != "EXISTING" || row.ID != ids["board.review-task"])) {
+				if (i == 0 && row.Status != "MISSING") || (i == 1 && (row.Status != "EXISTING" || row.ID != ids["board.review-task"])) {
 					t.Fatalf("unavailable producer: %+v", row)
 				}
 				continue
