@@ -134,29 +134,22 @@ func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]d
 		run  func() (string, string, error)
 	}{
 		{"ops.notification-channel", func() (string, string, error) {
-			return "SKIP", "webhook notification transport blocks loopback delivery", nil
+			return "MISSING", "", errors.New("webhook notification transport blocks loopback delivery")
 		}},
 		{"ops.hook", d.hook},
 		{"ops.receiver", d.receiver},
 		{"ops.workspace-webhook", d.webhook},
 		{"ops.automation", d.automation},
 		{"ops.keeper", d.keeper},
-		{"ops.backup", d.backup},
 		{"ops.direct-share", d.share},
+		{"ops.backup", d.backup},
 	} {
 		if e := ctx.Err(); e != nil {
 			return rows, e
 		}
 		status, id, e := s.run()
 		row := datasetStepResult{Step: s.name, Status: status, ID: id}
-		if status == "SKIP" {
-			row.Detail = id
-			row.ID = ""
-		}
 		if e != nil {
-			if status == "" {
-				row.Status = "FAILED"
-			}
 			if row.Status != "MISSING" {
 				row.Status = "FAILED"
 			}
@@ -170,12 +163,12 @@ func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]d
 func (d opsDataset) hook() (string, string, error) {
 	e := opsRequest(d.c, "GET", "/api/v1/hooks", nil, nil)
 	if e == opsHTTPError(503) {
-		return "SKIP", "lifecycle hooks are unavailable on this installation", nil
+		return "MISSING", "", errors.New("lifecycle hooks are unavailable on this installation")
 	}
 	if e != nil {
 		return "", "", e
 	}
-	return "SKIP", "no supported loopback receipt adapter configured", nil
+	return "MISSING", "", errors.New("no supported loopback receipt adapter configured")
 }
 
 func (d opsDataset) receipt() (string, error) {
@@ -293,7 +286,7 @@ func (d opsDataset) webhook() (string, string, error) {
 			return "", "", e
 		}
 	}
-	if hook.ID == "" || hook.Token == "" {
+	if hook.ID == "" || (hook.LastRun == "" && hook.Token == "") {
 		return "", "", errors.New("incomplete webhook response")
 	}
 	if hook.LastRun == "" {
@@ -308,64 +301,113 @@ func (d opsDataset) webhook() (string, string, error) {
 		if e = opsRequest(public, "POST", "/api/v1/webhooks/"+url.PathEscape(hook.Token), strings.NewReader(body), &receipt); e != nil {
 			return "", "", e
 		}
+		hook.LastRun = receipt.RunID
 		if receipt.RunID == "" {
 			return "", "", errors.New("delivery has no receipt")
 		}
 	}
+	if e = d.verifyReceipt(hook.LastRun, "webhook", hook.ID); e != nil {
+		return "", hook.ID, e
+	}
 	return status, hook.ID, nil
 }
 
-func (d opsDataset) keeper() (string, string, error) {
-	// A memory-health verdict is crew-scoped and has no agent_id. Its
-	// workspace-scoped transition ledger includes that case.
-	state := filepath.Join(d.dir, "memory-health-request")
-	raw, e := os.ReadFile(state)
-	if e != nil && !errors.Is(e, os.ErrNotExist) {
-		return "", "", errors.New("cannot read memory health checkpoint")
+func (d opsDataset) verifyReceipt(run, source, sourceID string) error {
+	ctx, cancel := context.WithTimeout(d.ctx, time.Minute)
+	defer cancel()
+	c := d.c.WithContext(ctx)
+	for {
+		var r struct {
+			ID, Status, Output, Outcome string
+			Slug                        string `json:"pipeline_slug"`
+			Via                         string `json:"triggered_via"`
+			By                          string `json:"triggered_by_id"`
+		}
+		e := opsRequest(c, "GET", d.root+"/pipeline-runs/"+url.PathEscape(run), nil, &r)
+		if e == nil {
+			if r.ID != run || r.Slug != seeddata.OpsReceiver || r.Via != source || r.By != sourceID {
+				return errors.New("receipt run has unexpected source")
+			}
+			if r.Status == "completed" && r.Output == "true" && r.Outcome == "SUCCEEDED" {
+				return nil
+			}
+			switch r.Status {
+			case "pending", "queued", "running":
+			default:
+				return errors.New("receiver did not complete with expected result")
+			}
+		} else if e != opsHTTPError(404) {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("timed out waiting for local receipt")
+		case <-time.After(time.Second):
+		}
 	}
-	id := strings.TrimSpace(string(raw))
-	status := "EXISTING"
-	for pass := 0; pass < 2; pass++ {
-		if id != "" {
-			var events []struct {
-				ID    string `json:"request_id"`
-				Crew  string `json:"requesting_crew_id"`
-				Type  string `json:"request_type"`
-				State string
+}
+
+// The behavior evaluator records the agent, crew, and probe name in its
+// workspace audit log. That lets a second CLI discover the outcome before
+// spending another evaluator call, even on a different workstation.
+func (d opsDataset) keeper() (string, string, error) {
+	agent, e := findLeadAgent(d.c, d.crew)
+	if e != nil {
+		return "", "", errors.New("cannot resolve the reviewed agent")
+	}
+	const tool = "demo.dispatch_receipt_review"
+	const intent = "F4.2 behavior check on " + tool
+	type verdict struct {
+		ID, Decision, Intent string
+		Type                 string `json:"request_type"`
+		Crew                 string `json:"crew_id"`
+		Agent                string `json:"agent_id"`
+	}
+	find := func() (verdict, error) {
+		for offset := 0; ; offset += 200 {
+			var rows []verdict
+			if e := opsRequest(d.c, "GET", fmt.Sprintf("/api/v1/admin/keeper/requests?limit=200&offset=%d", offset), nil, &rows); e != nil {
+				return verdict{}, e
 			}
-			if e := opsRequest(d.c, "GET", "/api/v1/admin/keeper/requests/"+url.PathEscape(id)+"/events", nil, &events); e != nil {
-				return "", "", e
-			}
-			for _, ev := range events {
-				if ev.Crew != d.crew || ev.Type != "memory_health" {
-					continue
+			for _, r := range rows {
+				if r.Crew == d.crew && r.Agent == agent && r.Intent == intent && r.Type == "behavior" {
+					return r, nil
 				}
-				if ev.State == "ESCALATE" || ev.State == "DENY" {
-					return status, id, nil
-				}
-				return "MISSING", id, errors.New("crew memory evaluated without an adverse finding")
 			}
-			if pass == 1 {
-				return "", "", errors.New("no matching memory health transition")
+			if len(rows) < 200 {
+				return verdict{}, nil
 			}
 		}
-		var checked struct {
+	}
+	row, e := find()
+	if e != nil {
+		return "", "", e
+	}
+	status := "EXISTING"
+	if row.ID == "" {
+		var check struct {
 			ID string `json:"request_id"`
 		}
-		e = opsRequest(d.c, "POST", "/api/v1/admin/keeper/review/memory-health/run", map[string]string{"crew_id": d.crew}, &checked)
+		e = opsRequest(d.c, "POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual demo review: dispatch requested before the evidence review was approved. No dispatch took place."}, &check)
 		if e != nil {
 			return "", "", e
 		}
-		if !strings.HasPrefix(checked.ID, "kpr_") {
-			return "", "", errors.New("missing memory health request ID")
+		row, e = find()
+		if e != nil {
+			return "", "", e
 		}
-		id = checked.ID
-		if e = os.WriteFile(state, []byte(id), 0600); e != nil {
-			return "", "", errors.New("cannot record memory health checkpoint")
+		if check.ID == "" || row.ID != check.ID {
+			return "", "", errors.New("could not verify the recorded Keeper verdict")
 		}
 		status = "CREATED"
 	}
-	return "", "", errors.New("memory health verdict unavailable")
+	switch row.Decision {
+	case "WARN", "DENY", "ESCALATE":
+		return status, row.ID, nil
+	case "ALLOW":
+		return "MISSING", row.ID, errors.New("Keeper reviewed the demo agent without an adverse finding")
+	}
+	return "", row.ID, errors.New("unexpected behavior review verdict")
 }
 
 func (d opsDataset) backup() (string, string, error) {

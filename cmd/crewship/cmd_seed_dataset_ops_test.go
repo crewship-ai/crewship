@@ -19,10 +19,17 @@ func TestSeedDatasetOperations(t *testing.T) {
 	dir := t.TempDir()
 	grants := map[string]string{}
 	minted, reviews := 0, 0
+	receiptOutput := "true"
 	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
+		case path == "/api/v1/workspaces/ws/pipelines/"+seeddata.OpsReceiver:
+			fmt.Fprintf(w, `{"id":"pipeline","author_crew_id":"crew","status":"active","definition":%s}`, seeddata.OpsReceiptDefinition)
+		case path == "/api/v1/workspaces/ws/pipeline-webhooks" && r.Method == "GET":
+			fmt.Fprintf(w, `[{"id":"webhook","name":%q,"enabled":true,"target_pipeline_id":"pipeline","last_run_id":"run"}]`, seeddata.OpsWebhook)
+		case path == "/api/v1/workspaces/ws/pipeline-runs/run":
+			fmt.Fprintf(w, `{"id":"run","pipeline_slug":%q,"triggered_via":"webhook","triggered_by_id":"webhook","outcome":"SUCCEEDED","status":"completed","output":%q}`, seeddata.OpsReceiver, receiptOutput)
 		case path == "/api/v1/agents":
 			json.NewEncoder(w).Encode([]any{map[string]string{"id": "agent", "agent_role": "LEAD", "crew_id": "crew"}})
 		case path == "/api/v1/agents/agent/chats":
@@ -48,7 +55,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 		case r.Method == "DELETE":
 			delete(grants, filepath.Base(path))
 			w.WriteHeader(204)
-		case strings.HasSuffix(path, "/memory-health/run"):
+		case strings.HasSuffix(path, "/behavior/run"):
 			var body map[string]string
 			json.NewDecoder(r.Body).Decode(&body)
 			if body["crew_id"] != "crew" {
@@ -56,15 +63,20 @@ func TestSeedDatasetOperations(t *testing.T) {
 			}
 			reviews++
 			io.WriteString(w, `{"request_id":"kpr_test"}`)
-		case strings.HasSuffix(path, "/kpr_test/events"):
-			io.WriteString(w, `[{"requesting_crew_id":"crew","request_type":"memory_health","state":"ESCALATE"}]`)
+		case path == "/api/v1/admin/keeper/requests":
+			if reviews == 0 {
+				io.WriteString(w, "[]")
+			} else {
+				io.WriteString(w, `[{"id":"kpr_test","crew_id":"crew","agent_id":"agent","intent":"F4.2 behavior check on demo.dispatch_receipt_review","request_type":"behavior","decision":"WARN"}]`)
+			}
 		default:
 			t.Errorf("unexpected route %s", path)
 			w.WriteHeader(404)
 		}
 	}))
 	defer srv.Close()
-	d := opsDataset{ctx: context.Background(), c: cli.NewClient(srv.URL, "owner-token", ""), ws: "ws", crew: "crew", dir: dir}
+	d := opsDataset{ctx: context.Background(), c: cli.NewClient(srv.URL, "owner-token", ""), ws: "ws", crew: "crew", dir: dir, root: "/api/v1/workspaces/ws"}
+	d.identity, _ = opsIdentity(dir)
 	for _, want := range []string{"CREATED", "EXISTING"} {
 		status, id, e := d.share()
 		if e != nil || status != want || id != "grant-2" {
@@ -74,6 +86,13 @@ func TestSeedDatasetOperations(t *testing.T) {
 		if e != nil || status != want || id != "kpr_test" {
 			t.Fatalf("keeper %s %s %v", status, id, e)
 		}
+	}
+	if status, id, e := d.webhook(); e != nil || status != "EXISTING" || id != "webhook" {
+		t.Fatal("existing receipt", status, id, e)
+	}
+	receiptOutput = "false"
+	if _, _, e := d.webhook(); e == nil {
+		t.Fatal("unverified receipt")
 	}
 	if len(grants) != 1 || reviews != 1 || minted != 2 {
 		t.Fatal("seed duplicated a grant or paid check")
