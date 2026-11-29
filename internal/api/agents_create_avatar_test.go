@@ -56,6 +56,7 @@ func TestCreateAgentStoresDefaultAvatarSeed(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 				t.Fatal(err)
 			}
+			assertDefaultCraftAssignment(t, r.db, resp.ID, 1)
 			var seed, style sql.NullString
 			if err := r.db.QueryRow(`SELECT avatar_seed, avatar_style FROM agents WHERE id = ?`, resp.ID).Scan(&seed, &style); err != nil {
 				t.Fatal(err)

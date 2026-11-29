@@ -97,6 +97,17 @@ Availability requires a readable Page with an explicit `craft_native_documents`
 profile. Other profiles, inaccessible Pages and absent Pages report disabled.
 Ordinary authentication and workspace membership remain required.
 
+An existing Word document selects its profile from its stored application,
+engine revision, engine SHA-256 and editor bundle, after Page authorization.
+Changing the default chooses a profile for subsequent creations. The server
+requires a qualified profile for each stored Word document before allowing new
+Word creations during a configured compatibility upgrade. A restored document
+whose package is unavailable keeps its original bytes, history and shared pin.
+Configure the retained pin and a local archive before an offline upgrade or
+restore. To roll back the default while continuing to serve newly created
+documents, use a binary that supports both profiles and keep the newer package
+trusted as the retained profile.
+
 ## Routes
 
 Authentication: ordinary human authentication and current workspace/Page access
@@ -111,8 +122,8 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | Method | Path | Request | Response / success status |
 |---|---|---|---|
 | GET | `/api/v1/pages/{slug}/craft/availability` | No Craft admission. | `{enabled: boolean, can_edit: boolean, preview_enabled: boolean, agents_enabled: boolean, applications?: {wordcraft, gridcraft: "open" \| "draining" \| "closed"}, application?: "wordcraft" \| "gridcraft", edit_refusal?: "app_draining" \| "app_disabled"}`, 200. `can_edit` is false while the document's application is not `open`. |
-| GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=` | No Craft admission. | `{allowed: boolean, reason?: "feature_off" \| "agent_policy" \| "not_attached" \| "holder_human" \| "engine_failed", message?: string, detail?: string, holder?: {kind: "human" \| "agent", mine: boolean}, max_sheets: 1}`, 200. Human only; an unreadable page is 403 like a missing one. `reason` is what the agent of this chat would be told if the Sheet were attached to the next message; it is advice and grants nothing. |
-| POST | `/api/v1/pages/{slug}/craft/sessions` | `{}`. | `session_token`, public `session_id`, `application_id`, `page_id`, 201. |
+| GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=` | No Craft admission. | `{allowed: boolean, reason?: "feature_off" \| "agent_policy" \| "not_attached" \| "holder_human" \| "engine_failed" \| "preview_only", message?: string, detail?: string, holder?: {kind: "human" \| "agent", mine: boolean}, max_sheets: 1}`, 200. Human only; an unreadable page is 403 like a missing one. `reason` is what the agent of this chat would be told if the Sheet were attached to the next message; it is advice and grants nothing. |
+| POST | `/api/v1/pages/{slug}/craft/sessions` | `{}` or `{chat_id}` for a workbook attached to the caller's private chat. | `session_token`, public `session_id`, `application_id`, `page_id`, `realtime_sheet`, `can_write` and a `generation` for a writable chat workbook, 201. |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Separately refreshed original authentication; no body consumed. | `{renewed: boolean}`, 200. |
 | GET | `/api/v1/pages/{slug}/craft/lease` | Craft admission header; Page read or Edit. | Lease status described below, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease` | `{}`; acquire when free. | Lease status, 200. |
@@ -121,14 +132,14 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/lease/release` | `{generation: "1"}`. | Released lease status, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease/request-handoff` | `{}`. | `{request_id, generation}`, 201. |
 | POST | `/api/v1/pages/{slug}/craft/lease/handoff` | `{generation: "1", request_id: "public-request-id"}`. | New holder's lease status, 200. |
-| GET | `/api/v1/pages/{slug}/craft/events` | Craft admission header; keep the connection open. | `text/event-stream`: `lease` status or `session_retired` metadata; 200. |
+| GET | `/api/v1/pages/{slug}/craft/events` | Craft admission header; keep the connection open. | `text/event-stream` with `lease`, chat workbook presence or `session_retired` events, 200. |
 | POST | `/api/v1/pages/{slug}/craft/initialize` | Existing empty personal Page owner, original human `pages:write`; Qualified Word or Grid native bytes. | Atomic native profile, lease and version1, with private admission, 201. |
 | GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete base64 native bytes, version and pinned editor/engine metadata, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/migrate-workbook` | Craft admission and Edit authority. | `{version: "2"}`, 200, or 422 when fidelity cannot be confirmed. |
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
-| POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON snapshot. For workbook Sheets, optional `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact committed snapshot receipt, 200. A moved workbook head answers 409 with `code: "moved"`, the head version and operations URL. |
+| POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
 | GET | `/api/v1/pages/{slug}/craft/document/operations?from=` | Craft admission and private read of a workbook Sheet. | Versions after `from` through the head, and replayable operations where available, 200. |
-| POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, current edit lease in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
+| POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, the current edit lease or writable chat admission generation in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/export.xlsx` | Craft admission and private read. Optional historical `version` requires version history. | Saved workbook bytes as an attachment, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/import` | Same whole snapshot contract; existing explicit native Page only. | Exact committed snapshot receipt, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/reconcile` | Exact original snapshot binding and hash, plus the attempt's `attemptId`; no blind retry. Current write rights and the original admission; the original lease may have expired or moved. | Original pinned commit receipt,200; never an arbitrary latest head. 410 when base+1 is not this attempt: the attempt is retired and can never commit. |
@@ -610,6 +621,66 @@ conflict or stale custody 409; invalid native data 422. Existing versions remain
 available. Generic denied writes retain the local draft; only proven read loss
 requires its erasure.
 
+## Real-time chat workbooks
+
+An authenticated browser can include `chat_id` when opening a workbook in its
+owner's private chat. The server checks that the chat references that Page and
+that the original credential has private read access. A writable admission
+returns `realtime_sheet: true`, `can_write: true` and `generation: "1"`.
+The opaque session ID scopes that generation to the original credential,
+Page and captured authority epochs. `GET /craft/lease` reports the
+admission's current edit authority with `holder: null`. Write access and the
+chat reference are checked again when publishing and reconciling.
+
+Every save and reconcile in this mode carries an `attemptId`. For a save over
+its current base, the server returns the existing exact snapshot receipt. If
+an agent has changed the head, the server verifies the submitted cell changes
+against the original base and walks the journal through the current head. It
+keeps independent cell edits and the agent's input in overlapping cells. A
+new edit after the agent's version is displayed can change those cells again.
+The server checks the resulting workbook against the head's preserved parts
+and compares the head again in the publication transaction. Unproved changes
+leave the local draft available for recovery.
+
+A merge answers 200 with `kind: "merged"`, the original `submitted`
+attempt ID, base, editor revision and content hash, the actual `receipt`,
+`head_content_hash`, canonical base64 `bytes`, `overlap`, `agent_ranges` and
+`head_ranges`. Each list contains up to 256 precise `{sheet, a1}` pairs.
+The server proves net typed inputs across the authorized version history
+before this attempt. Only effective agent changes participate in agent
+precedence. The editor verifies canonical differences against the union of
+`agent_ranges` and `head_ranges`. A cell restored to its base input stays
+in Undo history and is absent from both lists. An unrepresentable list
+returns 422 with reason `too_many_ranges` and leaves the draft recoverable. `receipt.contentHash`,
+`receipt.candidateHash` and `head_content_hash` all hash the canonical bytes.
+If all submitted changes overlapped, `receipt.unchanged` is true and its
+base and version both identify the confirmed head. Reconcile of the same
+attempt returns the original answer even after the head advances. An absent
+attempt retired by reconcile can no longer publish.
+
+An agent write in the chat needs complete Undo evidence from the version it
+actually changes. The workbook, the operations journal, the inverse and the
+audit commit together. If a typed inverse cannot be captured or stored, the
+agent's request leaves the head unchanged. Undo retains later changes to each
+cell, including cells whose inputs were changed and later put back.
+
+The authorized chat apply accepts supported in-workbook formulas for
+`cell.set` and `range.setValues`. To change the prefix of a formula’s
+leading string literal, use standalone `range.replace` with the sheet,
+range and `match: "formula_literal_prefix"`. This keeps the rest of the
+formula and its references. The complete batch is saved with typed Undo
+or refused together.
+
+The existing SSE stream sends `sheet_agent_presence_snapshot` with
+`{operations: [...]}` at connection time and `sheet_agent_presence` as
+operations start, refresh or end. Events identify an operation, a run and its
+agent, and include up to 32 current ranges and a TTL. The `kind` field is
+`read` for inspection or `write` for changes. It is included in the initial
+snapshot and remains the same through refresh and end. A range list marked
+`truncated` displays the ranges the server could fit. Delivery requires fresh
+private read authority for the referenced Page and chat. Session retirement
+ends the stream and leaves recovery to the existing draft policy.
+
 ## Native agent tasks
 
 `craft_native.agents_enabled` or `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true`
@@ -758,6 +829,21 @@ initial agent tool are refused. This does not restrict the human editor's
 original feature surface. Executables are operator-pinned and rehashed before
 executing the same file descriptor; document paths are private host-generated
 files, with no shell interpretation or inherited host credentials.
+
+For a workbook attached to the current chat, `craft_sheet_apply` also
+accepts a standalone `range.replace` command. Its parameters are `sheet`,
+`range` (an unqualified A1 address or rectangle of at most 10,000 cells and
+200 columns), a nonempty `find`, `replace` (which may be empty), and
+`match: "prefix"`. The server matches the exact case-sensitive prefix of
+literal text in the fenced workbook version. It keeps unmatched cells,
+formulas and nontext types unchanged, and writes replacements as text.
+The existing engine write and version path records the exact ranges and
+typed inverse for Undo. The replacement must fit in at most 64 contiguous
+write blocks and 256 KiB of expanded commands. A larger expansion is refused
+before writing cells. The receipt returns `changed_cells`; zero retains
+the existing version. An identical request ID and packet in the same run
+returns the original outcome without applying again. The tool response leaves out
+the expanded cell values.
 
 Pivot tables are not refreshed by an agent change. A change to the data a pivot
 table (or a `GETPIVOTDATA` formula) reads leaves the pivot's saved values as

@@ -30,18 +30,19 @@ type craftNativeAgentToolRequest struct {
 	Summary     string          `json:"summary,omitempty"`
 }
 type craftNativeAgentToolAttempt struct {
-	input             [32]byte
-	lease             mooring.EditLease
-	base              int64
-	hash              string
-	revision          string
-	attempted         bool
-	receipt           *mooring.NativeSaveReceipt
-	isProposal        bool
-	proposalID        string
-	proposalCandidate []byte // retained only while this proposal's commit is unknown
-	proposalErr       error
-	undoable          bool // the server kept what this change replaced
+	input              [32]byte
+	lease              mooring.EditLease
+	base               int64
+	hash               string
+	revision           string
+	attempted          bool
+	receipt            *mooring.NativeSaveReceipt
+	isProposal         bool
+	proposalID         string
+	proposalCandidate  []byte // retained only while this proposal's commit is unknown
+	proposalErr        error
+	undoable           bool // the server kept what this change replaced
+	replacementSummary *craftNativeChangeSummary
 	// signatureInvalidated: the workbook's XML package signature was kept but no longer matches.
 	signatureInvalidated bool
 }
@@ -248,14 +249,18 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 		craftNativeDocumentError(w, err)
 		return
 	}
-	application, ok := m.documents.application(e.grant.Application)
-	profile, pinned := m.documents.profile(e.grant.Application)
-	// Workbook Sheets are supported by the attachment-bound chat adapter.
-	if !ok || !pinned || application.Store.Format == mooring.NativeFormatWorkbook && e.chat == nil {
-		replyError(w, 503, "native Craft profile unavailable")
+	qualified, ok := m.documents.resolveDocument(e.grant.Application, e.grant.Proof.pin)
+	if !ok || qualified.profile.Application == "" {
+		craftNativeDocumentError(w, missingNativeDocumentProfile(e.grant.Application))
 		return
 	}
-	cfg := application.Store
+	// Workbook Sheets are supported by the attachment-bound chat adapter.
+	if qualified.application.Store.Format == mooring.NativeFormatWorkbook && e.chat == nil {
+		craftNativeDocumentError(w, mooring.ErrNativeDisabled)
+		return
+	}
+	profile := qualified.profile
+	cfg := qualified.application.Store
 	cfg.Enabled = m.human.enabled
 	cfg.Leases = m.human.leases
 	cfg.Authorize = m.human.authorizeNative
@@ -337,7 +342,19 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 			writeJSON(w, 200, nativeAgentLeaseResult(renewed))
 			return
 		}
-		receipt, err := m.applyTool(bound.Context(), e, store, profile, input)
+		var receipt mooring.NativeSaveReceipt
+		applyCtx := bound.Context()
+		if store.Workbook() && e.chat != nil {
+			var cancel context.CancelFunc
+			applyCtx, cancel = context.WithTimeout(applyCtx, craftNativeChatRunEngineWindow)
+			defer cancel()
+		}
+		for retry := 0; retry < craftRealtimeRetries; retry++ {
+			receipt, err = m.applyTool(applyCtx, e, store, profile, input)
+			if !errors.Is(err, errCraftRealtimeAgentMoved) {
+				break
+			}
+		}
 		if err != nil {
 			if errors.Is(err, errCraftNativeAgentProposalRequired) {
 				craftNativeAgentMandateError(w, err)
@@ -383,7 +400,18 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 			return
 		}
 		result := map[string]any{"application": e.grant.Application, "version": strconv.FormatInt(state.LatestVersion, 10), "engine_pin": store.EnginePin()}
+		var activity craftSheetPresenceHandle
+		if store.Workbook() {
+			activity = m.sheetPresence(bound.Context(), e, craftSheetPresenceRead, craftSheetPresenceReadRanges(input.Query))
+			defer activity.end()
+		}
 		if len(input.Query) > 0 {
+			if e.chat != nil && e.grant.Application == "gridcraft" {
+				if _, err := nativeAgentEngineCommands("gridcraft", input.Query, true); err != nil {
+					replyError(w, http.StatusBadRequest, craftSheetInvalidReadQuery)
+					return
+				}
+			}
 			native, err := nativeAgentDocumentBytes(state)
 			if err != nil {
 				craftNativeDocumentError(w, err)
@@ -403,6 +431,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 				craftNativeDocumentError(w, err)
 				return
 			}
+			activity.update(craftSheetPresenceResolved(view))
 			result["view"] = view
 		}
 		writeJSON(w, 200, result)
@@ -519,8 +548,30 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	if e.tool.uncertain {
 		return zero, mooring.ErrNativeUnconfirmed
 	}
+	replacement, err := parseCraftWorkbookReplace(input.Commands)
+	if err != nil || replacement != nil && (!store.Workbook() || e.chat == nil) {
+		return zero, ErrCraftNativeAgentEngine
+	}
+	formulaMode := craftChatFormulaNone
+	if store.Workbook() && e.chat != nil && !e.chat.viaAgentFiles {
+		switch {
+		case replacement != nil && replacement.formulaLiteral:
+			formulaMode = craftChatFormulaLiteral
+		case replacement == nil && nativeAgentFormulaLike(input.Commands):
+			formulaMode = craftChatFormulaSet
+		}
+	}
+	if formulaMode != craftChatFormulaNone {
+		if replacement == nil {
+			if _, err := nativeAgentEngineCommandsFor("gridcraft", input.Commands, false, nativeAgentEngineRules{formulas: true}); err != nil {
+				return zero, err
+			}
+		}
+		ctx = context.WithValue(ctx, craftChatFormulaKey{}, formulaMode)
+	}
 	// A co-write is replayed by the person's editor over their work: only commands it can replay.
-	if e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
+	// Server-side replacement is expanded to replayable writes against the fenced head below.
+	if replacement == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
 		if _, replayable := craftNativeAgentResolvedOps(input.Commands); !replayable {
 			return zero, mooring.ErrEditLeaseBusy
 		}
@@ -536,12 +587,20 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	if err != nil {
 		return zero, err
 	}
-	// A new base must be covered by this run's consent. An older request
-	// can be retried after a fresh read if the consented head still holds.
 	if e.chat != nil {
 		consented := e.chat.consentBase()
-		if state.LatestVersion != consented || base > consented {
+		moved, err := m.chatRunConsentMoved(ctx, e, consented, state.LatestVersion)
+		if err != nil {
+			return zero, err
+		}
+		if moved || base > state.LatestVersion {
 			return zero, errCraftNativeConsentStale
+		}
+		if store.Workbook() && base >= consented {
+			// The authorized intervening writes are human edits from this
+			// chat. Run the original cell operations on the current head and
+			// capture the inverse from that same head.
+			base = state.LatestVersion
 		}
 	}
 	if state.LatestVersion != base {
@@ -583,48 +642,104 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}()
 	defer func() { cancel(); <-done }()
 	limit := nativeAgentCandidateLimit(store)
-	upload, err := store.ReserveUpload(active, e.grant.Scope, craftNativeReservation(int64(limit)))
-	if err != nil {
-		// Refused before the engine ran: nothing was attempted, so the same
-		// request ID must stay retryable.
-		forgetNativeAgentAttempt(e, input.RequestID, attempt)
-		return zero, err
-	}
-	defer upload.Close()
-	active = upload.Context(active)
-	// What the change replaces, for its undo: read before it runs; nil when it cannot be undone
-	// (the read failed or did not cover every cell), and the change then says it is not undoable.
-	var inverse json.RawMessage
-	if store.Workbook() {
-		if ops, ok := craftNativeAgentResolvedOps(input.Commands); ok {
-			inverse, _ = craftUndoCapture(active, m.config.AgentInspect, profile, native, ops)
-		}
-		// Beside the person's open editor only a change the person can undo is published: one
-		// whose old values could not be kept (over the read limit) answers holder_human.
-		if inverse == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
+
+	record := craftNativeAgentSheetRecord(e)
+	commands := input.Commands
+	var replacedInputs [][][]any
+	if replacement != nil {
+		commands, replacedInputs, err = replacement.plan(active, m.config.AgentInspect, profile, native)
+		if err != nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
-			return zero, mooring.ErrEditLeaseBusy
+			return zero, err
 		}
+		summary := nativeAgentChangeSummary(commands)
+		attempt.replacementSummary = &summary
 	}
-	candidate, err := m.config.AgentApply(active, profile, native, input.Commands)
-	if err != nil {
-		if errors.Is(err, ErrCraftNativeSheetBusy) {
-			// Nothing ran: the same request ID stays retryable.
+	if len(commands) > 0 {
+		upload, err := store.ReserveUpload(active, e.grant.Scope, craftNativeReservation(int64(limit)))
+		if err != nil {
+			// Refused before the engine wrote, so the request ID stays retryable.
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
+			return zero, err
 		}
-		return zero, err
+		defer upload.Close()
+		active = upload.Context(active)
+	}
+	undoable := store.Workbook() && len(commands) > 0
+	if undoable {
+		defer m.sheetPresence(active, e, craftSheetPresenceWrite, craftSheetPresenceWriteRanges(commands)).end()
+		ops, err := resolveCraftWorkbookOps(commands)
+		if err != nil {
+			forgetNativeAgentAttempt(e, input.RequestID, attempt)
+			return zero, err
+		}
+		var inverse json.RawMessage
+		var complete bool
+		if replacement != nil {
+			inverse, complete = craftInverseFrom(ops, replacedInputs)
+			if complete && formulaMode == craftChatFormulaLiteral {
+				var typed craftTypedInverse
+				if json.Unmarshal(inverse, &typed) != nil {
+					return zero, errCraftNativeAgentUndoUnavailable
+				}
+				expected := craftFormulaInputs{}
+				for _, entry := range typed.Inputs {
+					if !expected.record(entry.Range, entry.Values) {
+						return zero, errCraftNativeAgentUndoUnavailable
+					}
+				}
+				if err := craftVerifyFormulaInputs(native, expected); err != nil {
+					return zero, err
+				}
+			}
+		} else {
+			inverse, complete = craftUndoCapture(active, m.config.AgentInspect, profile, native, ops)
+		}
+		if !complete || !craftVersionOpsFit(ops, inverse) || record == nil {
+			forgetNativeAgentAttempt(e, input.RequestID, attempt)
+			return zero, errCraftNativeAgentUndoUnavailable
+		}
+		record = craftNativeAgentWorkbookRecord(e, store, base, input.RequestID, ops, inverse, record)
+	}
+	candidate := native
+	if len(commands) > 0 {
+		candidate, err = m.config.AgentApply(active, profile, native, commands)
+		if err != nil {
+			if errors.Is(err, ErrCraftNativeSheetBusy) {
+				// Nothing ran: the same request ID stays retryable.
+				forgetNativeAgentAttempt(e, input.RequestID, attempt)
+			}
+			return zero, err
+		}
 	}
 	if len(candidate) == 0 || len(candidate) > limit {
 		return zero, ErrCraftNativeAgentEngine
+	}
+	if formulaMode != craftChatFormulaNone && len(commands) > 0 {
+		expected, ok := craftAppliedFormulaInputs(commands)
+		if !ok {
+			return zero, ErrCraftNativeAgentEngine
+		}
+		if err := craftVerifyFormulaInputs(candidate, expected); err != nil {
+			return zero, err
+		}
 	}
 	sum := sha256.Sum256(candidate)
 	attempt.hash = "sha256:" + hex.EncodeToString(sum[:])
 	attempt.attempted = true
 	// There is one publication attempt. Any repeat reconciles this exact saved
 	// snapshot; it never reruns the original engine or advances the base.
-	record, undoable := craftNativeAgentWorkbookRecord(e, store, base, input, inverse, craftNativeAgentSheetRecord(e))
 	attempt.undoable = undoable
-	receipt, err := store.SaveAttemptRecorded(active, attempt.lease, base, attempt.revision, attempt.hash, candidate, "", record)
+	var noOpRecord mooring.NativeRecord
+	if audit, ok := ctx.Value(sheetApplyAuditKey{}).(sheetApplyAudit); ok {
+		noOpRecord = audit.record(e, store, input, attempt, store.Workbook() && craftWorkbookSigned(native))
+		record = appendSheetApplyRecord(record, noOpRecord)
+	}
+	receipt, err := store.SaveAttemptWithUnchangedRecord(active, attempt.lease, base, attempt.revision, attempt.hash, candidate, "", record, noOpRecord)
+	if errors.Is(err, artifacts.ErrVersionConflict) && store.Workbook() && e.chat != nil {
+		forgetNativeAgentAttempt(e, input.RequestID, attempt)
+		return zero, errCraftRealtimeAgentMoved
+	}
 	if err != nil {
 		e.tool.uncertain = !knownNativeAgentRefusal(err)
 		if e.tool.uncertain {
@@ -635,7 +750,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	attempt.receipt = &receipt
 	attempt.undoable = attempt.undoable && !receipt.Unchanged
 	e.chat.rememberApply(input, receipt)
-	attempt.signatureInvalidated = store.Workbook() && craftWorkbookSigned(native)
+	attempt.signatureInvalidated = !receipt.Unchanged && store.Workbook() && craftWorkbookSigned(native)
 	rememberNativeAgentReceipt(e.tool, receipt)
 	e.tool.uncertainAttempt = nil
 	e.tool.uncertain = false
@@ -845,12 +960,19 @@ func nativeAgentCandidateLimit(store *mooring.NativeStore) int {
 // gridcraft:execute takes it (cell.set, range.setValues, edit.clearContents). Not ok when any
 // command is not such a write or an address has no sheet; that version then has no operations.
 func craftNativeAgentResolvedOps(commands json.RawMessage) (json.RawMessage, bool) {
+	ops, err := resolveCraftWorkbookOps(commands)
+	return ops, err == nil
+}
+
+var errCraftNativeCellSetValue = errors.New("invalid cell.set value")
+
+func resolveCraftWorkbookOps(commands json.RawMessage) (json.RawMessage, error) {
 	var entries []struct {
 		Command string                     `json:"command"`
 		Params  map[string]json.RawMessage `json:"params"`
 	}
 	if json.Unmarshal(commands, &entries) != nil || len(entries) == 0 {
-		return nil, false
+		return nil, ErrCraftNativeAgentEngine
 	}
 	type op struct {
 		Command string         `json:"command"`
@@ -865,17 +987,31 @@ func craftNativeAgentResolvedOps(commands json.RawMessage) (json.RawMessage, boo
 		key := "range"
 		if e.Command == "cell.set" {
 			key = "cell"
+			value := bytes.TrimSpace(e.Params["input"])
+			if len(value) == 0 {
+				return nil, errCraftNativeCellSetValue
+			}
+			if value[0] != '"' {
+				if nativeAgentEngineValue(value, nativeAgentEngineRules{}) != nil {
+					return nil, errCraftNativeCellSetValue
+				}
+				e.Command, e.Params = "range.setValues", nativeAgentCellSetBlock(e.Params)
+				key = "range"
+			}
 		}
 		if raw, err := json.Marshal(e.Params); err == nil {
 			lifted, ok := nativeAgentLiftSheet(e.Command, raw)
 			if !ok || json.Unmarshal(lifted, &e.Params) != nil {
-				return nil, false
+				return nil, ErrCraftNativeAgentEngine
 			}
 		}
 		address, err := nativeAgentSheetAddress("", e.Params, key)
 		// Without its sheet the editor would write the person's active sheet.
-		if err != nil || !strings.Contains(address, "!") {
-			return nil, false
+		if err != nil {
+			return nil, err
+		}
+		if !strings.Contains(address, "!") && (e.Command == "cell.set" || e.Command == "range.setValues" || e.Command == "range.clear") {
+			return nil, errCraftNativeSheetNameRequired
 		}
 		params := map[string]any{key: address}
 		name := e.Command
@@ -883,39 +1019,65 @@ func craftNativeAgentResolvedOps(commands json.RawMessage) (json.RawMessage, boo
 		case "cell.set":
 			params["input"] = e.Params["input"]
 		case "range.setValues":
-			params["values"] = e.Params["values"]
+			rng, err := craftResolvedWriteRange(address, e.Params[key], e.Params["values"])
+			if err != nil {
+				return nil, err
+			}
+			params[key], params["values"] = rng, e.Params["values"]
 		case "range.clear":
 			name = "edit.clearContents"
 		default:
-			return nil, false
+			return nil, ErrCraftNativeAgentEngine
 		}
 		out = append(out, op{Command: name, Params: params})
 	}
-	raw, err := json.Marshal(out)
-	return raw, err == nil
+	return json.Marshal(out)
+}
+
+// An A1 anchor with a matrix changes the complete rectangle. Reject ragged
+// matrices because the workbook journal needs an exact footprint for Undo.
+func craftResolvedWriteRange(address string, rangeRaw, valuesRaw json.RawMessage) (string, error) {
+	area, ok := nativeAgentEngineRange(rangeRaw)
+	var rows [][]json.RawMessage
+	if !ok || json.Unmarshal(valuesRaw, &rows) != nil || len(rows) == 0 || len(rows) > nativeAgentWriteRows {
+		return "", ErrCraftNativeAgentEngine
+	}
+	width := len(rows[0])
+	if width < 1 || width > nativeAgentWriteCols {
+		return "", ErrCraftNativeAgentEngine
+	}
+	for _, row := range rows {
+		if len(row) != width {
+			return "", errCraftNativeAgentUndoUnavailable
+		}
+	}
+	if area.cells() > 1 {
+		if area.height() != len(rows) || area.width() != width {
+			return "", ErrCraftNativeAgentEngine
+		}
+		return address, nil
+	}
+	lastCol, lastRow := area.col1+width-1, area.row1+len(rows)-1
+	if lastCol > nativeAgentMaxColumns || lastRow > nativeAgentMaxRows {
+		return "", ErrCraftNativeAgentEngine
+	}
+	if width > 1 || len(rows) > 1 {
+		address = address[:strings.LastIndex(address, "!")+1] + craftUndoA1(area.col1, area.row1) + ":" + craftUndoA1(lastCol, lastRow)
+	}
+	return address, nil
 }
 
 // craftNativeAgentWorkbookRecord adds to the agent's version record the operations it applied,
 // for a Sheet kept as its workbook file.
-func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.NativeStore, base int64, input craftNativeAgentToolRequest, inverse json.RawMessage, record mooring.NativeRecord) (mooring.NativeRecord, bool) {
-	if !store.Workbook() || record == nil {
-		return record, false
-	}
-	ops, replayable := craftNativeAgentResolvedOps(input.Commands)
-	fits := craftVersionOpsFit(ops, inverse)
+func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.NativeStore, base int64, requestID string, ops, inverse json.RawMessage, record mooring.NativeRecord) mooring.NativeRecord {
 	agent := e.grant.AgentID
+	var chat, run string
 	if e.chat != nil {
-		agent = e.chat.authority.AgentID
+		agent, chat, run = e.chat.authority.AgentID, e.chat.authority.ChatID, e.chat.authority.RunID
 	}
 	pin, scope := store.EnginePin(), e.grant.Scope
-	operation := nativeAgentOperationID(e, input.RequestID)
-	coWrite := e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{})
+	operation := nativeAgentOperationID(e, requestID)
 	return func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, native []byte) error {
-		// A co-write is replayed by the person's editor: a change stored as not replayable (any
-		// command off the list, or over the operations limit) is never published beside them.
-		if coWrite && (!replayable || !fits) {
-			return mooring.ErrEditLeaseBusy
-		}
 		if err := record(ctx, tx, r, native); err != nil {
 			return err
 		}
@@ -925,17 +1087,25 @@ func craftNativeAgentWorkbookRecord(e *craftNativeAgentEntry, store *mooring.Nat
 			}
 		}
 		return recordCraftVersionOps(ctx, tx, craftVersionOps{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: r.Version, BaseVersion: base,
-			ActorKind: "agent", ActorID: agent, OperationID: operation, EnginePin: pin, Calculate: "calculated", Replayable: replayable, Ops: ops, Inverse: inverse})
-	}, fits && len(inverse) > 0
+			ActorKind: "agent", ActorID: agent, ChatID: chat, RunID: run, OperationID: operation, EnginePin: pin, Calculate: "calculated", Replayable: true, Ops: ops, Inverse: inverse})
+	}
 }
+
+var errCraftRealtimeAgentMoved = errors.Join(artifacts.ErrVersionConflict, errors.New("workbook head moved during agent publication"))
+
+var errCraftNativeAgentUndoUnavailable = errors.New("native Craft agent change requires a complete inverse")
 
 // nativeAgentChangeRefused answers the refusals of an agent change that tell the agent what to do
 // instead: a disallowed formula, a write without its sheet, or a save that would lose workbook parts.
 func nativeAgentChangeRefused(w http.ResponseWriter, err error) bool {
 	var loss *craftsession.FidelityLossError
 	switch {
+	case errors.Is(err, errCraftNativeAgentUndoUnavailable):
+		replyChatSheetRefusal(w, http.StatusConflict, CraftSheetReasonNotUndoable)
 	case errors.Is(err, errCraftNativeAgentFormula):
 		replyChatSheetRefusal(w, http.StatusBadRequest, CraftSheetReasonFormula)
+	case errors.Is(err, errCraftNativeCellSetValue):
+		replyChatSheetRefusal(w, http.StatusBadRequest, CraftSheetReasonInvalid)
 	case errors.Is(err, errCraftNativeSheetNameRequired):
 		writeJSON(w, 400, map[string]string{"error": errCraftNativeSheetNameRequired.Error(), "reason": CraftSheetReasonInvalid})
 	case errors.As(err, &loss):

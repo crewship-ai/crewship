@@ -34,8 +34,10 @@ import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { reasoningSeconds, safeThinking } from "@/lib/chat-event-contract"
 import { groupTurnParts } from "./turn-grouping"
 import { useArtifactToolCardsEnabled } from "./artifact-context/projects/artifact-viewer-context"
+import { useSheetRunAudit } from "./artifact-context/sheet/sheet-run-audit"
+import { SheetChatCard } from "./artifact-context/sheet/sheet-chat-card"
 import { useSheetCardsWorkspace } from "./artifact-context/sheet/sheet-panel-context"
-import { ArtifactToolCard, liftArtifactToolNodes } from "./artifact-context/projects/artifact-tool-card"
+import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "./artifact-context/projects/artifact-tool-card"
 import {
   ACTIVITY_STATE_LABEL,
   plainToolName,
@@ -561,6 +563,9 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   const turnTools = grouped.flatMap((node) => node.kind === "activity" ? node.tools : [])
   const nodes = liftArtifactToolNodes(grouped, { projects: artifactCards, sheets: sheetCards || artifactCards })
   const activityAt = turnTools.length > 0 ? nodes.findIndex((node) => node.kind === "activity" || node.kind === "artifact") : -1
+  const audit = useSheetRunAudit(sheetCards && !turn.isStreaming ? workspaceId : undefined, chatId, turn.runId)
+  const auditByRequest = new Map(audit.map(item => [item.requestKey, item]))
+  const displayedAudits = new Set<string>()
 
   return (
     <Message from="assistant">
@@ -571,6 +576,14 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
         // artifact card is a result the person needs and stays in place.
         const activity = index === activityAt ? <TurnActivity key="turn-activity" tools={turnTools} turn={turn} order={orderOf} onCopy={onCopy} /> : null
         if (node.kind === "artifact") {
+          const shown = sheetActivityOfTool(node.tool)
+          const key = audit.length > 0 ? sheetRequestKey(node.tool.call) : undefined
+          const durable = key ? auditByRequest.get(key) : undefined
+          if (durable && (shown?.state === "running" || shown?.reason === "engine_failed")) {
+            displayedAudits.add(durable.auditId)
+            return [activity, <SheetChatCard key={`audit-${durable.auditId}`} activity={durable} turnStreaming={false} />]
+          }
+          if (shown?.auditId) displayedAudits.add(shown.auditId)
           return [activity, <ArtifactToolCard key={`art-${node.tool.call.id}`} call={node.tool.call} result={node.tool.result} turnStreaming={turn.isStreaming} />]
         }
         if (node.kind === "activity") return activity
@@ -645,6 +658,9 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
 
       <TurnEndNote turn={turn} />
 
+      {audit.filter(item => !displayedAudits.has(item.auditId)).map(item =>
+        <SheetChatCard key={`audit-${item.auditId}`} activity={item} turnStreaming={false} />
+      )}
       {agentId && workspaceId && chatId && turn.runId && !turn.isStreaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} />}
 
       {/* File creation notification */}

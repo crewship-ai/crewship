@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"strconv"
@@ -182,6 +183,9 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 		// session's own input policy is the second one and would refuse them too.
 		rules.formulas, rules.restore = true, true
 		ctx = craftsession.WithInputPolicy(ctx, craftsession.InputPolicy(craftNativeAgentInputPolicy(rules)))
+	} else if craftChatFormula(ctx) != craftChatFormulaNone && (p.Workbook || craftNativeSheetWorkbook(raw)) {
+		rules.formulas = true
+		ctx = craftsession.WithInputPolicy(ctx, craftsession.InputPolicy(craftNativeAgentInputPolicy(rules)))
 	}
 	parsed, err := nativeAgentEngineCommandsFor(p.Application, commands, false, rules)
 	if err != nil {
@@ -190,6 +194,7 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	// Translate every command first: a request that cannot be expressed is
 	// refused before any session is opened.
 	type step = sheetApplyStep
+	workbook := p.Workbook || craftNativeSheetWorkbook(raw)
 	steps := make([]step, 0, len(parsed))
 	for _, command := range parsed {
 		var params map[string]json.RawMessage
@@ -216,6 +221,12 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 			if err != nil || json.Unmarshal(params["values"], &values) != nil {
 				return nil, ErrCraftNativeAgentEngine
 			}
+			if workbook {
+				address, err = craftResolvedWriteRange(address, params["range"], params["values"])
+				if err != nil {
+					return nil, err
+				}
+			}
 			steps = append(steps, step{rng: address, values: values})
 		case "formulas.calculateNow": // every write already recalculates
 		default:
@@ -224,7 +235,6 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	}
 	// In a workbook file every write names its sheet: the file's active sheet on the server is not
 	// the sheet the person sees.
-	workbook := p.Workbook || craftNativeSheetWorkbook(raw)
 	var edits craftWorkbookEdits
 	if workbook {
 		if _, err := mooring.DetectWorkbook(raw); err != nil {
@@ -245,7 +255,7 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 			return nil, ErrCraftNativeSheetBusy
 		}
 		if workbook {
-			if lost := craftWorkbookPartsLost(raw, raw, edits); lost != nil {
+			if lost := craftWorkbookPartsLost(ctx, raw, raw, edits); lost != nil {
 				return nil, &craftsession.FidelityLossError{Parts: lost}
 			}
 		}
@@ -284,6 +294,20 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	snapshot, err := session.Snapshot(ctx)
 	var loss *craftsession.FidelityLossError
 	if errors.As(err, &loss) {
+		for _, part := range loss.Parts {
+			name := part.Code
+			if part.Code == "calc_chain" {
+				name = craftCalcChainPart
+			}
+			if part.Part != "" {
+				name = part.Part
+			}
+			fields := []slog.Attr{slog.String("part", name), slog.String("code", part.Code), slog.Int("count", part.Count)}
+			if part.Check != "" {
+				fields = append(fields, slog.String("element", part.Element), slog.String("check", part.Check))
+			}
+			slog.LogAttrs(ctx, slog.LevelWarn, "craft workbook writer refused", fields...)
+		}
 		// Nothing was saved; the session still holds the change, so it is not reused.
 		a.engine.Discard(session)
 		return nil, loss
@@ -297,7 +321,7 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	}
 	// Verify the export independently, using the resolved edit ranges.
 	if workbook {
-		if lost := craftWorkbookPartsLost(raw, snapshot, edits); lost != nil {
+		if lost := craftWorkbookPartsLost(ctx, raw, snapshot, edits); lost != nil {
 			a.engine.Discard(session)
 			return nil, &craftsession.FidelityLossError{Parts: lost}
 		}

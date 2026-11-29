@@ -28,7 +28,7 @@ func craftSheetDescription(op string) string {
 func craftSheetDescriptionText(op string) string {
 	switch op {
 	case "read":
-		return "Read the Sheet the person attached to this message. Queries: {command:cell.get,params:{cell:A1,sheet?}}, {command:sheet.read,params:{range:A1:D10,sheet?,formulas?}} (at most 10000 cells) {command:document.inspect,params:{}} for the sheet list, and {command:range.columnByHeader,params:{header,sheet?,matchCase?}} for every column under a header text on every sheet ({columns:[{sheet,headerCell,range}]}, range null when nothing is under it). Read never takes the lease. Only a Sheet the person attached to this very message is available; anything else is refused as not_attached."
+		return "Read the Sheet the person attached to this message. Queries: {command:cell.get,params:{cell:A1,sheet?}}, {command:sheet.read,params:{range:A1:D10,sheet?,formulas?}} (at most 10000 cells). Use plain A1 addresses in range and cell. Pass the sheet name separately, for example {range:\"A1:D5\",sheet:\"Data\"}. Use {command:document.inspect,params:{}} for the sheet list, and {command:range.columnByHeader,params:{header,sheet?,matchCase?}} for every column under a header text on every sheet ({columns:[{sheet,headerCell,range}]}, range null when nothing is under it). Read never takes the lease. Only a Sheet the person attached to this very message is available; anything else is refused as not_attached."
 	case "acquire":
 		return "Take the edit lease on the attached Sheet under your own identity before changing it. If the person is editing, it is refused with reason holder_human: do not retry, say so."
 	case "renew":
@@ -38,14 +38,18 @@ func craftSheetDescriptionText(op string) string {
 	case "propose":
 		return "When a direct change is not allowed, prepare a proposal with the same allowlisted commands over the base_version you read, a new request_id and a short summary. The Sheet stays unchanged; report the proposal for the person to review."
 	default:
-		return "Change the attached Sheet with exact generation, base_version and a new request_id. cell.set params{cell,input,sheet?} and range.setValues params{range,values:[[...]],sheet?} (at most 1000 rows by 200 columns) take numbers, booleans, null and literal text; formulas are not available. range.clear params{range,sheet?} clears the contents of a range. In a Sheet kept as its Excel file, name the sheet in every write with params.sheet (sheet L, cell B8 is 'L'!B8); a write without it is refused as invalid. When a header occurs on several sheets, change each of them and say where. The result names the Sheet (page_id, slug), the new version and the number of changed cells. Only a committed receipt proves it was saved; never retry an uncertain request with a new request_id. Pivot tables are not refreshed by a change: after you change data that a pivot table or a GETPIVOTDATA formula reads, tell the person that the pivot tables are not refreshed and they should refresh them."
+		return "Change the attached Sheet with exact generation, base_version and a new request_id. cell.set params{cell,input,sheet?} and range.setValues params{range,values:[[...]],sheet?} (at most 1000 rows by 200 columns) take numbers, booleans, null and literal text. To keep a numeric identifier as text in cell.set, start the string input with an apostrophe. Formulas beginning with = require a supported in-workbook expression and are checked by the writer. range.clear params{range,sheet?} clears the contents of a range. A standalone range.replace params{sheet,range,find,replace,match:\"prefix\"} changes only literal text starting with the exact case-sensitive prefix. Use match:\"formula_literal_prefix\" to replace only the prefix of the first string literal in each matching formula, preserving the rest of the expression and its references. Use either mode for a named range of at most 10000 cells without reading values back into the model. A receipt with changed_cells=0 means nothing matched or needed changing. In a Sheet kept as its Excel file, name the sheet in every write with params.sheet (sheet L, cell B8 is 'L'!B8); a write without it is refused as invalid. When a header occurs on several sheets, change each of them and say where. The result names the Sheet (page_id, slug), the new version and the number of changed cells. Only a committed receipt proves it was saved; never retry an uncertain request with a new request_id. Pivot tables are not refreshed by a change: after you change data that a pivot table or a GETPIVOTDATA formula reads, tell the person that the pivot tables are not refreshed and they should refresh them."
 	}
 }
 
 func craftSheetMCPCatalog() []memoryMCPToolDescriptor {
 	tools := make([]memoryMCPToolDescriptor, 0, len(craftSheetOperations))
 	for _, op := range craftSheetOperations {
-		tools = append(tools, memoryMCPToolDescriptor{Name: craftSheetToolName(op), Description: craftSheetDescription(op), InputSchema: nativeCraftToolSchema(op)})
+		schema := nativeCraftToolSchema(op)
+		if op == "apply" {
+			schema = nativeCraftToolSchema(op, "range.replace")
+		}
+		tools = append(tools, memoryMCPToolDescriptor{Name: craftSheetToolName(op), Description: craftSheetDescription(op), InputSchema: schema})
 	}
 	return tools
 }

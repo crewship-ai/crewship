@@ -43,6 +43,23 @@ type CraftNativeDocumentProfile struct {
 	// Workbook keeps a Sheet as its xlsx or xlsm file (mooring.NativeFormatWorkbook): only with an
 	// editor that opens and saves the file itself. Sheet (gridcraft) only.
 	Workbook bool
+	// ChatSheetPreviewOnly is set by the bundled release until its exact editor and engine are qualified for concurrent chat editing.
+	ChatSheetPreviewOnly bool
+}
+
+// craftNativeDocumentPin is the stored part of a document profile. The application
+// is read from the same row under Page authority.
+type craftNativeDocumentPin struct {
+	revision, sha256, bundle string
+}
+
+func (p craftNativeApplication) documentPin() craftNativeDocumentPin {
+	return craftNativeDocumentPin{p.Store.EngineRevision, p.Store.EngineSHA256, p.Store.EditorBundle}
+}
+
+type qualifiedNativeDocumentProfile struct {
+	application craftNativeApplication
+	profile     CraftNativeDocumentProfile
 }
 
 func craftNativePin(value string, size int) bool {
@@ -89,7 +106,7 @@ func qualifyCraftNativeProfiles(input map[string]CraftNativeDocumentProfile, tru
 		if p.Workbook {
 			store.Format, store.Validate = mooring.NativeFormatWorkbook, mooring.ValidateWorkbook
 		}
-		profiles[key] = craftNativeApplication{Store: store, EditorURL: p.EditorURL, EngineBuild: p.EngineBuild}
+		profiles[key] = craftNativeApplication{Store: store, EditorURL: p.EditorURL, EngineBuild: p.EngineBuild, ChatSheetPreviewOnly: p.ChatSheetPreviewOnly}
 		resolved[key] = p
 	}
 	return profiles, resolved, nil

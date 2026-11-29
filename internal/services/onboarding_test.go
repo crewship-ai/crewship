@@ -112,6 +112,14 @@ func TestOnboardingSetup_Happy(t *testing.T) {
 	if err := db.QueryRow("SELECT slug FROM agents WHERE id=?", res.AgentID).Scan(&agSlug); err != nil || agSlug != "pilot" {
 		t.Errorf("agent missing/wrong: %q err=%v", agSlug, err)
 	}
+	var skills int
+	if err := db.QueryRow(`
+		SELECT COUNT(*) FROM agent_skills a JOIN skills s ON s.id = a.skill_id
+		WHERE a.agent_id = ? AND a.enabled = 1
+		  AND s.vendor = 'crewship' AND s.slug = 'crewship-craft' AND s.source = 'BUNDLED'
+	`, res.AgentID).Scan(&skills); err != nil || skills != 1 {
+		t.Fatalf("default Craft skill count: %d, %v", skills, err)
+	}
 	// Agent avatar inputs are pinned like the web dialog does (#3051).
 	var avSeed, avStyle sql.NullString
 	if err := db.QueryRow("SELECT avatar_seed, avatar_style FROM agents WHERE id=?", res.AgentID).Scan(&avSeed, &avStyle); err != nil ||

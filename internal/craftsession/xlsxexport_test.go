@@ -157,12 +157,36 @@ func TestExportXLSXFaithfulRefusesALoss(t *testing.T) {
 	}
 	_, err = ExportXLSXFaithful(context.Background(), exportLauncher("loss", &args), t.TempDir(), native, 0)
 	var loss *FidelityLossError
-	if !errors.As(err, &loss) || !errors.Is(err, ErrFidelityLoss) || !slices.Equal(loss.Parts, []FidelityPart{{"pivot_fields", 120}, {"charts", 1}}) {
+	if !errors.As(err, &loss) || !errors.Is(err, ErrFidelityLoss) || !slices.Equal(loss.Parts, []FidelityPart{{Code: "pivot_fields", Count: 120}, {Code: "charts", Count: 1}}) {
 		t.Fatalf("loss %v", err)
 	}
 	for _, mode := range []string{"ok", "silent3", "crash"} {
 		if _, err = ExportXLSXFaithful(context.Background(), exportLauncher(mode, &args), t.TempDir(), native, 0); err == nil || errors.Is(err, ErrFidelityLoss) {
 			t.Errorf("%s: %v", mode, err)
 		}
+	}
+}
+
+func TestFidelityPartsAcceptOnlyKnownWriterDetails(t *testing.T) {
+	const legacy = `"code":"package_edit","count":1`
+	for _, tt := range []struct {
+		name, fields, check string
+	}{
+		{"old engine", legacy, ""},
+		{"known", legacy + `,"part":"worksheet","element":"formula","check":"invalid_shared_group"`, "invalid_shared_group"},
+		{"unknown check", legacy + `,"part":"worksheet","element":"formula","check":"unexpected value"`, ""},
+		{"wrong combination", legacy + `,"part":"workbook","element":"formula","check":"invalid_shared_group"`, ""},
+		{"wrong code", `"code":"worksheet","count":1,"part":"worksheet","element":"formula","check":"invalid_shared_group"`, ""},
+		{"wrong type", legacy + `,"part":42,"element":"formula","check":"invalid_shared_group"`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parts, ok := fidelityParts([]byte(`{"parts":[{` + tt.fields + `}]}`))
+			if !ok || len(parts) != 1 || parts[0].Count != 1 || parts[0].Check != tt.check {
+				t.Fatalf("parts = %+v, ok = %t", parts, ok)
+			}
+			if tt.check == "" && (parts[0].Part != "" || parts[0].Element != "") {
+				t.Fatalf("unvalidated detail: %+v", parts[0])
+			}
+		})
 	}
 }

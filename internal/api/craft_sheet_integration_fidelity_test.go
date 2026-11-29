@@ -194,6 +194,51 @@ func TestSheetITWorkbookFidelityThroughApplyAndUndo(t *testing.T) {
 	}
 }
 
+func TestWorkbookFidelityChecksFormulaCacheTypeChanges(t *testing.T) {
+	base := sitFidelityWorkbook(t, "xlsx")
+	sheet := string(sitParts(t, base)[sitFidelitySheet])
+	const original = `<c r="C8" t="str"><f>L!B8</f><v>open</v></c>`
+	if !strings.Contains(sheet, original) {
+		t.Fatal("missing original formula fixture")
+	}
+	withCache := func(cache string) []byte {
+		t.Helper()
+		return workbookEdited(t, base, "", map[string]string{sitFidelitySheet: strings.Replace(sheet, original, cache, 1)})
+	}
+	const textCache = `<c r="C8" t="str"><f>L!B8</f><v>2</v></c>`
+	const numericCache = `<c r="C8"><f>L!B8</f><v>2</v></c>`
+	const booleanCache = `<c r="C8" t="b"><f>L!B8</f><v>1</v></c>`
+	var edits craftWorkbookEdits
+	edits.add("'L'!B8")
+	for _, test := range []struct {
+		name, before, after string
+		preserved           bool
+	}{
+		{"text to implicit number", textCache, numericCache, true},
+		{"implicit number to text", numericCache, textCache, true},
+		{"number to boolean", numericCache, booleanCache, true},
+		{"boolean to number", booleanCache, numericCache, true},
+		{"same type cache keeps legacy behavior", `<c r="C8"><f>L!B8</f><v>bad</v></c>`, numericCache, true},
+		{"empty cache", `<c r="C8" t="str"><f>L!B8</f><v/></c>`, numericCache, false},
+		{"invalid boolean", `<c r="C8" t="b"><f>L!B8</f><v>2</v></c>`, numericCache, false},
+		{"error cache", `<c r="C8" t="e"><f>L!B8</f><v>#VALUE!</v></c>`, numericCache, false},
+		{"error result", numericCache, `<c r="C8" t="e"><f>L!B8</f><v>#VALUE!</v></c>`, false},
+		{"formula changed", textCache, strings.Replace(numericCache, "L!B8", "L!B7", 1), false},
+		{"style changed", textCache, strings.Replace(numericCache, `r="C8"`, `r="C8" s="1"`, 1), false},
+		{"metadata", textCache, strings.Replace(numericCache, `r="C8"`, `r="C8" cm="1"`, 1), false},
+		{"duplicate type", textCache, strings.Replace(numericCache, `r="C8"`, `r="C8" t="b" t="n"`, 1), false},
+		{"shared formula", textCache, strings.Replace(numericCache, "<f>", `<f t="shared" si="0">`, 1), false},
+		{"array formula", textCache, strings.Replace(numericCache, "<f>", `<f t="array" ref="C8">`, 1), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lost := craftWorkbookPartsLost(t.Context(), withCache(test.before), withCache(test.after), edits)
+			if test.preserved && len(lost) != 0 || !test.preserved && (len(lost) != 1 || lost[0].Code != "worksheet") {
+				t.Fatalf("preserved=%t, loss=%+v", test.preserved, lost)
+			}
+		})
+	}
+}
+
 func TestWorkbookFidelityRejectsUnprovableChanges(t *testing.T) {
 	base := sitFidelityWorkbook(t, "xlsm")
 	p := sitParts(t, base)
@@ -229,13 +274,13 @@ func TestWorkbookFidelityRejectsUnprovableChanges(t *testing.T) {
 		{"unrelated cell", edit(sitFidelitySheet, `r="B7" t="inlineStr"><is><t>open`, `r="B7" t="inlineStr"><is><t>changed`), "worksheet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lost := craftWorkbookPartsLost(base, tc.body, scope)
+			lost := craftWorkbookPartsLost(t.Context(), base, tc.body, scope)
 			if len(lost) != 1 || lost[0].Code != tc.code {
 				t.Fatalf("losses: %+v, want %s", lost, tc.code)
 			}
 		})
 	}
-	if lost := craftWorkbookPartsLost([]byte("PK bad base"), base, scope); len(lost) != 1 || lost[0].Code != "package" {
+	if lost := craftWorkbookPartsLost(t.Context(), []byte("PK bad base"), base, scope); len(lost) != 1 || lost[0].Code != "package" {
 		t.Fatalf("unreadable base: %+v", lost)
 	}
 }

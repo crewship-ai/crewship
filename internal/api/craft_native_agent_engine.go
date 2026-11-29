@@ -144,12 +144,14 @@ func nativeAgentEngineScalar(value string) bool {
 // Sheet limits for one agent request. The request body is separately capped at
 // 256 KiB, and the engine's reply at 1 MiB, so these keep one call predictable.
 const (
-	nativeAgentWriteRows  = 1000
-	nativeAgentWriteCols  = 200
-	nativeAgentReadCells  = 10000
-	nativeAgentSheetMax   = 31
-	nativeAgentMaxColumns = 16384
-	nativeAgentMaxRows    = 1048576
+	nativeAgentWriteRows    = 1000
+	nativeAgentCommandBytes = 256 << 10
+	nativeAgentMaxCommands  = 64
+	nativeAgentWriteCols    = 200
+	nativeAgentReadCells    = 10000
+	nativeAgentSheetMax     = 31
+	nativeAgentMaxColumns   = 16384
+	nativeAgentMaxRows      = 1048576
 )
 
 // nativeAgentEngineParams is nativeAgentEngineObject with optional keys: every
@@ -318,12 +320,22 @@ func nativeAgentEngineValue(raw json.RawMessage, rules nativeAgentEngineRules) e
 	return ErrCraftNativeAgentEngine
 }
 
+// nativeAgentCellSetBlock expresses a typed cell.set as a single-cell block.
+func nativeAgentCellSetBlock(p map[string]json.RawMessage) map[string]json.RawMessage {
+	values, _ := json.Marshal([][]json.RawMessage{{p["input"]}})
+	block := map[string]json.RawMessage{"range": p["cell"], "values": values}
+	if sheet, ok := p["sheet"]; ok {
+		block["sheet"] = sheet
+	}
+	return block
+}
+
 func nativeAgentEngineCommands(application string, raw json.RawMessage, inspect bool) ([]nativeAgentEngineCommand, error) {
 	return nativeAgentEngineCommandsFor(application, raw, inspect, nativeAgentEngineRules{})
 }
 
 func nativeAgentEngineCommandsFor(application string, raw json.RawMessage, inspect bool, rules nativeAgentEngineRules) ([]nativeAgentEngineCommand, error) {
-	if len(raw) == 0 || len(raw) > 256<<10 || !utf8.Valid(raw) {
+	if len(raw) == 0 || len(raw) > nativeAgentCommandBytes || !utf8.Valid(raw) {
 		return nil, ErrCraftNativeAgentEngine
 	}
 	canonical, err := mooring.CanonicalJSON(raw)
@@ -333,7 +345,7 @@ func nativeAgentEngineCommandsFor(application string, raw json.RawMessage, inspe
 	var entries []json.RawMessage
 	if inspect {
 		entries = []json.RawMessage{canonical}
-	} else if json.Unmarshal(canonical, &entries) != nil || len(entries) == 0 || len(entries) > 64 {
+	} else if json.Unmarshal(canonical, &entries) != nil || len(entries) == 0 || len(entries) > nativeAgentMaxCommands {
 		return nil, ErrCraftNativeAgentEngine
 	}
 	commands := make([]nativeAgentEngineCommand, 0, len(entries))
@@ -362,13 +374,19 @@ func nativeAgentEngineCommandsFor(application string, raw json.RawMessage, inspe
 			ok = ok && json.Unmarshal(p["text"], &text) == nil && len(text) > 0 && len(text) <= 64<<10 && utf8.ValidString(text)
 			mutates = true
 		case application == "gridcraft" && !inspect && name == "cell.set":
-			var input string
 			var p map[string]json.RawMessage
 			p, ok = nativeAgentEngineParams(params, []string{"cell", "input"}, "sheet")
-			ok = ok && nativeAgentEngineCell(p["cell"]) && nativeAgentEngineOptionalSheet(p) && len(p["input"]) > 0 && p["input"][0] == '"' && json.Unmarshal(p["input"], &input) == nil && len(input) <= 32<<10 && utf8.ValidString(input)
+			ok = ok && nativeAgentEngineCell(p["cell"]) && nativeAgentEngineOptionalSheet(p)
 			if ok {
-				if err := rules.checkText(input); err != nil {
+				if err := nativeAgentEngineValue(p["input"], rules); err != nil {
 					return nil, err
+				}
+				if bytes.TrimSpace(p["input"])[0] != '"' {
+					name = "range.setValues"
+					params, err = json.Marshal(nativeAgentCellSetBlock(p))
+					if err != nil {
+						return nil, ErrCraftNativeAgentEngine
+					}
 				}
 			}
 			mutates = true

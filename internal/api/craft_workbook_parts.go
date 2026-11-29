@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -31,6 +32,8 @@ func craftWorkbookPartCode(name string) string {
 		return "content_types"
 	case strings.HasSuffix(lower, ".rels"):
 		return "relationships"
+	case lower == strings.ToLower(craftCalcChainPart):
+		return "calc_chain"
 	case lower == "xl/workbook.xml":
 		return "workbook"
 	case lower == "xl/styles.xml":
@@ -78,50 +81,73 @@ func craftWorkbookPartSum(part *zip.File) ([32]byte, error) {
 
 // Only a mapped worksheet may change. All other parts, including those the editor does
 // not understand, must keep their original bytes, content type and relationships.
-func craftWorkbookPartsLost(base, candidate []byte, edits craftWorkbookEdits) []craftsession.FidelityPart {
-	packageLoss := []craftsession.FidelityPart{{Code: "package", Count: 1}}
+func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits craftWorkbookEdits) []craftsession.FidelityPart {
+	var differences []string
+	note := func(delta, part string) {
+		if len(differences) < 16 {
+			differences = append(differences, delta+" "+craftWorkbookPartCode(part))
+		}
+	}
+	defer func() {
+		if len(differences) != 0 {
+			slog.WarnContext(ctx, "craft workbook fidelity refused", "differences", differences)
+		}
+	}()
+	packageLoss := func(delta, part string) []craftsession.FidelityPart {
+		note(delta, part)
+		return []craftsession.FidelityPart{{Code: "package", Count: 1}}
+	}
 	beforeZip, before, ok := craftWorkbookPartFiles(base)
 	if !ok {
-		return packageLoss
+		return packageLoss("unreadable base", "package")
 	}
 	_, after, ok := craftWorkbookPartFiles(candidate)
 	if !ok {
-		return packageLoss
+		return packageLoss("unreadable candidate", "package")
 	}
 	sheets, err := craftsession.WorkbookWorksheetParts(beforeZip)
 	if err != nil {
-		return packageLoss
+		return packageLoss("unreadable worksheet mapping", "xl/workbook.xml")
 	}
 	counts := map[string]int{}
 	changed := false
+	droppedChain := craftCalcChainDropped(before, after)
+	formulaChanged := false
 	for name, part := range before {
 		sum, err := craftWorkbookPartSum(part)
 		if err != nil {
-			return packageLoss
+			return packageLoss("unreadable base part", name)
 		}
 		next := after[name]
+		if droppedChain && (name == craftCalcChainPart || name == craftContentTypesPart || name == craftWorkbookRelsPart) {
+			changed = true
+			continue
+		}
 		if next == nil {
+			note("part removed", name)
 			counts[craftWorkbookPartCode(name)]++
 			continue
 		}
 		nextSum, err := craftWorkbookPartSum(next)
 		if err != nil {
-			return packageLoss
+			return packageLoss("unreadable candidate part", name)
 		}
 		if sheet, ok := sheets[name]; ok {
-			old, err := craftWorksheetProjection(part, sheet, edits)
+			old, err := craftWorksheetProjection(part, sheet, edits, droppedChain)
 			if err != nil {
-				return packageLoss
+				return packageLoss("unreadable base worksheet", name)
 			}
 			if sum == nextSum {
 				continue
 			}
 			changed = true
-			new, err := craftWorksheetProjection(next, sheet, edits)
+			new, err := craftWorksheetProjection(next, sheet, edits, droppedChain)
 			if err != nil {
-				return packageLoss
+				return packageLoss("unreadable candidate worksheet", name)
 			}
-			if !old.preservedBy(new) {
+			formulaChanged = formulaChanged || old.formulas != new.formulas
+			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits) {
+				note("worksheet changed outside allowed edits", name)
 				counts["worksheet"]++
 			}
 			continue
@@ -130,19 +156,26 @@ func craftWorkbookPartsLost(base, candidate []byte, edits craftWorkbookEdits) []
 			continue
 		}
 		changed = true
+		note("part changed", name)
 		counts[craftWorkbookPartCode(name)]++
 	}
 	for name, part := range after {
 		if before[name] == nil {
 			if _, err := craftWorkbookPartSum(part); err != nil {
-				return packageLoss
+				return packageLoss("unreadable candidate part", name)
 			}
+			note("part added", name)
 			counts[craftWorkbookPartCode(name)]++
 		}
+	}
+	if droppedChain && (craftChatFormula(ctx) == craftChatFormulaLiteral || !formulaChanged) {
+		note("part removed without an edited formula", craftCalcChainPart)
+		counts["calc_chain"]++
 	}
 	if changed {
 		for _, code := range []string{"xml_signatures", "vba_signature"} {
 			if counts[code] == 0 && craftWorkbookHasSignature(before, code) {
+				note("signature invalidated by changes", code)
 				counts[code] = 1
 			}
 		}
@@ -152,7 +185,16 @@ func craftWorkbookPartsLost(base, candidate []byte, edits craftWorkbookEdits) []
 	}
 	out := make([]craftsession.FidelityPart, 0, len(counts))
 	for code, n := range counts {
-		out = append(out, craftsession.FidelityPart{Code: code, Count: n})
+		part := craftsession.FidelityPart{Code: code, Count: n}
+		switch code {
+		case "worksheet":
+			part.Part, part.Element, part.Check = "worksheet", "worksheet", "outside_edit_scope"
+		case "calc_chain":
+			if droppedChain {
+				part.Part, part.Element, part.Check = "calc_chain", "relationships", "dependencies_unchanged"
+			}
+		}
+		out = append(out, part)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
 	return out
@@ -226,4 +268,16 @@ func craftWorkbookSigned(file []byte) bool {
 func recordCraftSignatureBreak(ctx context.Context, tx *sql.Tx, workspace, page string, version int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO craft_version_signature_breaks(workspace_id,page_id,version,created_at) VALUES(?,?,?,?)`, workspace, page, version, tsformat.Format(time.Now().UTC()))
 	return err
+}
+
+// Keep the existing projection as the common path. Retry a mismatch with the
+// narrow scalar-cache projection so legacy same-type behavior is preserved.
+func craftWorksheetKeepsScalarCaches(before, after *zip.File, sheet string, edits craftWorkbookEdits) bool {
+	edits.observe = nil // this fallback compares packages without visiting inputs again
+	old, err := craftWorksheetProjectionWithScalarCaches(before, sheet, edits, false, true)
+	if err != nil {
+		return false
+	}
+	new, err := craftWorksheetProjectionWithScalarCaches(after, sheet, edits, false, true)
+	return err == nil && old.preservedBy(new)
 }

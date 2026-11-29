@@ -632,6 +632,12 @@ func TestOnboardingProposalApply_Idempotent_SecondCallReturnsFirstResultNoSecond
 		t.Fatalf("decode first apply: %v", err)
 	}
 
+	for _, agentID := range firstResult.Crew.AgentIDs {
+		assertDefaultCraftAssignment(t, h.db, agentID, 1)
+	}
+	removedAgent := firstResult.Crew.AgentIDs[0]
+	execOrFatal(t, h.db, "DELETE FROM agent_skills WHERE agent_id = ?", removedAgent)
+
 	second := opApply(h, userID, wsID, proposal.ID, "OWNER", nil)
 	if second.Code != http.StatusOK {
 		t.Fatalf("second apply status = %d, want 200 (replay); body=%s", second.Code, second.Body.String())
@@ -640,6 +646,7 @@ func TestOnboardingProposalApply_Idempotent_SecondCallReturnsFirstResultNoSecond
 	if err := json.Unmarshal(second.Body.Bytes(), &secondResult); err != nil {
 		t.Fatalf("decode second apply: %v", err)
 	}
+	assertDefaultCraftAssignment(t, h.db, removedAgent, 0)
 	if !secondResult.AlreadyApplied {
 		t.Error("second apply did not report AlreadyApplied = true")
 	}

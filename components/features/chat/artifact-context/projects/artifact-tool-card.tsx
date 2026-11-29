@@ -1,5 +1,6 @@
 "use client"
 import type { TurnPart } from "@/hooks/use-chat"
+import { sha256Hex } from "@/lib/slides/sha256"
 import { toolIdOf } from "@/lib/chat-activity"
 import type { RenderNode, ToolNode } from "../../turn-grouping"
 import { ArtifactChatCard } from "./artifact-chat-card"
@@ -17,6 +18,21 @@ function resultOf(call: TurnPart, result?: TurnPart): { content: string; isError
   const a = call.activity
   if (a && (a.state === "succeeded" || a.state === "failed") && a.output !== undefined) return { content: a.output, isError: a.state === "failed" }
   return null
+}
+
+export function sheetActivityOfTool(tool: ToolNode) {
+  return isSheetApplyToolName(toolNameOf(tool.call)) ? sheetApplyActivity(resultOf(tool.call, tool.result)) : null
+}
+
+export function sheetRequestKey(call: TurnPart) {
+  if (!isSheetApplyToolName(toolNameOf(call))) return undefined
+  let input: unknown = call.activity?.parameters ?? call.metadata?.input
+  if (typeof input === "string") {
+    try { input = JSON.parse(input) } catch { return undefined }
+  }
+  if (!input || typeof input !== "object" || !("request_id" in input) || typeof input.request_id !== "string" ||
+    !/^[a-zA-Z0-9_.:-]{1,128}$/.test(input.request_id)) return undefined
+  return sha256Hex(new TextEncoder().encode(input.request_id))
 }
 
 interface ArtifactToolCardProps {

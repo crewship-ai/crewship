@@ -34,6 +34,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/harbormaster"
 	"github.com/crewship-ai/crewship/internal/policy"
+	"github.com/crewship-ai/crewship/internal/skills/bundled"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -515,6 +516,10 @@ func (h *AgentHandler) insertHireAgent(w http.ResponseWriter, r *http.Request, i
 		avatarstyle.Seed(nil, ins.slug), ins.createdAt, ins.createdAt,
 	); err != nil {
 		replyInternalError(w, h.logger, "hire: insert agent", err)
+		return false
+	}
+	if err := bundled.AssignDefaultCraftSkill(r.Context(), tx, ins.agentID); err != nil {
+		replyInternalError(w, h.logger, "hire: assign default Craft skill", err)
 		return false
 	}
 	notify, err := appendAgentAudit(r.Context(), tx, h.journal, ins.workspaceID, ins.userID, "agent.hired", ins.agentID, ins.audit)

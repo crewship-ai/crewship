@@ -32,8 +32,44 @@ func ExportXLSX(ctx context.Context, launch Launcher, tempRoot string, native []
 // FidelityPart is one kind of workbook part an export would lose (pivot_fields, charts, …) and how
 // many; never a name or content.
 type FidelityPart struct {
-	Code  string `json:"code"`
-	Count int    `json:"count"`
+	Code    string `json:"code"`
+	Count   int    `json:"count"`
+	Part    string `json:"part,omitempty"`
+	Element string `json:"element,omitempty"`
+	Check   string `json:"check,omitempty"`
+}
+
+// The whole tuple is validated so engine output cannot introduce workbook data
+// into a refusal's tool payload or logs.
+type writerFidelityDetail struct {
+	code    string
+	part    string
+	element string
+	check   string
+}
+
+var writerFidelityDetails = map[writerFidelityDetail]struct{}{
+	{"formula_cache_type", "worksheet", "formula_cache", "cache_kind_compatible"}: {},
+	{"package_edit", "content_types", "override", "workbook_format"}:              {},
+	{"package_edit", "workbook", "workbook", "non_cell_change"}:                   {},
+	{"package_edit", "worksheet", "worksheet", "non_cell_change"}:                 {},
+	{"package_edit", "worksheet", "cell", "style_changed"}:                        {},
+	{"package_edit", "worksheet", "cell", "python_cell"}:                          {},
+	{"package_edit", "worksheet", "cell", "unsupported_attribute"}:                {},
+	{"package_edit", "worksheet", "cell", "invalid_cell_type"}:                    {},
+	{"package_edit", "worksheet", "cell", "invalid_style"}:                        {},
+	{"package_edit", "worksheet", "cell", "unexpected_content"}:                   {},
+	{"package_edit", "worksheet", "cell", "unsupported_child"}:                    {},
+	{"package_edit", "worksheet", "cell", "nested_content"}:                       {},
+	{"package_edit", "worksheet", "formula", "unsupported_attributes"}:            {},
+	{"package_edit", "worksheet", "formula", "unsupported_formula_kind"}:          {},
+	{"package_edit", "worksheet", "formula", "model_xml_mismatch"}:                {},
+	{"package_edit", "worksheet", "value", "unsupported_attributes"}:              {},
+	{"package_edit", "worksheet", "value", "unsupported_value_kind"}:              {},
+	{"package_edit", "worksheet", "inline_string", "unsupported_attributes"}:      {},
+	{"package_edit", "worksheet", "inline_string", "unsupported_structure"}:       {},
+	{"package_edit", "worksheet", "formula", "invalid_shared_group"}:              {},
+	{"package_edit", "worksheet", "formula", "shared_formula_changed"}:            {},
 }
 
 // ErrFidelityLoss matches a *FidelityLossError.
@@ -57,17 +93,55 @@ var fidelityCode = regexp.MustCompile(`^[a-z_]{1,32}$`)
 // fidelityParts reads the engine's {"parts":[…]} line; ok is false for anything else.
 func fidelityParts(line []byte) (parts []FidelityPart, ok bool) {
 	var v struct {
-		Parts *[]FidelityPart `json:"parts"`
+		Parts *[]json.RawMessage `json:"parts"`
 	}
 	if json.Unmarshal(line, &v) != nil || v.Parts == nil || len(*v.Parts) > 32 {
 		return nil, false
 	}
-	for _, p := range *v.Parts {
-		if !fidelityCode.MatchString(p.Code) || p.Count < 1 {
+	parts = make([]FidelityPart, 0, len(*v.Parts))
+	for _, raw := range *v.Parts {
+		var basic struct {
+			Code  string `json:"code"`
+			Count int    `json:"count"`
+		}
+		if json.Unmarshal(raw, &basic) != nil || !fidelityCode.MatchString(basic.Code) || basic.Count < 1 {
 			return nil, false
 		}
+		var part FidelityPart
+		if err := json.Unmarshal(raw, &part); err == nil {
+			key := writerFidelityDetail{part.Code, part.Part, part.Element, part.Check}
+			if _, allowed := writerFidelityDetails[key]; allowed {
+				parts = append(parts, part)
+				continue
+			}
+		}
+		parts = append(parts, FidelityPart{Code: basic.Code, Count: basic.Count})
 	}
-	return *v.Parts, true
+	return parts, true
+}
+
+// AuditFidelityPart keeps only closed structural metadata in durable chat
+// records. Legacy unknown codes become a general refusal without unknown text.
+func AuditFidelityPart(part FidelityPart) FidelityPart {
+	key := writerFidelityDetail{part.Code, part.Part, part.Element, part.Check}
+	_, writer := writerFidelityDetails[key]
+	switch key {
+	case writerFidelityDetail{"formula_plan_mismatch", "worksheet", "formula", "plan_mismatch"},
+		writerFidelityDetail{"worksheet", "worksheet", "worksheet", "outside_edit_scope"},
+		writerFidelityDetail{"calc_chain", "calc_chain", "relationships", "dependencies_unchanged"}:
+		return part
+	}
+	if writer {
+		return part
+	}
+	switch part.Code {
+	case "package", "package_edit", "formula_cache_type", "formula_plan_mismatch", "worksheet", "workbook",
+		"calc_chain", "styles", "content_types", "package_parts", "relationships", "vba_project", "custom_xml",
+		"vba_signature", "xml_signatures", "charts", "pivot_tables", "pivot_fields":
+		return FidelityPart{Code: part.Code, Count: part.Count}
+	default:
+		return FidelityPart{Code: "package_edit", Count: 1}
+	}
 }
 
 // ExportXLSXFaithful is ExportXLSX with the engine's fidelity check (--fidelity): the workbook is

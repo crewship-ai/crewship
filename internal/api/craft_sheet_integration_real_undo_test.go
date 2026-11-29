@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/craftsession"
@@ -31,7 +32,7 @@ func (e undoTestEngine) Open(ctx context.Context, base []byte) (CraftNativeSheet
 }
 
 func (e undoTestEngine) Retain(session CraftNativeSheetSession, snapshot []byte) {
-	e.manager.Rekey(session.(undoTestSession).Key(), sheetKey(snapshot))
+	e.manager.Retain(session.(undoTestSession).Session, sheetKey(snapshot))
 }
 
 func (e undoTestEngine) Discard(session CraftNativeSheetSession) {
@@ -75,14 +76,23 @@ func (s undoTestSession) Sheets(ctx context.Context) ([]CraftNativeSheetInfo, er
 
 func undoTestWorkbook(t *testing.T) []byte {
 	t.Helper()
-	// GETPIVOTDATA refers to a missing pivot. A workbook with a cached result
-	// can hold that value even though the engine cannot calculate the formula.
+	// A formula referring to a missing pivot can still have an Excel cache.
+	return realSheetTestWorkbook(t, sitCells{"C2": "'007", "D2": "'=abc", "E2": `=GETPIVOTDATA("Status",Z99)|73`})
+}
+
+func realSheetTestWorkbook(t *testing.T, cells sitCells) []byte {
+	t.Helper()
+	return realSheetTestNamedWorkbook(t, "L", cells)
+}
+
+func realSheetTestNamedWorkbook(t *testing.T, sheet string, cells sitCells) []byte {
+	t.Helper()
 	parts := []sitPart{
 		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`},
 		{"_rels/.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`},
-		{"xl/workbook.xml", `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="L" sheetId="1" r:id="rId1"/></sheets></workbook>`},
+		{"xl/workbook.xml", `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="` + sheet + `" sheetId="1" r:id="rId1"/></sheets></workbook>`},
 		{"xl/_rels/workbook.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`},
-		{"xl/worksheets/sheet1.xml", sitSheetXML(sitCells{"C2": "'007", "D2": "'=abc", "E2": `=GETPIVOTDATA("Status",Z99)|73`})},
+		{"xl/worksheets/sheet1.xml", sitSheetXML(cells)},
 	}
 	var buf bytes.Buffer
 	archive := zip.NewWriter(&buf)
@@ -129,7 +139,8 @@ func seedLegacyUndo(t *testing.T, s *sitScenario, candidate []byte, commands, in
 	return operation
 }
 
-func TestSheetITUndoWithTheRealEngine(t *testing.T) {
+func newRealSheetEngine(t *testing.T) undoTestEngine {
+	t.Helper()
 	enginePath := os.Getenv("GRIDCRAFT_ENGINE_WASM")
 	module, err := os.ReadFile(enginePath)
 	if err != nil {
@@ -141,6 +152,11 @@ func TestSheetITUndoWithTheRealEngine(t *testing.T) {
 		InputPolicy: craftsession.InputPolicy(CraftNativeAgentInputPolicy(false)),
 	})}
 	t.Cleanup(engine.manager.Close)
+	return engine
+}
+
+func TestSheetITUndoWithTheRealEngine(t *testing.T) {
+	engine := newRealSheetEngine(t)
 	adapter := NewCraftNativeSheetAgentAdapter(engine)
 
 	for _, tc := range []struct {
@@ -200,15 +216,22 @@ func TestSheetITUndoWithTheRealEngine(t *testing.T) {
 				s.send("Set the selected cells to done", true)
 				call := s.agent()
 				generation := s.acquire(call)
-				applied := s.tool(call, "craft_sheet_apply", map[string]any{"generation": generation, "base_version": "1", "request_id": "real-undo-apply", "commands": sitCommands(commands...)})
-				if json.Unmarshal([]byte(applied), &result) != nil || result.OperationID == "" || s.head() != 2 {
+				applied, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{"generation": generation, "base_version": "1", "request_id": "real-undo-apply", "commands": sitCommands(commands...)})
+				if tc.held {
+					if !refused || !strings.Contains(applied, CraftSheetReasonNotUndoable) || s.head() != 1 || len(s.opsRows()) != 0 {
+						t.Fatalf("apply over a held formula: refused=%v response=%s head=%d", refused, applied, s.head())
+					}
+					return
+				}
+
+				if refused || json.Unmarshal([]byte(applied), &result) != nil || result.OperationID == "" || s.head() != 2 {
 					t.Fatalf("apply: %s (head %d)", applied, s.head())
 				}
 				s.tool(call, "craft_sheet_release", map[string]any{"generation": generation})
 			}
 			w := s.undo(human, s.humanLease(human), result.OperationID)
 			if tc.held {
-				if (!tc.legacy && result.Undoable) || w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"not_undoable"`) || s.head() != 2 {
+				if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"not_undoable"`) || s.head() != 2 {
 					t.Fatalf("the held Excel value cannot be restored: card undoable=%v, Undo %d %s, head %d", result.Undoable, w.Code, w.Body, s.head())
 				}
 				return
@@ -233,6 +256,78 @@ func TestSheetITUndoWithTheRealEngine(t *testing.T) {
 				if err != nil || got.Formula != "" || got.Value != expected {
 					t.Errorf("%s: value=%#v formula=%q error=%v, want literal %q", cells[i], got.Value, got.Formula, err, expected)
 				}
+			}
+		})
+	}
+}
+
+func TestSheetITCalcChainClearWithTheRealEngine(t *testing.T) {
+	for _, operation := range []string{"apply", "propose"} {
+		t.Run(operation, func(t *testing.T) {
+			engine := newRealSheetEngine(t)
+			adapter := NewCraftNativeSheetAgentAdapter(engine)
+			base, expected := sitCalcChainWorkbook(t)
+			s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
+			candidates := make(chan []byte, 1)
+			s.m.config.AgentInspect = adapter.Inspect
+			s.m.config.AgentApply = func(ctx context.Context, p CraftNativeDocumentProfile, raw []byte, commands json.RawMessage) ([]byte, error) {
+				candidate, err := adapter.Apply(ctx, p, raw, commands)
+				if err == nil {
+					candidates <- candidate
+				}
+				return candidate, err
+			}
+			s.send("Clear the formulas from B8 to B577", true)
+			call := s.agentWithTimeout(90 * time.Second)
+			args := map[string]any{
+				"base_version": "1", "request_id": "real-calc-chain-" + operation,
+				"commands": sitCommands(sitCmd("range.clear", map[string]any{"sheet": "L", "range": "B8:B577"})),
+			}
+			wantHead := int64(1)
+			if operation == "apply" {
+				args["generation"] = s.acquire(call)
+				wantHead = 2
+			} else {
+				args["summary"] = "Clear the selected formulas"
+			}
+			message, failed := s.toolCall(call, "craft_sheet_"+operation, args)
+			if head := s.head(); failed || head != wantHead {
+				t.Fatalf("%s: %s (refused %v, head %d want %d)", operation, message, failed, head, wantHead)
+			}
+			if operation == "propose" {
+				var proposal struct {
+					ID string `json:"proposal_id"`
+				}
+				if json.Unmarshal([]byte(message), &proposal) != nil || proposal.ID == "" {
+					t.Fatalf("proposal receipt: %s", message)
+				}
+			}
+			var candidate []byte
+			select {
+			case candidate = <-candidates:
+			default:
+				t.Fatal("no candidate reached the chat run")
+			}
+			if operation == "apply" && !bytes.Equal(s.stored(wantHead), candidate) {
+				t.Fatal("the stored head differs from the candidate")
+			}
+			actual := sitParts(t, candidate)
+			if _, present := actual[craftCalcChainPart]; present {
+				t.Fatal("the stale calculation chain survived")
+			}
+			for part, data := range sitParts(t, expected) {
+				if part != sitFidelitySheet && !bytes.Equal(actual[part], data) {
+					t.Errorf("part changed: %s", part)
+				}
+			}
+			cells := sitParseSheet(string(actual[sitFidelitySheet]))
+			for row := 8; row <= 577; row++ {
+				if cells[sitAddress(2, row)] != "" {
+					t.Fatalf("formula retained at row %d", row)
+				}
+			}
+			if cells["A600"] != "outside the clear" || cells["F8"] != "comment anchor" {
+				t.Fatal("unrelated worksheet cells changed")
 			}
 		})
 	}

@@ -5,6 +5,7 @@
  * a claim about the Sheet.
  */
 
+import { sheetFidelityDetails, type SheetFidelityDetail } from "@/lib/mooring/sheet-fidelity"
 import { parseAgentVersionFields, type AgentVersionEvent } from "@/lib/mooring/native-agent-version"
 
 export interface SheetApplyActivity {
@@ -15,6 +16,8 @@ export interface SheetApplyActivity {
   saved?: Omit<AgentVersionEvent, "pageId">
   /** Why the server refused, from its closed list; never the engine's own text. */
   reason?: SheetRefusalReason
+  refusalDetails?: SheetFidelityDetail[]
+  auditId?: string
   /** The agent's operation, to undo it. */
   operationId?: string
   /** What the server says about undoing this change: true offers Undo, false is explained on the card; absent, nothing. */
@@ -49,6 +52,7 @@ export const SHEET_REFUSAL_TEXT = {
   formula_not_allowed: "Formulas are not allowed in this request.",
   invalid_request: "The agent's request was not valid.",
   engine_failed: "The Sheet engine did not finish the change.",
+  fidelity_loss: "Saving would change parts of the original workbook.",
   busy: "The Sheet engine is busy with other Sheets; nothing was changed. Try again shortly.",
 } as const
 
@@ -93,7 +97,14 @@ export function sheetApplyActivity(result: { content: string; isError?: boolean 
   if (result.isError) {
     // An error says why through the server's closed list; anything else is not shown.
     const body = unwrap(result.content)
-    return object(body) && isSheetRefusalReason(body.reason) ? { state: "failed", reason: body.reason } : { state: "failed" }
+    if (!object(body) || !isSheetRefusalReason(body.reason)) return { state: "failed" }
+    if (body.reason === "fidelity_loss") {
+      return {
+        state: "failed", reason: body.reason, refusalDetails: sheetFidelityDetails(body.parts),
+        ...(ref(body.audit_id) ? { auditId: body.audit_id } : {}),
+      }
+    }
+    return { state: "failed", reason: body.reason }
   }
   const body = unwrap(result.content)
   if (!object(body)) return { state: "failed" }

@@ -72,7 +72,7 @@ import { WizardSteps } from "@/components/ui/wizard-steps"
 import { getModelLabel } from "@/lib/cli-adapters"
 import { adapterLabel } from "@/lib/credentials/provider-logins"
 import { StartFrom, type AgentStart } from "./start-from"
-import { SkillChips, assignSkills, type WorkspaceSkillLite } from "./skill-chips"
+import { SkillChips, assignSkills, isDefaultCraftSkill, type WorkspaceSkillLite } from "./skill-chips"
 
 export interface CreateAgentDialogProps {
   workspaceId: string
@@ -298,8 +298,12 @@ export function CreateAgentDialog({
     setProviderConfirmed(true)
     void apiFetch(`/api/v1/agents/${encodeURIComponent(src.id)}/skills?workspace_id=${encodeURIComponent(workspaceId)}`)
       .then((r) => (r.ok ? r.json() : []))
-      .then((rows: Array<{ skill_id: string; name?: string; skill_name?: string; display_name?: string | null }>) => {
-        if (Array.isArray(rows)) setSkillDraft(rows.map((r) => ({ id: r.skill_id, name: r.skill_name ?? r.name ?? r.skill_id, display_name: r.display_name ?? null })))
+      .then((rows: Array<{ skill_id: string; skill?: WorkspaceSkillLite }>) => {
+        if (Array.isArray(rows)) {
+          setSkillDraft(rows.filter((r) => !isDefaultCraftSkill(r.skill)).map((r) => ({
+            id: r.skill_id, name: r.skill?.name ?? r.skill_id, display_name: r.skill?.display_name,
+          })))
+        }
       })
       .catch(() => undefined)
   }, [crews, workspaceId])
@@ -930,6 +934,7 @@ WORK STYLE: …`}
             )}
             {!agent && (
               <CreateSurfaceSection title="Skills" icon={Wrench} accent="amber">
+                <p className="text-sm text-muted-foreground">Crewship Craft is included. You can remove it later under Tools and access.</p>
                 <SkillChips workspaceId={workspaceId} value={skillDraft} onChange={setSkillDraft} enabled={open && show("access")} />
               </CreateSurfaceSection>
             )}
@@ -946,11 +951,10 @@ WORK STYLE: …`}
                   <dt className="text-muted-foreground">Model</dt>
                   <dd>{providerConfirmed && draft.llmModel ? `${getModelLabel(draft.llmModel)} via ${adapterLabel(draft.cliAdapter)}` : "not chosen yet"}</dd>
                   <dt className="text-muted-foreground">Access</dt>
-                  <dd>{[seatDraft ? `pays with ${seatDraft.name}` : "inherited account", skillDraft.length ? `${skillDraft.length} skill${skillDraft.length === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ")}</dd>
+                  <dd>{[seatDraft ? `pays with ${seatDraft.name}` : "inherited account", "Crewship Craft", skillDraft.length ? `${skillDraft.length} additional skill${skillDraft.length === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ")}</dd>
                   <dt className="text-muted-foreground">Memory</dt>
                   <dd>{draft.memoryEnabled ? "On · daily notes merged at night" : "Off"}</dd>
                 </dl>
-                <p className="text-xs text-muted-foreground">Creates the agent, then assigns the account and skills: the same calls as <span className="font-mono">crewship agent create</span>, <span className="font-mono">credential binding create</span> and <span className="font-mono">skill assign</span>.</p>
               </CreateSurfaceSection>
             )}
             {!agent && <CreateSurfaceSection title="Chat suggestions and forms" icon={MessageSquare}><SuggestedPromptsField draftMode value={String(extra.suggested_prompts ?? "")} onSave={async value => { setExtra(current => ({ ...current, suggested_prompts: value })) }} /><AskFormsBuilder value={String(extra.ask_forms ?? "")} onChange={value => { setExtra(current => ({ ...current, ask_forms: value })) }} /></CreateSurfaceSection>}

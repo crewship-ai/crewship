@@ -171,21 +171,6 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		replyCode(w, 404, "chat_not_found", "Chat not found")
 		return
 	}
-	// A Sheet opened from a file the person attached in their private chat with an agent is private
-	// to them: only an empty page just made, theirs, without a folder or
-	// a crew; an existing page keeps its audience. Before any authority is taken: the change moves the
-	// workspace's authority revision, which every later proof then includes. Failing later leaves an
-	// empty page of the same owner private, never wider.
-	if chatNamed {
-		if _, err := m.pages.db.ExecContext(r.Context(), `UPDATE pages SET private_audience=1 WHERE id=? AND workspace_id=? AND owner_user_id=? AND owner_crew_id IS NULL AND folder_id IS NULL AND private_audience=0
- AND julianday(created_at) >= julianday('now','-15 minutes')
- AND NOT EXISTS(SELECT 1 FROM artifact_versions v WHERE v.page_id=pages.id AND v.workspace_id=pages.workspace_id)
- AND EXISTS(SELECT 1 FROM chats c WHERE c.id=? AND c.workspace_id=? AND c.created_by=? AND c.visibility='private')`,
-			recForUpload.ID, WorkspaceIDFromContext(r.Context()), source.UserID, chat, WorkspaceIDFromContext(r.Context()), source.UserID); err != nil {
-			craftNativeInitializeRefused(w, "page", err)
-			return
-		}
-	}
 	uploadKey := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context()), PageID: recForUpload.ID}
 	uploadScope := mooring.EditLeaseScope{WorkspaceID: uploadKey.WorkspaceID, ArtifactID: uploadKey.PageID}
 	var uploadRefused bool // the storage admission failed on the owner check, not on storage
@@ -234,7 +219,7 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		replyError(w, 413, "document file exceeds 32 MiB")
 		return
 	}
-	profile, qualified := d.application(body.ApplicationID)
+	profile, qualified := d.creationProfile(body.ApplicationID)
 	if !qualified {
 		craftNativeDocumentError(w, mooring.ErrNativeDisabled)
 		return
@@ -242,6 +227,25 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if !m.apps.allows(r.Context(), body.ApplicationID, craftapps.OpCreate) {
 		m.apps.refuse(w, r.Context(), body.ApplicationID)
 		return
+	}
+	if chatNamed && profile.ChatSheetPreviewOnly {
+		craftNativeInitializeRefused(w, "profile", errCraftNativeAccess)
+		return
+	}
+	// A Sheet opened from a file the person attached in their private chat with an agent is private
+	// to them: only an empty page just made, theirs, without a folder or
+	// a crew; an existing page keeps its audience. Before any authority is taken: the change moves the
+	// workspace's authority revision, which every later proof then includes. Failing later leaves an
+	// empty page of the same owner private, never wider.
+	if chatNamed {
+		if _, err := m.pages.db.ExecContext(r.Context(), `UPDATE pages SET private_audience=1 WHERE id=? AND workspace_id=? AND owner_user_id=? AND owner_crew_id IS NULL AND folder_id IS NULL AND private_audience=0
+ AND julianday(created_at) >= julianday('now','-15 minutes')
+ AND NOT EXISTS(SELECT 1 FROM artifact_versions v WHERE v.page_id=pages.id AND v.workspace_id=pages.workspace_id)
+ AND EXISTS(SELECT 1 FROM chats c WHERE c.id=? AND c.workspace_id=? AND c.created_by=? AND c.visibility='private')`,
+			recForUpload.ID, WorkspaceIDFromContext(r.Context()), source.UserID, chat, WorkspaceIDFromContext(r.Context()), source.UserID); err != nil {
+			craftNativeInitializeRefused(w, "page", err)
+			return
+		}
 	}
 	tx, err := m.pages.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -259,6 +263,10 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	proof, err := m.initializeOwnerProof(ctx, tx, source, scope, true)
 	if err != nil {
 		craftNativeInitializeRefused(w, "owner", err)
+		return
+	}
+	if err = d.checkWordCreation(ctx, tx, body.ApplicationID); err != nil {
+		craftNativeDocumentError(w, err)
 		return
 	}
 	token, err := craftNativeOpaque()
@@ -294,7 +302,7 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		craftNativeInitializeRefused(w, "generations", err)
 		return
 	}
-	entry := &craftNativeSession{id: id, tokenHash: sha256.Sum256([]byte(token)), source: source, scope: scope, application: body.ApplicationID, memberID: proof.memberID, memberRevision: proof.memberRevision, generations: generations, boot: boot, deadline: now + cap}
+	entry := &craftNativeSession{id: id, tokenHash: sha256.Sum256([]byte(token)), source: source, scope: scope, application: body.ApplicationID, pin: profile.documentPin(), memberID: proof.memberID, memberRevision: proof.memberRevision, generations: generations, boot: boot, deadline: now + cap}
 	if err = tx.Commit(); err != nil {
 		craftNativeInitializeFault(w, "commit", err)
 		return
@@ -348,6 +356,9 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		if intent == "write" {
 			return m.authorizeNative(ctx, tx, k, intent)
 		}
+		if e = d.checkWordCreation(ctx, tx, entry.application); e != nil {
+			return mooring.EditLeasePrincipal{}, e
+		}
 		return craftNativePrincipal(entry), nil
 	}
 	cfg.Authorize = func(ctx context.Context, tx *sql.Tx, k mooring.EditLeaseScope, intent string) (mooring.EditLeasePrincipal, error) {
@@ -370,6 +381,8 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if err != nil {
 		if errors.Is(err, errCraftPrivateRequired) {
 			replyCode(w, 409, "private_required", "This Sheet could not be made private, so nothing was saved. Try again.")
+		} else if errors.Is(err, errWordDocumentProfileUnavailable) {
+			craftNativeDocumentError(w, err)
 		} else if storeRefused || errors.Is(err, sql.ErrNoRows) {
 			craftNativeInitializeRefused(w, "store_authority", errCraftNativeAccess)
 		} else {

@@ -1,0 +1,222 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/mooring"
+)
+
+var errSheetApplyAuditRequestConflict = errors.New("sheet apply request id has a different input")
+
+type sheetApplyAuditKey struct{}
+
+type sheetApplyAudit struct {
+	receipt    []byte
+	ID         string                      `json:"id"`
+	State      string                      `json:"state"`
+	Reason     string                      `json:"reason,omitempty"`
+	Parts      []craftsession.FidelityPart `json:"parts,omitempty"`
+	RequestKey string                      `json:"request_key,omitempty"`
+}
+
+func beginSheetApplyAudit(ctx context.Context, db *sql.DB, a *artifactRunAuthority, input craftNativeAgentToolRequest) (sheetApplyAudit, bool, error) {
+	var audit sheetApplyAudit
+	var strict bool
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT strict_privacy FROM chat_run_audits
+		WHERE chat_id=? AND run_id=?), 0)`, a.ChatID, a.RunID).Scan(&strict); err != nil || strict {
+		return audit, false, err
+	}
+	canonical, _ := json.Marshal(input)
+	digest := sha256.Sum256(canonical)
+	id := generateCUID()
+	err := db.QueryRowContext(ctx, `INSERT INTO chat_sheet_apply_audits (id, chat_id, run_id, request_id, request_digest)
+		SELECT ?, ?, ?, ?, ? WHERE
+			(SELECT COUNT(*) FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=?) < 256
+		ON CONFLICT (chat_id, run_id, request_id) DO UPDATE
+		SET state='pending', reason=NULL, parts=NULL WHERE state='retryable' AND request_digest=excluded.request_digest
+		RETURNING id, state`, id, a.ChatID, a.RunID, input.RequestID, digest[:], a.ChatID, a.RunID).Scan(&audit.ID, &audit.State)
+	if err != sql.ErrNoRows {
+		return audit, err == nil, err
+	}
+
+	var storedDigest, storedParts []byte
+	err = db.QueryRowContext(ctx, `SELECT id, state, COALESCE(reason, ''), parts, receipt, request_digest
+		FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=? AND request_id=?`,
+		a.ChatID, a.RunID, input.RequestID).Scan(&audit.ID, &audit.State, &audit.Reason, &storedParts, &audit.receipt, &storedDigest)
+	if err == nil && !bytes.Equal(storedDigest, digest[:]) {
+		return audit, false, errSheetApplyAuditRequestConflict
+	}
+	if err != nil {
+		return audit, false, err
+	}
+	audit.Parts, err = decodeSheetApplyParts(storedParts)
+	return audit, false, err
+}
+
+type sheetApplyAuditScanner interface{ Scan(...any) error }
+
+func scanSheetApplyAudit(row sheetApplyAuditScanner) (sheetApplyAudit, error) {
+	var audit sheetApplyAudit
+	var parts []byte
+	var requestID string
+	if err := row.Scan(&audit.ID, &audit.State, &audit.Reason, &parts, &requestID); err != nil {
+		return audit, err
+	}
+	digest := sha256.Sum256([]byte(requestID))
+	audit.RequestKey = hex.EncodeToString(digest[:])
+	var err error
+	audit.Parts, err = decodeSheetApplyParts(parts)
+	return audit, err
+}
+
+func decodeSheetApplyParts(raw []byte) ([]craftsession.FidelityPart, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var parts []craftsession.FidelityPart
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return nil, err
+	}
+	return approvedSheetApplyRefusal(parts), nil
+}
+
+func approvedSheetApplyRefusal(parts []craftsession.FidelityPart) []craftsession.FidelityPart {
+	if len(parts) > 32 {
+		return nil
+	}
+	var out []craftsession.FidelityPart
+	for _, part := range parts {
+		if part.Count > 0 {
+			out = append(out, craftsession.AuditFidelityPart(part))
+		}
+	}
+	return out
+}
+
+func (a sheetApplyAudit) send(ctx context.Context, db *sql.DB, w http.ResponseWriter, captured *craftNativeChatBuffer) {
+	if captured.status == 0 {
+		return
+	}
+	var reply struct {
+		Reason string                      `json:"reason"`
+		Parts  []craftsession.FidelityPart `json:"parts"`
+	}
+	_ = json.Unmarshal(captured.body.Bytes(), &reply)
+	state := "retryable"
+	if captured.status == http.StatusOK {
+		// Publication or no-op confirmation persisted the receipt atomically.
+		state = "pending"
+	} else if captured.status == http.StatusUnprocessableEntity && reply.Reason == CraftSheetReasonFidelityLoss {
+		state = "refused"
+	} else if captured.status >= 500 && reply.Reason != CraftSheetReasonBusy {
+		state = "pending"
+	}
+	reason := reply.Reason
+	if craftSheetReasonText[reason] == "" && reason != CraftSheetReasonFidelityLoss && reason != CraftSheetReasonNotUndoable {
+		reason = ""
+	}
+	var storedParts []byte
+	if state == "refused" {
+		safe := approvedSheetApplyRefusal(reply.Parts)
+		if len(safe) > 0 {
+			storedParts, _ = json.Marshal(safe)
+		}
+		terminal := &craftNativeChatBuffer{header: captured.header}
+		replySheetApplyAuditRefusal(terminal, a.ID, safe)
+		captured.status, captured.body = terminal.status, terminal.body
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(writeCtx, `UPDATE chat_sheet_apply_audits SET state=?, reason=NULLIF(?, ''), parts=?
+		WHERE id=? AND state='pending'`, state, reason, storedParts, a.ID); err != nil {
+		// The buffer already holds the service's known outcome. Never run the
+		// mutation again to compensate for an unavailable audit store.
+		slog.WarnContext(writeCtx, "Sheet apply audit outcome unavailable")
+	}
+	for key, values := range captured.header {
+		w.Header()[key] = values
+	}
+	w.Header().Set("X-Crewship-Sheet-Audit-ID", a.ID)
+	w.WriteHeader(captured.status)
+	_, _ = w.Write(captured.body.Bytes())
+}
+
+func querySheetApplyAudits(ctx context.Context, db *sql.DB, chatID, runID string) ([]sheetApplyAudit, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, state, COALESCE(reason, ''), parts, request_id FROM chat_sheet_apply_audits
+		WHERE chat_id=? AND run_id=? ORDER BY id LIMIT 256`, chatID, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []sheetApplyAudit
+	for rows.Next() {
+		entry, err := scanSheetApplyAudit(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, entry)
+	}
+	return result, rows.Err()
+}
+
+func replySheetApplyAuditRefusal(w http.ResponseWriter, id string, parts []craftsession.FidelityPart) {
+	buffer := &craftNativeChatBuffer{header: http.Header{}}
+	craftWorkbookFidelityRefusal(buffer, parts)
+	var data struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(buffer.body.Bytes(), &data)
+	writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+		"reason": CraftSheetReasonFidelityLoss, "error": data.Error, "parts": parts, "audit_id": id,
+	})
+}
+
+func (a sheetApplyAudit) record(e *craftNativeAgentEntry, store *mooring.NativeStore, input craftNativeAgentToolRequest, attempt *craftNativeAgentToolAttempt, signed bool) mooring.NativeRecord {
+	return func(ctx context.Context, tx *sql.Tx, committed artifacts.VersionReceipt, _ []byte) error {
+		actual := store.ConcurrentWorkbookReceipt(attempt.lease, attempt.base, committed.Version, attempt.revision, attempt.hash)
+		var slug string
+		if err := tx.QueryRowContext(ctx, `SELECT slug FROM pages WHERE id=? AND workspace_id=?`, e.grant.Scope.ArtifactID, e.grant.Scope.WorkspaceID).Scan(&slug); err != nil {
+			return err
+		}
+		result := buildChatApplyResult(e, input, actual, attempt, slug, signed)
+		// Commands are reconstructed after a digest-matched retry. The
+		// authoritative response keeps only its receipt and structural summary.
+		result.Commands = nil
+		body, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		updated, err := tx.ExecContext(ctx, `UPDATE chat_sheet_apply_audits SET state='saved', reason=NULL, parts=NULL, receipt=?
+			WHERE id=? AND state='pending'`, body, a.ID)
+		if err != nil {
+			return err
+		}
+		count, err := updated.RowsAffected()
+		if err != nil || count != 1 {
+			return errors.New("durable Sheet apply receipt could not be stored")
+		}
+		return nil
+	}
+}
+
+func appendSheetApplyRecord(first, second mooring.NativeRecord) mooring.NativeRecord {
+	return func(ctx context.Context, tx *sql.Tx, receipt artifacts.VersionReceipt, native []byte) error {
+		if first != nil {
+			if err := first(ctx, tx, receipt, native); err != nil {
+				return err
+			}
+		}
+		return second(ctx, tx, receipt, native)
+	}
+}

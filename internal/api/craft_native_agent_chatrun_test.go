@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -961,4 +963,51 @@ func TestChatRunSheetWriterRefusesANotDurableDatabase(t *testing.T) {
 		t.Fatalf("FULL connection refused: %v", err)
 	}
 	tx.Rollback()
+}
+
+func TestChatRunSheetKeepsTheProposalReceipt(t *testing.T) {
+	const receipt = `{"proposal_id":"synthetic-proposal","base_version":"1","state":"pending"}`
+	b := &craftNativeChatBuffer{header: http.Header{}}
+	b.WriteHeader(http.StatusCreated)
+	_, _ = b.Write([]byte(receipt))
+	w := httptest.NewRecorder()
+	b.finish(t.Context(), w, nil, nil, craftNativeAgentToolRequest{Operation: "propose"}, true)
+	if w.Code != http.StatusCreated || w.Body.String() != receipt {
+		t.Fatalf("proposal receipt: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestChatRunSheetEngineFailureLogsOnlyControlledFields(t *testing.T) {
+	logFile, err := os.CreateTemp(t.TempDir(), "engine-failure-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logFile, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		_ = logFile.Close()
+	})
+
+	b := &craftNativeChatBuffer{header: http.Header{}}
+	b.WriteHeader(http.StatusUnprocessableEntity)
+	_, _ = b.Write([]byte(`{"error":"private cell text"}`))
+	w := httptest.NewRecorder()
+	b.finish(t.Context(), w, nil, nil, craftNativeAgentToolRequest{Operation: "read"}, true)
+	if w.Code != 422 || !strings.Contains(w.Body.String(), CraftSheetReasonEngineFailed) {
+		t.Fatalf("response: %d %s", w.Code, w.Body)
+	}
+	raw, err := os.ReadFile(logFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(raw)
+	for _, want := range []string{"level=WARN", "operation=read", "status=422", "reason=engine_failed", "cause=unprocessable_tool_result"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("missing %q in %s", want, log)
+		}
+	}
+	if strings.Count(log, "craft chat run sheet operation failed") != 1 || strings.Contains(log, "private cell text") {
+		t.Fatalf("unexpected diagnostic: %s", log)
+	}
 }

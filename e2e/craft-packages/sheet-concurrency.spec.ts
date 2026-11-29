@@ -153,7 +153,7 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     })
     await page.goto(url)
     await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    const frame = await acquire(page)
+    const frame = await openEditor(page)
     await editCell(page, frame, "lost acknowledgement cell", "B2")
     const reconcile = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/craft/document/reconcile"))
     await page.keyboard.press("Control+s")
@@ -161,20 +161,39 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     expect(lostVersion).toBe(String(Number(ref.initVersion) + 1))
     await expect.poll(() => page.evaluate(() => window.sheetTestEvents.find(event => event.type === "gridcraft:save-ack")?.version)).toBe(lostVersion)
     const panel = page.getByTestId("sheet-side-panel")
-    await expect(panel.getByTestId("sheet-panel-state")).toHaveText(`Saved · version ${lostVersion}`)
+    await expect(panel.getByTestId("sheet-panel-state")).toHaveText("Saved")
+    await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!)
     expect(saves, "the browser asks about the original save without sending it again").toBe(1)
 
     await panel.getByRole("button", { name: "Close Sheet" }).click()
     await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    await expect(panel.getByTestId("sheet-panel-state")).toHaveText(`Viewing · version ${lostVersion}`)
+    await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!)
     const head = await readWorkbook(context.request, craft)
     expect(head.version).toBe(lostVersion)
     expect(hasValue(head.bytes, "lost acknowledgement cell")).toBe(true)
     await panel.getByRole("button", { name: "More for this Sheet" }).click()
     const downloading = page.waitForEvent("download")
-    await page.getByRole("menuitem", { name: /^Download \.xlsx/ }).click()
+    await page.getByRole("menuitem", { name: /^Download Excel/ }).click()
     const exported = await (await downloading).createReadStream()
     expect(hasValue(Buffer.concat(await exported.toArray()), "lost acknowledgement cell")).toBe(true)
+
+    const verifyHistory = async () => {
+      const chatURL = page.url()
+      await panel.getByRole("button", { name: "More for this Sheet" }).click()
+      await page.getByRole("menuitem", { name: "Version history" }).click()
+      const history = page.getByRole("dialog", { name: "Version history" })
+      await expect(history.getByText("Latest", { exact: true })).toBeVisible()
+      await expect(history).not.toContainText(/Take over editing|Hand back|Edit anyway|Keep reading/i)
+      await expect(panel.getByRole("button", { name: /^(Take over editing|Edit anyway)$/i })).toHaveCount(0)
+      await expect(page).toHaveURL(chatURL)
+      await history.getByRole("button", {name: "Close", exact: true}).click()
+    }
+    await panel.getByRole("button", { name: "Expand Sheet" }).click()
+    await verifyHistory()
+    await page.reload()
+    if (await panel.isHidden()) await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
+    await openEditor(page)
+    await verifyHistory()
   } finally {
     const events = await page.evaluate(() => window.sheetTestEvents).catch(() => [])
     await info.attach("editor revisions", { body: JSON.stringify(events ?? [], null, 2), contentType: "application/json" })
@@ -182,25 +201,21 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
   }
 })
 
-async function acquire(page: Page) {
-  await page.getByRole("button", { name: "Take over editing", exact: true }).click()
-  const warning = page.getByRole("button", { name: "Edit anyway", exact: true })
-  const handingBack = page.getByRole("button", { name: "Hand back", exact: true })
-  await expect(warning.or(handingBack)).toBeVisible()
-  if (await warning.isVisible()) await warning.click()
-  await expect(handingBack).toBeVisible()
+async function openEditor(page: Page) {
+  // The editor starts read-only while software WebGL initializes and write access is verified.
+  await expect(page.getByTestId("sheet-panel-state")).toHaveAttribute("data-editing", "true", { timeout: 30_000 })
   const frame = await native.frameOf(page, "gridcraft")
   await frame.locator("canvas").first().click({ position: { x: 54, y: 240 } })
   return frame
 }
 
-async function editCell(page: Page, frame: Frame, value: string, cell: "A3" | "B2") {
-  const position = cell === "A3" ? { x: 54, y: 255 } : { x: 104, y: 239 }
+async function editCell(page: Page, frame: Frame, value: string, cell: "A3" | "B2" | "C2") {
+  const position = cell === "A3" ? { x: 54, y: 255 } : { x: cell === "B2" ? 104 : 154, y: 239 }
   await frame.locator("canvas").first().click({ position })
   await page.keyboard.type(value)
   await frame.waitForFunction(() => document.activeElement?.tagName === "INPUT", {}, { timeout: 5_000 })
   await page.keyboard.press("Enter")
-  await expect(page.getByTestId("sheet-panel-state")).toHaveText("Not saved yet")
+  await expect(page.getByTestId("sheet-panel-state")).toHaveAttribute("data-dirty", "true")
 }
 
 interface EditorEvent {
@@ -213,7 +228,8 @@ interface EditorEvent {
   version?: string
   keep?: string
   build?: string
-  conflicts?: Array<{ sheet: string; cell: string; kept: string; agent: string }>
+  dirty?: boolean
+  conflicts?: Array<{ sheet: string; cell: string }>
 }
 
 declare global {
@@ -222,6 +238,7 @@ declare global {
     sheetTestFiles: Array<{ document?: string; revision?: string; bytes: number[] }>
     sheetTestHoldPaint: boolean
     sheetTestReleasePaint(): void
+    sheetTestHasDeferredPaint(): boolean
   }
 }
 
@@ -232,7 +249,7 @@ async function watchEditor(page: Page) {
     window.sheetTestFiles = []
     const channel = window.MessageChannel, outgoing = MessagePort.prototype.postMessage
     const remember = (message: EditorEvent & { bytes?: ArrayBuffer | Uint8Array }) => {
-      if (/^gridcraft:(ready|execute|executed|opened|changed|save-ack)$/.test(message?.type)) window.sheetTestEvents.push(message)
+      if (/^gridcraft:(ready|execute|executed|opened|changed|save-ack|adopt-merged|merged-adopted)$/.test(message?.type)) window.sheetTestEvents.push(message)
       if (message?.type === "gridcraft:save" && message.bytes) {
         const bytes = message.bytes instanceof Uint8Array ? message.bytes : new Uint8Array(message.bytes)
         window.sheetTestFiles.push({ document: message.document, revision: message.revision, bytes: Array.from(bytes) })
@@ -257,6 +274,7 @@ async function watchEditor(page: Page) {
       : frame(cb)
     window.setTimeout = ((cb: TimerHandler, ms?: number, ...args: unknown[]) =>
       window.sheetTestHoldPaint && ms === 100 ? (deferred.push(() => timeout(cb, 0, ...args)), 0) : timeout(cb, ms, ...args)) as typeof window.setTimeout
+    window.sheetTestHasDeferredPaint = () => deferred.length > 0
     window.sheetTestReleasePaint = () => {
       window.sheetTestHoldPaint = false
       for (const start of deferred.splice(0)) start()
@@ -266,9 +284,9 @@ async function watchEditor(page: Page) {
 
 const cellSet = (cell: string, input: string) => ({ command: "cell.set", params: { cell, input } })
 
-for (const race of ["saved revision", "same cell", "other cell", "other sheet"] as const) {
-  test(`Sheet live replay preserves the ${race}`, async ({ browser }) => {
-    const context = await browser.newContext({ baseURL: origin, storageState: await loginStorageState(origin, account), viewport: native.VIEWPORT })
+for (const race of ["saved revision", "same cell", "other cell", "other sheet", "head-only change", "late head-only edit", "undeclared head edit"] as const) {
+  test(`Sheet adopts canonical bytes for ${race}`, async ({ browser }) => {
+    const context = await browser.newContext({ baseURL: origin, storageState: await loginStorageState(origin, account), viewport: native.VIEWPORT, acceptDownloads: true })
     try {
       const { name, craft, ref, chat, url } = await fixture(context.request)
       const { pin } = await readWorkbook(context.request, craft)
@@ -289,11 +307,11 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet"] 
       await page.goto(url)
       await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
       const panel = page.getByTestId("sheet-side-panel")
-      const frame = await acquire(page)
+      const frame = await openEditor(page)
       await editCell(page, frame, "human seed", "A3")
       const firstSave = page.waitForResponse(response => response.url().includes("/craft/document/save?") && response.status() === 200)
       await page.keyboard.press("Control+s")
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveText(/^Saved · version \d+$/, { timeout: 15_000 })
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveText("Saved", { timeout: 15_000 })
       const saved = await firstSave
       const binding = saved.request().postDataJSON() as Record<string, unknown>
       const session = await saved.request().headerValue("X-Craft-Session")
@@ -301,9 +319,14 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet"] 
       const headers = { "X-Craft-Session": session! }
       const { version: savedVersion } = await saved.json() as { version: string }
       const base = Number(savedVersion)
-      const agentOps = new Map<string, ReturnType<typeof cellSet>>()
-      // Commit the simulated agent's change over the real head using the test editor's lease.
-      // Only the actor and replay commands are simulated. A subsequent browser save sees the real CAS version.
+      const agentFootprints = new Map<number, { sheet: string; a1: string }>()
+      const headFootprints = new Map<number, { sheet: string; a1: string }>()
+      const headOnly = race === "head-only change" || race === "late head-only edit" || race === "undeclared head edit"
+      let receivedStaleSave!: () => void, releaseStaleSave!: () => void
+      const receivedCapture = new Promise<void>(resolve => { receivedStaleSave = resolve })
+      const holdResponse = new Promise<void>(resolve => { releaseStaleSave = resolve })
+      // Seed real versions while stubbing the agent role and the merge response in this browser test.
+      // Go integration tests exercise the server's authorization and merge rules with an actual agent grant.
       const send = async (version: number, command: ReturnType<typeof cellSet>) => {
         const head = await readWorkbook(context.request, craft)
         expect(head.version).toBe(String(version - 1))
@@ -317,7 +340,8 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet"] 
         })
         expect(commit.status(), await commit.text()).toBe(200)
         expect(await commit.json()).toMatchObject({ version: String(version), candidateHash: hash })
-        agentOps.set(String(version), command)
+        if (headOnly) headFootprints.set(version, { sheet, a1: address })
+        else agentFootprints.set(version, { sheet, a1: address })
         const id = `sheet-change-${version}`
         const emit = (type: string, content: string, metadata: Record<string, unknown> = {}) =>
           socket!.send(JSON.stringify({ type: "chat_event", channel: `session:${chat}`, payload: { type, content, metadata } }))
@@ -326,59 +350,100 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet"] 
         emit("done", "")
       }
       await expect.poll(() => Boolean(socket), { message: "real chat WebSocket connected" }).toBe(true)
-      const executes = () => page.evaluate(() => window.sheetTestEvents.filter(event => event.type === "gridcraft:executed"))
-      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" ? "'Data'!C2" : "'Data'!B2", "agent")
-      await page.route("**/craft/document/operations?**", async route => {
-        const response = await route.fetch({ headers: { ...route.request().headers(), ...headers } })
-        if (!response.ok()) return route.fulfill({ response })
-        const log = await response.json() as { versions: Array<{ version: string; replayable: boolean }> }
-        const versions = log.versions.map(entry => {
-          const command = agentOps.get(entry.version)
-          return command ? { ...entry, engine_pin: pin, actor_kind: "agent", replayable: true, ops: [command] } : entry
-        })
-        return route.fulfill({ response, json: { ...log, replayable: versions.every(entry => entry.replayable), versions } })
+      const adoptions = () => page.evaluate(() => window.sheetTestEvents.filter(event => event.type === "gridcraft:merged-adopted"))
+      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
+      await page.route("**/craft/document/save?**", async route => {
+        const request = route.request().postDataJSON() as typeof binding & {
+          attemptId: string; baseVersion: string; editorRevision: string; contentHash: string; bytes: string
+        }
+        const head = await readWorkbook(context.request, craft)
+        if (head.version === request.baseVersion) return route.continue()
+        const agentRanges = [...agentFootprints].filter(([version]) => version > Number(request.baseVersion)).map(([, range]) => range)
+        const headRanges = race === "undeclared head edit" ? [] : [...headFootprints].filter(([version]) => version > Number(request.baseVersion)).map(([, range]) => range)
+        if (race === "late head-only edit") { receivedStaleSave(); await holdResponse }
+        const captured = await workbookCell(page, Buffer.from(request.bytes, "base64"), "Data", "B2")
+        const human = captured.value === "human"
+        const overlap = human ? agentRanges.filter(range => range.sheet === "Data" && range.a1 === "B2") : []
+        let canonical = head.bytes, version = head.version
+        if (human && overlap.length === 0) {
+          const preserved = await workbookCell(page, canonical, "Data", "B2", "human")
+          if (!preserved.bytes) throw Error("The fixture could not preserve the independent edit")
+          canonical = preserved.bytes
+          const hash = "sha256:" + createHash("sha256").update(canonical).digest("hex")
+          const reply = await context.request.post(craft("document/save"), {
+            headers, data: { ...request, baseVersion: head.version, attemptId: randomUUID(), bytes: canonical.toString("base64"), contentHash: hash },
+          })
+          expect(reply.status(), await reply.text()).toBe(200)
+          version = (await reply.json() as { version: string }).version
+        }
+        const hash = "sha256:" + createHash("sha256").update(canonical).digest("hex")
+        const { attemptId, bytes: _bytes, touched: _touched, ...scope } = request
+        await route.fulfill({ json: {
+          kind: "merged",
+          submitted: { attempt_id: attemptId, base_version: request.baseVersion, editor_revision: request.editorRevision, content_hash: request.contentHash },
+          receipt: { ...scope, baseVersion: head.version, version, ...(version === head.version ? { unchanged: true } : {}),
+            contentHash: hash, candidateHash: hash, durability: "node", issuedBy: "crewship", phase: "committed" },
+          head_content_hash: hash, bytes: canonical.toString("base64"), overlap, agent_ranges: agentRanges, head_ranges: headRanges,
+        } })
       })
 
+      if (race === "late head-only edit") {
+        await send(base + 1, operation)
+        await receivedCapture
+        try { await editCell(page, frame, "late local value", "C2") }
+        finally { releaseStaleSave() }
+        await expect.poll(async () => (await adoptions()).at(-1)).toMatchObject({ code: "head_range_conflict" })
+        await expect(panel.getByText("The same cell changed elsewhere. Your edit is still here.")).toBeVisible()
+        const download = page.waitForEvent("download")
+        await panel.getByRole("button", { name: "Download my changes" }).click()
+        const stream = await (await download).createReadStream()
+        expect((await workbookCell(page, Buffer.concat(await stream.toArray()), "Data", "C2")).value).toBe("late local value")
+        return
+      }
       if (race === "saved revision") {
         await send(base + 1, cellSet("'Data'!A2", "first agent change"))
-        await expect.poll(async () => (await executes()).length, { message: "the first version was replayed by GridCraft" }).toBe(1)
+        await expect.poll(async () => (await adoptions()).length).toBe(1)
         await editCell(page, frame, "human", "B2")
         await send(base + 2, operation)
       } else {
         await page.evaluate(() => { window.sheetTestHoldPaint = true })
         await send(base + 1, operation)
-        await expect(page.getByTestId("agent-working")).toBeVisible()
+        await expect.poll(() => page.evaluate(() => window.sheetTestHasDeferredPaint())).toBe(true)
         await editCell(page, frame, "human", "B2")
         await page.evaluate(() => window.sheetTestReleasePaint())
       }
-      const conflicts = race === "saved revision" || race === "same cell" ? [{ sheet: "Data", cell: "B2", kept: "human", agent: "agent" }] : []
-      await expect.poll(async () => (await executes()).at(-1), { message: "GridCraft replays over the saved baseline and preserves the user's cells" })
-        .toMatchObject({ savedRevision: expect.any(String), conflicts })
-      if (race === "other sheet") {
-        const readSnapshot = () => page.evaluate(() => window.sheetTestFiles.at(-1))
-        const cells = async (bytes: number[]) => ({
-          human: (await workbookCell(page, Buffer.from(bytes), "Data", "B2")).value,
-          agent: (await workbookCell(page, Buffer.from(bytes), "Other", "B2")).value ?? "",
-        })
-        await expect.poll(async () => {
-          const snapshot = await readSnapshot()
-          return snapshot && cells(snapshot.bytes)
-        }).toEqual({ human: "human", agent: "agent" })
-        await expect(panel.getByTestId("sheet-panel-state")).toHaveText(`Saved · version ${base + 2}`, { timeout: 15_000 })
-        const beforeUndo = await readSnapshot()
-        if (!beforeUndo?.document || !beforeUndo.revision) throw new Error("The merged export did not identify its editor revision")
-        const undoFrom = { document: beforeUndo.document, revision: beforeUndo.revision }
-        await expect.poll(() => frame.evaluate(() => document.hasFocus())).toBe(true)
-        await page.keyboard.press("Control+z")
-        await expect.poll(() => page.evaluate(({ document, revision }) => window.sheetTestEvents.some(event =>
-          event.type === "gridcraft:changed" && event.document === document && event.revision !== undefined && BigInt(event.revision) > BigInt(revision)
-        ), undoFrom), { message: "GridCraft handles Undo in a newer editor revision" }).toBe(true)
-        await page.keyboard.press("Control+s")
-        await expect.poll(async () => {
-          const afterUndo = await readSnapshot()
-          if (!afterUndo?.revision || afterUndo.document !== undoFrom.document || BigInt(afterUndo.revision) <= BigInt(undoFrom.revision)) return null
-          return cells(afterUndo.bytes)
-        }, { message: "the post-Undo export clears Other!B2 and preserves Data!B2" }).toEqual({ human: "human", agent: "" })
+      if (race === "undeclared head edit") {
+        await expect.poll(async () => (await adoptions()).at(-1)).toMatchObject({ code: "stale_base" })
+        await expect(panel.getByText("Review changes", { exact: true })).toBeVisible()
+        const download = page.waitForEvent("download")
+        await panel.getByRole("button", { name: "Download my changes" }).click()
+        const stream = await (await download).createReadStream()
+        expect((await workbookCell(page, Buffer.concat(await stream.toArray()), "Data", "B2")).value).toBe("human")
+        return
+      }
+      const overlaps = race === "saved revision" || race === "same cell"
+      const finalVersion = String(base + (race === "same cell" ? 1 : 2))
+      await expect.poll(async () => (await adoptions()).at(-1)).toMatchObject({ version: finalVersion, dirty: false })
+      const head = await readWorkbook(context.request, craft)
+      expect(head.version).toBe(finalVersion)
+      expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe(overlaps ? "agent" : "human")
+      const [, sheet, address] = /^'([^']+)'!([A-Z]+\d+)$/.exec(operation.params.cell)!
+      expect((await workbookCell(page, head.bytes, sheet, address)).value).toBe("agent")
+      if (headOnly) {
+        await panel.getByRole("button", { name: "Close Sheet" }).click()
+        await page.getByTestId("sheet-chat-card").getByRole("button", { name: `Open ${name}`, exact: true }).click()
+        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion)
+        const reopened = await readWorkbook(context.request, craft)
+        expect((await workbookCell(page, reopened.bytes, "Data", "B2")).value).toBe("human")
+        expect((await workbookCell(page, reopened.bytes, "Data", "C2")).value).toBe("agent")
+      }
+      if (overlaps) {
+        await expect(panel.getByText("Agent edited Data!B2. Your copy is saved in this browser.")).toBeVisible()
+        const download = page.waitForEvent("download")
+        await panel.getByRole("button", { name: "Download my copy" }).click()
+        const stream = await (await download).createReadStream()
+        const copy = Buffer.concat(await stream.toArray())
+        expect((await workbookCell(page, copy, "Data", "B2")).value).toBe("human")
       }
     } finally {
       await context.close()
@@ -396,7 +461,7 @@ for (const transition of ["switch chat", "narrow window"] as const) {
       const open = page.getByRole("button", { name: `Open ${name}`, exact: true })
       await open.click()
       const panel = page.getByTestId("sheet-side-panel")
-      const frame = await acquire(page)
+      const frame = await openEditor(page)
       const marker = "draft" + randomUUID().replaceAll("-", "")
       await editCell(page, frame, marker, "B2")
 
@@ -417,8 +482,8 @@ for (const transition of ["switch chat", "narrow window"] as const) {
       expect(hasValue(stored.bytes, "saved base")).toBe(true)
       expect(hasValue(stored.bytes, marker)).toBe(false)
       if (await panel.isHidden()) await open.click()
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveText(`Viewing · version ${ref.initVersion}`)
-      await acquire(page)
+      await openEditor(page)
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", ref.initVersion)
       const copy = panel.getByRole("button", { name: "Keep a copy", exact: true })
       await expect(copy, "the edit before autosave is available as a local draft").toBeVisible()
       const downloading = page.waitForEvent("download")

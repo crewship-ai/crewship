@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest"
 import React from "react"
-import { render, screen, cleanup } from "@testing-library/react"
+import { render, screen, cleanup, within } from "@testing-library/react"
+import { sha256Hex } from "@/lib/slides/sha256"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 
 // AssistantTurn leans on heavy ai-elements components (motion/react inside
@@ -80,7 +81,8 @@ vi.mock("@/hooks/use-auth", () => ({
 vi.mock("../reactions/turn-reactions", () => ({ TurnReactions: () => null }))
 
 vi.mock("../artifact/inline-run-images", () => ({ InlineRunImages: ({ agentId, workspaceId, runId }: { agentId: string; workspaceId: string; runId: string }) => <div data-testid="run-images">{`${agentId}:${workspaceId}:${runId}`}</div> }))
-const bus = vi.hoisted(() => ({ publish: vi.fn() }))
+const bus = vi.hoisted(() => ({ publish: vi.fn(), audit: vi.fn() }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: bus.audit }))
 vi.mock("@/lib/mooring/native-agent-version", async () => ({ ...await vi.importActual("@/lib/mooring/native-agent-version"), publishAgentVersion: bus.publish }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: (workspaceId?: string) => workspaceId ? { page: { id: "pg_1", slug: "plan", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false } : { page: null, loading: false, notFound: false } }))
 
@@ -98,7 +100,7 @@ const el = (t: ChatTurn) => <AssistantTurn turn={t} onCopy={async () => true} on
 // The release build keeps NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS off, so the project
 // provider is never mounted there. A Sheet the agent changed must still show.
 describe("Sheet card without artifact projects", () => {
-  beforeEach(() => { cleanup(); bus.publish.mockReset() })
+  beforeEach(() => { cleanup(); bus.publish.mockReset(); bus.audit.mockReset() })
 
   it("shows the card, opens the panel and hands the version to the open editor", () => {
     const panel = { open: vi.fn(), noteChanged: vi.fn(), activePageId: null }
@@ -111,6 +113,61 @@ describe("Sheet card without artifact projects", () => {
   it("shows the card without a side pane too (a phone), linking to the Sheet", () => {
     render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([apply("a"), applied("a")]))}</SheetPanelProvider>)
     expect(screen.getByRole("link", { name: "Open Quarterly plan" }).getAttribute("href")).toContain("pg_1")
+  })
+
+  it("keeps a confirmed change and its Undo alongside a later workbook refusal in history", () => {
+    const confirmed = part("tool_result", { tool_use_id: "saved" }, JSON.stringify({
+      page_id: "pg_1", version: 2, base_version: 1, operation_id: "saved-operation", undoable: true,
+      content_hash: "sha256:" + "a".repeat(64),
+      summary: { cells_changed: 1, sheets: ["Data"], ranges: ["Data!B2"] },
+    }))
+    const refused = part("tool_result", { tool_use_id: "refused", is_error: true }, JSON.stringify({
+      reason: "fidelity_loss", error: "private engine details", page_id: "private-page", undoable: true,
+    }))
+    render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([apply("saved"), confirmed, apply("refused"), refused]))}</SheetPanelProvider>)
+
+    const savedCard = screen.getByTestId("sheet-chat-card")
+    expect(savedCard).toHaveTextContent("Version 2")
+    expect(within(savedCard).getByRole("button", { name: "Undo" })).toBeVisible()
+    const refusal = screen.getByTestId("sheet-refusal")
+    expect(refusal).toHaveTextContent("Couldn’t update the Sheet. Nothing was saved.")
+    expect(refusal).not.toHaveTextContent(/private engine details|private-page/)
+    expect(within(refusal).queryByRole("button", { name: "Undo" })).toBeNull()
+    expect(bus.publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pageId: "pg_1", version: "2" }))
+  })
+
+  it.each([false, true])("recovers one refusal from the run audit with a missing result or call (%s)", async hasCall => {
+    const request = "safe-audit-request"
+    bus.audit.mockResolvedValue(Response.json({
+      status: "omitted",
+      sheet_apply: [{
+        id: "invocation",
+        request_key: sha256Hex(new TextEncoder().encode(request)),
+        state: "refused",
+        reason: "fidelity_loss",
+        parts: [{ code: "package_edit", count: 1, part: "worksheet", element: "formula", check: "invalid_shared_group" }],
+      }],
+    }))
+    const parts = hasCall ? [part("tool_call", { tool_id: "lost", tool_name: tool, input: { request_id: request } }, tool)] :
+      [part("text", {}, "The requested Sheet did not change.")]
+    render(<SheetPanelProvider workspaceId="ws-1" value={null}>
+      <AssistantTurn turn={{ ...turn(parts), runId: "run-1" }} workspaceId="ws-1" chatId="chat-1"
+        onCopy={async () => true} onFileClick={() => {}} />
+    </SheetPanelProvider>)
+    expect(await screen.findByTestId("sheet-refusal")).toHaveTextContent("Invalid shared formula group")
+    expect(screen.queryByTestId("sheet-update-unconfirmed")).toBeNull()
+    expect(bus.audit).toHaveBeenCalledWith(expect.stringContaining("audit?sheet_only=1"), expect.anything())
+  })
+
+  it("shows an unconfirmed update for an uncertain result or a recorded call without a result", () => {
+    const uncertain = part("tool_result", { tool_use_id: "uncertain", is_error: true }, JSON.stringify({ reason: "engine_failed" }))
+    render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([apply("uncertain"), uncertain, apply("unfinished")]))}</SheetPanelProvider>)
+
+    expect(screen.getAllByTestId("sheet-update-unconfirmed")).toHaveLength(2)
+    expect(screen.getAllByText("The Sheet update wasn’t confirmed.")).toHaveLength(2)
+    expect(screen.queryByText(/Nothing was saved/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull()
+    expect(bus.publish).not.toHaveBeenCalled()
   })
 
   it("leaves project tools as ordinary steps", () => {
