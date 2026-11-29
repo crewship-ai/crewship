@@ -46,6 +46,7 @@ All data is created through the REST API, ensuring business logic
 }
 
 func init() {
+	seedCmd.Flags().String("dataset", "", "Seed the full demo dataset in an explicit development workspace")
 	seedCmd.Flags().Bool("offline-demo", false, "Create UI/control-plane fixtures without provider credentials or automatic model execution")
 	seedCmd.Flags().Bool("nuke", false, "Delete all workspace contents before seeding")
 	seedCmd.Flags().Bool("ui-tour", false, "Add the UI tour on top of an already seeded demo workspace: scheduled routines in folders with run history (completed, waiting for a person, failed), a longer issue board and the inbox items they produce. Additive and idempotent; needs no provider credentials")
@@ -161,12 +162,33 @@ func runSeed(cmd *cobra.Command, args []string) error {
 	if err := seedPreflight(cmd); err != nil {
 		return err
 	}
+	if dataset, _ := cmd.Flags().GetString("dataset"); dataset == "full" {
+		return runSeedDatasetFull(cmd)
+	}
+	password, _ := cmd.Flags().GetString("password")
+	if password == "" {
+		password = devDefaultPassword
+		fmt.Fprintf(os.Stderr, "  Using dev default admin password: %s\n", password)
+		fmt.Fprintln(os.Stderr, "  (override with --password for production)")
+	}
+
+	if err := cmd.Context().Err(); err != nil {
+		return err
+	}
+
+	client, userID, err := seedBootstrap(cmd.Context(), password)
+	if err != nil {
+		return err
+	}
+	return runSeedBase(cmd, client, userID, password, false)
+}
+
+func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string, full bool) error {
 	ctx := cmd.Context()
 	offlineDemo, _ := cmd.Flags().GetBool("offline-demo")
 	nuke, _ := cmd.Flags().GetBool("nuke")
 	skipIssues, _ := cmd.Flags().GetBool("skip-issues")
 	withEvals, _ := cmd.Flags().GetBool("with-evals")
-	password, _ := cmd.Flags().GetString("password")
 	smokeTest, _ := cmd.Flags().GetBool("smoke-test")
 	smokeTimeout, _ := cmd.Flags().GetInt("smoke-timeout")
 	provisionTimeoutSec, _ := cmd.Flags().GetInt("provision-timeout")
@@ -179,22 +201,10 @@ func runSeed(cmd *cobra.Command, args []string) error {
 	if smokeTest || testBackup {
 		waitProvision = true
 	}
-	if password == "" {
-		password = devDefaultPassword
-		fmt.Fprintf(os.Stderr, "  Using dev default admin password: %s\n", password)
-		fmt.Fprintln(os.Stderr, "  (override with --password for production)")
+	if full {
+		withMemory = true
+		withUsers = false // The full dataset records the roster as a separate step.
 	}
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	// ── Phase 1: Bootstrap / Auth ──
-	client, userID, err := seedBootstrap(ctx, password)
-	if err != nil {
-		return err
-	}
-
 	// The UI tour is its own additive profile: it builds on the default demo
 	// (seeded earlier, e.g. by `crew reset --yes`) and runs none of the phases
 	// below. Flag combinations were refused in preflight, before bootstrap.
@@ -512,7 +522,7 @@ func runSeed(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if withTeam, _ := cmd.Flags().GetBool("with-team-chat"); withTeam {
+	if withTeam, _ := cmd.Flags().GetBool("with-team-chat"); withTeam && !full {
 		stateDir, _ := cmd.Flags().GetString("state-dir")
 		if _, err := seedTeamChat(ctx, client, stateDir); err != nil {
 			return fmt.Errorf("--with-team-chat: %w", err)
@@ -533,7 +543,9 @@ func runSeed(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintln(os.Stderr, "")
 	cli.PrintSuccess(fmt.Sprintf("Seed complete: %d crews, %d agents", len(crewIDs), len(agentIDs)))
-	fmt.Fprintln(os.Stderr, "Login: demo@crewship.ai / "+password)
+	if !full {
+		fmt.Fprintln(os.Stderr, "Login: demo@crewship.ai / "+password)
+	}
 
 	// ── Phase 12: Smoke test (optional) ──
 	if smokeTest {

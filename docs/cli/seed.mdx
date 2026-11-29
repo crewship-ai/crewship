@@ -28,6 +28,24 @@ automatic model runs, rather than disabling the server's image build queue.
 Bootstrap credentials are stored in a profile for the target server; unrelated
 default selections are preserved.
 
+## Full dataset
+
+Run the full dataset explicitly as the OWNER of a development workspace. Supply
+its workspace ID and a model credential. For a remote development installation,
+set `SEED_DEV_SERVER` to its HTTPS origin before running the command.
+
+```bash
+crewship seed --server "$SEED_DEV_SERVER" --workspace "$WORKSPACE_ID" --dataset full
+```
+
+The CLI provisions the role accounts, runs the base seed with agent memory,
+adds the human team chat and then runs the UI tour. Each finished phase writes a
+completion record alongside the private team-chat state. Use the same state
+directory for subsequent invocations. The step report distinguishes new and
+existing completion records, failed phases and dependent phases skipped after
+a failure. Full requires an existing authenticated workspace and refuses
+`--nuke` and `--offline-demo`.
+
 ## Flags
 
 | Flag | Default | Purpose |
