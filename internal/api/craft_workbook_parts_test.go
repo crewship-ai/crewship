@@ -179,3 +179,51 @@ func TestWorkbookSaveFidelityRecognizesRedundantInlineTextSpaceOnReplayedSheet(t
 		})
 	}
 }
+
+func TestCraftWorkbookPreservesInheritedAndExplicitStyles(t *testing.T) {
+	const worksheet = "xl/worksheets/sheet1.xml"
+	const row = `<row r="2" s="3" customFormat="1">`
+	root := `<worksheet xmlns="` + craftSpreadsheetNS + `">`
+	const cols = `<cols><col min="2" max="2" style="2"/></cols>`
+	original := sitWorkbook(sitCells{"A2": "anchor"}, nil)
+	workbook := func(rows string) []byte {
+		return workbookEdited(t, original, "", map[string]string{worksheet: root + cols + "<sheetData>" + rows + "</sheetData></worksheet>"})
+	}
+	const disabled = `<row r="3" s="3" customFormat="0"`
+	const prior = row + `<c r="A2" s="0"/><c r="B2"/><c r="C2"><v>1</v></c><c r="D2" s="2"/></row>` + disabled + "/>"
+	base := workbook(prior)
+	var edits craftWorkbookEdits
+	edits.add("'L'!A2:E4")
+	for _, tc := range []struct {
+		name string
+		rows string
+		ok   bool
+	}{
+		{"materialize inherited row style", strings.Replace(prior, `<c r="B2"/>`, `<c r="B2" s="3"><v>4</v></c>`, 1), true},
+		{"materialize inherited column style", prior + `<row r="4"><c r="B4" s="2"><v>4</v></c></row>`, true},
+
+		{"explicit zero cannot replace inherited row style", strings.Replace(prior, `<c r="B2"/>`, `<c r="B2" s="0"><v>4</v></c>`, 1), false},
+		{"new cell cannot override row style with explicit zero", strings.Replace(prior, `</row>`, `<c r="E2" s="0"><v>4</v></c></row>`, 1), false},
+		{"explicit zero cannot replace inherited column style", prior + `<row r="4"><c r="B4" s="0"><v>4</v></c></row>`, false},
+		{"inactive row style defers to column style", strings.Replace(prior, disabled+"/>", disabled+`><c r="B3" s="2"><v>4</v></c></row>`, 1), true},
+		{"inactive row style cannot be materialized", strings.Replace(prior, disabled+"/>", disabled+`><c r="B3" s="3"><v>4</v></c></row>`, 1), false},
+		{"inactive row cannot override column style with explicit zero", strings.Replace(prior, disabled+"/>", disabled+`><c r="B3" s="0"><v>4</v></c></row>`, 1), false},
+		{"inactive row leaves unstyled column at default", strings.Replace(prior, disabled+"/>", disabled+`><c r="C3" s="0"><v>4</v></c></row>`, 1), true},
+		{"preserve explicit override", strings.Replace(prior, `<c r="D2" s="2"/>`, `<c r="D2" s="2"><v>4</v></c>`, 1), true},
+		{"preserve explicit default", strings.Replace(prior, `<c r="A2" s="0"/>`, `<c r="A2" s="0"><v>4</v></c>`, 1), true},
+		{"column does not override row", strings.Replace(prior, `<c r="B2"/>`, `<c r="B2" s="2"><v>4</v></c>`, 1), false},
+		{"explicit override cannot be changed", strings.Replace(prior, `<c r="D2" s="2"/>`, `<c r="D2" s="3"><v>4</v></c>`, 1), false},
+		{"explicit default cannot be changed", strings.Replace(prior, `<c r="A2" s="0"/>`, `<c r="A2" s="3"><v>4</v></c>`, 1), false},
+		{"explicit default cannot be removed", strings.Replace(prior, `<c r="A2" s="0"/>`, `<c r="A2"><v>4</v></c>`, 1), false},
+		{"nonblank cell cannot acquire row style", strings.Replace(prior, `<c r="C2"><v>1</v></c>`, `<c r="C2" s="3"><v>4</v></c>`, 1), false},
+		{"new blank cannot materialize a style", prior + `<row r="4"><c r="B4" s="2"/></row>`, false},
+		{"unrelated column style refused", prior + `<row r="4"><c r="C4" s="2"><v>4</v></c></row>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lost := craftWorkbookPartsLost(t.Context(), base, workbook(tc.rows), edits)
+			if (len(lost) == 0) != tc.ok {
+				t.Fatalf("fidelity loss = %+v, want acceptance %v", lost, tc.ok)
+			}
+		})
+	}
+}

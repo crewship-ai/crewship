@@ -55,6 +55,43 @@ type craftWorksheetState struct {
 	formulas  [32]byte
 	dimension nativeAgentEngineArea
 	cells     nativeAgentEngineArea
+	styles    map[craftFormulaCell]craftWorksheetCellStyle
+}
+
+type craftWorksheetCellStyle struct {
+	raw, inherited string
+	empty          bool
+}
+
+func craftWorksheetStyleIndex(raw string) bool {
+	if raw == "" || len(raw) > 10 || strings.IndexFunc(raw, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return false
+	}
+	_, err := strconv.ParseUint(raw, 10, 32)
+	return err == nil
+}
+
+func (before craftWorksheetState) keepsStyles(after craftWorksheetState) bool {
+	// The worksheet hash proves that the row and column attributes themselves
+	// survived. Only a newly populated sparse cell may acquire that exact style.
+	for at, original := range before.styles {
+		if original.raw != "" && original.raw != after.styles[at].raw {
+			return false
+		}
+	}
+	for at, cell := range after.styles {
+		if cell.raw == "" {
+			continue
+		}
+		original, present := before.styles[at]
+		if present && original.raw == cell.raw {
+			continue
+		}
+		if cell.empty || (present && !original.empty) || cell.raw != cell.inherited || !craftWorksheetStyleIndex(cell.raw) {
+			return false
+		}
+	}
+	return true
 }
 
 func craftWorksheetEnclose(a, b nativeAgentEngineArea) nativeAgentEngineArea {
@@ -73,7 +110,7 @@ func craftWorksheetEnclose(a, b nativeAgentEngineArea) nativeAgentEngineArea {
 }
 
 func (before craftWorksheetState) preservedBy(after craftWorksheetState) bool {
-	if before.content != after.content {
+	if before.content != after.content || !before.keepsStyles(after) {
 		return false
 	}
 	if before.dimension == (nativeAgentEngineArea{}) {
@@ -120,7 +157,11 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 	var stack []xml.Name
 	var row, lastRow, lastCol int
 	var rowStart *xml.StartElement
-	seenRoot, seenData := false, false
+	var rowStyle string
+	var columnStyles []string
+	var lastStyleCol int
+	validColumns := true
+	seenRoot, seenData, seenCols := false, false, false
 	flushRow := func() {
 		if rowStart != nil {
 			out.token(*rowStart)
@@ -132,6 +173,18 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 		if err == io.EOF {
 			if !seenRoot || len(stack) != 0 {
 				return craftWorksheetState{}, errCraftWorksheetXML
+			}
+			if validColumns {
+				for at, cell := range state.styles {
+					if cell.raw == "" || cell.inherited != "" {
+						continue
+					}
+					cell.inherited = "0"
+					if columnStyles != nil && columnStyles[at.col] != "" {
+						cell.inherited = columnStyles[at.col]
+					}
+					state.styles[at] = cell
+				}
 			}
 			state.content = out.sum()
 			if checkFormulas {
@@ -171,6 +224,26 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 					return craftWorksheetState{}, errCraftWorksheetXML
 				}
 				seenData = true
+			case len(stack) == 1 && el.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "cols"}):
+				validColumns = validColumns && !seenCols && !seenData
+				seenCols = true
+			case len(stack) == 2 && stack[1] == (xml.Name{Space: craftSpreadsheetNS, Local: "cols"}) &&
+				el.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "col"}) && len(edits.cells[sheetKey]) != 0:
+				first, firstErr := strconv.Atoi(craftWorkbookAttr(el, "min"))
+				last, lastErr := strconv.Atoi(craftWorkbookAttr(el, "max"))
+				validColumns = validColumns && firstErr == nil && lastErr == nil &&
+					first > lastStyleCol && first <= last && last <= nativeAgentMaxColumns
+				if validColumns {
+					lastStyleCol = last
+					if style := craftWorkbookAttr(el, "style"); style != "" {
+						if columnStyles == nil {
+							columnStyles = make([]string, nativeAgentMaxColumns+1)
+						}
+						for col := first; col <= last; col++ {
+							columnStyles[col] = style
+						}
+					}
+				}
 			case len(stack) == 2 && stack[1] == (xml.Name{Space: craftSpreadsheetNS, Local: "sheetData"}) &&
 				el.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "row"}):
 				n, err := strconv.Atoi(craftWorkbookAttr(el, "r"))
@@ -178,6 +251,11 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 					return craftWorksheetState{}, errCraftWorksheetXML
 				}
 				row, lastRow, lastCol = n, n, 0
+				rowStyle = ""
+				switch strings.TrimSpace(craftWorkbookAttr(el, "customFormat")) {
+				case "1", "true", "on", "t":
+					rowStyle = craftWorkbookAttr(el, "s")
+				}
 				if len(el.Attr) == 1 {
 					copy := el.Copy()
 					rowStart = &copy
@@ -201,7 +279,16 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 				if addressed && edits.observeFormula != nil {
 					observeFormula = func(formula craftCellXML) error { return edits.observeFormula(sheet, col, row, formula) }
 				}
-				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula)
+				var observeStyle func(string, bool)
+				if addressed {
+					observeStyle = func(raw string, empty bool) {
+						if state.styles == nil {
+							state.styles = make(map[craftFormulaCell]craftWorksheetCellStyle)
+						}
+						state.styles[craftFormulaCell{col, row}] = craftWorksheetCellStyle{raw, rowStyle, empty}
+					}
+				}
+				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula, observeStyle)
 				if err != nil {
 					return craftWorksheetState{}, err
 				}
@@ -246,7 +333,7 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 // A simple cell has a known scalar type, optional style, a plain formula or
 // value, and no unknown attributes or child elements. An edit can replace its
 // content, while its style and address stay in the projection.
-func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error) ([32]byte, bool, error) {
+func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error, observeStyle func(string, bool)) ([32]byte, bool, error) {
 	cellType := craftWorkbookAttr(el, "t")
 	simple := true
 	switch cellType {
@@ -325,6 +412,10 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 	}
 	if simple && (addressed || allowScalar && !formula.present) {
 		style := craftWorkbookAttr(el, "s")
+		if addressed && observeStyle != nil {
+			observeStyle(style, !formula.present && !value.nonempty && !inline.present)
+			return [32]byte{}, false, nil
+		}
 		if style == "" || style == "0" {
 			return [32]byte{}, false, nil
 		}

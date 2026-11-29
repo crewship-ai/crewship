@@ -11485,10 +11485,10 @@ index 561dce41..6dbdc66f 100644
      }
 diff --git a/crates/xlsx/src/package_edit.rs b/crates/xlsx/src/package_edit.rs
 new file mode 100644
-index 00000000..1a7e4826
+index 0000000..2ba7b66
 --- /dev/null
 +++ b/crates/xlsx/src/package_edit.rs
-@@ -0,0 +1,1108 @@
+@@ -0,0 +1,1201 @@
 +//! Write cell edits into the exact OPC package from which they were made.
 +//! Nothing outside the edited cells is serialized from GridCraft's model.
 +
@@ -11596,6 +11596,13 @@ index 00000000..1a7e4826
 +        let mut edits = BTreeMap::new();
 +        for (at, cell) in new.cells.iter() {
 +            let prior = old.cells.get(at);
++            // Typed clears can materialize a styled cell even where the source
++            // already has no content. Its inherited style is already on the line.
++            if prior.is_none() && matches!(cell.value, Value::Empty) && cell.formula.is_none()
++                && cell.py.is_none() && cell.style == old.style_id(at)
++            {
++                continue;
++            }
 +            if prior.is_none_or(|prior| !same_cell(prior, cell)) {
 +                edits.insert(at, (prior, Some(cell)));
 +            }
@@ -11608,6 +11615,16 @@ index 00000000..1a7e4826
 +        if edits.is_empty() {
 +            continue;
 +        }
++        for (&at, &(prior, next)) in &edits {
++            let expected = if next.is_some() {
++                old.style_id(at)
++            } else {
++                prior.map_or(StyleId::DEFAULT, |cell| cell.style)
++            };
++            if next.map_or(StyleId::DEFAULT, |cell| cell.style) != expected {
++                return Err(EditRefusal::unsupported("worksheet", "cell", "style_changed"));
++            }
++        }
 +        invalidate_chain |= chain.is_some() && edits.values().any(|(old, new)| {
 +            let old = old.and_then(|cell| cell.formula.as_deref());
 +            let new = new.and_then(|cell| cell.formula.as_deref());
@@ -11615,7 +11632,7 @@ index 00000000..1a7e4826
 +        });
 +        let part = sheets.get(&(old.file_id, old.name.clone())).ok_or(WORKSHEET)?;
 +        let data = package.read(part).map_err(|_| PACKAGE)?.ok_or(WORKSHEET)?;
-+        let updated = edit_sheet(&data, edits)?;
++        let updated = edit_sheet(&data, edits, old)?;
 +        if replacements.insert(normalize(part), updated).is_some() {
 +            return Err(WORKSHEET);
 +        }
@@ -11840,10 +11857,66 @@ index 00000000..1a7e4826
 +
 +type Edits<'a> = BTreeMap<CellRef, (Option<&'a Cell>, Option<&'a Cell>)>;
 +
-+fn edit_sheet(data: &[u8], mut edits: Edits<'_>) -> Result<Vec<u8>> {
++// Model style IDs are interned. New cells need the original index into the
++// package's cellXfs, which can differ even for identical formats.
++struct InheritedStyles<'a> {
++    sheet: &'a Sheet,
++    columns: Vec<Option<String>>,
++}
++
++impl InheritedStyles<'_> {
++    fn read_columns(&mut self, data: &[u8]) -> Result<()> {
++        let mut last_col = 0;
++        elements(data, |el| {
++            if el.start.name().as_ref() != b"col" || attr(&el.start, b"xmlns")?.is_some() {
++                return Err(WORKSHEET);
++            }
++            let bound = |key| -> Result<u32> {
++                attr(&el.start, key)?.and_then(|n| n.parse().ok()).ok_or(WORKSHEET)
++            };
++            let first = bound(b"min")?;
++            let last = bound(b"max")?;
++            // An ambiguous column definition cannot prove an original style index.
++            if first <= last_col || first > last || last > gridcraft_core::MAX_COLS {
++                return Err(WORKSHEET);
++            }
++            last_col = last;
++            if let Some(style) = attr(&el.start, b"style")?.filter(|s| inherited_style_index(s)) {
++                for col in first..=last {
++                    self.columns[col as usize - 1] = Some(style.clone());
++                }
++            }
++            Ok(())
++        })
++    }
++
++    fn at<'a>(&'a self, at: CellRef, row_style: Option<&'a str>) -> Result<Option<&'a str>> {
++        if self.sheet.style_id(at) == StyleId::DEFAULT {
++            return Ok(None);
++        }
++        let raw = if self.sheet.rows.get(&at.row).and_then(|row| row.style).is_some() {
++            row_style
++        } else {
++            self.columns.get(at.col as usize).and_then(Option::as_deref)
++        };
++        raw.filter(|s| inherited_style_index(s))
++            .map(Some).ok_or_else(|| EditRefusal::unsupported("worksheet", "cell", "invalid_style"))
++    }
++}
++
++fn inherited_style_index(raw: &str) -> bool {
++    raw.len() <= 10 && raw.bytes().all(|b| b.is_ascii_digit()) && raw.parse::<u32>().is_ok()
++}
++
++fn edit_sheet(data: &[u8], mut edits: Edits<'_>, sheet: &Sheet) -> Result<Vec<u8>> {
 +    let mut sheet_data = None;
 +    let mut empty_data = None;
 +    let mut dimension = None;
++    let needs_column_style = edits.iter().any(|(&at, &(old, new))| {
++        old.is_none() && new.is_some() && sheet.style_id(at) != StyleId::DEFAULT
++            && sheet.rows.get(&at.row).and_then(|row| row.style).is_none()
++    });
++    let mut inherited = InheritedStyles { sheet, columns: Vec::new() };
 +    elements(data, |root| {
 +        if sheet_data.is_some()
 +            || empty_data.is_some()
@@ -11861,6 +11934,13 @@ index 00000000..1a7e4826
 +                    }
 +                    let range = attr(&el.start, b"ref")?.ok_or(WORKSHEET)?;
 +                    dimension = Some((RangeRef::parse(&range).ok_or(WORKSHEET)?, absolute(body.start, el.whole)));
++                }
++                b"cols" if needs_column_style => {
++                    if !inherited.columns.is_empty() || attr(&el.start, b"xmlns")?.is_some() {
++                        return Err(WORKSHEET);
++                    }
++                    inherited.columns.resize(gridcraft_core::MAX_COLS as usize, None);
++                    inherited.read_columns(&data[absolute(body.start, el.body.ok_or(WORKSHEET)?)])?;
 +                }
 +                b"sheetData" => {
 +                    if sheet_data.is_some() || empty_data.is_some() || attr(&el.start, b"xmlns")?.is_some() {
@@ -11905,7 +11985,7 @@ index 00000000..1a7e4826
 +    if let Some(empty) = empty_data {
 +        output.extend_from_slice(&data[..empty.start]);
 +        output.extend_from_slice(b"<sheetData>");
-+        write_new_rows(&mut output, &mut edits, gridcraft_core::MAX_ROWS)?;
++        write_new_rows(&mut output, &mut edits, gridcraft_core::MAX_ROWS, &inherited)?;
 +        if !edits.is_empty() {
 +            return Err(WORKSHEET);
 +        }
@@ -11929,7 +12009,7 @@ index 00000000..1a7e4826
 +        last_row = row_index;
 +        let at = sheet_data.start + row.whole.start;
 +        output.extend_from_slice(&data[written..at]);
-+        write_new_rows(&mut output, &mut edits, row_index - 1)?;
++        write_new_rows(&mut output, &mut edits, row_index - 1, &inherited)?;
 +        written = at;
 +        if edits.first_key_value().is_none_or(|(at, _)| at.row >= row_index) {
 +            return Ok(());
@@ -11939,16 +12019,27 @@ index 00000000..1a7e4826
 +        if row_edits.is_empty() {
 +            return Ok(());
 +        }
-+        let body = row.body.ok_or(WORKSHEET)?;
-+        let patched = edit_row(&part[body.clone()], row_index - 1, row_edits, &shared)?;
-+        let body = absolute(sheet_data.start, body);
-+        output.extend_from_slice(&data[written..body.start]);
-+        output.extend_from_slice(&patched);
-+        written = body.end;
++        let row_style = attr(&row.start, b"s")?;
++        if let Some(body) = row.body {
++            let patched = edit_row(&part[body.clone()], row_index - 1, row_edits, &shared, &inherited, row_style.as_deref())?;
++            let body = absolute(sheet_data.start, body);
++            output.extend_from_slice(&data[written..body.start]);
++            output.extend_from_slice(&patched);
++            written = body.end;
++        } else {
++            let end = sheet_data.start + row.whole.end;
++            let header = data[written..end].strip_suffix(b"/>").ok_or(WORKSHEET)?;
++            let patched = edit_row(&[], row_index - 1, row_edits, &shared, &inherited, row_style.as_deref())?;
++            output.extend_from_slice(header);
++            output.push(b'>');
++            output.extend_from_slice(&patched);
++            output.extend_from_slice(b"</row>");
++            written = end;
++        }
 +        Ok(())
 +    })?;
 +    output.extend_from_slice(&data[written..sheet_data.end]);
-+    write_new_rows(&mut output, &mut edits, gridcraft_core::MAX_ROWS)?;
++    write_new_rows(&mut output, &mut edits, gridcraft_core::MAX_ROWS, &inherited)?;
 +    if !edits.is_empty() {
 +        return Err(WORKSHEET);
 +    }
@@ -11963,13 +12054,13 @@ index 00000000..1a7e4826
 +    sheet
 +}
 +
-+fn write_new_rows(out: &mut Vec<u8>, edits: &mut Edits<'_>, before_row: u32) -> Result<()> {
++fn write_new_rows(out: &mut Vec<u8>, edits: &mut Edits<'_>, before_row: u32, inherited: &InheritedStyles<'_>) -> Result<()> {
 +    while let Some((at, _)) = edits.first_key_value().filter(|(at, _)| at.row < before_row) {
 +        let row = at.row;
 +        out.extend_from_slice(format!("<row r=\"{}\">", row + 1).as_bytes());
 +        while edits.first_key_value().is_some_and(|(at, _)| at.row == row) {
 +            let (at, (old, new)) = edits.pop_first().ok_or(WORKSHEET)?;
-+            out.extend_from_slice(&cell_xml(at, old, new, None, &[], None)?);
++            out.extend_from_slice(&cell_xml(at, old, new, None, &[], None, inherited.at(at, None)?)?);
 +        }
 +        out.extend_from_slice(b"</row>");
 +    }
@@ -11980,7 +12071,7 @@ index 00000000..1a7e4826
 +    base + range.start..base + range.end
 +}
 +
-+fn edit_row(data: &[u8], row: u32, mut edits: Edits<'_>, shared: &SharedFormulas<'_>) -> Result<Vec<u8>> {
++fn edit_row(data: &[u8], row: u32, mut edits: Edits<'_>, shared: &SharedFormulas<'_>, inherited: &InheritedStyles<'_>, row_style: Option<&str>) -> Result<Vec<u8>> {
 +    let mut output = Vec::with_capacity(data.len());
 +    let mut written = 0;
 +    let mut last = None;
@@ -11996,18 +12087,23 @@ index 00000000..1a7e4826
 +        output.extend_from_slice(&data[written..cell.whole.start]);
 +        while edits.first_key_value().is_some_and(|(next, _)| *next < at) {
 +            let (next, (old, new)) = edits.pop_first().ok_or(WORKSHEET)?;
-+            output.extend_from_slice(&cell_xml(next, old, new, None, data, None)?);
++            output.extend_from_slice(&cell_xml(next, old, new, None, data, None, inherited.at(next, row_style)?)?);
 +        }
 +        written = cell.whole.end;
 +        if let Some((old, new)) = edits.remove(&at) {
-+            output.extend_from_slice(&cell_xml(at, old, new, Some(cell), data, Some(shared))?);
++            let style = if old.is_none() && attr(&cell.start, b"s")?.is_none() {
++                inherited.at(at, row_style)?
++            } else {
++                None
++            };
++            output.extend_from_slice(&cell_xml(at, old, new, Some(cell), data, Some(shared), style)?);
 +        } else {
 +            output.extend_from_slice(&data[cell.whole]);
 +        }
 +        Ok(())
 +    })?;
 +    for (at, (old, new)) in edits {
-+        output.extend_from_slice(&cell_xml(at, old, new, None, data, None)?);
++        output.extend_from_slice(&cell_xml(at, old, new, None, data, None, inherited.at(at, row_style)?)?);
 +    }
 +    output.extend_from_slice(&data[written..]);
 +    Ok(output)
@@ -12151,18 +12247,14 @@ index 00000000..1a7e4826
 +    output
 +}
 +
-+fn cell_xml(at: CellRef, old: Option<&Cell>, new: Option<&Cell>, source: Option<Element<'_>>, row: &[u8], shared: Option<&SharedFormulas<'_>>) -> Result<Vec<u8>> {
-+    let style = |cell: Option<&Cell>| cell.map_or(StyleId::DEFAULT, |cell| cell.style);
-+    if style(old) != style(new) {
-+        return Err(EditRefusal::unsupported("worksheet", "cell", "style_changed"));
-+    }
++fn cell_xml(at: CellRef, old: Option<&Cell>, new: Option<&Cell>, source: Option<Element<'_>>, row: &[u8], shared: Option<&SharedFormulas<'_>>, inherited: Option<&str>) -> Result<Vec<u8>> {
 +    if old.is_some_and(|c| c.py.is_some()) || new.is_some_and(|c| c.py.is_some()) {
 +        return Err(EditRefusal::unsupported("worksheet", "cell", "python_cell"));
 +    }
 +    if source.is_none() && old.is_some() {
 +        return Err(WORKSHEET);
 +    }
-+    let mut style_attr = String::new();
++    let mut style_attr = inherited.unwrap_or_default().to_owned();
 +    let mut old_type = String::new();
 +    let mut original_formula = None;
 +    let mut original_cache = None;
@@ -12185,7 +12277,7 @@ index 00000000..1a7e4826
 +                type_value = Some(span);
 +            }
 +        }
-+        style_attr = attr(&source.start, b"s")?.unwrap_or_default();
++        style_attr = attr(&source.start, b"s")?.unwrap_or(style_attr);
 +        old_type = attr(&source.start, b"t")?.unwrap_or_default();
 +        if !matches!(old_type.as_str(), "" | "n" | "s" | "inlineStr" | "str" | "b" | "e" | "d") {
 +            return Err(EditRefusal::unsupported("worksheet", "cell", "invalid_cell_type"));
@@ -12498,7 +12590,7 @@ index 00000000..1a7e4826
 +        let render = |raw: &str, cell: &Cell| {
 +            let mut value = None;
 +            elements(raw.as_bytes(), |source| {
-+                value = Some(cell_xml(address, Some(&old), Some(cell), Some(source), raw.as_bytes(), None)?);
++                value = Some(cell_xml(address, Some(&old), Some(cell), Some(source), raw.as_bytes(), None, None)?);
 +                Ok(())
 +            })?;
 +            value.ok_or(WORKSHEET)
@@ -12547,29 +12639,30 @@ index 00000000..1a7e4826
 +                    <row r='2'><c r='B2' t='n'><f si='9' t='shared'/><v>2</v></c></row>";
 +        let worksheet = |rows: &str| format!(r#"<worksheet xmlns="{NS_MAIN}"><sheetData>{rows}</sheetData></worksheet>"#);
 +        let edits = BTreeMap::from([(master, (Some(&old_master), Some(&next_master))), (follower, (Some(&old_follower), Some(&next_follower)))]);
-+        let result = edit_sheet(worksheet(rows).as_bytes(), edits.clone()).unwrap();
++        let sheet = Sheet::new("Sheet1");
++        let result = edit_sheet(worksheet(rows).as_bytes(), edits.clone(), &sheet).unwrap();
 +        let expected = rows.replacen("<v>2</v>", "<v>3</v>", 1).replace(
 +            "<c r='B2' t='n'><f si='9' t='shared'/><v>2</v>",
 +            "<c r='B2' t='str'><f si='9' t='shared'/><v>Item_&amp;</v>",
 +        );
 +        assert_eq!(result, worksheet(&expected).as_bytes());
 +        let sparse = rows.replace("B1:B2", "B1:B4");
-+        assert!(edit_sheet(worksheet(&sparse).as_bytes(), edits.clone()).is_ok());
++        assert!(edit_sheet(worksheet(&sparse).as_bytes(), edits.clone(), &sheet).is_ok());
 +        let overlap = format!("{sparse}<row r='3'><c r='B3'><f t='shared' si='10' ref='B3:B4'>A3+1</f><v>2</v></c></row>");
-+        assert_eq!(edit_sheet(worksheet(&overlap).as_bytes(), edits.clone()).unwrap_err().detail, SHARED_GROUP.detail);
++        assert_eq!(edit_sheet(worksheet(&overlap).as_bytes(), edits.clone(), &sheet).unwrap_err().detail, SHARED_GROUP.detail);
 +        for malformed in [
 +            rows.replacen("si='9'", "si='8'", 1),
 +            rows.replace("B1:B2", "B1:B1"),
 +            rows.replace("<f si='9' t='shared'/>", "<f si='9' t='shared'>A2+1</f>"),
 +            rows.replace("<f si='9' t='shared'/>", "<f si='9' t='shared' ref='B2:B2'>A2+1</f>"),
 +        ] {
-+            assert_eq!(edit_sheet(worksheet(&malformed).as_bytes(), edits.clone()).unwrap_err().detail, SHARED_GROUP.detail);
++            assert_eq!(edit_sheet(worksheet(&malformed).as_bytes(), edits.clone(), &sheet).unwrap_err().detail, SHARED_GROUP.detail);
 +        }
-+        assert_eq!(edit_sheet(worksheet(&rows.replacen("<v>2</v>", "<v/>", 1)).as_bytes(), edits).unwrap_err().code, "formula_cache_type");
++        assert_eq!(edit_sheet(worksheet(&rows.replacen("<v>2</v>", "<v/>", 1)).as_bytes(), edits, &sheet).unwrap_err().code, "formula_cache_type");
 +        let changed = formula("A1+2");
 +        let direct = BTreeMap::from([(master, (Some(&old_master), Some(&changed)))]);
 +        assert_eq!(
-+            edit_sheet(worksheet(rows).as_bytes(), direct).unwrap_err().detail.unwrap().check,
++            edit_sheet(worksheet(rows).as_bytes(), direct, &sheet).unwrap_err().detail.unwrap().check,
 +            "shared_formula_changed",
 +        );
 +    }
