@@ -187,9 +187,12 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 		if stats.ClosedWord > 0 {
 			for _, item := range seeddata.ShowcaseCrafts {
 				if item.Application == "wordcraft" {
-					fmt.Fprintf(cmd.OutOrStdout(), "POLICY showcase/%s native Word closed by instance administrator\n", item.Slug)
+					fmt.Fprintf(cmd.OutOrStdout(), "PREREQ showcase/%s native Word closed by administrator\n", item.Slug)
 				}
 			}
+		}
+		if stats.DocsDisabled > 0 {
+			fmt.Fprintf(cmd.OutOrStdout(), "PREREQ showcase/%s documents service not configured on this installation\n", seeddata.MirrorQakfDoc.Slug)
 		}
 		return datasetShowcaseOutcome(stats, err)
 	}}})
@@ -313,7 +316,7 @@ func datasetShowcaseOutcome(stats showcaseStats, err error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	unavailable := stats.Unavailable - stats.ClosedWord
+	unavailable := stats.Unavailable - stats.ClosedWord - stats.DocsDisabled
 	if stats.Incomplete != 0 || unavailable != 0 {
 		return false, fmt.Errorf("required showcase objects: %d incomplete, %d unavailable", stats.Incomplete, unavailable)
 	}

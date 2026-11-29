@@ -49,7 +49,7 @@ type showcaseStats struct {
 	// later step was refused; the next run retries that step. Unavailable: the
 	// server cannot hold it right now; nothing was created.
 	Created, Completed, Skipped, Incomplete, Unavailable int
-	ClosedWord                                           int
+	ClosedWord, DocsDisabled                             int
 }
 
 var showcaseCraftLabel = map[string]string{"wordcraft": "native Word (WordCraft)", "gridcraft": "native Sheet (GridCraft)"}
@@ -111,6 +111,7 @@ const (
 	showcaseExists
 	showcaseIncomplete
 	showcaseUnavailable
+	showcaseDocsDisabled
 )
 
 // seedShowcaseCount prints the success lines; refusals print their own line
@@ -126,6 +127,9 @@ func seedShowcaseCount(stats *showcaseStats, out io.Writer, slug string, o showc
 	case showcaseExists:
 		fmt.Fprintf(out, "  = %s: already exists, left unchanged\n", slug)
 		stats.Skipped++
+	case showcaseDocsDisabled:
+		stats.DocsDisabled++
+		stats.Unavailable++
 	case showcaseIncomplete:
 		stats.Incomplete++
 	default:

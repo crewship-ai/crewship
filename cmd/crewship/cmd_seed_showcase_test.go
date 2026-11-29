@@ -301,6 +301,9 @@ func runShowcaseOnce(t *testing.T, s *showcaseServer, url string, want showcaseW
 	var out bytes.Buffer
 	// Docs is off on this fake, so every mirrored Docs item counts as unavailable.
 	want.stats.Unavailable += showcaseMirrorDocs
+	if s.knobs.statusCode == 0 || s.knobs.statusCode == 200 {
+		want.stats.DocsDisabled = showcaseMirrorDocs
+	}
 	stats, err := seedShowcase(context.Background(), cli.NewClient(url, "tok", showcaseTestWS), &out)
 	if err != nil {
 		t.Fatalf("seedShowcase returned %v; the phase is fail-soft\n%s", err, out.String())
