@@ -2,8 +2,7 @@ package api
 
 import (
 	"context"
-	"database/sql"
-	"errors"
+
 	"fmt"
 	"regexp"
 	"time"
@@ -25,7 +24,10 @@ func (r *Router) requestDemoRelease(ctx context.Context, key, owner string) (str
 		return "", false, err
 	}
 	existing, err := harbormaster.Get(ctx, r.db, ws, id)
-	if err == nil {
+	if err != nil {
+		return "", false, err
+	}
+	if existing != nil {
 		if string(existing.Kind) != key {
 			return "", false, fmt.Errorf("unexpected approval kind")
 		}
@@ -33,9 +35,6 @@ func (r *Router) requestDemoRelease(ctx context.Context, key, owner string) (str
 			return "", false, nil
 		}
 		return id, false, nil
-	}
-	if !errors.Is(err, harbormaster.ErrNotFound) && !errors.Is(err, sql.ErrNoRows) {
-		return "", false, err
 	}
 	if state != "draft" {
 		return "", false, fmt.Errorf("reviewed sample has no approval")
