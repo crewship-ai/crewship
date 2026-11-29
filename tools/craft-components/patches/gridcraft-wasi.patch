@@ -12317,8 +12317,9 @@ index 0000000..2ba7b66
 +    match kind {
 +        "n" | "" => value.bytes().all(|b| b.is_ascii_digit() || b".+-Ee".contains(&b))
 +            && value.parse::<f64>().is_ok_and(f64::is_finite),
-+        "str" => !value.is_empty(),
++        "str" => true, // a present value element can hold empty text
 +        "b" => matches!(value, "0" | "1"),
++        "e" => matches!(value, "#NULL!" | "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A"),
 +        _ => false,
 +    }
 +}
@@ -12409,7 +12410,10 @@ index 0000000..2ba7b66
 +                    return Err(EditRefusal::unsupported("worksheet", "cell", "nested_content"));
 +                }
 +                if tag.as_ref() == b"v" && original_formula.is_some() {
-+                    original_cache = el.body.as_ref().map(|span| body.start + span.start..body.start + span.end);
++                    original_cache = Some((
++                        absolute(body.start, el.whole.clone()),
++                        el.body.as_ref().map(|span| absolute(body.start, span.clone())),
++                    ));
 +                }
 +                if tag.as_ref() == b"is" {
 +                    has_inline = true;
@@ -12469,14 +12473,15 @@ index 0000000..2ba7b66
 +        _ => return Err(EditRefusal::unsupported("worksheet", "value", "unsupported_value_kind")),
 +    };
 +    if unchanged_formula {
-+        if ty == "e" || value_xml == "<v></v>" {
++        if ty == "e" {
 +            return Err(FORMULA_CACHE_TYPE);
 +        }
 +        let same_kind = ty == if old_type.is_empty() { "n" } else { &old_type };
 +        if shared_formula || !same_kind {
 +            let source = source.as_ref().ok_or(FORMULA_CACHE_TYPE)?;
-+            let cache = original_cache.filter(|_| !has_inline).ok_or(FORMULA_CACHE_TYPE)?;
-+            let old_value = std::str::from_utf8(&row[cache.clone()]).map_err(|_| FORMULA_CACHE_TYPE)?;
++            let (cache, body) = original_cache.filter(|_| !has_inline).ok_or(FORMULA_CACHE_TYPE)?;
++            let old_value = body.as_ref().map_or(Ok(""), |span| std::str::from_utf8(&row[span.clone()]))
++                .map_err(|_| FORMULA_CACHE_TYPE)?;
 +            let old_value = quick_xml::escape::unescape(old_value).map_err(|_| FORMULA_CACHE_TYPE)?;
 +            let payload = value_xml.strip_prefix("<v>").and_then(|xml| xml.strip_suffix("</v>")).ok_or(FORMULA_CACHE_TYPE)?;
 +            if !valid_scalar_formula_cache(&old_type, &old_value)
@@ -12486,6 +12491,10 @@ index 0000000..2ba7b66
 +            {
 +                return Err(FORMULA_CACHE_TYPE);
 +            }
++            let (cache, payload) = match body {
++                Some(body) => (body, std::borrow::Cow::Borrowed(payload)),
++                None => (cache, std::borrow::Cow::Owned(format!("<v>{payload}</v>"))),
++            };
 +            if same_kind {
 +                let mut output = row[source.whole.start..cache.start].to_vec();
 +                output.extend_from_slice(payload.as_bytes());
@@ -12498,7 +12507,7 @@ index 0000000..2ba7b66
 +            if kind.start < source.whole.start || kind.end > header || header > cache.start {
 +                return Err(FORMULA_CACHE_TYPE);
 +            }
-+            return Ok(retype_formula_cache(row, source.whole.clone(), kind, cache, has_explicit_type, ty, payload));
++            return Ok(retype_formula_cache(row, source.whole.clone(), kind, cache, has_explicit_type, ty, &payload));
 +        }
 +    }
 +    let style_attr = if style_attr.is_empty() { String::new() } else { format!(" s=\"{}\"", esc_attr(&style_attr)) };
@@ -12700,12 +12709,24 @@ index 0000000..2ba7b66
 +            assert_eq!(result, expected.as_bytes());
 +        }
 +
++        for (source_attr, old_cache, new_cache, next_attr, payload) in [
++            (" t='e'", "<v>#DIV/0!</v>", Value::Number(2.0), " t='n'", "2"),
++            (" t='e'", "<v>#DIV/0!</v>", Value::text(""), " t='str'", ""),
++            (" t='str'", "<v/>", Value::Number(2.0), " t='n'", "2"),
++        ] {
++            let source = format!("<c r='B1' s='0'{source_attr}> <f>Data!C1*3</f> {old_cache} </c>");
++            let mut edited = old.clone();
++            edited.value = new_cache;
++            let expected = format!("<c r='B1' s='0'{next_attr}> <f>Data!C1*3</f> <v>{payload}</v> </c>");
++            assert_eq!(render(&source, &edited).unwrap(), expected.as_bytes());
++        }
++
 +        let mut edited = old.clone();
 +        edited.value = Value::Number(2.0);
 +        for source in [
-+            "<c r='B1' t='e'><f>Data!C1*3</f><v>#VALUE!</v></c>",
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>unrecognized</v></c>",
 +            "<c r='B1' t='b'><f>Data!C1*3</f><v>2</v></c>",
-+            "<c r='B1' t='str'><f>Data!C1*3</f><v/></c>",
++            "<c r='B1' t='str'><f>Data!C1*3</f></c>",
 +        ] {
 +            assert_eq!(render(source, &edited).unwrap_err().code, "formula_cache_type", "{source}");
 +        }

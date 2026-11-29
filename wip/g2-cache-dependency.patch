@@ -1,0 +1,516 @@
+diff --git a/internal/api/craft_sheet_integration_fidelity_test.go b/internal/api/craft_sheet_integration_fidelity_test.go
+index 38429bcbb..81c83696e 100644
+--- a/internal/api/craft_sheet_integration_fidelity_test.go
++++ b/internal/api/craft_sheet_integration_fidelity_test.go
+@@ -222,9 +222,16 @@ func TestWorkbookFidelityChecksFormulaCacheTypeChanges(t *testing.T) {
+ 		{"number to boolean", numericCache, booleanCache, true},
+ 		{"boolean to number", booleanCache, numericCache, true},
+ 		{"same type cache keeps legacy behavior", `<c r="C8"><f>L!B8</f><v>bad</v></c>`, numericCache, true},
+-		{"empty cache", `<c r="C8" t="str"><f>L!B8</f><v/></c>`, numericCache, false},
++		{"typed empty text to number", `<c r="C8" t="str"><f>L!B8</f><v/></c>`, numericCache, true},
++		{"number to typed empty text", numericCache, `<c r="C8" t="str"><f>L!B8</f><v/></c>`, true},
++		{"cache before formula", numericCache, `<c r="C8" t="str"><v/><f>L!B8</f></c>`, false},
++		{"missing cache", `<c r="C8" t="str"><f>L!B8</f></c>`, numericCache, false},
++		{"untyped empty cache", `<c r="C8"><f>L!B8</f><v/></c>`, textCache, false},
+ 		{"invalid boolean", `<c r="C8" t="b"><f>L!B8</f><v>2</v></c>`, numericCache, false},
+-		{"error cache", `<c r="C8" t="e"><f>L!B8</f><v>#VALUE!</v></c>`, numericCache, false},
++		{"recover from an error", `<c r="C8" t="e"><f>L!B8</f><v>#DIV/0!</v></c>`, numericCache, true},
++		{"recover to empty text", `<c r="C8" t="e"><f>L!B8</f><v>#DIV/0!</v></c>`, `<c r="C8" t="str"><f>L!B8</f><v/></c>`, true},
++		{"unknown error", `<c r="C8" t="e"><f>L!B8</f><v>not an error</v></c>`, numericCache, false},
++		{"different error", `<c r="C8" t="e"><f>L!B8</f><v>#DIV/0!</v></c>`, `<c r="C8" t="e"><f>L!B8</f><v>#REF!</v></c>`, false},
+ 		{"error result", numericCache, `<c r="C8" t="e"><f>L!B8</f><v>#VALUE!</v></c>`, false},
+ 		{"formula changed", textCache, strings.Replace(numericCache, "L!B8", "L!B7", 1), false},
+ 		{"style changed", textCache, strings.Replace(numericCache, `r="C8"`, `r="C8" s="1"`, 1), false},
+diff --git a/internal/api/craft_sheet_integration_style_test.go b/internal/api/craft_sheet_integration_style_test.go
+index b41e070bc..6e3a567c1 100644
+--- a/internal/api/craft_sheet_integration_style_test.go
++++ b/internal/api/craft_sheet_integration_style_test.go
+@@ -40,7 +40,7 @@ func TestHostedGridcraftPreservesInheritedStyles(t *testing.T) {
+ 		data:         string(sitParts(t, source)[worksheet]),
+ 		styles:       styleSheet,
+ 		worksheet: `<worksheet xmlns="` + craftSpreadsheetNS + `"><dimension ref="A2:F4"/>` + cols +
+-			`<sheetData>` + row + `<c r="A2"><v>1</v></c><c r="B2"/><c r="D2" s="2"/><c r="F2" s="0"/></row>` +
++			`<sheetData>` + row + `<c r="A2"><v>1</v></c><c r="B2"/><c r="D2" s="2"/><c r="E2"/><c r="F2" s="0"/></row>` +
+ 			blankRow + "/>" + disabledRow + `/></sheetData></worksheet>`,
+ 	})
+ 
+@@ -72,8 +72,8 @@ func TestHostedGridcraftPreservesInheritedStyles(t *testing.T) {
+ 
+ 	const address = "'Report'!B2:F4"
+ 	snapshot := hostedGridcraftStyleWrite(t, manager, base, address, [][]any{
+-		{"count", count, "format", 13, "default"},
+-		{"sum", sum, 2, 3, 4},
++		{"count", count, "format", nil, "default"},
++		{"sum", sum, 2, nil, 4},
+ 		{5, 6, 7, 8, 9},
+ 	})
+ 	exported := sitParts(t, snapshot)
+@@ -84,6 +84,9 @@ func TestHostedGridcraftPreservesInheritedStyles(t *testing.T) {
+ 			t.Errorf("export is missing %s", want)
+ 		}
+ 	}
++	if !strings.Contains(xml, `<c r="E2"/>`) || strings.Contains(xml, `r="E3"`) {
++		t.Error("literal null changed the representation of a blank cell")
++	}
+ 	if !bytes.Equal(exported[styles], []byte(styleSheet)) ||
+ 		!bytes.Equal(exported[data], sitParts(t, source)[worksheet]) {
+ 		t.Fatal("write changed the style part or the source worksheet")
+@@ -102,6 +105,43 @@ func TestHostedGridcraftPreservesInheritedStyles(t *testing.T) {
+ 	}
+ }
+ 
++func TestHostedGridcraftRecoversDependentFormulaCaches(t *testing.T) {
++	const sheet = "xl/worksheets/sheet1.xml"
++	const numericFormula = `<f>1/B2</f>`
++	const textFormula = `<f>IF(B2&gt;0,"",1/B2)</f>`
++	const untouched = `<c r="F2" t="e"><f>1/A2</f><v>#DIV/0!</v></c>`
++	base := realSheetTestNamedWorkbook(t, "Report", sitCells{"A2": "0", "B2": "0"})
++	worksheet := `<worksheet xmlns="` + craftSpreadsheetNS + `"><sheetData><row r="2"><c r="A2"><v>0</v></c><c r="B2"><v>0</v></c>` +
++		`<c r="D2" t="e">` + numericFormula + `<v>#DIV/0!</v></c><c r="E2" t="e">` + textFormula + `<v>#DIV/0!</v></c>` +
++		untouched + `</row></sheetData></worksheet>`
++	base = workbookEdited(t, base, "", map[string]string{sheet: worksheet})
++	manager := newRealSheetManager(t, nil, true)
++	candidate := hostedGridcraftStyleWrite(t, manager, base, "'Report'!B2", [][]any{{2}})
++	snapshot := sitParts(t, candidate)[sheet]
++	for _, want := range []string{
++		`<c r="D2" t="n">` + numericFormula + `<v>0.5</v></c>`,
++		`<c r="E2" t="str">` + textFormula + `<v></v></c>`,
++		untouched,
++	} {
++		if !bytes.Contains(snapshot, []byte(want)) {
++			t.Errorf("snapshot is missing %s", want)
++		}
++	}
++	reopened, release, err := newRealSheetEngine(t).Open(t.Context(), candidate)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer release()
++	for address, want := range map[string]any{"'Report'!D2": 0.5, "'Report'!E2": ""} {
++		got, err := reopened.GetCell(t.Context(), address)
++		if err != nil {
++			t.Errorf("reopened %s: %v", address, err)
++		} else if got.Value != want {
++			t.Errorf("reopened %s: got %v, want %v", address, got.Value, want)
++		}
++	}
++}
++
+ func hostedGridcraftStyleWrite(t *testing.T, manager *craftsession.Manager, base []byte, address string, values [][]any) []byte {
+ 	t.Helper()
+ 	key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "style-write", Version: 1, EnginePin: "test"}
+diff --git a/internal/api/craft_workbook_cache_dependencies.go b/internal/api/craft_workbook_cache_dependencies.go
+new file mode 100644
+index 000000000..8a94bf802
+--- /dev/null
++++ b/internal/api/craft_workbook_cache_dependencies.go
+@@ -0,0 +1,83 @@
++package api
++
++import (
++	"regexp"
++	"strings"
++)
++
++// The formula policy already rejects unresolved names and unsupported functions.
++// Parse tokens as whole units here so a quoted string or a numeric exponent
++// cannot masquerade as a standalone cell address.
++var craftCacheFormulaToken = regexp.MustCompile(`"(?:[^"]|"")*"|[a-zA-Z0-9_.$]+|.`)
++
++func craftLocalCacheReferences(formula string) []craftFormulaCell {
++	if !nativeAgentEngineFormula("=" + formula) {
++		return nil
++	}
++	var refs []craftFormulaCell
++	for _, token := range craftCacheFormulaToken.FindAllString(formula, -1) {
++		if strings.HasPrefix(token, `"`) {
++			continue
++		}
++		// Intersections, ranges and qualified references need a richer proof.
++		if strings.ContainsAny(token, " :!'") {
++			return nil
++		}
++		if col, row, ok := nativeAgentEngineAddress(strings.ToUpper(strings.ReplaceAll(token, "$", ""))); ok {
++			refs = append(refs, craftFormulaCell{col: col, row: row})
++		}
++	}
++	return refs
++}
++
++// The original error formulas give us a bounded, local dependency graph.
++// If a recovery needs an unsupported reference or an unproved intermediate,
++// keep the fidelity refusal. The proposed workbook contributes only the
++// addresses of input edits, independently checked by their typed digests.
++func craftProvesCacheRecovery(before, after map[craftFormulaCell]craftWorksheetCacheError, sheet string, changedInputs func() ([]craftRealtimeCell, error)) bool {
++	var recoveries []craftFormulaCell
++	for at := range before {
++		if _, remains := after[at]; !remains {
++			recoveries = append(recoveries, at)
++		}
++	}
++	if len(recoveries) == 0 {
++		return true
++	}
++	if len(before) > craftRealtimeCellLimit {
++		return false
++	}
++	changed, err := changedInputs()
++	if err != nil {
++		return false
++	}
++	dependents := make(map[craftFormulaCell][]craftFormulaCell)
++	for at, cache := range before {
++		for _, ref := range craftLocalCacheReferences(cache.formula) {
++			dependents[ref] = append(dependents[ref], at)
++		}
++	}
++	reached := make(map[craftFormulaCell]bool)
++	var queue []craftFormulaCell
++	for _, input := range changed {
++		if input.sheet == sheet {
++			queue = append(queue, craftFormulaCell{col: input.col, row: input.row})
++		}
++	}
++	for len(queue) != 0 {
++		at := queue[0]
++		queue = queue[1:]
++		for _, dependent := range dependents[at] {
++			if !reached[dependent] {
++				reached[dependent] = true
++				queue = append(queue, dependent)
++			}
++		}
++	}
++	for _, at := range recoveries {
++		if !reached[at] {
++			return false
++		}
++	}
++	return true
++}
+diff --git a/internal/api/craft_workbook_parts.go b/internal/api/craft_workbook_parts.go
+index b926684c9..a60ed13df 100644
+--- a/internal/api/craft_workbook_parts.go
++++ b/internal/api/craft_workbook_parts.go
+@@ -10,6 +10,7 @@ import (
+ 	"log/slog"
+ 	"sort"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/crewship-ai/crewship/internal/craftsession"
+@@ -116,6 +117,9 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
+ 	proof := craftFormulaProjectionFor(ctx)
+ 	formulaProjected := false
+ 	formulaSheets := 0
++	changedInputs := sync.OnceValues(func() ([]craftRealtimeCell, error) {
++		return craftRealtimeChangedCells(base, candidate, edits)
++	})
+ 	for name, part := range before {
+ 		sum, err := craftWorkbookPartSum(part)
+ 		if err != nil {
+@@ -160,7 +164,7 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
+ 				formulaProjected = complete()
+ 			}
+ 			formulaChanged = formulaChanged || old.formulas != new.formulas
+-			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits) {
++			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits, changedInputs) {
+ 				note("worksheet changed outside allowed edits", name)
+ 				counts["worksheet"]++
+ 			}
+@@ -290,12 +294,12 @@ func recordCraftSignatureBreak(ctx context.Context, tx *sql.Tx, workspace, page
+ 
+ // Keep the existing projection as the common path. Retry a mismatch with the
+ // narrow scalar-cache projection so legacy same-type behavior is preserved.
+-func craftWorksheetKeepsScalarCaches(before, after *zip.File, sheet string, edits craftWorkbookEdits) bool {
++func craftWorksheetKeepsScalarCaches(before, after *zip.File, sheet string, edits craftWorkbookEdits, changedInputs func() ([]craftRealtimeCell, error)) bool {
+ 	edits.observe = nil // this fallback compares packages without visiting inputs again
+ 	old, err := craftWorksheetProjectionWithScalarCaches(before, sheet, edits, false, true)
+ 	if err != nil {
+ 		return false
+ 	}
+ 	new, err := craftWorksheetProjectionWithScalarCaches(after, sheet, edits, false, true)
+-	return err == nil && old.preservedBy(new)
++	return err == nil && old.preservedBy(new) && craftProvesCacheRecovery(old.cacheErrors, new.cacheErrors, sheet, changedInputs)
+ }
+diff --git a/internal/api/craft_workbook_realtime_inputs_test.go b/internal/api/craft_workbook_realtime_inputs_test.go
+index 06ae93e9f..81824d6e3 100644
+--- a/internal/api/craft_workbook_realtime_inputs_test.go
++++ b/internal/api/craft_workbook_realtime_inputs_test.go
+@@ -50,7 +50,7 @@ func TestSheetITRealtimeTypedWorksheetInputEquality(t *testing.T) {
+ 		structure, _, err = craftWorksheetCell(d, token.(xml.StartElement), false, false, craftWorksheetHash{}, func(value [32]byte) error {
+ 			input = value
+ 			return nil
+-		}, shared, false, false, nil, nil)
++		}, shared, false, false, nil, nil, nil)
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}
+diff --git a/internal/api/craft_workbook_worksheet.go b/internal/api/craft_workbook_worksheet.go
+index c695c2847..606adc5ea 100644
+--- a/internal/api/craft_workbook_worksheet.go
++++ b/internal/api/craft_workbook_worksheet.go
+@@ -51,11 +51,17 @@ func (e craftWorkbookEdits) includes(sheet string, col, row int) bool {
+ }
+ 
+ type craftWorksheetState struct {
+-	content   [32]byte
+-	formulas  [32]byte
+-	dimension nativeAgentEngineArea
+-	cells     nativeAgentEngineArea
+-	styles    map[craftFormulaCell]craftWorksheetCellStyle
++	content     [32]byte
++	formulas    [32]byte
++	dimension   nativeAgentEngineArea
++	cells       nativeAgentEngineArea
++	styles      map[craftFormulaCell]craftWorksheetCellStyle
++	cacheErrors map[craftFormulaCell]craftWorksheetCacheError
++}
++
++type craftWorksheetCacheError struct {
++	digest  [32]byte
++	formula string
+ }
+ 
+ type craftWorksheetCellStyle struct {
+@@ -113,6 +119,13 @@ func (before craftWorksheetState) preservedBy(after craftWorksheetState) bool {
+ 	if before.content != after.content || !before.keepsStyles(after) {
+ 		return false
+ 	}
++	// A recalculation may recover from an existing error. Every error in the
++	// candidate's cache outside the edit scope must match the original.
++	for at, cache := range after.cacheErrors {
++		if before.cacheErrors[at].digest != cache.digest {
++			return false
++		}
++	}
+ 	if before.dimension == (nativeAgentEngineArea{}) {
+ 		return after.dimension == (nativeAgentEngineArea{})
+ 	}
+@@ -288,7 +301,16 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
+ 						state.styles[craftFormulaCell{col, row}] = craftWorksheetCellStyle{raw, rowStyle, empty}
+ 					}
+ 				}
+-				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula, observeStyle)
++				var observeCacheError func(craftWorksheetCacheError)
++				if allowCacheRetype {
++					observeCacheError = func(cache craftWorksheetCacheError) {
++						if state.cacheErrors == nil {
++							state.cacheErrors = make(map[craftFormulaCell]craftWorksheetCacheError)
++						}
++						state.cacheErrors[craftFormulaCell{col, row}] = cache
++					}
++				}
++				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula, observeStyle, observeCacheError)
+ 				if err != nil {
+ 					return craftWorksheetState{}, err
+ 				}
+@@ -333,7 +355,7 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
+ // A simple cell has a known scalar type, optional style, a plain formula or
+ // value, and no unknown attributes or child elements. An edit can replace its
+ // content, while its style and address stay in the projection.
+-func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error, observeStyle func(string, bool)) ([32]byte, bool, error) {
++func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error, observeStyle func(string, bool), observeCacheError func(craftWorksheetCacheError)) ([32]byte, bool, error) {
+ 	cellType := craftWorkbookAttr(el, "t")
+ 	simple := true
+ 	switch cellType {
+@@ -349,6 +371,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
+ 	}
+ 	all := craftWorksheetHash{sha256.New()}
+ 	var formula, value, inline craftCellXML
++	var cacheAfterFormula bool
+ 	for {
+ 		tok, err := d.Token()
+ 		if err != nil {
+@@ -366,7 +389,8 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
+ 		}
+ 		cache := allowCacheRetype && simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
+ 			child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "v"})
+-		node, err := craftReadCellXML(d, child, observe != nil || observeFormula != nil || cache)
++		readFormula := allowCacheRetype && child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "f"})
++		node, err := craftReadCellXML(d, child, observe != nil || observeFormula != nil || cache || readFormula)
+ 		if err != nil {
+ 			return [32]byte{}, false, err
+ 		}
+@@ -378,6 +402,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
+ 				field = &formula
+ 			case "v":
+ 				field = &value
++				cacheAfterFormula = cache
+ 			case "is":
+ 				field = &inline
+ 			}
+@@ -388,8 +413,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
+ 		}
+ 		simple = false
+ 	}
+-	scalarCacheCell := simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
+-		value.plain && value.nonempty && !inline.present
++	scalarCacheCell := simple && cacheAfterFormula && value.plain && !inline.present
+ 	simple = simple && (!formula.present || formula.plain && formula.nonempty) &&
+ 		(!value.present || value.plain) && (!inline.present || inline.plain && !formula.present && !value.present)
+ 	if simple && addressed && formula.present && formulas.Hash != nil {
+@@ -426,6 +450,9 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
+ 	}
+ 	if allowCacheRetype && scalarCacheCell &&
+ 		craftValidFormulaCache(cellType, value.text) && craftUniqueFormulaCacheAttrs(el.Attr) {
++		if cellType == "e" && observeCacheError != nil {
++			observeCacheError(craftWorksheetCacheError{digest: value.digest, formula: formula.text})
++		}
+ 		// Both packages must independently prove the same formula and, for shared formulas, its group.
+ 		// Only the result's type and value are omitted from this projection.
+ 		attributes := make([]xml.Attr, 0, len(el.Attr))
+@@ -476,12 +503,16 @@ func craftValidFormulaCache(kind, value string) bool {
+ 		number, err := strconv.ParseFloat(value, 64)
+ 		return err == nil && !math.IsNaN(number) && !math.IsInf(number, 0)
+ 	case "str":
+-		return value != ""
++		return true // a present, plain <v> on a string formula may hold empty text
+ 	case "b":
+ 		return value == "0" || value == "1"
+-	default:
+-		return false
++	case "e":
++		switch value {
++		case "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A":
++			return true
++		}
+ 	}
++	return false
+ }
+ 
+ type craftCellXML struct {
+diff --git a/tools/craft-components/components.json b/tools/craft-components/components.json
+index e20bf620e..5583857b1 100644
+--- a/tools/craft-components/components.json
++++ b/tools/craft-components/components.json
+@@ -24,7 +24,7 @@
+       "commit": "97f2754c1ddf4caddff865015563d7f342b34c52",
+       "patch": "patches/gridcraft-wasi.patch",
+       "document_format": "workbook",
+-      "patch_sha256": "1e240d50ee0895d13f86b3841c8ac758d3ffd1b95a8521a975690180ada02a0d",
++      "patch_sha256": "78f86846ab5ba21de10c7b91f72bbb0a687275614b1ede8b237d9db55a22b9b4",
+       "cli_package": "gridcraft-cli",
+       "web_package": "gridcraft-web",
+       "license": {"name": "GridCraft", "spdx": "MIT OR Apache-2.0"},
+diff --git a/tools/craft-components/patches/gridcraft-wasi.patch b/tools/craft-components/patches/gridcraft-wasi.patch
+index 4a74b5a9e..446a8e49f 100644
+--- a/tools/craft-components/patches/gridcraft-wasi.patch
++++ b/tools/craft-components/patches/gridcraft-wasi.patch
+@@ -11485,10 +11485,10 @@ index 561dce41..6dbdc66f 100644
+      }
+ diff --git a/crates/xlsx/src/package_edit.rs b/crates/xlsx/src/package_edit.rs
+ new file mode 100644
+-index 0000000..4ad3224
++index 0000000..f41c1be
+ --- /dev/null
+ +++ b/crates/xlsx/src/package_edit.rs
+-@@ -0,0 +1,1194 @@
++@@ -0,0 +1,1222 @@
+ +//! Write cell edits into the exact OPC package from which they were made.
+ +//! Nothing outside the edited cells is serialized from GridCraft's model.
+ +
+@@ -11596,6 +11596,13 @@ index 0000000..4ad3224
+ +        let mut edits = BTreeMap::new();
+ +        for (at, cell) in new.cells.iter() {
+ +            let prior = old.cells.get(at);
+++            // Typed clears can materialize a styled cell even where the source
+++            // already has no content. Its inherited style is already on the line.
+++            if prior.is_none() && matches!(cell.value, Value::Empty) && cell.formula.is_none()
+++                && cell.py.is_none() && cell.style == old.style_id(at)
+++            {
+++                continue;
+++            }
+ +            if prior.is_none_or(|prior| !same_cell(prior, cell)) {
+ +                edits.insert(at, (prior, Some(cell)));
+ +            }
+@@ -12219,8 +12226,9 @@ index 0000000..4ad3224
+ +    match kind {
+ +        "n" | "" => value.bytes().all(|b| b.is_ascii_digit() || b".+-Ee".contains(&b))
+ +            && value.parse::<f64>().is_ok_and(f64::is_finite),
+-+        "str" => !value.is_empty(),
+++        "str" => true, // a present value element can hold empty text
+ +        "b" => matches!(value, "0" | "1"),
+++        "e" => matches!(value, "#NULL!" | "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A"),
+ +        _ => false,
+ +    }
+ +}
+@@ -12311,7 +12319,10 @@ index 0000000..4ad3224
+ +                    return Err(EditRefusal::unsupported("worksheet", "cell", "nested_content"));
+ +                }
+ +                if tag.as_ref() == b"v" && original_formula.is_some() {
+-+                    original_cache = el.body.as_ref().map(|span| body.start + span.start..body.start + span.end);
+++                    original_cache = Some((
+++                        absolute(body.start, el.whole.clone()),
+++                        el.body.as_ref().map(|span| absolute(body.start, span.clone())),
+++                    ));
+ +                }
+ +                if tag.as_ref() == b"is" {
+ +                    has_inline = true;
+@@ -12371,14 +12382,15 @@ index 0000000..4ad3224
+ +        _ => return Err(EditRefusal::unsupported("worksheet", "value", "unsupported_value_kind")),
+ +    };
+ +    if unchanged_formula {
+-+        if ty == "e" || value_xml == "<v></v>" {
+++        if ty == "e" {
+ +            return Err(FORMULA_CACHE_TYPE);
+ +        }
+ +        let same_kind = ty == if old_type.is_empty() { "n" } else { &old_type };
+ +        if shared_formula || !same_kind {
+ +            let source = source.as_ref().ok_or(FORMULA_CACHE_TYPE)?;
+-+            let cache = original_cache.filter(|_| !has_inline).ok_or(FORMULA_CACHE_TYPE)?;
+-+            let old_value = std::str::from_utf8(&row[cache.clone()]).map_err(|_| FORMULA_CACHE_TYPE)?;
+++            let (cache, body) = original_cache.filter(|_| !has_inline).ok_or(FORMULA_CACHE_TYPE)?;
+++            let old_value = body.as_ref().map_or(Ok(""), |span| std::str::from_utf8(&row[span.clone()]))
+++                .map_err(|_| FORMULA_CACHE_TYPE)?;
+ +            let old_value = quick_xml::escape::unescape(old_value).map_err(|_| FORMULA_CACHE_TYPE)?;
+ +            let payload = value_xml.strip_prefix("<v>").and_then(|xml| xml.strip_suffix("</v>")).ok_or(FORMULA_CACHE_TYPE)?;
+ +            if !valid_scalar_formula_cache(&old_type, &old_value)
+@@ -12388,6 +12400,10 @@ index 0000000..4ad3224
+ +            {
+ +                return Err(FORMULA_CACHE_TYPE);
+ +            }
+++            let (cache, payload) = match body {
+++                Some(body) => (body, std::borrow::Cow::Borrowed(payload)),
+++                None => (cache, std::borrow::Cow::Owned(format!("<v>{payload}</v>"))),
+++            };
+ +            if same_kind {
+ +                let mut output = row[source.whole.start..cache.start].to_vec();
+ +                output.extend_from_slice(payload.as_bytes());
+@@ -12400,7 +12416,7 @@ index 0000000..4ad3224
+ +            if kind.start < source.whole.start || kind.end > header || header > cache.start {
+ +                return Err(FORMULA_CACHE_TYPE);
+ +            }
+-+            return Ok(retype_formula_cache(row, source.whole.clone(), kind, cache, has_explicit_type, ty, payload));
+++            return Ok(retype_formula_cache(row, source.whole.clone(), kind, cache, has_explicit_type, ty, &payload));
+ +        }
+ +    }
+ +    let style_attr = if style_attr.is_empty() { String::new() } else { format!(" s=\"{}\"", esc_attr(&style_attr)) };
+@@ -12602,12 +12618,24 @@ index 0000000..4ad3224
+ +            assert_eq!(result, expected.as_bytes());
+ +        }
+ +
+++        for (source_attr, old_cache, new_cache, next_attr, payload) in [
+++            (" t='e'", "<v>#DIV/0!</v>", Value::Number(2.0), " t='n'", "2"),
+++            (" t='e'", "<v>#DIV/0!</v>", Value::text(""), " t='str'", ""),
+++            (" t='str'", "<v/>", Value::Number(2.0), " t='n'", "2"),
+++        ] {
+++            let source = format!("<c r='B1' s='0'{source_attr}> <f>Data!C1*3</f> {old_cache} </c>");
+++            let mut edited = old.clone();
+++            edited.value = new_cache;
+++            let expected = format!("<c r='B1' s='0'{next_attr}> <f>Data!C1*3</f> <v>{payload}</v> </c>");
+++            assert_eq!(render(&source, &edited).unwrap(), expected.as_bytes());
+++        }
+++
+ +        let mut edited = old.clone();
+ +        edited.value = Value::Number(2.0);
+ +        for source in [
+-+            "<c r='B1' t='e'><f>Data!C1*3</f><v>#VALUE!</v></c>",
+++            "<c r='B1' t='e'><f>Data!C1*3</f><v>unrecognized</v></c>",
+ +            "<c r='B1' t='b'><f>Data!C1*3</f><v>2</v></c>",
+-+            "<c r='B1' t='str'><f>Data!C1*3</f><v/></c>",
+++            "<c r='B1' t='str'><f>Data!C1*3</f></c>",
+ +        ] {
+ +            assert_eq!(render(source, &edited).unwrap_err().code, "formula_cache_type", "{source}");
+ +        }

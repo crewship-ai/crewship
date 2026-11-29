@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftsession"
@@ -116,6 +117,9 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 	proof := craftFormulaProjectionFor(ctx)
 	formulaProjected := false
 	formulaSheets := 0
+	changedInputs := sync.OnceValues(func() ([]craftRealtimeCell, error) {
+		return craftRealtimeChangedCells(base, candidate, edits)
+	})
 	for name, part := range before {
 		sum, err := craftWorkbookPartSum(part)
 		if err != nil {
@@ -160,7 +164,7 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 				formulaProjected = complete()
 			}
 			formulaChanged = formulaChanged || old.formulas != new.formulas
-			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits) {
+			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits, changedInputs) {
 				note("worksheet changed outside allowed edits", name)
 				counts["worksheet"]++
 			}
@@ -290,12 +294,12 @@ func recordCraftSignatureBreak(ctx context.Context, tx *sql.Tx, workspace, page 
 
 // Keep the existing projection as the common path. Retry a mismatch with the
 // narrow scalar-cache projection so legacy same-type behavior is preserved.
-func craftWorksheetKeepsScalarCaches(before, after *zip.File, sheet string, edits craftWorkbookEdits) bool {
+func craftWorksheetKeepsScalarCaches(before, after *zip.File, sheet string, edits craftWorkbookEdits, changedInputs func() ([]craftRealtimeCell, error)) bool {
 	edits.observe = nil // this fallback compares packages without visiting inputs again
 	old, err := craftWorksheetProjectionWithScalarCaches(before, sheet, edits, false, true)
 	if err != nil {
 		return false
 	}
 	new, err := craftWorksheetProjectionWithScalarCaches(after, sheet, edits, false, true)
-	return err == nil && old.preservedBy(new)
+	return err == nil && old.preservedBy(new) && craftProvesCacheRecovery(old.cacheErrors, new.cacheErrors, sheet, changedInputs)
 }

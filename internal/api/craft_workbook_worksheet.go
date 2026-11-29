@@ -51,11 +51,17 @@ func (e craftWorkbookEdits) includes(sheet string, col, row int) bool {
 }
 
 type craftWorksheetState struct {
-	content   [32]byte
-	formulas  [32]byte
-	dimension nativeAgentEngineArea
-	cells     nativeAgentEngineArea
-	styles    map[craftFormulaCell]craftWorksheetCellStyle
+	content     [32]byte
+	formulas    [32]byte
+	dimension   nativeAgentEngineArea
+	cells       nativeAgentEngineArea
+	styles      map[craftFormulaCell]craftWorksheetCellStyle
+	cacheErrors map[craftFormulaCell]craftWorksheetCacheError
+}
+
+type craftWorksheetCacheError struct {
+	digest  [32]byte
+	formula string
 }
 
 type craftWorksheetCellStyle struct {
@@ -112,6 +118,13 @@ func craftWorksheetEnclose(a, b nativeAgentEngineArea) nativeAgentEngineArea {
 func (before craftWorksheetState) preservedBy(after craftWorksheetState) bool {
 	if before.content != after.content || !before.keepsStyles(after) {
 		return false
+	}
+	// A recalculation may recover from an existing error. Every error in the
+	// candidate's cache outside the edit scope must match the original.
+	for at, cache := range after.cacheErrors {
+		if before.cacheErrors[at].digest != cache.digest {
+			return false
+		}
 	}
 	if before.dimension == (nativeAgentEngineArea{}) {
 		return after.dimension == (nativeAgentEngineArea{})
@@ -288,7 +301,16 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 						state.styles[craftFormulaCell{col, row}] = craftWorksheetCellStyle{raw, rowStyle, empty}
 					}
 				}
-				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula, observeStyle)
+				var observeCacheError func(craftWorksheetCacheError)
+				if allowCacheRetype {
+					observeCacheError = func(cache craftWorksheetCacheError) {
+						if state.cacheErrors == nil {
+							state.cacheErrors = make(map[craftFormulaCell]craftWorksheetCacheError)
+						}
+						state.cacheErrors[craftFormulaCell{col, row}] = cache
+					}
+				}
+				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula, observeStyle, observeCacheError)
 				if err != nil {
 					return craftWorksheetState{}, err
 				}
@@ -333,7 +355,7 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 // A simple cell has a known scalar type, optional style, a plain formula or
 // value, and no unknown attributes or child elements. An edit can replace its
 // content, while its style and address stay in the projection.
-func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error, observeStyle func(string, bool)) ([32]byte, bool, error) {
+func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error, observeStyle func(string, bool), observeCacheError func(craftWorksheetCacheError)) ([32]byte, bool, error) {
 	cellType := craftWorkbookAttr(el, "t")
 	simple := true
 	switch cellType {
@@ -349,6 +371,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 	}
 	all := craftWorksheetHash{sha256.New()}
 	var formula, value, inline craftCellXML
+	var cacheAfterFormula bool
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -366,7 +389,8 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		}
 		cache := allowCacheRetype && simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
 			child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "v"})
-		node, err := craftReadCellXML(d, child, observe != nil || observeFormula != nil || cache)
+		readFormula := allowCacheRetype && child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "f"})
+		node, err := craftReadCellXML(d, child, observe != nil || observeFormula != nil || cache || readFormula)
 		if err != nil {
 			return [32]byte{}, false, err
 		}
@@ -378,6 +402,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 				field = &formula
 			case "v":
 				field = &value
+				cacheAfterFormula = cache
 			case "is":
 				field = &inline
 			}
@@ -388,8 +413,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		}
 		simple = false
 	}
-	scalarCacheCell := simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
-		value.plain && value.nonempty && !inline.present
+	scalarCacheCell := simple && cacheAfterFormula && value.plain && !inline.present
 	simple = simple && (!formula.present || formula.plain && formula.nonempty) &&
 		(!value.present || value.plain) && (!inline.present || inline.plain && !formula.present && !value.present)
 	if simple && addressed && formula.present && formulas.Hash != nil {
@@ -426,6 +450,9 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 	}
 	if allowCacheRetype && scalarCacheCell &&
 		craftValidFormulaCache(cellType, value.text) && craftUniqueFormulaCacheAttrs(el.Attr) {
+		if cellType == "e" && observeCacheError != nil {
+			observeCacheError(craftWorksheetCacheError{digest: value.digest, formula: formula.text})
+		}
 		// Both packages must independently prove the same formula and, for shared formulas, its group.
 		// Only the result's type and value are omitted from this projection.
 		attributes := make([]xml.Attr, 0, len(el.Attr))
@@ -476,12 +503,16 @@ func craftValidFormulaCache(kind, value string) bool {
 		number, err := strconv.ParseFloat(value, 64)
 		return err == nil && !math.IsNaN(number) && !math.IsInf(number, 0)
 	case "str":
-		return value != ""
+		return true // a present, plain <v> on a string formula may hold empty text
 	case "b":
 		return value == "0" || value == "1"
-	default:
-		return false
+	case "e":
+		switch value {
+		case "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A":
+			return true
+		}
 	}
+	return false
 }
 
 type craftCellXML struct {

@@ -105,6 +105,43 @@ func TestHostedGridcraftPreservesInheritedStyles(t *testing.T) {
 	}
 }
 
+func TestHostedGridcraftRecoversDependentFormulaCaches(t *testing.T) {
+	const sheet = "xl/worksheets/sheet1.xml"
+	const numericFormula = `<f>1/B2</f>`
+	const textFormula = `<f>IF(B2&gt;0,"",1/B2)</f>`
+	const untouched = `<c r="F2" t="e"><f>1/A2</f><v>#DIV/0!</v></c>`
+	base := realSheetTestNamedWorkbook(t, "Report", sitCells{"A2": "0", "B2": "0"})
+	worksheet := `<worksheet xmlns="` + craftSpreadsheetNS + `"><sheetData><row r="2"><c r="A2"><v>0</v></c><c r="B2"><v>0</v></c>` +
+		`<c r="D2" t="e">` + numericFormula + `<v>#DIV/0!</v></c><c r="E2" t="e">` + textFormula + `<v>#DIV/0!</v></c>` +
+		untouched + `</row></sheetData></worksheet>`
+	base = workbookEdited(t, base, "", map[string]string{sheet: worksheet})
+	manager := newRealSheetManager(t, nil, true)
+	candidate := hostedGridcraftStyleWrite(t, manager, base, "'Report'!B2", [][]any{{2}})
+	snapshot := sitParts(t, candidate)[sheet]
+	for _, want := range []string{
+		`<c r="D2" t="n">` + numericFormula + `<v>0.5</v></c>`,
+		`<c r="E2" t="str">` + textFormula + `<v></v></c>`,
+		untouched,
+	} {
+		if !bytes.Contains(snapshot, []byte(want)) {
+			t.Errorf("snapshot is missing %s", want)
+		}
+	}
+	reopened, release, err := newRealSheetEngine(t).Open(t.Context(), candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for address, want := range map[string]any{"'Report'!D2": 0.5, "'Report'!E2": ""} {
+		got, err := reopened.GetCell(t.Context(), address)
+		if err != nil {
+			t.Errorf("reopened %s: %v", address, err)
+		} else if got.Value != want {
+			t.Errorf("reopened %s: got %v, want %v", address, got.Value, want)
+		}
+	}
+}
+
 func hostedGridcraftStyleWrite(t *testing.T, manager *craftsession.Manager, base []byte, address string, values [][]any) []byte {
 	t.Helper()
 	key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "style-write", Version: 1, EnginePin: "test"}
