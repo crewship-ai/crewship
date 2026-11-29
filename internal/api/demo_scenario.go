@@ -83,6 +83,8 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	var created bool
 	var scenarioErr error
 	switch input.Key {
+	case "automation_enqueue_failed":
+		id, created, scenarioErr = r.demoAutomationFailure(inbox.WithInternalDelivery(ctx), UserFromContext(ctx).ID)
 	case "system_notice":
 		id, created, scenarioErr = r.verifyDemoJournal(ctx, UserFromContext(ctx).ID)
 	case "missed_schedule", "paused_schedule":

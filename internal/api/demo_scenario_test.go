@@ -214,3 +214,41 @@ func TestDemoSystemNotice(t *testing.T) {
 		t.Fatalf("evidence %d, %v", evidence, err)
 	}
 }
+
+func TestDemoAutomationFailure(t *testing.T) {
+	f := newInstanceFixture(t)
+	ws := "ws-old"
+	f.r.demoWorkspace = ws
+	seedCrewRow(t, f.db, "demo-engineers", ws, "Engineering", "engineering")
+	ctx := t.Context()
+	w := journal.NewWriter(f.db, newTestLogger(), journal.WriterOptions{FlushSize: 1})
+	defer w.Close()
+	f.r.journal = w
+	for range 3 {
+		if _, err := w.Emit(ctx, journal.Entry{WorkspaceID: ws, CrewID: "demo-engineers", Type: journal.EntryMissionStatus, ActorType: journal.ActorUser, ActorID: "boss", Summary: "Issue entered review"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store := pipeline.NewStore(f.db)
+	sched := pipeline.NewPipelineScheduler(pipeline.NewScheduleStore(f.db), store, pipeline.NewExecutor(store, pipeline.NewResolver(f.db), nil, w), newTestLogger())
+	if _, _, err := sched.EnsureDemoSchedule(ctx, ws, "boss", "missed_schedule"); err != nil {
+		t.Fatal(err)
+	}
+	first, created, err := f.r.demoAutomationFailure(ctx, "boss")
+	if err != nil || first == "" || !created {
+		t.Fatalf("create %q %v %v", first, created, err)
+	}
+	if id, created, err := f.r.demoAutomationFailure(ctx, "boss"); err != nil || created || id != first {
+		t.Fatalf("replay %q %v %v", id, created, err)
+	}
+	if err := w.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var failures, pending int
+	if err := f.db.QueryRow(`SELECT (SELECT count(*) FROM journal_entries WHERE workspace_id=? AND entry_type='automation.enqueue_failed'),(SELECT count(*) FROM pending_runs WHERE workspace_id=?)`, ws, ws).Scan(&failures, &pending); err != nil || failures != 3 || pending != 0 {
+		t.Fatalf("failures=%d pending=%d err=%v", failures, pending, err)
+	}
+}
