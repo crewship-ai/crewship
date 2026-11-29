@@ -1,0 +1,54 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+)
+
+const demoScenarioPath = "/api/v1/demo/scenarios"
+
+// WithDemoScenarioEnvironment binds the route to one explicitly selected workspace ID.
+func WithDemoScenarioEnvironment(getenv func(string) string) RouterOption {
+	return func(r *Router) {
+		env := getenv("CREWSHIP_ENV")
+		if (env == "dev" || env == "development") && getenv("CREWSHIP_DEMO_SCENARIOS") == "1" {
+			r.demoWorkspace = strings.TrimSpace(getenv("CREWSHIP_DEMO_WORKSPACE_ID"))
+		}
+	}
+}
+
+func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+	if WorkspaceIDFromContext(ctx) != r.demoWorkspace {
+		http.NotFound(w, req)
+		return
+	}
+	if RoleFromContext(ctx) != "OWNER" || !canScope(ctx, "workspace:admin") {
+		writeProblem(w, req, 403, "Forbidden")
+		return
+	}
+	var input struct {
+		Key     string `json:"key"`
+		Version int    `json:"version"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, 512))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.Version != 1 {
+		replyError(w, 400, "invalid scenario")
+		return
+	}
+	switch input.Key {
+	case "backup_incident", "provider_login", "system_notice":
+		if !isInstanceAdmin(req, r.db) || !canScope(ctx, scopeInstanceAdmin) {
+			writeProblem(w, req, 403, "Forbidden")
+			return
+		}
+	case "digest", "run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "automation_enqueue_failed":
+	default:
+		replyError(w, 400, "unknown scenario")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "MISSING", "key": input.Key})
+}
