@@ -493,3 +493,32 @@ func TestSheetSessionApplyIsOneEngineBatchAndAFailurePartWayDiscardsTheSession(t
 		t.Fatalf("the half-applied session was not discarded (%d)", engine.discarded)
 	}
 }
+
+func TestSheetSessionBatchesOnlyAnExplicitFormulaReplacementRectangle(t *testing.T) {
+	step := sheetApplyStep{rng: "'L'!B8:B9", values: [][]any{{"=E8+1"}, {"=E9+1"}}}
+	for _, tt := range []struct {
+		name  string
+		mode  craftChatFormulaMode
+		steps []sheetApplyStep
+		calls int
+	}{
+		{"explicit formula replacement", craftChatFormulaLiteral, []sheetApplyStep{step}, 1},
+		{"ordinary formula commands", craftChatFormulaSet, []sheetApplyStep{step}, 2},
+		{"multiple blocks", craftChatFormulaLiteral, []sheetApplyStep{step, {cell: "'L'!E10", input: "=E10+1"}}, 3},
+		{"literal text", craftChatFormulaLiteral, []sheetApplyStep{{rng: step.rng, values: [][]any{{"=E8+1"}, {"'007"}}}}, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			adapter, engine, _ := sheetFixture()
+			ctx := context.WithValue(t.Context(), craftChatFormulaKey{}, tt.mode)
+			if err := adapter.applyWrites(ctx, engine.session, tt.steps); err != nil {
+				t.Fatal(err)
+			}
+			if len(engine.session.calls) != tt.calls {
+				t.Fatalf("engine made %d write calls, want %d", len(engine.session.calls), tt.calls)
+			}
+			if tt.calls == 1 && engine.session.calls[0] != "write "+step.rng {
+				t.Fatal("the formula replacement must write the exact original range")
+			}
+		})
+	}
+}

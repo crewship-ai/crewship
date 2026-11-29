@@ -2,6 +2,7 @@ package craftsession
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"sync"
 	"time"
@@ -28,8 +29,50 @@ func (key HostedWorkbookKey) sessionKey() (string, bool) {
 	return string(encoded), err == nil
 }
 
+// HostedReader grants access only for the lifetime of one read borrow.
+type HostedReader struct{ borrow *hostedReadBorrow }
+
+type hostedReadBorrow struct {
+	mu      sync.Mutex
+	session *Session
+}
+
+func (r HostedReader) HostedCall(ctx context.Context, method string, args any) (json.RawMessage, error) {
+	r.borrow.mu.Lock()
+	defer r.borrow.mu.Unlock()
+	if r.borrow.session == nil {
+		return nil, ErrDiscarded
+	}
+	return r.borrow.session.HostedCall(ctx, method, args)
+}
+
+func (r HostedReader) ReadRangeWith(ctx context.Context, rng string, options ReadOptions) (*Values, error) {
+	r.borrow.mu.Lock()
+	defer r.borrow.mu.Unlock()
+	if r.borrow.session == nil {
+		return nil, ErrDiscarded
+	}
+	return r.borrow.session.ReadRangeWith(ctx, rng, options)
+}
+
+func (r HostedReader) GetCell(ctx context.Context, cell string) (*Cell, error) {
+	r.borrow.mu.Lock()
+	defer r.borrow.mu.Unlock()
+	if r.borrow.session == nil {
+		return nil, ErrDiscarded
+	}
+	return r.borrow.session.GetCell(ctx, cell)
+}
+
+func (r HostedReader) Alive() bool {
+	r.borrow.mu.Lock()
+	defer r.borrow.mu.Unlock()
+	return r.borrow.session != nil && r.borrow.session.Alive()
+}
+
 // AcquireHostedReader shares only readers of the same document and version.
-func (m *Manager) AcquireHostedReader(ctx context.Context, key HostedWorkbookKey, load func() ([]byte, error)) (*Session, func(), error) {
+// Releasing a borrow revokes its handle before another call can take the worker.
+func (m *Manager) AcquireHostedReader(ctx context.Context, key HostedWorkbookKey, load func() ([]byte, error)) (*HostedReader, func(), error) {
 	sessionKey, ok := key.sessionKey()
 	if !m.cfg.HostedGridcraft || !ok {
 		return nil, nil, ErrInvalid
@@ -37,12 +80,16 @@ func (m *Manager) AcquireHostedReader(ctx context.Context, key HostedWorkbookKey
 	if !m.hostedGate.TryRLock() {
 		return nil, nil, ErrBusy
 	}
-	session, release, err := m.Acquire(ctx, "reader:"+sessionKey, load)
+	session, release, err := m.acquireManaged(ctx, "reader:"+sessionKey, load)
 	if err != nil {
 		m.hostedGate.RUnlock()
 		return nil, nil, err
 	}
-	return session, sync.OnceFunc(func() {
+	reader := &HostedReader{borrow: &hostedReadBorrow{session: session}}
+	return reader, sync.OnceFunc(func() {
+		reader.borrow.mu.Lock()
+		reader.borrow.session = nil
+		reader.borrow.mu.Unlock()
 		release()
 		m.hostedGate.RUnlock()
 	}), nil
@@ -51,55 +98,97 @@ func (m *Manager) AcquireHostedReader(ctx context.Context, key HostedWorkbookKey
 // ReserveHostedExclusive drains idle hosted workers and excludes new hosted
 // operations until release. It refuses an active operation without closing it.
 func (m *Manager) ReserveHostedExclusive() (release func(), err error) {
+	release, err = m.takeHostedGate()
+	if err != nil {
+		return nil, err
+	}
+	m.drainHostedIdle("", [sha256.Size]byte{})
+	return release, nil
+}
+
+func (m *Manager) takeHostedGate() (func(), error) {
 	if !m.cfg.HostedGridcraft {
 		return nil, ErrInvalid
 	}
 	if !m.hostedGate.TryLock() {
 		return nil, ErrBusy
 	}
-	// Admission through another manager can also drain these workers. Serialize
-	// their exit so admission cannot overlook a worker already removed.
+	return sync.OnceFunc(m.hostedGate.Unlock), nil
+}
+
+func (m *Manager) drainHostedIdle(keepKey string, digest [sha256.Size]byte) {
+	// Peer admission must wait for workers removed here to exit.
 	if b := m.cfg.WorkerBudget; b != nil {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 	}
-	m.closeIdle()
-	return sync.OnceFunc(m.hostedGate.Unlock), nil
+	m.closeIdleExcept(keepKey, digest)
 }
 
-// OpenHostedWrite reserves an exclusive worker for one invocation and waits
-// for it to exit before admitting another hosted operation.
-func (m *Manager) OpenHostedWrite(ctx context.Context, key HostedWorkbookKey, load func() ([]byte, error)) (*Session, func(), error) {
+// HostedWriter owns the exclusive borrow. The write capability is on this
+// handle, so transferring a worker cannot upgrade any earlier reader.
+type HostedWriter struct{ *Session }
+
+func (w *HostedWriter) HostedCall(ctx context.Context, method string, args any) (json.RawMessage, error) {
+	if method == "crewship.apply" {
+		return w.callHosted(ctx, method, args, maxHostedResult)
+	}
+	return w.Session.HostedCall(ctx, method, args)
+}
+
+// OpenHostedWrite uses a fresh worker, including for Undo.
+func (m *Manager) OpenHostedWrite(ctx context.Context, key HostedWorkbookKey, load func() ([]byte, error)) (*HostedWriter, func(), error) {
+	return m.openHostedWrite(ctx, key, load, false)
+}
+
+// OpenHostedWriteFromRead can take over an idle reader of the exact base in a
+// capped manager. The caller must freshly authorize the write, validate a
+// read receipt for key, and fence the base again during publication.
+func (m *Manager) OpenHostedWriteFromRead(ctx context.Context, key HostedWorkbookKey, load func() ([]byte, error)) (*HostedWriter, func(), error) {
+	return m.openHostedWrite(ctx, key, load, true)
+}
+
+func (m *Manager) openHostedWrite(ctx context.Context, key HostedWorkbookKey, load func() ([]byte, error), reuseRead bool) (*HostedWriter, func(), error) {
 	sessionKey, ok := key.sessionKey()
 	if !ok {
 		return nil, nil, ErrInvalid
 	}
-	releaseExclusive, err := m.ReserveHostedExclusive()
+	releaseExclusive, err := m.takeHostedGate()
 	if err != nil {
 		return nil, nil, err
 	}
-	session, release, err := m.Acquire(ctx, "writer:"+sessionKey, load)
+	if err := ctx.Err(); err != nil {
+		releaseExclusive()
+		return nil, nil, err
+	}
+	base, err := load()
 	if err != nil {
 		releaseExclusive()
 		return nil, nil, err
 	}
-	session.hostedWritable = true
-	return session, sync.OnceFunc(func() {
+	keepKey, openKey := "", "writer:"+sessionKey
+	if reuseRead && m.cfg.WorkerBudget != nil {
+		keepKey = "reader:" + sessionKey
+		openKey = keepKey
+	}
+	m.drainHostedIdle(keepKey, sha256.Sum256(base))
+	session, release, err := m.acquireManaged(ctx, openKey, func() ([]byte, error) { return base, nil })
+	if err != nil {
+		releaseExclusive()
+		return nil, nil, err
+	}
+	return &HostedWriter{Session: session}, sync.OnceFunc(func() {
+		// The worker exits before releasing the cap, even after partial mutation.
 		session.Close()
 		release()
 		releaseExclusive()
 	}), nil
 }
 
-// HostedCall uses the private RPC channel of a GridCraft session. The caller
-// binds the session to an authorized version and owns any write transaction.
+// HostedCall invokes a read or plan RPC on a hosted session. Mutation requires
+// the exclusive HostedWriter handle.
 func (s *Session) HostedCall(ctx context.Context, method string, args any) (json.RawMessage, error) {
 	switch method {
-	case "crewship.apply":
-		if !s.hostedWritable {
-			return nil, ErrRefused
-		}
-		return s.callHosted(ctx, method, args, maxHostedResult)
 	case "crewship.info", "crewship.catalog", "crewship.read", "crewship.resource", "crewship.prepare":
 		return s.callHosted(ctx, method, args, maxHostedResult)
 	default:
