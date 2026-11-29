@@ -193,7 +193,7 @@ func writeMCPClaude(
 		return writeMooringDocumentMCP(ctx, container, containerID, req)
 	}
 	return setupMCPConfig(ctx, container, containerID, req.AgentSlug, req.RunID,
-		req.CrewMCPConfigJSON, req.AgentMCPConfigJSON, req.MCPServers, logger)
+		req.CrewMCPConfigJSON, req.AgentMCPConfigJSON, req.MCPServers, req.GridCraftMCPRead, logger)
 }
 
 // writeMCPCursor writes <workdir>/.cursor/mcp.json. Cursor reuses Anthropic's

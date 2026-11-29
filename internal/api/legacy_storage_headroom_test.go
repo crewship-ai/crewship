@@ -3,10 +3,10 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/slides"
 	"github.com/crewship-ai/crewship/internal/storageheadroom"
 )
@@ -25,8 +25,8 @@ func TestSlidesHumanInitializeBelowFreeDiskReserveUsesStorageRefusal(t *testing.
 
 	got := f.do(f.boss, "POST", path, body)
 	want := httptest.NewRecorder()
-	artifactStorageRefusal(want, artifacts.ErrStorageQuota)
-	if got.Code != 413 || got.Body.String() != want.Body.String() {
+	artifactStorageRefusal(want, storageheadroom.ErrInsufficient)
+	if got.Code != http.StatusInsufficientStorage || got.Body.String() != want.Body.String() {
 		t.Fatalf("Slides save below reserve = %d %s, want native refusal %d %s", got.Code, got.Body, want.Code, want.Body)
 	}
 	var rows int
@@ -42,7 +42,7 @@ func TestSlidesHumanInitializeBelowFreeDiskReserveUsesStorageRefusal(t *testing.
 // map to the same storage-full response, not 429 document_quota or 500.
 func TestDocumentAuthorityMapsFreeDiskRefusalToStorageRefusal(t *testing.T) {
 	want := httptest.NewRecorder()
-	artifactStorageRefusal(want, artifacts.ErrStorageQuota)
+	artifactStorageRefusal(want, storageheadroom.ErrInsufficient)
 	for _, err := range []error{
 		storageheadroom.ErrInsufficient,
 		fmt.Errorf("commit: %w", storageheadroom.ErrInsufficient),
@@ -50,7 +50,7 @@ func TestDocumentAuthorityMapsFreeDiskRefusalToStorageRefusal(t *testing.T) {
 	} {
 		got := httptest.NewRecorder()
 		documentAuthorityError(got, err)
-		if got.Code != 413 || got.Body.String() != want.Body.String() {
+		if got.Code != http.StatusInsufficientStorage || got.Body.String() != want.Body.String() {
 			t.Fatalf("%v mapped to %d %s, want %d %s", err, got.Code, got.Body, want.Code, want.Body)
 		}
 	}

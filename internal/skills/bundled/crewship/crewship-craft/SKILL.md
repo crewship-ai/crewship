@@ -1,7 +1,7 @@
 ---
 name: crewship-craft
 display_name: Crewship Craft
-version: 1.1.0
+version: 1.3.0
 category: WRITING
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -15,6 +15,17 @@ when you receive a confirmed native Word or Sheet task, or when the person
 requests a Crewship artifact or routine. Use the tools offered in this run.
 
 ## Excel and Sheet in chat
+
+When the run offers native GridCraft MCP for the attached Sheet, use
+`inspect_workbook` and then bounded `read_range` with `formulas: true`.
+For an authorized edit, use `write_range` only if the tool is offered.
+An input beginning with `=` is a formula. Keep its references and never
+replace it with cached or displayed text. If the native catalogue offers
+only reads, report that limitation. Crewship checks permissions and consent
+on every call. Report a refusal with its reason and preserve the Sheet.
+
+The following workflow applies when the native tools are absent and this
+run offers `craft_sheet_*` for the attached Sheet.
 
 1. Use `craft_sheet_read` on the Sheet attached to this message. Start with
    `document.inspect` to learn the sheet names. Use `range.columnByHeader` for

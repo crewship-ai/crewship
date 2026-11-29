@@ -4,20 +4,29 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/craftassets"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	pilot := craftassets.Component{
 		Application: "gridcraft", DocumentFormat: craftassets.DocumentFormatWorkbook,
-		Engine: craftassets.File{SHA256: "9bdfd31575304e0ce9aac2c809449ed755621bea109cf155f526741d6d240f3b"},
-		Editor: craftassets.Editor{Digest: "ed76427dd789894bd7401094508edd5bfbe33dd17c12596b7f6df69f5ccae5d2"},
+		Engine: craftassets.File{SHA256: "ed771109af7ca790dbbeaa68d3e229e8c4555be0e812273f9729f58c3b4b7961"},
+		Editor: craftassets.Editor{Digest: "9e7330f0e10aacc365eb89826981faa1fb224a2e0b01b20561354df4df989c1c"},
 	}
 	if !craftRealtimeChatSheetPin(pilot) {
 		t.Fatal("the verified GridCraft pair should be admitted")
 	}
+	hosted := pilot
+	hosted.Engine.SHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb67683fe8eaf1f2697ba7d4"
+	hosted.Editor.Digest = "e11f45e9f2ff64f656f74448fc3a5a6971c289a38d0d5dc6487b86fca8a2f42d"
+	if !craftRealtimeChatSheetPin(hosted) {
+		t.Fatal("the hosted GridCraft pair should be admitted")
+	}
+	pilotEngine, hostedEngine := pilot, hosted
+	pilotEngine.Editor, hostedEngine.Editor = hosted.Editor, pilot.Editor
 	otherEngine, otherEditor, previous, native := pilot, pilot, pilot, pilot
-	otherEngine.Engine.SHA256 = "33052c82d83e42f7bd51892d01535863d3f1aad3ccc339e2da6d49d6eb153a70"
-	otherEditor.Editor.Digest = "a97823bef84bfb3bf2633b736e7a9226511a06747fb0c2fce96b16d912bdfcb7"
+	otherEngine.Engine.SHA256 = "9bdfd31575304e0ce9aac2c809449ed755621bea109cf155f526741d6d240f3b"
+	otherEditor.Editor.Digest = "ed76427dd789894bd7401094508edd5bfbe33dd17c12596b7f6df69f5ccae5d2"
 	previous.Engine, previous.Editor = otherEngine.Engine, otherEditor.Editor
 	native.DocumentFormat = ""
 	for name, component := range map[string]craftassets.Component{
@@ -25,11 +34,76 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 		"current engine with previous editor": otherEditor,
 		"previous pair serves preview only":   previous,
 		"native document format":              native,
+		"pilot engine with hosted editor":     pilotEngine,
+		"hosted engine with pilot editor":     hostedEngine,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if craftRealtimeChatSheetPin(component) {
 				t.Fatal("an unmatched package was admitted to realtime editing")
 			}
 		})
+	}
+}
+
+func TestGridCraftMCPPilotSelectsExactIDs(t *testing.T) {
+	db := testutil.MigratedDB(t)
+	pilot := gridCraftMCPPilot(db.DB)
+	write := gridCraftMCPWritePilot(db.DB)
+	ctx := t.Context()
+	if pilot(ctx, "agent-1", "crew-1") {
+		t.Fatal("missing setting enabled the pilot")
+	}
+	set := func(key, value string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(gridCraftMCPReadPilotSetting, `{"agent_id":"agent-1 "}`)
+	if pilot(ctx, "agent-1", "crew-1") {
+		t.Fatal("malformed setting enabled the pilot")
+	}
+	set(gridCraftMCPReadPilotSetting, `{"agent_id":"agent-1"}`)
+	if !pilot(ctx, "agent-1", "crew-2") || pilot(ctx, "agent-2", "crew-1") {
+		t.Fatal("agent target did not take effect")
+	}
+	set(gridCraftMCPReadPilotSetting, `{"crew_id":"crew-1"}`)
+	if !pilot(ctx, "agent-2", "crew-1") || pilot(ctx, "agent-1", "crew-2") {
+		t.Fatal("crew target did not take effect")
+	}
+	set(gridCraftMCPReadPilotSetting, `{"agent_id":"agent-1","crew_id":"crew-1"}`)
+	if !pilot(ctx, "agent-1", "crew-1") || pilot(ctx, "agent-1", "crew-2") || pilot(ctx, "agent-2", "crew-1") {
+		t.Fatal("combined selectors did not narrow the pilot")
+	}
+	if write(ctx, nil, "agent-1", "crew-1") {
+		t.Fatal("read selector enabled writes")
+	}
+	set(gridCraftMCPWritePilotSetting, `{"agent_id":"agent-2"}`)
+	if write(ctx, nil, "agent-1", "crew-1") || write(ctx, nil, "agent-2", "crew-1") {
+		t.Fatal("write and read targets did not intersect")
+	}
+	set(gridCraftMCPWritePilotSetting, `{"agent_id":"agent-1"}`)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if !write(ctx, tx, "agent-1", "crew-1") {
+		t.Fatal("eligible pilot denied in publishing transaction")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM app_settings WHERE key=?`, gridCraftMCPWritePilotSetting); err != nil {
+		t.Fatal(err)
+	}
+	if write(ctx, tx, "agent-1", "crew-1") {
+		t.Fatal("publishing transaction ignored write selector removal")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM app_settings WHERE key=?`, gridCraftMCPReadPilotSetting); err != nil {
+		t.Fatal(err)
+	}
+	if pilot(ctx, "agent-1", "crew-1") {
+		t.Fatal("pilot remained enabled after deletion")
 	}
 }

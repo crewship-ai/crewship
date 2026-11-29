@@ -75,6 +75,13 @@ describe("lifting Sheet cards out of an activity group", () => {
     const out = liftArtifactToolNodes([{ kind: "activity", tools: [apply("a", { page_id: "pg_1" }), apply("b", { page_id: "pg_1" })] }])
     expect(cards(out)).toHaveLength(1)
   })
+  it("keeps the latest committed version when older results and later no-ops also report the Sheet", () => {
+    const recent = apply("recent", { page_id: "pg_1", version: 3, base_version: 2 })
+    const older = apply("older", { page_id: "pg_1", version: 2, base_version: 1 })
+    const noOp = apply("noop", { page_id: "pg_1", version: 4, base_version: 4 })
+    const out = liftArtifactToolNodes([{ kind: "activity", tools: [recent, older, noOp] }])
+    expect(cards(out)).toEqual([{ kind: "artifact", tool: recent }])
+  })
   it("shows one card per Sheet", () => {
     const out = liftArtifactToolNodes([{ kind: "activity", tools: [apply("a", { page_id: "pg_1" }), apply("b", { page_id: "pg_2" })] }])
     expect(cards(out)).toHaveLength(2)

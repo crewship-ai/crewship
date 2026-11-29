@@ -221,7 +221,7 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(client.leaseAction).not.toHaveBeenCalled()
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
  })
- it('shows the archived overlap after a proactive merge and offers the original bytes',async()=>{
+ it('catches up from the durable Sheet stream and offers the original bytes after an overlap',async()=>{
   realtimeCapabilities=true
   const ranges=[{sheet:'Data',a1:'B2:B258'}]
   const archiveConflict=vi.fn(async(draft:NativeDraft)=>({draft,overlap:ranges,actions:['compare','copy']}))
@@ -237,7 +237,13 @@ describe('a Sheet stored as its workbook file',()=>{
   })
   revision='2'
   act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
-  act(()=>publishAgentVersion({pageId:'diagnostic-page',version:'4'}))
+  const receive=client.events.mock.calls[0][1]
+  act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version:'3'}))
+  await settle(1500)
+  expect(client.save).not.toHaveBeenCalled()
+  act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version:'4'}))
+  await settle(1500)
+  act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version:'4'}))
   await settle(1500)
   expect(client.save).toHaveBeenCalledOnce()
   expect(archiveConflict).toHaveBeenCalledWith(expect.objectContaining({bytes:Uint8Array.of(80,75,3,4,2)}),ranges)

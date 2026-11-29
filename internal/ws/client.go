@@ -431,6 +431,9 @@ const agentBusySavedNotice = "Your message is saved. The agent is busy with anot
 type sendMessagePayload struct {
 	ChatID  string `json:"session_id"`
 	Content string `json:"content"`
+	// ReceiptID correlates a browser Sheet send with its saved-message
+	// event. It is local to the sending socket and carries no authority.
+	ReceiptID string `json:"receipt_id,omitempty"`
 	// MaxTurns caps the adapter agent loop for this run (`--max-turns` CLI
 	// flag). 0/omitted leaves the adapter default in place. Clamped via
 	// clampMaxTurns before use — this arrives from an untrusted client.
@@ -796,7 +799,17 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		var askStateMu sync.Mutex
 		askAccepted := false
 		askError := ""
+		var sheetReceipt sync.Once
 		streamFn := func(ev ChatEvent) {
+			if ev.Type == "user_message" && len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 && payload.Metadata["artifact_refs"] != nil {
+				metadata, _ := ev.Metadata.(map[string]any)
+				if messageID, _ := metadata["message_id"].(string); messageID != "" && metadata["author_user_id"] == c.userID {
+					sheetReceipt.Do(func() {
+						data, _ := json.Marshal(ServerMessage{Type: "sheet_send_accepted", Channel: channel, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
+						c.trySend(data)
+					})
+				}
+			}
 			if submissionID != "" {
 				askStateMu.Lock()
 				if ev.Type == "user_message" {

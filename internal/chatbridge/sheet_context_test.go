@@ -26,3 +26,23 @@ func TestAttachedSheetRunPromptAsksForTheSheetInEveryWrite(t *testing.T) {
 		t.Fatalf("prompt %q", got)
 	}
 }
+
+func TestAttachedGridCraftRunPromptUsesCurrentWriteTools(t *testing.T) {
+	const message = "Update the formula prefix in this Sheet."
+	got := attachedGridCraftRunPrompt(message, "page_1")
+	for _, want := range []string{
+		message, "Sheet @page_1", "inspect_workbook", "read_range with formulas:true",
+		"If the person requested an edit and write_range or set_cell is offered", "read_receipt from the target read",
+		"The server checks consent and permissions",
+		"If no write tool is offered or the server refuses the edit",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	for _, stale := range []string{"pilot", "read-only", "leave the attached sheet unchanged"} {
+		if strings.Contains(strings.ToLower(got), stale) {
+			t.Errorf("stale restriction %q in %q", stale, got)
+		}
+	}
+}

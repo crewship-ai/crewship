@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/storageheadroom"
 )
 
 // Admission precedes reading a mutating payload. Receipt reconciliation stays
@@ -91,12 +92,16 @@ func (h *PageHandler) artifactCreationUploadAuthority(r *http.Request, workspace
 	}
 }
 
+const artifactStorageHeadroomCode = "storage_headroom"
+
 // artifactStorageRefusal writes the shared aggregate-capacity responses for
 // every artifact family. It returns false for any other error so the caller's
 // own mapping applies. Nothing in these responses names another Page's usage.
 func artifactStorageRefusal(w http.ResponseWriter, err error) bool {
 	err = artifacts.StorageBudgetError(err)
 	switch {
+	case errors.Is(err, storageheadroom.ErrInsufficient):
+		replyCode(w, http.StatusInsufficientStorage, artifactStorageHeadroomCode, "The server doesn't have enough space to save. Nothing was changed.")
 	case errors.Is(err, artifacts.ErrStorageQuota):
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
 			"error":     "Workspace artifact storage is full. Nothing was saved and every existing version is retained; history is never deleted automatically. Keep your local draft (download or copy it) and ask a workspace owner or admin to free space or raise capacity, then save again.",

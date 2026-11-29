@@ -190,6 +190,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     if("code" in problem&&problem.code==="fidelity_loss")throw new NativeSaveError("fidelity_loss")
    }
   }
+  if(response.status===507&&await refusalCode(response)==="storage_headroom")throw new NativeSaveError("storage_headroom")
   if(response.status===413){
    // The server says "quota" for a full version history; any other 413 (the body cap, a proxy in
    // front of the server) means the document itself is too large to send, which is not a quota.

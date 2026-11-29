@@ -27,6 +27,19 @@ it("uploads again after a refusal before anything was written, into the same Pag
   expect(m.apiFetch.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/pages?")), "one Page only").toHaveLength(1)
 })
 
+it("can retry the same Sheet after a confirmed disk-space refusal", async () => {
+  m.apiFetch.mockReset().mockImplementation(async () => new Response(JSON.stringify({ id: "pg_9" }), { status: 201 }))
+  const initialize = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: "storage_headroom" }, { status: 507 }))
+    .mockResolvedValueOnce(new Response("{}", { status: 500 }))
+  const { result } = renderHook(() => useWordDocumentCreation("w1"), { wrapper })
+  const input = { name: "Budget", slug: "budget-3", format: "sheet" as const, prepareImport: async () => initialize }
+  await act(async () => { await expect(result.current.create.mutateAsync(input)).rejects.toThrow("Nothing was changed.") })
+  await act(async () => { await expect(result.current.create.mutateAsync(input)).rejects.toThrow(/could not be confirmed/) })
+  expect(initialize).toHaveBeenCalledTimes(2)
+  expect(m.apiFetch.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/pages?"))).toHaveLength(1)
+})
+
 it("never uploads again after an initialization whose answer was lost", async () => {
   m.apiFetch.mockImplementation(async () => new Response(JSON.stringify({ id: "pg_9" }), { status: 201 }))
   const initialize = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"))

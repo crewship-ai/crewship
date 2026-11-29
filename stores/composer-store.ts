@@ -110,14 +110,15 @@ interface ComposerState {
     files: File[],
   ) => void
   /**
-   * Drop the message's own attachments — what a send consumes.
+   * Drop the message's own attachments — what a send consumes. If supplied,
+   * the IDs limit cleanup to the attachments that were in that send.
    *
    * Field-owned uploads are deliberately kept: they are an open form's
    * answers, and an unrelated message going out from the same composer is not
    * a reason to silently discard the receipt somebody just photographed into a
    * question above it. The sheet clears its own when it closes.
    */
-  clearAttachments: (sessionId: string) => void
+  clearAttachments: (sessionId: string, sentIds?: readonly string[]) => void
   /** Drop every list whose key starts with `prefix` (a human+workspace scope
    *  that is no longer current). An empty prefix never matches. */
   dropAttachmentsByPrefix: (prefix: string) => void
@@ -191,11 +192,12 @@ export const useComposerStore = create<ComposerState>()(
           })
           return claimed ? { attachments: { ...s.attachments, [sessionId]: next } } : s
         }),
-      clearAttachments: (sessionId) =>
+      clearAttachments: (sessionId, sentIds) =>
         set((s) => {
           const list = s.attachments[sessionId]
           if (!list) return s
-          return { attachments: withList(s.attachments, sessionId, list.filter((a) => !!a.owner)) }
+          const sent = sentIds && new Set(sentIds)
+          return { attachments: withList(s.attachments, sessionId, list.filter(a => a.owner || (sent && !sent.has(a.id)))) }
         }),
       dropAttachmentsByPrefix: (prefix) =>
         set((s) => {

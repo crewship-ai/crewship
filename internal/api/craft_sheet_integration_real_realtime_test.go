@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -551,4 +552,49 @@ func TestSheetITChatFormulaApplyAndNoOpReplayFromDurableReceipt(t *testing.T) {
 	if repeat := s.tool(call, "craft_sheet_apply", noop); repeat != result || s.head() != 2 {
 		t.Fatalf("no-op replay changed the result or head: %s / %s", result, repeat)
 	}
+}
+
+func TestSheetITRealtimeFormulaCommitAfterNoOp(t *testing.T) {
+	engine := newRealSheetEngine(t)
+	adapter := NewCraftNativeSheetAgentAdapter(engine)
+	base := realSheetTestWorkbook(t, sitCells{"B8": `="A_"&E8|A_8`, "E8": "8"})
+	s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
+	s.m.config.AgentApply, s.m.config.AgentInspect = adapter.Apply, adapter.Inspect
+	s.send("Change the prefix on the attached Sheet", true)
+	call, admission := s.agent(), s.realtimeAdmission()
+	generation := s.acquire(call)
+	next := craftNativeOpenStreamHandler(t, s.f.rig, s.human, admission.SessionToken, func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("slug", "sheet-own")
+		s.m.human.events(w, r)
+	})
+	if event, data := next(); event != "sheet_agent_presence_snapshot" || data["committed_version"] != nil {
+		t.Fatalf("initial head notification: %s %v", event, data)
+	}
+
+	apply := func(requestID, match string, version int64, changed int) {
+		t.Helper()
+		raw, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{
+			"generation": generation, "base_version": "1", "request_id": requestID,
+			"commands": sitCommands(sitCmd("range.replace", map[string]any{
+				"sheet": "L", "range": "B8", "find": "A_", "replace": "Item_", "match": match,
+			})),
+		})
+		var result craftNativeChatApplyResult
+		if refused || json.Unmarshal([]byte(raw), &result) != nil || result.ChangedCells != changed || s.head() != version {
+			t.Fatalf("%s: refused=%v head=%d result=%s", match, refused, s.head(), raw)
+		}
+	}
+	apply("realtime-prefix-noop", "prefix", 1, 0)
+	apply("realtime-formula-prefix", "formula_literal_prefix", 2, 1)
+	for i := 0; i < 8; i++ {
+		event, data := next()
+		if event != "sheet_agent_presence_snapshot" {
+			continue
+		}
+		if data["committed_version"] != "2" {
+			t.Fatalf("expected the formula commit alone: %s %v", event, data)
+		}
+		return
+	}
+	t.Fatal("open Sheet did not receive the committed formula version")
 }

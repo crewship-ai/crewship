@@ -1010,5 +1010,11 @@ func (h *AuthHandler) WsToken(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "issue ws ticket", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"token": jweToken})
+	w.Header().Set("Cache-Control", "no-store")
+	response := map[string]string{"token": jweToken}
+	if original := user.OriginalCredential; original != nil && original.Kind == AuthKindSession {
+		response["credential_expires_at"] = original.ExpiresAt
+		response["credential_binding"] = original.Binding
+	}
+	writeJSON(w, http.StatusOK, response)
 }

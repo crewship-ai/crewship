@@ -108,6 +108,8 @@ var sidecarRouteGuards = map[string]routeGuardKind{
 	"GET /keeper/request/":   guardHandlerIdentity,
 	"POST /mcp/routines":     guardHandlerIdentity,
 	"POST /mcp/craft-native": guardHandlerIdentity,
+	"POST /mcp/gridcraft":    guardHandlerIdentity,
+	"GET /mcp/gridcraft":     guardHandlerIdentity,
 	"POST /mcp/mooring":      guardHandlerIdentity,
 	// notify_send is authorised by the agent↔channel pairing on the server,
 	// which keys on the ACTING agent — so this route must resolve identity or

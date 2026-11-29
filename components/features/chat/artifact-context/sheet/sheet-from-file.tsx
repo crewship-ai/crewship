@@ -31,6 +31,7 @@ const NEXT: Record<string, string> = {
   encrypted: "Save a copy in Excel without a password and try again.",
   unsupported: "Save it as .xlsx in Excel (or .xlsm, to keep its macros) and try again.",
   quota: "Ask whoever runs Crewship here for more space, or delete Sheets you no longer need.",
+  storage_headroom: "Try again once server storage is available.",
   chat_not_found: "Open the workbook as a Sheet from your own chat, or from Artifacts.",
 }
 /** The import client speaks of pages and XML elements; in the chat the same refusals say Sheet and cells. */

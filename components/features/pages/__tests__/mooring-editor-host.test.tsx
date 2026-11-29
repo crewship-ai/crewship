@@ -182,12 +182,15 @@ it("keeps an access refusal terminal when the startup deadline later expires", a
     expect(document.querySelector("iframe")).toBeNull()
   } finally { vi.useRealTimers() }
 })
-it("names a full artifact storage budget, keeps the local draft and does not reload over it", async () => {
+it.each([
+  [413, "artifact_storage_quota", "Kapacita úložiště neumožňuje další uložení"],
+  [507, "storage_headroom", "The server doesn't have enough space to save."],
+] as const)("shows storage refusal %s, keeps the local draft and does not reload over it", async (status, code, message) => {
   const t = await open()
-  answer = async () => Response.json({ error: "Workspace artifact storage is full.", code: "artifact_storage_quota", retention: "keep-all" }, { status: 413 })
+  answer = async () => Response.json({ error: "Storage refusal", code }, { status })
   await t.send({ type: "command", seq: 1, base_rev: 1, generation: 1, command: "custom", arguments: { any: "mine" } })
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Kapacita úložiště neumožňuje další uložení"))
-  expect(t.messages.some(message => message.type === "rejected" && message.seq === 1 && String(message.message).includes("Kapacita úložiště neumožňuje další uložení"))).toBe(true)
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(message))
+  expect(t.messages.some(reply => reply.type === "rejected" && reply.seq === 1 && String(reply.message).includes(message))).toBe(true)
   expect(t.messages.some(message => message.type === "ack")).toBe(false)
   expect(screen.getByRole("status")).toHaveTextContent("Not saved")
   expect(t.dirty).toHaveBeenLastCalledWith(true)

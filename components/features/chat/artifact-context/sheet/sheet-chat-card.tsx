@@ -1,6 +1,8 @@
 "use client"
+import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { agentVersionHref } from "@/lib/mooring/version-href"
 import { useEffect, useState } from "react"
+import { apiFetch } from "@/lib/api-fetch"
 import { createNativeDocumentClient } from "@/lib/mooring/native-document-client"
 import { requestSheetUndo } from "@/lib/mooring/native-undo"
 import { Lock } from "lucide-react"
@@ -80,7 +82,7 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
   }
   const title = page.name || page.slug || "Sheet"
   const version = activity.saved?.version
-  if (activity.summary && version) return <SheetChangeCard workspaceId={workspaceId} pageId={page.id} title={title} version={version} activity={activity} />
+  if (activity.summary && version) return <SheetChangeCard key={JSON.stringify([workspaceId, page.id, activity.operationId, version])} workspaceId={workspaceId} pageId={page.id} title={title} version={version} activity={activity} />
   return <article aria-label={title} data-testid="sheet-chat-card" className={cn(CARD)}>
     <SheetIcon />
     <div className="grid min-w-0 flex-[1_1_140px] gap-0.5">
@@ -98,7 +100,23 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`
 type Undo = { at: "idle" } | { at: "working" } | { at: "done"; version: string; skipped: { sheet: string; cell: string }[]; left: number } | { at: "refused"; text: string }
+function undoOutcome(fields: Record<string, unknown>): Extract<Undo, { at: "done" }> | undefined {
+  const value = fields.version
+  const version = typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value)
+    : typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? value : undefined
+  if (!version) return undefined
+  const skipped = Array.isArray(fields.skipped) ? fields.skipped.filter((c): c is { sheet: string; cell: string } => Boolean(c) && typeof c === "object" && typeof c.sheet === "string" && typeof c.cell === "string" && /^\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}$/.test(c.cell)) : []
+  const left = typeof fields.skipped === "number" && Number.isSafeInteger(fields.skipped) && fields.skipped >= 0 ? fields.skipped : skipped.length
+  return { at: "done", version, skipped, left }
+}
+
+async function undoFields(response: Response): Promise<Record<string, unknown>> {
+  const body: unknown = await response.json().catch(() => null)
+  return body && typeof body === "object" ? body as Record<string, unknown> : {}
+}
+
 const UNDO_REFUSED: Record<string, string> = {
+  storage_headroom: STORAGE_HEADROOM_MESSAGE,
   busy: "Couldn’t undo. Try again.",
   forbidden: "Undo unavailable.",
   not_found: "Undo unavailable.",
@@ -116,6 +134,27 @@ const UNDO_REFUSED: Record<string, string> = {
 function SheetChangeCard({ workspaceId, pageId, title, version, activity }: { workspaceId: string; pageId: string; title: string; version: string; activity: SheetApplyActivity }) {
   const panel = useSheetPanel()
   const [undo, setUndo] = useState<Undo>({ at: "idle" })
+  const { operationId, undoable } = activity
+  useEffect(() => {
+    if (!operationId || !undoable) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const query = new URLSearchParams({ workspace_id: workspaceId, operation_id: operationId })
+    const page = encodeURIComponent("@" + pageId)
+    void (async () => {
+      try {
+        const receipt = await apiFetch(`/api/v1/pages/${page}/craft/document/undo?${query}`, { cache: "no-store", signal })
+        if (!receipt.ok) return
+        const outcome = undoOutcome(await undoFields(receipt))
+        if (outcome && !signal.aborted) {
+          setUndo(current => current.at === "idle" || current.at === "refused" ? outcome : current)
+        }
+      } catch {
+        // An unavailable receipt leaves the server-checked Undo action available.
+      }
+    })()
+    return () => controller.abort()
+  }, [workspaceId, pageId, operationId, undoable])
   const summary = activity.summary!
   // Where, as the server counted it: up to three ranges, else the sheets.
   const where = summary.ranges.length > 0
@@ -144,14 +183,13 @@ function SheetChangeCard({ workspaceId, pageId, title, version, activity }: { wo
         return
       }
       const response = answer
-      const body: unknown = await response.json().catch(() => null)
-      const fields = body && typeof body === "object" ? body as Record<string, unknown> : {}
-      const made = typeof fields.version === "number" && Number.isSafeInteger(fields.version) && fields.version > 0 ? String(fields.version) : typeof fields.version === "string" && /^[1-9][0-9]*$/.test(fields.version) ? fields.version : undefined
-      // The server left the cells changed since the agent's version; it names them (sheet and address only).
-      const skipped = Array.isArray(fields.skipped) ? fields.skipped.filter((c): c is { sheet: string; cell: string } => Boolean(c) && typeof c === "object" && typeof (c as { sheet?: unknown }).sheet === "string" && typeof (c as { cell?: unknown }).cell === "string" && /^\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}$/.test((c as { cell: string }).cell)) : []
-      // The server gives the number of cells it left; a list names them.
-      const left = typeof fields.skipped === "number" && Number.isSafeInteger(fields.skipped) && fields.skipped >= 0 ? fields.skipped : skipped.length
-      if (response.ok && made) { setUndo({ at: "done", version: made, skipped, left }); publishAgentVersion({ pageId, version: made }); return }
+      const fields = await undoFields(response)
+      const outcome = response.ok && undoOutcome(fields)
+      if (outcome) {
+        setUndo(outcome)
+        publishAgentVersion({ pageId, version: outcome.version })
+        return
+      }
       const code = typeof fields.code === "string" ? fields.code : ""
       setUndo({ at: "refused", text: UNDO_REFUSED[response.status === 403 ? "forbidden" : response.status === 404 ? "not_found" : code] ?? "Couldn’t undo. Try again." })
     } catch { setUndo({ at: "refused", text: "Couldn’t undo. Try again." }) }

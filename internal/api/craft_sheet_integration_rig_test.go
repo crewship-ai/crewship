@@ -535,6 +535,7 @@ type sitScenario struct {
 	v1     []byte
 	store  mooring.NativeStoreConfig
 	agentN string
+	orch   *orchestrator.Orchestrator
 }
 
 var sitDefaultWorkbook = sync.OnceValue(func() []byte {
@@ -630,14 +631,15 @@ func newSheetITScenarioWithWorkbook(t *testing.T, v1 []byte, entryPoint, mediaTy
 	t.Cleanup(transcript.Close)
 	resolver := &scenarioResolver{IPCResolver: chatbridge.NewIPCResolver(host.URL, master, newTestLogger()), f: f, internal: internal, source: source, admitted: make(chan struct{}, 8)}
 	runtime := &sitRuntime{replayRuntime: &replayRuntime{}}
-	bridge := chatbridge.New(orchestrator.New(runtime, nil, newTestLogger()), runtime, transcript, nil, resolver, chatbridge.BridgeConfig{}, newTestLogger())
+	orch := orchestrator.New(runtime, nil, newTestLogger())
+	bridge := chatbridge.New(orch, runtime, transcript, nil, resolver, chatbridge.BridgeConfig{}, newTestLogger())
 	bridge.SetArtifactRefRecorder(f.pages)
 
 	u := &AuthUser{ID: source.UserID, SessionID: source.ID, OriginalCredential: source}
 	human := auth.WithOriginalCredential(context.WithValue(context.WithValue(context.WithValue(t.Context(), ctxUser, u), ctxAuthKind, AuthKindSession), ctxWorkspaceID, workspace), *source)
 	var agentName string
 	_ = db.QueryRow(`SELECT name FROM agents WHERE id=?`, f.a.AgentID).Scan(&agentName)
-	return &sitScenario{chatRunScenario: &chatRunScenario{t: t, f: f, m: m, resolver: resolver, human: human, bridge: bridge, host: host}, wb: engine, v1: v1, store: store, agentN: agentName}
+	return &sitScenario{chatRunScenario: &chatRunScenario{t: t, f: f, m: m, resolver: resolver, human: human, bridge: bridge, host: host}, wb: engine, v1: v1, store: store, agentN: agentName, orch: orch}
 }
 
 // sitRuntime is replayRuntime whose crew container stays running, so a second message of the same

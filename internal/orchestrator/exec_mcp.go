@@ -58,6 +58,7 @@ func setupMCPConfig(
 	crewMCPJSON string,
 	agentMCPJSON string,
 	servers []MCPServerConfig,
+	gridCraftRead bool,
 	logger *slog.Logger,
 ) error {
 	var mcpJSON string
@@ -141,6 +142,13 @@ func setupMCPConfig(
 		logger.Warn("issues MCP injection failed; agent will use HTTP issue tools", "error", err)
 	}
 
+	if gridCraftRead {
+		var err error
+		mcpJSON, err = injectGridCraftMCPIntoClaudeJSON(mcpJSON)
+		if err != nil {
+			return fmt.Errorf("inject GridCraft MCP: %w", err)
+		}
+	}
 	homeDir := agentHomeDir(agentSlug, runID)
 	// Write config file (600 perms, owned by agent user).
 	// Use base64 encoding to prevent shell injection if mcpJSON contains

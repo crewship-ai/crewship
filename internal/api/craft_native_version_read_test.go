@@ -280,7 +280,7 @@ func TestCraftNativeVersionRestorePreservesNewerVersionsAndStorageLimits(t *test
 	// Disk reserve: refused as the storage refusal, nothing written; reads work.
 	undo := storageheadroom.SetUsageForTest(func(string) (diskusage.Stats, error) { return diskusage.Stats{}, nil })
 	w := craftNativeDocumentCall(t, d, owner, ownerToken, "restore", restore("2", "1"))
-	if w.Code != 413 || !strings.Contains(w.Body.String(), "artifact_storage_quota") || count() != 2 {
+	if w.Code != http.StatusInsufficientStorage || !strings.Contains(w.Body.String(), "storage_headroom") || count() != 2 {
 		undo()
 		t.Fatalf("restore under a full disk reserve: %d %s, %d versions", w.Code, w.Body, count())
 	}

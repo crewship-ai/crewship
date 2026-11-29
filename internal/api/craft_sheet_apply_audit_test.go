@@ -59,11 +59,21 @@ func TestChatSheetApplyAuditKeepsStructuralRefusalWithoutProviderWire(t *testing
 		t.Fatalf("unsafe audit: %s", report)
 	}
 	get(http.StatusNotFound, "other-workspace")
-	if _, err := h.db.Exec(`INSERT INTO chat_run_audits (chat_id, run_id, status, strict_privacy) VALUES (?, ?, 'omitted', 1)`, chatID, runID); err != nil {
+	if _, err := h.db.Exec(`INSERT INTO chat_run_audits (chat_id, run_id, status) VALUES (?, ?, 'omitted')`, chatID, runID); err != nil {
+		t.Fatal(err)
+	}
+	if report := get(http.StatusOK, workspaceID); !strings.Contains(report, "sheet_apply") {
+		t.Fatalf("omission of provider wire hid the ordinary Sheet audit: %s", report)
+	}
+	if _, err := h.db.Exec(`UPDATE chat_run_audits SET status='incomplete', strict_privacy=1 WHERE chat_id=? AND run_id=?`, chatID, runID); err != nil {
 		t.Fatal(err)
 	}
 	if report := get(http.StatusOK, workspaceID); strings.Contains(report, "sheet_apply") {
-		t.Fatalf("strict omission leaked details: %s", report)
+		t.Fatalf("strict omission leaked details before settlement: %s", report)
+	}
+	input.RequestID = "must-not-be-recorded"
+	if audit, fresh, err := beginSheetApplyAudit(t.Context(), h.db, a, input); err != nil || fresh || audit.ID != "" {
+		t.Fatalf("strict run admitted a Sheet audit: %+v %t %v", audit, fresh, err)
 	}
 	if _, err := h.db.Exec(`DELETE FROM chats WHERE id=?`, chatID); err != nil {
 		t.Fatal(err)

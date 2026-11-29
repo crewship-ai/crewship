@@ -1525,7 +1525,12 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// mints for CreateRun and journal.WithRunID, so a chat turn and a
 	// concurrent routine/webhook run of the same agent no longer share them.
 	if hasArtifactRefs {
-		req.UserMessage = attachedSheetRunPrompt(req.UserMessage, artifactRefs)
+		if len(artifactRefs) == 1 && b.orch.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter) {
+			req.GridCraftMCPRead = true
+			req.UserMessage = attachedGridCraftRunPrompt(req.UserMessage, artifactRefs[0])
+		} else {
+			req.UserMessage = attachedSheetRunPrompt(req.UserMessage, artifactRefs)
+		}
 	}
 	if documentCreation != nil {
 		req.UserMessage = documentCreationRunPrompt(content, documentCreation)
@@ -1543,6 +1548,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		"crew_slug":   info.CrewSlug,
 		"agent_slug":  info.AgentSlug,
 		"tags":        []string{"chat", info.CLIAdapter},
+	}
+	if req.GridCraftMCPRead {
+		runMeta["gridcraft_mcp_read"] = true
 	}
 	if documentCreation != nil {
 		runMeta["document_creation_intent"] = documentCreation

@@ -12,6 +12,7 @@ import {CreateSurface,CreateSurfaceBody,CreateSurfaceHeader} from "@/components/
 import {DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuSeparator,DropdownMenuTrigger} from "@/components/ui/dropdown-menu"
 import {TooltipProvider} from "@/components/ui/tooltip"
 import {HintTooltip} from "@/components/ui/hint-tooltip"
+import {STORAGE_HEADROOM_MESSAGE} from "@/lib/api-error"
 import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftAgentStart} from "./native-craft-agent-start"
 import {NativeCraftAgentTaskStatus} from "./native-craft-agent-task-status"
@@ -339,6 +340,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!dead)setPresenceNotice(notice)
    if(next!==Infinity)presenceTimer=setTimeout(paintPresence,Math.max(1,next-now))
   }
+  let streamedAgentVersion:string|undefined
+  function deliverStreamedAgentVersion(){
+   if(!streamedAgentVersion||agentHost.state().mode==='none')return
+   agentQueue.push({pageId,version:streamedAgentVersion})
+   streamedAgentVersion=undefined
+  }
   function receivePresence(event:string,value:Record<string,unknown>){
    if(event==='presence_disconnected')presence.clear()
    else {
@@ -347,7 +354,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     if(!Array.isArray(rows)||rows.length>SHEET_PRESENCE_OPERATION_LIMIT)return
     const parsed=rows.map(readSheetPresence)
     if(parsed.some(row=>!row))return
-    if(snapshot)presence.clear()
+    if(snapshot){
+     presence.clear()
+     const version=value.committed_version
+     if(validNativeVersion(version)&&version!=='0'&&(!streamedAgentVersion||BigInt(version)>BigInt(streamedAgentVersion))){
+      streamedAgentVersion=version
+      deliverStreamedAgentVersion()
+     }
+    }
     for(const row of parsed){
      if(!row)continue
      const {phase,presence:actor,kind,truncated}=row
@@ -373,6 +387,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    setSaveTrace(phase?{phase,reason:r.phase?.reason}:undefined)
    setLabel(saved?'Saved':phase==='uncertain'?'Result not confirmed':phase==='saving'?'Saving…':r.blocked?'The draft stays in this editor':r.phase?.dirty?(phase==='draft'&&r.phase.reason==='unretired'?'Saved on the server · the local copy stays in this browser for now':phase==='draft'&&r.phase.reason==='storage'?'Unsaved draft · browser storage did not respond':'Unsaved draft'):r.writable?'Ready to edit':'Read-only')
    // Anything that waited for the person's work to be saved is handled now.
+   deliverStreamedAgentVersion()
    agentQueue.settled()
   }
   // An agent's saved version of this Sheet reaches the open editor (live): replayed when the editor is clean and the version
@@ -1552,6 +1567,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      <CreateSurfaceBody>{versionHistory}</CreateSurfaceBody>
     </CreateSurface>
    : placeHistory?placeHistory(versionHistory):versionHistory)}
+  {saveTrace?.reason==='storage_headroom'&&<div role="alert" className="border-y px-3 py-2">{STORAGE_HEADROOM_MESSAGE} Your draft stays in this editor.</div>}
   {saveTrace?.reason==='document_too_large'&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>This workbook is larger than the 32 MiB a Sheet can save, so it is NOT saved on the server.</b> Your changes stay in this editor. Do not close the tab; remove data or split the workbook, or download it as a file.</p></div>}
   {/* One sentence and two actions; the detail folded, so the grid keeps its room. */}
   {conflictShown&&<div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-y px-3 py-1.5 text-sm">

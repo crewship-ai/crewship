@@ -426,7 +426,9 @@ func (a *CraftNativeSheetAgentAdapter) Inspect(ctx context.Context, p CraftNativ
 // craftUndoEncodeText marks literal strings as forced text in GridCraft input syntax.
 // Both the server and the editor replay this syntax. A string that starts with "="
 // can be either text or a formula in a formulas-mode range read, so ask the cell.
-func craftUndoEncodeText(ctx context.Context, session CraftNativeSheetSession, area nativeAgentEngineArea, read CraftNativeSheetValues) error {
+func craftUndoEncodeText(ctx context.Context, session interface {
+	GetCell(context.Context, string) (CraftNativeSheetCell, error)
+}, area nativeAgentEngineArea, read CraftNativeSheetValues) error {
 	for r, row := range read.Values {
 		for c, value := range row {
 			text, ok := value.(string)

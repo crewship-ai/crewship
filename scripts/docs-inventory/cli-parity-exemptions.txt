@@ -35,6 +35,7 @@ GET /api/v1/crews/{crewId}/issues/{identifier}     redundant with GET /api/v1/is
 
 POST /api/v1/pages/{slug}/craft/import/{id}/initialize  browser publishes the converted document held by the server; craft import retrieves it and uses the ordinary initialize command path
 GET /api/v1/pages/{slug}/craft/document/operations  editor replays the saved operations over its local draft
+GET /api/v1/pages/{slug}/craft/document/undo         the agent change card reads the saved undo result
 POST /api/v1/pages/{slug}/craft/document/undo        the edit-lease holder reverses an operation from the agent change card
 GET /api/v1/pages/{slug}/craft/document/export.xlsx editor download; the CLI reads workbook bytes through craft version
 GET /api/v1/chats/{chatId}/artifact-refs             private chat composer attachment list

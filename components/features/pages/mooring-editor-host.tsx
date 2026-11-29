@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { Button } from "@/components/ui/button"
+import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { apiFetch } from "@/lib/api-fetch"
 import { useRealtimeChannelSafe, useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
@@ -109,11 +110,13 @@ export function MooringEditorHost({ workspaceId, pageId, name, onDirtyChange }: 
         const { response, body } = await call("/commands", { method: "POST", headers: { "content-type": "application/json" }, body: writing.body })
         if (dead || controller.signal.aborted || pending !== writing) return
         if (!response.ok) {
-          if (response.status === 413 && record(body) && body.code === "artifact_storage_quota") {
-            // Nothing was saved and every confirmed revision is kept; the editor retains this draft.
+          const storageMessage = record(body) && response.status === 507 && body.code === "storage_headroom" ? STORAGE_HEADROOM_MESSAGE
+            : record(body) && response.status === 413 && body.code === "artifact_storage_quota" ? STORAGE_FULL_MESSAGE : ""
+          if (storageMessage) {
+            // The refusal keeps every confirmed revision and the editor's draft.
             pending = undefined; draft = true
-            send({ type: "rejected", seq: writing.seq, message: STORAGE_FULL_MESSAGE })
-            setError(STORAGE_FULL_MESSAGE); update(); return
+            send({ type: "rejected", seq: writing.seq, message: storageMessage })
+            setError(storageMessage); update(); return
           }
           if (response.status >= 500 || response.status === 429) throw new Error("The server has not confirmed this change. Reconnecting will retry it safely.")
           pending = undefined; draft = true

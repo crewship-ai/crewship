@@ -48,6 +48,7 @@ const (
 	CraftSheetReasonFeatureOff      = "feature_off"
 	CraftSheetReasonAgentPolicy     = "agent_policy"
 	CraftSheetReasonNotAttached     = "not_attached"
+	CraftSheetReasonAuthExpired     = "credential_expired"
 	CraftSheetReasonPreviewOnly     = "preview_only"
 	CraftSheetReasonHolderHuman     = "holder_human"
 	CraftSheetReasonProposal        = "proposal_required"
@@ -66,6 +67,8 @@ const (
 )
 
 var craftSheetReasonText = map[string]string{
+	CraftSheetReasonAuthExpired:  "The sign-in that authorized this run expired. Ask the person to send a new message after renewing their sign-in.",
+	artifactStorageHeadroomCode:  "The server doesn't have enough space to save. Nothing was changed.",
 	CraftSheetReasonPreviewOnly:  "This Sheet is read-only for now.",
 	CraftSheetReasonNotUndoable:  "The Sheet change could not be made undoable, so nothing was changed. Try a smaller range or leave those cells unchanged.",
 	CraftSheetReasonFeatureOff:   "Agent access to Sheets is not turned on for this workspace.",
@@ -254,6 +257,11 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 			e.chat.rememberApply(input, receipt)
 			w.Header().Set("X-Crewship-Sheet-Audit-ID", audit.ID)
 			writeJSON(w, http.StatusOK, saved)
+			return
+		case audit.ID == "":
+			// Strict runs have no Sheet audit domain events.
+		default:
+			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "audit_pending")
 			return
 		}
 	}
@@ -496,6 +504,8 @@ func craftNativeChatReason(status int, body []byte, input craftNativeAgentToolRe
 		return CraftSheetReasonStale
 	case status == http.StatusUnprocessableEntity && answer.Reason == CraftSheetReasonFidelityLoss:
 		return CraftSheetReasonFidelityLoss
+	case status == http.StatusInsufficientStorage && answer.Code == artifactStorageHeadroomCode:
+		return artifactStorageHeadroomCode
 	case status == http.StatusRequestEntityTooLarge:
 		return CraftSheetReasonTooLarge
 	case status == http.StatusBadRequest && (answer.Reason == CraftSheetReasonFormula || parsed && nativeAgentFormulaLike(input.Commands)):
@@ -850,6 +860,10 @@ const craftNativeChatPrewarmEvery = 10 * time.Minute
 func (m *craftNativeAgentManager) prewarmChatRun(w http.ResponseWriter, bound *http.Request, e *craftNativeAgentEntry) {
 	if err := m.toolAuthority(bound.Context(), e); err != nil {
 		replyChatSheetRefusal(w, 403, CraftSheetReasonNotAttached)
+		return
+	}
+	if m.chatRunUsesHostedGridCraft(bound.Context(), e) {
+		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
 	}
 	if !e.chat.prewarmed.CompareAndSwap(false, true) || !m.reservePrewarm(e.chat.authority.ChatID) {

@@ -27,6 +27,17 @@ type sheetSessions struct {
 }
 
 func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
+	return s.managerMode(profile, false)
+}
+
+func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
+	if profile.Application != "gridcraft" || profile.CLISHA256 != hostedGridCraftEngineSHA256 || !profile.Workbook {
+		return nil
+	}
+	return s.managerMode(profile, true)
+}
+
+func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, hosted bool) *craftsession.Manager {
 	if profile.CLISHA256 == "" {
 		return nil
 	}
@@ -36,6 +47,11 @@ func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craft
 	// path; an installed package carries it as verified bytes, written once to
 	// a private file for the workers (as the import does).
 	key := profile.CLISHA256
+	maxSessions := sheetSessionLimit
+	if hosted {
+		key = "hosted:" + key
+		maxSessions = 1 // experimental use, separate from legacy editor work
+	}
 	if s.managers == nil {
 		s.managers = map[string]*craftsession.Manager{}
 	}
@@ -68,7 +84,8 @@ func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craft
 		// serialises) and the server has no cap on resident memory: two sessions
 		// at once. A running operation is never evicted; a third Sheet is told
 		// the engine is busy.
-		MaxSessions: sheetSessionLimit,
+		MaxSessions:     maxSessions,
+		HostedGridcraft: hosted,
 		// Formulas stay off until the owner enables them: the policy is the
 		// same rule the command validation applies, a second line of defence.
 		InputPolicy: craftsession.InputPolicy(goapi.CraftNativeAgentInputPolicy(false)),

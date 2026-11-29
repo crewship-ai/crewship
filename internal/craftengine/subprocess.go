@@ -29,6 +29,8 @@ type WorkerSpec struct {
 	SHA256      string
 	// Dir is the one directory the engine sees.
 	Dir string
+	// ReadOnlyDir prevents writes to the WASI working directory.
+	ReadOnlyDir bool
 	// MemoryMiB caps the guest's linear memory (default 1024, max 4096).
 	MemoryMiB int
 	// MaxLineBytes caps one response line from the engine (default 16 MiB).
@@ -77,6 +79,9 @@ func StartWorker(spec WorkerSpec) (*Worker, error) {
 	}
 	args := append([]string{}, spec.Args...)
 	args = append(args, "--app", spec.Application, "--module", spec.ModulePath, "--sha", spec.SHA256, "--dir", spec.Dir)
+	if spec.ReadOnlyDir {
+		args = append(args, "--read-only-dir")
+	}
 	args = append(args, workerCacheArgs(spec.SHA256, spec.ModulePath)...)
 	if spec.MemoryMiB > 0 {
 		args = append(args, "--mem", strconv.Itoa(spec.MemoryMiB))

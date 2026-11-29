@@ -8,12 +8,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -96,6 +98,15 @@ func (rig *workbookRig) undoAt(operation, generation string) *httptest.ResponseR
 	return w
 }
 
+func craftUndoReceiptCall(d *craftNativeDocumentsHTTP, ctx context.Context, slug, operation string) *httptest.ResponseRecorder {
+	query := url.Values{"workspace_id": {WorkspaceIDFromContext(ctx)}, "operation_id": {operation}}
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/"+slug+"/craft/document/undo?"+query.Encode(), nil).WithContext(ctx)
+	r.SetPathValue("slug", slug)
+	w := httptest.NewRecorder()
+	d.readUndoReceipt(w, r)
+	return w
+}
+
 // Undo of an agent change: the person's editor (holding the lease) asks with the operation ID;
 // the server reads the agent's ranges in the head, puts back the untouched cells through the
 // engine and saves that as the person's new version. A repeat answers the same version.
@@ -135,6 +146,10 @@ func TestUndoOfAnAgentChangeIsANewVersionOfThePerson(t *testing.T) {
 			return undone, nil
 		},
 	}}
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	if before := craftUndoReceiptCall(rig.d, rig.ctx, "native-page", "run-1:r1"); before.Code != 404 {
+		t.Fatalf("receipt before undo: %d %s", before.Code, before.Body)
+	}
 	w := rig.undo("run-1:r1")
 	if w.Code != 201 || !strings.Contains(w.Body.String(), `"version":"3"`) || !strings.Contains(w.Body.String(), `"skipped":0`) {
 		t.Fatalf("undo %d %s", w.Code, w.Body)
@@ -149,11 +164,93 @@ func TestUndoOfAnAgentChangeIsANewVersionOfThePerson(t *testing.T) {
 	if err := rig.db.QueryRow(`SELECT json_extract(metadata,'$.source') FROM audit_logs WHERE action='artifact.sheet_saved' ORDER BY created_at DESC, id DESC LIMIT 1`).Scan(&source); err != nil || source != "undo" {
 		t.Fatalf("audit source %q %v", source, err)
 	}
-	if again := rig.undo("run-1:r1"); again.Code != 200 || !strings.Contains(again.Body.String(), `"version":"3"`) || len(applied) != 1 {
+	if again := rig.undo("run-1:r1"); again.Code != 200 || again.Body.String() != w.Body.String() || len(applied) != 1 {
 		t.Fatalf("repeat %d %s", again.Code, again.Body)
 	}
 	if missing := rig.undo("run-1:nope"); missing.Code != 404 {
 		t.Fatalf("unknown operation %d %s", missing.Code, missing.Body)
+	}
+	if release := craftNativeLeaseCall(rig.d.human, rig.ctx, rig.token, "native-page", "release", `{"generation":"1"}`); release.Code != 200 {
+		t.Fatalf("release: %d %s", release.Code, release.Body)
+	}
+	if unauthenticated := craftUndoReceiptCall(rig.d, context.WithValue(t.Context(), ctxWorkspaceID, rig.ws), "native-page", "run-1:r1"); unauthenticated.Code != 403 {
+		t.Fatalf("receipt without authentication: %d %s", unauthenticated.Code, unauthenticated.Body)
+	}
+	if read := craftUndoReceiptCall(rig.d, rig.ctx, "native-page", "run-1:r1"); read.Code != 200 || read.Body.String() != w.Body.String() || read.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("receipt without lease: %d %s", read.Code, read.Body)
+	}
+	if invalid := craftUndoReceiptCall(rig.d, rig.ctx, "native-page", ""); invalid.Code != 400 {
+		t.Fatalf("receipt without operation: %d %s", invalid.Code, invalid.Body)
+	}
+	if doc := workbookRead(t, rig.read(nil)); doc.Version != "3" || len(applied) != 1 {
+		t.Fatalf("reads and retries changed the workbook: head %s, applied %d times", doc.Version, len(applied))
+	}
+	craftNativeEnableVersionHistory(t, rig.db, false)
+	if read := craftUndoReceiptCall(rig.d, rig.ctx, "native-page", "run-1:r1"); read.Code != 200 || read.Body.String() != w.Body.String() {
+		t.Fatalf("receipt with history disabled: %d %s", read.Code, read.Body)
+	}
+}
+
+func TestUndoReceiptUsesCurrentPrivateReadWithoutAdmission(t *testing.T) {
+	rig := workbookDocumentsFixture(t)
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	owner := UserFromContext(rig.ctx).ID
+	const operation = "run-exact:r1"
+	mustExec(t, rig.db, `INSERT INTO craft_version_undos(workspace_id,page_id,operation_id,version,restored,skipped,created_at) VALUES(?,'native-page',?,2,3,1,datetime('now'))`, rig.ws, operation)
+	fixture := &pagesTransferRig{db: rig.db, wsID: rig.ws, userID: owner}
+	fixture.seedPage(t, "other-sheet", "other-sheet", "Other Sheet", owner, "")
+	mustExec(t, rig.db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle)
+ SELECT 'other-sheet',workspace_id,application_id,engine_revision,engine_sha256,editor_bundle
+ FROM craft_native_documents WHERE page_id='native-page'`)
+	shared := craftNativeVersionsUser(t, fixture, "receipt-shared", "Shared", true, "read")
+	bearer := mintIngressScopedToken(t, rig.db, owner, "undo-receipt", "pages:read")
+	user := &AuthUser{ID: owner, TokenID: "clt-ingress-scoped-undo-receipt"}
+	source, err := captureOriginalHumanCredential(t.Context(), rig.db, user, AuthKindCLIToken, bearer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.OriginalCredential = source
+	readOnly := auth.WithOriginalCredential(context.WithValue(context.WithValue(context.WithValue(t.Context(), ctxUser, user), ctxAuthKind, AuthKindCLIToken), ctxWorkspaceID, rig.ws), *source)
+	if _, err = validateOriginalHumanCredential(readOnly, rig.db, *source, "pages:write"); err == nil {
+		t.Fatal("fixture token unexpectedly has write scope")
+	}
+	manager := rig.d.human
+	sessions := len(manager.sessionsByID)
+	for i := 0; i < 4; i++ {
+		read := craftUndoReceiptCall(rig.d, readOnly, "native-page", operation)
+		var receipt craftUndoReceipt
+		if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &receipt) != nil ||
+			receipt != (craftUndoReceipt{Version: "2", Restored: 3, Skipped: 1}) {
+			t.Fatalf("privileged read-only token: %d %s", read.Code, read.Body)
+		}
+	}
+	if len(manager.sessionsByID) != sessions || len(manager.sessionsByHash) != sessions {
+		t.Fatal("reading Undo receipts allocated an editor admission")
+	}
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		slug   string
+		status int
+	}{
+		{"shared reader", shared, "native-page", 403},
+		{"other workspace", context.WithValue(readOnly, ctxWorkspaceID, "other-workspace"), "native-page", 403},
+		{"different authorized Sheet", readOnly, "other-sheet", 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := craftUndoReceiptCall(rig.d, tc.ctx, tc.slug, operation)
+			if got.Code != tc.status || strings.Contains(got.Body.String(), `"restored"`) {
+				t.Fatalf("receipt crossed scope: %d %s", got.Code, got.Body)
+			}
+		})
+	}
+	mustExec(t, rig.db, `UPDATE cli_tokens SET revoked_at=datetime('now') WHERE id=?`, user.TokenID)
+	if revoked := craftUndoReceiptCall(rig.d, readOnly, "native-page", operation); revoked.Code != 403 {
+		t.Fatalf("revoked token read the receipt: %d %s", revoked.Code, revoked.Body)
+	}
+	var head int64
+	if err := rig.db.QueryRow(`SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id='native-page'`, rig.ws).Scan(&head); err != nil || head != 1 {
+		t.Fatalf("receipt requests changed the head: %d (%v)", head, err)
 	}
 }
 

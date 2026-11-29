@@ -519,6 +519,11 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	canonical, _ := json.Marshal(input)
 	fingerprint := sha256.Sum256(canonical)
 	base, _ := craftNativeVersion(input.BaseVersion)
+	apply, inspect := m.config.AgentApply, m.config.AgentInspect
+	hosted, strictBase := ctx.Value(gridCraftMCPWriteKey{}).(gridCraftMCPWriteEngine)
+	if strictBase {
+		apply, inspect = hosted.apply, hosted.inspect
+	}
 	if prior := e.tool.requests[input.RequestID]; prior != nil {
 		if prior.input != fingerprint {
 			return zero, artifacts.ErrVersionConflict
@@ -579,13 +584,16 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	if len(e.tool.requests) >= maxNativeAgentChangeRequests {
 		return zero, errNativeAgentChangeRequestLimit
 	}
-	// Only a fresh publication is a direct write: the publishing transaction
-	// re-checks the Q16 mandate (authorize). Reconciliation above writes
-	// nothing and runs without the marker.
-	ctx = context.WithValue(ctx, craftNativeAgentDirectWriteKey{}, true)
+	if !strictBase {
+		// The legacy path also checks the direct mandate at reservation.
+		ctx = context.WithValue(ctx, craftNativeAgentDirectWriteKey{}, true)
+	}
 	state, err := store.Read(ctx, e.grant.Scope)
 	if err != nil {
 		return zero, err
+	}
+	if strictBase && state.LatestVersion != base {
+		return zero, artifacts.ErrVersionConflict
 	}
 	if e.chat != nil {
 		consented := e.chat.consentBase()
@@ -596,7 +604,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		if moved || base > state.LatestVersion {
 			return zero, errCraftNativeConsentStale
 		}
-		if store.Workbook() && base >= consented {
+		if !strictBase && store.Workbook() && base >= consented {
 			// The authorized intervening writes are human edits from this
 			// chat. Run the original cell operations on the current head and
 			// capture the inverse from that same head.
@@ -623,6 +631,10 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	active := renewal
 	done := make(chan struct{})
 	finish := beginBackgroundWork()
+	renew := m.human.leases.RenewAgent
+	if strictBase {
+		renew = m.human.leases.Renew
+	}
 	go func() {
 		defer close(done)
 		defer finish()
@@ -633,7 +645,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 			case <-renewal.Done():
 				return
 			case <-ticker.C:
-				if _, err := m.human.leases.RenewAgent(renewal, attempt.lease); err != nil {
+				if _, err := renew(renewal, attempt.lease); err != nil {
 					cancel()
 					return
 				}
@@ -693,7 +705,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 				}
 			}
 		} else {
-			inverse, complete = craftUndoCapture(active, m.config.AgentInspect, profile, native, ops)
+			inverse, complete = craftUndoCapture(active, inspect, profile, native, ops)
 		}
 		if !complete || !craftVersionOpsFit(ops, inverse) || record == nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
@@ -703,7 +715,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}
 	candidate := native
 	if len(commands) > 0 {
-		candidate, err = m.config.AgentApply(active, profile, native, commands)
+		candidate, err = apply(active, profile, native, commands)
 		if err != nil {
 			if errors.Is(err, ErrCraftNativeSheetBusy) {
 				// Nothing ran: the same request ID stays retryable.
@@ -724,6 +736,10 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 			return zero, err
 		}
 	}
+	if strictBase {
+		summary := nativeAgentChangeSummary(commands)
+		attempt.replacementSummary = &summary
+	}
 	sum := sha256.Sum256(candidate)
 	attempt.hash = "sha256:" + hex.EncodeToString(sum[:])
 	attempt.attempted = true
@@ -735,13 +751,21 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		noOpRecord = audit.record(e, store, input, attempt, store.Workbook() && craftWorkbookSigned(native))
 		record = appendSheetApplyRecord(record, noOpRecord)
 	}
-	receipt, err := store.SaveAttemptWithUnchangedRecord(active, attempt.lease, base, attempt.revision, attempt.hash, candidate, "", record, noOpRecord)
+	// Re-check the Q16 mandate in the transaction that can publish a version.
+	publishing := context.WithValue(active, craftNativeAgentDirectWriteKey{}, true)
+	receipt, err := store.SaveAttemptWithUnchangedRecord(publishing, attempt.lease, base, attempt.revision, attempt.hash, candidate, "", record, noOpRecord)
 	if errors.Is(err, artifacts.ErrVersionConflict) && store.Workbook() && e.chat != nil {
+		if strictBase {
+			forgetNativeAgentAttempt(e, input.RequestID, attempt)
+			return zero, err
+		}
 		forgetNativeAgentAttempt(e, input.RequestID, attempt)
 		return zero, errCraftRealtimeAgentMoved
 	}
 	if err != nil {
-		e.tool.uncertain = !knownNativeAgentRefusal(err)
+		var refusal craftNativeChatRefusal
+		known := knownNativeAgentRefusal(err) || strictBase && (errors.Is(err, errSheetApplyAuditClaimExpired) || errors.As(err, &refusal))
+		e.tool.uncertain = !known
 		if e.tool.uncertain {
 			e.tool.uncertainAttempt = attempt
 		}

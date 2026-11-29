@@ -1852,16 +1852,17 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		var ipcCfg *SidecarIPCConfig
 		if ipcBaseURL != "" {
 			ipcCfg = &SidecarIPCConfig{
-				GridCraftEnabled:  o.gridCraftEnabled,
-				CraftSheetEnabled: o.craftSheetEnabled,
-				BaseURL:           ipcBaseURL,
-				Token:             internalAPIToken,
-				AgentID:           req.AgentID,
-				AgentSlug:         req.AgentSlug,
-				CrewID:            req.CrewID,
-				WorkspaceID:       req.WorkspaceID,
-				ChatID:            req.ChatID,
-				ContainerID:       req.ContainerID,
+				GridCraftEnabled:    o.gridCraftEnabled,
+				CraftSheetEnabled:   o.craftSheetEnabled,
+				GridCraftMCPEnabled: o.gridCraftMCPPilot != nil,
+				BaseURL:             ipcBaseURL,
+				Token:               internalAPIToken,
+				AgentID:             req.AgentID,
+				AgentSlug:           req.AgentSlug,
+				CrewID:              req.CrewID,
+				WorkspaceID:         req.WorkspaceID,
+				ChatID:              req.ChatID,
+				ContainerID:         req.ContainerID,
 				// #812: the boot agent's own per-agent token. req.CrewMembers
 				// excludes self, so the boot agent's identity would otherwise be
 				// missing from the sidecar's token→identity roster.
@@ -2231,7 +2232,8 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// under "mcp" key, Cursor .cursor/mcp.json, Droid .factory/mcp.json).
 	// Adapters that don't support MCP (currently none after the multi-CLI
 	// wave; unknownAdapter only) make this a no-op.
-	hasMCP := req.CrewMCPConfigJSON != "" || req.AgentMCPConfigJSON != "" || len(req.MCPServers) > 0
+	req.GridCraftMCPRead = req.GridCraftMCPRead && o.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter)
+	hasMCP := req.GridCraftMCPRead || req.CrewMCPConfigJSON != "" || req.AgentMCPConfigJSON != "" || len(req.MCPServers) > 0
 	mcpAdapter := getAdapter(req.CLIAdapter)
 	if mcpAdapter.SupportsMCP() {
 		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {

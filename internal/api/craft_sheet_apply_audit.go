@@ -13,16 +13,21 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 var errSheetApplyAuditRequestConflict = errors.New("sheet apply request id has a different input")
+var errSheetApplyAuditClaimExpired = errors.New("native Sheet apply claim expired")
+var errSheetApplyAuditClaimBusy = errors.New("native Sheet apply claim pending")
+var errSheetApplyAuditLimit = errors.New("Sheet apply audit limit reached")
 
 type sheetApplyAuditKey struct{}
 
 type sheetApplyAudit struct {
 	receipt    []byte
+	deadline   int64
 	ID         string                      `json:"id"`
 	State      string                      `json:"state"`
 	Reason     string                      `json:"reason,omitempty"`
@@ -42,26 +47,33 @@ func beginSheetApplyAudit(ctx context.Context, db *sql.DB, a *artifactRunAuthori
 	id := generateCUID()
 	err := db.QueryRowContext(ctx, `INSERT INTO chat_sheet_apply_audits (id, chat_id, run_id, request_id, request_digest)
 		SELECT ?, ?, ?, ?, ? WHERE
-			(SELECT COUNT(*) FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=?) < 256
+			(EXISTS (SELECT 1 FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=? AND request_id=?)
+			OR (SELECT COUNT(*) FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=?) < 256)
 		ON CONFLICT (chat_id, run_id, request_id) DO UPDATE
 		SET state='pending', reason=NULL, parts=NULL WHERE state='retryable' AND request_digest=excluded.request_digest
-		RETURNING id, state`, id, a.ChatID, a.RunID, input.RequestID, digest[:], a.ChatID, a.RunID).Scan(&audit.ID, &audit.State)
+		RETURNING id, state`, id, a.ChatID, a.RunID, input.RequestID, digest[:], a.ChatID, a.RunID, input.RequestID, a.ChatID, a.RunID).Scan(&audit.ID, &audit.State)
 	if err != sql.ErrNoRows {
 		return audit, err == nil, err
 	}
 
+	audit, err = loadSheetApplyAudit(ctx, db, a, input.RequestID, digest)
+	return audit, false, err
+}
+
+func loadSheetApplyAudit(ctx context.Context, q craftapps.Querier, a *artifactRunAuthority, requestID string, digest [32]byte) (sheetApplyAudit, error) {
+	var audit sheetApplyAudit
 	var storedDigest, storedParts []byte
-	err = db.QueryRowContext(ctx, `SELECT id, state, COALESCE(reason, ''), parts, receipt, request_digest
+	err := q.QueryRowContext(ctx, `SELECT id, state, COALESCE(reason, ''), parts, receipt, request_digest, COALESCE(claim_until,0)
 		FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=? AND request_id=?`,
-		a.ChatID, a.RunID, input.RequestID).Scan(&audit.ID, &audit.State, &audit.Reason, &storedParts, &audit.receipt, &storedDigest)
+		a.ChatID, a.RunID, requestID).Scan(&audit.ID, &audit.State, &audit.Reason, &storedParts, &audit.receipt, &storedDigest, &audit.deadline)
 	if err == nil && !bytes.Equal(storedDigest, digest[:]) {
-		return audit, false, errSheetApplyAuditRequestConflict
+		return audit, errSheetApplyAuditRequestConflict
 	}
 	if err != nil {
-		return audit, false, err
+		return audit, err
 	}
 	audit.Parts, err = decodeSheetApplyParts(storedParts)
-	return audit, false, err
+	return audit, err
 }
 
 type sheetApplyAuditScanner interface{ Scan(...any) error }
@@ -119,7 +131,8 @@ func (a sheetApplyAudit) send(ctx context.Context, db *sql.DB, w http.ResponseWr
 		state = "pending"
 	} else if captured.status == http.StatusUnprocessableEntity && reply.Reason == CraftSheetReasonFidelityLoss {
 		state = "refused"
-	} else if captured.status >= 500 && reply.Reason != CraftSheetReasonBusy {
+	} else if captured.status >= 500 && reply.Reason != CraftSheetReasonBusy &&
+		!(captured.status == http.StatusInsufficientStorage && reply.Reason == artifactStorageHeadroomCode) {
 		state = "pending"
 	}
 	reason := reply.Reason
@@ -197,17 +210,27 @@ func (a sheetApplyAudit) record(e *craftNativeAgentEntry, store *mooring.NativeS
 		if err != nil {
 			return err
 		}
-		updated, err := tx.ExecContext(ctx, `UPDATE chat_sheet_apply_audits SET state='saved', reason=NULL, parts=NULL, receipt=?
-			WHERE id=? AND state='pending'`, body, a.ID)
-		if err != nil {
-			return err
-		}
-		count, err := updated.RowsAffected()
-		if err != nil || count != 1 {
-			return errors.New("durable Sheet apply receipt could not be stored")
-		}
+		return a.saveReceipt(ctx, tx, body)
+	}
+}
+
+func (a sheetApplyAudit) saveReceipt(ctx context.Context, tx *sql.Tx, body []byte) error {
+	updated, err := tx.ExecContext(ctx, `UPDATE chat_sheet_apply_audits SET state='saved', reason=NULL, parts=NULL, receipt=?
+		WHERE id=? AND state='pending' AND (claim_until IS NULL OR claim_until > unixepoch())`, body, a.ID)
+	if err != nil {
+		return err
+	}
+	count, err := updated.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 1 {
 		return nil
 	}
+	if a.deadline > 0 {
+		return errSheetApplyAuditClaimExpired
+	}
+	return errors.New("durable Sheet apply receipt could not be stored")
 }
 
 func appendSheetApplyRecord(first, second mooring.NativeRecord) mooring.NativeRecord {

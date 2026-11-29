@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -26,6 +27,8 @@ type Launcher func(ctx context.Context, dir string, engineArgs []string) (*craft
 // Config bounds a Manager.
 type Config struct {
 	Launch Launcher
+	// HostedGridcraft selects the restricted GridCraft workbook RPC profile.
+	HostedGridcraft bool
 	// TempRoot holds one private directory per open document ("" uses the system temp directory).
 	TempRoot string
 	// MaxSessions caps open documents at once (default 2). A document held
@@ -50,9 +53,10 @@ type Config struct {
 
 // Manager keeps at most MaxSessions documents open, one session per key.
 type Manager struct {
-	cfg  Config
-	mu   sync.Mutex
-	open map[string]*entry
+	cfg        Config
+	hostedGate sync.RWMutex
+	mu         sync.Mutex
+	open       map[string]*entry
 	// computed holds the SHA-256 of documents this manager's engine wrote with every value
 	// recalculated (oldest first, at most maxComputed); only those open with saved values.
 	computed []([32]byte)
@@ -119,13 +123,24 @@ func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, 
 				}
 			}
 		}
-		if len(m.open) >= m.cfg.MaxSessions && !m.evictOneLocked() {
-			m.mu.Unlock()
-			return nil, nil, ErrBusy
+		var evicted *Session
+		if len(m.open) >= m.cfg.MaxSessions {
+			evicted = m.evictOneLocked()
+			if evicted == nil {
+				m.mu.Unlock()
+				return nil, nil, ErrBusy
+			}
 		}
 		e = &entry{key: key, ready: make(chan struct{}), refs: 1}
 		m.open[key] = e
 		m.mu.Unlock()
+		if evicted != nil {
+			if m.cfg.HostedGridcraft {
+				evicted.Close()
+			} else {
+				go evicted.Close()
+			}
+		}
 
 		sess, openErr := m.openSession(ctx, key, load)
 		m.mu.Lock()
@@ -153,8 +168,8 @@ func (m *Manager) releaser(e *entry) func() {
 	}
 }
 
-// evictOneLocked closes the least recently used session nobody holds.
-func (m *Manager) evictOneLocked() bool {
+// evictOneLocked removes the least recently used session nobody holds.
+func (m *Manager) evictOneLocked() *Session {
 	var victim *entry
 	for _, e := range m.open {
 		select {
@@ -170,11 +185,10 @@ func (m *Manager) evictOneLocked() bool {
 		}
 	}
 	if victim == nil {
-		return false
+		return nil
 	}
 	delete(m.open, victim.key)
-	go victim.sess.Close()
-	return true
+	return victim.sess
 }
 
 func (m *Manager) openSession(ctx context.Context, key string, load func() ([]byte, error)) (*Session, error) {
@@ -196,6 +210,10 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	if f, ferr := mooring.DetectWorkbook(doc); ferr == nil && (f == "xlsx" || f == "xlsm") {
 		format, name = f, "doc."+f
 	}
+	if m.cfg.HostedGridcraft && format == "" {
+		cleanup()
+		return nil, ErrRefused
+	}
 	if err = os.WriteFile(filepath.Join(dir, name), doc, 0o600); err != nil {
 		cleanup()
 		return nil, err
@@ -203,6 +221,9 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	ctx, cancel := context.WithTimeout(ctx, m.cfg.OpenTimeout)
 	defer cancel()
 	args := []string{"mcp", "--in", craftengine.GuestRoot + "/" + name}
+	if m.cfg.HostedGridcraft {
+		args = append(args, "--crewship-hosted")
+	}
 	saved := format == "" && m.cfg.OpenSavedValues && m.isComputed(doc)
 	if saved {
 		args = append(args, "--saved-values")
@@ -224,12 +245,25 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 		cleanup()
 		return nil, ErrLost
 	}
+	if m.cfg.HostedGridcraft {
+		var info struct {
+			Profile string `json:"profile"`
+		}
+		raw, callErr := w.Call(ctx, "crewship.info", map[string]any{})
+		if callErr != nil || json.Unmarshal(raw, &info) != nil || info.Profile != HostedGridcraftProfile {
+			w.Kill()
+			_ = w.Close()
+			cleanup()
+			return nil, ErrLost
+		}
+	}
 	var sess *Session
 	sess = newSession(w, func() {
 		cleanup()
 		m.forget(sess.Key())
 	}, m.cfg.InputPolicy, m.snap)
 	sess.format = format
+	sess.hosted = m.cfg.HostedGridcraft
 	if format == "" {
 		sess.computed = m.Computed
 	}
@@ -281,6 +315,9 @@ func (m *Manager) reap() {
 		case <-m.stop:
 			return
 		case <-tick.C:
+			if m.cfg.HostedGridcraft && !m.hostedGate.TryRLock() {
+				continue
+			}
 			m.mu.Lock()
 			var idle []*Session
 			for k, e := range m.open {
@@ -297,6 +334,9 @@ func (m *Manager) reap() {
 			m.mu.Unlock()
 			for _, s := range idle {
 				s.Close()
+			}
+			if m.cfg.HostedGridcraft {
+				m.hostedGate.RUnlock()
 			}
 		}
 	}

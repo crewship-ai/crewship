@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"net/http"
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -20,6 +22,10 @@ type CraftNativeHTTPConfig struct {
 	AgentsEnabled            bool
 	AgentApply               CraftNativeAgentApply
 	AgentInspect             CraftNativeAgentInspect
+	// GridCraftMCPReader opens a qualified hosted worker by trusted document profile.
+	GridCraftMCPReader     func(CraftNativeDocumentProfile) *craftsession.Manager
+	GridCraftMCPPilot      func(context.Context, string, string) bool
+	GridCraftMCPWritePilot func(context.Context, *sql.Tx, string, string) bool
 	// SheetComputed records a Sheet document the server's own engine wrote
 	// with every value recalculated (a finished import), so the engine session
 	// that later opens exactly those bytes keeps their values. Nil does nothing.
@@ -156,13 +162,13 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/lease/request-handoff", roleSelf, m.requestHandoff)
 	// openapi: responses 200,400,401,403,409,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/lease/handoff", roleSelf, m.handoff)
-	// openapi: responses 201,400,401,403,409,413,422,503
+	// openapi: responses 201,400,401,403,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/initialize", roleSelf, d.initialize)
 	// openapi: responses 202,400,401,403,404,409,413,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/import", roleSelf, d.importStart)
 	// openapi: responses 200,401,403,404,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/import/{id}", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.importStatus)))))
-	// openapi: responses 201,401,403,404,409,413,422,503
+	// openapi: responses 201,401,403,404,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/import/{id}/initialize", roleSelf, d.importInitialize)
 	// openapi: responses 200,401,403,404,409,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/import/{id}/document", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.importDocument)))))
@@ -172,7 +178,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, d.shareSnapshot)
 	// openapi: responses 200,401,403,409,422,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.readSnapshot)))))
-	// openapi: responses 200,401,403,409,413,422,500,503
+	// openapi: responses 200,401,403,409,413,422,500,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/migrate-workbook", roleSelf, d.migrateWorkbook)
 	// openapi: responses 200,401,403,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/original-workbook", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.downloadLegacyWorkbook)))))
@@ -180,8 +186,10 @@ func (r *Router) registerCraftNativeRoutes() {
 	// the document read; the craft_version_history workspace flag keeps it off.
 	// openapi: responses 200,401,403,404,409,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/versions", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.listVersions)))))
-	// openapi: responses 200,201,400,401,403,404,409,413,422,503
+	// openapi: responses 200,201,400,401,403,404,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/undo", roleSelf, d.undoOperation)
+	// openapi: query operation_id:string!; responses 200,400,401,403,404,409,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/undo", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.readUndoReceipt)))))
 	// openapi: responses 200,400,401,403,404,409,413,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/operations", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.listOperations)))))
 	// One historical version's bytes, read-only, same authority, audit and flag.
@@ -190,11 +198,11 @@ func (r *Router) registerCraftNativeRoutes() {
 	// The Sheet as an xlsx download: the document read's authority, audited (craft_native_export.go).
 	// openapi: responses 200,400,401,403,404,409,413,422,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/export.xlsx", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.exportXLSX)))))
-	// openapi: responses 200,400,401,403,409,413,422,503
+	// openapi: responses 200,400,401,403,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/save", roleSelf, d.saveSnapshot)
-	// openapi: responses 200,400,401,403,409,413,422,503
+	// openapi: responses 200,400,401,403,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/import", roleSelf, d.importSnapshot)
-	// openapi: responses 200,400,401,403,409,413,422,503
+	// openapi: responses 200,400,401,403,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/restore", roleSelf, d.restoreSnapshot)
 	// openapi: responses 200,400,401,403,409,410,422,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/reconcile", roleSelf, d.reconcileSnapshot)
@@ -203,7 +211,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/proposals", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.listProposals)))))
 	// openapi: responses 200,401,403,404,409,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/proposals/{proposalID}", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.proposalDocument)))))
-	// openapi: responses 200,400,401,403,404,409,413,422,503
+	// openapi: responses 200,400,401,403,404,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/proposals/{proposalID}/accept", roleSelf, d.acceptProposal)
 	// openapi: responses 200,400,401,403,404,409,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/proposals/{proposalID}/reject", roleSelf, d.rejectProposal)

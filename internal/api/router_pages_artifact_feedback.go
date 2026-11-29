@@ -11,7 +11,7 @@ func (r *Router) registerArtifactProjectFeedbackRoutes() {
 	r.mux.Handle("GET /api/v1/pages/{slug}/artifact/comments", authed(wsCtx(http.HandlerFunc(p.GetArtifactProjectComments))))
 	// Each mutation rechecks live credentials and Page ownership inside the
 	// existing writer fence; workspace membership alone grants no write.
-	// openapi: responses 200,400,401,403,404,409,413,500
+	// openapi: responses 200,400,401,403,404,409,413,500,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/artifact/restore", roleInline, p.RestoreArtifactProject)
 	// openapi: responses 200,400,401,403,404,409,413,500
 	r.authedMut("POST", "/api/v1/pages/{slug}/artifact/share", roleInline, p.ShareArtifactProject)

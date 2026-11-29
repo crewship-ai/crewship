@@ -160,6 +160,7 @@ type scenarioResolver struct {
 	internal         *InternalHandler
 	source           *auth.OriginalCredential
 	runID, messageID string
+	cliAdapter       string
 	admitErr         error
 	admitted         chan struct{}
 }
@@ -174,7 +175,7 @@ func (r *scenarioResolver) ResolveHumanChat(ctx context.Context, user, chat stri
 	if err != nil || receipt == nil {
 		return nil, fmt.Errorf("receipt %v: %w", receipt, err)
 	}
-	return &chatbridge.ChatInfo{HumanAuthority: receipt, AgentID: r.f.a.AgentID, AgentSlug: "principal-agent", CrewID: r.f.a.CrewID, CrewSlug: "principal-crew", WorkspaceID: r.f.a.WorkspaceID, Visibility: "private"}, nil
+	return &chatbridge.ChatInfo{HumanAuthority: receipt, AgentID: r.f.a.AgentID, AgentSlug: "principal-agent", CrewID: r.f.a.CrewID, CrewSlug: "principal-crew", WorkspaceID: r.f.a.WorkspaceID, CLIAdapter: r.cliAdapter, Visibility: "private"}, nil
 }
 
 func (r *scenarioResolver) CreateRun(ctx context.Context, runID, agentID, chatID, workspaceID, trigger string, metadata map[string]any) error {

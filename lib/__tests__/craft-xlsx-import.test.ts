@@ -50,6 +50,14 @@ describe("importXlsx", () => {
     await expect(importXlsx({ workspaceId: "ws", page: "p", file })).rejects.toMatchObject({ code })
   })
 
+  it("keeps a disk-space refusal distinct from the file size limit", async () => {
+    apiFetch.mockResolvedValueOnce(json(507, { code: "storage_headroom" }))
+    await expect(importXlsx({ workspaceId: "ws", page: "p", file })).rejects.toMatchObject({
+      code: "storage_headroom",
+      message: "The server doesn't have enough space to save. Nothing was changed.",
+    })
+  })
+
   it("never sends an empty or oversized file", async () => {
     await expect(importXlsx({ workspaceId: "ws", page: "p", file: new Blob([]) })).rejects.toMatchObject({ code: "too_large" })
     const big = { size: XLSX_IMPORT_LIMIT + 1 } as Blob

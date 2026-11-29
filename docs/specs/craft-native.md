@@ -140,6 +140,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
 | GET | `/api/v1/pages/{slug}/craft/document/operations?from=` | Craft admission and private read of a workbook Sheet. | Versions after `from` through the head, and replayable operations where available, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, the current edit lease or writable chat admission generation in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
+| GET | `/api/v1/pages/{slug}/craft/document/undo?operation_id=` | Current human credential and private workbook history read. Available with version history disabled. | Saved receipt for this operation with version and restored and skipped cell counts, 200. A missing receipt is 404. |
 | GET | `/api/v1/pages/{slug}/craft/document/export.xlsx` | Craft admission and private read. Optional historical `version` requires version history. | Saved workbook bytes as an attachment, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/import` | Same whole snapshot contract; existing explicit native Page only. | Exact committed snapshot receipt, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/reconcile` | Exact original snapshot binding and hash, plus the attempt's `attemptId`; no blind retry. Current write rights and the original admission; the original lease may have expired or moved. | Original pinned commit receipt,200; never an arbitrary latest head. 410 when base+1 is not this attempt: the attempt is retired and can never commit. |
@@ -340,7 +341,7 @@ Everything else needs **private read**: current Edit authority, or the workspace
 OWNER/ADMIN read rule, which on a private Page is wider than Edit and stays
 audited. That covers `GET .../craft/document`, `GET .../craft/document/versions`,
 `GET .../craft/document/versions/{version}` (the shared version included: its
-route is the preview), `GET .../craft/proposals` and
+route is the preview), `GET .../craft/document/undo`, `GET .../craft/proposals` and
 `GET .../craft/proposals/{id}`. Private read is checked in the read's own
 protected transaction, so an admission that lost Edit stops reading at once. A
 refusal is 403, the status the preview uses for denied access, and it comes

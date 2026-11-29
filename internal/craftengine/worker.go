@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"strconv"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/sys"
@@ -53,6 +55,7 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	sha := fs.String("sha", "", "expected SHA-256 of the module")
 	mem := fs.Int("mem", 1024, "linear memory limit in MiB")
 	dir := fs.String("dir", "", "working directory the engine sees")
+	readOnlyDir := fs.Bool("read-only-dir", false, "mount the guest working directory read-only")
 	cacheEntry := fs.String("cache-entry", "", "compiled module from the server's compilation cache")
 	cacheRel := fs.String("cache-rel", "", "its path inside the cache directory")
 	cacheSHA := fs.String("cache-sha", "", "its SHA-256")
@@ -77,16 +80,28 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	// From the server's compilation cache when it names a verified entry; otherwise, and on any
 	// problem with that entry, compiled here (compilecache.go).
-	rt, compiled, err := workerCompile(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(uint32(limits.MemoryMiB)*16), module, *cacheEntry, *cacheRel, *cacheSHA)
+	config := wazero.NewRuntimeConfig().WithMemoryLimitPages(uint32(limits.MemoryMiB) * 16)
+	if *app == "gridcraft" && runtime.GOOS == "linux" && strconv.IntSize == 64 {
+		// Reserve the virtual capacity up front so memory.grow does not copy
+		// the workbook's entire linear buffer and keep the old one until GC.
+		config = config.WithMemoryCapacityFromMax(true)
+	}
+	rt, compiled, err := workerCompile(ctx, config, module, *cacheEntry, *cacheRel, *cacheSHA)
 	if err != nil {
 		fmt.Fprintln(stderr, "craft-engine-worker: module does not compile")
 		return workerExitModule
 	}
 	defer rt.Close(ctx)
+	files := wazero.NewFSConfig()
+	if *readOnlyDir {
+		files = files.WithReadOnlyDirMount(*dir, GuestRoot)
+	} else {
+		files = files.WithDirMount(*dir, GuestRoot)
+	}
 	cfg := wazero.NewModuleConfig().
 		WithName("").
 		WithArgs(append([]string{*app + "-cli"}, fs.Args()...)...).
-		WithFSConfig(wazero.NewFSConfig().WithDirMount(*dir, GuestRoot)).
+		WithFSConfig(files).
 		WithEnv("LANG", "C.UTF-8").WithEnv("HOME", GuestRoot).WithEnv("TMPDIR", GuestRoot).
 		WithStdin(stdin).WithStdout(stdout).WithStderr(stderr).
 		WithSysWalltime().WithSysNanotime().WithRandSource(rand.Reader)

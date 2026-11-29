@@ -133,3 +133,13 @@ func attachedSheetRunPrompt(content string, pageIDs []string) string {
 		"Never create new .xlsx or .xlsm files and never change a copy of the workbook with Python or any other tool: the Sheet changes only through craft_sheet_*. " +
 		"If a craft_sheet tool refuses, tell the person at once what it said and stop; do not work around it."
 }
+
+// The run flag selects the native tools. The current catalogue and server
+// checks determine whether this run may write to the attached Sheet.
+func attachedGridCraftRunPrompt(content, pageID string) string {
+	return content + "\n\nThe person attached the Sheet @" + pageID + " to this message. Work on that Sheet through the gridcraft MCP tools offered in this run. " +
+		"Use inspect_workbook for sheet names and read_range with formulas:true to read formulas. " +
+		"If the person requested an edit and write_range or set_cell is offered, use the appropriate tool with the read_receipt from the target read and check the save result. " +
+		"The server checks consent and permissions. If no write tool is offered or the server refuses the edit, tell the person why. " +
+		"Keep the work on the attached Sheet and do not open or edit a copy."
+}

@@ -1,5 +1,6 @@
 "use client"
 
+import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { noteUnreleasedCreation } from "@/lib/mooring/creation-custody"
 import { confirmNativeInitialized } from "@/lib/craft-native-initialize"
 import { useRef, useState } from "react"
@@ -113,6 +114,10 @@ export function useWordDocumentCreation(workspaceId: string) {
           initialized = await apiFetch(`${base}initialize?${query}`, { method: "POST", redirect: "error", skipRefresh: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ application_id: application, bytes: btoa(binary) }) })
         }
         const value = await initialized.json().catch(() => null)
+        if (initialized.status === 507 && value?.code === "storage_headroom") {
+          original.nativeAttempted = false
+          throw new Error(STORAGE_HEADROOM_MESSAGE)
+        }
         // Refused before anything was written: the administrator turned it off (#5381).
         const off = initialized.status === 503 && (value?.reason === "app_draining" || value?.reason === "app_disabled") ? nativeAppLabel(value?.application) ?? nativeAppLabel(application) : null
         if (off) { original.nativeAttempted = false; throw new Error(`An administrator turned ${off} off on this server, so the document was not created.`) }

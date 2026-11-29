@@ -43,7 +43,7 @@ import { checkpointSchema } from "@/lib/chat-event-contract"
 import { useSession } from "@/hooks/use-auth"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useAccessMode } from "@/hooks/use-access-mode"
-import { WsUnavailableError } from "@/hooks/use-websocket"
+import { WsUnavailableError, type WSTicket } from "@/hooks/use-websocket"
 import { messagesSignature, useRestrictedChatPoll } from "@/hooks/use-restricted-chat-poll"
 import { useDrawerStore } from "@/stores/drawer-store"
 
@@ -381,7 +381,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // ws-token 5xx during a backend hiccup.
   //   - 404: the session has no realtime at all (restricted allowlist).
   //     Terminal and not an auth failure: no retry loop, no logout.
-  const getWsToken = useCallback(async (): Promise<string | null> => {
+  const getWsToken = useCallback(async (): Promise<WSTicket | null> => {
     const res = await apiFetch("/api/v1/ws-token")
     if (res.status === 401 || res.status === 403) return null
     if (res.status === 404) throw new WsUnavailableError("ws-token returned 404")
@@ -390,7 +390,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (typeof data?.token !== "string") {
       throw new Error("ws-token response missing token field")
     }
-    return data.token
+    const expiresAt = typeof data.credential_expires_at === "string" ? Date.parse(data.credential_expires_at) : NaN
+    const binding = data.credential_binding
+    return {
+      token: data.token,
+      ...(Number.isFinite(expiresAt) && typeof binding === "string" && binding ? { originalCredential: { expiresAt, binding } } : {}),
+    }
   }, [])
 
   const session = useSession()
@@ -517,6 +522,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     onReplyCompleted: onAgentReplyCompleted,
     onOwnMessageSaved: handleOwnMessageSaved,
     onSendRefused: handleSendRefused,
+    validateSheetConsent: (refs) => {
+      const current = sheetMessageRef.current.metadata()?.artifact_refs
+      const original = refs[0]
+      return current?.length === 1 && refs.length === 1 && original !== null && typeof original === "object" &&
+        "page_id" in original && original.page_id === current[0].page_id &&
+        "version" in original && original.version === current[0].version
+    },
   })
   // A send on a just-created row has to wait for the socket the trusted
   // profile turns on: realtime stays off while the profile is pending, so the

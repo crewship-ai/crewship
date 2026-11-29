@@ -1208,8 +1208,9 @@ const memoryHostIPCTimeout = 10 * time.Second
 
 // memoryHostResponse is a raw host answer.
 type memoryHostResponse struct {
-	status int
-	body   []byte
+	status     int
+	body       []byte
+	mcpSession string
 }
 
 // memoryHostRequest is the IPC call, carrying BOTH credentials the host route
@@ -1257,7 +1258,7 @@ func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path
 		// The workbook lease is 30s; retain time for commit and its receipt.
 		budget = 35 * time.Second
 	}
-	if path == "/api/v1/internal/craft-native/chat-run" {
+	if path == "/api/v1/internal/craft-native/chat-run" || path == gridCraftMCPHostPath {
 		// The first call of a run may wait for the engine to open the Sheet
 		// (27 to 105 s measured for a large one) before the engine itself runs.
 		budget = 180 * time.Second
@@ -1335,7 +1336,7 @@ func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path
 	if int64(len(raw)) > responseLimit {
 		return nil, &memoryHostTransportError{err: errors.New("host response exceeds limit"), sent: true}
 	}
-	return &memoryHostResponse{status: resp.StatusCode, body: raw}, nil
+	return &memoryHostResponse{status: resp.StatusCode, body: raw, mcpSession: resp.Header.Get("Mcp-Session-Id")}, nil
 }
 
 // memoryHostTransportError carries the one fact a caller cannot recover from

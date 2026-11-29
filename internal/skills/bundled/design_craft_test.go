@@ -21,6 +21,7 @@ func TestDesignCraftSkills(t *testing.T) {
 	for _, tc := range []struct{ slug, category, icon string }{
 		{"crewship-design", "DESIGN", "layers"},
 		{"crewship-craft", "WRITING", "pen"},
+		{"crewship-excel", "DATA", "table"},
 	} {
 		t.Run(tc.slug, func(t *testing.T) {
 			body, err := fs.ReadFile(bundled.FS(), "crewship/"+tc.slug+"/SKILL.md")

@@ -4,10 +4,10 @@ import { activitySchema, checkpointSchema, outputSchema, parseChatEvent, safeThi
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "@/lib/toast"
-import { useWebSocket, type WSReason, type WSStatus, type WSMessage } from "@/hooks/use-websocket"
+import { useWebSocket, type WSReason, type WSStatus, type WSMessage, type WSTicket } from "@/hooks/use-websocket"
 import { checkChatMessageSize } from "@/components/features/chat/hooks/use-message-submit"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
-import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
+import { apiFetch, AUTH_EVENT, tryRefresh } from "@/lib/api-fetch"
 import { projectInputVersionIds } from "@/components/features/chat/files/project-input-metadata"
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
 import { AskSubmissionError, askSubmissionError } from "@/lib/ask-submission-error"
@@ -238,7 +238,7 @@ interface UseChatOptions {
    *  hook now re-fetches on every (re)connect so a stale ticket from
    *  before a backend restart can't trap the connection in an infinite
    *  retry loop. */
-  getToken: () => Promise<string | null>
+  getToken: () => Promise<string | WSTicket | null>
   sessionId: string
   /** The local user's id. Used to drop the echo of our OWN broadcast
    *  user_message (the server fans every message out to all session
@@ -256,6 +256,7 @@ interface UseChatOptions {
   /** The server refused this chat's in-flight send (busy agent or denied send). */
   /** A send the server refused: the reason, and for one it did not save, its words (the composer gives the message back). */
   onSendRefused?: (reason: string, message?: string) => void
+  validateSheetConsent?: (refs: readonly unknown[]) => boolean
 }
 
 /** Map a structured history part to a renderable TurnPart, coercing unknown
@@ -383,7 +384,7 @@ export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
  * Handles streaming text/thinking/tool events, turn grouping, history loading,
  * message editing, regeneration, and stop/cancel.
  */
-export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, executionProfile, getExecutionProfile, workspaceId }: UseChatOptions) {
+export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId }: UseChatOptions) {
   const completedReplyRef = useRef(onReplyCompleted)
   completedReplyRef.current = onReplyCompleted
   const ownMessageSavedRef = useRef(onOwnMessageSaved)
@@ -448,6 +449,31 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   }, [authorityKey, rejectPendingAsks])
   const isStreamingRef = useRef(false)
   isStreamingRef.current = isStreaming
+  const pendingSheetSendRef = useRef<{
+    id: string
+    turnId: string
+    timer: ReturnType<typeof setTimeout>
+    resolve: (sent: boolean) => void
+  } | null>(null)
+  const settleSheetSend = useCallback((accepted: boolean, receiptId?: string, uncertain = false) => {
+    const pending = pendingSheetSendRef.current
+    if (!pending || (receiptId !== undefined && receiptId !== pending.id)) return
+    pendingSheetSendRef.current = null
+    clearTimeout(pending.timer)
+    if (!accepted) {
+      setTurns(turns => turns.filter(turn => turn.id !== pending.turnId))
+      isStreamingRef.current = false
+      setIsStreaming(false)
+      awaitingOwnEchoRef.current = false
+    }
+    pending.resolve(accepted)
+    if (uncertain) {
+      toast.error("Delivery could not be confirmed. Check the conversation before sending again. Your draft is still here.", {
+        action: { label: "Check conversation", onClick: () => onStreamResetRef.current?.() },
+      })
+    }
+  }, [])
+  useEffect(() => () => { settleSheetSend(false) }, [authorityKey, settleSheetSend])
   // Observed legacy activity can open a turn without our local send state.
   // Its synchronous terminal fence also prevents stale React turns arming Stop.
   const legacyActivityRef = useRef(false)
@@ -1453,6 +1479,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (!isCurrentAuthority()) return
       const channelSessionId = msg.channel?.startsWith("session:") ? msg.channel.slice(8) : undefined
       const envSeq = typeof msg.seq === "number" ? (msg.seq as number) : 0
+      if (msg.type === "sheet_send_accepted") {
+        const id = typeof msg.payload === "object" && msg.payload?.receipt_id
+        if (channelSessionId === sessionId && typeof id === "string") settleSheetSend(true, id)
+        return
+      }
 
       // Submission receipts are addressed to this session and do not wait for
       // history replay or stream sequencing. Only the matching author/id can
@@ -1555,7 +1586,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         if (!channelSessionId || channelSessionId !== sessionId) return
         // An uncorrelated error cannot prove this submission was refused.
         // Its correlated receipt, disconnect, or timeout will settle it.
-        if (pendingAsksRef.current.size) return
+        if (pendingAsksRef.current.size || pendingSheetSendRef.current) return
         if (!isStreamingRef.current) return
         const payload = msg.payload
         let reason = ""
@@ -1618,6 +1649,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       sessionId,
       isCurrentAuthority,
       settleAsk,
+      settleSheetSend,
       handleAssignmentEvent,
       flushPendingText,
       ingestChatEvent,
@@ -1659,7 +1691,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     subscribeAndResume()
   }, [subscribeAndResume])
 
-  const { status, reason, send, retry } = useWebSocket({
+  const { status, reason, send, retry, ensureCredentialWindow } = useWebSocket({
     enabled: authorityReadable && realtimeEnabled && executionProfile !== "restricted" && executionProfile !== "pending",
     url: wsUrl,
     getToken,
@@ -1668,8 +1700,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   })
   sendRef.current = send
   useEffect(() => {
-    if (status !== "connected") rejectPendingAsks("The connection was lost before this form was confirmed. Check the conversation before sending again.")
-  }, [status, rejectPendingAsks])
+    if (status !== "connected") {
+      rejectPendingAsks("The connection was lost before this form was confirmed. Check the conversation before sending again.")
+      settleSheetSend(false, undefined, true)
+    }
+  }, [status, rejectPendingAsks, settleSheetSend])
   useEffect(() => {
     if (!authorityReadable || !canSend) rejectPendingAsks("This conversation is no longer available. Your form was not confirmed.")
   }, [authorityReadable, canSend, rejectPendingAsks])
@@ -1727,8 +1762,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
    *  It is also stamped on the optimistic turn, so the "via <form>" badge is
    *  on screen the moment the message is — the reload path recovers the same
    *  thing from the persisted message (messagesToTurns above). */
-  const sendMessage = useCallback(
-    (content: string, metadata?: Record<string, unknown>) => {
+  const sendPreparedMessage = useCallback(
+    (content: string, metadata?: Record<string, unknown>, refreshedSheet = false) => {
       if (!canSend || !isCurrentAuthority()) return false
       const profile = getExecutionProfile?.() ?? executionProfile
       if (!content.trim() || isStreaming || profile === "pending") return false
@@ -1787,13 +1822,22 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
       const ask = metadata?.[ASK_SUBMISSION_METADATA_KEY]
       const submissionId = ask && typeof ask === "object" && "submission_id" in ask && typeof ask.submission_id === "string" ? ask.submission_id : undefined
-      if (pendingAsksRef.current.size) return false
+      if (pendingAsksRef.current.size || pendingSheetSendRef.current) return false
       const optimisticId = uuid()
+      const receiptId = refreshedSheet ? uuid() : undefined
       let confirmation: Promise<boolean> | undefined
       if (submissionId) {
         confirmation = new Promise<boolean>((resolve, reject) => {
           const timer = setTimeout(() => settleAsk(submissionId, new AskSubmissionError("Delivery could not be confirmed. Check the conversation before sending again.")), 30000)
           pendingAsksRef.current.set(submissionId, { turnId: optimisticId, resolve, reject, timer })
+        })
+      }
+      if (receiptId) {
+        const sizeCheck = checkChatMessageSize(sessionId, content.trim(), metadata, receiptId)
+        if (!sizeCheck.ok) { toast.error(sizeCheck.message); return false }
+        confirmation = new Promise<boolean>(resolve => {
+          const timer = setTimeout(() => settleSheetSend(false, receiptId, true), 15000)
+          pendingSheetSendRef.current = { id: receiptId, turnId: optimisticId, resolve, timer }
         })
       }
       const sent = send({
@@ -1804,11 +1848,13 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         payload: JSON.stringify({
           session_id: sessionId,
           content: content.trim(),
+          ...(receiptId ? { receipt_id: receiptId } : {}),
           ...(metadata ? { metadata } : {}),
         }),
       })
       if (sent === false) {
         if (submissionId) settleAsk(submissionId, new AskSubmissionError("Not connected — your answers are still here."))
+        if (receiptId) settleSheetSend(false, receiptId)
         return confirmation ?? false
       }
       awaitingOwnEchoRef.current = true
@@ -1834,8 +1880,31 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
       return confirmation ?? true
     },
-    [canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk],
+    [canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend],
   )
+
+  const sendMessage = useCallback((content: string, metadata?: Record<string, unknown>) => {
+    if (!canSend || !content.trim() || !isCurrentAuthority() || isStreamingRef.current) return false
+    const refs = metadata?.artifact_refs
+    if (!Array.isArray(refs) || !refs.length) return sendPreparedMessage(content, metadata)
+
+    // An attached Sheet in this envelope represents explicit edit consent.
+    // Leave five minutes for preparation and publication on the same login.
+    const prepared = ensureCredentialWindow(5 * 60_000, async () => await tryRefresh() === "ok")
+    const sendIfReady = (ready: boolean, refreshed: boolean) => {
+      if (sessionIdRef.current !== sessionId || !isCurrentAuthority() || isStreamingRef.current) return false
+      if (!ready) {
+        toast.error("Could not renew the sign-in for this Sheet change. Your message is still here.")
+        return false
+      }
+      if (validateSheetConsent && !validateSheetConsent(refs)) {
+        toast.error("The attached Sheet or permission changed. Review it before sending your message.")
+        return false
+      }
+      return sendPreparedMessage(content, metadata, refreshed)
+    }
+    return typeof prepared === "boolean" ? sendIfReady(prepared, false) : prepared.then(ready => sendIfReady(ready, true))
+  }, [canSend, ensureCredentialWindow, isCurrentAuthority, sendPreparedMessage, sessionId, validateSheetConsent])
 
   /**
    * Send again: the server runs the saved message once more (resend_of) with its Sheet, which it checks

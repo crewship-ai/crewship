@@ -46,7 +46,8 @@ type craftSheetPresenceEvent struct {
 }
 
 type craftSheetPresenceSnapshot struct {
-	Operations []craftSheetPresenceEvent `json:"operations"`
+	Operations       []craftSheetPresenceEvent `json:"operations"`
+	CommittedVersion string                    `json:"committed_version,omitempty"`
 }
 
 type craftSheetPresenceScope struct {

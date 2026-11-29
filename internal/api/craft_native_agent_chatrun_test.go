@@ -20,6 +20,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/runauthority"
@@ -819,6 +820,78 @@ func TestChatRunSheetPrewarmOpensOnceAndTouchesNothing(t *testing.T) {
 	mustExec(t, other.f.rig.db, `UPDATE feature_flag_overrides SET enabled=0 WHERE id='chatrun-flag-on'`)
 	if w := other.call(other.token, `{"operation":"prewarm"}`); w.Code != 403 {
 		t.Fatalf("a prewarm with the flag off: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestChatRunSheetPrewarmSkipsOnlyQualifiedHostedWorkbook(t *testing.T) {
+	t.Run("hosted adapter", func(t *testing.T) {
+		checkChatRunSheetHostedPrewarm(t, "CLAUDE_CODE", true)
+	})
+	t.Run("run without hosted adapter", func(t *testing.T) {
+		checkChatRunSheetHostedPrewarm(t, "CODEX_CLI", false)
+	})
+}
+
+func checkChatRunSheetHostedPrewarm(t *testing.T, adapter string, hosted bool) {
+	t.Helper()
+	s := newSheetITScenario(t)
+	a, master := s.f.a, s.f.pages.artifactMasterToken
+	pilot := func(_ context.Context, agent, crew string) bool {
+		return agent == a.AgentID && crew == a.CrewID
+	}
+	s.resolver.cliAdapter = adapter
+	s.orch.SetGridCraftMCPPilot(pilot)
+	s.m.config.GridCraftMCPPilot = pilot
+	s.send("Open the attached workbook", true)
+	crew := internaltoken.DeriveCrewToken(master, a.WorkspaceID, a.CrewID)
+	key := internaltoken.DeriveAgentRunKey(master, a.WorkspaceID, a.CrewID)
+	bearer := internaltoken.DeriveAgentRunToken(key, a.WorkspaceID, a.AgentID, s.resolver.runID)
+	manager := craftsession.NewManager(craftsession.Config{HostedGridcraft: true})
+	defer manager.Close()
+	opens := make(chan struct{}, 2)
+	s.m.config.AgentInspect = func(context.Context, CraftNativeDocumentProfile, []byte, json.RawMessage) (json.RawMessage, error) {
+		opens <- struct{}{}
+		return json.RawMessage(`{"command":"document.inspect","result":{}}`), nil
+	}
+	post := func(want string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.host.URL+"/api/v1/internal/craft-native/chat-run", strings.NewReader(`{"operation":"prewarm"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Internal-Token", crew)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := s.host.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var reply struct{ State string }
+		if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil || resp.StatusCode != http.StatusAccepted || reply.State != want {
+			t.Fatalf("prewarm status=%d state=%q want=%q err=%v", resp.StatusCode, reply.State, want, err)
+		}
+	}
+
+	s.m.config.GridCraftMCPReader = func(CraftNativeDocumentProfile) *craftsession.Manager { return manager }
+	if hosted {
+		post("skipped")
+		if !waitForBackgroundWork(5 * time.Second) {
+			t.Fatal("background prewarm did not finish")
+		}
+		select {
+		case <-opens:
+			t.Fatal("hosted run started legacy prewarm")
+		default:
+		}
+		// Losing the hosted engine pin still permits the same run to
+		// reserve its legacy prewarm.
+		s.m.config.GridCraftMCPReader = func(CraftNativeDocumentProfile) *craftsession.Manager { return nil }
+	}
+	post("started")
+	select {
+	case <-opens:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ineligible hosted run did not prewarm")
 	}
 }
 

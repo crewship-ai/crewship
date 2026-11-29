@@ -3,11 +3,12 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/appengine"
-	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/storageheadroom"
 )
 
 const lowFreeDiskSQL = `UPDATE artifact_storage_global SET min_free_bytes=4611686018427387904 WHERE id=1`
@@ -16,8 +17,8 @@ const freeDiskSQL = `UPDATE artifact_storage_global SET min_free_bytes=0 WHERE i
 func wantStorageRefusal(t *testing.T, got *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	want := httptest.NewRecorder()
-	artifactStorageRefusal(want, artifacts.ErrStorageQuota)
-	if got.Code != 413 || got.Body.String() != want.Body.String() {
+	artifactStorageRefusal(want, storageheadroom.ErrInsufficient)
+	if got.Code != http.StatusInsufficientStorage || got.Body.String() != want.Body.String() {
 		t.Fatalf("%s below reserve = %d %s, want %d %s", what, got.Code, got.Body, want.Code, want.Body)
 	}
 }
@@ -75,7 +76,7 @@ func TestMooringJSONBelowFreeDiskReserveUsesStorageRefusal(t *testing.T) {
 }
 
 // #4835: a WordCraft command below the reserve is refused with the storage
-// refusal (413 on HTTP), the staged candidate is rejected, nothing persists,
+// refusal (507 on HTTP), the staged candidate is rejected, nothing persists,
 // and the confirmed checkpoint stays readable.
 func TestCommandSQLBelowFreeDiskReserveIsStorageRefusal(t *testing.T) {
 	r := newCommandSQLRig(t, true)

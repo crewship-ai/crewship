@@ -312,6 +312,80 @@ type craftUndoReceipt struct {
 	SignatureInvalidated bool `json:"signature_invalidated,omitempty"`
 }
 
+func readCraftUndoReceipt(ctx context.Context, db pageAuthQueryer, scope mooring.EditLeaseScope, operationID string) (craftUndoReceipt, error) {
+	var receipt craftUndoReceipt
+	var version int64
+	err := db.QueryRowContext(ctx, `SELECT version, restored, skipped FROM craft_version_undos
+ WHERE workspace_id=? AND page_id=? AND operation_id=?`,
+		scope.WorkspaceID, scope.ArtifactID, operationID).Scan(&version, &receipt.Restored, &receipt.Skipped)
+	receipt.Version = strconv.FormatInt(version, 10)
+	return receipt, err
+}
+
+// readUndoReceipt authorizes this request against current private history
+// access. It never allocates an editor admission or acquires a lease.
+func (d *craftNativeDocumentsHTTP) readUndoReceipt(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if d == nil || d.human == nil || !d.human.enabled || d.human.pages == nil {
+		craftNativeDocumentError(w, mooring.ErrNativeDisabled)
+		return
+	}
+	ctx := r.Context()
+	source, err := craftNativeHuman(ctx)
+	if err != nil {
+		craftNativeDocumentError(w, err)
+		return
+	}
+	pages := d.human.pages
+	tx, err := pages.db.BeginTx(ctx, nil)
+	if err != nil {
+		craftNativeDocumentError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
+	workspace := WorkspaceIDFromContext(ctx)
+	page, err := pages.loadPageForRead(ctx, workspace, r.PathValue("slug"))
+	if err != nil {
+		craftNativeDocumentError(w, errCraftNativeAccess)
+		return
+	}
+	scope := mooring.EditLeaseScope{WorkspaceID: workspace, ArtifactID: page.ID}
+	proof, err := d.human.pageAuthority(ctx, tx, source, scope, false)
+	if err != nil || !proof.privateRead {
+		craftNativeDocumentError(w, errCraftNativeAccess)
+		return
+	}
+	profile, ok := d.resolveDocument(proof.application, proof.pin)
+	if !ok {
+		craftNativeDocumentError(w, missingNativeDocumentProfile(proof.application))
+		return
+	}
+	if profile.application.Store.Format != mooring.NativeFormatWorkbook {
+		replyCode(w, 404, "not_workbook", "undo is kept for workbook Sheets only")
+		return
+	}
+	operationID := r.URL.Query().Get("operation_id")
+	if operationID == "" || len(operationID) > 300 {
+		replyError(w, 400, "undo receipt needs operation_id")
+		return
+	}
+	receipt, err := readCraftUndoReceipt(ctx, tx, scope, operationID)
+	_ = tx.Rollback()
+	if errors.Is(err, sql.ErrNoRows) {
+		replyCode(w, 404, "not_found", "no saved undo for this operation_id on this Sheet")
+		return
+	}
+	if err != nil {
+		craftNativeDocumentError(w, err)
+		return
+	}
+	privateReadAuditSeam(scope.ArtifactID)
+	if pages.auditPrivateOwnerAccess(w, r, proof.record) {
+		writeJSON(w, 200, receipt)
+	}
+}
+
 // craftUndoBatch is the most commands one engine apply takes.
 const craftUndoBatch = 64
 
@@ -372,10 +446,10 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		craftNativeDocumentError(w, mooring.ErrEditLeaseStale)
 		return
 	}
-	var doneVersion, doneSkipped, doneRestored int64
-	switch err = db.QueryRowContext(ctx, `SELECT version, skipped, restored FROM craft_version_undos WHERE workspace_id=? AND page_id=? AND operation_id=?`, scope.WorkspaceID, scope.ArtifactID, body.OperationID).Scan(&doneVersion, &doneSkipped, &doneRestored); {
+	done, err := readCraftUndoReceipt(ctx, db, scope, body.OperationID)
+	switch {
 	case err == nil:
-		writeJSON(w, 200, craftUndoReceipt{Version: strconv.FormatInt(doneVersion, 10), Restored: doneRestored, Skipped: doneSkipped})
+		writeJSON(w, 200, done)
 		return
 	case !errors.Is(err, sql.ErrNoRows):
 		craftNativeDocumentError(w, err)
@@ -403,27 +477,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		return
 	}
 	rawOps, rawInverse := json.RawMessage(ops), json.RawMessage(inverse)
-	if strings.HasPrefix(strings.TrimSpace(inverse), "[") {
-		// The legacy inverse did not preserve the difference between a formula
-		// and text that starts with "=". Recover the original inputs when the
-		// version is still retained.
-		base, _, err := s.ReadVersion(ctx, scope, baseVersion)
-		if err != nil && !errors.Is(err, artifacts.ErrVersionNotFound) {
-			craftNativeDocumentError(w, err)
-			return
-		}
-		var typed json.RawMessage
-		if err == nil {
-			if file, fileErr := s.DocumentFile(base); fileErr == nil {
-				typed, _ = craftUndoCapture(ctx, agents.config.AgentInspect, profile, file.Content, rawOps)
-			}
-		}
-		if typed == nil {
-			replyCode(w, 409, "not_undoable", "the original cells cannot be restored from this version")
-			return
-		}
-		rawInverse = typed
-	}
+	legacyInverse := strings.HasPrefix(strings.TrimSpace(inverse), "[")
 	state, err := s.Read(ctx, scope)
 	if err != nil {
 		craftNativeDocumentError(w, err)
@@ -436,39 +490,113 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		}
 		return
 	}
-	current, ok := craftUndoReadValues(ctx, agents.config.AgentInspect, profile, f.Content, rawOps, false)
-	if !ok {
-		replyCode(w, 422, "engine_failed", "the Sheet engine could not read the changed ranges")
-		return
+	var hosted *craftsession.Manager
+	if agents.config.GridCraftMCPReader != nil {
+		hosted = agents.config.GridCraftMCPReader(profile)
 	}
-	atAgent := current
-	if agentVersion != state.LatestVersion {
-		manifest, _, err := s.ReadVersion(ctx, scope, agentVersion)
+	var prepared *craftHostedUndo
+	if hosted != nil && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {
+		key := craftsession.HostedWorkbookKey{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: agentVersion, EnginePin: s.EnginePin()}
+		prepared, err = prepareHostedWorkbookUndo(ctx, hosted, key, profile, f.Content, rawOps, rawInverse)
+		if errors.Is(err, craftsession.ErrBusy) {
+			replyCode(w, 503, CraftSheetReasonBusy, "the Sheet engine is busy")
+			return
+		}
 		if err != nil {
 			craftNativeDocumentError(w, err)
 			return
 		}
-		then, err := s.DocumentFile(manifest)
-		if err != nil {
-			if !craftWorkbookError(w, err) {
-				craftNativeDocumentError(w, err)
+	}
+	var candidate []byte
+	var commands []json.RawMessage
+	var restored, skipped int
+	if prepared != nil {
+		candidate, commands, restored, skipped = prepared.candidate, prepared.commands, prepared.restored, prepared.skipped
+	} else {
+		if hosted != nil {
+			release, err := hosted.ReserveHostedExclusive()
+			if errors.Is(err, craftsession.ErrBusy) {
+				replyCode(w, 503, CraftSheetReasonBusy, "the Sheet engine is busy")
+				return
 			}
+			if err != nil {
+				craftNativeDocumentError(w, err)
+				return
+			}
+			defer release()
+		}
+		if legacyInverse {
+			// The legacy inverse did not preserve the difference between a formula
+			// and text that starts with "=". Recover the original inputs when the
+			// version is still retained.
+			base, _, err := s.ReadVersion(ctx, scope, baseVersion)
+			if err != nil && !errors.Is(err, artifacts.ErrVersionNotFound) {
+				craftNativeDocumentError(w, err)
+				return
+			}
+			var typed json.RawMessage
+			if err == nil {
+				if file, fileErr := s.DocumentFile(base); fileErr == nil {
+					typed, _ = craftUndoCapture(ctx, agents.config.AgentInspect, profile, file.Content, rawOps)
+				}
+			}
+			if typed == nil {
+				replyCode(w, 409, "not_undoable", "the original cells cannot be restored from this version")
+				return
+			}
+			rawInverse = typed
+		}
+		current, ok := craftUndoReadValues(ctx, agents.config.AgentInspect, profile, f.Content, rawOps, false)
+		if !ok {
+			replyCode(w, 422, "engine_failed", "the Sheet engine could not read the changed ranges")
 			return
 		}
-		if atAgent, ok = craftUndoReadValues(ctx, agents.config.AgentInspect, profile, then.Content, rawOps, false); !ok {
-			replyCode(w, 422, "engine_failed", "the Sheet engine could not read the agent's version")
+		atAgent := current
+		if agentVersion != state.LatestVersion {
+			manifest, _, err := s.ReadVersion(ctx, scope, agentVersion)
+			if err != nil {
+				craftNativeDocumentError(w, err)
+				return
+			}
+			then, err := s.DocumentFile(manifest)
+			if err != nil {
+				if !craftWorkbookError(w, err) {
+					craftNativeDocumentError(w, err)
+				}
+				return
+			}
+			if atAgent, ok = craftUndoReadValues(ctx, agents.config.AgentInspect, profile, then.Content, rawOps, false); !ok {
+				replyCode(w, 422, "engine_failed", "the Sheet engine could not read the agent's version")
+				return
+			}
+		}
+		touched, err := craftUndoTouchedSince(ctx, db, scope, agentVersion, state.LatestVersion, realtime)
+		if err != nil {
+			craftNativeDocumentError(w, err)
 			return
 		}
-	}
-	touched, err := craftUndoTouchedSince(ctx, db, scope, agentVersion, state.LatestVersion, realtime)
-	if err != nil {
-		craftNativeDocumentError(w, err)
-		return
-	}
-	commands, restored, skipped, ok := craftUndoCommands(rawOps, rawInverse, atAgent, current, touched)
-	if !ok {
-		replyCode(w, 409, "not_undoable", "the change cannot be undone")
-		return
+		commands, restored, skipped, ok = craftUndoCommands(rawOps, rawInverse, atAgent, current, touched)
+		if !ok {
+			replyCode(w, 409, "not_undoable", "the change cannot be undone")
+			return
+		}
+		candidate = f.Content
+		for start := 0; start < len(commands); start += craftUndoBatch {
+			batch, _ := json.Marshal(commands[start:min(start+craftUndoBatch, len(commands))])
+			if candidate, err = agents.config.AgentApply(craftNativeUndoContext(ctx), profile, candidate, batch); err != nil {
+				// Names the refusal, never a cell's content.
+				var first struct {
+					Command string `json:"command"`
+				}
+				_ = json.Unmarshal(commands[start], &first)
+				slog.Warn("craft workbook undo: engine refused the change", "error", err, "commands", len(commands),
+					"batch", start/craftUndoBatch, "first_command", first.Command)
+				if !nativeAgentChangeRefused(w, err) {
+					replyCode(w, 422, "engine_failed", "the Sheet engine could not undo the change")
+				}
+				return
+			}
+		}
 	}
 	user, operation := entry.source.UserID, body.OperationID
 	recordUndo := func(ctx context.Context, tx *sql.Tx, version int64) error {
@@ -495,23 +623,6 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		}
 		writeJSON(w, 200, craftUndoReceipt{Version: strconv.FormatInt(state.LatestVersion, 10), Restored: 0, Skipped: int64(skipped)})
 		return
-	}
-	candidate := f.Content
-	for start := 0; start < len(commands); start += craftUndoBatch {
-		batch, _ := json.Marshal(commands[start:min(start+craftUndoBatch, len(commands))])
-		if candidate, err = agents.config.AgentApply(craftNativeUndoContext(ctx), profile, candidate, batch); err != nil {
-			// Names the refusal, never a cell's content.
-			var first struct {
-				Command string `json:"command"`
-			}
-			_ = json.Unmarshal(commands[start], &first)
-			slog.Warn("craft workbook undo: engine refused the change", "error", err, "commands", len(commands),
-				"batch", start/craftUndoBatch, "first_command", first.Command)
-			if !nativeAgentChangeRefused(w, err) {
-				replyCode(w, 422, "engine_failed", "the Sheet engine could not undo the change")
-			}
-			return
-		}
 	}
 	upload, err := s.ReserveUpload(ctx, scope, craftNativeReservation(int64(len(candidate))))
 	if err != nil {

@@ -76,7 +76,9 @@ type Session struct {
 	// computed records a snapshot taken in automatic calculation (Manager.Computed).
 	computed func([]byte)
 	// format is "xlsx" or "xlsm" when the engine opened the Sheet's workbook file.
-	format string
+	format         string
+	hosted         bool
+	hostedWritable bool
 }
 
 // InputPolicy decides whether the content of one cell may be entered. It
@@ -228,7 +230,14 @@ func (s *Session) ReadRangeWith(ctx context.Context, rng string, o ReadOptions) 
 	if !rangeRe.MatchString(rng) || rangeCells(rng) > MaxRangeCells {
 		return nil, ErrInvalid
 	}
-	raw, err := s.call(ctx, "execute_command", map[string]any{"command": "sheet.read", "params": map[string]any{"range": rng, "formulas": o.Formulas, "formatted": o.Formatted}})
+	params := map[string]any{"range": rng, "formulas": o.Formulas, "formatted": o.Formatted}
+	var raw json.RawMessage
+	var err error
+	if s.hosted {
+		raw, err = s.hostedReadTool(ctx, "read_range", params)
+	} else {
+		raw, err = s.call(ctx, "execute_command", map[string]any{"command": "sheet.read", "params": params})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +343,14 @@ func (s *Session) GetCell(ctx context.Context, cell string) (*Cell, error) {
 	if !cellRe.MatchString(cell) {
 		return nil, ErrInvalid
 	}
-	raw, err := s.call(ctx, "get_cell", map[string]any{"cell": cell})
+	params := map[string]any{"cell": cell}
+	var raw json.RawMessage
+	var err error
+	if s.hosted {
+		raw, err = s.hostedReadTool(ctx, "get_cell", params)
+	} else {
+		raw, err = s.call(ctx, "get_cell", params)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -796,7 +812,13 @@ func (s *Session) Format() string { return s.format }
 // nothing would be lost, a *FidelityLossError naming the parts otherwise (the engine keeps the
 // document open and unchanged, so the session stays usable).
 func (s *Session) snapshotWorkbook(ctx context.Context) ([]byte, error) {
-	raw, err := s.call(ctx, "execute_command", map[string]any{"command": "file.saveBytes", "params": map[string]any{"format": s.format, "fidelity": true}})
+	var raw json.RawMessage
+	var err error
+	if s.hosted {
+		raw, err = s.hostedWorkbookSnapshot(ctx)
+	} else {
+		raw, err = s.call(ctx, "execute_command", map[string]any{"command": "file.saveBytes", "params": map[string]any{"format": s.format, "fidelity": true}})
+	}
 	if err != nil {
 		return nil, err
 	}

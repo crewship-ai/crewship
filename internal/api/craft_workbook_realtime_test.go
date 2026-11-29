@@ -405,6 +405,9 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 	if event != "sheet_agent_presence" || ended["phase"] != "ended" || ended["kind"] != "write" || ended["op_id"] != started["op_id"] || !reflect.DeepEqual(ended["ranges"], []any{}) {
 		t.Fatalf("end presence: %s %v", event, ended)
 	}
+	if event, data := next(); event != "sheet_agent_presence_snapshot" || data["committed_version"] != "2" {
+		t.Fatalf("committed Sheet head: %s %v", event, data)
+	}
 	mustExec(t, s.f.rig.db, `DELETE FROM artifact_message_refs WHERE chat_id=? AND page_id='sheet-own'`, s.f.a.ChatID)
 	if w := s.humanRequest(http.MethodGet, "", admission.SessionToken, nil, s.m.human.lease); w.Code != 403 {
 		t.Fatalf("detached session read: %d %s", w.Code, w.Body)

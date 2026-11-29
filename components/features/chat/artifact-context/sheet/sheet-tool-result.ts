@@ -5,6 +5,7 @@
  * a claim about the Sheet.
  */
 
+import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { sheetFidelityDetails, type SheetFidelityDetail } from "@/lib/mooring/sheet-fidelity"
 import { parseAgentVersionFields, type AgentVersionEvent } from "@/lib/mooring/native-agent-version"
 
@@ -45,10 +46,12 @@ export const SHEET_REFUSAL_TEXT = {
   feature_off: "Letting an agent change Sheets is not turned on in this workspace.",
   agent_policy: "This agent's crew is not allowed to change artifacts in this workspace.",
   not_attached: "No Sheet of yours is attached to this message.",
+  credential_expired: "The sign-in that authorized this run expired. Send a new message to let the agent try again.",
   holder_human: "Someone is editing this Sheet now.",
   proposal_required: "The agent may only propose changes to this Sheet, not make them.",
   stale: "The Sheet changed meanwhile; the agent has to read it again.",
   too_large: "The request was too large for one change.",
+  storage_headroom: STORAGE_HEADROOM_MESSAGE,
   formula_not_allowed: "Formulas are not allowed in this request.",
   invalid_request: "The agent's request was not valid.",
   engine_failed: "The Sheet engine did not finish the change.",
@@ -68,6 +71,10 @@ export function isSheetApplyToolName(name: string | undefined | null): boolean {
   return typeof name === "string" && TOOL.test(name)
 }
 
+export function isGridCraftWriteToolName(name: string): boolean {
+  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell"
+}
+
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)
 // A page id or slug as the server issues them: no path separators or spaces.
 const ref = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_.@-]{1,128}$/.test(value)
@@ -77,10 +84,11 @@ function json(value: string): unknown {
 }
 
 /** Unwraps `[{type:"text",text}]` and `{content:[…]}` down to the JSON the tool returned. */
-function unwrap(raw: string): unknown {
-  let current: unknown = json(raw)
+function unwrap(raw: unknown, allowErrors = true): unknown {
+  let current = raw
   for (let depth = 0; depth < 3; depth++) {
     if (Array.isArray(current) && object(current[0]) && typeof current[0].text === "string") { current = json(current[0].text); continue }
+    if (object(current) && current.isError === true && !allowErrors) return undefined
     if (object(current) && Array.isArray(current.content)) { current = current.content; continue }
     if (typeof current === "string") { current = json(current); continue }
     break
@@ -96,7 +104,7 @@ export function sheetApplyActivity(result: { content: string; isError?: boolean 
   if (!result) return { state: "running" }
   if (result.isError) {
     // An error says why through the server's closed list; anything else is not shown.
-    const body = unwrap(result.content)
+    const body = unwrap(json(result.content))
     if (!object(body) || !isSheetRefusalReason(body.reason)) return { state: "failed" }
     if (body.reason === "fidelity_loss") {
       return {
@@ -106,12 +114,37 @@ export function sheetApplyActivity(result: { content: string; isError?: boolean 
     }
     return { state: "failed", reason: body.reason }
   }
-  const body = unwrap(result.content)
-  if (!object(body)) return { state: "failed" }
+  const body = unwrap(json(result.content))
+  return object(body) ? sheetResultActivity(body) : { state: "failed" }
+}
+
+function sheetResultActivity(body: Record<string, unknown>): SheetApplyActivity {
   const slug = ref(body.slug) ? body.slug : undefined
   const pageId = ref(body.page_id) ? body.page_id : undefined
   if (!slug && !pageId) return { state: "failed" }
   const operationId = typeof body.operation_id === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(body.operation_id) ? body.operation_id : undefined
   const baseVersion = versionText(body.base_version), summary = summaryOf(body.summary)
   return { state: "done", slug, pageId, saved: parseAgentVersionFields(body), ...(operationId ? { operationId } : {}), ...(operationId && typeof body.undoable === "boolean" ? { undoable: body.undoable } : {}), ...(baseVersion ? { baseVersion } : {}), ...(summary ? { summary } : {}) }
+}
+
+
+/** A native write card needs a committed change or a recognized storage refusal. */
+export function gridCraftWriteActivity(result: { content: string; isError?: boolean } | null): SheetApplyActivity | null {
+  if (!result) return null
+  const raw = json(result.content)
+  if (result.isError || (object(raw) && raw.isError === true)) {
+    const activity = sheetApplyActivity({ content: result.content, isError: true })
+    return activity.reason === "storage_headroom" ? activity : null
+  }
+  const body = unwrap(raw, false)
+  if (!object(body) || !object(body.receipt)) return null
+  const activity = sheetResultActivity(body)
+  const { pageId, saved, operationId, summary } = activity
+  const receipt = body.receipt
+  if (!pageId || !operationId || !summary || !saved?.baseVersion || !saved.contentHash ||
+    receipt.issuedBy !== "crewship" || receipt.phase !== "committed" || receipt.durability !== "node" ||
+    receipt.applicationId !== "gridcraft" || receipt.pageId !== pageId || receipt.version !== saved.version ||
+    receipt.baseVersion !== saved.baseVersion || receipt.contentHash !== saved.contentHash ||
+    receipt.unchanged === true || BigInt(saved.version) <= BigInt(saved.baseVersion)) return null
+  return activity
 }

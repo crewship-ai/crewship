@@ -53,6 +53,7 @@ export function checkChatMessageSize(
   sessionId: string,
   content: string,
   metadata?: Record<string, unknown>,
+  receiptId?: string,
 ): MessageSizeCheck {
   const frame = JSON.stringify({
     type: "send_message",
@@ -60,6 +61,7 @@ export function checkChatMessageSize(
     payload: JSON.stringify({
       session_id: sessionId,
       content,
+      ...(receiptId ? { receipt_id: receiptId } : {}),
       ...(metadata ? { metadata } : {}),
     }),
   })

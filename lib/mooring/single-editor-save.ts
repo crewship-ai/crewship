@@ -18,13 +18,13 @@ export interface NativeSaveReceipt extends Omit<NativeSaveRequest, "bytes" | "at
 /** `unsupported`: the server refused the file itself (not a workbook, encrypted, another format). */
 /** moved: refused because the Sheet has a newer version (409 code "moved"); answered by a rebase.
  *  fidelity_loss: the file would lose or change macros, signatures or customXml (422); nothing was stored. */
-export type NativeSaveFailure = "conflict" | "moved" | "fidelity_loss" | "quota" | "too_large" | "write_revoked" | "read_revoked" | "absent" | "unsupported" | "too_many_ranges"
+export type NativeSaveFailure = "conflict" | "moved" | "fidelity_loss" | "storage_headroom" | "quota" | "too_large" | "write_revoked" | "read_revoked" | "absent" | "unsupported" | "too_many_ranges"
 /** Documents above this are exported rarely: 3 s of quiet before an autosave. */
 const LARGE_DOCUMENT_BYTES = 8 << 20
 const LARGE_DOCUMENT_IDLE_MS = 3000
 /** A full quota and a body the server refuses as too large both refuse one save; neither is a fence for a press. */
 // Refusals of the file itself: autosave does not send it again; the person's own save asks the server again (the draft keeps the work meanwhile).
-const refusedForSize = (reason: string | undefined) => reason === "quota" || reason === "too_large" || reason === "unsupported" || reason === "fidelity_loss"
+const recoverableSaveRefusal = (reason: string | undefined) => reason === "storage_headroom" || reason === "quota" || reason === "too_large" || reason === "unsupported" || reason === "fidelity_loss"
 /** Quiet before an autosave: a native document at most 5 s; a workbook Sheet, whose every save is a whole file, up to 30 s. */
 const MAX_IDLE_MS = 5000, MAX_WORKBOOK_IDLE_MS = 30_000
 export class NativeSaveError extends Error {
@@ -491,7 +491,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       // itself lifts only when this press actually transmits (or proves the
       // content already committed), so a press stopped by a hold or another
       // fence leaves autosave refused. Autosave never retries a quota refusal.
-      const fence = () => explicit && refusedForSize(blocked) ? undefined : blocked
+      const fence = () => explicit && recoverableSaveRefusal(blocked) ? undefined : blocked
       const unavailable = () => readRevoked ? "read_revoked" : !active ? "native_session_retired" : !writable ? "write_revoked" : held ? "native_save_held" : replaying ? "rebasing" : fence() ?? (unconfirmed ? "unconfirmed" : pending ? "pending" : undefined)
       const refused = (reason: string) => reason === "read_revoked" ? new NativeSaveError("read_revoked") : new Error(reason)
       let lookedUp = false
@@ -566,14 +566,14 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         const owed = owedReceipt
         if (owed && owed.receipt.version === baseline.version && (owed.receipt.unchanged || owed.receipt.contentHash === baseline.contentHash)) { owedReceipt = undefined; deliver(owed.receipt, owed.captureId) }
         if (confirmation) deliver(confirmation, attempt.captureId)
-        if (refusedForSize(blocked)) blocked = undefined
+        if (recoverableSaveRefusal(blocked)) blocked = undefined
         dirty = newerThan(attempt) || latest?.nativeState !== attempt.nativeState
         emit(dirty ? "dirty" : "saved")
         scheduleIfNeeded()
         return
       }
       // Seeding or a row retirement was awaited: check every fence again.
-      if (refusedForSize(blocked)) {
+      if (recoverableSaveRefusal(blocked)) {
         if (unavailable()) {
           emit(!writable ? "read-only" : unconfirmed ? "uncertain" : "draft", blocked)
           if (manual) throw refused(unavailable()!)

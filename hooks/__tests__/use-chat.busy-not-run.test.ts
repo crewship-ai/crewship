@@ -5,12 +5,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 
-const transport = vi.hoisted(() => ({ status: "connected", send: vi.fn(), onMessage: undefined as undefined | ((message: unknown) => void) }))
+const transport = vi.hoisted(() => ({ status: "connected", send: vi.fn(), ensure: vi.fn(), onMessage: undefined as undefined | ((message: unknown) => void) }))
 vi.mock("@/hooks/use-websocket", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/hooks/use-websocket")>(),
   useWebSocket: (options: { onMessage?: (message: unknown) => void }) => {
     transport.onMessage = options.onMessage
-    return { status: transport.status, send: transport.send, retry: vi.fn() }
+    return { status: transport.status, send: transport.send, retry: vi.fn(), ensureCredentialWindow: transport.ensure }
   },
 }))
 
@@ -29,7 +29,67 @@ function start() {
   return { ...hook, refused }
 }
 
-beforeEach(() => { transport.status = "connected"; transport.send.mockReset() })
+beforeEach(() => {
+  transport.status = "connected"
+  transport.send.mockReset()
+  transport.ensure.mockReset().mockReturnValue(true)
+})
+
+it.each(["allow turned off", "sheet removed", "version changed"])("does not send after refresh when %s", async () => {
+  let ready!: (ok: boolean) => void
+  transport.ensure.mockReturnValue(new Promise<boolean>(resolve => { ready = resolve }))
+  let allowed = true
+  const { result } = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1",
+    validateSheetConsent: () => allowed,
+  }))
+  let sent: boolean | Promise<boolean> = false
+  act(() => { sent = result.current.sendMessage("Edit my Sheet", { artifact_refs: refs }) })
+  expect(sends()).toHaveLength(0)
+  allowed = false
+  await act(async () => { ready(true); expect(await sent).toBe(false) })
+  expect(sends()).toHaveLength(0)
+})
+
+it("keeps the draft unconfirmed after a refreshed send disconnects and does not send again", async () => {
+  transport.ensure.mockResolvedValue(true)
+  const view = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1",
+    validateSheetConsent: () => true,
+  }))
+  let sent: boolean | Promise<boolean> = false
+  await act(async () => { sent = view.result.current.sendMessage("Edit my Sheet", { artifact_refs: refs }) })
+  expect(sends()).toHaveLength(1)
+  expect(sends()[0].receipt_id).toEqual(expect.any(String))
+  transport.status = "disconnected"
+  await act(async () => { view.rerender() })
+  expect(await sent).toBe(false)
+  transport.status = "connected"
+  await act(async () => { view.rerender() })
+  expect(sends()).toHaveLength(1)
+})
+
+it("clears a refreshed send only on its matching saved receipt", async () => {
+  transport.ensure.mockResolvedValue(true)
+  const { result } = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1",
+    validateSheetConsent: () => true,
+  }))
+  let sent: boolean | undefined
+  let completion: Promise<unknown>
+  await act(async () => {
+    completion = Promise.resolve(result.current.sendMessage("Edit my Sheet", { artifact_refs: refs })).then(value => { sent = value })
+  })
+  const id = sends()[0].receipt_id
+  act(() => { transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:other", payload: { receipt_id: id } }) })
+  act(() => { transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:chat-1", payload: { receipt_id: "other" } }) })
+  expect(sent).toBeUndefined()
+  await act(async () => {
+    transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:chat-1", payload: { receipt_id: id } })
+    await completion
+  })
+  expect(sent).toBe(true)
+})
 
 describe("a message the busy agent did not run", () => {
   it("shows the saved message's note, not an agent error, and keeps the composer as it is", () => {

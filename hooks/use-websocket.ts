@@ -67,6 +67,22 @@ const wsMessageSchema = z.object({
 /** A parsed WebSocket message with type, optional channel, and optional payload. */
 export type WSMessage = z.infer<typeof wsMessageSchema>
 
+export interface WSOriginalCredential {
+  binding: string
+  expiresAt: number
+}
+
+export interface WSTicket {
+  token: string
+  originalCredential?: WSOriginalCredential
+}
+
+interface ConnectOptions {
+  announce?: boolean
+  requiredCredential?: { binding: string; reserveMs: number }
+  onReady?: (ready: boolean) => void
+}
+
 interface UseWebSocketOptions {
   enabled?: boolean
   url: string
@@ -74,7 +90,7 @@ interface UseWebSocketOptions {
    *  each (re)connect so a stale ticket is never reused after a backend
    *  restart. Return null to signal "auth no longer valid"; the hook
    *  emits an auth:session-expired event and stops retrying. */
-  getToken: () => Promise<string | null>
+  getToken: () => Promise<string | WSTicket | null>
   onMessage?: (msg: WSMessage) => void
   onStatusChange?: (status: WSStatus) => void
   /** Fired every time the socket (re)connects (ws.onopen). Consumers use this
@@ -176,6 +192,8 @@ export function useWebSocket({
   const [reason, setReason] = useState<WSReason | null>(null)
   const reasonRef = useRef<WSReason | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
+  const openingAuthRef = useRef<WebSocket | null>(null)
+  const connectedCredentialRef = useRef<WSOriginalCredential | undefined>(undefined)
   const connectionEpochRef = useRef(0)
   const reconnectAttemptsRef = useRef(0)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -239,7 +257,7 @@ export function useWebSocket({
   // budget lasts ("connecting"), then every 30 s ("offline"); with the browser
   // offline, no timer at all until `online` (see the listeners below). The
   // ref breaks the connect ↔ scheduleRetry cycle.
-  const connectRef = useRef<(opts?: { announce?: boolean }) => Promise<void>>(async () => {})
+  const connectRef = useRef<(opts?: ConnectOptions) => Promise<void>>(async () => {})
   const scheduleRetry = useCallback(() => {
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current)
@@ -266,8 +284,8 @@ export function useWebSocket({
   // `announce`: say "connecting" for this attempt even in the slow "offline"
   // mode — a person pressed Retry now or the network came back. Automatic
   // slow attempts stay "offline", so the warning does not blink every 30 s.
-  const connect = useCallback(async ({ announce = false }: { announce?: boolean } = {}) => {
-    if (!enabled) return
+  const connect = useCallback(async ({ announce = false, requiredCredential, onReady }: ConnectOptions = {}) => {
+    if (!enabled) return onReady?.(false)
     // Only `terminatedRef` is permanent — once we've decided we'll
     // never reconnect (auth dead / past the backoff cap), bail. A set
     // `disconnectingRef` here used to bail too, but that broke the
@@ -280,7 +298,7 @@ export function useWebSocket({
     // connected" signal and clear the flag — the in-flight race
     // (disconnect() called *while* getToken is awaiting) is still
     // caught by the post-await guard below.
-    if (terminatedRef.current) return
+    if (terminatedRef.current) return onReady?.(false)
     disconnectingRef.current = false
     parkedRef.current = false
     const current = reasonRef.current
@@ -302,17 +320,18 @@ export function useWebSocket({
     // through the null-return path below, which apiFetch only
     // takes after the refresh-on-401 round-trip resolved
     // auth_failed.
-    let token: string | null
+    let ticket: string | WSTicket | null
     try {
-      token = await getTokenRef.current()
+      ticket = await getTokenRef.current()
     } catch (err) {
-      if (epoch !== connectionEpochRef.current || terminatedRef.current || disconnectingRef.current) return
+      if (epoch !== connectionEpochRef.current || terminatedRef.current || disconnectingRef.current) return onReady?.(false)
       if (err instanceof WsUnavailableError) {
         terminateUnavailable()
-        return
+        return onReady?.(false)
       }
-      scheduleRetry()
-      return
+      if (!requiredCredential) scheduleRetry()
+      else updateStatus(wsRef.current?.readyState === WebSocket.OPEN ? "connected" : "disconnected")
+      return onReady?.(false)
     }
 
     // Re-check after the await: getToken can take a refresh round-trip,
@@ -321,17 +340,25 @@ export function useWebSocket({
     // would clobber disconnectingRef back to false and open a leaked
     // connection that then wouldn't be closed by the original
     // disconnect call.
-    if (epoch !== connectionEpochRef.current || terminatedRef.current || disconnectingRef.current) return
+    if (epoch !== connectionEpochRef.current || terminatedRef.current || disconnectingRef.current) return onReady?.(false)
 
-    if (!token) {
+    if (!ticket) {
       // /ws-token returned null → apiFetch already emitted the auth
       // event; we just need to stop trying.
       terminateAuth("session_expired")
-      return
+      return onReady?.(false)
+    }
+
+    const token = typeof ticket === "string" ? ticket : ticket.token
+    const credential = typeof ticket === "string" ? undefined : ticket.originalCredential
+    if (requiredCredential && (credential?.binding !== requiredCredential.binding ||
+      credential.expiresAt - Date.now() < requiredCredential.reserveMs)) {
+      updateStatus(wsRef.current?.readyState === WebSocket.OPEN ? "connected" : "disconnected")
+      return onReady?.(false)
     }
 
     const effectiveUrl = url || resolveWsUrl()
-    if (!effectiveUrl) return
+    if (!effectiveUrl) return onReady?.(false)
     disconnectingRef.current = false
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current)
@@ -345,23 +372,42 @@ export function useWebSocket({
     // authenticateUpgradedConn).
     const wsUrlObj = new URL(effectiveUrl, window.location.origin)
     const ws = new WebSocket(wsUrlObj.toString())
+    const previous = wsRef.current
     wsRef.current = ws
+    connectedCredentialRef.current = undefined
+    if (previous) previous.close()
 
-    ws.onopen = () => {
-      if (wsRef.current !== ws) return
-      ws.send(JSON.stringify({ type: "auth", token }))
+    let awaitingAuth = Boolean(requiredCredential)
+    if (awaitingAuth) openingAuthRef.current = ws
+    const connected = () => {
+      openingAuthRef.current = null
+      connectedCredentialRef.current = credential
       reconnectAttemptsRef.current = 0
       plannedRestartRef.current = false
       updateStatus("connected")
       // Re-establish subscriptions / resume in-flight streams on every
       // (re)connect — the new socket starts with no server-side state.
       onConnectRef.current?.()
+      onReady?.(true)
+    }
+
+    ws.onopen = () => {
+      if (wsRef.current !== ws) return
+      ws.send(JSON.stringify({ type: "auth", token }))
+      // Only readPump can answer ping, after validating the ticket and
+      // original session. The network-level open alone proves neither.
+      if (awaitingAuth) ws.send(JSON.stringify({ type: "ping" }))
+      else connected()
     }
 
     ws.onmessage = (event) => {
       if (wsRef.current !== ws) return
       try {
         const parsed = JSON.parse(event.data)
+        // The Go hub serializes the heartbeat's empty payload as null.
+        if (awaitingAuth && parsed?.type === "pong" && parsed.payload === null) {
+          delete parsed.payload
+        }
         const result = wsMessageSchema.safeParse(parsed)
         if (!result.success) return
         // Server-side revoke watcher sends this frame just before
@@ -369,6 +415,13 @@ export function useWebSocket({
         if (result.data.type === "session_revoked") {
           terminateAuth("session_revoked")
           ws.close()
+          return
+        }
+        if (awaitingAuth) {
+          if (result.data.type === "pong") {
+            awaitingAuth = false
+            connected()
+          }
           return
         }
         onMessageRef.current?.(result.data)
@@ -385,6 +438,9 @@ export function useWebSocket({
     ws.onclose = (event) => {
       if (wsRef.current !== ws) return
       wsRef.current = null
+      openingAuthRef.current = null
+      connectedCredentialRef.current = undefined
+      onReady?.(false)
 
       if (event.code === CLOSE_CODE_SESSION_REVOKED) {
         terminateAuth("session_revoked")
@@ -408,6 +464,8 @@ export function useWebSocket({
     }
     const ws = wsRef.current
     wsRef.current = null
+    openingAuthRef.current = null
+    connectedCredentialRef.current = undefined
     if (ws) {
       // Detach handlers before closing so a delayed onclose event
       // can't fire auto-reconnect or null out wsRef again after a
@@ -427,7 +485,7 @@ export function useWebSocket({
   // connected" instead of assuming success.
   const send = useCallback(
     (msg: WSMessage): boolean => {
-      if (wsRef.current?.readyState !== WebSocket.OPEN) {
+      if (wsRef.current?.readyState !== WebSocket.OPEN || wsRef.current === openingAuthRef.current) {
         return false
       }
       wsRef.current.send(JSON.stringify(msg))
@@ -504,7 +562,24 @@ export function useWebSocket({
     if (typeof window !== "undefined") window.dispatchEvent(new Event(RETRY_EVENT))
   }, [])
 
-  return { status, reason, send, disconnect, reconnect: () => { void connect() }, retry }
+  // The socket carries the original access credential captured in its ticket.
+  // Refreshing the cookie alone would keep sending over the old provenance.
+  const ensureCredentialWindow = useCallback((reserveMs: number, refresh: () => Promise<boolean>): boolean | Promise<boolean> => {
+    const socket = wsRef.current
+    const original = connectedCredentialRef.current
+    if (socket?.readyState !== WebSocket.OPEN) return false
+    if (!original || original.expiresAt - Date.now() >= reserveMs) return true
+    return refresh().then(renewed => {
+      if (!renewed || wsRef.current !== socket) return false
+      return new Promise<boolean>(resolve => {
+        const timeout = setTimeout(() => resolve(false), 8000)
+        const ready = (ok: boolean) => { clearTimeout(timeout); resolve(ok) }
+        void connect({ announce: true, requiredCredential: { binding: original.binding, reserveMs }, onReady: ready }).catch(() => ready(false))
+      })
+    }, () => false)
+  }, [connect])
+
+  return { status, reason, send, disconnect, reconnect: () => { void connect() }, retry, ensureCredentialWindow }
 }
 
 /** Compute WS URL at runtime via the server-base seam (lib/server-base.ts).

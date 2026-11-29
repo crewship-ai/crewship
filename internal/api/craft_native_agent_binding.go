@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -130,9 +132,27 @@ func (m *craftNativeAgentManager) authorize(ctx context.Context, tx *sql.Tx, sco
 		return mooring.EditLeasePrincipal{}, errCraftNativeAgentDenied
 	}
 	if err := m.checkRun(ctx, tx, c.entry); err != nil {
+		if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil && c.entry.chat != nil {
+			authCtx := context.WithValue(ctx, pageAuthReaderKey{}, tx)
+			if m.gridCraftMCPCredentialRefusal(authCtx, &c.entry.chat.authority) == CraftSheetReasonAuthExpired {
+				return mooring.EditLeasePrincipal{}, craftNativeChatRefusal{reason: CraftSheetReasonAuthExpired}
+			}
+		}
 		return mooring.EditLeasePrincipal{}, err
 	}
 	if intent == "write" || intent == "acquire" || intent == "renew" {
+		if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil {
+			if c.entry.chat == nil || !m.gridCraftMCPWriteAllowed(ctx, tx, &c.entry.chat.authority) {
+				return mooring.EditLeasePrincipal{}, craftNativeChatRefusal{reason: CraftSheetReasonFeatureOff}
+			}
+			op := craftapps.OpContinue
+			if intent == "acquire" {
+				op = craftapps.OpStartEdit
+			}
+			if !m.human.apps.agentsAllowWith(ctx, tx, c.entry.grant.Application, op) {
+				return mooring.EditLeasePrincipal{}, craftNativeChatRefusal{reason: CraftSheetReasonAgentPolicy}
+			}
+		}
 		if err := m.human.checkChatSheetWrite(ctx, tx, scope, c.entry.grant.Application); err != nil {
 			return mooring.EditLeasePrincipal{}, err
 		}
@@ -176,6 +196,10 @@ func (m *craftNativeAgentManager) checkDirectMandate(ctx context.Context, tx *sq
 
 func (m *craftNativeAgentManager) authorizeLease(ctx context.Context, tx *sql.Tx, a mooring.EditLeaseAccess) error {
 	p, err := m.authorize(ctx, tx, a.Scope, a.Intent)
+	var refusal craftNativeChatRefusal
+	if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil && errors.As(err, &refusal) {
+		return err
+	}
 	if err != nil || p != a.Principal {
 		return errCraftNativeAgentDenied
 	}

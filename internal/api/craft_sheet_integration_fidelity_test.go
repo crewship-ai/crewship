@@ -113,6 +113,9 @@ func TestSheetITUndoRouteIsServedAndDescribed(t *testing.T) {
 	if _, ok := doc.Paths["/api/v1/pages/{slug}/craft/document/undo"]["post"]; !ok {
 		t.Errorf("GAP the OpenAPI spec has no POST /api/v1/pages/{slug}/craft/document/undo")
 	}
+	if _, ok := doc.Paths["/api/v1/pages/{slug}/craft/document/undo"]["get"]; !ok {
+		t.Errorf("GAP the OpenAPI spec has no GET /api/v1/pages/{slug}/craft/document/undo")
+	}
 }
 
 const (

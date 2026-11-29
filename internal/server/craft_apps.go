@@ -305,12 +305,22 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 		Workbook: workbook, ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
 }
 
+const hostedGridCraftEngineSHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb67683fe8eaf1f2697ba7d4"
+
 // Only the editor and engine built with head-ranges-v1 may enable
 // its write path. Another workbook package can still serve a preview.
 func craftRealtimeChatSheetPin(c craftassets.Component) bool {
-	return c.Application == craftapps.Sheet && c.DocumentFormat == craftassets.DocumentFormatWorkbook &&
-		c.Engine.SHA256 == "9bdfd31575304e0ce9aac2c809449ed755621bea109cf155f526741d6d240f3b" &&
-		c.Editor.Digest == "ed76427dd789894bd7401094508edd5bfbe33dd17c12596b7f6df69f5ccae5d2"
+	if c.Application != craftapps.Sheet || c.DocumentFormat != craftassets.DocumentFormatWorkbook {
+		return false
+	}
+	switch c.Engine.SHA256 {
+	case "ed771109af7ca790dbbeaa68d3e229e8c4555be0e812273f9729f58c3b4b7961":
+		return c.Editor.Digest == "9e7330f0e10aacc365eb89826981faa1fb224a2e0b01b20561354df4df989c1c"
+	case hostedGridCraftEngineSHA256:
+		return c.Editor.Digest == "e11f45e9f2ff64f656f74448fc3a5a6971c289a38d0d5dc6487b86fca8a2f42d"
+	default:
+		return false
+	}
 }
 
 // installer is CraftNativeHTTPConfig.Install: archive nil downloads the

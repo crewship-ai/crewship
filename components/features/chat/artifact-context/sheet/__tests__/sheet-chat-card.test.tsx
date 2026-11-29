@@ -8,6 +8,10 @@ vi.mock("../../projects/artifact-viewer-context", () => ({ useArtifactViewer: ()
 const apiFetch = vi.fn()
 // Undo goes through the open editor of the Sheet (its session and lease); `apiFetch` stands for that editor's answer.
 vi.mock("@/lib/mooring/native-undo", () => ({ requestSheetUndo: (...args: unknown[]) => apiFetch(...args) }))
+vi.mock("@/lib/api-fetch", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/api-fetch")>(),
+  apiFetch: async () => new Response(null, { status: 404 }),
+}))
 const published = vi.fn()
 vi.mock("@/lib/mooring/native-agent-version", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/mooring/native-agent-version")>(), publishAgentVersion: (...args: unknown[]) => published(...args) }))
 

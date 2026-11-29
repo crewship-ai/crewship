@@ -41,8 +41,9 @@ var craftNativeWriteRoutes = map[string]craftLeaseClass{
 	"POST /api/v1/pages/{slug}/craft/document/share":                craftFencedContent,
 	"POST /api/v1/pages/{slug}/craft/document/undo":                 craftFencedContent, // workbook Sheets only; TestUndoRefusesAStaleOrMissingLease
 	"POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/accept": craftFencedContent,
-	"POST /api/v1/internal/craft-native/task":                       craftFencedContent, // agent apply; see the agent test
-	"POST /api/v1/internal/craft-native/chat-run":                   craftFencedContent, // chat run apply; TestChatRunSheetApplyWithoutAValidLeaseWritesNothing
+	"POST /api/v1/internal/craft-native/task":                       craftFencedContent,   // agent apply; see the agent test
+	"POST /api/v1/internal/craft-native/chat-run":                   craftFencedContent,   // chat run apply; TestChatRunSheetApplyWithoutAValidLeaseWritesNothing
+	"POST /api/v1/internal/craft-native/gridcraft-mcp":              craftNoDocumentWrite, // native catalog and attached workbook reads
 	"POST /api/v1/pages/{slug}/craft/lease/renew":                   craftFencedCustody,
 	"POST /api/v1/pages/{slug}/craft/lease/release":                 craftFencedCustody,
 	"POST /api/v1/pages/{slug}/craft/lease/handoff":                 craftFencedCustody,

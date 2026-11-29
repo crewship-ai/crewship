@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from "vitest"
 import React from "react"
-import { render, screen, cleanup, within } from "@testing-library/react"
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/react"
 import { sha256Hex } from "@/lib/slides/sha256"
+import { registerSheetUndo } from "@/lib/mooring/native-undo"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 
 // AssistantTurn leans on heavy ai-elements components (motion/react inside
@@ -95,6 +96,26 @@ const turn = (parts: TurnPart[], isStreaming = false): ChatTurn => ({ id: "t", r
 const tool = "mcp__crewship__craft_sheet_apply"
 const apply = (id: string) => part("tool_call", { tool_id: id, tool_name: tool, input: {} }, tool)
 const applied = (id: string) => part("tool_result", { tool_id: id }, JSON.stringify({ page_id: "pg_1", slug: "plan", version: 2, base_version: 1, content_hash: "sha256:" + "a".repeat(64), changed_cells: 1 }))
+const nativeOperation = "msg_1795890000000000000_0123456789abcdef:gridcraft-mcp:" + "d".repeat(64)
+const nativeHash = "sha256:" + "c".repeat(64)
+const nativeCall = (id: string, name = "mcp__gridcraft__write_range") => part("tool_call", { tool_id: id, tool_name: name }, name)
+function nativeResult(id: string, version = 2, baseVersion = 1, isError = false) {
+  return part("tool_result", { tool_use_id: id }, JSON.stringify({
+    isError,
+    content: [{ type: "text", text: JSON.stringify({
+      page_id: "pg_1", slug: "plan", version, base_version: baseVersion, changed_cells: 570,
+      operation_id: nativeOperation, undoable: version > baseVersion, commands_omitted: true, content_hash: nativeHash,
+      summary: { cells_changed: 570, sheets: ["L"], ranges: ["L!B2:B571"] },
+      receipt: {
+        workspaceId: "ws-1", pageId: "pg_1", applicationId: "gridcraft", enginePin: "e".repeat(64),
+        baseVersion: String(baseVersion), version: String(version), generation: "1", sessionId: "session",
+        editorRevision: "revision", contentHash: nativeHash, candidateHash: nativeHash,
+        durability: "node", issuedBy: "crewship", phase: "committed",
+        ...(version === baseVersion ? { unchanged: true } : {}),
+      },
+    }) }],
+  }))
+}
 const el = (t: ChatTurn) => <AssistantTurn turn={t} onCopy={async () => true} onFileClick={() => {}} />
 
 // The release build keeps NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS off, so the project
@@ -113,6 +134,122 @@ describe("Sheet card without artifact projects", () => {
   it("shows the card without a side pane too (a phone), linking to the Sheet", () => {
     render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([apply("a"), applied("a")]))}</SheetPanelProvider>)
     expect(screen.getByRole("link", { name: "Open Quarterly plan" }).getAttribute("href")).toContain("pg_1")
+  })
+
+  it.each([true, false])("shows the committed formula change after a no-op (streaming: %s)", async streaming => {
+    const noOp = part("tool_result", { tool_use_id: "prefix" }, JSON.stringify({
+      page_id: "pg_1", slug: "plan", version: 1, base_version: 1, operation_id: "prefix-no-op", undoable: false,
+      summary: { cells_changed: 0, sheets: [], ranges: [] }, receipt: { unchanged: true },
+    }))
+    const contentHash = "sha256:" + "b".repeat(64)
+    const formula = part("tool_result", { tool_use_id: "formula" }, JSON.stringify({
+      page_id: "pg_1", slug: "plan", version: 2, base_version: 1, operation_id: "replace-L-loan-b-col-002", undoable: true,
+      content_hash: contentHash, commands_omitted: true,
+      summary: { cells_changed: 570, sheets: ["L"], ranges: ["L!B2:B571"] },
+    }))
+    const undo = vi.fn(async () => Response.json({ version: 3 }, { status: 201 }))
+    const unregisterUndo = registerSheetUndo("pg_1", undo)
+    try {
+      render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([
+        apply("prefix"), noOp, part("text", {}, "Trying the formula prefix."), apply("formula"), formula,
+      ], streaming))}</SheetPanelProvider>)
+
+      const card = screen.getByTestId("sheet-chat-card")
+      expect(card).toHaveTextContent("Updated Quarterly plan · 570 cells")
+      expect(card).toHaveTextContent("Version 2")
+      expect(bus.publish).toHaveBeenCalledExactlyOnceWith({
+        pageId: "pg_1", version: "2", baseVersion: "1", contentHash, commandsOmitted: true,
+      })
+      fireEvent.click(within(card).getByRole("button", { name: "Undo" }))
+      expect(await within(card).findByText("Undone")).toBeVisible()
+      expect(undo).toHaveBeenCalledExactlyOnceWith("replace-L-loan-b-col-002")
+    } finally {
+      unregisterUndo()
+    }
+  })
+
+  it("shows the native workbook receipt and restores its Undo status after reload", async () => {
+    const undo = vi.fn(async () => Response.json({ version: "3", restored: 570, skipped: 0 }, { status: 201 }))
+    const unregister = registerSheetUndo("pg_1", undo)
+    const changed = turn([nativeCall("write"), nativeResult("write")])
+    const chat = <SheetPanelProvider workspaceId="ws-1" value={null}>{el(changed)}</SheetPanelProvider>
+    try {
+      bus.audit.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      const { unmount } = render(chat)
+      const card = screen.getByTestId("sheet-chat-card")
+      expect(card).toHaveTextContent("Updated Quarterly plan · 570 cells")
+      expect(card).toHaveTextContent("Version 2 in L!B2:B571")
+      expect(bus.publish).toHaveBeenCalledExactlyOnceWith({
+        pageId: "pg_1", version: "2", baseVersion: "1", contentHash: nativeHash, commandsOmitted: true,
+      })
+      fireEvent.click(within(card).getByRole("button", { name: "Undo" }))
+      expect(await within(card).findByText("Undone")).toBeVisible()
+      expect(undo).toHaveBeenCalledExactlyOnceWith(nativeOperation)
+      unmount()
+
+      bus.audit.mockResolvedValueOnce(Response.json({ version: "3", restored: 570, skipped: 0 }))
+      render(chat)
+      const reloadedCard = screen.getByTestId("sheet-chat-card")
+      expect(await within(reloadedCard).findByText("Undone")).toBeVisible()
+      expect(within(reloadedCard).queryByRole("button", { name: "Undo" })).toBeNull()
+      expect(bus.audit).toHaveBeenLastCalledWith(
+        `/api/v1/pages/%40pg_1/craft/document/undo?workspace_id=ws-1&operation_id=${encodeURIComponent(nativeOperation)}`,
+        expect.objectContaining({ cache: "no-store" }),
+      )
+      expect(undo).toHaveBeenCalledTimes(1)
+    } finally {
+      unregister()
+    }
+  })
+
+  it("keeps the latest committed Sheet version across legacy and native writes", () => {
+    render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([
+      nativeCall("new", "mcp__gridcraft__set_cell"), nativeResult("new", 3, 2),
+      apply("older"), applied("older"),
+      nativeCall("no-op"), nativeResult("no-op", 4, 4),
+    ], true))}</SheetPanelProvider>)
+
+    const card = screen.getByTestId("sheet-chat-card")
+    expect(card).toHaveTextContent("Version 3")
+    expect(within(card).getByRole("button", { name: "Undo" })).toBeVisible()
+    expect(bus.publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ version: "3" }))
+  })
+
+  it.each([
+    ["read", "mcp__gridcraft__read_range", false, 2],
+    ["other server", "mcp__other__write_range", false, 2],
+    ["bare tool", "write_range", false, 2],
+    ["errored envelope", "mcp__gridcraft__write_range", true, 2],
+    ["no-op", "mcp__gridcraft__write_range", false, 1],
+  ] as const)("keeps a %s result in the ordinary activity", (_, name, isError, version) => {
+    render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([
+      nativeCall("ordinary", name), nativeResult("ordinary", version, 1, isError),
+    ]))}</SheetPanelProvider>)
+
+    expect(screen.queryByTestId("sheet-chat-card")).toBeNull()
+    expect(screen.getByTestId("turn-activity")).toHaveTextContent("1 step")
+    expect(bus.publish).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["mcp__gridcraft__write_range", false],
+    ["mcp__gridcraft__set_cell", true],
+  ] as const)("shows the storage refusal for %s in Details", (name, metadataError) => {
+    const content = [{ type: "text", text: JSON.stringify({ reason: "storage_headroom", error: "private disk diagnostic" }) }]
+    const refused = part(
+      "tool_result",
+      { tool_use_id: "disk-full", ...(metadataError ? { is_error: true } : {}) },
+      JSON.stringify(metadataError ? content : { isError: true, content }),
+    )
+    render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([nativeCall("disk-full", name), refused]))}</SheetPanelProvider>)
+
+    const card = screen.getByTestId("sheet-refusal")
+    const summary = within(card).getByText("Details")
+    const details = summary.closest("details")!
+    expect(details).toHaveTextContent("The server doesn't have enough space to save. Nothing was changed.")
+    expect(card).not.toHaveTextContent("private disk diagnostic")
+    expect(within(card).queryByRole("button", { name: "Undo" })).toBeNull()
+    expect(bus.publish).not.toHaveBeenCalled()
   })
 
   it("keeps a confirmed change and its Undo alongside a later workbook refusal in history", () => {

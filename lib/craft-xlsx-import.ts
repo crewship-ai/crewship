@@ -1,3 +1,4 @@
+import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { apiFetch } from "@/lib/api-fetch"
 
 /** The server converts a workbook of at most this many bytes. */
@@ -5,6 +6,7 @@ export const XLSX_IMPORT_LIMIT = 64 * 1024 * 1024
 
 /** Plain words for why the server did not import, by its code. */
 const REFUSAL: Record<string, string> = {
+  storage_headroom: STORAGE_HEADROOM_MESSAGE,
   not_xlsx: "This file is not a readable .xlsx workbook. An encrypted or damaged file cannot be imported.",
   too_large: "This workbook is larger than the import limits (a sheet may hold at most 1,000,000 XML elements, roughly 330,000 cells with formulas; a workbook at most 16 million cells and 256 sheets).",
   truncated: "The editor would read only part of this workbook, so nothing was imported.",
@@ -43,6 +45,7 @@ async function readJson(response: Response): Promise<Record<string, unknown> | n
 }
 
 function refused(status: number, body: Record<string, unknown> | null, retryAfter?: string | null): XlsxImportError {
+  if (status === 507 && body?.code === "storage_headroom") return new XlsxImportError("storage_headroom", STORAGE_HEADROOM_MESSAGE)
   if (status === 413) return new XlsxImportError("too_large", REFUSAL.too_large)
   if (status === 409) return new XlsxImportError("not_empty", "This page already holds a Sheet; an import never replaces one.")
   if (status === 403) return new XlsxImportError("forbidden", "Only the owner of an empty page can import a workbook into it.")

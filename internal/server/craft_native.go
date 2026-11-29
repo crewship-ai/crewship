@@ -1,6 +1,9 @@
 package server
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -11,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftassets"
 	"github.com/crewship-ai/crewship/internal/editororigin"
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 func nativeCraftHTTPConfig(cfg *config.Config, craft *craftApps, editor *editororigin.Handler) (goapi.CraftNativeHTTPConfig, error) {
@@ -65,10 +69,61 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 	}
 	out.Enabled = len(out.Profiles) > 0 || len(out.RetainedWordProfiles) > 0 || out.Install != nil
 	out.AgentsEnabled = out.Enabled
+	if out.AgentsEnabled {
+		out.GridCraftMCPReader = sessions.hostedGridCraftManager
+	}
 	if !out.Enabled {
 		out.AgentApply, out.AgentInspect = nil, nil
 	}
 	return out, nil
+}
+
+const gridCraftMCPReadPilotSetting = "gridcraft_mcp_read_pilot"
+const gridCraftMCPWritePilotSetting = "gridcraft_mcp_write_pilot"
+
+type gridCraftMCPSettingsReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// The existing instance-admin settings API can change this selector without
+// restarting the server or its sidecars. A missing or malformed row is off.
+func gridCraftMCPPilot(db *sql.DB) func(context.Context, string, string) bool {
+	if db == nil {
+		return nil
+	}
+	return func(ctx context.Context, agentID, crewID string) bool {
+		return gridCraftMCPPilotAllows(ctx, db, gridCraftMCPReadPilotSetting, agentID, crewID)
+	}
+}
+
+func gridCraftMCPWritePilot(db *sql.DB) func(context.Context, *sql.Tx, string, string) bool {
+	return func(ctx context.Context, tx *sql.Tx, agentID, crewID string) bool {
+		var reader gridCraftMCPSettingsReader = db
+		if tx != nil {
+			reader = tx
+		}
+		return gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPReadPilotSetting, agentID, crewID) &&
+			gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPWritePilotSetting, agentID, crewID)
+	}
+}
+
+func gridCraftMCPPilotAllows(ctx context.Context, db gridCraftMCPSettingsReader, setting, agentID, crewID string) bool {
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key=? AND length(CAST(value AS BLOB))<=1024`, setting).Scan(&raw); err != nil {
+		return false
+	}
+	var target struct {
+		Agent string `json:"agent_id"`
+		Crew  string `json:"crew_id"`
+	}
+	if json.Unmarshal([]byte(raw), &target) != nil ||
+		target.Agent == "" && target.Crew == "" ||
+		strings.TrimSpace(target.Agent) != target.Agent || strings.TrimSpace(target.Crew) != target.Crew ||
+		target.Agent != "" && !mooring.ValidWireIdentifier(target.Agent) ||
+		target.Crew != "" && !mooring.ValidWireIdentifier(target.Crew) {
+		return false
+	}
+	return (target.Agent == "" || target.Agent == agentID) && (target.Crew == "" || target.Crew == crewID)
 }
 
 // Only native bundle paths get this additional credentialless gate. Existing

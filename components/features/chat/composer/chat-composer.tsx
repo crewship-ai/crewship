@@ -22,6 +22,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   composeMessageWithAttachments,
+  isSendableAttachment,
   hasPendingUploads,
   sendableAttachments,
   unattachedAttachments,
@@ -209,7 +210,14 @@ export function ChatComposer({
   // Resolve the new identity immediately rather than showing the previous
   // person's text for a render while an effect catches up.
   const input = inputState.scope === inputScope ? inputState.text : restoreInput()
-  const setInput = useCallback((text: string) => setInputState({ scope: inputScope, text }), [inputScope])
+  const latestInput = useRef({ scope: inputScope, text: input })
+  latestInput.current = { scope: inputScope, text: input }
+  const editRevision = useRef(0)
+  const setInput = useCallback((text: string) => {
+    editRevision.current++
+    latestInput.current = { scope: inputScope, text }
+    setInputState(latestInput.current)
+  }, [inputScope])
   const setDraft = useComposerStore((s) => s.setDraft)
   const updateInput = useCallback((text: string) => {
     setInput(text)
@@ -373,10 +381,12 @@ export function ChatComposer({
   // The typed text belongs to the typed path alone — see handleTypedSubmit.
   const handleSent = useCallback(() => {
     sentRef.current = true
-    sentAttachments.current = { key: attachmentKey, items: (useComposerStore.getState().attachments[attachmentKey] ?? []).filter(a => !a.owner) }
-    clearAttachments(attachmentKey)
+    // This callback belongs to the render that submitted the attachments.
+    const items = sessionAttachments.filter(a => !a.owner && isSendableAttachment(a))
+    sentAttachments.current = { key: attachmentKey, items }
+    clearAttachments(attachmentKey, items.map(a => a.id))
     onSent?.()
-  }, [clearAttachments, attachmentKey, onSent])
+  }, [clearAttachments, attachmentKey, sessionAttachments, onSent])
 
   const handleSubmit = useMessageSubmit({
     sessionId,
@@ -412,6 +422,7 @@ export function ChatComposer({
         announceBlocked()
         throw new Error("send blocked: attachment not attached")
       }
+      const revision = editRevision.current
       let outgoing = message
       if (createDocument || createArtifact) {
         const content = composeMessageWithAttachments(message.text, sessionAttachments)
@@ -429,8 +440,12 @@ export function ChatComposer({
       setRefusalNotice(null)
       setCreationSelection(null)
       creationPacket.current = null
-      setInput("")
-      if (draftKey) clearDraft(draftKey)
+      const savedDraft = draftKey ? useComposerStore.getState().drafts[draftKey] : undefined
+      if (revision === editRevision.current && latestInput.current.scope === inputScope &&
+        latestInput.current.text === message.text && (savedDraft === undefined || savedDraft === message.text)) {
+        setInput("")
+        if (draftKey) clearDraft(draftKey)
+      }
     },
     [handleSubmit, clearDraft, draftKey, inputScope, setInput, createDocument, createArtifact, creationScope, sessionAttachments, sendBlocked, announceBlocked],
   )
@@ -620,7 +635,7 @@ export function ChatComposer({
             members={mentionMembers ?? []}
             onPick={handleMentionPick}
           />
-          <PromptInput className={COMPOSER_SHELL} onSubmit={handleTypedSubmit}>
+          <PromptInput className={COMPOSER_SHELL} onSubmit={handleTypedSubmit} resetOnSubmit={false}>
             <PromptInputTextarea
               ref={mentionTextareaRef}
               value={input}
@@ -655,7 +670,7 @@ export function ChatComposer({
           members={mentionMembers ?? []}
           onPick={handleMentionPick}
         />
-        <PromptInput className={COMPOSER_SHELL} onSubmit={handleTypedSubmit}>
+        <PromptInput className={COMPOSER_SHELL} onSubmit={handleTypedSubmit} resetOnSubmit={false}>
           <PromptInputTextarea
             ref={mentionTextareaRef}
             value={input}

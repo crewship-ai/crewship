@@ -1103,10 +1103,15 @@ func (s *Server) mountAPIRouter(
 		logger.Error("native document release unavailable", "error", nativeErr)
 		return
 	}
+	if nativeConfig.GridCraftMCPReader != nil {
+		nativeConfig.GridCraftMCPPilot = gridCraftMCPPilot(s.db)
+		nativeConfig.GridCraftMCPWritePilot = gridCraftMCPWritePilot(s.db)
+	}
 	opts = append(opts, goapi.WithCraftNativeHTTP(nativeConfig))
 	// The tools are listed only where native documents and agents are on; each
 	// call is still refused by the host unless a Sheet is attached to its run.
 	s.orchestrator.SetCraftSheetEnabled(nativeConfig.Enabled && nativeConfig.AgentsEnabled)
+	s.orchestrator.SetGridCraftMCPPilot(nativeConfig.GridCraftMCPPilot)
 	opts = s.configureMooringHTTP(opts)
 	apiRouter, err := goapi.NewRouter(deps.DB, cfg.Auth.JWTSecret, logger, opts...)
 	if err != nil {

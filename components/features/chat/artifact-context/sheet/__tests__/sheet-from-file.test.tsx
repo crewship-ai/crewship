@@ -157,7 +157,7 @@ describe("SheetFromFileRow", () => {
     expect(screen.queryByText(/Converting/)).toBeNull()
   })
 
-  it.each([[413, "unpacked_too_large"], [415, "encrypted"], [415, "not_workbook"]])("turns a refused upload (%s %s) into the chat's reason, marked as refused before anything was written", async (status, code) => {
+  it.each([[413, "unpacked_too_large"], [415, "encrypted"], [415, "not_workbook"], [507, "storage_headroom"]])("turns a refused upload (%s %s) into the chat's reason, marked as refused before anything was written", async (status, code) => {
     h.initializeNativeWorkbook.mockResolvedValue(new Response(JSON.stringify({ code, error: "server words" }), { status }))
     let thrown: unknown
     h.mutateAsync.mockImplementation(async (input: Prepare) => { try { await (await input.prepareImport("pg_9"))() } catch (e) { thrown = e; throw e } })
@@ -211,6 +211,7 @@ describe("SheetFromFileRow", () => {
     ["encrypted", /protected with a password/, /without a password/],
     ["unsupported", /\.xlsb, \.xls or \.ods/, /Save it as \.xlsx in Excel/],
     ["quota", /Storage for Sheets here is full/, /delete Sheets you no longer need/],
+    ["storage_headroom", /server doesn.t have enough space/, /Try again once server storage is available/],
   ])("names a refused workbook file (%s) in the chat's words and says what to do", async (code, said, next) => {
     h.mutateAsync.mockRejectedValue(new XlsxImportError(code, "The server said no."))
     row()

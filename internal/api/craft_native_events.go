@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
@@ -175,6 +176,7 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativeSession, ticks <-chan time.Time, send func(string, any) bool, retire func()) {
 	scope := craftSheetPresenceScope{page: entry.scope, chat: entry.chatID}
 	var previous map[string]craftSheetPresenceEvent
+	var announced int64
 	for {
 		pending, wake := m.sheetPresence.observe(scope)
 		operations := make([]craftSheetPresenceEvent, 0, len(pending))
@@ -197,11 +199,7 @@ func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativ
 			}
 			return
 		}
-		if previous == nil {
-			if !send("sheet_agent_presence_snapshot", craftSheetPresenceSnapshot{Operations: operations}) {
-				return
-			}
-		} else {
+		if previous != nil {
 			for _, event := range operations {
 				if _, known := previous[event.OpID]; known {
 					event.Phase = "updated"
@@ -219,6 +217,23 @@ func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativ
 					return
 				}
 			}
+		}
+		// Version operations are written in the same transaction as the workbook.
+		// Read the durable history on wake, heartbeat, and initial connection
+		// so a missing tool result or reconnect cannot hide a committed change.
+		var committed int64
+		err = m.pages.db.QueryRowContext(r.Context(), `SELECT COALESCE(MAX(version),0) FROM craft_version_ops
+			WHERE workspace_id=? AND page_id=? AND chat_id=? AND actor_kind='agent'`,
+			scope.page.WorkspaceID, scope.page.ArtifactID, scope.chat).Scan(&committed)
+		if previous == nil || (err == nil && committed > announced) {
+			snapshot := craftSheetPresenceSnapshot{Operations: operations}
+			if err == nil && committed > 0 {
+				snapshot.CommittedVersion = strconv.FormatInt(committed, 10)
+			}
+			if !send("sheet_agent_presence_snapshot", snapshot) {
+				return
+			}
+			announced = committed
 		}
 		previous = current
 		select {

@@ -86,12 +86,14 @@ type AgentRunRequest struct {
 	// on the parent. This does not bypass either admission limit.
 	NoAdmissionWait bool
 
-	AgentID   string
-	AgentSlug string
-	AgentRole string // AGENT, LEAD
-	CrewID    string
-	CrewSlug  string
-	ChatID    string
+	// GridCraftMCPRead is set by the chat bridge after validating an attachment.
+	GridCraftMCPRead bool `json:"-"`
+	AgentID          string
+	AgentSlug        string
+	AgentRole        string // AGENT, LEAD
+	CrewID           string
+	CrewSlug         string
+	ChatID           string
 	// RunID names THIS ATTEMPT, and is the runtime identity every per-run
 	// path is derived from: the tmux session, the args / env / script / FIFO
 	// / exit files under /tmp, the wait-for channel, the scratch dir, and the
@@ -568,6 +570,7 @@ type Orchestrator struct {
 	agentInboxEnabled        func(string) bool
 	gridCraftEnabled         bool // startup-only, experimental offline workbook tools
 	craftSheetEnabled        bool // startup-only, native Sheet tools for chat runs
+	gridCraftMCPPilot        func(context.Context, string, string) bool
 	hostOutputRoot           string
 	hostOutputCapacityBytes  int64
 	hostOutputCapacityRuns   int
@@ -1759,6 +1762,15 @@ func (o *Orchestrator) SetGridCraftEnabled(enabled bool) { o.gridCraftEnabled = 
 // SetCraftSheetEnabled is called only during server construction, before runs:
 // it makes the sidecar list the native Sheet tools of a chat run.
 func (o *Orchestrator) SetCraftSheetEnabled(enabled bool) { o.craftSheetEnabled = enabled }
+
+// SetGridCraftMCPPilot installs the startup-only pilot selector.
+func (o *Orchestrator) SetGridCraftMCPPilot(pilot func(context.Context, string, string) bool) {
+	o.gridCraftMCPPilot = pilot
+}
+
+func (o *Orchestrator) GridCraftMCPReadEnabled(ctx context.Context, agentID, crewID, adapter string) bool {
+	return o != nil && o.gridCraftMCPPilot != nil && adapter == (claudeCodeAdapter{}).Name() && o.gridCraftMCPPilot(ctx, agentID, crewID)
+}
 
 // SetAgentInboxEnabled is wired during host construction. Sidecar discovery
 // receives a snapshot when constructing the run's IPC configuration.

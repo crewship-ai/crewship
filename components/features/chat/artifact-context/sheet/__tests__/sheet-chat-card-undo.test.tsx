@@ -8,6 +8,11 @@ vi.mock("../../projects/artifact-viewer-context", () => ({ useArtifactViewer: ()
 const apiFetch = vi.fn()
 // Undo goes through the open editor of the Sheet (its session and lease); `apiFetch` stands for that editor's answer.
 vi.mock("@/lib/mooring/native-undo", () => ({ requestSheetUndo: (...args: unknown[]) => apiFetch(...args) }))
+const undoReceipt = vi.fn()
+vi.mock("@/lib/api-fetch", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/api-fetch")>(),
+  apiFetch: (...args: unknown[]) => undoReceipt(...args),
+}))
 const published = vi.fn()
 vi.mock("@/lib/mooring/native-agent-version", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/mooring/native-agent-version")>(), publishAgentVersion: (...args: unknown[]) => published(...args) }))
 
@@ -26,7 +31,41 @@ const answer = (body: unknown, status = 200) => apiFetch.mockResolvedValueOnce(n
 const undo = async () => { await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo" })) }) }
 
 describe("SheetChatCard Undo", () => {
-  beforeEach(() => { cleanup(); usePage.mockReset(); apiFetch.mockReset(); published.mockReset(); usePage.mockReturnValue({ page: sheetPage, loading: false, notFound: false }) })
+  beforeEach(() => {
+    cleanup()
+    usePage.mockReset()
+    apiFetch.mockReset()
+    published.mockReset()
+    undoReceipt.mockReset().mockImplementation(async () => new Response(null, { status: 404 }))
+    usePage.mockReturnValue({ page: sheetPage, loading: false, notFound: false })
+  })
+
+  it("shows the saved undo after reload without submitting or publishing it", async () => {
+    undoReceipt.mockResolvedValueOnce(new Response(JSON.stringify({ version: "7", restored: 0, skipped: 1 })))
+    render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))
+
+    expect(await screen.findByText(/Undone · 1 later edit kept/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull()
+    expect(undoReceipt).toHaveBeenCalledWith(
+      "/api/v1/pages/%40pg_1/craft/document/undo?workspace_id=ws1&operation_id=op-9",
+      { cache: "no-store", signal: expect.any(AbortSignal) },
+    )
+    expect(apiFetch).not.toHaveBeenCalled()
+    expect(published.mock.calls).toEqual([[{ pageId: "pg_1", version: "7" }]])
+  })
+
+  it("does not show another operation's undo when the card changes", async () => {
+    let finish!: (response: Response) => void
+    undoReceipt.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+    const sheetPanel = panel()
+    const { rerender } = render(wrap(sheetPanel, <SheetChatCard activity={changed} turnStreaming={false} />))
+    await act(async () => {})
+    rerender(wrap(sheetPanel, <SheetChatCard activity={{ ...changed, operationId: "op-10" }} turnStreaming={false} />))
+    await act(async () => { finish(new Response(JSON.stringify({ version: "8", restored: 1, skipped: 0 }))) })
+
+    expect(screen.queryByText("Undone")).toBeNull()
+    expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled()
+  })
 
   it("names one cell and several sheets in words", () => {
     render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))
@@ -53,6 +92,15 @@ describe("SheetChatCard Undo", () => {
     }
     expect(published).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: "Undo" }), "Undo can be tried again").toBeEnabled()
+  })
+  it("leaves Undo available after a server storage refusal", async () => {
+    render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))
+    published.mockClear()
+    answer({ code: "storage_headroom" }, 507)
+    await undo()
+    expect(screen.getByRole("status")).toHaveTextContent("The server doesn't have enough space to save. Nothing was changed.")
+    expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled()
+    expect(published).not.toHaveBeenCalled()
   })
   it("says the generic line when the request itself fails", async () => {
     render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))

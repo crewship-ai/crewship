@@ -173,6 +173,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	add("POST", "/restore", "NativeCraftRestoreRequest", "NativeCraftRestoreReceipt")
 	schemas["NativeCraftUndoRequest"] = obj(map[string]any{"operation_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 300, "description": "The operation_id of the agent change, as its apply result and the operations listing name it."}}, "operation_id")
 	schemas["NativeCraftUndoReceipt"] = obj(map[string]any{"signature_invalidated": map[string]any{"type": "boolean", "description": "The workbook's XML package signature was kept byte for byte but no longer matches the changed workbook; absent when it has none."}, "version": version(false), "restored": map[string]any{"type": "integer", "minimum": 0, "description": "Cells that got their value from before the agent's change back."}, "skipped": map[string]any{"type": "integer", "minimum": 0, "description": "Cells kept because they were touched since the agent's change."}}, "version", "restored", "skipped")
+	routes["GET /api/v1/pages/{slug}/craft/document/undo"] = DomainSchema{NoRequest: true, Response: ref("NativeCraftUndoReceipt"), SuccessStatuses: []string{"200"}}
 	add("POST", "/undo", "NativeCraftUndoRequest", "NativeCraftUndoReceipt")
 	undo := routes["POST /api/v1/pages/{slug}/craft/document/undo"]
 	undo.SuccessStatuses = []string{"200", "201"}
