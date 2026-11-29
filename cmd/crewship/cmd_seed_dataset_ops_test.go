@@ -89,6 +89,8 @@ func TestSeedDatasetOperations(t *testing.T) {
 			}
 			reviews++
 			io.WriteString(w, `{"request_id":"kpr_test"}`)
+		case path == "/api/v1/admin/keeper/aux":
+			io.WriteString(w, `{"slots":[{"slot":"behavior","model":{"value":"test"}}]}`)
 		case path == "/api/v1/admin/keeper/requests":
 			if reviews == 0 {
 				io.WriteString(w, "[]")

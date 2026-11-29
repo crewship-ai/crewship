@@ -425,10 +425,31 @@ func (d opsDataset) keeper() (string, string, error) {
 	}
 	status := "EXISTING"
 	if row.ID == "" {
+		var config struct {
+			Slots []struct {
+				Slot  string
+				Model struct{ Value string }
+			}
+		}
+		if e := opsRequest(d.c, "GET", "/api/v1/admin/keeper/aux", nil, &config); e != nil {
+			return "", "", e
+		}
+		configured := false
+		for _, slot := range config.Slots {
+			if slot.Slot == "behavior" && strings.TrimSpace(slot.Model.Value) != "" {
+				configured = true
+			}
+		}
+		if !configured {
+			return "MISSING", "", errors.New("keeper behavior aux slot not configured: configure /api/v1/admin/keeper/aux/behavior and restart the server")
+		}
 		var check struct {
 			ID string `json:"request_id"`
 		}
 		e = opsRequest(d.c, "POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual demo review: dispatch requested before the evidence review was approved. No dispatch took place."}, &check)
+		if e == opsHTTPError(503) {
+			return "MISSING", "", errors.New("Keeper behavior evaluator unavailable: verify provider credentials at server startup")
+		}
 		if e != nil {
 			return "", "", e
 		}
