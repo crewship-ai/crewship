@@ -270,13 +270,15 @@ func TestChatRunAuditMissingTerminalIsVisibleAfterReload(t *testing.T) {
 	provider := &scriptedContainer{agentOutput: output}
 	bridge := testBridgeWithContainer(t, resolver, provider)
 
+	const message = "The agent exited before sending its final result."
 	var sawError bool
 	err := bridge.HandleChatMessage(t.Context(), "user-1", "audit-incomplete", "check audit loss", func(event ws.ChatEvent) {
-		if event.Type == "error" && event.Content == orchestrator.ErrRunOutputIncomplete.Error() {
+		if event.Type == "error" && event.Content == message {
 			sawError = true
 		}
 	})
-	if !errors.Is(err, orchestrator.ErrRunOutputIncomplete) || !sawError {
+	var outputErr *orchestrator.RunOutputError
+	if !errors.As(err, &outputErr) || outputErr.Reason != orchestrator.RunOutputMissing || !sawError {
 		t.Fatalf("run error %v, surfaced=%v", err, sawError)
 	}
 	if len(resolver.runUpdates) != 1 || resolver.runUpdates[0].status != "FAILED" {
@@ -287,7 +289,7 @@ func TestChatRunAuditMissingTerminalIsVisibleAfterReload(t *testing.T) {
 		t.Fatalf("reload: %d messages, %v", len(messages), err)
 	}
 	parts := messages[1].Parts
-	if len(parts) == 0 || parts[len(parts)-1].Type != "error" || parts[len(parts)-1].Content != orchestrator.ErrRunOutputIncomplete.Error() {
+	if len(parts) == 0 || parts[len(parts)-1].Type != "error" || parts[len(parts)-1].Content != message {
 		t.Fatalf("missing durable incomplete marker: %v", parts)
 	}
 }
@@ -316,16 +318,81 @@ func (c *interruptedAuditContainer) Exec(ctx context.Context, cfg provider.ExecC
 	return result, err
 }
 
-func TestChatRunAuditReaderErrorOverridesTerminalSuccess(t *testing.T) {
-	resolver := &capResolver{info: baseInfo()}
-	container := &interruptedAuditContainer{&scriptedContainer{agentOutput: claudeSuccessOutput(1)}}
-	bridge := testBridgeWithContainer(t, resolver, container)
-	err := bridge.HandleChatMessage(t.Context(), "user-1", "audit-reader-error", "verify audit", func(ws.ChatEvent) {})
-	if !errors.Is(err, orchestrator.ErrRunOutputIncomplete) {
-		t.Fatalf("transport failure after result must fail the audit, got %v", err)
-	}
-	if len(resolver.runUpdates) != 1 || resolver.runUpdates[0].status != "FAILED" {
-		t.Fatalf("run updates %v", resolver.runUpdates)
+func TestChatRunAuditKeepsReaderErrorSeparateFromTheResult(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		result           bool
+		rejectAuditWrite bool
+	}{
+		{name: "completed result keeps incomplete archive", result: true},
+		{name: "reader error and audit write error remain distinct", rejectAuditWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const chatID = "audit-reader-error"
+			ctx := t.Context()
+			db := testutil.MigratedDB(t).DB
+			for _, statement := range []string{
+				`INSERT INTO workspaces(id,name,slug) VALUES('ws-1','Workspace','audit-workspace')`,
+				`INSERT INTO users(id,email) VALUES('user-1','audit-user@example.test')`,
+				`INSERT INTO agents(id,workspace_id,name,slug) VALUES('agent-1','ws-1','Agent','audit-agent')`,
+				`INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES('audit-reader-error','ws-1','agent-1','user-1','private')`,
+			} {
+				if _, err := db.ExecContext(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.rejectAuditWrite {
+				_, err := db.ExecContext(ctx, `CREATE TRIGGER reject_test_audit_write BEFORE UPDATE ON chat_run_audits
+					BEGIN SELECT RAISE(ABORT, 'synthetic archive write failure'); END`)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			output := claudeSuccessOutput(1)
+			if !tc.result {
+				output = output[:strings.LastIndex(output, `{"type":"result"`)]
+			}
+			resolver := &capResolver{info: baseInfo()}
+			container := &interruptedAuditContainer{&scriptedContainer{agentOutput: output}}
+			bridge := testBridgeWithContainer(t, resolver, container)
+			bridge.convStore = conversation.NewStore(t.TempDir(), slog.New(slog.DiscardHandler), conversation.WithDB(db))
+			defer bridge.convStore.Close()
+			err := bridge.HandleChatMessage(ctx, "user-1", chatID, "verify audit", func(ws.ChatEvent) {})
+			wantStatus := "COMPLETED"
+			if tc.result {
+				if err != nil {
+					t.Fatalf("transport failure after the result changed the outcome: %v", err)
+				}
+			} else {
+				wantStatus = "FAILED"
+				var outputErr *orchestrator.RunOutputError
+				if !errors.As(err, &outputErr) || outputErr.Reason != orchestrator.RunOutputReader ||
+					!errors.Is(err, orchestrator.ErrRunOutputIncomplete) {
+					t.Fatalf("expected reader and audit failures, got %v", err)
+				}
+			}
+			if len(resolver.runUpdates) != 1 || resolver.runUpdates[0].status != wantStatus ||
+				resolver.runUpdates[0].metadata["audit_incomplete"] != true {
+				t.Fatalf("run updates %v", resolver.runUpdates)
+			}
+			update := resolver.runUpdates[0]
+			if !tc.result && update.metadata["reason"] != orchestrator.RunOutputReader {
+				t.Fatalf("missing reader reason: %v", update.metadata)
+			}
+			if tc.result {
+				// A second publication attempt must reject the incomplete row.
+				if err := bridge.convStore.PublishRunAudit(ctx, chatID, update.runID); err == nil {
+					t.Fatal("publication accepted the interrupted capture")
+				}
+			}
+			var auditStatus string
+			if err := db.QueryRowContext(ctx, `SELECT status FROM chat_run_audits WHERE chat_id=? AND run_id=?`, chatID, update.runID).Scan(&auditStatus); err != nil {
+				t.Fatal(err)
+			}
+			if auditStatus != conversation.RunAuditIncomplete {
+				t.Fatalf("archive status = %q, want incomplete", auditStatus)
+			}
+		})
 	}
 }
 
