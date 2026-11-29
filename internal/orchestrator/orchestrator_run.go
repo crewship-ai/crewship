@@ -761,7 +761,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if timeout == 0 {
 		timeout = 30 * time.Minute
 	}
-	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	execCtx, cancel := context.WithTimeoutCause(ctx, timeout, errAgentDeadline)
 	defer cancel()
 
 	cIDShort := shortID(req.ContainerID)
@@ -1124,6 +1124,10 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	})
 	rawOutput, outputErr := o.streamOutput(execCtx, result, req, tappedHandler, secretValues)
+	var streamErr *RunOutputError
+	if errors.As(outputErr, &streamErr) && streamErr.DeadlineSource == RunDeadlineAgent {
+		streamErr.Limit = timeout
+	}
 	// Drain the stream scrubber's overlap buffer now the stream has ended,
 	// so any secret straddling the final chunk (or short output held back
 	// entirely) is scrubbed and the redacted tail still reaches the user.
@@ -1199,6 +1203,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			stopCancel()
 		}
 		transferHostHold(result.ExecID)
+		if outputErr != nil {
+			return errors.Join(ErrHostCaptureUnconfirmed, outputErr)
+		}
 		return fmt.Errorf("%w: controller observer ended", ErrHostCaptureUnconfirmed)
 	}
 	if req.strictContentPrivacy && (guard.Tripped() || ctx.Err() != nil || execCtx.Err() != nil) {
@@ -1257,8 +1264,22 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			return fmt.Errorf("%w: cancellation did not confirm exact execution stop: %v", ErrDetachedStillRunning, stopErr)
 		}
 		if stoppedExit == 143 || stoppedExit == 137 {
+			stoppedAt := time.Now().UTC()
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
+			}
+			if streamErr != nil && streamErr.Reason == RunOutputDeadline {
+				streamErr.FinishedAt = stoppedAt
+				streamErr.ExitCode = &stoppedExit
+				o.failRun(cleanCtx, req, runState.ID, "error")
+				o.emitExecEnd(cleanCtx, req, result.ExecID, journalCmd, "warn",
+					fmt.Sprintf("%s: execution deadline exceeded", req.AgentSlug), execStart,
+					map[string]any{"reason": streamErr.Reason, "exit_code": stoppedExit})
+				o.markAgentOnline(cleanCtx, req, map[string]any{"reason": streamErr.Reason})
+				return outputErr
+			}
+			if req.RequireCompleteChatOutput && req.CapturedExit != nil {
+				req.CapturedExit(stoppedAt.Format(time.RFC3339Nano))
 			}
 			o.failRun(cleanCtx, req, runState.ID, "cancelled")
 			o.loggerForRun(req).Info("run cancelled", "agent_id", req.AgentID, "exec_id", result.ExecID)
@@ -1269,7 +1290,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			// cleanCtx so journal writes complete even after ctx expired.
 			o.emitExecEnd(cleanCtx, req, result.ExecID, journalCmd, "warn",
 				fmt.Sprintf("%s: CANCELLED (%dms)", req.AgentSlug, time.Since(execStart).Milliseconds()),
-				execStart, map[string]any{"cancelled": true})
+				execStart, map[string]any{"cancelled": true, "reason": RunOutputCanceled})
 			o.markAgentOnline(cleanCtx, req, map[string]any{"reason": "cancelled"})
 			// The run is cancelled either way, but only the chat's explicit
 			// stop request may receive a confirmation: a hub or server
@@ -1349,7 +1370,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_inspect_failed"})
 		return fmt.Errorf("exec inspect failed, run outcome unknown: %w", inspErr)
 	}
-	o.loggerForRun(req).Info("exec finished", "agent_id", req.AgentID, "running", running, "exit_code", exitCode)
+	finishedAt := time.Now().UTC()
+	o.loggerForRun(req).Info("exec finished", "run_id", req.RunID, "agent_id", req.AgentID, "running", running, "exit_code", exitCode)
 
 	// Crow's Nest: closing exec.command entry with exit code + duration
 	// so the live terminal UI can mark the block done and the dashboard
@@ -1363,6 +1385,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	endPayload := map[string]any{"exit_code": exitCode, "running": running}
 	if outputErr != nil {
 		endPayload["run_record_incomplete"] = true
+	}
+	if streamErr != nil {
+		endPayload["reason"] = streamErr.Reason
 	}
 	if inBand.failed() {
 		// An exit-0 run the agent itself called failed must not read as a clean
@@ -1424,10 +1449,18 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			// A stop that ANSWERED "gone" is a confirmed end: emit the
 			// terminal journal entry and return the agent to online now,
 			// then release normally. No live process remains.
+			end := map[string]any{"detached": true, "stopped": true}
+			if streamErr != nil {
+				end["reason"] = streamErr.Reason
+			}
 			o.emitExecEnd(terminalCtx, req, result.ExecID, journalCmd, "warn",
 				fmt.Sprintf("%s: detached exec stopped after the monitoring budget (%s)", req.AgentSlug, o.detachedWaitBudget),
-				execStart, map[string]any{"detached": true, "stopped": true})
+				execStart, end)
 			o.markAgentOnline(terminalCtx, req, map[string]any{"reason": "detached_exec_stopped"})
+			if streamErr != nil && streamErr.Reason == RunOutputDeadline {
+				streamErr.FinishedAt = time.Now().UTC()
+				return outputErr
+			}
 		}
 		if stopErr != nil || !stopped {
 			// Unconfirmed end (#2626 review): a stop attempt is not a stop
@@ -1461,7 +1494,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if stopErr == nil && stopped {
 			return fmt.Errorf("%w: exec %s", ErrDetachedExecStopped, result.ExecID)
 		}
-		return fmt.Errorf("%w: exec %s still running after %s", ErrDetachedStillRunning, result.ExecID, o.detachedWaitBudget)
+		err := fmt.Errorf("%w: exec %s still running after %s", ErrDetachedStillRunning, result.ExecID, o.detachedWaitBudget)
+		if outputErr != nil {
+			return errors.Join(err, outputErr)
+		}
+		return err
 	}
 
 	if req.OnExecTerminal != nil {
@@ -1489,8 +1526,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// never confirms a chat cancellation someone else asked for.
 		status = "cancelled"
 		execErr = ErrAgentStopped
-	} else if outputErr != nil && exitCode == 0 {
+	} else if (streamErr != nil && streamErr.Reason == RunOutputDeadline) || (exitCode == 0 && outputErr != nil) {
 		status = "error"
+		if streamErr != nil {
+			streamErr.FinishedAt = finishedAt
+			streamErr.ExitCode = &exitCode
+		}
 		execErr = outputErr
 	} else if exitCode != 0 {
 		status = "error"
