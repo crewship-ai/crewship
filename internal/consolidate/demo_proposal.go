@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
@@ -27,9 +29,21 @@ func (c *Consolidator) EnsureDemoHandoffProposal(ctx context.Context, workspace,
 	}
 	digest := sha256.Sum256([]byte(workspace + "\x00" + crew))
 	runID := fmt.Sprintf("demo-handoff-v1-%x", digest[:12])
+	dir, err := memory.HostCrewTopicsDir(storageRoot, crew, crewSlug)
+	if err != nil {
+		return "", false, err
+	}
 	lookup := func() (string, error) {
-		var id string
-		err := c.DB.QueryRowContext(ctx, `SELECT i.id FROM memory_proposals p LEFT JOIN inbox_items i ON i.workspace_id=p.workspace_id AND i.kind=? AND i.source_id=p.id WHERE p.id=? AND p.workspace_id=? AND p.crew_id=?`, inbox.KindMemoryConsolidation, "mp_"+runID, workspace, crew).Scan(&id)
+		var id, path, status string
+		err := c.DB.QueryRowContext(ctx, `SELECT COALESCE(i.id,''), p.proposal_path,p.status FROM memory_proposals p LEFT JOIN inbox_items i ON i.workspace_id=p.workspace_id AND i.kind=? AND i.source_id=p.id WHERE p.id=? AND p.workspace_id=? AND p.crew_id=?`, inbox.KindMemoryConsolidation, "mp_"+runID, workspace, crew).Scan(&id, &path, &status)
+		if err == nil && status == "pending" {
+			if path != filepath.Join(dir, ".proposed", "proposal-"+runID+".md") {
+				return "", fmt.Errorf("unexpected staging path")
+			}
+			if _, err = readStagedNoFollow(storageRoot, path); errors.Is(err, os.ErrNotExist) {
+				return "", nil
+			}
+		}
 		return id, err
 	}
 	if id, err := lookup(); !errors.Is(err, sql.ErrNoRows) {
@@ -40,10 +54,6 @@ func (c *Consolidator) EnsureDemoHandoffProposal(ctx context.Context, workspace,
 		return "", false, err
 	}
 	rules := []LearnedRule{{Pattern: "An issue changes status during a handoff", Action: "Record the evidence and the next owner before the next issue transition.", Evidence: []string{entries[0].ID, entries[1].ID}, Confidence: 0.8}}
-	dir, err := memory.HostCrewTopicsDir(storageRoot, crew, crewSlug)
-	if err != nil {
-		return "", false, err
-	}
 	if err := memory.EnsureDirNoFollow(storageRoot, dir); err != nil {
 		return "", false, err
 	}

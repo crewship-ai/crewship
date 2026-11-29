@@ -3,7 +3,11 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/consolidate"
+	"github.com/crewship-ai/crewship/internal/journal"
 )
 
 func TestDemoScenarioAuthority(t *testing.T) {
@@ -96,5 +100,49 @@ func TestDemoGateDecisions(t *testing.T) {
 		if err := f.db.QueryRow("SELECT state FROM demo_release_samples WHERE approval_id=? AND scenario=?", id, key).Scan(&state); err != nil || state != want {
 			t.Fatalf("%s state %q, err %v", key, state, err)
 		}
+	}
+}
+
+func TestDemoMemoryProposal(t *testing.T) {
+	db := setupTestDB(t)
+	owner := seedTestUser(t, db)
+	ws := seedTestWorkspace(t, db, owner)
+	seedCrewRow(t, db, "crew-demo-memory", ws, "Engineering", "engineering")
+	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{FlushSize: 1})
+	defer writer.Close()
+	ctx := t.Context()
+	for range 2 {
+		if _, err := writer.Emit(ctx, journal.Entry{WorkspaceID: ws, CrewID: "crew-demo-memory", Type: journal.EntryMissionStatus, ActorType: journal.ActorUser, ActorID: owner, Summary: "Issue entered review"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	worker := consolidate.Consolidator{DB: db, Journal: writer, Logger: newTestLogger()}
+	root := t.TempDir()
+	id, created, err := worker.EnsureDemoHandoffProposal(ctx, ws, root)
+	if err != nil || !created || id == "" {
+		t.Fatalf("create %q %v %v", id, created, err)
+	}
+	var source, path string
+	if err = db.QueryRow("SELECT p.id,p.proposal_path FROM memory_proposals p JOIN inbox_items i ON i.source_id=p.id WHERE i.id=?", id).Scan(&source, &path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := worker.EnsureDemoHandoffProposal(ctx, ws, root); err != nil || got != "" {
+		t.Fatalf("absent pending file %q %v", got, err)
+	}
+	if err = os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	result, err := consolidate.ApproveProposal(ctx, db, writer, newTestLogger(), source, owner, consolidate.ApprovalOptions{StorageRoot: root})
+	if err != nil || result.RulesMerged != 1 {
+		t.Fatalf("approval %+v %v", result, err)
+	}
+	if got, created, err := worker.EnsureDemoHandoffProposal(ctx, ws, root); err != nil || created || got != id {
+		t.Fatalf("approved history %q %v %v", got, created, err)
 	}
 }
