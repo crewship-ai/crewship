@@ -47,6 +47,7 @@ type teamSeedPersonResult struct {
 	DirectID string `json:"direct_conversation_id" yaml:"direct_conversation_id"`
 }
 type teamSeedResult struct {
+	channelCreated bool
 	WorkspaceID    string                 `json:"workspace_id" yaml:"workspace_id"`
 	ChannelID      string                 `json:"channel_id" yaml:"channel_id"`
 	ProtectedState string                 `json:"protected_state" yaml:"protected_state"`
@@ -520,6 +521,7 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 		if room.ID == "" {
 			return result, fmt.Errorf("team-chat channel creation returned no ID")
 		}
+		result.channelCreated = true
 		state.ChannelID = room.ID
 		state.ChannelPending = false
 		if err = teamSeedSave(path, &state); err != nil {

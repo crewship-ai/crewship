@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/spf13/cobra"
 )
@@ -29,6 +32,11 @@ func checkDatasetFlags(cmd *cobra.Command, server *url.URL) error {
 	}
 	if name != "full" {
 		return fmt.Errorf("--dataset accepts full")
+	}
+	for _, label := range strings.FieldsFunc(strings.ToLower(server.Hostname()+"."+flagProfile+"."+os.Getenv("CREWSHIP_PROFILE")), func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
+		if label == "prod" || label == "production" {
+			return fmt.Errorf("full refuses production targets")
+		}
 	}
 	if strings.TrimSpace(flagWorkspace) == "" {
 		return fmt.Errorf("--dataset full requires an explicit --workspace ID")
@@ -55,6 +63,9 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 	ws, err := client.ResolveWorkspaceIDStrict(ctx)
 	if err != nil || ws != flagWorkspace {
 		return fmt.Errorf("full requires the stable workspace ID")
+	}
+	if err := checkDatasetEnvironment(client); err != nil {
+		return err
 	}
 	if err := requireSeedRBACOwner(client); err != nil {
 		return err
@@ -87,45 +98,203 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 	}
 	defer lock.Unlock()
 	steps := []datasetPhase{
-		{"users", func() error {
-			return seedUserRoster(ctx, client, append(append([]demoUser{}, demoUsers...), demoCapabilityUsers()...))
+		{"users", func() (bool, error) {
+			members, err := teamSeedMembers(client, ws)
+			if err != nil {
+				return false, err
+			}
+			var missing []demoUser
+			for _, u := range append(append([]demoUser{}, demoUsers...), demoCapabilityUsers()...) {
+				member := teamSeedFindMember(members, u.Email)
+				if member == nil {
+					missing = append(missing, u)
+					continue
+				}
+				if member.Role != u.Role {
+					return false, fmt.Errorf("existing fixture role differs; grants preserved")
+				}
+				if u.Capabilities != nil {
+					if err := configureSeedCapabilities(client, ws, member.UserID, u.Capabilities, false); err != nil {
+						return false, err
+					}
+				}
+			}
+			if len(missing) == 0 {
+				return false, nil
+			}
+			return true, seedUserRoster(ctx, client, missing)
 		}},
-		{"base-with-memory", func() error { return runSeedBase(cmd, client, owner, "", true) }},
-		{"team-chat", func() error { _, err := seedTeamChat(ctx, client, base); return err }},
-		{"ui-tour", func() error { _, err := seedUITour(ctx, client); return err }},
+		{"base-with-memory", func() (bool, error) {
+			crews, _, err := verifyListCrews(client)
+			if err != nil {
+				return false, err
+			}
+			// A prior default seed may have installed the base before full was
+			// introduced. Preserve those operator-editable objects on adoption.
+			if len(crews) == 0 {
+				return true, runSeedBase(cmd, client, owner, "", true)
+			}
+			owned := map[string]string{}
+			for _, c := range seeddata.ActiveCrews() {
+				if crews[c.Slug] == "" {
+					return false, fmt.Errorf("demo base missing crew %s", c.Slug)
+				}
+				owned[c.Slug] = crews[c.Slug]
+			}
+			agents, err := tourListBySlug(client, "/api/v1/agents?limit=500")
+			if err != nil {
+				return false, err
+			}
+			for _, a := range seeddata.ActiveAgents() {
+				if agents[a.Slug] == "" {
+					return false, fmt.Errorf("demo base missing agent %s", a.Slug)
+				}
+			}
+			for _, page := range seeddata.Pages {
+				ok, err := tourExists(client, "/api/v1/pages/"+url.PathEscape(page.Slug))
+				if err != nil {
+					return false, err
+				}
+				if !ok {
+					return false, fmt.Errorf("demo base missing page %s", page.Slug)
+				}
+			}
+			for _, routine := range seeddata.Routines {
+				ok, err := tourExists(client, "/api/v1/workspaces/"+url.PathEscape(ws)+"/pipelines/"+url.PathEscape(routine.Slug))
+				if err != nil {
+					return false, err
+				}
+				if !ok {
+					return false, fmt.Errorf("demo base missing routine %s", routine.Slug)
+				}
+			}
+			var written int
+			err = seedAgentMemoryCount(ctx, client, owned, &written)
+			return written > 0, err
+		}},
+		{"team-chat", func() (bool, error) { r, err := seedTeamChat(ctx, client, base); return r.channelCreated, err }},
+		{"showcase", func() (bool, error) {
+			stats, err := seedShowcase(ctx, client, cmd.ErrOrStderr())
+			if err == nil && stats.Incomplete > 0 {
+				err = fmt.Errorf("%d showcase objects are incomplete", stats.Incomplete)
+			}
+			if stats.Unavailable > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "SKIP showcase/unavailable %d objects unavailable on server\n", stats.Unavailable)
+			}
+			return stats.Created+stats.Completed > 0, err
+		}},
+		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
 	}
-	return runDatasetPhases(dir, owner, cmd.OutOrStdout(), steps)
+	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
+		return err
+	}
+	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
+		if pack, ok := seeddata.PackForRoutine(slug); ok {
+			if ready, _ := packRunnable(pack); !ready {
+				fmt.Fprintf(cmd.OutOrStdout(), "SKIP producer/%s missing optional integration\n", slug)
+				continue
+			}
+		}
+		result, err := seedDatasetProducer(client, ws, slug)
+		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type datasetPhase struct {
 	name string
-	run  func() error
+	run  func() (bool, error)
 }
 
-// Record completion only after the producer succeeds. Checkpoints are scoped
-// to this installation, workspace and owner so a rerun preserves human edits.
-func runDatasetPhases(dir, owner string, out io.Writer, phases []datasetPhase) error {
+func runDatasetPhases(out io.Writer, phases []datasetPhase) error {
 	var failure error
 	for _, phase := range phases {
-		result := datasetStepResult{Step: phase.name}
-		path := filepath.Join(dir, "full-v1-"+owner+"-"+phase.name)
-		if failure != nil {
-			result.Status, result.Detail = "SKIP", "earlier step failed"
-		} else if _, err := os.Stat(path); err == nil {
-			result.Status, result.Detail = "EXISTING", "completion record"
-		} else if !os.IsNotExist(err) {
-			failure = err
-			result.Status = "FAILED"
-		} else if err := phase.run(); err != nil {
-			failure = err
-			result.Status = "FAILED"
-		} else if err := os.WriteFile(path, nil, 0600); err != nil {
-			failure = err
-			result.Status, result.Detail = "FAILED", "could not persist completion"
-		} else {
-			result.Status, result.Detail = "CREATED", "completion record"
+		status := "SKIP"
+		if failure == nil {
+			created, err := phase.run()
+			switch {
+			case err != nil:
+				status = "FAILED"
+				failure = fmt.Errorf("%s: %w", phase.name, err)
+			case created:
+				status = "CREATED"
+			default:
+				status = "EXISTING"
+			}
 		}
-		fmt.Fprintf(out, "%s %s %s\n", result.Status, result.Step, result.Detail)
+		fmt.Fprintf(out, "%s %s\n", status, phase.name)
 	}
 	return failure
+}
+
+func checkDatasetEnvironment(client *cli.Client) error {
+	var posture struct {
+		Environment string `json:"environment"`
+	}
+	if err := verifyBusinessGet(client, "/api/v1/admin/security-posture", &posture); err != nil ||
+		(posture.Environment != "dev" && posture.Environment != "development") {
+		return fmt.Errorf("full requires a server reporting a development environment")
+	}
+	return nil
+}
+
+// A deferred start does not reserve the caller's idempotency key. Use the
+// normal immediate start, which serializes claims on the server. Look through
+// durable run history first because the live reservation has a finite TTL.
+func seedDatasetProducer(client *cli.Client, ws, slug string) (datasetStepResult, error) {
+	result := datasetStepResult{Step: "producer/" + slug, Status: "FAILED"}
+	path := "/api/v1/workspaces/" + url.PathEscape(ws) + "/pipelines/" + url.PathEscape(slug)
+	key := "seed-full-v1-" + slug
+	before := ""
+	for {
+		var runs []runRecordRow
+		if err := verifyBusinessGet(client, path+"/run-records?limit=100&before="+url.QueryEscape(before), &runs); err != nil {
+			return result, err
+		}
+		for _, run := range runs {
+			if run.IdempotencyKey == key || (run.IdempotencyKey == "" && strings.EqualFold(run.Status, "completed")) {
+				result.ID = run.ID
+				if !strings.EqualFold(run.Status, "completed") {
+					return result, fmt.Errorf("dataset producer %s has an unfinished or unsuccessful run; inspect its run record", slug)
+				}
+				result.Status = "EXISTING"
+				return result, nil
+			}
+		}
+		if len(runs) < 100 {
+			break
+		}
+		next := runs[len(runs)-1].ID
+		if next == "" || next == before {
+			return result, fmt.Errorf("invalid run history cursor")
+		}
+		before = next
+	}
+	resp, err := client.WithHeader("Idempotency-Key", key).WithTimeout(10*time.Minute).Post(path+"/run", map[string]bool{"queue_if_busy": false})
+	if err != nil {
+		return result, fmt.Errorf("dataset producer %s submission uncertain; reconcile its run history", slug)
+	}
+	if err := cli.CheckError(resp); err != nil {
+		return result, fmt.Errorf("dataset producer %s refused start (HTTP %d)", slug, resp.StatusCode)
+	}
+	var receipt struct {
+		RunID  string `json:"run_id"`
+		Status string `json:"status"`
+	}
+	if err := cli.ReadJSON(resp, &receipt); err != nil || receipt.RunID == "" {
+		return result, fmt.Errorf("dataset producer %s returned no run receipt", slug)
+	}
+	result.ID = receipt.RunID
+	switch strings.ToUpper(receipt.Status) {
+	case "COMPLETED":
+		result.Status = "CREATED"
+	case "DEDUPED":
+		return result, fmt.Errorf("dataset producer %s already submitted; reconcile its run history", slug)
+	default:
+		return result, fmt.Errorf("dataset producer %s did not complete", slug)
+	}
+	return result, nil
 }

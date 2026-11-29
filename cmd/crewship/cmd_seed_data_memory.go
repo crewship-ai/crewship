@@ -27,6 +27,10 @@ type seedMemoryDocument struct {
 // durable, create-if-absent API. No server directories are inferred on the CLI
 // host, even when the selected server happens to be localhost.
 func seedAgentMemory(ctx context.Context, client *cli.Client, crewIDs map[string]string) error {
+	return seedAgentMemoryCount(ctx, client, crewIDs, nil)
+}
+
+func seedAgentMemoryCount(ctx context.Context, client *cli.Client, crewIDs map[string]string, written *int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -105,6 +109,9 @@ func seedAgentMemory(ctx context.Context, client *cli.Client, crewIDs map[string
 			return fmt.Errorf("initialize agent %s memory: %w", a.Slug, err)
 		}
 		wrote += count
+	}
+	if written != nil {
+		*written = wrote
 	}
 	fmt.Fprintf(os.Stderr, "  ✓ Initialized %d memory files on the target server; existing files preserved\n", wrote)
 	return nil

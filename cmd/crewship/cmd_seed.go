@@ -426,7 +426,7 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := seedPages(ctx, client, waitProvision, offlineDemo); err != nil {
+	if err := seedPages(ctx, client, waitProvision, offlineDemo || full); err != nil {
 		return err
 	}
 	if err := seedLiveCallback(ctx, client, crewIDs); err != nil {
@@ -466,7 +466,7 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string
 		// sidecar. Its first producer run can start before that sidecar exists,
 		// leaving the fleet panel explicitly unavailable. Refresh once all
 		// crews are ready so a synchronous demo seed opens with real values.
-		if waitErr == nil {
+		if waitErr == nil && !full {
 			if err := seedRunRoutine(client, client.GetWorkspaceID(), "pages-operations-sample"); err != nil {
 				fmt.Fprintf(os.Stderr, "  Crewship Lab telemetry refresh: %v\n", err)
 			} else {
@@ -533,7 +533,7 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string
 	// now that the rest of the seed has completed. In async mode triggerErr
 	// is reported but non-fatal (matches the existing async semantics);
 	// in sync mode both are returned so a caller exits non-zero.
-	if waitProvision {
+	if waitProvision || full {
 		if err := errors.Join(triggerErr, waitErr); err != nil {
 			return err
 		}
