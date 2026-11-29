@@ -955,3 +955,27 @@ func TestWriteThreaded_DefaultMerge_LatestTitleAndBodyWin(t *testing.T) {
 		t.Errorf("body = %q, want ONLY the latest occurrence's body, not an ever-growing paragraph list", body)
 	}
 }
+
+func TestEnsureWorkspaceDigest(t *testing.T) {
+	db := newDigestTestDB(t)
+	seedRun(t, db, "real-run", "SUCCEEDED", time.Now().UTC().Format(time.RFC3339Nano))
+	ctx := t.Context()
+	if id, _, err := EnsureWorkspaceDigest(ctx, db, quietLogger(), "other"); err != nil || id != "" {
+		t.Fatalf("foreign workspace got %q %v", id, err)
+	}
+	id, created, err := EnsureWorkspaceDigest(ctx, db, quietLogger(), "ws1")
+	if err != nil || !created || id == "" {
+		t.Fatalf("creation got %q %v %v", id, created, err)
+	}
+	if _, err := db.Exec("UPDATE inbox_items SET state='read' WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	replay, created, err := EnsureWorkspaceDigest(ctx, db, quietLogger(), "ws1")
+	var state string
+	if err != nil || created || replay != id {
+		t.Fatalf("replay got %q %v %v", replay, created, err)
+	}
+	if err := db.QueryRow("SELECT state FROM inbox_items WHERE id=?", id).Scan(&state); err != nil || state != "read" {
+		t.Fatalf("state %q %v", state, err)
+	}
+}

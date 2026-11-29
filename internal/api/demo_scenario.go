@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"github.com/crewship-ai/crewship/internal/inbox"
 	"io"
 	"net/http"
 	"strings"
@@ -50,5 +51,50 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 		replyError(w, 400, "unknown scenario")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "MISSING", "key": input.Key})
+	r.demoScenarioMu.Lock()
+	defer r.demoScenarioMu.Unlock()
+	correlation := generateCUID()
+	audit := func(result string) error {
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		notify, err := appendSettingsAudit(req, tx, r.journal, "demo.scenario", "demo_scenario", correlation, map[string]any{"key": input.Key, "version": input.Version, "result": result})
+		if err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
+	if err := audit("STARTED"); err != nil {
+		replyInternalError(w, r.logger, "audit demo scenario", err)
+		return
+	}
+	status, id := "MISSING", ""
+	if input.Key == "digest" {
+		var created bool
+		var err error
+		id, created, err = inbox.EnsureWorkspaceDigest(ctx, r.db, r.logger, r.demoWorkspace)
+		switch {
+		case err != nil:
+			status = "FAILED"
+		case id == "":
+			status = "MISSING"
+		case created:
+			status = "CREATED"
+		default:
+			status = "EXISTING"
+		}
+	}
+	if err := audit(status); err != nil {
+		replyInternalError(w, r.logger, "audit demo scenario result", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": status, "key": input.Key, "id": id})
 }

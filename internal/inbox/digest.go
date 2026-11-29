@@ -32,6 +32,7 @@ package inbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -124,6 +125,27 @@ func RunDigestSweepOnce(ctx context.Context, db *sql.DB, logger *slog.Logger, no
 		}
 	}
 	return nil
+}
+
+// EnsureWorkspaceDigest returns the current workspace card, creating it from real
+// recent outcomes when available. Replays preserve read and resolution history.
+func EnsureWorkspaceDigest(ctx context.Context, db *sql.DB, logger *slog.Logger, workspace string) (id string, created bool, err error) {
+	lookup := func() error {
+		return db.QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE workspace_id=? AND kind='message' AND source_id=? AND json_extract(payload_json,'$.subkind')=?`, workspace, digestSourceID(workspace), DigestSubkind).Scan(&id)
+	}
+	if err := lookup(); !errors.Is(err, sql.ErrNoRows) {
+		return id, false, err
+	}
+	since := time.Now().UTC().Add(-DefaultDigestWindow).Format(time.RFC3339Nano)
+	counts, err := digestCountsForWorkspace(ctx, db, workspace, since)
+	if err != nil || counts.total() == 0 {
+		return "", false, err
+	}
+	if err := writeDigestItem(ctx, db, logger, workspace, counts, DefaultDigestWindow); err != nil {
+		return "", false, err
+	}
+	err = lookup()
+	return id, true, err
 }
 
 // digestActiveWorkspaces returns the distinct workspace ids with at least
