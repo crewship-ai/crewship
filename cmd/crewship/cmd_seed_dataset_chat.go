@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -30,24 +31,55 @@ func datasetChatID(workspace, agent, scenario string) string {
 
 // Match the response following this exact user turn. A later conversation,
 // including a person's subsequent edits and replies, belongs to the user.
-func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent, complete bool) {
+var sheetQuantity = regexp.MustCompile(`(?i)licence crewship team[^0-9\n]*\b25\b`)
+var sheetPrice = regexp.MustCompile(`(?i)licence crewship team[^0-9\n]*\b2[ \x{a0}\x{202f}]?500\b`)
+
+func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID string) {
 	for _, row := range rows {
-		role, _ := row["role"].(string)
-		content, _ := row["content"].(string)
-		switch role {
+		switch row["role"] {
 		case "user":
 			if sent {
-				return sent, false
+				return true, ""
 			}
-			sent = content == turn.prompt
+			prompt, slug := retryContent(row)
+			sent = prompt == turn.prompt
+			if sent && turn.scenario == "sheet-quote" {
+				page := eventMeta(eventMeta(row["metadata"])["page_context"])
+				if slug != "cenova-nabidka" || metaStr(page, "snapshot_at") == "" || metaStr(page, "page_id") == "" {
+					return true, ""
+				}
+			}
 		case "assistant":
-			normalized := strings.NewReplacer(" ", "", "\u00a0", "", "\u202f", "").Replace(strings.ToLower(content))
-			if sent && strings.Contains(normalized, strings.ToLower(turn.expected)) {
-				return true, true
+			if !sent {
+				continue
+			}
+			content, _ := row["content"].(string)
+			matches := strings.Contains(strings.ToLower(content), strings.ToLower(turn.expected))
+			if turn.scenario == "sheet-quote" {
+				if turn.turn == "quantity" {
+					matches = sheetQuantity.MatchString(content)
+				} else {
+					matches = sheetPrice.MatchString(content)
+				}
+			}
+			if matches {
+				if id, _ := row["id"].(string); id != "" {
+					return true, id
+				}
 			}
 		}
 	}
-	return sent, false
+	return sent, ""
+}
+
+type datasetSearchHit struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	Role      string `json:"role"`
+}
+
+func (hit datasetSearchHit) matches(chat, reply string) bool {
+	return reply != "" && hit.SessionID == chat && hit.ID == reply && hit.Role == "assistant"
 }
 
 // Reserve the turn before the WebSocket send. A process that loses its
@@ -79,10 +111,10 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 	if cli.CheckError(r) != nil || cli.ReadJSON(r, &chat) != nil || chat.ID != id {
 		return result, errors.New("server did not confirm scenario chat identity")
 	}
-	read := func() (bool, bool, error) {
+	read := func() (bool, string, error) {
 		rows, err := fetchChatMessages(client, id)
 		if err != nil {
-			return false, false, errors.New("cannot read scenario transcript")
+			return false, "", errors.New("cannot read scenario transcript")
 		}
 		sent, complete := datasetTurnState(rows, turn)
 		return sent, complete, nil
@@ -92,7 +124,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 		return result, err
 	}
 	created := false
-	if !sent && !complete {
+	if !sent && complete == "" {
 		token, err := cli.WSTokenFromServer(client)
 		if err != nil {
 			return result, errors.New("cannot authenticate chat transport")
@@ -118,7 +150,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	for !complete {
+	for complete == "" {
 		select {
 		case <-ctx.Done():
 			return result, errors.New("no verified reply; submission retained for reconciliation")
@@ -130,19 +162,20 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 		}
 	}
 	var found struct {
-		Hits []struct {
-			SessionID string `json:"session_id"`
-			Role      string `json:"role"`
-		} `json:"hits"`
+		Hits []datasetSearchHit `json:"hits"`
 	}
 	// Search the mirror independently of the transcript. Missing indexing is
 	// recoverable and never authorizes another paid send.
-	resp, err := client.Post("/api/v1/conversations/search", map[string]any{"agent_id": turn.agent, "query": turn.expected, "limit": 100})
+	query := turn.expected
+	if turn.scenario == "sheet-quote" {
+		query = "Crewship Team"
+	}
+	resp, err := client.Post("/api/v1/conversations/search", map[string]any{"agent_id": turn.agent, "query": query, "limit": 100})
 	if err != nil || cli.CheckError(resp) != nil || cli.ReadJSON(resp, &found) != nil {
 		return result, errors.New("cannot verify searchable chat history")
 	}
 	for _, hit := range found.Hits {
-		if hit.SessionID == id && hit.Role == "assistant" {
+		if hit.matches(id, complete) {
 			result.Status = "EXISTING"
 			if created {
 				result.Status = "CREATED"
@@ -224,7 +257,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir string, o
 		return err
 	}
 	sheet.turn = "price"
-	sheet.prompt = "Ve stejném řádku vyhledej ještě jednotkovou cenu. Uveď ji bez oddělovače tisíců."
+	sheet.prompt = "Ve stejném řádku vyhledej ještě jednotkovou cenu. Odpověz celým názvem položky následovaným pouze jednotkovou cenou bez oddělovače tisíců."
 	sheet.expected = "2500"
 	if err := run(sheet); err != nil {
 		return err

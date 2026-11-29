@@ -17,11 +17,11 @@ func TestSeedDatasetLiveChatRetainsUncertainSubmission(t *testing.T) {
 	}
 	turn := datasetChatTurn{prompt: "read the quote", expected: "2500"}
 	rows := []map[string]any{{"role": "user", "content": turn.prompt}}
-	if sent, complete := datasetTurnState(rows, turn); !sent || complete {
+	if sent, complete := datasetTurnState(rows, turn); !sent || complete != "" {
 		t.Fatal("unanswered request must remain pending")
 	}
-	rows = append(rows, map[string]any{"role": "assistant", "content": "Cena je 2 500 Kč."})
-	if sent, complete := datasetTurnState(rows, turn); !sent || !complete {
+	rows = append(rows, map[string]any{"role": "assistant", "content": "Cena je 2500 Kč.", "id": "response"})
+	if sent, complete := datasetTurnState(rows, turn); !sent || complete != "response" {
 		t.Fatal("failed to recover persisted reply")
 	}
 	if chat == datasetChatID("workspace2", "agent", "sheet") {
@@ -32,7 +32,27 @@ func TestSeedDatasetLiveChatRetainsUncertainSubmission(t *testing.T) {
 func TestSeedDatasetLiveChatIgnoresUnrelatedReply(t *testing.T) {
 	turn := datasetChatTurn{prompt: "read the quote", expected: "2500"}
 	rows := []map[string]any{{"role": "user", "content": turn.prompt}, {"role": "assistant", "content": "Unable to read document"}, {"role": "user", "content": "new question"}, {"role": "assistant", "content": "2500"}}
-	if _, complete := datasetTurnState(rows, turn); complete {
+	if _, complete := datasetTurnState(rows, turn); complete != "" {
 		t.Fatal("unrelated later answer accepted")
+	}
+}
+
+func TestSeedDatasetLiveChatSheetProof(t *testing.T) {
+	turn := datasetChatTurn{scenario: "sheet-quote", turn: "quantity", prompt: "read", expected: "25"}
+	user := map[string]any{"role": "user", "content": "read", "metadata": map[string]any{"page_context": map[string]any{"slug": "cenova-nabidka", "page_id": "page", "snapshot_at": "snapshot"}}}
+	reply := map[string]any{"role": "assistant", "id": "correct"}
+	rows := []map[string]any{user, reply}
+	for _, tc := range []struct{ answer, want string }{{"Licence Crewship Team: 2500 kusů", ""}, {"Jiný produkt: 25", ""}, {"Licence Crewship Team: 25 kusů", "correct"}} {
+		reply["content"] = tc.answer
+		if _, id := datasetTurnState(rows, turn); id != tc.want {
+			t.Errorf("%s: got %q", tc.answer, id)
+		}
+	}
+	delete(user, "metadata")
+	if _, id := datasetTurnState(rows, turn); id != "" {
+		t.Fatal("missing page accepted")
+	}
+	if (datasetSearchHit{ID: "other", SessionID: "chat", Role: "assistant"}).matches("chat", "correct") {
+		t.Fatal("unrelated search hit accepted")
 	}
 }
