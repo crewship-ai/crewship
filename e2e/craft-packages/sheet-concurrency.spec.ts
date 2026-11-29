@@ -577,6 +577,9 @@ test("Sheet autosaves the full cell input when typing continues after a partial 
     const head = await readWorkbook(context.request, craft)
     expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe("1234")
     await page.reload()
+    if (await page.getByTestId("sheet-side-panel").isHidden()) {
+      await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
+    }
     await openEditor(page)
     await expect(page.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", head.version)
   } finally { await context.close() }
