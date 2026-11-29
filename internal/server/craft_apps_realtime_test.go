@@ -22,6 +22,14 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if !craftRealtimeChatSheetPin(hosted) {
 		t.Fatal("the hosted GridCraft pair should be admitted")
 	}
+	clear := hosted
+	clear.Engine.SHA256 = "c83efc475f252ad63b83ad3765fc3da40df31792d6682167aebf819e280c8451"
+	clear.Editor.Digest = "1776c7506c2f9b155296637d839dd3f198bc8b4a35267f7466ff5c0d0cb84e16"
+	if !craftRealtimeChatSheetPin(clear) {
+		t.Fatal("the hosted clear_range pair should be admitted")
+	}
+	clearEngine, clearEditor := clear, clear
+	clearEngine.Editor, clearEditor.Engine = hosted.Editor, hosted.Engine
 	pilotEngine, hostedEngine := pilot, hosted
 	pilotEngine.Editor, hostedEngine.Editor = hosted.Editor, pilot.Editor
 	otherEngine, otherEditor, previous, native := pilot, pilot, pilot, pilot
@@ -36,6 +44,8 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 		"native document format":              native,
 		"pilot engine with hosted editor":     pilotEngine,
 		"hosted engine with pilot editor":     hostedEngine,
+		"clear engine with previous editor":   clearEngine,
+		"previous engine with clear editor":   clearEditor,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if craftRealtimeChatSheetPin(component) {

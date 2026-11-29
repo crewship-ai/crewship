@@ -307,6 +307,8 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 
 const hostedGridCraftEngineSHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb67683fe8eaf1f2697ba7d4"
 
+const hostedGridCraftClearEngineSHA256 = "c83efc475f252ad63b83ad3765fc3da40df31792d6682167aebf819e280c8451"
+
 // Only the editor and engine built with head-ranges-v1 may enable
 // its write path. Another workbook package can still serve a preview.
 func craftRealtimeChatSheetPin(c craftassets.Component) bool {
@@ -318,6 +320,8 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 		return c.Editor.Digest == "9e7330f0e10aacc365eb89826981faa1fb224a2e0b01b20561354df4df989c1c"
 	case hostedGridCraftEngineSHA256:
 		return c.Editor.Digest == "e11f45e9f2ff64f656f74448fc3a5a6971c289a38d0d5dc6487b86fca8a2f42d"
+	case hostedGridCraftClearEngineSHA256:
+		return c.Editor.Digest == "1776c7506c2f9b155296637d839dd3f198bc8b4a35267f7466ff5c0d0cb84e16"
 	default:
 		return false
 	}

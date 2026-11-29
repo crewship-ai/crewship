@@ -34,7 +34,9 @@ func (b *WorkerBudget) acquire(m *Manager) (func(), error) {
 	b.managers[m]++
 	return sync.OnceFunc(func() {
 		b.mu.Lock()
-		b.managers[m]--
+		if active, registered := b.managers[m]; registered {
+			b.managers[m] = active - 1
+		}
 		b.mu.Unlock()
 	}), nil
 }

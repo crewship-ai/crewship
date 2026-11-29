@@ -59,6 +59,10 @@ type Manager struct {
 	hostedGate sync.RWMutex
 	mu         sync.Mutex
 	open       map[string]*entry
+	closed     bool
+	acquiring  sync.WaitGroup
+	lifetime   context.Context
+	cancel     context.CancelFunc
 	// computed holds the SHA-256 of documents this manager's engine wrote with every value
 	// recalculated (oldest first, at most maxComputed); only those open with saved values.
 	computed []([32]byte)
@@ -89,7 +93,8 @@ func NewManager(cfg Config) *Manager {
 	if cfg.MaxSnapshots <= 0 {
 		cfg.MaxSnapshots = 1
 	}
-	m := &Manager{cfg: cfg, open: map[string]*entry{}, snap: make(chan struct{}, cfg.MaxSnapshots), stop: make(chan struct{})}
+	lifetime, cancel := context.WithCancel(context.Background())
+	m := &Manager{cfg: cfg, open: map[string]*entry{}, snap: make(chan struct{}, cfg.MaxSnapshots), stop: make(chan struct{}), lifetime: lifetime, cancel: cancel}
 	m.wg.Add(1)
 	go m.reap()
 	return m
@@ -100,11 +105,27 @@ func NewManager(cfg Config) *Manager {
 // in use is never closed to make room. load returns the last SAVED version of
 // the document, so a lost session never loses anything saved.
 func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, error)) (*Session, func(), error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, nil, ErrLost
+	}
+	m.acquiring.Add(1)
+	m.mu.Unlock()
+	defer m.acquiring.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(m.lifetime, cancel)
+	defer stop()
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	admitRelease, err := m.cfg.WorkerBudget.acquire(m)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		admitRelease()
 		return nil, nil, err
 	}
 	session, release, err := m.acquire(ctx, key, load)
@@ -120,6 +141,9 @@ func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, 
 
 func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, error)) (s *Session, release func(), err error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		m.mu.Lock()
 		e := m.open[key]
 		if e != nil {
@@ -378,8 +402,13 @@ func (m *Manager) Len() int {
 
 // Close ends every session.
 func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	m.cancel()
 	close(m.stop)
 	m.wg.Wait()
+	m.acquiring.Wait()
 	if b := m.cfg.WorkerBudget; b != nil {
 		b.mu.Lock()
 		defer b.mu.Unlock()

@@ -1,3 +1,19 @@
+// The package writer reports only these structural field names.
+const sheetStructureFields = new Set([
+  "name", "file_id", "cell_pictures", "spill", "spill_ranges",
+  "cols", "rows", "default_col_width", "default_row_height", "merges",
+  "freeze", "tab_color", "visibility", "show_gridlines", "show_headings",
+  "show_formulas", "show_zeros", "show_outline_symbols", "summary_below", "summary_right",
+  "right_to_left", "zoom", "cond_formats", "validations", "tables",
+  "autofilter", "comments", "hyperlinks", "charts", "images",
+  "shapes", "sparklines", "slicers", "controls", "pivots",
+  "protection", "edit_ranges", "print", "view", "preserved",
+])
+
+export function isSheetStructureField(code: string, part: string, element: string, check: string): boolean {
+  return code === "package_edit" && part === "worksheet" && check === "non_cell_change" && sheetStructureFields.has(element)
+}
+
 const DETAIL_LABELS: Record<string, string> = {
   "content_types/override/workbook_format": "Workbook file format changed",
   "workbook/workbook/non_cell_change": "Workbook metadata changed",
@@ -49,8 +65,11 @@ export function sheetFidelityDetails(value: unknown): SheetFidelityDetail[] {
     const key = typeof part.part === "string" && typeof part.element === "string" && typeof part.check === "string"
       ? [part.part, part.element, part.check].join("/")
       : ""
-    const label = Object.hasOwn(DETAIL_LABELS, key) ? DETAIL_LABELS[key] :
-      Object.hasOwn(LEGACY_LABELS, part.code) ? LEGACY_LABELS[part.code] : undefined
+    const field = isSheetStructureField(part.code, part.part, part.element, part.check)
+      ? `Worksheet field changed (${part.element.replaceAll("_", " ")})`
+      : undefined
+    const label = field ?? (Object.hasOwn(DETAIL_LABELS, key) ? DETAIL_LABELS[key] :
+      Object.hasOwn(LEGACY_LABELS, part.code) ? LEGACY_LABELS[part.code] : undefined)
     return label ? [{ label, count: part.count as number }] : []
   })
 }

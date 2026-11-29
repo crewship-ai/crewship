@@ -91,7 +91,7 @@ func gridCraftMCPAddReadReceipt(result any, receipt string) any {
 	return envelope
 }
 
-const gridCraftMCPWriteInstructions = " Read the target cells first with read_range or get_cell. Pass the read_receipt returned with that read as an argument to write_range or set_cell. A stale_version refusal requires a fresh read and reconsideration. If the outcome is unavailable, do not send a new mutation."
+const gridCraftMCPWriteInstructions = " Read the target cells first with read_range or get_cell. Pass the read_receipt returned with that read as an argument to the write tool. A stale_version refusal requires a fresh read and reconsideration. If the outcome is unavailable, do not send a new mutation."
 
 func gridCraftMCPDeclareReadReceipt(raw json.RawMessage) json.RawMessage {
 	var tool, schema map[string]json.RawMessage

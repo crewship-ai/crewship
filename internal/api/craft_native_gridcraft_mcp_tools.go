@@ -21,7 +21,7 @@ func gridCraftMCPAccess(name string) gridCraftMCPToolAccess {
 	switch name {
 	case "read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula":
 		return gridCraftMCPRead
-	case "write_range", "set_cell":
+	case "write_range", "set_cell", "clear_range":
 		return gridCraftMCPWrite
 	default:
 		return gridCraftMCPUnavailable
@@ -82,6 +82,8 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 		required, optional = []string{"range", "values"}, []string{"parse"}
 	case "set_cell":
 		required = []string{"cell", "input"}
+	case "clear_range":
+		required = []string{"range"}
 	}
 	args, ok := nativeAgentEngineParams(call.Arguments, required, optional...)
 	if !ok || !nativeAgentEngineOptionalSheet(args) {
@@ -111,7 +113,7 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 		if !ok {
 			return call, CraftSheetReasonInvalid
 		}
-		if call.Name == "read_range" && area.cells() > nativeAgentReadCells {
+		if (call.Name == "read_range" || call.Name == "clear_range") && area.cells() > nativeAgentReadCells {
 			return call, CraftSheetReasonTooLarge
 		}
 	}

@@ -72,7 +72,7 @@ export function isSheetApplyToolName(name: string | undefined | null): boolean {
 }
 
 export function isGridCraftWriteToolName(name: string): boolean {
-  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell"
+  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell" || name === "mcp__gridcraft__clear_range"
 }
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)

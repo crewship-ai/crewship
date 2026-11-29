@@ -23,3 +23,21 @@ func TestGridCraftMCPWritePlanChecksExactFootprintAndInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestGridCraftMCPClearPlanUsesBoundedContentsOnly(t *testing.T) {
+	call := gridCraftMCPToolCall{Name: "clear_range", Arguments: json.RawMessage(`{"range":"'Data'!B8:B9"}`)}
+	const plan = `{"command":"edit.clearContents","params":{"sheet":"Data","range":"B8:B9"},"footprint":{"sheet":"Data","range":"B8:B9"}}`
+	got, err := verifyGridCraftMCPPlan(call, "Other", json.RawMessage(plan))
+	if err != nil || got.address != "'Data'!B8:B9" || !strings.Contains(string(got.commands), `"command":"range.clear"`) {
+		t.Fatalf("clear plan: %+v, %v", got, err)
+	}
+	for _, bad := range []string{
+		strings.Replace(plan, "edit.clearContents", "edit.clearAll", 1),
+		strings.ReplaceAll(plan, "B8:B9", "B8:B10"),
+		strings.Replace(plan, `"params":{"sheet"`, `"params":{"extra":true,"sheet"`, 1),
+	} {
+		if _, err := verifyGridCraftMCPPlan(call, "Data", json.RawMessage(bad)); err == nil {
+			t.Fatal("accepted a substituted clear plan")
+		}
+	}
+}

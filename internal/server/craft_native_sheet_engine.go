@@ -32,7 +32,9 @@ func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craft
 }
 
 func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
-	if profile.Application != "gridcraft" || profile.CLISHA256 != hostedGridCraftEngineSHA256 || !profile.Workbook {
+	engine := profile.CLISHA256
+	if profile.Application != "gridcraft" || !profile.Workbook ||
+		(engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256) {
 		return nil
 	}
 	return s.managerMode(profile, true)

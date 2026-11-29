@@ -1,3 +1,4 @@
+import { isSheetStructureField } from "./sheet-fidelity"
 import { SHEET_HEAD_RANGES_CAPABILITY, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_SUPPORTED_CAPABILITIES, type MergedSheetSave, type SheetPresence, type SheetRealtimeCapability } from "./sheet-realtime"
 import type { SheetMergedAdopted } from "./native-editor-port"
 // GridCraft editor ↔ host, mooring protocol 2: the workbook
@@ -120,7 +121,8 @@ function refusalPart(value: unknown): GridcraftFidelityPart | null {
   if (exact(value, ["code", "count"])) return basic
   if (!exact(value, ["code", "count", "part", "element", "check"])) return null
   const { part, element, check } = value
-  if (!code(part) || !code(element) || !code(check) || !writerFidelityDetails.has([value.code, part, element, check].join("/"))) return basic
+  if (!code(part) || !code(element) || !code(check) || (!writerFidelityDetails.has([value.code, part, element, check].join("/"))
+    && !isSheetStructureField(value.code, part, element, check))) return basic
   return { ...basic, part, element, check }
 }
 /** An error reply to a save-request: any contract code, and for fidelity_loss the parts it would drop. */

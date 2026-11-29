@@ -202,9 +202,9 @@ describe("Sheet card without artifact projects", () => {
     }
   })
 
-  it("keeps the latest committed Sheet version across legacy and native writes", () => {
+  it.each(["mcp__gridcraft__set_cell", "mcp__gridcraft__clear_range"])("keeps the latest committed Sheet version with %s", name => {
     render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(turn([
-      nativeCall("new", "mcp__gridcraft__set_cell"), nativeResult("new", 3, 2),
+      nativeCall("new", name), nativeResult("new", 3, 2),
       apply("older"), applied("older"),
       nativeCall("no-op"), nativeResult("no-op", 4, 4),
     ], true))}</SheetPanelProvider>)

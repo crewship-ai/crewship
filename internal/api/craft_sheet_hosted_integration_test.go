@@ -80,7 +80,7 @@ func TestHostedGridcraftNativeMCP(t *testing.T) {
 			} `json:"inputSchema"`
 		} `json:"tools"`
 	}
-	if json.Unmarshal(catalog, &listing) != nil || len(listing.Tools) != 8 {
+	if json.Unmarshal(catalog, &listing) != nil || len(listing.Tools) != 9 {
 		t.Fatalf("catalog: %s", catalog)
 	}
 	for _, tool := range listing.Tools {

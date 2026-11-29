@@ -11,6 +11,9 @@ func TestGridCraftMCPHostToolPolicy(t *testing.T) {
 	}{
 		{"read owner formulas", `{"name":"read_range","arguments":{"range":"'L'!B8:B577","formulas":true}}`, ""},
 		{"upstream write anchor", `{"name":"write_range","arguments":{"range":"L!B8:B577","values":[["=\"Item_\"&E8"]]}}`, ""},
+		{"clear contents", `{"name":"clear_range","arguments":{"range":"'L'!B8:B9"}}`, ""},
+		{"clear budget", `{"name":"clear_range","arguments":{"range":"B8:B10008"}}`, CraftSheetReasonTooLarge},
+		{"clear range hides unrelated inputs", `{"name":"clear_range","arguments":{"range":"A1","input":"x"}}`, CraftSheetReasonInvalid},
 		{"desktop command", `{"name":"execute_command","arguments":{"command":"file.save"}}`, gridCraftMCPCapabilityUnavailable},
 		{"foreign document", `{"name":"read_range","arguments":{"doc":"other","range":"B8"}}`, CraftSheetReasonInvalid},
 		{"foreign window", `{"name":"set_cell","arguments":{"window":"other","cell":"B8","input":1}}`, CraftSheetReasonInvalid},

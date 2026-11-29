@@ -23,8 +23,9 @@ const gridCraftMCPPending = "audit_pending"
 type gridCraftMCPWriteKey struct{}
 
 type gridCraftMCPWriteEngine struct {
-	apply   CraftNativeAgentApply
-	inspect CraftNativeAgentInspect
+	apply        CraftNativeAgentApply
+	inspect      CraftNativeAgentInspect
+	clearAddress string
 }
 
 type gridCraftMCPPreparedWrite struct {
@@ -236,11 +237,16 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 		RequestID: requestID, Commands: plan.commands,
 	}
 	active = context.WithValue(active, sheetApplyAuditKey{}, audit)
+	var clearAddress string
+	if call.Name == "clear_range" {
+		clearAddress = plan.address
+	}
 	active = context.WithValue(active, gridCraftMCPWriteKey{}, gridCraftMCPWriteEngine{
 		apply: func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
 			return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan)
 		},
-		inspect: gridCraftMCPUndoReader{session}.inspect,
+		inspect:      gridCraftMCPUndoReader{session}.inspect,
+		clearAddress: clearAddress,
 	})
 	receipt, err := m.applyTool(active, e, store, profile, input)
 	if err != nil {
@@ -362,10 +368,20 @@ func verifyGridCraftMCPPlan(call gridCraftMCPToolCall, defaultSheet string, raw 
 		return zero, ErrCraftNativeAgentEngine
 	}
 	command, key, payload := "range.setValues", "range", "values"
-	if call.Name == "set_cell" {
+	switch call.Name {
+	case "set_cell":
 		command, key, payload = "cell.set", "cell", "input"
+	case "clear_range":
+		command, payload = "range.clear", ""
 	}
-	if plan.Command != command || !gridCraftMCPMatchingJSON(args[payload], plan.Params[payload]) ||
+	workerCommand := command
+	if command == "range.clear" {
+		workerCommand = "edit.clearContents"
+		if len(plan.Params) != 2 || len(args) != 1 {
+			return zero, ErrCraftNativeAgentEngine
+		}
+	}
+	if plan.Command != workerCommand || !gridCraftMCPMatchingJSON(args[payload], plan.Params[payload]) ||
 		!gridCraftMCPMatchingJSON(args["parse"], plan.Params["parse"]) {
 		return zero, ErrCraftNativeAgentEngine
 	}
@@ -385,6 +401,9 @@ func verifyGridCraftMCPPlan(call gridCraftMCPToolCall, defaultSheet string, raw 
 	}
 	anchor := craftUndoA1(area.col1, area.row1)
 	expected := anchor
+	if command == "range.clear" && area.cells() > 1 {
+		expected += ":" + craftUndoA1(area.col2, area.row2)
+	}
 	if command == "range.setValues" {
 		var err error
 		expected, err = craftResolvedWriteRange(anchor, json.RawMessage(strconv.Quote(anchor)), args[payload])
@@ -395,7 +414,10 @@ func verifyGridCraftMCPPlan(call gridCraftMCPToolCall, defaultSheet string, raw 
 	if plannedAddress != expected || plan.Footprint.Range != expected {
 		return zero, ErrCraftNativeAgentEngine
 	}
-	params := map[string]json.RawMessage{"sheet": plan.Params["sheet"], key: plan.Params[key], payload: plan.Params[payload]}
+	params := map[string]json.RawMessage{"sheet": plan.Params["sheet"], key: plan.Params[key]}
+	if payload != "" {
+		params[payload] = plan.Params[payload]
+	}
 	if bytes.Equal(args["parse"], []byte("false")) {
 		var rows [][]json.RawMessage
 		if json.Unmarshal(params[payload], &rows) != nil {

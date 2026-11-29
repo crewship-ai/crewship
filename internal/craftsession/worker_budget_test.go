@@ -104,3 +104,43 @@ func TestWorkerBudgetDisallowsHostedAndLegacyResidencyTogether(t *testing.T) {
 		t.Fatal("legacy retry did not evict the idle hosted reader and open one worker")
 	}
 }
+
+func TestWorkerBudgetShutdownCancelsOpeningAndRemovesAdmission(t *testing.T) {
+	var budget WorkerBudget
+	entered := make(chan struct{})
+	manager := NewManager(Config{
+		WorkerBudget: &budget,
+		Launch: func(ctx context.Context, _ string, _ []string) (*craftengine.Worker, error) {
+			close(entered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+	outcome := make(chan error, 1)
+	go func() {
+		_, release, err := manager.Acquire(t.Context(), "in-progress", doc(""))
+		if release != nil {
+			release()
+		}
+		outcome <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-outcome:
+		manager.Close()
+		t.Fatalf("launch did not start: %v", err)
+	}
+	manager.Close()
+	if err := <-outcome; !errors.Is(err, context.Canceled) {
+		t.Fatalf("closing manager left the launch in progress: %v", err)
+	}
+	if _, release, err := manager.Acquire(t.Context(), "new", doc("")); !errors.Is(err, ErrLost) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("closed manager admitted a new worker: %v", err)
+	}
+	if len(budget.managers) != 0 || manager.Len() != 0 {
+		t.Fatal("closing left a budget registration or an opening worker")
+	}
+}

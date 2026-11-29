@@ -72,6 +72,29 @@ var writerFidelityDetails = map[writerFidelityDetail]struct{}{
 	{"package_edit", "worksheet", "formula", "shared_formula_changed"}:            {},
 }
 
+// The writer compares structural fields, never their values. Keep this list
+// synchronized with worksheet_field_change in the packaged GridCraft writer.
+var worksheetFields = map[string]struct{}{
+	"name": {}, "file_id": {}, "cell_pictures": {}, "spill": {},
+	"spill_ranges": {}, "cols": {}, "rows": {}, "default_col_width": {},
+	"default_row_height": {}, "merges": {}, "freeze": {}, "tab_color": {},
+	"visibility": {}, "show_gridlines": {}, "show_headings": {}, "show_formulas": {},
+	"show_zeros": {}, "show_outline_symbols": {}, "summary_below": {}, "summary_right": {},
+	"right_to_left": {}, "zoom": {}, "cond_formats": {}, "validations": {},
+	"tables": {}, "autofilter": {}, "comments": {}, "hyperlinks": {},
+	"charts": {}, "images": {}, "shapes": {}, "sparklines": {},
+	"slicers": {}, "controls": {}, "pivots": {}, "protection": {},
+	"edit_ranges": {}, "print": {}, "view": {}, "preserved": {},
+}
+
+func approvedWriterFidelityDetail(key writerFidelityDetail) bool {
+	if _, allowed := writerFidelityDetails[key]; allowed {
+		return true
+	}
+	_, field := worksheetFields[key.element]
+	return field && key.code == "package_edit" && key.part == "worksheet" && key.check == "non_cell_change"
+}
+
 // ErrFidelityLoss matches a *FidelityLossError.
 var ErrFidelityLoss = errors.New("craftsession: the workbook would lose parts")
 
@@ -110,7 +133,7 @@ func fidelityParts(line []byte) (parts []FidelityPart, ok bool) {
 		var part FidelityPart
 		if err := json.Unmarshal(raw, &part); err == nil {
 			key := writerFidelityDetail{part.Code, part.Part, part.Element, part.Check}
-			if _, allowed := writerFidelityDetails[key]; allowed {
+			if approvedWriterFidelityDetail(key) {
 				parts = append(parts, part)
 				continue
 			}
@@ -124,14 +147,13 @@ func fidelityParts(line []byte) (parts []FidelityPart, ok bool) {
 // records. Legacy unknown codes become a general refusal without unknown text.
 func AuditFidelityPart(part FidelityPart) FidelityPart {
 	key := writerFidelityDetail{part.Code, part.Part, part.Element, part.Check}
-	_, writer := writerFidelityDetails[key]
 	switch key {
 	case writerFidelityDetail{"formula_plan_mismatch", "worksheet", "formula", "plan_mismatch"},
 		writerFidelityDetail{"worksheet", "worksheet", "worksheet", "outside_edit_scope"},
 		writerFidelityDetail{"calc_chain", "calc_chain", "relationships", "dependencies_unchanged"}:
 		return part
 	}
-	if writer {
+	if approvedWriterFidelityDetail(key) {
 		return part
 	}
 	switch part.Code {

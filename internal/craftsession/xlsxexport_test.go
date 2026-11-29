@@ -174,6 +174,9 @@ func TestFidelityPartsAcceptOnlyKnownWriterDetails(t *testing.T) {
 	}{
 		{"old engine", legacy, ""},
 		{"known", legacy + `,"part":"worksheet","element":"formula","check":"invalid_shared_group"`, "invalid_shared_group"},
+		{"known worksheet field", legacy + `,"part":"worksheet","element":"show_gridlines","check":"non_cell_change"`, "non_cell_change"},
+		{"unknown worksheet field", legacy + `,"part":"worksheet","element":"book_content","check":"non_cell_change"`, ""},
+		{"worksheet field on wrong part", legacy + `,"part":"workbook","element":"show_gridlines","check":"non_cell_change"`, ""},
 		{"unknown check", legacy + `,"part":"worksheet","element":"formula","check":"unexpected value"`, ""},
 		{"wrong combination", legacy + `,"part":"workbook","element":"formula","check":"invalid_shared_group"`, ""},
 		{"wrong code", `"code":"worksheet","count":1,"part":"worksheet","element":"formula","check":"invalid_shared_group"`, ""},
@@ -183,6 +186,9 @@ func TestFidelityPartsAcceptOnlyKnownWriterDetails(t *testing.T) {
 			parts, ok := fidelityParts([]byte(`{"parts":[{` + tt.fields + `}]}`))
 			if !ok || len(parts) != 1 || parts[0].Count != 1 || parts[0].Check != tt.check {
 				t.Fatalf("parts = %+v, ok = %t", parts, ok)
+			}
+			if tt.check == "non_cell_change" && AuditFidelityPart(parts[0]).Element != "show_gridlines" {
+				t.Fatalf("audit lost the closed worksheet field: %+v", parts[0])
 			}
 			if tt.check == "" && (parts[0].Part != "" || parts[0].Element != "") {
 				t.Fatalf("unvalidated detail: %+v", parts[0])

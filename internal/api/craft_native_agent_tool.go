@@ -679,14 +679,14 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		active = upload.Context(active)
 	}
 	undoable := store.Workbook() && len(commands) > 0
+	var ops, inverse json.RawMessage
 	if undoable {
 		defer m.sheetPresence(active, e, craftSheetPresenceWrite, craftSheetPresenceWriteRanges(commands)).end()
-		ops, err := resolveCraftWorkbookOps(commands)
+		ops, err = resolveCraftWorkbookOps(commands)
 		if err != nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
 			return zero, err
 		}
-		var inverse json.RawMessage
 		var complete bool
 		if replacement != nil {
 			inverse, complete = craftInverseFrom(ops, replacedInputs)
@@ -712,7 +712,6 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
 			return zero, errCraftNativeAgentUndoUnavailable
 		}
-		record = craftNativeAgentWorkbookRecord(e, store, base, input.RequestID, ops, inverse, record)
 	}
 	candidate := native
 	if len(commands) > 0 {
@@ -737,9 +736,23 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 			return zero, sheetApplyPhase(active, sheetApplyVerify, err)
 		}
 	}
-	if strictBase {
+	if hosted.clearAddress != "" {
+		var summary craftNativeChangeSummary
+		ops, inverse, summary, err = gridCraftMCPClearEffects(native, candidate, hosted.clearAddress, inverse)
+		if err != nil {
+			return zero, err
+		}
+		attempt.replacementSummary = &summary
+		undoable = summary.CellsChanged > 0
+		if !undoable {
+			candidate = native
+		}
+	} else if strictBase {
 		summary := nativeAgentChangeSummary(commands)
 		attempt.replacementSummary = &summary
+	}
+	if undoable {
+		record = craftNativeAgentWorkbookRecord(e, store, base, input.RequestID, ops, inverse, record)
 	}
 	sum := sha256.Sum256(candidate)
 	attempt.hash = "sha256:" + hex.EncodeToString(sum[:])

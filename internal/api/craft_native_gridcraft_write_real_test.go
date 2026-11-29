@@ -32,10 +32,37 @@ func TestHostedGridcraftMCPWriteTransaction(t *testing.T) {
 	base := realSheetTestWorkbook(t, sitCells{
 		"B8": `="A_"&E8|A_8`, "B9": `="A_"&E9|A_9`, "E8": "8", "E9": "9",
 	})
-	exerciseHostedGridCraftWrite(t, base, 2, true)
+	exerciseHostedGridCraftWrite(t, base, 2, true, false)
 }
 
-func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal bool) {
+const clearTestFilter = `<autoFilter ref="A7:B9"><filterColumn colId="0"><filters><filter val="keep"/></filters></filterColumn></autoFilter>`
+
+func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
+	base := realSheetTestWorkbook(t, sitCells{"A7": "Category", "B7": "Amount", "A8": "keep", "A9": "hide", "B8": "8", "B9": "9", "E8": "retained"})
+	parts := sitParts(t, base)
+	const sheetPart = "xl/worksheets/sheet1.xml"
+	const typesPart = "[Content_Types].xml"
+	const relsPart = "xl/_rels/workbook.xml.rels"
+	sheet := strings.Replace(string(parts[sheetPart]), `<c r="B8">`, `<c r="B8" s="1">`, 1)
+	sheet = strings.Replace(sheet, `<row r="9">`, `<row r="9" hidden="1">`, 1)
+	sheet = strings.Replace(sheet, "</worksheet>", clearTestFilter+"</worksheet>", 1)
+	styles := `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+		`<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>` +
+		`<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>` +
+		`<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+		`<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`
+	base = workbookEdited(t, base, "", map[string]string{
+		sheetPart:       sheet,
+		"xl/styles.xml": styles,
+		typesPart: strings.Replace(string(parts[typesPart]), "</Types>",
+			`<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`, 1),
+		relsPart: strings.Replace(string(parts[relsPart]), "</Relationships>",
+			`<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`, 1),
+	})
+	exerciseHostedGridCraftWrite(t, base, 2, false, true)
+}
+
+func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear bool) {
 	t.Helper()
 	var fullDisk atomic.Bool
 	if checkStorageRefusal {
@@ -118,14 +145,13 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 	for i := range values {
 		values[i] = []string{fmt.Sprintf(`="Item_"&E%d`, i+8)}
 	}
-	receive := func(id int, receipt string, edit [][]string) (craftNativeChatApplyResult, string) {
+	receiveTool := func(id int, receipt, name string, args map[string]any) (craftNativeChatApplyResult, string) {
 		t.Helper()
 		var out craftNativeChatApplyResult
-		args := map[string]any{"range": address, "values": edit}
 		if receipt != "" {
 			args["read_receipt"] = receipt
 		}
-		raw, _ := rpc("tools/call", id, map[string]any{"name": "write_range", "arguments": args})
+		raw, _ := rpc("tools/call", id, map[string]any{"name": name, "arguments": args})
 		var response struct {
 			IsError bool
 			Content []struct{ Text string }
@@ -142,6 +168,9 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 			t.Fatal("typed receipt")
 		}
 		return out, ""
+	}
+	receive := func(id int, receipt string, edit [][]string) (craftNativeChatApplyResult, string) {
+		return receiveTool(id, receipt, "write_range", map[string]any{"range": address, "values": edit})
 	}
 	if _, reason := receive(1, "", values); reason != gridCraftMCPCapabilityUnavailable || s.head() != 1 {
 		t.Fatal("default-off write", reason)
@@ -184,6 +213,62 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		t.Fatal("write admitted without a read receipt", reason)
 	}
 	receipt := read(5)
+	if clear {
+		clearRange := func(id int) (craftNativeChatApplyResult, string) {
+			return receiveTool(id, receipt, "clear_range", map[string]any{"range": address})
+		}
+		result, reason := clearRange(20)
+		if reason != "" || result.Version != 2 || result.ChangedCells != 1 || !result.Undoable || s.head() != 2 || len(s.opsRows()) != 1 {
+			t.Fatalf("clear receipt version=%d cells=%d undoable=%t reason=%q head=%d", result.Version, result.ChangedCells, result.Undoable, reason, s.head())
+		}
+		if again, reason := clearRange(20); reason != "" || !bytes.Equal(result.Receipt, again.Receipt) || s.head() != 2 {
+			t.Fatalf("clear replay reason=%q head=%d", reason, s.head())
+		}
+		if _, reason := clearRange(21); reason != gridCraftMCPStaleVersion || s.head() != 2 {
+			t.Fatalf("clear accepted stale read receipt: %q", reason)
+		}
+		originalStyles := sitParts(t, base)["xl/styles.xml"]
+		if len(result.Summary.Ranges) != 1 || result.Summary.Ranges[0] != "'L'!B8" {
+			t.Fatal("clear receipt included a range that did not change")
+		}
+		checkContents := func(version int64, first, filtered string) {
+			t.Helper()
+			parts := sitParts(t, s.stored(version))
+			sheet := string(parts["xl/worksheets/sheet1.xml"])
+			if !bytes.Equal(parts["xl/styles.xml"], originalStyles) || !strings.Contains(sheet, `<c r="B8" s="1"`) {
+				t.Fatalf("clear or Undo changed the cell style in v%d", version)
+			}
+			if !strings.Contains(sheet, clearTestFilter) || !strings.Contains(sheet, `<row r="9" hidden="1">`) {
+				t.Fatalf("clear or Undo changed the filter in v%d", version)
+			}
+			cells := sitParseSheet(strings.Replace(sheet, `<c r="B8" s="1"`, `<c r="B8"`, 1))
+			if cells["B8"] != first || cells["B9"] != filtered || cells["E8"] != "retained" {
+				t.Fatalf("clear or Undo changed unexpected cells in v%d", version)
+			}
+		}
+		checkContents(2, "", "9")
+		lease := s.humanLease(human)
+		afterClear := s.stored(2)
+		sheetPart := "xl/worksheets/sheet1.xml"
+		xml := string(sitParts(t, afterClear)[sheetPart])
+		edited := strings.Replace(xml, `<c r="B9"><v>9</v></c>`, `<c r="B9"><v>19</v></c>`, 1)
+		if edited == xml {
+			t.Fatal("filtered cell missing from clear snapshot")
+		}
+		mine := workbookEdited(t, afterClear, "", map[string]string{sheetPart: edited})
+		if saved := s.humanSaveWith(human, lease, "2", mine, "human-edited-filtered-cell", "",
+			map[string]string{"X-Craft-Touched": `["'L'!B9"]`}); saved.Code != http.StatusOK || s.head() != 3 {
+			t.Fatalf("human save after clear status=%d head=%d", saved.Code, s.head())
+		}
+		undo := s.undo(human, lease, result.OperationID)
+		var restored craftUndoReceipt
+		if undo.Code != http.StatusCreated || s.head() != 4 || len(s.opsRows()) != 3 ||
+			json.Unmarshal(undo.Body.Bytes(), &restored) != nil || restored.Restored != 1 || restored.Skipped != 0 {
+			t.Fatalf("clear Undo status=%d head=%d restored=%d skipped=%d", undo.Code, s.head(), restored.Restored, restored.Skipped)
+		}
+		checkContents(4, "8", "19")
+		return
+	}
 	rejectOpen.Store(true)
 	if _, reason := receive(1001, receipt, values); reason != CraftSheetReasonEngineFailed || s.head() != 1 {
 		t.Fatal("open failure changed the workbook", reason)
