@@ -342,6 +342,7 @@ var requiredQueryParametersInSpec = []string{
 	// Craft agent access refuses a missing chat_id with 400. Pinned by
 	// TestChatRunSheetScenarioWhoMayChangeTheSheet's access calls.
 	"GET /api/v1/pages/{slug}/craft/agent-access ?chat_id",
+	"GET /api/v1/pages/{slug}/craft/document/undo ?operation_id",
 	"GET /api/v1/skills/proposed ?crew_id",
 	// pipeline-schedules/preview used to list ?cron_expr here (B9, #2362). It takes
 	// cron_expr OR phrase since ODCH-RT-15, so neither is required on its own.

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -16,7 +17,7 @@ func TestCraftNativeInitializeResponseMatchesTheBrowserContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := json.Marshal(craftNativeInitializeResponse{
-		Token: "test", SessionID: "sess_1",
+		Token: strings.Repeat("0", 64), SessionID: "sess_1",
 		ApplicationID: "gridcraft", PageID: "pg_1", Generation: "7", Version: "1",
 	})
 	if err != nil {

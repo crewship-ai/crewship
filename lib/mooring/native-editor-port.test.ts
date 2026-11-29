@@ -361,7 +361,7 @@ it("exposes stable Word native state separately from distinct RPC receipt identi
   r.adapter.close()
 })
 
-it("acknowledges the exact workbook capture when autosave and Ctrl+S export the same revision", async () => {
+it("refreshes a Ctrl+S workbook capture made before the autosave acknowledgement", async () => {
   const r = rig("gridcraft", true, "xlsx")
   r.adapter.loaded()
   expect(r.adapter.handleWindowMessage(r.hello)).toBe(true)
@@ -376,7 +376,8 @@ it("acknowledges the exact workbook capture when autosave and Ctrl+S export the 
   const file = { type: "gridcraft:save", requestId: autoId, document: "2", revision: "4", name: "workbook.xlsx", format: "xlsx", bytes: new Uint8Array(bytes).buffer }
   r.receive(file)
   r.receive({ type: "gridcraft:save-request", requestId: "editor-1", document: file.document, revision: file.revision })
-  r.receive({ ...file, requestId: "editor-1", bytes: new Uint8Array([9, 8, 7]).buffer })
+  const manualBytes = new Uint8Array([9, 8, 7])
+  r.receive({ ...file, requestId: "editor-1", bytes: manualBytes.slice().buffer })
   const automatic = await autosave
   const manual = await r.adapter.snapshot(signal(), "editor-1")
   expect(automatic.captureId).toBe(autoId)
@@ -386,9 +387,22 @@ it("acknowledges the exact workbook capture when autosave and Ctrl+S export the 
 
   expect(await r.adapter.ack(autoReceipt, automatic.captureId)).toBe(true)
   expect(latest(r)).toMatchObject({ type: "gridcraft:save-ack", requestId: autoId, version: "2" })
-  expect(await r.adapter.ack(manualReceipt, manual.captureId)).toBe(true)
-  expect(latest(r)).toMatchObject({ type: "gridcraft:save-ack", requestId: "editor-1", version: "3" })
-  expect(r.port.postMessage.mock.calls.some(([message]) => (message as { type: string }).type === "gridcraft:save-failed")).toBe(false)
+  expect(await r.adapter.ack(manualReceipt, manual.captureId)).toBe(false)
+  expect(latest(r)).toMatchObject({ type: "gridcraft:save-ack", requestId: autoId, version: "2" })
+
+  const refresh = r.adapter.snapshot(signal(), "editor-1")
+  expect(r.port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    type: "gridcraft:save-failed", requestId: "editor-1", code: "conflict",
+  }), undefined)
+  const refreshRequest = latest(r)
+  expect(refreshRequest).toMatchObject({ type: "gridcraft:save-request" })
+  const refreshedId = refreshRequest.requestId
+  expect(refreshedId).not.toBe("editor-1")
+  r.receive({ ...file, requestId: refreshedId, bytes: manualBytes.slice().buffer })
+  const refreshed = await refresh
+  const refreshedReceipt = { ...await receiptFor(r, refreshed), baseVersion: "2", version: "3" }
+  expect(await r.adapter.ack(refreshedReceipt, refreshed.captureId)).toBe(true)
+  expect(latest(r)).toMatchObject({ type: "gridcraft:save-ack", requestId: refreshedId, version: "3" })
   r.adapter.close()
 })
 
