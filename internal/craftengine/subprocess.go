@@ -181,21 +181,8 @@ func (w *Worker) Call(ctx context.Context, method string, params any) (json.RawM
 	if params != nil {
 		req["params"] = params
 	}
-	raw, err := json.Marshal(req)
-	if err != nil {
+	if err := w.sendLocked(ctx, req); err != nil {
 		return nil, err
-	}
-	wrote := make(chan error, 1)
-	go func() { _, e := w.stdin.Write(append(raw, '\n')); wrote <- e }()
-	select {
-	case e := <-wrote:
-		if e != nil {
-			w.Kill()
-			return nil, ErrFailed
-		}
-	case <-ctx.Done():
-		w.Kill()
-		return nil, fmt.Errorf("%w: %v", ErrFailed, ctx.Err())
 	}
 	for {
 		select {
@@ -230,6 +217,38 @@ func (w *Worker) Call(ctx context.Context, method string, params any) (json.RawM
 			return nil, fmt.Errorf("%w: %v", ErrFailed, ctx.Err())
 		}
 	}
+}
+
+// Notify sends a JSON-RPC notification without waiting for a reply.
+func (w *Worker) Notify(ctx context.Context, method string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	select {
+	case <-w.done:
+		return ErrFailed
+	default:
+	}
+	return w.sendLocked(ctx, map[string]any{"jsonrpc": "2.0", "method": method})
+}
+
+func (w *Worker) sendLocked(ctx context.Context, req map[string]any) error {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	wrote := make(chan error, 1)
+	go func() { _, e := w.stdin.Write(append(raw, '\n')); wrote <- e }()
+	select {
+	case e := <-wrote:
+		if e != nil {
+			w.Kill()
+			return ErrFailed
+		}
+	case <-ctx.Done():
+		w.Kill()
+		return fmt.Errorf("%w: %v", ErrFailed, ctx.Err())
+	}
+	return nil
 }
 
 func clip(s string, n int) string {

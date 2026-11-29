@@ -172,7 +172,7 @@ func TestSetupMCPConfig_MergeError(t *testing.T) {
 	t.Parallel()
 	c := &covContainer{}
 	err := setupMCPConfig(context.Background(), c, "ctr1", "bob", "run-cov",
-		`{"mcpServers":{}}`, `{not json`, nil, false, covQuietLogger())
+		`{"mcpServers":{}}`, `{not json`, nil, "", covQuietLogger())
 	if err == nil || !strings.Contains(err.Error(), "merge MCP configs") {
 		t.Fatalf("expected merge error, got %v", err)
 	}
@@ -187,7 +187,7 @@ func TestSetupMCPConfig_LegacyServerList(t *testing.T) {
 	servers := []MCPServerConfig{
 		{Name: "files", Transport: "stdio", Command: "node", Args: []string{"server.js"}},
 	}
-	if err := setupMCPConfig(context.Background(), c, "ctr1", "bob", "run-cov", "", "", servers, false, covQuietLogger()); err != nil {
+	if err := setupMCPConfig(context.Background(), c, "ctr1", "bob", "run-cov", "", "", servers, "", covQuietLogger()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	var doc struct {
@@ -231,7 +231,7 @@ func TestSetupMCPConfig_WriteError(t *testing.T) {
 		return nil, nil
 	}}
 	err := setupMCPConfig(context.Background(), c, "ctr1", "bob", "run-cov",
-		`{"mcpServers":{"x":{"command":"node"}}}`, "", nil, false, covQuietLogger())
+		`{"mcpServers":{"x":{"command":"node"}}}`, "", nil, "", covQuietLogger())
 	if err == nil || !strings.Contains(err.Error(), "write MCP config") {
 		t.Fatalf("expected write error, got %v", err)
 	}

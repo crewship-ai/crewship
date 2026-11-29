@@ -81,3 +81,24 @@ func (b *Bridge) resendNotRun(ctx context.Context, info *ChatInfo, userID, chatI
 	}
 	return msgs[at], true, nil, nil
 }
+
+// A saved Word write carries the original attachment and observed version.
+// Reuse its local acceptance with the saved message ID after a busy reply.
+// The caller still rechecks current authority and version before running.
+func (b *Bridge) resendArtifactMetadata(ctx context.Context, chatID string, saved conversation.Message, incoming map[string]any) (map[string]any, error) {
+	savedMeta, _ := saved.Metadata.(map[string]any)
+	source := incoming
+	if len(readArtifactRefVersions(savedMeta, "word_write_version")) != 0 {
+		local, err := b.convStore.HasArtifactTurn(ctx, chatID, saved.ID)
+		if err != nil || !local {
+			return nil, ErrResendUnavailable
+		}
+		source = savedMeta
+	} else if len(readArtifactRefVersions(incoming, "word_write_version")) != 0 {
+		return nil, ErrResendUnavailable
+	}
+	if refs, ok := source[ArtifactRefsMetadataKey]; ok {
+		return map[string]any{ArtifactRefsMetadataKey: refs}, nil
+	}
+	return nil, nil
+}

@@ -69,3 +69,18 @@ it("closes on Escape and the close button, and respects disabled", () => {
   rerender(<NewArtifactMenu kinds={kinds} onPick={() => {}} disabled />)
   expect((screen.getByRole("button", { name: "New artifact" }) as HTMLButtonElement).disabled).toBe(true)
 })
+
+it("offers a blank Word document in a private chat, even with no other kind, and closes when picked", () => {
+  const onBlankWord = vi.fn()
+  render(<NewArtifactMenu kinds={[]} onPick={() => {}} onBlankWord={onBlankWord} />)
+  fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
+  fireEvent.click(screen.getByRole("button", { name: /Blank Word document/ }))
+  expect(onBlankWord).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole("dialog", { name: "New artifact" })).toBeNull()
+})
+
+it("offers no blank Word document where the chat cannot keep one private", () => {
+  render(<NewArtifactMenu kinds={availableArtifactKinds({ projects: true, documents: true })} onPick={() => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
+  expect(screen.queryByRole("button", { name: /Blank Word document/ })).toBeNull()
+})

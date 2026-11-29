@@ -172,7 +172,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	routes[reconcileKey] = reconcileRoute
 	add("POST", "/restore", "NativeCraftRestoreRequest", "NativeCraftRestoreReceipt")
 	schemas["NativeCraftUndoRequest"] = obj(map[string]any{"operation_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 300, "description": "The operation_id of the agent change, as its apply result and the operations listing name it."}}, "operation_id")
-	schemas["NativeCraftUndoReceipt"] = obj(map[string]any{"signature_invalidated": map[string]any{"type": "boolean", "description": "The workbook's XML package signature was kept byte for byte but no longer matches the changed workbook; absent when it has none."}, "version": version(false), "restored": map[string]any{"type": "integer", "minimum": 0, "description": "Cells that got their value from before the agent's change back."}, "skipped": map[string]any{"type": "integer", "minimum": 0, "description": "Cells kept because they were touched since the agent's change."}}, "version", "restored", "skipped")
+	schemas["NativeCraftUndoReceipt"] = obj(map[string]any{"signature_invalidated": map[string]any{"type": "boolean", "description": "The workbook's XML package signature was kept byte for byte but no longer matches the changed workbook; absent when it has none."}, "version": version(false), "restored": map[string]any{"type": "integer", "minimum": 0, "description": "Sheet cells restored, or 1 for a restored Word change."}, "skipped": map[string]any{"type": "integer", "minimum": 0, "description": "Sheet cells kept because they were touched since the agent change. A Word Undo refuses a later head."}}, "version", "restored", "skipped")
 	routes["GET /api/v1/pages/{slug}/craft/document/undo"] = DomainSchema{NoRequest: true, Response: ref("NativeCraftUndoReceipt"), SuccessStatuses: []string{"200"}}
 	add("POST", "/undo", "NativeCraftUndoRequest", "NativeCraftUndoReceipt")
 	undo := routes["POST /api/v1/pages/{slug}/craft/document/undo"]
@@ -186,6 +186,16 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	schemas["NativeCraftVersion"] = obj(map[string]any{"version": version(false), "createdAt": str(), "author": ref("NativeCraftVersionAuthor"), "restoredFrom": version(false), "proposal": versionProposal, "current": map[string]any{"type": "boolean", "description": "True only for the newest version, the one the editor opens."}, "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}, "description": "Workbook Sheets only: the version's file format; native marks a version from before workbook files (readable, not restorable)."}, "contentHash": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$", "description": "Workbook Sheets only: SHA-256 of the version's file."}, "size": map[string]any{"type": "string", "pattern": "^[0-9]+$", "description": "Workbook Sheets only: the version's file size in bytes."}}, "version", "createdAt", "author", "current")
 	schemas["NativeCraftVersionList"] = obj(map[string]any{"currentVersion": version(false), "versions": map[string]any{"type": "array", "maxItems": 200, "description": "Newest first. Metadata only; never document bytes.", "items": ref("NativeCraftVersion")}, "truncated": map[string]any{"type": "boolean", "description": "True when older versions exist beyond this listing. They stay stored."}}, "currentVersion", "versions", "truncated")
 	add("GET", "/versions", "", "NativeCraftVersionList")
+	schemas["NativeCraftWordPresence"] = obj(map[string]any{
+		"application": map[string]any{"type": "string", "enum": []string{"wordcraft"}},
+		"page_id":     str(), "operations": array(ref("NativeCraftSheetPresence")),
+	}, "application", "page_id", "operations")
+	schemas["NativeCraftWordCommit"] = obj(map[string]any{
+		"id": str(), "application": map[string]any{"type": "string", "enum": []string{"wordcraft"}},
+		"page_id": str(), "chat_id": str(), "run_id": str(), "engine_pin": str(),
+		"tool":         map[string]any{"type": "string", "enum": []string{"append_text"}},
+		"base_version": version(false), "version": version(false), "undoable": map[string]any{"type": "boolean"},
+	}, "id", "application", "page_id", "chat_id", "run_id", "engine_pin", "tool", "base_version", "version", "undoable")
 	opsVersion := obj(map[string]any{
 		"version":               version(false),
 		"base_version":          version(false),
@@ -198,6 +208,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 		"ops":                   map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "The resolved engine commands (addresses and literals) the agent change applied, in order; present only when replayable. Carries cell content."},
 		"digest":                str(),
 		"signature_invalidated": map[string]any{"type": "boolean", "description": "The workbook's XML package signature was kept byte for byte but no longer matches the changed workbook; absent when it has none."},
+		"word_commit":           ref("NativeCraftWordCommit"),
 	}, "version", "base_version", "actor_kind", "actor_name", "replayable")
 	schemas["NativeCraftOperationsVersion"] = opsVersion
 	schemas["NativeCraftOperations"] = obj(map[string]any{

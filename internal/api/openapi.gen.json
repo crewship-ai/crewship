@@ -17138,6 +17138,9 @@
             "maxLength": 19,
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
+          },
+          "word_commit": {
+            "$ref": "#/components/schemas/NativeCraftWordCommit"
           }
         },
         "required": [
@@ -17971,7 +17974,7 @@
         "additionalProperties": false,
         "properties": {
           "restored": {
-            "description": "Cells that got their value from before the agent's change back.",
+            "description": "Sheet cells restored, or 1 for a restored Word change.",
             "minimum": 0,
             "type": "integer"
           },
@@ -17980,7 +17983,7 @@
             "type": "boolean"
           },
           "skipped": {
-            "description": "Cells kept because they were touched since the agent's change.",
+            "description": "Sheet cells kept because they were touched since the agent change. A Word Undo refuses a later head.",
             "minimum": 0,
             "type": "integer"
           },
@@ -18233,6 +18236,92 @@
         "required": [
           "id",
           "author"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWordCommit": {
+        "additionalProperties": false,
+        "properties": {
+          "application": {
+            "enum": [
+              "wordcraft"
+            ],
+            "type": "string"
+          },
+          "base_version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "chat_id": {
+            "type": "string"
+          },
+          "engine_pin": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "tool": {
+            "enum": [
+              "append_text"
+            ],
+            "type": "string"
+          },
+          "undoable": {
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "application",
+          "page_id",
+          "chat_id",
+          "run_id",
+          "engine_pin",
+          "tool",
+          "base_version",
+          "version",
+          "undoable"
+        ],
+        "type": "object"
+      },
+      "NativeCraftWordPresence": {
+        "additionalProperties": false,
+        "properties": {
+          "application": {
+            "enum": [
+              "wordcraft"
+            ],
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftSheetPresence"
+            },
+            "type": "array"
+          },
+          "page_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "application",
+          "page_id",
+          "operations"
         ],
         "type": "object"
       },
@@ -149010,7 +149099,7 @@
     },
     "/api/v1/pages/{slug}/craft/document/operations": {
       "get": {
-        "description": "List the versions of a workbook Sheet after a base version up to the head, with the resolved operations of each version an agent change saved, so an editor holding unsaved work replays them over its own state and saves over the head. replayable is false when any version in between has no operations (a person's save of the whole file, a restore). Requires the private `X-Craft-Session` admission and the same read rule as List Craft document versions; operations carry cell content and are never logged. 400 for a from that is not a version, 413 too_many beyond 50 versions (reload), 404 for a Sheet not kept as its workbook file.",
+        "description": "List the versions of a workbook Sheet after a base version up to the head, with the resolved operations of each version an agent change saved, so an editor holding unsaved work replays them over its own state and saves over the head. replayable is false when any version in between has no operations (a person's save of the whole file, a restore). Requires the private `X-Craft-Session` admission and the same read rule as List Craft document versions; operations carry cell content and are never logged. A Word document returns content-free word_commit metadata for its owner and requires a reload for non-replayable changes. 400 for a from that is not a version, 413 too_many beyond 50 versions (reload), 404 for a Sheet not kept as its workbook file.",
         "operationId": "get_api_v1_pages_slug_craft_document_operations",
         "parameters": [
           {
@@ -150359,7 +150448,7 @@
         "x-crewship-read-only": true
       },
       "post": {
-        "description": "Undo one agent change of a workbook Sheet as the person's new version. The caller holds the edit lease (X-Craft-Session, X-Craft-Generation). Cells that still hold what the agent wrote get their old values back, formulas included; cells changed since are kept and counted in skipped. 201 for the new version, 200 for a repeat of the same operation_id (the same version) or when no cell was left to put back. 404 not_found for an unknown operation, 409 not_undoable when the server did not keep what the change replaced, 409 moved when the Sheet moved on meanwhile.",
+        "description": "Undo one agent change of a workbook Sheet as the person's new version. The caller holds the edit lease (X-Craft-Session, X-Craft-Generation). Cells that still hold what the agent wrote get their old values back, formulas included; cells changed since are kept and counted in skipped. 201 for the new version, 200 for a repeat of the same operation_id (the same version) or when no cell was left to put back. A Word owner can undo an MCP append while that operation is the current head. A later Word head returns 409 stale_version. 404 not_found for an unknown operation, 409 not_undoable when the server did not keep what the change replaced, 409 moved when the Sheet moved on meanwhile.",
         "operationId": "post_api_v1_pages_slug_craft_document_undo",
         "parameters": [
           {
@@ -151045,9 +151134,15 @@
             "content": {
               "text/event-stream": {
                 "schema": {
-                  "description": "SSE event: lease with NativeCraftLease JSON for ordinary sessions. Real-time chat workbook sessions receive sheet_agent_presence_snapshot (NativeCraftSheetPresenceSnapshot) and sheet_agent_presence (NativeCraftSheetPresence). Either mode can receive session_retired with delivery=stopped, reason=authority_changed|write_revoked and draft=retain|purge; write_revoked (always with draft=retain) means read remains and write was removed, and the client may request a fresh read admission. Generic auth failures do not imply draft purge.",
+                  "description": "SSE event: lease with NativeCraftLease JSON for ordinary sessions. Real-time chat workbook sessions receive sheet_agent_presence_snapshot (NativeCraftSheetPresenceSnapshot) and sheet_agent_presence (NativeCraftSheetPresence). Word owners receive craft_agent_presence snapshots and craft_agent_commit with a content-free NativeCraftWordCommit for the latest agent change. Either mode can receive session_retired with delivery=stopped, reason=authority_changed|write_revoked and draft=retain|purge; write_revoked (always with draft=retain) means read remains and write was removed, and the client may request a fresh read admission. Generic auth failures do not imply draft purge.",
                   "type": "string",
                   "x-crewship-sse-event-data-schemas": {
+                    "craft_agent_commit": {
+                      "$ref": "#/components/schemas/NativeCraftWordCommit"
+                    },
+                    "craft_agent_presence": {
+                      "$ref": "#/components/schemas/NativeCraftWordPresence"
+                    },
                     "lease": {
                       "$ref": "#/components/schemas/NativeCraftLease"
                     },

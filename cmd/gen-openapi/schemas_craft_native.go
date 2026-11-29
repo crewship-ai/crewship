@@ -112,9 +112,11 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	d := routes["GET "+prefix+"/events"]
 	d.Response = map[string]any{
 		"type":        "string",
-		"description": "SSE event: lease with NativeCraftLease JSON for ordinary sessions. Real-time chat workbook sessions receive sheet_agent_presence_snapshot (NativeCraftSheetPresenceSnapshot) and sheet_agent_presence (NativeCraftSheetPresence). Either mode can receive session_retired with delivery=stopped, reason=authority_changed|write_revoked and draft=retain|purge; write_revoked (always with draft=retain) means read remains and write was removed, and the client may request a fresh read admission. Generic auth failures do not imply draft purge.",
+		"description": "SSE event: lease with NativeCraftLease JSON for ordinary sessions. Real-time chat workbook sessions receive sheet_agent_presence_snapshot (NativeCraftSheetPresenceSnapshot) and sheet_agent_presence (NativeCraftSheetPresence). Word owners receive craft_agent_presence snapshots and craft_agent_commit with a content-free NativeCraftWordCommit for the latest agent change. Either mode can receive session_retired with delivery=stopped, reason=authority_changed|write_revoked and draft=retain|purge; write_revoked (always with draft=retain) means read remains and write was removed, and the client may request a fresh read admission. Generic auth failures do not imply draft purge.",
 		"x-crewship-sse-event-data-schemas": map[string]any{
 			"lease":                         ref("NativeCraftLease"),
+			"craft_agent_commit":            ref("NativeCraftWordCommit"),
+			"craft_agent_presence":          ref("NativeCraftWordPresence"),
 			"sheet_agent_presence":          ref("NativeCraftSheetPresence"),
 			"sheet_agent_presence_snapshot": ref("NativeCraftSheetPresenceSnapshot"),
 		},

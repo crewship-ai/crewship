@@ -60,7 +60,10 @@ export function useWordDocumentCreation(workspaceId: string) {
     /** A Sheet is initialized from a workbook instead of an empty one. Asked once the empty Page exists, it returns the step that
      *  has the server initialize the Page; that answer is checked like any other. An error from that step marked `beforeWrite`
      *  (the server refused the file itself) leaves the initialization unattempted, so a retry may follow. */
-    prepareImport?: (pageId: string) => Promise<() => Promise<Response>> }>({ mutationFn: async input => {
+    prepareImport?: (pageId: string) => Promise<() => Promise<Response>>
+    /** A Word document started in the person's own private chat: initialization names that chat (X-Craft-Chat), so the
+     *  document belongs to it from version 1 and stays private to the person, as a Sheet opened there does. */
+    chatId?: string }>({ mutationFn: async input => {
     // An explicit format (Sheet from New artifact) is checked against its own
     // profile; otherwise the Word-first selection applies.
     const requested = input.format ?? selectedFormat
@@ -111,7 +114,9 @@ export function useWordDocumentCreation(workspaceId: string) {
             : (await import("@/lib/mooring/wordcraft-native-create")).createEmptyNativeWord()
           let binary = ""; for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
           original.nativeAttempted = true
-          initialized = await apiFetch(`${base}initialize?${query}`, { method: "POST", redirect: "error", skipRefresh: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ application_id: application, bytes: btoa(binary) }) })
+          const headers: Record<string, string> = { "Content-Type": "application/json" }
+          if (application === "wordcraft" && input.chatId && /^[A-Za-z0-9_-]{1,128}$/.test(input.chatId)) headers["X-Craft-Chat"] = input.chatId
+          initialized = await apiFetch(`${base}initialize?${query}`, { method: "POST", redirect: "error", skipRefresh: true, headers, body: JSON.stringify({ application_id: application, bytes: btoa(binary) }) })
         }
         const value = await initialized.json().catch(() => null)
         if (initialized.status === 507 && value?.code === "storage_headroom") {

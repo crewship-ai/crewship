@@ -41,13 +41,13 @@ var errArtifactConsentStale = chatbridge.ErrArtifactConsentStale
 // lost between this check and the record still refuses the record; the
 // stored message then has no references and starts no run.
 func (h *PageHandler) CheckArtifactRefs(ctx context.Context, receipt *chataudience.Receipt, pageIDs []string) error {
-	return h.admitArtifactRefs(ctx, receipt, "", pageIDs, nil)
+	return h.admitArtifactRefs(ctx, receipt, "", pageIDs, nil, nil)
 }
 
 // CheckArtifactRefVersions is CheckArtifactRefs with the revision the person
 // saw for each Sheet. Only a proved write by this chat's agent may advance it.
 func (h *PageHandler) CheckArtifactRefVersions(ctx context.Context, receipt *chataudience.Receipt, pageIDs []string, versions map[string]int64) error {
-	return h.admitArtifactRefs(ctx, receipt, "", pageIDs, versions)
+	return h.admitArtifactRefs(ctx, receipt, "", pageIDs, versions, nil)
 }
 
 // RecordArtifactRefVersions is RecordArtifactRefs with those revisions.
@@ -55,7 +55,18 @@ func (h *PageHandler) RecordArtifactRefVersions(ctx context.Context, receipt *ch
 	if message == "" {
 		return errArtifactRefUnavailable
 	}
-	return h.admitArtifactRefs(ctx, receipt, message, pageIDs, versions)
+	return h.admitArtifactRefs(ctx, receipt, message, pageIDs, versions, nil)
+}
+
+func (h *PageHandler) CheckArtifactRefConsent(ctx context.Context, receipt *chataudience.Receipt, pageIDs []string, versions, wordWriteVersions map[string]int64) error {
+	return h.admitArtifactRefs(ctx, receipt, "", pageIDs, versions, wordWriteVersions)
+}
+
+func (h *PageHandler) RecordArtifactRefConsent(ctx context.Context, receipt *chataudience.Receipt, message string, pageIDs []string, versions, wordWriteVersions map[string]int64) error {
+	if message == "" {
+		return errArtifactRefUnavailable
+	}
+	return h.admitArtifactRefs(ctx, receipt, message, pageIDs, versions, wordWriteVersions)
 }
 
 // RecordArtifactRefs is the trusted recorder. It runs in the human's own
@@ -68,16 +79,38 @@ func (h *PageHandler) RecordArtifactRefs(ctx context.Context, receipt *chataudie
 	if message == "" {
 		return errArtifactRefUnavailable
 	}
-	return h.admitArtifactRefs(ctx, receipt, message, pageIDs, nil)
+	return h.admitArtifactRefs(ctx, receipt, message, pageIDs, nil, nil)
 }
 
 // admitArtifactRefs checks every reference against the sending human and,
-// when message is set, records them in one transaction. For a native Sheet,
-// the person names the revision they saw. Only proved writes by the same
-// chat's agent may advance it to the current head. A client without a version
-// uses the head in the admission transaction.
-func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudience.Receipt, message string, pageIDs []string, versions map[string]int64) error {
+// when message is set, records them in one transaction. A Sheet consent may
+// follow proved writes from the same chat's agent. Explicit Word write consent
+// requires its exact head.
+func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudience.Receipt, message string, pageIDs []string, versions, wordWriteVersions map[string]int64) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := h.admitArtifactRefsTx(ctx, tx, receipt, message, pageIDs, versions, wordWriteVersions); err != nil {
+		return err
+	}
+	if message == "" {
+		return nil
+	}
+	return tx.Commit()
+}
+
+func (h *PageHandler) RecordArtifactRefConsentTx(ctx context.Context, tx *sql.Tx, receipt *chataudience.Receipt, message string, pageIDs []string, versions, wordWriteVersions map[string]int64) error {
+	if tx == nil || message == "" {
+		return errArtifactRefUnavailable
+	}
+	return h.admitArtifactRefsTx(ctx, tx, receipt, message, pageIDs, versions, wordWriteVersions)
+}
+
+func (h *PageHandler) admitArtifactRefsTx(ctx context.Context, tx *sql.Tx, receipt *chataudience.Receipt, message string, pageIDs []string, versions, wordWriteVersions map[string]int64) error {
 	if receipt == nil || len(pageIDs) == 0 || len(pageIDs) > MaxArtifactRefs ||
+		(len(wordWriteVersions) != 0 && len(pageIDs) != 1) ||
 		InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
 		return errArtifactRefUnavailable
 	}
@@ -89,13 +122,8 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 		seen[id] = true
 	}
 	ctx = context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID)
-	tx, err := h.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	if message != "" {
-		if _, err = tx.ExecContext(ctx, `UPDATE workspace_members SET role=role WHERE workspace_id=? AND user_id=?`, receipt.WorkspaceID, receipt.UserID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE workspace_members SET role=role WHERE workspace_id=? AND user_id=?`, receipt.WorkspaceID, receipt.UserID); err != nil {
 			return err
 		}
 	}
@@ -145,12 +173,16 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 		}
 		var consent sql.NullInt64
 		var head int64
-		switch err = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=? AND content_type='gridcraft'`, receipt.WorkspaceID, id).Scan(&head); {
-		case errors.Is(err, sql.ErrNoRows):
-			// Not a native Sheet: no consent revision.
-		case err != nil:
+		var app string
+		err = tx.QueryRowContext(ctx, `SELECT latest_version,content_type FROM artifact_version_heads WHERE workspace_id=? AND page_id=? AND content_type IN ('gridcraft','wordcraft')`, receipt.WorkspaceID, id).Scan(&head, &app)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
-		default:
+		}
+		wordVersion, wordRequested := wordWriteVersions[id]
+		if wordRequested && app != "wordcraft" {
+			return errArtifactRefUnavailable
+		}
+		if app == "gridcraft" {
 			if seen, given := versions[id]; given && seen != head {
 				sameAgent, err := sheetConsentFollowsAgentWrites(ctx, tx, receipt, id, seen, head)
 				if err != nil {
@@ -159,6 +191,12 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 				if !sameAgent {
 					return errArtifactConsentStale
 				}
+			}
+			consent = sql.NullInt64{Int64: head, Valid: true}
+		} else if wordRequested && h.wordCraftMCPWritePilot != nil &&
+			h.wordCraftMCPWritePilot(ctx, tx, receipt.AgentID, receipt.CrewID) {
+			if wordVersion != head {
+				return chatbridge.ErrWordArtifactConsentStale
 			}
 			consent = sql.NullInt64{Int64: head, Valid: true}
 		}
@@ -188,7 +226,25 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 	if recorded != len(pageIDs) {
 		return errArtifactRefUnavailable
 	}
-	return tx.Commit()
+	return nil
+}
+
+// IsNativeWordArtifactRef is used for MCP discovery after the human message
+// and its references have been recorded. The receiver rechecks authorization.
+func (h *PageHandler) IsNativeWordArtifactRef(ctx context.Context, receipt *chataudience.Receipt, messageID, pageID string) bool {
+	if receipt == nil {
+		return false
+	}
+	var attached bool
+	err := h.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM artifact_message_refs r
+		JOIN artifact_version_heads v ON v.workspace_id=r.workspace_id AND v.page_id=r.page_id
+		JOIN pages p ON p.workspace_id=r.workspace_id AND p.id=r.page_id
+		WHERE r.workspace_id=? AND r.human_user_id=? AND r.chat_id=? AND r.message_id=? AND r.page_id=?
+		AND p.owner_user_id=r.human_user_id AND p.owner_crew_id IS NULL AND p.archived_at IS NULL
+		AND v.content_type='wordcraft'
+	)`, receipt.WorkspaceID, receipt.UserID, receipt.ChatID, messageID, pageID).Scan(&attached)
+	return err == nil && attached
 }
 
 // Advance only over a complete run-attributed journal for this human and chat.

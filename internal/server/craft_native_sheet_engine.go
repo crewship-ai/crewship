@@ -40,6 +40,16 @@ func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocument
 	return s.managerMode(profile, true)
 }
 
+// The test with a synthetic DOCX qualifies only this WordCraft WASI build.
+const hostedWordCraftEngineSHA256 = "eb9858838924eefad6140622d2815828426e607f72f60dccde4dc865c5170ac1"
+
+func (s *sheetSessions) hostedWordCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
+	if profile.Application != "wordcraft" || profile.CLISHA256 != hostedWordCraftEngineSHA256 {
+		return nil
+	}
+	return s.managerMode(profile, true)
+}
+
 func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, hosted bool) *craftsession.Manager {
 	if profile.CLISHA256 == "" {
 		return nil
@@ -51,7 +61,7 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 	// a private file for the workers (as the import does).
 	key := profile.CLISHA256
 	if hosted {
-		key = "hosted:" + key
+		key = "hosted:" + profile.Application + ":" + key
 	}
 	if s.managers == nil {
 		s.managers = map[string]*craftsession.Manager{}
@@ -68,7 +78,7 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 		if err != nil || len(module) == 0 {
 			return nil
 		}
-		dir, err := os.MkdirTemp("", "crewship-sheet-engine-")
+		dir, err := os.MkdirTemp("", "crewship-craft-engine-")
 		if err != nil {
 			return nil
 		}
@@ -79,11 +89,20 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 		}
 		s.dirs = append(s.dirs, dir)
 	}
+	memoryMiB := 4096
+	word := profile.Application == "wordcraft"
+	budget := &s.budget
+	if word {
+		memoryMiB = 1024
+		budget = nil
+	}
 	m := craftsession.NewManager(craftsession.Config{
-		Launch: craftsession.ExecLauncher("gridcraft", path, profile.CLISHA256, 4096),
+		Launch:          craftsession.ExecLauncher(profile.Application, path, profile.CLISHA256, memoryMiB),
+		MaxSessions:     1, // Word keeps its own hosted session limit.
+		HostedGridcraft: hosted && !word,
+		HostedWordcraft: hosted && word,
 		// Share one worker across the hosted and legacy paths and all pins.
-		HostedGridcraft: hosted,
-		WorkerBudget:    &s.budget,
+		WorkerBudget: budget,
 		// Formulas stay off until the owner enables them: the policy is the
 		// same rule the command validation applies, a second line of defence.
 		InputPolicy: craftsession.InputPolicy(goapi.CraftNativeAgentInputPolicy(false)),

@@ -22,6 +22,7 @@ func TestDesignCraftSkills(t *testing.T) {
 		{"crewship-design", "DESIGN", "layers"},
 		{"crewship-craft", "WRITING", "pen"},
 		{"crewship-excel", "DATA", "table"},
+		{"wordcraft-mcp", "WRITING", "file-text"},
 	} {
 		t.Run(tc.slug, func(t *testing.T) {
 			body, err := fs.ReadFile(bundled.FS(), "crewship/"+tc.slug+"/SKILL.md")

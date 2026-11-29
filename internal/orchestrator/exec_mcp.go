@@ -58,7 +58,7 @@ func setupMCPConfig(
 	crewMCPJSON string,
 	agentMCPJSON string,
 	servers []MCPServerConfig,
-	gridCraftRead bool,
+	craftApplication string,
 	logger *slog.Logger,
 ) error {
 	var mcpJSON string
@@ -142,11 +142,11 @@ func setupMCPConfig(
 		logger.Warn("issues MCP injection failed; agent will use HTTP issue tools", "error", err)
 	}
 
-	if gridCraftRead {
+	if craftApplication != "" {
 		var err error
-		mcpJSON, err = injectGridCraftMCPIntoClaudeJSON(mcpJSON)
+		mcpJSON, err = injectHostedCraftMCPIntoClaudeJSON(mcpJSON, craftApplication)
 		if err != nil {
-			return fmt.Errorf("inject GridCraft MCP: %w", err)
+			return fmt.Errorf("inject %s MCP: %w", craftApplication, err)
 		}
 	}
 	homeDir := agentHomeDir(agentSlug, runID)

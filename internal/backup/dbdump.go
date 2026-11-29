@@ -398,8 +398,10 @@ var BackupTables = []string{
 type DBDump struct {
 	// AgentChatTranscripts maps bundle file identities to restored chat IDs.
 	// Full structured JSONL lives in the encrypted agent-chats section.
-	AgentChatTranscripts map[string]string `json:"agent_chat_transcripts,omitempty"`
-	chatTranscriptRemap  map[string]map[string]string
+	AgentChatTranscripts  map[string]string `json:"agent_chat_transcripts,omitempty"`
+	chatTranscriptRemap   map[string]map[string]string
+	artifactTurns         map[string][]portableArtifactTurn
+	artifactChatHasLegacy map[string]bool
 
 	// WorkspaceID is the scope anchor. All rows in Tables either belong
 	// to this workspace directly (workspace_id column) or transitively
@@ -805,6 +807,9 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 	if dump.scope, err = reconcileWorkspaceScopeTx(ctx, tx, workspaceID, dump, filters); err != nil {
 		dump.scope = &ScopeReconciliation{SkipReason: err.Error()}
 	}
+	if err := collectArtifactTurns(ctx, tx, dump); err != nil {
+		return nil, err
+	}
 	return normalizeWaitpointIdentities(dump, false), nil
 }
 
@@ -960,6 +965,9 @@ func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
 		}
 		_ = rows.Close()
 		dump.Tables[f.table] = out
+	}
+	if err := collectArtifactTurns(ctx, tx, dump); err != nil {
+		return nil, err
 	}
 	return normalizeWaitpointIdentities(dump, false), nil
 }

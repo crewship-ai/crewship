@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -15,25 +14,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
-
-type gridCraftMCPRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
-}
-
-type gridCraftMCPReply struct {
-	JSONRPC string             `json:"jsonrpc"`
-	ID      json.RawMessage    `json:"id"`
-	Result  any                `json:"result,omitempty"`
-	Error   *gridCraftMCPError `json:"error,omitempty"`
-}
-
-type gridCraftMCPError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
 
 // hostedGridCraftWorkbook uses the same workbook and engine qualification for
 // the receiver and for deciding whether the legacy prewarm would be redundant.
@@ -55,14 +35,7 @@ func (m *craftNativeAgentManager) chatRunUsesHostedGridCraft(ctx context.Context
 		!m.human.apps.agentsAllow(ctx, craftapps.Sheet, craftapps.OpAlways) {
 		return false
 	}
-	var selected bool
-	err := m.human.pages.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM journal_entries
-		WHERE id=? AND trace_id=? AND workspace_id=? AND agent_id=? AND entry_type='run.started'
-		AND json_type(payload, '$.host_admitted')='true'
-		AND json_type(payload, '$.metadata.gridcraft_mcp_read')='true'
-	)`, "run-start:"+a.RunID, a.RunID, a.WorkspaceID, a.AgentID).Scan(&selected)
-	if err != nil || !selected {
+	if !m.hostedMCPSelected(ctx, &a, "gridcraft_mcp_read") {
 		return false
 	}
 	_, manager := m.hostedGridCraftWorkbook(e)
@@ -70,61 +43,18 @@ func (m *craftNativeAgentManager) chatRunUsesHostedGridCraft(ctx context.Context
 }
 
 func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if m == nil || !m.enabled || m.config.GridCraftMCPReader == nil || m.config.GridCraftMCPPilot == nil || m.human == nil || m.human.pages == nil {
+	if m == nil {
+		w.Header().Set("Cache-Control", "no-store")
 		replyError(w, http.StatusServiceUnavailable, "GridCraft MCP unavailable")
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	var req gridCraftMCPRequest
-	if err != nil || json.Unmarshal(raw, &req) != nil || req.JSONRPC != "2.0" || len(req.ID) == 0 || req.Method == "" {
-		replyError(w, http.StatusBadRequest, "invalid GridCraft MCP request")
+	admitted := m.admitHostedMCP(w, r, craftapps.Sheet, "GridCraft", "", m.config.GridCraftMCPPilot, m.config.GridCraftMCPReader != nil)
+	if admitted == nil {
 		return
 	}
-	reply := func(result any, rpcError *gridCraftMCPError) {
-		writeJSON(w, http.StatusOK, gridCraftMCPReply{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcError})
-	}
-	refuse := func(reason string) {
-		if req.Method == "tools/call" {
-			text, _ := json.Marshal(map[string]string{"reason": reason})
-			reply(map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": string(text)}}}, nil)
-			return
-		}
-		reply(nil, &gridCraftMCPError{Code: -32000, Message: reason})
-	}
-	gate := &craftNativeChatBuffer{header: http.Header{}}
-	r, allowed := m.human.pages.artifactAgentRequestMode(gate, r, false)
-	if !allowed {
-		refuse(CraftSheetReasonNotAttached)
-		return
-	}
-	a, _ := r.Context().Value(artifactRunKey{}).(*artifactRunAuthority)
-	if a == nil || a.Unattended || a.HumanUserID == "" {
-		refuse(CraftSheetReasonNotAttached)
-		return
-	}
-	if !m.config.GridCraftMCPPilot(r.Context(), a.AgentID, a.CrewID) {
-		refuse(CraftSheetReasonFeatureOff)
-		return
-	}
-	bound, e, err := m.bindChatRun(r, a)
-	if err != nil {
-		refuse(m.gridCraftMCPCredentialRefusal(r.Context(), a))
-		return
-	}
-	if e.chat == nil || e.chat.viaAgentFiles || e.grant.Application != craftapps.Sheet {
-		refuse(CraftSheetReasonNotAttached)
-		return
-	}
-	ctx := bound.Context()
-	if m.toolAuthority(ctx, e) != nil {
-		refuse(m.gridCraftMCPCredentialRefusal(ctx, a))
-		return
-	}
-	if !m.human.apps.agentsAllow(ctx, craftapps.Sheet, craftapps.OpAlways) {
-		refuse(CraftSheetReasonNotAttached)
-		return
-	}
+	req, reply, refuse, e := admitted.request, admitted.reply, admitted.refuse, admitted.entry
+	ctx := admitted.bound.Context()
+	a := &e.chat.authority
 	qualified, manager := m.hostedGridCraftWorkbook(e)
 	if manager == nil {
 		refuse(gridCraftMCPCapabilityUnavailable)
@@ -139,11 +69,11 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	cfg.Enabled, cfg.Leases, cfg.Authorize = m.human.enabled, m.human.leases, m.human.authorizeNative
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	writePilot := m.gridCraftMCPWriteAllowed(ctx, nil, a)
-	var proof gridCraftMCPReadProof
+	var proof mooring.HostedMCPReadProof
 	var writeSession bool
 	if writePilot {
 		proof = newGridCraftMCPReadProof(m.human.pages.artifactMasterToken, a, e.grant.Scope.ArtifactID, store.EnginePin())
-		writeSession = hmac.Equal([]byte(r.Header.Get("Mcp-Session-Id")), []byte(proof.session))
+		writeSession = hmac.Equal([]byte(admitted.bound.Header.Get("Mcp-Session-Id")), []byte(proof.Session()))
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(craftNativeChatRunWriteWindow))
 	var call gridCraftMCPToolCall
@@ -164,13 +94,13 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 				refuse(gridCraftMCPCapabilityUnavailable)
 				return
 			}
-			base, confirmed := proof.verify(call.readReceipt)
-			invocation := proof.invocation(req.ID)
+			base, confirmed := proof.Verify(call.readReceipt)
+			invocation := proof.Invocation(req.ID)
 			if !writeSession || invocation == "" || !confirmed {
 				refuse("read_receipt_required")
 				return
 			}
-			ctx = context.WithValue(ctx, gridCraftMCPReceiverWriteKey{}, true)
+			ctx = context.WithValue(ctx, hostedMCPReceiverWriteKey{}, true)
 			result, reason := m.gridCraftMCPWrite(ctx, e, qualified, manager, call, base, invocation)
 			if reason != "" {
 				refuse(reason)
@@ -185,7 +115,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 			return
 		}
 	default:
-		reply(nil, &gridCraftMCPError{Code: -32601, Message: "method not found"})
+		reply(nil, &hostedMCPError{Code: -32601, Message: "method not found"})
 		return
 	}
 
@@ -224,7 +154,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	// Workbook content might have taken a long time to read. Release it only
 	// while the original principal can still read this attachment.
 	if m.toolAuthority(ctx, e) != nil {
-		refuse(m.gridCraftMCPCredentialRefusal(ctx, a))
+		refuse(m.hostedMCPCredentialRefusal(ctx, a))
 		return
 	}
 	if !m.config.GridCraftMCPPilot(ctx, a.AgentID, a.CrewID) {
@@ -241,39 +171,17 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	}
 	if writePilot && m.gridCraftMCPWriteAllowed(ctx, nil, a) {
 		if req.Method == "initialize" {
-			w.Header().Set("Mcp-Session-Id", proof.session)
+			w.Header().Set("Mcp-Session-Id", proof.Session())
 		}
 		if writeSession && (call.Name == "read_range" || call.Name == "get_cell") {
-			result = gridCraftMCPAddReadReceipt(result, proof.receipt(key.Version))
+			result = gridCraftMCPAddReadReceipt(result, proof.Receipt(key.Version))
 		}
 	}
 	reply(result, nil)
 }
 
-// Report expiry only to the run authenticated by artifactAgentRequestMode.
-func (m *craftNativeAgentManager) gridCraftMCPCredentialRefusal(ctx context.Context, a *artifactRunAuthority) string {
-	pages := m.human.pages
-	original, err := pages.artifactPrincipalOriginalCredential(ctx, a)
-	if err != nil || !original.Valid() {
-		return CraftSheetReasonNotAttached
-	}
-	expiry, err := original.Expiry()
-	if err != nil || expiry.IsZero() || time.Now().Before(expiry) {
-		return CraftSheetReasonNotAttached
-	}
-	if pages.checkArtifactRunPrincipal(ctx, a) != nil {
-		return CraftSheetReasonNotAttached
-	}
-	current, err := loadOriginalCredential(ctx, pages.pageAuthReader(ctx), original.UserID, original.Kind, original.ID)
-	if err != nil || current.reference.Binding != original.Binding || current.reference.UserAuthorityRevision != original.UserAuthorityRevision {
-		return CraftSheetReasonNotAttached
-	}
-	return CraftSheetReasonAuthExpired
-}
-
 func (m *craftNativeAgentManager) auditGridCraftMCPRead(ctx context.Context, e *craftNativeAgentEntry, version int64, call gridCraftMCPToolCall, result any) bool {
-	a := e.chat.authority
-	payload := map[string]any{"source": "gridcraft_mcp", "run_id": a.RunID, "page_id": e.grant.Scope.ArtifactID, "version": version, "tool": call.Name}
+	payload := hostedMCPAuditPayload(e, "gridcraft_mcp", version, call.Name)
 	if call.Name == "read_range" {
 		proof, ok := gridCraftMCPRangeProof(call.Arguments, result)
 		if !ok {
@@ -283,24 +191,7 @@ func (m *craftNativeAgentManager) auditGridCraftMCPRead(ctx context.Context, e *
 			payload[field] = value
 		}
 	}
-	tx, err := m.writer(ctx)
-	if err != nil {
-		return false
-	}
-	defer tx.Rollback()
-	if m.checkRun(ctx, tx, e) != nil {
-		return false
-	}
-	notify, err := appendAuthorizationAudit(ctx, tx, m.human.pages.journal, journal.Entry{
-		WorkspaceID: a.WorkspaceID, CrewID: a.CrewID, AgentID: a.AgentID, TraceID: a.RunID,
-		ActorType: journal.ActorUser, ActorID: a.HumanUserID,
-		Type: journal.EntryArtifactSheetRead, Summary: "Agent read the attached Sheet through GridCraft MCP", Payload: payload,
-	})
-	if err != nil || tx.Commit() != nil {
-		return false
-	}
-	notify()
-	return true
+	return m.auditHostedMCPRead(ctx, e, journal.EntryArtifactSheetRead, "Agent read the attached Sheet through GridCraft MCP", payload)
 }
 
 // Extract geometry and counts from the pinned engine's read result. Workbook

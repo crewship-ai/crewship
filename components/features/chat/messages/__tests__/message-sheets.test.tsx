@@ -65,6 +65,15 @@ describe("a person's message sent with a Sheet", () => {
     expect(String(apiFetch.mock.calls[0][0])).toContain("/api/v1/chats/chat-1/artifact-refs?")
   })
 
+  it("shows a Word document the message carried, named as one", async () => {
+    pages["word-a"] = { id: "word-a", name: "Meeting notes", nativeCraftApplication: "wordcraft" }
+    apiFetch.mockResolvedValue(new Response(JSON.stringify({ refs: [] }), { status: 200 }))
+    renderTurn(userTurn({ metadata: { artifact_refs: [{ page_id: "word-a", word_write_version: "2" }], word_write_submission_id: "wsub_12345678" } }))
+    const list = await screen.findByRole("list", { name: "Sheets sent with this message" })
+    expect(within(list).getByText("Meeting notes")).toBeInTheDocument()
+    expect(within(list).getByTitle("Sent with the Word document Meeting notes")).toBeInTheDocument()
+  })
+
   it("shows nothing for a message without a Sheet, or one the reader does not see as a Sheet", async () => {
     apiFetch.mockResolvedValue(new Response(JSON.stringify({ refs: [{ page_id: "hidden", message_id: "m1", application: "gridcraft", source: "message" }] }), { status: 200 }))
     renderTurn(userTurn({ id: "m1", originalMessageId: "m1" }))

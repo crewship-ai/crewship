@@ -698,6 +698,9 @@ const (
 	// EntryArtifactSheetRead records an agent reading its linked Sheet.
 	EntryArtifactSheetRead EntryType = "artifact.sheet_read"
 
+	// EntryArtifactWordRead records an agent reading its linked Word document.
+	EntryArtifactWordRead EntryType = "artifact.word_read"
+
 	// EntryPagePanelUpdated is emitted on every successful panel push
 	// (§5) and doubles as the realtime broadcast type consumed by
 	// hooks/use-realtime.tsx's VALID_REALTIME_TYPES allowlist.

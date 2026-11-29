@@ -69,6 +69,7 @@ type PageHandler struct {
 	peopleGuard *documentPeopleGuard
 
 	artifactMasterToken              string
+	wordCraftMCPWritePilot           func(context.Context, *sql.Tx, string, string) bool
 	documentStoreOptions             documents.Options
 	documentCall                     func(context.Context, string, string, string, string, any) ([]byte, int, error)
 	restrictedWorkflow               func() *restrictedworkflow.Service

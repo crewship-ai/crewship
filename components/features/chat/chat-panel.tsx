@@ -1,6 +1,6 @@
 "use client"
 
-import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
+import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, WORD_CONSENT_STALE } from "@/lib/artifact-refusal"
 import { useArtifactProjectAvailability } from "@/hooks/use-artifact-project-availability"
 
 import Link from "next/link"
@@ -86,6 +86,9 @@ import { LinkedArtifactPanel, type LinkedActive } from "./artifact-context/linke
 import { ArtifactViewerProvider, type ArtifactViewerTarget } from "./artifact-context/projects/artifact-viewer-context"
 import { SheetPanelProvider } from "./artifact-context/sheet/sheet-panel-context"
 import { SheetMessageChip } from "./artifact-context/sheet/sheet-message-chip"
+import { WordMessageChip } from "./artifact-context/word/word-message-chip"
+import { WORD_CONSENT_STALE_NOTICE, useWordMessage } from "./artifact-context/word/use-word-message"
+import { useWordDocumentCreation } from "@/components/features/pages/use-word-document-creation"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 import { SHEET_CONSENT_STALE_NOTICE, useSheetMessage } from "./artifact-context/sheet/use-sheet-message"
 import { SheetFromFileRow } from "./artifact-context/sheet/sheet-from-file"
@@ -453,7 +456,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const [crewRefusedAgent, setCrewRefusedAgent] = useState<string | null>(null)
   const handleSendRefused = useCallback((reason: string, message?: string) => {
     // Any send the server refused without saving it gives the message back.
-    if (reason === SHEET_CONSENT_STALE) {
+    if (reason === SHEET_CONSENT_STALE || reason === WORD_CONSENT_STALE) {
       recheckSheetConsent.current?.()
       recheckSheetConsent.current = null
     } else if (reason !== ARTIFACT_CREW_NOT_ALLOWED && reason !== SEND_REFUSED_BUSY && reason !== SEND_REFUSED && reason !== SHEET_SEND_UNCONFIRMED) return
@@ -528,6 +531,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     onOwnMessageSaved: handleOwnMessageSaved,
     onSendRefused: handleSendRefused,
     validateSheetConsent: (refs) => {
+      // A Word document goes as the person chose it for this message: the same references, nothing else.
+      const word = wordMessageRef.current.metadata()?.artifact_refs
+      if (word) return JSON.stringify(word) === JSON.stringify(refs)
       const current = sheetMessageRef.current.metadata()?.artifact_refs
       const original = refs[0]
       return current?.length === 1 && refs.length === 1 && original !== null && typeof original === "object" &&
@@ -815,6 +821,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const sheetMessageRef = useRef<Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
     metadata: () => undefined, sent: () => {}, stale: false, requireConsent: () => {},
   })
+  // The Word document beside the chat, as the next message carries it; filled below like the Sheet's.
+  const wordMessageRef = useRef<Pick<ReturnType<typeof useWordMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
+    metadata: () => undefined, sent: () => {}, stale: false, requireConsent: () => {},
+  })
   // The Sheet the message should carry, still opening: its version is not known yet, and nothing else stops it.
   const sheetOpeningRef = useRef(false)
   // Only the composer's own send may spend the one-time artifact submission; chips, auto-send and other callers go through sendMessageWithPage untouched.
@@ -856,12 +866,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     // Privacy is judged at the moment of sending, from a participants read that is not stale.
     const prepared = prepareArtifactSend(text, metadata, deriveChatPrivacy({ ...privacyInputRef.current, now: refreshParticipantsRef.current ? Date.now() : undefined }))
     if (!prepared.ok) { toast.error(prepared.message); return false }
-    const sheet = sheetMessageRef.current
-    if (sheet.stale) return false
-    const refs = sheet.metadata()
-    // The server takes a Sheet on its own only. The choice is never dropped silently: the person decides what goes.
+    const sheet = sheetMessageRef.current, word = wordMessageRef.current
+    if (sheet.stale || word.stale) return false
+    const sheetRefs = sheet.metadata()
+    const refs = sheetRefs ?? word.metadata()
+    // The server takes a Sheet or a Word document on its own only. The choice is never dropped silently: the person decides what goes.
     if (refs && prepared.metadata && Object.keys(prepared.metadata).length > 0) {
-      toast.error("This message already carries something else for the agent, so it cannot also let the agent change the Sheet. Turn one of them off.")
+      toast.error(sheetRefs ? "This message already carries something else for the agent, so it cannot also let the agent change the Sheet. Turn one of them off."
+        : "This message already carries something else for the agent, so it cannot also carry the Word document. Remove one of them.")
       return false
     }
     const outgoing = refs ?? prepared.metadata
@@ -869,8 +881,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       const sizeCheck = checkChatMessageSize(sessionId, text, refs)
       if (!sizeCheck.ok) { toast.error(sizeCheck.message); return false }
     }
-    const markSent = () => { artifactMarkSent(text, prepared.intent); if (refs) { sheet.sent(); void queryClient.invalidateQueries({ queryKey: conversationRefsKey(workspaceId, sessionId) }) } }
-    recheckSheetConsent.current = refs ? sheet.requireConsent : null
+    const markSent = () => { artifactMarkSent(text, prepared.intent); if (refs) { if (sheetRefs) sheet.sent(); else word.sent(); void queryClient.invalidateQueries({ queryKey: conversationRefsKey(workspaceId, sessionId) }) } }
+    recheckSheetConsent.current = refs ? (sheetRefs ? sheet.requireConsent : word.requireConsent) : null
     const sent = outgoing ? sendMessageWithPage(text, outgoing) : sendMessageWithPage(text)
     if (sent instanceof Promise) return sent.then((accepted) => {
       if (accepted) markSent()
@@ -1380,11 +1392,30 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Letting the agent change the Sheet is chosen for one message; the server decides again each time.
   const [sheetDetached, setSheetDetached] = useState<string | null>(null)
   const sheetPicked = sheetTarget?.pageId ?? phoneSheet
-  const sheetForMessage = sheetPicked && sheetDetached !== sheetPicked && sessionKind === "direct" && canChat ? sheetPicked : null
+  const panelPick = sheetPicked && sheetDetached !== sheetPicked && sessionKind === "direct" && canChat ? sheetPicked : null
+  // Word documents the person opened or started here: the server named their application (the panel or a link said so).
+  const [wordPages, setWordPages] = useState<ReadonlySet<string>>(() => new Set())
+  const noteApplication = useCallback((pageId: string, application?: string) => {
+    if (application !== "wordcraft") return
+    setWordPages(previous => previous.has(pageId) ? previous : new Set([...previous, pageId]))
+  }, [])
+  // A Word document goes with the message on its own terms (read, or an explicit change); everything else is the Sheet's path.
+  const wordForMessage = panelPick && wordPages.has(panelPick) ? panelPick : null
+  const sheetForMessage = wordForMessage ? null : panelPick
   const sheetBlocked = pageContextSlug && !pageContextRemoved ? "This message carries a Page. Remove it to let the agent change the Sheet."
     : proposalActive ? "This message asks for a proposal. Remove it to let the agent change the Sheet." : null
   const [sheetEditor, setSheetEditor] = useState<{ pageId: string; scope: string; status: NativeCraftHostStatus }>()
   const sheetStatus = sheetEditor && sheetEditor.pageId === sheetTarget?.pageId && sheetEditor.scope === artifactScope ? sheetEditor.status : undefined
+  const wordBlocked = pageContextSlug && !pageContextRemoved ? "This message carries a Page. Remove it to send the Word document with it."
+    : proposalActive ? "This message asks for a proposal. Remove it to send the Word document with it." : null
+  // The version the editor shows names the person's choice; without an editor beside the chat the agent may only read it.
+  const wordVersion = wordForMessage && sheetTarget && sheetStatus?.ready ? sheetStatus.version : undefined
+  const wordMessage = useWordMessage({ scope: artifactScope, pageId: wordForMessage, blocked: wordBlocked, version: wordVersion, ownSave: sheetTarget ? sheetStatus?.savedVersion : undefined })
+  wordMessageRef.current = wordMessage
+  const wordChip = wordForMessage && workspaceId
+    ? <WordMessageChip workspaceId={workspaceId} pageId={wordForMessage} allowed={wordMessage.allowed} blocked={wordBlocked} notice={wordMessage.stale ? WORD_CONSENT_STALE_NOTICE : null}
+        sending={isStreaming} versionKnown={Boolean(wordVersion)} onAllowedChange={wordMessage.setAllowed}
+        onRemove={() => { wordMessage.setAllowed(false); setSheetDetached(wordForMessage); focusComposer() }} /> : null
   // The server says whether the agent may change this Sheet in this chat, and why not; the client adds no rules of its own.
   const sheetAccess = useSheetAgentAccess(workspaceId, sheetForMessage, sessionId, false)
   sheetAccessCheckingRef.current = sheetAccess.checking
@@ -1419,7 +1450,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }
   const sheetChip = sheetForMessage && workspaceId
     ? <SheetMessageChip workspaceId={workspaceId} pageId={sheetForMessage} allowed={sheetMessage.allowed} blocked={sheetBlocked} checking={sheetAccess.checking || restoringSheetConsent} refusal={sheetAccess.refusal} warning={null} notice={sheetMessage.stale ? (savedRetryKey ? "The Sheet changed. Turn Allow agent edits on again, then send the saved message again." : SHEET_CONSENT_STALE_NOTICE) : null} seen={sheetTarget ? null : sheetAccess.seen} sending={isStreaming}
-        standing={sheetDefaultAllowed} onAllowedChange={setSheetAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); focusComposer() }} /> : null
+        standing={sheetDefaultAllowed} onAllowedChange={setSheetAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); focusComposer() }} /> : wordChip
   // Workbooks added to the message, each offered as a Sheet; another conversation starts with none.
   const [sheetOffers, setSheetOffers] = useState<(SheetOffer & { id: string; scope: string })[]>([])
   const sheetIntakeOn = Boolean(workspaceId && currentUserId) && verifiedChatReadScope && sessionKind === "direct" && canChat
@@ -1489,10 +1520,30 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // The server lists the Sheets messages here carried, for this reader; those opened in this browser follow.
   const conversationSheetIds = useConversationSheets(workspaceId, sheetSession || phoneSheetSession ? sessionId : null, rememberedSheets)
   const sheetLinks = workspaceId && !sheetTarget?.shown
-    ? <ConversationSheetLinks workspaceId={workspaceId} pageIds={conversationSheetIds.filter(id => id !== phoneSheet)} onOpen={openSheet} choose={!sheetSession} /> : null
+    ? <ConversationSheetLinks workspaceId={workspaceId} pageIds={conversationSheetIds.filter(id => id !== phoneSheet)} onOpen={(id, application) => { noteApplication(id, application); openSheet(id) }} choose={!sheetSession} /> : null
   // A chat on the server already; a draft one is started first (ensureSheetChat), so the Sheet is always tied to it.
   const sheetChat = !isDraft && sessionId ? sessionId : undefined
   const ensureSheetChat = useCallback(async () => sessionId && await ensureSessionForUpload() ? sessionId : undefined, [sessionId, ensureSessionForUpload])
+  // "+" › Blank Word document, in the person's own chat with an agent beside a desktop editor, where a Sheet may be
+  // opened too: the server checks the chat is theirs and private, keeps the document private to them and ties it to
+  // this chat from version 1 (X-Craft-Chat); messages can then carry it.
+  const wordCreation = useWordDocumentCreation(workspaceId ?? "")
+  const newWordOn = sheetSession && sheetIntakeOn && documentsAvailability.wordcraftNative === true && wordCreation.allowed
+  const startWordDocument = useCallback(async () => {
+    if (!workspaceId) return
+    const chat = sheetChat ?? await ensureSheetChat()
+    if (!chat) { toast.error("The chat could not be started, so no Word document was created."); return }
+    const stamp = new Date()
+    try {
+      const made = await wordCreation.create.mutateAsync({ name: `Document ${stamp.toLocaleDateString()}`, slug: `document-${stamp.getTime().toString(36)}`, format: "native", chatId: chat })
+      if (!made.nativePageId) throw new Error("The Word document was created but could not be opened. Open it from Artifacts.")
+      noteApplication(made.nativePageId, "wordcraft")
+      openSheet(made.nativePageId)
+      void queryClient.invalidateQueries({ queryKey: conversationRefsKey(workspaceId, chat) })
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : "The Word document could not be created.")
+    }
+  }, [workspaceId, sheetChat, ensureSheetChat, wordCreation.create, noteApplication, openSheet, queryClient])
   // Only an offer still shown can hold a message: one gone with an earlier message never holds the next.
   sheetOfferIds.current = new Set(sheetIntakeOn && workspaceId ? sheetOffers.filter(offer => offer.scope === artifactScope).map(offer => offer.id) : [])
   const sheetFileRows = sheetIntakeOn && workspaceId ? sheetOffers.filter(offer => offer.scope === artifactScope).map(offer =>
@@ -1959,6 +2010,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
           </div>
           {canChat ? <ChatComposer
+            onNewWordDocument={newWordOn ? () => { void startWordDocument() } : undefined}
             agentId={agentId}
             sessionId={sessionId}
             agentName={agentName}
@@ -2107,6 +2159,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         {sheetChip}
         {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
         {canChat ? <ChatComposer
+          onNewWordDocument={newWordOn ? () => { void startWordDocument() } : undefined}
           agentId={agentId}
           sessionId={sessionId}
           agentName={agentName}
@@ -2145,7 +2198,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         style={{ "--chat-panel-width": `${panelWidth}%` } as CSSProperties}
         className={viewerAsideClass({ expanded: documentExpanded, overlay: chatArtifactProjects(), beside: sheetBeside })}>
         {sheetShown ? null : viewerPanel}
-        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
+        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} onApplication={noteApplication} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
           expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => { setSheet(null); const opener = sheetOpener.current; requestAnimationFrame(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); else focusComposer() }) }} opener={sheetOpener.current} />}
       </aside>
       <div style={{ display: viewerOpen ? "none" : "contents" }} inert={viewerOpen}>

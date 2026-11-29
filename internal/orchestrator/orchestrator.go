@@ -88,6 +88,7 @@ type AgentRunRequest struct {
 
 	// GridCraftMCPRead is set by the chat bridge after validating an attachment.
 	GridCraftMCPRead bool `json:"-"`
+	WordCraftMCPRead bool `json:"-"`
 	AgentID          string
 	AgentSlug        string
 	AgentRole        string // AGENT, LEAD
@@ -571,6 +572,7 @@ type Orchestrator struct {
 	gridCraftEnabled         bool // startup-only, experimental offline workbook tools
 	craftSheetEnabled        bool // startup-only, native Sheet tools for chat runs
 	gridCraftMCPPilot        func(context.Context, string, string) bool
+	wordCraftMCPPilot        func(context.Context, string, string) bool
 	hostOutputRoot           string
 	hostOutputCapacityBytes  int64
 	hostOutputCapacityRuns   int
@@ -1770,6 +1772,15 @@ func (o *Orchestrator) SetGridCraftMCPPilot(pilot func(context.Context, string, 
 
 func (o *Orchestrator) GridCraftMCPReadEnabled(ctx context.Context, agentID, crewID, adapter string) bool {
 	return o != nil && o.gridCraftMCPPilot != nil && adapter == (claudeCodeAdapter{}).Name() && o.gridCraftMCPPilot(ctx, agentID, crewID)
+}
+
+// SetWordCraftMCPPilot installs the host's pilot selector before runs start.
+func (o *Orchestrator) SetWordCraftMCPPilot(pilot func(context.Context, string, string) bool) {
+	o.wordCraftMCPPilot = pilot
+}
+
+func (o *Orchestrator) WordCraftMCPReadEnabled(ctx context.Context, agentID, crewID, adapter string) bool {
+	return o != nil && o.wordCraftMCPPilot != nil && adapter == (claudeCodeAdapter{}).Name() && o.wordCraftMCPPilot(ctx, agentID, crewID)
 }
 
 // SetAgentInboxEnabled is wired during host construction. Sidecar discovery

@@ -61,11 +61,15 @@ func beginSheetApplyAudit(ctx context.Context, db *sql.DB, a *artifactRunAuthori
 }
 
 func loadSheetApplyAudit(ctx context.Context, q craftapps.Querier, a *artifactRunAuthority, requestID string, digest [32]byte) (sheetApplyAudit, error) {
+	return loadHostedApplyAudit(ctx, q, a, craftapps.Sheet, requestID, digest)
+}
+
+func loadHostedApplyAudit(ctx context.Context, q craftapps.Querier, a *artifactRunAuthority, application, requestID string, digest [32]byte) (sheetApplyAudit, error) {
 	var audit sheetApplyAudit
 	var storedDigest, storedParts []byte
 	err := q.QueryRowContext(ctx, `SELECT id, state, COALESCE(reason, ''), parts, receipt, request_digest, COALESCE(claim_until,0)
-		FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=? AND request_id=?`,
-		a.ChatID, a.RunID, requestID).Scan(&audit.ID, &audit.State, &audit.Reason, &storedParts, &audit.receipt, &storedDigest, &audit.deadline)
+		FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=? AND request_id=? AND application=?`,
+		a.ChatID, a.RunID, requestID, application).Scan(&audit.ID, &audit.State, &audit.Reason, &storedParts, &audit.receipt, &storedDigest, &audit.deadline)
 	if err == nil && !bytes.Equal(storedDigest, digest[:]) {
 		return audit, errSheetApplyAuditRequestConflict
 	}

@@ -10,8 +10,8 @@ export const conversationRefsKey = (workspaceId: string | null | undefined, chat
 
 /**
  * Sheet ids from the server's pages of references, oldest first and each once,
- * then the ones opened in this browser that the server does not list yet. A
- * reference to another kind of artifact is left out; the link itself still asks
+ * then the ones opened in this browser that the server does not list yet. A Word
+ * document started in the chat is kept too; a reference to another kind of artifact is left out; the link itself still asks
  * the server whether the reader sees a Sheet there.
  */
 export function sheetIdsFromRefs(pages: unknown[], openedHere: string[]): string[] {
@@ -21,7 +21,7 @@ export function sheetIdsFromRefs(pages: unknown[], openedHere: string[]): string
     for (const ref of refs) {
       if (!ref || typeof ref !== "object") continue
       const { page_id: id, application } = ref as { page_id?: unknown; application?: unknown }
-      if (typeof id !== "string" || !id || (application !== undefined && application !== "gridcraft")) continue
+      if (typeof id !== "string" || !id || (application !== undefined && application !== "gridcraft" && application !== "wordcraft")) continue
       if (!ids.includes(id)) ids.push(id)
     }
   }
@@ -81,7 +81,7 @@ export function messageSheetIds(sentRefs: unknown, pages: unknown[], messageId: 
     for (const ref of refs) {
       if (!ref || typeof ref !== "object") continue
       const { page_id: id, message_id: owner, application } = ref as { page_id?: unknown; message_id?: unknown; application?: unknown }
-      if (owner !== messageId || typeof id !== "string" || !id || (application !== undefined && application !== "gridcraft")) continue
+      if (owner !== messageId || typeof id !== "string" || !id || (application !== undefined && application !== "gridcraft" && application !== "wordcraft")) continue
       if (!ids.includes(id)) ids.push(id)
     }
   }

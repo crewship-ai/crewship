@@ -55,6 +55,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"artifact_project_message_intents": IntentExcludeRuntime,
 	"artifact_chat_refs":               IntentExcludeRuntime, // private chat references require fresh admission after a portable restore
 	"agent_files":                      IntentExcludeRuntime, // fresh attachment required for agent access on a target
+	"conversation_artifact_turns":      IntentExcludeRuntime, // accepted payload travels as transcript JSONL; the receipt remains local
 	"artifact_message_refs":            IntentExcludeRuntime, // checked chat references must be re-admitted after restore, never replayed
 
 	"artifact_version_heads": IntentInclude, // immutable storage family and separate latest/shared pins

@@ -37,6 +37,11 @@ type chatRunSheetRig struct {
 
 func newChatRunSheetRig(t *testing.T, flagOn bool, attach ...string) *chatRunSheetRig {
 	t.Helper()
+	return newChatRunSheetRigWithWord(t, flagOn, strings.Repeat("b", 64), nil, false, attach...)
+}
+
+func newChatRunSheetRigWithWord(t *testing.T, flagOn bool, wordPin string, wordDoc []byte, wordMCP bool, attach ...string) *chatRunSheetRig {
+	t.Helper()
 	f, source := originalSessionFixture(t)
 	db, ws := f.rig.db, f.a.WorkspaceID
 	mustExec(t, db, `PRAGMA synchronous=FULL`)
@@ -46,7 +51,11 @@ func newChatRunSheetRig(t *testing.T, flagOn bool, attach ...string) *chatRunShe
 	mustExec(t, db, `INSERT INTO workspace_artifact_creation_crews(workspace_id,crew_id) VALUES(?,?)`, ws, f.a.CrewID)
 	seed := func(id, owner, application string) {
 		mustExec(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES(?,?,?,?,?,'{}',1)`, id, ws, id, id, owner)
-		mustExec(t, db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES(?,?,?,?,?,?)`, id, ws, application, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
+		pin := strings.Repeat("b", 64)
+		if application == "wordcraft" {
+			pin = wordPin
+		}
+		mustExec(t, db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES(?,?,?,?,?,?)`, id, ws, application, strings.Repeat("a", 40), pin, strings.Repeat("c", 64))
 	}
 	seed("sheet-own", f.a.HumanUserID, "gridcraft")
 	// Its first saved revision exists before anything is attached, as for an
@@ -58,6 +67,16 @@ func newChatRunSheetRig(t *testing.T, flagOn bool, attach ...string) *chatRunShe
 	seed("sheet-second", f.a.HumanUserID, "gridcraft")
 	seed("sheet-admins", f.rig.adminID, "gridcraft")
 	seed("word-own", f.a.HumanUserID, "wordcraft")
+	var consent map[string]int64
+	if len(wordDoc) != 0 {
+		wordVersions := artifacts.NewVersionStore(db, artifacts.VersionOptions{Enabled: true, ContentType: "wordcraft"})
+		if _, err := wordVersions.Apply(t.Context(), artifacts.VersionKey{WorkspaceID: ws, PageID: "word-own"}, artifacts.VersionRequest{
+			EntryPoint: "document.json", Files: map[string]artifacts.VersionFile{"document.json": {MediaType: "application/json", Content: wordDoc}},
+		}, func(context.Context, *sql.Tx) (string, error) { return "user:" + f.a.HumanUserID, nil }); err != nil {
+			t.Fatal(err)
+		}
+		consent = map[string]int64{"word-own": 1}
+	}
 	if flagOn {
 		mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('chatrun-flag-on','ff_artifact_agent_access_modes',?,1)`, ws)
 	}
@@ -67,11 +86,21 @@ func newChatRunSheetRig(t *testing.T, flagOn bool, attach ...string) *chatRunShe
 	}
 	f.receipt = receipt
 	if len(attach) > 0 {
-		if err = f.pages.RecordArtifactRefs(t.Context(), f.receipt, f.a.MessageID, attach); err != nil {
+		if wordMCP && len(consent) != 0 {
+			f.pages.wordCraftMCPWritePilot = func(context.Context, *sql.Tx, string, string) bool { return true }
+			err = f.pages.RecordArtifactRefConsent(t.Context(), f.receipt, f.a.MessageID, attach, nil, consent)
+		} else {
+			err = f.pages.RecordArtifactRefs(t.Context(), f.receipt, f.a.MessageID, attach)
+		}
+		if err != nil {
 			t.Fatalf("record refs: %v", err)
 		}
 	}
-	if code := artifactRefsStartRun(t, f, f.a.RunID, f.a.MessageID); code != 201 {
+	var metadata map[string]any
+	if wordMCP {
+		metadata = map[string]any{wordCraftMCPReadSelection: true}
+	}
+	if code := artifactRefsStartRun(t, f, f.a.RunID, f.a.MessageID, metadata); code != 201 {
 		t.Fatalf("run start: %d", code)
 	}
 	f.pages.artifactMasterToken = "synthetic-chatrun-master"

@@ -192,8 +192,15 @@ func writeMCPClaude(
 	if req.mooringDocumentTools || req.nativeCraftTools {
 		return writeMooringDocumentMCP(ctx, container, containerID, req)
 	}
+	var craftApplication string
+	switch {
+	case req.WordCraftMCPRead:
+		craftApplication = "wordcraft"
+	case req.GridCraftMCPRead:
+		craftApplication = "gridcraft"
+	}
 	return setupMCPConfig(ctx, container, containerID, req.AgentSlug, req.RunID,
-		req.CrewMCPConfigJSON, req.AgentMCPConfigJSON, req.MCPServers, req.GridCraftMCPRead, logger)
+		req.CrewMCPConfigJSON, req.AgentMCPConfigJSON, req.MCPServers, craftApplication, logger)
 }
 
 // writeMCPCursor writes <workdir>/.cursor/mcp.json. Cursor reuses Anthropic's

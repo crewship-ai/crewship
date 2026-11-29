@@ -12,15 +12,18 @@ const HostedGridcraftProfile = "gridcraft-hosted-v1"
 const maxHostedArguments = 8 << 20
 const maxHostedResult = 16 << 20
 
-// HostedWorkbookKey identifies the caller-authorized, immutable workbook base.
-type HostedWorkbookKey struct {
+// HostedDocumentKey identifies the caller-authorized, immutable document base.
+type HostedDocumentKey struct {
 	WorkspaceID string
 	PageID      string
 	Version     int64
 	EnginePin   string
 }
 
-func (key HostedWorkbookKey) sessionKey() (string, bool) {
+// HostedWorkbookKey identifies a GridCraft document base.
+type HostedWorkbookKey = HostedDocumentKey
+
+func (key HostedDocumentKey) sessionKey() (string, bool) {
 	if key.WorkspaceID == "" || key.PageID == "" || key.Version < 1 || key.EnginePin == "" {
 		return "", false
 	}
@@ -51,7 +54,7 @@ func (m *Manager) AcquireHostedReader(ctx context.Context, key HostedWorkbookKey
 // ReserveHostedExclusive drains idle hosted workers and excludes new hosted
 // operations until release. It refuses an active operation without closing it.
 func (m *Manager) ReserveHostedExclusive() (release func(), err error) {
-	if !m.cfg.HostedGridcraft {
+	if !m.cfg.HostedGridcraft && !m.cfg.HostedWordcraft {
 		return nil, ErrInvalid
 	}
 	if !m.hostedGate.TryLock() {

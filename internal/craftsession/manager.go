@@ -31,6 +31,8 @@ type Config struct {
 	WorkerBudget *WorkerBudget
 	// HostedGridcraft selects the restricted GridCraft workbook RPC profile.
 	HostedGridcraft bool
+	// HostedWordcraft selects the confined WordCraft MCP reader.
+	HostedWordcraft bool
 	// TempRoot holds one private directory per open document ("" uses the system temp directory).
 	TempRoot string
 	// MaxSessions caps open documents at once (default 2). A document held
@@ -185,7 +187,7 @@ func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, 
 		m.open[key] = e
 		m.mu.Unlock()
 		if evicted != nil {
-			if m.cfg.HostedGridcraft || m.cfg.WorkerBudget != nil {
+			if m.cfg.HostedGridcraft || m.cfg.HostedWordcraft || m.cfg.WorkerBudget != nil {
 				evicted.Close()
 			} else {
 				go evicted.Close()
@@ -252,13 +254,18 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	}
 	cleanup := func() {
 		if err := os.RemoveAll(dir); err != nil {
-			slog.Default().Error("Sheet session directory could not be removed", "error", err)
+			slog.Default().Error("Craft session directory could not be removed", "error", err)
 		}
 	}
 	// A Sheet kept as its workbook file opens as that file; anything else is the native document.
 	format, name := "", "doc.json"
-	if f, ferr := mooring.DetectWorkbook(doc); ferr == nil && (f == "xlsx" || f == "xlsm") {
-		format, name = f, "doc."+f
+	if !m.cfg.HostedWordcraft {
+		if f, ferr := mooring.DetectWorkbook(doc); ferr == nil && (f == "xlsx" || f == "xlsm") {
+			format, name = f, "doc."+f
+		}
+	} else if len(doc) > maxWordCraftDocument || !json.Valid(doc) {
+		cleanup()
+		return nil, ErrRefused
 	}
 	if m.cfg.HostedGridcraft && format == "" {
 		cleanup()
@@ -274,7 +281,10 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	if m.cfg.HostedGridcraft {
 		args = append(args, "--crewship-hosted")
 	}
-	saved := format == "" && m.cfg.OpenSavedValues && m.isComputed(doc)
+	if m.cfg.HostedWordcraft {
+		args = []string{"mcp", wordCraftReadRoot, craftengine.GuestRoot, "--automation-write-root", craftengine.GuestRoot}
+	}
+	saved := !m.cfg.HostedWordcraft && format == "" && m.cfg.OpenSavedValues && m.isComputed(doc)
 	if saved {
 		args = append(args, "--saved-values")
 	}
@@ -282,14 +292,16 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	m.mu.Lock()
 	known := len(m.computed)
 	m.mu.Unlock()
-	slog.Default().Info("Sheet session opens", "doc_sha256", hex.EncodeToString(sum[:4]), "bytes", len(doc), "saved_values", saved, "option", m.cfg.OpenSavedValues, "computed_known", known)
+	if !m.cfg.HostedWordcraft {
+		slog.Default().Info("Sheet session opens", "doc_sha256", hex.EncodeToString(sum[:4]), "bytes", len(doc), "saved_values", saved, "option", m.cfg.OpenSavedValues, "computed_known", known)
+	}
 	w, err := m.cfg.Launch(ctx, dir, args)
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
 	// The engine opens the document while answering the first request.
-	if _, err = w.Call(ctx, "initialize", map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "crewship", "version": "1"}}); err != nil {
+	if err = initializeMCPWorker(ctx, w); err != nil {
 		w.Kill()
 		_ = w.Close()
 		cleanup()
@@ -307,6 +319,14 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 			return nil, ErrLost
 		}
 	}
+	if m.cfg.HostedWordcraft {
+		if err := openHostedWordCraft(ctx, w, craftengine.GuestRoot+"/"+name); err != nil {
+			w.Kill()
+			_ = w.Close()
+			cleanup()
+			return nil, err
+		}
+	}
 	var sess *Session
 	sess = newSession(w, func() {
 		cleanup()
@@ -314,11 +334,20 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	}, m.cfg.InputPolicy, m.snap)
 	sess.format = format
 	sess.hosted = m.cfg.HostedGridcraft
-	if format == "" {
+	sess.hostedWordCraft = m.cfg.HostedWordcraft
+	if !m.cfg.HostedWordcraft && format == "" {
 		sess.computed = m.Computed
 	}
 	sess.rekey(key)
 	return sess, nil
+}
+
+func initializeMCPWorker(ctx context.Context, worker *craftengine.Worker) error {
+	_, err := worker.Call(ctx, "initialize", map[string]any{
+		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
+		"clientInfo": map[string]any{"name": "crewship", "version": "1"},
+	})
+	return err
 }
 
 // Retain files the engine under the hash of the snapshot it now holds.
@@ -371,7 +400,7 @@ func (m *Manager) reap() {
 }
 
 func (m *Manager) reapIdle() {
-	if m.cfg.HostedGridcraft {
+	if m.cfg.HostedGridcraft || m.cfg.HostedWordcraft {
 		if !m.hostedGate.TryRLock() {
 			return
 		}

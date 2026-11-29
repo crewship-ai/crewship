@@ -8,16 +8,17 @@ import (
 )
 
 const gridCraftMCPHostPath = "/api/v1/internal/craft-native/gridcraft-mcp"
+const wordCraftMCPHostPath = "/api/v1/internal/craft-native/wordcraft-mcp"
 
-// handleGridCraftMCP forwards only the native MCP public surface. The host
+// handleHostedCraftMCP forwards only the native MCP public surface. The host
 // resolves attachment, session, tool authority and invocation identity.
-func (s *Server) handleGridCraftMCP(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHostedCraftMCP(w http.ResponseWriter, r *http.Request, label, hostPath string, enabled bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	token := bearerToken(r)
 	_, slug, _, present, valid := s.identityForRunTokenCtx(r.Context(), token)
-	if s.ipc == nil || !s.ipc.GridCraftMCPEnabled || r.Header.Get("Origin") != "" ||
+	if !enabled || r.Header.Get("Origin") != "" ||
 		!strings.HasPrefix(token, "agtv2.") || !present || !valid {
-		http.Error(w, "GridCraft MCP unavailable", http.StatusForbidden)
+		http.Error(w, label+" MCP unavailable", http.StatusForbidden)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -51,12 +52,12 @@ func (s *Server) handleGridCraftMCP(w http.ResponseWriter, r *http.Request) {
 	if session := r.Header.Get("Mcp-Session-Id"); session != "" {
 		headers["Mcp-Session-Id"] = session
 	}
-	response, err := s.sendBoundedHostRequestWithHeaders(r, http.MethodPost, gridCraftMCPHostPath, mustJSON(req), 2<<20, slug, headers)
+	response, err := s.sendBoundedHostRequestWithHeaders(r, http.MethodPost, hostPath, mustJSON(req), 2<<20, slug, headers)
 	var result memoryMCPResponse
 	if err != nil || response == nil || response.status != http.StatusOK ||
 		json.Unmarshal(response.body, &result) != nil || result.JSONRPC != "2.0" ||
 		(len(result.Result) == 0) == (result.Error == nil) {
-		writeGridCraftMCPError(w, req.ID, -32000, "GridCraft result unavailable")
+		writeGridCraftMCPError(w, req.ID, -32000, label+" result unavailable")
 		return
 	}
 	result.ID = req.ID

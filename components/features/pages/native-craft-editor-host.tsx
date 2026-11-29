@@ -34,7 +34,7 @@ import {keepLocalOver,rebaseOverLocal,sameEngineBuild,type RebaseOutcome} from "
 import {GRIDCRAFT_REPLAY} from "@/lib/mooring/gridcraft-replay"
 import {registerSheetUndo} from "@/lib/mooring/native-undo"
 import {takeUnreleasedCreation} from "@/lib/mooring/creation-custody"
-import {NativeCraftLeaseBar,TAKE_OVER_HINT,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
+import {NativeCraftLeaseBar,takeOverHint,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
 import {NativeCraftVersionHistory} from "./native-craft-version-history"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 import type {NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
@@ -340,6 +340,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(nextExpiry!==Infinity)presenceTimer=setTimeout(paintPresence,Math.max(1,nextExpiry-now))
   }
   let streamedAgentVersion:string|undefined
+  // The agent is changing this Word document now: said in words, the document itself is not marked.
+  function receiveWordPresence(value:Record<string,unknown>){
+   const operations=Array.isArray(value.operations)?value.operations:[]
+   const agent=operations.map(op=>op&&typeof op==='object'?(op as {agent?:{name?:unknown}}).agent?.name:undefined).find((label):label is string=>typeof label==='string'&&label.length>0&&label.length<=80)
+   if(!dead)setPresenceNotice(operations.length?`${agent??'The agent'} is working…`:undefined)
+  }
   function deliverStreamedAgentVersion(){
    if(!streamedAgentVersion||agentHost.state().mode==='none')return
    agentQueue.push({pageId,version:streamedAgentVersion})
@@ -416,7 +422,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      return true
     }catch{return false}
    },
-   notice:text=>{if(!dead)setAgentNotice(text)},
+   notice:text=>{if(!dead)setAgentNotice(sessionApplication==='wordcraft'?text?.replace('changed the Sheet','changed the document'):text)},
    // Concurrent editing: the versions saved since this editor's base are replayed over its state, the person's cells kept.
    rebase:async(event,signal)=>{
     const r=current
@@ -1475,6 +1481,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    void own.events(lifetime.signal,(event,value)=>{
     if(dead||client!==own)return
     if(event==='sheet_agent_presence'||event==='sheet_agent_presence_snapshot'||event==='presence_disconnected'){receivePresence(event,value);return}
+    // The agent saved a version of this Word document: it reaches the editor the way an agent's Sheet version does,
+    // a version the editor already shows is ignored and unsaved work is never replaced. It confirms nothing of this editor.
+    if(event==='craft_agent_commit'){
+     const version=String(value.version)
+     if(!streamedAgentVersion||BigInt(version)>BigInt(streamedAgentVersion)){streamedAgentVersion=version;deliverStreamedAgentVersion()}
+     return
+    }
+    if(event==='craft_agent_presence'){receiveWordPresence(value);return}
     if(event==='session_retired'&&value.draft==='purge'){
      void retirePrivacy().catch(()=>setError('Deleting the local draft was not confirmed.'));return
     }
@@ -1513,7 +1527,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   onRestore={version=>history.current.restore(version)}/>:null
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!(appOff&&!view.mine)} pending={busy} requested={Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
-  {!realtimeSheet&&readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>Take over editing</Button></HintTooltip>}
+  {!realtimeSheet&&readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff&&<HintTooltip hint={takeOverHint(applicationId)}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>Take over editing</Button></HintTooltip>}
   {/* No badges in the bar; the note about saved values is in the menu, and only until the Sheet is recalculated. */}
   <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="ml-auto shrink-0" aria-label="More for this Sheet"><MoreHorizontal className="size-4" aria-hidden/></Button></DropdownMenuTrigger>
    <DropdownMenuContent align="end" className="max-w-xs">
@@ -1530,7 +1544,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  if(!enabled)return <p className="p-6">The native editor is not turned on.</p>
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
-  {(()=>{const controls=<><NativeCraftLeaseBar concise={applicationId==='wordcraft'} variant={placeLease?'popover':'bar'} view={view} self={humanId} mayEdit={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!(appOff&&!view.mine)} pending={busy} requested={Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{applicationId==='wordcraft'?'Edit':'Take over editing'}</Button></HintTooltip>}</>;return compact||realtimeSheet?null:placeLease?placeLease(controls):controls})()}
+  {(()=>{const controls=<><NativeCraftLeaseBar applicationId={applicationId} concise={applicationId==='wordcraft'} variant={placeLease?'popover':'bar'} view={view} self={humanId} mayEdit={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!(appOff&&!view.mine)} pending={busy} requested={Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff&&<HintTooltip hint={takeOverHint(applicationId)}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{applicationId==='wordcraft'?'Edit':'Take over editing'}</Button></HintTooltip>}</>;return compact||realtimeSheet?null:placeLease?placeLease(controls):controls})()}
   <NativeCraftAgentTaskStatus workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired} workId={agentWork}/>
   <NativeCraftAgentStart workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&applicationId!==undefined&&!hostBlocked&&!hostRetiring} holder={view.holder?.kind??null} onStarted={agentStarted} place={placeAgentStart}/>
   {!compact&&mayPublish&&<Button variant="outline" disabled={busy} onClick={()=>publishPreview.current()}>Publish preview</Button>}

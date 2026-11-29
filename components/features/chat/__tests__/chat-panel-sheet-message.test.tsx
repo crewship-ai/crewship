@@ -23,7 +23,8 @@ vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { onSendRefused: (reason
 } }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "user-1" } } }), useSession: () => ({ data: { user: { id: "user-1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test" }) }))
-vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
+// One Word document (pg_doc); every other page reads as the Sheet.
+vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: (_ws: string, slug?: string | null) => ({ page: slug === "@pg_doc" ? { id: "pg_doc", name: "Memo", nativeCraftApplication: "wordcraft" } : { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
 vi.mock("../right-rail", () => ({ RightRail: () => null }))
 vi.mock("../right-drawer", () => ({ RightDrawer: ({ children }: { children: ReactNode }) => children }))
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
@@ -201,17 +202,66 @@ it("binds the next message to the latest visible committed version", async () =>
   expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "4" }] })
 })
 
-it("lists the Sheets the server says messages in this conversation carried, in any browser", async () => {
+it("lists the Sheets and Word documents the server says messages in this conversation carried, in any browser", async () => {
   refs.value = { refs: [
     { message_id: "m1", page_id: "pg_1", slug: "plan", name: "Quarterly plan", application: "gridcraft", created_at: "2026-11-25T10:00:00Z" },
     { message_id: "m2", page_id: "pg_doc", slug: "memo", name: "Memo", application: "wordcraft", created_at: "2026-11-25T10:01:00Z" },
   ] }
   render(<ChatPanel agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
   const links = await screen.findByRole("region", { name: "Sheets in this conversation" })
-  expect(within(links).getAllByRole("listitem")).toHaveLength(1)
+  expect(within(links).getAllByRole("listitem")).toHaveLength(2)
+  expect(within(links).getByRole("button", { name: "Open Memo" })).toBeInTheDocument()
   expect(vi.mocked(global.fetch).mock.calls.some(([url]) => String(url).includes("/api/v1/chats/sess-1/artifact-refs?"))).toBe(true)
   fireEvent.click(within(links).getByRole("button", { name: "Open Quarterly plan" }))
   expect(await screen.findByTestId("sheet-editor")).toBeInTheDocument()
+})
+
+describe("a Word document beside the chat", () => {
+  const openWord = async () => {
+    refs.value = { refs: [{ message_id: "m2", page_id: "pg_doc", slug: "memo", name: "Memo", application: "wordcraft", created_at: "2026-11-25T10:01:00Z" }] }
+    render(<ChatPanel agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    const links = await screen.findByRole("region", { name: "Sheets in this conversation" })
+    fireEvent.click(within(links).getByRole("button", { name: "Open Memo" }))
+    const chip = await screen.findByRole("group", { name: "Word document for this message" })
+    const toggle = within(chip).getByRole("switch", { name: /Allow agent edits/ })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    return toggle
+  }
+
+  it("goes with the message for the agent to read, and never as a Sheet", async () => {
+    const toggle = await openWord()
+    expect(toggle).not.toBeChecked()
+    expect(screen.queryByRole("group", { name: "Sheet for this message" })).toBeNull()
+    send()
+    expect(chat.sendMessage).toHaveBeenLastCalledWith("Update it", { artifact_refs: [{ page_id: "pg_doc" }] })
+    expect(vi.mocked(global.fetch).mock.calls.some(([url]) => String(url).includes("pg_doc") && String(url).includes("/craft/agent-access"))).toBe(false)
+  })
+
+  it("names the version the person saw and one submission id when they allow edits, and starts over after sending", async () => {
+    const toggle = await openWord()
+    fireEvent.click(toggle)
+    send()
+    const [, first] = chat.sendMessage.mock.calls.at(-1) as [string, { artifact_refs: unknown; word_write_submission_id: string }]
+    expect(first.artifact_refs).toEqual([{ page_id: "pg_doc", word_write_version: "3" }])
+    expect(first.word_write_submission_id).toMatch(/^wsub_[0-9a-f]{32}$/)
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    fireEvent.click(toggle)
+    send()
+    const [, second] = chat.sendMessage.mock.calls.at(-1) as [string, { word_write_submission_id: string }]
+    expect(second.word_write_submission_id).not.toBe(first.word_write_submission_id)
+  })
+
+  it("asks again when the server says the document changed", async () => {
+    const toggle = await openWord()
+    fireEvent.click(toggle)
+    send()
+    act(() => { chat.onSendRefused?.("word_consent_stale") })
+    expect(await screen.findByText(/The Word document changed\. Turn Allow agent edits on again/)).toBeInTheDocument()
+    expect(toggle).not.toBeChecked()
+    const calls = chat.sendMessage.mock.calls.length
+    send()
+    expect(chat.sendMessage.mock.calls.length, "nothing goes until the person chooses again").toBe(calls)
+  })
 })
 
 describe("on a phone, where no Sheet is open beside the chat", () => {

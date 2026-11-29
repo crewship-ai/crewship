@@ -24,6 +24,9 @@ import (
 // with a two-cell model (B1 = A1 * 2), so the process boundary, the kill and
 // the bounds are real and no compiled engine is needed.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == WorkerFlag {
+		os.Exit(craftengine.WorkerMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if os.Getenv("CRAFTSESSION_FAKE_ENGINE") == "1" {
 		fakeEngine()
 		return

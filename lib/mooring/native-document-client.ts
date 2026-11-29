@@ -42,7 +42,7 @@ export class LegacyWorkbookError extends Error {
  constructor(readonly code?: string) { super("legacy_workbook_unavailable") }
 }
 export type NativeDocumentAdmission = {sessionId:string;applicationId:string;realtime?:{canWrite:boolean;generation?:string}}
-export type NativeDocumentEvent = "lease" | "session_retired" | "sheet_agent_presence" | "sheet_agent_presence_snapshot" | "presence_disconnected"
+export type NativeDocumentEvent = "lease" | "session_retired" | "sheet_agent_presence" | "sheet_agent_presence_snapshot" | "presence_disconnected" | "craft_agent_commit" | "craft_agent_presence"
 
 export interface NativeDocumentClient {
  open(signal: AbortSignal): Promise<NativeDocumentAdmission>
@@ -353,10 +353,16 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
           else if(line.startsWith('data: ')&&!data)data=line.slice(6)
           else throw new Error('invalid_native_stream')
          }
-         if(event!=='lease'&&event!=='session_retired'&&!(realtime&&(event==='sheet_agent_presence'||event==='sheet_agent_presence_snapshot')))throw new Error('invalid_native_stream')
+         // A Word document also hears of the agent's saved versions and of its work in progress. Neither confirms
+         // a save of this editor or its access: only lease does.
+         const wordAgent=applicationId==='wordcraft'&&(event==='craft_agent_commit'||event==='craft_agent_presence')
+         if(event!=='lease'&&event!=='session_retired'&&!wordAgent&&!(realtime&&(event==='sheet_agent_presence'||event==='sheet_agent_presence_snapshot')))throw new Error('invalid_native_stream')
          const v:unknown=JSON.parse(data)
          if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('invalid_native_stream')
          const record=v as Record<string,unknown>
+         if(wordAgent&&(record.application!=='wordcraft'||record.page_id!==options.pageId))throw new Error('invalid_native_stream')
+         if(event==='craft_agent_commit'&&(!validNativeVersion(record.version)||!validNativeVersion(record.base_version)||BigInt(record.version as string)<=BigInt(record.base_version as string)||typeof record.undoable!=='boolean'))throw new Error('invalid_native_stream')
+         if(event==='craft_agent_presence'&&!Array.isArray(record.operations))throw new Error('invalid_native_stream')
          if(event==='session_retired'&&(record.delivery!=='stopped'||!['purge','retain'].includes(String(record.draft))||typeof record.reason!=='string'))throw new Error('invalid_native_stream')
          ready();if(event==='lease'||event==='sheet_agent_presence_snapshot')verifiedLease=true;onEvent(event as NativeDocumentEvent,record)
          if(event==='session_retired')return

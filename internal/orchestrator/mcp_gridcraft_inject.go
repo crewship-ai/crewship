@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 )
 
-func injectGridCraftMCPIntoClaudeJSON(input string) (string, error) {
+func injectHostedCraftMCPIntoClaudeJSON(input, application string) (string, error) {
 	var config struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
@@ -16,7 +16,7 @@ func injectGridCraftMCPIntoClaudeJSON(input string) (string, error) {
 	}
 	entry, err := json.Marshal(map[string]any{
 		"type":       "http",
-		"url":        "http://" + routinesMCPSidecarAddr + "/mcp/gridcraft",
+		"url":        "http://" + routinesMCPSidecarAddr + "/mcp/" + application,
 		"headers":    routinesMCPSpec().Headers,
 		"alwaysLoad": true,
 	})
@@ -24,7 +24,7 @@ func injectGridCraftMCPIntoClaudeJSON(input string) (string, error) {
 		return "", err
 	}
 	// This name is reserved for the host during a selected run.
-	config.MCPServers["gridcraft"] = entry
+	config.MCPServers[application] = entry
 	out, err := json.Marshal(config)
 	return string(out), err
 }
