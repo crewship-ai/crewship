@@ -558,7 +558,11 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	msgOpt.HumanAuthority = info.HumanAuthority
 	// "Send again" of a message saved as not run (agent busy elsewhere): the saved turn runs, with
 	// only its Sheet references from the client, which are checked again below.
-	resendOf, resend, err := b.resendNotRun(ctx, info, userID, chatID, msgOpt.Metadata)
+	resendOf, resend, staleRefs, err := b.resendNotRun(ctx, info, userID, chatID, msgOpt.Metadata)
+	if errors.Is(err, ErrArtifactConsentStale) {
+		streamFn(savedSheetConsentRefusal(resendOf.ID, staleRefs))
+		return err
+	}
 	if err != nil {
 		streamFn(ws.ChatEvent{Type: "error", Content: "This message can no longer be sent again.", Metadata: map[string]any{"reason": "resend_unavailable"}})
 		return err
@@ -609,8 +613,15 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		refsErr = b.artifactRefRecorder.CheckArtifactRefVersions(ctx, info.HumanAuthority, artifactRefs, artifactRefVersions)
 	}
 	if errors.Is(refsErr, ErrArtifactConsentStale) {
-		streamFn(ws.ChatEvent{Type: "error", Content: ArtifactConsentStaleText, Metadata: map[string]any{"reason": "consent_stale"}})
+		if staleRefs != nil {
+			streamFn(savedSheetConsentRefusal(resendOf.ID, staleRefs))
+		} else {
+			streamFn(ws.ChatEvent{Type: "error", Content: ArtifactConsentStaleText, Metadata: map[string]any{"reason": ws.SheetConsentStaleReason}})
+		}
 		return ErrArtifactConsentStale
+	}
+	if staleRefs != nil && !hasArtifactRefs {
+		refsErr = ErrArtifactRefUnavailable
 	}
 	if refsErr != nil {
 		streamFn(ws.ChatEvent{Type: "error", Content: "An attached artifact is not available"})
@@ -815,6 +826,25 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		})
 	}
 
+	reportSavedSheetConsent := func() error {
+		// The original message is already synced. Finish its recovery note
+		// independently of a disconnect or Stop, within a bounded context.
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		event := savedSheetConsentRefusal(triggerMessageID, msgOpt.Metadata[ArtifactRefsMetadataKey])
+		if err := b.recordNotRun(saveCtx, chatID, triggerMessageID, event.Content, event.Metadata); err != nil {
+			b.logger.Error("failed to confirm saved Sheet consent notice", "chat_id", chatID, "message_id", triggerMessageID, "error", err)
+			event.Content = "Your message is saved and the agent did not run. Sending it again could not be made available."
+			event.Metadata = map[string]any{"reason": "consent_retry_unavailable", "message_id": triggerMessageID}
+		}
+		if err := b.resolver.IncrementMessageCount(saveCtx, chatID, 1); err != nil {
+			b.logger.Warn("increment message count (stale Sheet consent)", "chat_id", chatID, "error", err)
+		}
+		broadcastUserMsg()
+		streamFn(event)
+		return ErrArtifactConsentStale
+	}
+
 	// keepNotRun keeps the person's message of a private chat whose run is refused:
 	// saved, marked not run with its reason, and named in the answer, so a reload
 	// shows it and "Send again" replays it. Group chats, a deferred resume, and sends whose purpose
@@ -830,6 +860,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		if !userTurnSaved {
 			if err := persistUserMsg(); err != nil {
+				if errors.Is(err, ErrArtifactConsentStale) {
+					return reportSavedSheetConsent(), nil
+				}
 				b.logger.Error("failed to save the refused user message", "error", err, "chat_id", chatID, "code", code)
 				return refusal, nil
 			}
@@ -862,6 +895,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	if info.AgentStatus == AgentStatusPendingReview {
 		msg := "Agent hire is awaiting operator approval — once approved on the inbox, send your message again."
 		refusal, kept := keepNotRun(fmt.Errorf("agent %s pending review: hire not approved", info.AgentID), "pending_review", notRunPendingReviewReason)
+		if errors.Is(refusal, ErrArtifactConsentStale) {
+			return refusal
+		}
 		streamFn(ws.ChatEvent{
 			Type:     "error",
 			Content:  msg,
@@ -879,6 +915,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// instruction, which only records the message its explicit task binds to.
 	if instructionOnly || !ShouldAgentRespond(info.Visibility, content, info.AgentSlug) {
 		if err := persistUserMsg(); err != nil {
+			if errors.Is(err, ErrArtifactConsentStale) {
+				return reportSavedSheetConsent()
+			}
 			b.logger.Error("failed to persist user message", "error", err)
 			streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
 			return fmt.Errorf("persist user message: %w", err)
@@ -893,6 +932,19 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		// fallback doesn't misfire on the sender.
 		streamFn(ws.ChatEvent{Type: "done", Content: "", Metadata: map[string]any{"no_reply": true}})
 		return nil
+	}
+
+	if staleRefs != nil {
+		// The original user turn is already durable. Attach the freshly
+		// authorized revision to its original ID before queuing or running it.
+		if err := b.artifactRefRecorder.RecordArtifactRefVersions(ctx, info.HumanAuthority, triggerMessageID, artifactRefs, artifactRefVersions); err != nil {
+			if errors.Is(err, ErrArtifactConsentStale) {
+				streamFn(savedSheetConsentRefusal(triggerMessageID, staleRefs))
+				return err
+			}
+			streamFn(ws.ChatEvent{Type: "error", Content: "An attached artifact is not available"})
+			return err
+		}
 	}
 
 	containerKey := info.CrewID
@@ -974,6 +1026,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			// something to act on.
 			msg := fmt.Sprintf("Crew %q has devcontainer configuration but no provisioned image. Run `crewship crew provision %s`.", info.CrewSlug, info.CrewSlug)
 			refusal, kept := keepNotRun(fmt.Errorf("%s", msg), "runtime_unavailable", notRunRuntimeReason)
+			if errors.Is(refusal, ErrArtifactConsentStale) {
+				return refusal
+			}
 			streamFn(ws.ChatEvent{Type: "error", Content: msg, Metadata: withNotRun(nil, kept)})
 			return refusal
 		}
@@ -999,6 +1054,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		if enqErr == nil && !msgOpt.UserMessagePersisted && askEnvelope == nil && pageContext == nil &&
 			documentCreation == nil && documentIteration == nil && artifactProject == nil {
 			if err := persistUserMsg(); err != nil {
+				if errors.Is(err, ErrArtifactConsentStale) {
+					return reportSavedSheetConsent()
+				}
 				b.logger.Error("failed to persist deferred user message", "error", err, "chat_id", chatID)
 				streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
 				return fmt.Errorf("persist user message: %w", err)
@@ -1015,6 +1073,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		if enqErr != nil {
 			var kept map[string]any
 			enqRefusal, kept = keepNotRun(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", notRunProvisionReason)
+			if errors.Is(enqRefusal, ErrArtifactConsentStale) {
+				return enqRefusal
+			}
 			evtMeta = withNotRun(evtMeta, kept)
 			evtMeta["error"] = enqErr.Error()
 			evtContent = fmt.Sprintf("Could not start build for %s: %s", info.CrewSlug, enqErr.Error())
@@ -1173,6 +1234,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		userTurnSaved = persistErr == nil
 	}
 	if err := persistErr; err != nil {
+		if errors.Is(err, ErrArtifactConsentStale) {
+			return reportSavedSheetConsent()
+		}
 		var accepted *conversation.DocumentCreationAlreadyAccepted
 		if errors.As(err, &accepted) || errors.Is(err, conversation.ErrDocumentCreationSubmissionConflict) {
 			return err
@@ -1354,6 +1418,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		if err != nil {
 			if !upgrading && errors.Is(err, crewstart.ErrSidecarStart) {
 				refusal, kept := keepNotRun(fmt.Errorf("ensure crew services: %w", err), "runtime_unavailable", notRunRuntimeReason)
+				if errors.Is(refusal, ErrArtifactConsentStale) {
+					return refusal
+				}
 				streamFn(ws.ChatEvent{Type: "error", Content: "failed to start sidecar services: " + err.Error(), Metadata: withNotRun(nil, kept)})
 				return refusal
 			}
@@ -1381,6 +1448,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 				}
 			}
 			refusal, kept := keepNotRun(fmt.Errorf("ensure team runtime: %w", err), "runtime_unavailable", notRunRuntimeReason)
+			if errors.Is(refusal, ErrArtifactConsentStale) {
+				return refusal
+			}
 			streamFn(ws.ChatEvent{Type: "error", Content: msg, Metadata: withNotRun(map[string]any{"code": code}, kept)})
 			return refusal
 		}
@@ -1399,6 +1469,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		b.logger.Info("team container ensured", "crew_id", info.CrewID, "container_id", truncateID(containerID, 12))
 	} else if containerID == "" {
 		refusal, kept := keepNotRun(fmt.Errorf("no container provider and no container ID"), "runtime_unavailable", notRunRuntimeReason)
+		if errors.Is(refusal, ErrArtifactConsentStale) {
+			return refusal
+		}
 		streamFn(ws.ChatEvent{Type: "error", Content: "container provider not configured", Metadata: withNotRun(nil, kept)})
 		return refusal
 	}
@@ -1969,26 +2042,44 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 // at most one turn per saved message (the id is derived from the trigger id),
 // however many times the failure is reported.
 func (b *Bridge) RecordNotRun(ctx context.Context, chatID, triggerMessageID, reason string) {
-	if b.convStore == nil || triggerMessageID == "" || chatID == "" {
-		return
+	if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, nil); err != nil {
+		b.logger.Error("failed to record not-run turn", "error", err, "chat_id", chatID)
 	}
-	if _, dup := b.notRunRecorded.LoadOrStore(chatID+"/"+triggerMessageID, struct{}{}); dup {
-		return
+}
+
+func (b *Bridge) recordNotRun(ctx context.Context, chatID, triggerMessageID, reason string, metadata any) error {
+	if b.convStore == nil || triggerMessageID == "" || chatID == "" {
+		return errors.New("missing not-run conversation scope")
+	}
+	key := chatID + "/" + triggerMessageID
+	if _, dup := b.notRunRecorded.LoadOrStore(key, struct{}{}); dup {
+		if metadata != nil {
+			return errors.New("recoverable not-run turn already recorded or pending")
+		}
+		return nil
 	}
 	if err := b.convStore.Append(ctx, chatID, conversation.Message{
 		ID:        "notrun-" + triggerMessageID,
+		Metadata:  metadata,
 		Role:      conversation.RoleSystem,
 		Content:   reason,
 		Parts:     []conversation.Part{{Type: "error", Content: reason}},
 		Timestamp: time.Now().UTC(),
 	}); err != nil {
-		b.notRunRecorded.Delete(chatID + "/" + triggerMessageID)
-		b.logger.Error("failed to record not-run turn", "error", err, "chat_id", chatID)
-		return
+		b.notRunRecorded.Delete(key)
+		return err
+	}
+	// This note is the resend authorization. Never offer retry until the
+	// note, not just the original message, passes the durability barrier.
+	if metadata != nil {
+		if err := b.convStore.SyncSession(ctx, chatID); err != nil {
+			return err
+		}
 	}
 	if err := b.resolver.IncrementMessageCount(ctx, chatID, 1); err != nil {
 		b.logger.Warn("failed to update message count", "chat_id", chatID, "error", err)
 	}
+	return nil
 }
 
 func (b *Bridge) persistInBandFailureTurn(
@@ -2299,4 +2390,15 @@ func capacityHoldSink(streamFn func(ws.ChatEvent)) func(devcontainer.ProvisionEv
 // one thing.
 func (b *Bridge) crewStarter() *crewstart.Starter {
 	return crewstart.New(b.container, nil, b.logger)
+}
+
+func savedSheetConsentRefusal(messageID string, refs any) ws.ChatEvent {
+	return ws.ChatEvent{
+		Type:    "error",
+		Content: "Your message is saved. The Sheet changed before the agent could run. Allow agent edits for the current Sheet, then send this message again.",
+		Metadata: map[string]any{
+			"reason": ws.SheetConsentStaleReason, "status": "not_run", "message_id": messageID,
+			ArtifactRefsMetadataKey: refs,
+		},
+	}
 }

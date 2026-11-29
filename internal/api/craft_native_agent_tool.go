@@ -356,6 +356,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 			}
 		}
 		if err != nil {
+			captureSheetApplyFailure(applyCtx, e, input, err)
 			if errors.Is(err, errCraftNativeAgentProposalRequired) {
 				craftNativeAgentMandateError(w, err)
 			} else if errors.Is(err, errCraftNativeConsentStale) {
@@ -529,7 +530,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 			return zero, artifacts.ErrVersionConflict
 		}
 		if !prior.attempted {
-			return zero, ErrCraftNativeAgentEngine
+			return zero, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 		}
 		// A repeat of a no-op has no successor version to prove.
 		if prior.receipt != nil && prior.receipt.Unchanged {
@@ -555,7 +556,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}
 	replacement, err := parseCraftWorkbookReplace(input.Commands)
 	if err != nil || replacement != nil && (!store.Workbook() || e.chat == nil) {
-		return zero, ErrCraftNativeAgentEngine
+		return zero, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 	}
 	formulaMode := craftChatFormulaNone
 	if store.Workbook() && e.chat != nil && !e.chat.viaAgentFiles {
@@ -662,7 +663,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		commands, replacedInputs, err = replacement.plan(active, m.config.AgentInspect, profile, native)
 		if err != nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
-			return zero, err
+			return zero, sheetApplyPhase(active, sheetApplyPlan, err)
 		}
 		summary := nativeAgentChangeSummary(commands)
 		attempt.replacementSummary = &summary
@@ -725,15 +726,15 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		}
 	}
 	if len(candidate) == 0 || len(candidate) > limit {
-		return zero, ErrCraftNativeAgentEngine
+		return zero, sheetApplyEngineFailure(active, sheetApplySnapshot, craftsession.ErrInvalidOutput)
 	}
 	if formulaMode != craftChatFormulaNone && len(commands) > 0 {
 		expected, ok := craftAppliedFormulaInputs(commands)
 		if !ok {
-			return zero, ErrCraftNativeAgentEngine
+			return zero, sheetApplyPhase(active, sheetApplyVerify, ErrCraftNativeAgentEngine)
 		}
 		if err := craftVerifyFormulaInputs(candidate, expected); err != nil {
-			return zero, err
+			return zero, sheetApplyPhase(active, sheetApplyVerify, err)
 		}
 	}
 	if strictBase {

@@ -50,7 +50,7 @@ func beginSheetApplyAudit(ctx context.Context, db *sql.DB, a *artifactRunAuthori
 			(EXISTS (SELECT 1 FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=? AND request_id=?)
 			OR (SELECT COUNT(*) FROM chat_sheet_apply_audits WHERE chat_id=? AND run_id=?) < 256)
 		ON CONFLICT (chat_id, run_id, request_id) DO UPDATE
-		SET state='pending', reason=NULL, parts=NULL WHERE state='retryable' AND request_digest=excluded.request_digest
+		SET state='pending', reason=NULL, parts=NULL, failure_receipt=NULL WHERE state='retryable' AND request_digest=excluded.request_digest
 		RETURNING id, state`, id, a.ChatID, a.RunID, input.RequestID, digest[:], a.ChatID, a.RunID, input.RequestID, a.ChatID, a.RunID).Scan(&audit.ID, &audit.State)
 	if err != sql.ErrNoRows {
 		return audit, err == nil, err
@@ -116,7 +116,7 @@ func approvedSheetApplyRefusal(parts []craftsession.FidelityPart) []craftsession
 	return out
 }
 
-func (a sheetApplyAudit) send(ctx context.Context, db *sql.DB, w http.ResponseWriter, captured *craftNativeChatBuffer) {
+func (a sheetApplyAudit) send(ctx context.Context, db *sql.DB, w http.ResponseWriter, captured *craftNativeChatBuffer, failure *sheetApplyFailureReceipt) {
 	if captured.status == 0 {
 		return
 	}
@@ -149,10 +149,13 @@ func (a sheetApplyAudit) send(ctx context.Context, db *sql.DB, w http.ResponseWr
 		replySheetApplyAuditRefusal(terminal, a.ID, safe)
 		captured.status, captured.body = terminal.status, terminal.body
 	}
+	if captured.status != http.StatusUnprocessableEntity {
+		failure = nil
+	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if _, err := db.ExecContext(writeCtx, `UPDATE chat_sheet_apply_audits SET state=?, reason=NULLIF(?, ''), parts=?
-		WHERE id=? AND state='pending'`, state, reason, storedParts, a.ID); err != nil {
+	if _, err := db.ExecContext(writeCtx, `UPDATE chat_sheet_apply_audits SET state=?, reason=NULLIF(?, ''), parts=?, failure_receipt=?
+		WHERE id=? AND state='pending'`, state, reason, storedParts, failure.encode(), a.ID); err != nil {
 		// The buffer already holds the service's known outcome. Never run the
 		// mutation again to compensate for an unavailable audit store.
 		slog.WarnContext(writeCtx, "Sheet apply audit outcome unavailable")

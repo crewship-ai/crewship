@@ -143,6 +143,9 @@ func (c *Client) remoteAddr() string {
 // once a write has already entered a blocking syscall.
 const defaultWriteWait = 10 * time.Second
 
+// SheetConsentStaleReason identifies the recoverable Sheet admission refusal.
+const SheetConsentStaleReason = "consent_stale"
+
 func (c *Client) writePump() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer func() {
@@ -800,13 +803,29 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		askAccepted := false
 		askError := ""
 		var sheetReceipt sync.Once
+		var sheetConsentRefused bool
 		streamFn := func(ev ChatEvent) {
+			if ev.Type == "error" && run == nil && payload.Metadata["artifact_refs"] != nil && payload.Metadata["resend_of"] == nil {
+				if metadata, _ := ev.Metadata.(map[string]any); metadata["reason"] == SheetConsentStaleReason && metadata["message_id"] == nil {
+					// This pre-admission refusal belongs to the sender and must
+					// neither begin a run nor enter the session replay buffer.
+					sheetConsentRefused = true
+					if len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 {
+						ev.Metadata = map[string]any{"reason": SheetConsentStaleReason, "receipt_id": payload.ReceiptID}
+					}
+					data, _ := json.Marshal(ServerMessage{Type: "chat_event", Channel: channel, Payload: ev})
+					// The writer drains the queue under its write deadline. A
+					// disconnect cancels the wait instead of dropping this reply.
+					c.safeSend(data)
+					return
+				}
+			}
 			if ev.Type == "user_message" && len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 && payload.Metadata["artifact_refs"] != nil {
 				metadata, _ := ev.Metadata.(map[string]any)
 				if messageID, _ := metadata["message_id"].(string); messageID != "" && metadata["author_user_id"] == c.userID {
 					sheetReceipt.Do(func() {
 						data, _ := json.Marshal(ServerMessage{Type: "sheet_send_accepted", Channel: channel, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
-						c.trySend(data)
+						c.safeSend(data)
 					})
 				}
 			}
@@ -844,6 +863,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			},
 		)
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)
+		if sheetConsentRefused && run == nil {
+			return
+		}
 		if err != nil {
 			var submissionError *askforms.SubmissionError
 			if errors.As(err, &submissionError) {

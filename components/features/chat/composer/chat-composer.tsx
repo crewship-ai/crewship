@@ -1,6 +1,6 @@
 "use client"
 
-import { ARTIFACT_CREW_NOT_ALLOWED, ARTIFACT_CREW_NOT_ALLOWED_MESSAGE, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY } from "@/lib/artifact-refusal"
+import { ARTIFACT_CREW_NOT_ALLOWED, ARTIFACT_CREW_NOT_ALLOWED_MESSAGE, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, SHEET_SEND_UNCONFIRMED_MESSAGE } from "@/lib/artifact-refusal"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { AlertTriangle, X } from "lucide-react"
 import { NewArtifactMenu } from "../artifact-context/new-artifact/new-artifact-menu"
@@ -228,7 +228,7 @@ export function ChatComposer({
   useEffect(() => {
     if (!sendRefusal || sendRefusal.id === handledRefusal.current) return
     handledRefusal.current = sendRefusal.id
-    if (sendRefusal.code !== ARTIFACT_CREW_NOT_ALLOWED && sendRefusal.code !== SEND_REFUSED_BUSY && sendRefusal.code !== SEND_REFUSED) return
+    if (sendRefusal.code !== ARTIFACT_CREW_NOT_ALLOWED && sendRefusal.code !== SEND_REFUSED_BUSY && sendRefusal.code !== SEND_REFUSED && sendRefusal.code !== SHEET_CONSENT_STALE && sendRefusal.code !== SHEET_SEND_UNCONFIRMED) return
     const sent = lastSent.current
     if (sent && sent.scope === inputScope && !input.trim()) updateInput(sent.text)
     // The files that went with it come back too, unless the person already added others.
@@ -237,6 +237,8 @@ export function ChatComposer({
       const store = useComposerStore.getState()
       if (!(store.attachments[files.key] ?? []).some(a => !a.owner)) store.addAttachments(files.key, files.items)
     }
+    if (sendRefusal.code === SHEET_SEND_UNCONFIRMED) { setRefusalNotice(SHEET_SEND_UNCONFIRMED_MESSAGE); return }
+    if (sendRefusal.code === SHEET_CONSENT_STALE) { setRefusalNotice(null); return }
     if (sendRefusal.code === SEND_REFUSED_BUSY) { setRefusalNotice(BUSY_NOT_SENT_MESSAGE); return }
     if (sendRefusal.code === SEND_REFUSED) { setRefusalNotice(`Not sent: ${sendRefusal.message ?? "the server did not accept it."} Your message is back here.`); return }
     setCreationSelection(null)

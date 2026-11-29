@@ -12,8 +12,8 @@ import { projectInputVersionIds } from "@/components/features/chat/files/project
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
 import { AskSubmissionError, askSubmissionError } from "@/lib/ask-submission-error"
 import { ASK_SUBMISSION_METADATA_KEY } from "@/components/features/chat/asks/ask-envelope"
-import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY } from "@/lib/artifact-refusal"
-import { NOT_RUN_FALLBACK, NOT_RUN_PREFIX, notRunMessage } from "@/lib/chat-not-run"
+import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
+import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } from "@/lib/chat-not-run"
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 
@@ -393,6 +393,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   // True from our send until the server confirms it saved the message (its echo to us): an error before that refused
   // a message the server did not keep, so the composer gets it back.
   const awaitingOwnEchoRef = useRef(false)
+  const optimisticSheetTurnRef = useRef<string | null>(null)
   sendRefusedRef.current = onSendRefused
   const replySoundSinceRef = useRef(Date.now())
   const replyHasTextRef = useRef(false)
@@ -769,6 +770,12 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       // rendered it optimistically in sendMessage. Without this guard the
       // sender sees their message twice.
       if (authorUserId && currentUserIdRef.current && authorUserId === currentUserIdRef.current) {
+        const optimistic = optimisticSheetTurnRef.current
+        if (awaitingOwnEchoRef.current && optimistic && typeof metadata?.message_id === "string") {
+          const originalMessageId = metadata.message_id
+          setTurns(turns => turns.map(turn => turn.id === optimistic ? { ...turn, originalMessageId } : turn))
+        }
+        optimisticSheetTurnRef.current = null
         awaitingOwnEchoRef.current = false
         ownMessageSavedRef.current?.(content, metadata)
         return
@@ -1235,11 +1242,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   )
 
   // The busy agent did not run a message the server saved: the chat shows the note the history holds, once per message.
-  const handleNotRunEvent = useCallback((messageId: string, content: string) => {
+  const handleNotRunEvent = useCallback((messageId: string, content: string, metadata?: Record<string, unknown>) => {
     replyHasTextRef.current = false
     const id = NOT_RUN_PREFIX + messageId
     const at = new Date()
-    setTurns(prev => [...prev.filter(turn => turn.id !== id), { id, role: "system", parts: [{ id: uuid(), type: "error", content, timestamp: at }], isStreaming: false, timestamp: at }])
+    setTurns(prev => [...prev.filter(turn => turn.id !== id), { id, role: "system", metadata, parts: [{ id: uuid(), type: "error", content, timestamp: at }], isStreaming: false, timestamp: at }])
     textBufferRef.current = ""
     thinkingBufferRef.current = ""
     setIsStreaming(false)
@@ -1346,7 +1353,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           const unsaved = awaitingOwnEchoRef.current
           awaitingOwnEchoRef.current = false
           // The server saved the message and did not run it: its note and Send again.
-          if (saved) { handleNotRunEvent(saved, content || NOT_RUN_FALLBACK); break }
+          if (saved) { handleNotRunEvent(saved, content || NOT_RUN_FALLBACK, metadata); break }
           handleErrorEvent(content)
           // A typed refusal tells the composer to give the typed message back; so does any error before the server
           // saved the message, with its words. An error during a run of a saved message leaves the composer alone.
@@ -1567,6 +1574,23 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (msg.type === "chat_event" && channelSessionId === sessionId) {
         const event = msg.payload && typeof msg.payload === "object" ? msg.payload as Record<string, unknown> : {}
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata as Record<string, unknown> : {}
+        if (event.type === "error" && metadata.reason === SHEET_CONSENT_STALE && metadata.message_id === undefined && envSeq === 0) {
+          const pending = pendingSheetSendRef.current
+          if (pending) {
+            if (metadata.receipt_id !== pending.id) return
+            settleSheetSend(false, pending.id)
+          } else {
+            const turnId = optimisticSheetTurnRef.current
+            if (metadata.receipt_id !== undefined || !awaitingOwnEchoRef.current || !turnId) return
+            awaitingOwnEchoRef.current = false
+            isStreamingRef.current = false
+            setIsStreaming(false)
+            setTurns(turns => turns.filter(turn => turn.id !== turnId))
+          }
+          optimisticSheetTurnRef.current = null
+          sendRefusedRef.current?.(SHEET_CONSENT_STALE)
+          return
+        }
         if (event.type === "ask_submission_error" && typeof metadata.submission_id === "string") {
           settleAsk(metadata.submission_id, askSubmissionError({ error: event.content, ask_errors: metadata.ask_errors }))
           return
@@ -1779,6 +1803,15 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   useEffect(() => {
     if (status !== "connected") {
       rejectPendingAsks("The connection was lost before this form was confirmed. Check the conversation before sending again.")
+      const optimistic = optimisticSheetTurnRef.current
+      if (!pendingSheetSendRef.current && optimistic && awaitingOwnEchoRef.current) {
+        awaitingOwnEchoRef.current = false
+        isStreamingRef.current = false
+        setIsStreaming(false)
+        setTurns(turns => turns.filter(turn => turn.id !== optimistic))
+        sendRefusedRef.current?.(SHEET_SEND_UNCONFIRMED)
+      }
+      optimisticSheetTurnRef.current = null
       settleSheetSend(false, undefined, true)
       const pendingStop = stopRequestRef.current
       if (pendingStop && isCurrentAuthority()) settleStopRequest(pendingStop.id, false)
@@ -1937,6 +1970,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         return confirmation ?? false
       }
       awaitingOwnEchoRef.current = true
+      optimisticSheetTurnRef.current = Array.isArray(metadata?.artifact_refs) && metadata.artifact_refs.length > 0 ? optimisticId : null
 
       const userTurn: ChatTurn = {
         id: optimisticId,
@@ -1989,17 +2023,22 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
    * Send again: the server runs the saved message once more (resend_of) with its Sheet, which it checks
    * again; no second message is made. False when the note is gone, the chat is busy or the send did not leave.
    */
-  const resendNotRun = useCallback((messageId: string) => {
+  const resendNotRun = useCallback((messageId: string, renewedRefs?: readonly { page_id: string; version: string }[]) => {
     if (!canSend || !isCurrentAuthority() || isStreaming) return false
     // Restricted chats do not run over the socket, and a pending profile is not decided yet.
     const profile = getExecutionProfile?.() ?? executionProfile
     if (profile === "restricted" || profile === "pending") return false
     const at = turns.findIndex(turn => turn.id === NOT_RUN_PREFIX + messageId)
     if (at < 0) return false
-    const original = turns.slice(0, at).reverse().find(turn => turn.role === "user")
+    const preceding = turns.slice(0, at)
+    const stalePage = staleSheetOfNotRun(turns[at].metadata)
+    if (stalePage && (renewedRefs?.length !== 1 || renewedRefs[0].page_id !== stalePage ||
+      (validateSheetConsent && !validateSheetConsent(renewedRefs)))) return false
+    const original = preceding.find(turn => turn.role === "user" && (turn.id === messageId || turn.originalMessageId === messageId))
+      ?? (stalePage ? undefined : preceding.reverse().find(turn => turn.role === "user"))
     const content = original?.parts.find(part => part.type === "text")?.content?.trim()
     if (!content) return false
-    const refs = original?.metadata?.artifact_refs
+    const refs = stalePage ? renewedRefs : original?.metadata?.artifact_refs
     const sent = send({
       type: "send_message",
       channel: "session:" + sessionId,
@@ -2016,7 +2055,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     setStopPending(false)
     replyHasTextRef.current = false
     return true
-  }, [canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId])
+  }, [canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent])
 
   const stopGeneration = useCallback(() => {
     if (!isCurrentAuthority() || stopPendingRef.current) return

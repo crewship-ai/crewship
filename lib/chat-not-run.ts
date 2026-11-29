@@ -1,3 +1,5 @@
+import { SHEET_CONSENT_STALE } from "./artifact-refusal"
+
 /** The note the server stores after a message it saved but did not run (history id notrun-<message id>). */
 export const NOT_RUN_PREFIX = "notrun-"
 
@@ -24,4 +26,11 @@ export function notRunMessage(metadata: Record<string, unknown> | undefined): st
   const id = metadata?.message_id
   if (typeof id !== "string" || !id || id.length > 128) return undefined
   return metadata?.status === "not_run" || typeof metadata?.not_run_reason === "string" ? id : undefined
+}
+
+export function staleSheetOfNotRun(metadata: Record<string, unknown> | undefined): string | undefined {
+  const refs = metadata?.artifact_refs
+  if (metadata?.reason !== SHEET_CONSENT_STALE || !Array.isArray(refs) || refs.length !== 1) return undefined
+  const id: unknown = refs[0]?.page_id
+  return typeof id === "string" && /^[A-Za-z0-9_.@-]{1,128}$/.test(id) ? id : undefined
 }

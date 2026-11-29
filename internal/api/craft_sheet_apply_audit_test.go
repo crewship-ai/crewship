@@ -48,7 +48,7 @@ func TestChatSheetApplyAuditKeepsStructuralRefusalWithoutProviderWire(t *testing
 		{Code: "package_edit", Count: 1, Part: "worksheet", Element: "formula", Check: "invalid_shared_group"},
 		{Code: "package_edit", Count: 2, Part: "worksheet", Element: "formula", Check: "raw_secret"},
 	})
-	first.send(t.Context(), h.db, httptest.NewRecorder(), captured)
+	first.send(t.Context(), h.db, httptest.NewRecorder(), captured, nil)
 	result, fresh, err := beginSheetApplyAudit(t.Context(), h.db, a, input)
 	if err != nil || fresh || result.ID != first.ID || result.State != "refused" || len(result.Parts) != 2 ||
 		result.Parts[0].Check != "invalid_shared_group" || result.Parts[1].Check != "" {

@@ -175,7 +175,7 @@ func nativeAgentSheetAddress(sheet string, params map[string]json.RawMessage, ke
 
 func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeDocumentProfile, raw []byte, commands json.RawMessage) ([]byte, error) {
 	if a == nil || a.engine == nil || p.Application != "gridcraft" {
-		return nil, ErrCraftNativeAgentEngine
+		return nil, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 	}
 	rules := a.rules
 	if craftNativeUndo(ctx) {
@@ -189,7 +189,7 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	}
 	parsed, err := nativeAgentEngineCommandsFor(p.Application, commands, false, rules)
 	if err != nil {
-		return nil, err
+		return nil, sheetApplyPhase(ctx, sheetApplyPlan, err)
 	}
 	// Translate every command first: a request that cannot be expressed is
 	// refused before any session is opened.
@@ -199,38 +199,38 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	for _, command := range parsed {
 		var params map[string]json.RawMessage
 		if json.Unmarshal(command.Params, &params) != nil {
-			return nil, ErrCraftNativeAgentEngine
+			return nil, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 		}
 		switch command.Command {
 		case "cell.set":
 			address, err := nativeAgentSheetAddress("", params, "cell")
 			var input string
 			if err != nil || json.Unmarshal(params["input"], &input) != nil {
-				return nil, ErrCraftNativeAgentEngine
+				return nil, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 			}
 			steps = append(steps, step{cell: address, input: input})
 		case "range.clear":
 			address, err := nativeAgentSheetAddress("", params, "range")
 			if err != nil {
-				return nil, ErrCraftNativeAgentEngine
+				return nil, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 			}
 			steps = append(steps, step{clear: address})
 		case "range.setValues":
 			address, err := nativeAgentSheetAddress("", params, "range")
 			var values [][]any
 			if err != nil || json.Unmarshal(params["values"], &values) != nil {
-				return nil, ErrCraftNativeAgentEngine
+				return nil, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 			}
 			if workbook {
 				address, err = craftResolvedWriteRange(address, params["range"], params["values"])
 				if err != nil {
-					return nil, err
+					return nil, sheetApplyPhase(ctx, sheetApplyPlan, err)
 				}
 			}
 			steps = append(steps, step{rng: address, values: values})
 		case "formulas.calculateNow": // every write already recalculates
 		default:
-			return nil, ErrCraftNativeAgentEngine
+			return nil, sheetApplyPhase(ctx, sheetApplyPlan, ErrCraftNativeAgentEngine)
 		}
 	}
 	// In a workbook file every write names its sheet: the file's active sheet on the server is not
@@ -238,10 +238,10 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 	var edits craftWorkbookEdits
 	if workbook {
 		if _, err := mooring.DetectWorkbook(raw); err != nil {
-			return nil, &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "package", Count: 1}}}
+			return nil, sheetApplyPhase(ctx, sheetApplyPlan, &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "package", Count: 1}}})
 		}
 		if signed := craftWorkbookEditSignatures(raw); len(signed) != 0 {
-			return nil, &craftsession.FidelityLossError{Parts: signed}
+			return nil, sheetApplyPhase(ctx, sheetApplyPlan, &craftsession.FidelityLossError{Parts: signed})
 		}
 		for _, st := range steps {
 			if !edits.add(st.cell + st.rng + st.clear) {
@@ -256,17 +256,17 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 		}
 		if workbook {
 			if lost := craftWorkbookPartsLost(ctx, raw, raw, edits); lost != nil {
-				return nil, &craftsession.FidelityLossError{Parts: lost}
+				return nil, sheetApplyPhase(ctx, sheetApplyOpen, &craftsession.FidelityLossError{Parts: lost})
 			}
 		}
-		return nil, ErrCraftNativeAgentEngine
+		return nil, sheetApplyEngineFailure(ctx, sheetApplyOpen, err)
 	}
 	defer release()
 	// A workbook file is checked by its save (the engine's fidelity check), not by comparing the
 	// native JSON the engine would write.
 	if !workbook {
 		if err = a.checkOpened(ctx, session, raw); err != nil {
-			return nil, err
+			return nil, sheetApplyPhase(ctx, sheetApplyOpen, err)
 		}
 	}
 	// The engine re-calculates once per write. The writes between two clears are joined into the
@@ -276,7 +276,7 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 		if steps[0].clear != "" {
 			if err = session.ClearRange(ctx, steps[0].clear); err != nil {
 				a.engine.Discard(session)
-				return nil, ErrCraftNativeAgentEngine
+				return nil, sheetApplyEngineFailure(ctx, sheetApplyWrite, err)
 			}
 			steps = steps[1:]
 			continue
@@ -287,7 +287,7 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 		}
 		if err = a.applyWrites(ctx, session, steps[:n]); err != nil {
 			a.engine.Discard(session)
-			return nil, ErrCraftNativeAgentEngine
+			return nil, sheetApplyEngineFailure(ctx, sheetApplyWrite, err)
 		}
 		steps = steps[n:]
 	}
@@ -310,20 +310,24 @@ func (a *CraftNativeSheetAgentAdapter) Apply(ctx context.Context, p CraftNativeD
 		}
 		// Nothing was saved; the session still holds the change, so it is not reused.
 		a.engine.Discard(session)
-		return nil, loss
+		return nil, sheetApplyPhase(ctx, sheetApplySnapshot, loss)
 	}
 	limit := 32 << 20
 	if workbook {
 		limit = mooring.MaxWorkbookBytes
 	}
 	if err != nil || len(snapshot) == 0 || len(snapshot) > limit {
-		return nil, ErrCraftNativeAgentEngine
+		a.engine.Discard(session)
+		if err == nil {
+			err = craftsession.ErrInvalidOutput
+		}
+		return nil, sheetApplyEngineFailure(ctx, sheetApplySnapshot, err)
 	}
 	// Verify the export independently, using the resolved edit ranges.
 	if workbook {
 		if lost := craftWorkbookPartsLost(ctx, raw, snapshot, edits); lost != nil {
 			a.engine.Discard(session)
-			return nil, &craftsession.FidelityLossError{Parts: lost}
+			return nil, sheetApplyPhase(ctx, sheetApplyVerify, &craftsession.FidelityLossError{Parts: lost})
 		}
 	}
 	a.engine.Retain(session, snapshot)

@@ -659,6 +659,14 @@ base and version both identify the confirmed head. Reconcile of the same
 attempt returns the original answer even after the head advances. An absent
 attempt retired by reconcile can no longer publish.
 
+The next message may carry Allow against an older visible version while the
+editor catches up to the agent's own commits. Admission advances consent to
+the current head only when each intervening revision is a journaled write by
+the same agent in the same chat, with a matching admitted run and the
+original person's recorded consent and authority epochs. A human edit, Undo,
+another agent or an incomplete history requires a new Allow. Admission checks
+the history again when storing the new message's exact consent version.
+
 An agent write in the chat needs complete Undo evidence from the version it
 actually changes. The workbook, the operations journal, the inverse and the
 audit commit together. If a typed inverse cannot be captured or stored, the

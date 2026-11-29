@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 vi.mock("../virtual-conversation", () => ({ virtualChatEnabled: () => false, VirtualConversation: ({ footer }: { footer?: ReactNode }) => <>{footer}</> }))
 const chat = vi.hoisted(() => ({
   turns: [{ id: "saved-turn", role: "assistant", parts: [], timestamp: new Date() }],
+  onSendRefused: undefined as undefined | ((reason: string) => void),
   sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
   loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), resubscribeSession: vi.fn(),
   isStreaming: false, connectionStatus: "connected",
@@ -16,7 +17,10 @@ const access = vi.hoisted(() => ({ value: { allowed: true, max_sheets: 1 } as Re
 const extra = vi.hoisted(() => ({ metadata: undefined as Record<string, unknown> | undefined }))
 const phone = vi.hoisted(() => ({ value: false }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.value }))
-vi.mock("@/hooks/use-chat", () => ({ useChat: () => chat }))
+vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { onSendRefused: (reason: string) => void }) => {
+  chat.onSendRefused = options.onSendRefused
+  return chat
+} }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "user-1" } } }), useSession: () => ({ data: { user: { id: "user-1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test" }) }))
 vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
@@ -98,6 +102,27 @@ it("defaults to the visible Sheet version and lets the person turn agent edits o
   send()
   expect(chat.sendMessage).toHaveBeenLastCalledWith("Update it")
   expect(toggle).not.toBeChecked()
+})
+
+it("asks for a fresh Allow after refusal and waits until the editor shows the current version", async () => {
+  access.value = { allowed: true, head_version: "3" }
+  const toggle = await openSheet()
+  send()
+  expect(chat.sendMessage).toHaveBeenCalledTimes(1)
+  access.value = { allowed: true, head_version: "4" }
+  act(() => chat.onSendRefused?.("consent_stale"))
+  expect(toggle).not.toBeChecked()
+  expect(screen.getByText(/Turn Allow agent edits on again/)).toBeVisible()
+  send()
+  expect(chat.sendMessage).toHaveBeenCalledTimes(1)
+  expect(toggle).toBeDisabled()
+
+  act(() => editor.status?.({ ...opened, version: "4" }))
+  await waitFor(() => expect(toggle).toBeEnabled())
+  fireEvent.click(toggle)
+  send()
+  expect(chat.sendMessage).toHaveBeenLastCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "4" }] })
+  expect(screen.queryByText(/Turn Allow agent edits on again/)).toBeNull()
 })
 
 it("keeps the choice when the message did not go", async () => {

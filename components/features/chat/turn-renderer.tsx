@@ -139,6 +139,7 @@ interface TurnRendererProps {
   onRegenerate?: () => void
   /** Under a not-run note: runs the saved message the busy agent did not run, once more. */
   onSendAgain?: () => void
+  sendAgainLabel?: string
   onEditUserMessage?: (turnId: string, newContent: string) => void
   /** Epoch ms cutoff. Turns whose timestamp is BEFORE this skip the
    *  arrival animation — they're either loaded from history or already
@@ -181,7 +182,7 @@ interface TurnRendererProps {
 const TURN_GUTTER_GRID =
   "group grid grid-cols-[32px_minmax(0,1fr)_32px] items-start gap-3"
 
-function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, onSendAgain, onEditUserMessage, animateAfter, agentId, chatId, workspaceId, resolveAuthorName, resolveAskProvenance }: TurnRendererProps) {
+function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, onSendAgain, sendAgainLabel = "Send again", onEditUserMessage, animateAfter, agentId, chatId, workspaceId, resolveAuthorName, resolveAskProvenance }: TurnRendererProps) {
   const shouldAnimate = animateAfter == null || turn.timestamp.getTime() >= animateAfter
   const initialAnim = shouldAnimate ? arrival.initial : false
   const transition = shouldAnimate ? arrival.transition : { duration: 0 }
@@ -477,7 +478,7 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
         <div className="flex -mt-1 mb-2">
           <button type="button" onClick={onSendAgain} className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors">
             <RefreshCw className="h-3 w-3" aria-hidden />
-            <span>Send again</span>
+            <span>{sendAgainLabel}</span>
           </button>
         </div>
       )}

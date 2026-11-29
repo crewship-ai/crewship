@@ -1,6 +1,6 @@
 "use client"
 
-import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY } from "@/lib/artifact-refusal"
+import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
 import { useArtifactProjectAvailability } from "@/hooks/use-artifact-project-availability"
 
 import Link from "next/link"
@@ -38,7 +38,7 @@ import { MessageAnchorRelease } from "./message-anchor-release"
 import { renderAskTemplate } from "@/lib/ask-template"
 import { playSoundOnce } from "@/lib/notification-sound-coordinator"
 import { useChat, type ChatTurn, type HistoryPart } from "@/hooks/use-chat"
-import { resendableNotRun } from "@/lib/chat-not-run"
+import { resendableNotRun, staleSheetOfNotRun } from "@/lib/chat-not-run"
 import { checkpointSchema } from "@/lib/chat-event-contract"
 import { useSession } from "@/hooks/use-auth"
 import { useWorkspace } from "@/hooks/use-workspace"
@@ -86,7 +86,8 @@ import { LinkedArtifactPanel, type LinkedActive } from "./artifact-context/linke
 import { ArtifactViewerProvider, type ArtifactViewerTarget } from "./artifact-context/projects/artifact-viewer-context"
 import { SheetPanelProvider } from "./artifact-context/sheet/sheet-panel-context"
 import { SheetMessageChip } from "./artifact-context/sheet/sheet-message-chip"
-import { useSheetMessage } from "./artifact-context/sheet/use-sheet-message"
+import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
+import { SHEET_CONSENT_STALE_NOTICE, useSheetMessage } from "./artifact-context/sheet/use-sheet-message"
 import { SheetFromFileRow } from "./artifact-context/sheet/sheet-from-file"
 import { ConversationSheetLinks } from "./artifact-context/sheet/conversation-sheet-links"
 import { conversationSheets, rememberConversationSheet } from "./artifact-context/sheet/conversation-sheets"
@@ -448,10 +449,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // The composer restores the typed message and names the reason; Project stays
   // hidden for this agent until the panel is remounted.
   const [sendRefusal, setSendRefusal] = useState<{ id: number; code: string; message?: string } | null>(null)
+  const recheckSheetConsent = useRef<(() => void) | null>(null)
   const [crewRefusedAgent, setCrewRefusedAgent] = useState<string | null>(null)
   const handleSendRefused = useCallback((reason: string, message?: string) => {
     // Any send the server refused without saving it gives the message back.
-    if (reason !== ARTIFACT_CREW_NOT_ALLOWED && reason !== SEND_REFUSED_BUSY && reason !== SEND_REFUSED) return
+    if (reason === SHEET_CONSENT_STALE) {
+      recheckSheetConsent.current?.()
+      recheckSheetConsent.current = null
+    } else if (reason !== ARTIFACT_CREW_NOT_ALLOWED && reason !== SEND_REFUSED_BUSY && reason !== SEND_REFUSED && reason !== SHEET_SEND_UNCONFIRMED) return
     if (reason === ARTIFACT_CREW_NOT_ALLOWED) setCrewRefusedAgent(agentId)
     setSendRefusal(previous => ({ id: (previous?.id ?? 0) + 1, code: reason, ...(message ? { message } : {}) }))
   }, [agentId])
@@ -807,7 +812,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Sheets of this message that could not be made, and the wait of a message held for them.
   const sheetsFailed = useRef(new Set<string>()), sheetHold = useRef<AbortController | null>(null), sheetOfferIds = useRef(new Set<string>())
   // Filled below, where the Sheet beside the chat is known; only the composer's own send reads it.
-  const sheetMessageRef = useRef<Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent">>({ metadata: () => undefined, sent: () => {} })
+  const sheetMessageRef = useRef<Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
+    metadata: () => undefined, sent: () => {}, stale: false, requireConsent: () => {},
+  })
   // The Sheet the message should carry, still opening: its version is not known yet, and nothing else stops it.
   const sheetOpeningRef = useRef(false)
   // Only the composer's own send may spend the one-time artifact submission; chips, auto-send and other callers go through sendMessageWithPage untouched.
@@ -850,6 +857,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     const prepared = prepareArtifactSend(text, metadata, deriveChatPrivacy({ ...privacyInputRef.current, now: refreshParticipantsRef.current ? Date.now() : undefined }))
     if (!prepared.ok) { toast.error(prepared.message); return false }
     const sheet = sheetMessageRef.current
+    if (sheet.stale) return false
     const refs = sheet.metadata()
     // The server takes a Sheet on its own only. The choice is never dropped silently: the person decides what goes.
     if (refs && prepared.metadata && Object.keys(prepared.metadata).length > 0) {
@@ -862,6 +870,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       if (!sizeCheck.ok) { toast.error(sizeCheck.message); return false }
     }
     const markSent = () => { artifactMarkSent(text, prepared.intent); if (refs) { sheet.sent(); void queryClient.invalidateQueries({ queryKey: conversationRefsKey(workspaceId, sessionId) }) } }
+    recheckSheetConsent.current = refs ? sheet.requireConsent : null
     const sent = outgoing ? sendMessageWithPage(text, outgoing) : sendMessageWithPage(text)
     if (sent instanceof Promise) return sent.then((accepted) => {
       if (accepted) markSent()
@@ -1251,7 +1260,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const lastUserIsInstruction = isNativeCraftInstruction(turns.findLast((t) => t.role === "user"))
   // A message the busy agent did not run: Send again under its note, while nothing else runs.
   const notRunId = resendableNotRun(turns)
-  const sendAgain = canChat && !isStreaming && notRunId ? { turnId: `notrun-${notRunId}`, run: () => { resendNotRun(notRunId) } } : undefined
+  const staleRetryPage = staleSheetOfNotRun(turns.find(turn => turn.id === `notrun-${notRunId}`)?.metadata)
   const slashDisabledCommands = useMemo<Record<string, string>>(() => {
     const out: Record<string, string> = {}
     if (turns.length === 0) {
@@ -1383,11 +1392,34 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // On desktop the opened editor names the causal base. The phone's chip displays the version the server names.
   const sheetSeenVersion = sheetTarget ? (sheetStatus?.ready ? sheetStatus.version : undefined) : sheetAccess.seen?.version
   const sheetMessage = useSheetMessage({ scope: artifactScope, pageId: sheetForMessage, blocked: sheetBlocked ?? sheetAccess.refusal ?? (sheetAccess.checking ? "checking" : null) ?? (sheetSeenVersion ? null : "opening"), version: sheetSeenVersion, ownSave: sheetTarget ? sheetStatus?.savedVersion : undefined, defaultAllowed: sheetDefaultAllowed })
-  sheetMessageRef.current = sheetMessage
+  sheetMessageRef.current = { ...sheetMessage, requireConsent: () => {
+    sheetMessage.requireConsent()
+    void queryClient.invalidateQueries({ queryKey: ["sheet-agent-access", workspaceId, sheetForMessage, sessionId] })
+  } }
+  const sheetHead = sheetAccess.seen?.version
+  const restoringSheetConsent = sheetMessage.stale && (sheetAccess.refreshing || !sheetSeenVersion || !sheetHead || sheetSeenVersion !== sheetHead)
+  useEffect(() => {
+    if (sheetMessage.stale && sheetTarget?.pageId && sheetHead && sheetSeenVersion && BigInt(sheetHead) > BigInt(sheetSeenVersion)) {
+      publishAgentVersion({ pageId: sheetTarget.pageId, version: sheetHead })
+    }
+  }, [sheetMessage.stale, sheetTarget?.pageId, sheetHead, sheetSeenVersion])
   sheetOpeningRef.current = sheetMessage.awaitsVersion && !sheetBlocked && !sheetAccess.refusal
+  const seenSavedRefusal = useRef<string | null>(null)
+  const [approvedSavedRetry, setApprovedSavedRetry] = useState<string | null>(null)
+  const savedRetryKey = notRunId && staleRetryPage === sheetForMessage ? JSON.stringify([artifactScope, notRunId, staleRetryPage]) : null
+  useEffect(() => {
+    if (seenSavedRefusal.current === savedRetryKey) return
+    seenSavedRefusal.current = savedRetryKey
+    setApprovedSavedRetry(null)
+    if (savedRetryKey) sheetMessageRef.current.requireConsent()
+  }, [savedRetryKey])
+  const setSheetAllowed = (value: boolean) => {
+    sheetMessage.setAllowed(value)
+    if (savedRetryKey) setApprovedSavedRetry(value ? savedRetryKey : null)
+  }
   const sheetChip = sheetForMessage && workspaceId
-    ? <SheetMessageChip workspaceId={workspaceId} pageId={sheetForMessage} allowed={sheetMessage.allowed} blocked={sheetBlocked} checking={sheetAccess.checking} refusal={sheetAccess.refusal} warning={null} seen={sheetTarget ? null : sheetAccess.seen} sending={isStreaming}
-        standing={sheetDefaultAllowed} onAllowedChange={sheetMessage.setAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); focusComposer() }} /> : null
+    ? <SheetMessageChip workspaceId={workspaceId} pageId={sheetForMessage} allowed={sheetMessage.allowed} blocked={sheetBlocked} checking={sheetAccess.checking || restoringSheetConsent} refusal={sheetAccess.refusal} warning={null} notice={sheetMessage.stale ? (savedRetryKey ? "The Sheet changed. Turn Allow agent edits on again, then send the saved message again." : SHEET_CONSENT_STALE_NOTICE) : null} seen={sheetTarget ? null : sheetAccess.seen} sending={isStreaming}
+        standing={sheetDefaultAllowed} onAllowedChange={setSheetAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); focusComposer() }} /> : null
   // Workbooks added to the message, each offered as a Sheet; another conversation starts with none.
   const [sheetOffers, setSheetOffers] = useState<(SheetOffer & { id: string; scope: string })[]>([])
   const sheetIntakeOn = Boolean(workspaceId && currentUserId) && verifiedChatReadScope && sessionKind === "direct" && canChat
@@ -1432,6 +1464,20 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     show()
   }, [sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId])
+  const sendAgain = (() => {
+    if (!canChat || isStreaming || !notRunId) return undefined
+    const turnId = `notrun-${notRunId}`
+    if (!staleRetryPage) return { turnId, run: () => { resendNotRun(notRunId) } }
+    if (!savedRetryKey) return { turnId, label: "Review Sheet", run: () => openSheet(staleRetryPage) }
+    const refs = sheetMessage.metadata()?.artifact_refs
+    if (approvedSavedRetry !== savedRetryKey || !refs) return undefined
+    return { turnId, run: () => {
+      if (resendNotRun(notRunId, refs)) {
+        setApprovedSavedRetry(null)
+        seenSavedRefusal.current = null
+      }
+    } }
+  })()
   // Sheets opened here before, found again after a reload; this browser only, and the server decides what shows.
   const rememberedSheets = useMemo(() => (sheetSession || phoneSheetSession) && currentUserId && workspaceId && sessionId ? conversationSheets({ userId: currentUserId, workspaceId, chatId: sessionId }) : [],
     [sheetSession, phoneSheetSession, currentUserId, workspaceId, sessionId, sheetTarget?.pageId, phoneSheet]) // eslint-disable-line react-hooks/exhaustive-deps -- read again when a Sheet opens
@@ -1756,6 +1802,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
               isLastAssistant={turn.role === "assistant" && idx === turns.length - 1}
               onRegenerate={canChat && turn.role === "assistant" && idx === turns.length - 1 && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
               onSendAgain={sendAgain?.turnId === turn.id ? sendAgain.run : undefined}
+              sendAgainLabel={sendAgain?.turnId === turn.id ? sendAgain.label : undefined}
               onEditUserMessage={canChat && !isStreaming ? editAndResendWithPin : undefined}
               animateAfter={animateAfter}
               agentId={agentId}

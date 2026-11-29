@@ -144,7 +144,7 @@ func (s *Session) hostedWorkbookSnapshot(ctx context.Context) (json.RawMessage, 
 		Snapshot json.RawMessage `json:"snapshot"`
 	}
 	if json.Unmarshal(raw, &reply) != nil {
-		return nil, ErrRefused
+		return nil, ErrInvalidOutput
 	}
 	if reply.OK && len(reply.Snapshot) != 0 && reply.Reason == "" && len(reply.Parts) == 0 {
 		return reply.Snapshot, nil
@@ -154,7 +154,10 @@ func (s *Session) hostedWorkbookSnapshot(ctx context.Context) (json.RawMessage, 
 			return nil, &FidelityLossError{Parts: parts}
 		}
 	}
-	return nil, ErrRefused
+	if !reply.OK && reply.Reason != "" && reply.Reason != "fidelity_loss" && len(reply.Snapshot) == 0 {
+		return nil, ErrRefused
+	}
+	return nil, ErrInvalidOutput
 }
 
 // hostedReadTool extracts the same typed value as the workbook's ordinary

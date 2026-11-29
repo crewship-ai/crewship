@@ -218,7 +218,9 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	bound.Body = r.Body
 	input, parseErr := parseCraftNativeAgentTool(raw)
+	var failure *sheetApplyFailureReceipt
 	if parseErr == nil && input.Operation == "apply" {
+		bound = bound.WithContext(context.WithValue(bound.Context(), sheetApplyFailureContextKey{}, &failure))
 		db := m.human.pages.db
 		audit, fresh, err := beginSheetApplyAudit(r.Context(), db, a, input)
 		if errors.Is(err, errSheetApplyAuditRequestConflict) {
@@ -232,7 +234,7 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 		switch {
 		case fresh:
 			captured := &craftNativeChatBuffer{header: http.Header{}}
-			defer audit.send(r.Context(), db, w, captured)
+			defer func(out http.ResponseWriter) { audit.send(r.Context(), db, out, captured, failure) }(w)
 			w = captured
 			bound = bound.WithContext(context.WithValue(bound.Context(), sheetApplyAuditKey{}, audit))
 		case audit.State == "pending":
@@ -293,7 +295,7 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 	if e.chat.viaAgentFiles && buffered.status == http.StatusOK {
 		m.auditChatRunAgentFileRead(r.Context(), e)
 	}
-	buffered.finish(r.Context(), w, m, e, input, parseErr == nil)
+	buffered.finish(bound.Context(), w, m, e, input, parseErr == nil)
 }
 
 // replyChatRunGate passes the run gate's refusal on. A valid run token whose run
@@ -411,6 +413,10 @@ func (b *craftNativeChatBuffer) finish(ctx context.Context, w http.ResponseWrite
 			return
 		}
 		if reason == CraftSheetReasonEngineFailed {
+			if failure, _ := ctx.Value(sheetApplyFailureContextKey{}).(**sheetApplyFailureReceipt); failure != nil && *failure != nil {
+				replyChatSheetRefusal(w, status, reason)
+				return
+			}
 			cause := "tool_status"
 			switch status {
 			case http.StatusUnprocessableEntity:

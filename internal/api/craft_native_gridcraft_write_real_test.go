@@ -21,6 +21,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -53,8 +54,16 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		t.Fatal("missing test engine")
 	}
 	digest := sha256.Sum256(module)
+	var rejectOpen atomic.Bool
+	launch := craftsession.ExecLauncher("gridcraft", path, hex.EncodeToString(digest[:]), 1024)
 	manager := craftsession.NewManager(craftsession.Config{
-		Launch: craftsession.ExecLauncher("gridcraft", path, hex.EncodeToString(digest[:]), 1024), HostedGridcraft: true,
+		Launch: func(ctx context.Context, dir string, args []string) (*craftengine.Worker, error) {
+			if rejectOpen.Load() {
+				return nil, craftsession.ErrLost
+			}
+			return launch(ctx, dir, args)
+		},
+		HostedGridcraft: true,
 	})
 	defer manager.Close()
 	legacy := newRealSheetEngine(t)
@@ -175,6 +184,18 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		t.Fatal("write admitted without a read receipt", reason)
 	}
 	receipt := read(5)
+	rejectOpen.Store(true)
+	if _, reason := receive(1001, receipt, values); reason != CraftSheetReasonEngineFailed || s.head() != 1 {
+		t.Fatal("open failure changed the workbook", reason)
+	}
+	rejectOpen.Store(false)
+	wantFailure := sheetApplyFailureReceipt{
+		Phase: sheetApplyOpen, Cause: "lost", RunID: s.resolver.runID, PageID: "sheet-own", BaseVersion: 1,
+	}
+	var failure []byte
+	if err := s.f.rig.db.QueryRow(`SELECT failure_receipt FROM chat_sheet_apply_audits WHERE run_id=? AND state='refused' AND receipt IS NULL`, s.resolver.runID).Scan(&failure); err != nil || !bytes.Equal(failure, wantFailure.encode()) {
+		t.Fatalf("hosted open diagnostic: %s, %v", failure, err)
+	}
 	if _, reason := receive(6, "2."+receipt, values); reason != "read_receipt_required" || s.head() != 1 {
 		t.Fatal("write admitted with a forged receipt", reason)
 	}

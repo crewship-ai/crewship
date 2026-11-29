@@ -91,6 +91,50 @@ it("clears a refreshed send only on its matching saved receipt", async () => {
   expect(sent).toBe(true)
 })
 
+it("settles a refreshed Sheet refusal only for the matching receipt", async () => {
+  transport.ensure.mockResolvedValue(true)
+  const refused = vi.fn()
+  const { result } = renderHook(() => useChat({
+    wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1", onSendRefused: refused,
+  }))
+  let sent: boolean | Promise<boolean> = false
+  await act(async () => { sent = result.current.sendMessage("Edit my Sheet", { artifact_refs: refs }) })
+  const id = sends()[0].receipt_id
+  act(() => { event("error", "Stale", { reason: "consent_stale", receipt_id: "different" }) })
+  expect(refused).not.toHaveBeenCalled()
+  expect(result.current.isStreaming).toBe(true)
+  act(() => { event("error", "Stale", { reason: "consent_stale", receipt_id: id }) })
+  expect(await sent).toBe(false)
+  expect(refused).toHaveBeenCalledExactlyOnceWith("consent_stale")
+  expect(result.current.turns).toEqual([])
+  expect(result.current.isStreaming).toBe(false)
+})
+
+it("reuses the acknowledged saved turn only after fresh consent for the same Sheet", () => {
+  const { result, refused } = start()
+  act(() => {
+    event("user_message", "Doplň Loan ID", { author_user_id: "user-1", message_id: "saved-race" })
+    event("error", "Saved, allow again", { reason: "consent_stale", status: "not_run", message_id: "saved-race", artifact_refs: refs })
+  })
+  expect(refused).not.toHaveBeenCalled()
+  expect(result.current.resendNotRun("saved-race")).toBe(false)
+  expect(result.current.resendNotRun("saved-race", [{ page_id: "another", version: "2" }])).toBe(false)
+  act(() => {
+    expect(result.current.resendNotRun("saved-race", [{ page_id: "page-1", version: "2" }])).toBe(true)
+  })
+  expect(sends().at(-1)?.metadata).toEqual({ resend_of: "saved-race", artifact_refs: [{ page_id: "page-1", version: "2" }] })
+  expect(result.current.turns.filter(turn => turn.role === "user")).toHaveLength(1)
+})
+
+it("makes an ordinary unacknowledged Sheet send recoverable on disconnect", async () => {
+  const view = start()
+  transport.status = "disconnected"
+  await act(async () => { view.rerender() })
+  expect(view.refused).toHaveBeenCalledExactlyOnceWith("sheet_send_unconfirmed")
+  expect(view.result.current.isStreaming).toBe(false)
+  expect(view.result.current.turns).toEqual([])
+})
+
 describe("a message the busy agent did not run", () => {
   it("shows the saved message's note, not an agent error, and keeps the composer as it is", () => {
     const { result, refused } = start()
@@ -152,10 +196,12 @@ describe("a message the busy agent did not run", () => {
     expect(refused).not.toHaveBeenCalledWith("refused", expect.anything())
   })
 
-  it("an error before the server saved the message gives it back to the composer, with the server's words", () => {
-    const { refused } = start()
+  it("a stale Sheet send returns to the composer without an error turn", () => {
+    const { refused, result } = start()
     act(() => { event("error", "The Sheet changed after you allowed it. Allow it again.", { reason: "consent_stale" }) })
-    expect(refused).toHaveBeenCalledWith("refused", "The Sheet changed after you allowed it. Allow it again.")
+    expect(refused).toHaveBeenCalledExactlyOnceWith("consent_stale")
+    expect(result.current.turns).toEqual([])
+    expect(result.current.isStreaming).toBe(false)
   })
 
   it("an error during a run of a saved message leaves the composer alone", () => {

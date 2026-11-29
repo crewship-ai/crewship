@@ -20,6 +20,20 @@ describe("the choice to let the agent change a Sheet", () => {
     expect(result.current.metadata(), "the agent's own version does not ask again").toEqual({ artifact_refs: [{ page_id: "pg_1", version: "4" }] })
     expect(result.current.stale).toBe(false)
   })
+  it("keeps stale standing consent off across reload until the person allows the current version", () => {
+    const first = setup({ defaultAllowed: true })
+    act(() => first.result.current.requireConsent())
+    expect(first.result.current.stale).toBe(true)
+    expect(first.result.current.metadata()).toBeUndefined()
+    first.unmount()
+
+    const again = setup({ defaultAllowed: true, version: "4" })
+    expect(again.result.current.stale).toBe(true)
+    expect(again.result.current.allowed).toBe(false)
+    act(() => again.result.current.setAllowed(true))
+    expect(again.result.current.stale).toBe(false)
+    expect(again.result.current.metadata()).toEqual({ artifact_refs: [{ page_id: "pg_1", version: "4" }] })
+  })
   it("keeps it off once the person turned it off, for this Sheet in this chat, also after a reload", () => {
     const first = setup({ defaultAllowed: true })
     act(() => first.result.current.setAllowed(false))

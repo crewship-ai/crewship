@@ -62,8 +62,8 @@ export function useSheetAgentAccess(workspaceId: string | null | undefined, page
       return response.json() as Promise<unknown>
     },
   })
-  if (!enabled) return { checking: false, refusal: null, handOver: false, seen: null }
-  if (query.isPending) return { checking: true, refusal: null, handOver: false, seen: null }
-  if (query.isError) return { checking: false, refusal: UNCHECKED, handOver: false, seen: null }
-  return { checking: false, ...agentAccessAdvice(query.data, editingHere), seen: seenVersion(query.data) }
+  if (!enabled) return { checking: false, refreshing: false, refusal: null, handOver: false, seen: null }
+  if (query.isPending) return { checking: true, refreshing: true, refusal: null, handOver: false, seen: null }
+  if (query.isError) return { checking: false, refreshing: false, refusal: UNCHECKED, handOver: false, seen: null }
+  return { checking: false, refreshing: query.isFetching, ...agentAccessAdvice(query.data, editingHere), seen: seenVersion(query.data) }
 }

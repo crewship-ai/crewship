@@ -95,6 +95,10 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 		return nil, gridCraftMCPPending
 	}
 	reason, parts := gridCraftMCPWriteReason(err)
+	var failure *sheetApplyFailureReceipt
+	if reason == CraftSheetReasonEngineFailed || reason == CraftSheetReasonFidelityLoss {
+		failure = sheetApplyFailure(ctx, e, base, err)
+	}
 	encoded, _ := json.Marshal(parts)
 	var storedParts []byte
 	if len(parts) != 0 {
@@ -104,8 +108,9 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 	defer cancel()
 	err = db.QueryRowContext(auditCtx, `UPDATE chat_sheet_apply_audits SET state='refused',
 		reason=CASE WHEN claim_until <= unixepoch() THEN ? ELSE ? END,
-		parts=CASE WHEN claim_until <= unixepoch() THEN NULL ELSE ? END
-		WHERE id=? AND state='pending' RETURNING reason`, gridCraftMCPClaimExpired, reason, storedParts, audit.ID).Scan(&reason)
+		parts=CASE WHEN claim_until <= unixepoch() THEN NULL ELSE ? END,
+		failure_receipt=CASE WHEN claim_until <= unixepoch() THEN NULL ELSE ? END
+		WHERE id=? AND state='pending' RETURNING reason`, gridCraftMCPClaimExpired, reason, storedParts, failure.encode(), audit.ID).Scan(&reason)
 	if err != nil {
 		return nil, gridCraftMCPPending
 	}
@@ -194,19 +199,19 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 		return zero, err
 	}
 	if signed := craftWorkbookEditSignatures(native); len(signed) != 0 {
-		return zero, &craftsession.FidelityLossError{Parts: signed}
+		return zero, sheetApplyPhase(ctx, sheetApplyPlan, &craftsession.FidelityLossError{Parts: signed})
 	}
 	active, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
 	defer cancel()
 	key := craftsession.HostedWorkbookKey{WorkspaceID: e.grant.Scope.WorkspaceID, PageID: e.grant.Scope.ArtifactID, Version: base, EnginePin: store.EnginePin()}
 	session, closeSession, err := manager.OpenHostedWrite(active, key, func() ([]byte, error) { return native, nil })
 	if err != nil {
-		return zero, err
+		return zero, sheetApplyPhase(active, sheetApplyOpen, err)
 	}
 	defer closeSession()
 	plan, err := gridCraftMCPPlan(active, session, call)
 	if err != nil {
-		return zero, err
+		return zero, sheetApplyPhase(active, sheetApplyPlan, err)
 	}
 	if e.tool == nil {
 		e.tool = &craftNativeAgentToolState{requests: make(map[string]*craftNativeAgentToolAttempt)}
@@ -303,8 +308,11 @@ type gridCraftMCPWorkerReply struct {
 
 func gridCraftMCPWorkerResult(raw []byte, err error) (gridCraftMCPWorkerReply, error) {
 	var reply gridCraftMCPWorkerReply
-	if err != nil || json.Unmarshal(raw, &reply) != nil {
-		return reply, ErrCraftNativeAgentEngine
+	if err != nil {
+		return reply, err
+	}
+	if json.Unmarshal(raw, &reply) != nil {
+		return reply, craftsession.ErrInvalidOutput
 	}
 	switch {
 	case reply.OK:
@@ -321,15 +329,22 @@ func gridCraftMCPPlan(ctx context.Context, reader *craftsession.Session, call gr
 	var worker struct {
 		DefaultSheet string `json:"defaultSheet"`
 	}
-	if err != nil || json.Unmarshal(info, &worker) != nil || worker.DefaultSheet == "" {
-		return gridCraftMCPPreparedWrite{}, ErrCraftNativeAgentEngine
+	if err != nil {
+		return gridCraftMCPPreparedWrite{}, err
+	}
+	if json.Unmarshal(info, &worker) != nil || worker.DefaultSheet == "" {
+		return gridCraftMCPPreparedWrite{}, craftsession.ErrInvalidOutput
 	}
 	raw, err := reader.HostedCall(ctx, "crewship.prepare", call)
 	reply, err := gridCraftMCPWorkerResult(raw, err)
 	if err != nil {
 		return gridCraftMCPPreparedWrite{}, err
 	}
-	return verifyGridCraftMCPPlan(call, worker.DefaultSheet, reply.Plan)
+	plan, err := verifyGridCraftMCPPlan(call, worker.DefaultSheet, reply.Plan)
+	if errors.Is(err, ErrCraftNativeAgentEngine) {
+		err = errors.Join(err, craftsession.ErrInvalidOutput)
+	}
+	return plan, err
 }
 
 func verifyGridCraftMCPPlan(call gridCraftMCPToolCall, defaultSheet string, raw json.RawMessage) (gridCraftMCPPreparedWrite, error) {
@@ -423,22 +438,25 @@ func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.Session, c
 		IsError *bool `json:"isError"`
 	}
 	if err != nil {
-		return nil, err
+		return nil, sheetApplyPhase(ctx, sheetApplyWrite, err)
 	}
-	if json.Unmarshal(reply.Result, &result) != nil || result.IsError == nil || *result.IsError {
-		return nil, ErrCraftNativeAgentEngine
+	if json.Unmarshal(reply.Result, &result) != nil || result.IsError == nil {
+		return nil, sheetApplyPhase(ctx, sheetApplyWrite, craftsession.ErrInvalidOutput)
+	}
+	if *result.IsError {
+		return nil, sheetApplyPhase(ctx, sheetApplyWrite, craftsession.ErrRefused)
 	}
 	candidate, err := session.Snapshot(ctx)
 	closeSession()
 	if err != nil {
-		return nil, err
+		return nil, sheetApplyPhase(ctx, sheetApplySnapshot, err)
 	}
 	var edits craftWorkbookEdits
 	if !edits.add(plan.address) {
-		return nil, ErrCraftNativeAgentEngine
+		return nil, sheetApplyPhase(ctx, sheetApplyVerify, craftsession.ErrInvalidOutput)
 	}
 	if lost := craftWorkbookPartsLost(ctx, base, candidate, edits); len(lost) != 0 {
-		return nil, &craftsession.FidelityLossError{Parts: lost}
+		return nil, sheetApplyPhase(ctx, sheetApplyVerify, &craftsession.FidelityLossError{Parts: lost})
 	}
 	return candidate, nil
 }

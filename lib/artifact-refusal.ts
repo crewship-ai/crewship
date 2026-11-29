@@ -13,3 +13,9 @@ export const BUSY_NOT_SENT_MESSAGE = "Not sent: the agent is busy with another r
 
 /** Any other send the server refused before saving it: the composer gives the message back with the server's words. */
 export const SEND_REFUSED = "refused"
+
+/** The Sheet moved before this message was saved. Ask for the choice again. */
+export const SHEET_CONSENT_STALE = "consent_stale"
+
+export const SHEET_SEND_UNCONFIRMED = "sheet_send_unconfirmed"
+export const SHEET_SEND_UNCONFIRMED_MESSAGE = "Delivery could not be confirmed. Check the conversation before sending again. Your draft is still here."

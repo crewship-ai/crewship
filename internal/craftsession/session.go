@@ -58,6 +58,8 @@ var (
 	ErrSnapshotBusy = errors.New("craftsession: another snapshot is running")
 	// ErrRefused is the engine saying no to a valid-looking request.
 	ErrRefused = errors.New("craftsession: engine refused the request")
+	// ErrInvalidOutput distinguishes a malformed snapshot from an explicit refusal.
+	ErrInvalidOutput = fmt.Errorf("%w: invalid engine output", ErrRefused)
 )
 
 // Session is one open document.
@@ -641,11 +643,11 @@ func (s *Session) Snapshot(ctx context.Context) ([]byte, error) {
 		Base64 string `json:"base64"`
 	}
 	if json.Unmarshal(raw, &out) != nil || base64.StdEncoding.DecodedLen(len(out.Base64)) > MaxSnapshotBytes {
-		return nil, ErrRefused
+		return nil, ErrInvalidOutput
 	}
 	var compact bytes.Buffer
 	if compactJSON(&compact, base64.NewDecoder(base64.StdEncoding, strings.NewReader(out.Base64))) != nil || !json.Valid(compact.Bytes()) {
-		return nil, ErrRefused
+		return nil, ErrInvalidOutput
 	}
 	if s.computed != nil {
 		// Every value is current only when the engine recalculated each edit as it came.
@@ -828,24 +830,24 @@ func (s *Session) snapshotWorkbook(ctx context.Context) ([]byte, error) {
 		Parts  json.RawMessage `json:"parts"`
 	}
 	if json.Unmarshal(raw, &out) != nil || out.Format != s.format {
-		return nil, ErrRefused
+		return nil, ErrInvalidOutput
 	}
 	parts, ok := fidelityParts([]byte(`{"parts":` + string(out.Parts) + `}`))
 	switch {
 	case !ok:
-		return nil, ErrRefused
+		return nil, ErrInvalidOutput
 	case len(parts) > 0:
 		if out.Base64 != "" {
-			return nil, ErrRefused
+			return nil, ErrInvalidOutput
 		}
 		return nil, &FidelityLossError{Parts: parts}
 	}
 	if base64.StdEncoding.DecodedLen(len(out.Base64)) > mooring.MaxWorkbookBytes+3 {
-		return nil, ErrRefused
+		return nil, ErrInvalidOutput
 	}
 	data, err := base64.StdEncoding.DecodeString(out.Base64)
 	if err != nil || len(data) == 0 || len(data) > mooring.MaxWorkbookBytes || !bytes.HasPrefix(data, []byte("PK")) {
-		return nil, ErrRefused
+		return nil, ErrInvalidOutput
 	}
 	return data, nil
 }

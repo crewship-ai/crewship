@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -95,6 +96,63 @@ func TestChatRunSheetConsentStaleWhenTheSheetMovedBeforeSending(t *testing.T) {
 		if err, _ := s.sendSeen(bad); !errors.Is(err, chatbridge.ErrArtifactRefUnavailable) {
 			t.Fatalf("version %q: %v", bad, err)
 		}
+	}
+}
+
+func TestSheetITNextMessageFollowsOnlyProvedAgentWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		breakHistory func(*sitScenario, string)
+	}{
+		{name: "same agent and chat"},
+		{name: "unproved later save", breakHistory: func(s *sitScenario, _ string) { s.someoneSaves() }},
+		{name: "missing run authority", breakHistory: func(s *sitScenario, _ string) {
+			mustExec(s.t, s.f.rig.db, `DELETE FROM artifact_run_principals WHERE run_id=?`, s.resolver.runID)
+		}},
+		{name: "human Undo", breakHistory: func(s *sitScenario, operation string) {
+			human := s.humanSession()
+			if w := s.undo(human, s.humanLease(human), operation); w.Code != 201 || s.head() != 3 {
+				s.t.Fatalf("human undo: %d %s", w.Code, w.Body)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSheetITScenario(t)
+			if err, _ := s.sendSeen("1"); !errors.Is(err, errScenarioModel) {
+				t.Fatalf("first message did not reach a run: %v", err)
+			}
+			call := s.agent()
+			generation := s.acquire(call)
+			response := s.tool(call, "craft_sheet_apply", map[string]any{
+				"generation": generation, "base_version": "1", "request_id": "next-message-v2",
+				"commands": sitCommands(sitCmd("cell.set", map[string]any{"sheet": "L", "cell": "B7", "input": "done"})),
+			})
+			var change struct {
+				OperationID string `json:"operation_id"`
+			}
+			if err := json.Unmarshal([]byte(response), &change); err != nil || change.OperationID == "" || s.head() != 2 {
+				t.Fatalf("first agent write did not reach version 2: %s (%v)", response, err)
+			}
+			s.tool(call, "craft_sheet_release", map[string]any{"generation": generation})
+			if err := work.NewStore(s.f.rig.db).FinishHostChat(t.Context(), s.resolver.runID, work.HostChatResult{Status: "FAILED"}); err != nil {
+				t.Fatal(err) // the fixture stopped before launching the model
+			}
+			if tc.breakHistory != nil {
+				tc.breakHistory(s, change.OperationID)
+			}
+			want := errScenarioModel
+			if tc.breakHistory != nil {
+				want = chatbridge.ErrArtifactConsentStale
+			}
+			if err, _ := s.sendSeen("1"); !errors.Is(err, want) {
+				t.Fatalf("second message: %v, want %v", err, want)
+			}
+			if tc.breakHistory == nil {
+				if v, ok := consentOf(t, s.chatRunScenario); !ok || v != 2 {
+					t.Fatalf("new consent = %d (recorded: %v), want version 2", v, ok)
+				}
+			}
+		})
 	}
 }
 

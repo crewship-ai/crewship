@@ -45,7 +45,7 @@ func (h *PageHandler) CheckArtifactRefs(ctx context.Context, receipt *chataudien
 }
 
 // CheckArtifactRefVersions is CheckArtifactRefs with the revision the person
-// saw for each Sheet: a Sheet that moved on since is refused as consent_stale.
+// saw for each Sheet. Only a proved write by this chat's agent may advance it.
 func (h *PageHandler) CheckArtifactRefVersions(ctx context.Context, receipt *chataudience.Receipt, pageIDs []string, versions map[string]int64) error {
 	return h.admitArtifactRefs(ctx, receipt, "", pageIDs, versions)
 }
@@ -72,10 +72,10 @@ func (h *PageHandler) RecordArtifactRefs(ctx context.Context, receipt *chataudie
 }
 
 // admitArtifactRefs checks every reference against the sending human and,
-// when message is set, records them in one transaction. A native Sheet's
-// consent is the revision the person saw (versions); without one (the CLI,
-// which shows nothing) it is the Sheet's latest revision in this same
-// transaction. Either way it is one exact revision, never a time.
+// when message is set, records them in one transaction. For a native Sheet,
+// the person names the revision they saw. Only proved writes by the same
+// chat's agent may advance it to the current head. A client without a version
+// uses the head in the admission transaction.
 func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudience.Receipt, message string, pageIDs []string, versions map[string]int64) error {
 	if receipt == nil || len(pageIDs) == 0 || len(pageIDs) > MaxArtifactRefs ||
 		InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
@@ -152,7 +152,13 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 			return err
 		default:
 			if seen, given := versions[id]; given && seen != head {
-				return errArtifactConsentStale
+				sameAgent, err := sheetConsentFollowsAgentWrites(ctx, tx, receipt, id, seen, head)
+				if err != nil {
+					return err
+				}
+				if !sameAgent {
+					return errArtifactConsentStale
+				}
 			}
 			consent = sql.NullInt64{Int64: head, Valid: true}
 		}
@@ -183,6 +189,31 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 		return errArtifactRefUnavailable
 	}
 	return tx.Commit()
+}
+
+// Advance only over a complete run-attributed journal for this human and chat.
+// The referenced prior run had its own consent; today's receipt is still
+// revalidated by admission, and the new message records the current head.
+func sheetConsentFollowsAgentWrites(ctx context.Context, tx *sql.Tx, receipt *chataudience.Receipt, page string, seen, head int64) (bool, error) {
+	const maxConsentRevisions = 128
+	if seen < 1 || head <= seen || head-seen > maxConsentRevisions {
+		return false, nil
+	}
+	var proved int64
+	err := tx.QueryRowContext(ctx, `SELECT count(*)
+FROM craft_version_ops o
+JOIN artifact_run_principals p ON p.run_id=o.run_id AND p.workspace_id=o.workspace_id
+ AND p.agent_id=o.actor_id AND p.chat_id=o.chat_id
+JOIN artifact_message_refs r ON r.message_id=p.message_id AND r.workspace_id=o.workspace_id AND r.page_id=o.page_id
+ AND r.chat_id=p.chat_id AND r.human_user_id=p.human_user_id
+WHERE o.workspace_id=? AND o.page_id=? AND o.version>? AND o.version<=? AND o.base_version=o.version-1
+ AND o.actor_kind='agent' AND o.actor_id=? AND o.chat_id=? AND o.replayable=1
+ AND p.human_user_id=? AND p.member_id=? AND p.member_revision=?
+ AND p.chat_generation=? AND p.chat_revision=? AND p.user_authority_revision=?
+ AND r.consent_version>0 AND r.consent_version<=o.base_version`,
+		receipt.WorkspaceID, page, seen, head, receipt.AgentID, receipt.ChatID, receipt.UserID,
+		receipt.MemberID, receipt.MemberRevision, receipt.ChatGeneration, receipt.ChatRevision, receipt.UserAuthorityRevision).Scan(&proved)
+	return proved == head-seen, err
 }
 
 // delegableViewer is what a human may hand to an agent: their reach as an
