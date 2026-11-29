@@ -284,7 +284,7 @@ async function watchEditor(page: Page) {
 
 const cellSet = (cell: string, input: string) => ({ command: "cell.set", params: { cell, input } })
 
-for (const race of ["saved revision", "same cell", "other cell", "other sheet", "after local captures", "worker busy", "head-only change", "late head-only edit", "undeclared head edit"] as const) {
+for (const race of ["saved revision", "same cell", "other cell", "other sheet", "after local captures", "worker busy", "slow save during reauthorization", "head-only change", "late head-only edit", "undeclared head edit"] as const) {
   test(`Sheet adopts canonical bytes for ${race}`, async ({ browser }) => {
     const context = await browser.newContext({ baseURL: origin, storageState: await loginStorageState(origin, account), viewport: native.VIEWPORT, acceptDownloads: true })
     try {
@@ -322,6 +322,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       const agentFootprints = new Map<number, { sheet: string; a1: string }>()
       const headFootprints = new Map<number, { sheet: string; a1: string }>()
       const headOnly = race === "head-only change" || race === "late head-only edit" || race === "undeclared head edit"
+      const slowSave = race === "slow save during reauthorization"
       let receivedStaleSave!: () => void, releaseStaleSave!: () => void
       const receivedCapture = new Promise<void>(resolve => { receivedStaleSave = resolve })
       const holdResponse = new Promise<void>(resolve => { releaseStaleSave = resolve })
@@ -351,6 +352,10 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       }
       await expect.poll(() => Boolean(socket), { message: "real chat WebSocket connected" }).toBe(true)
       const adoptions = () => page.evaluate(() => window.sheetTestEvents.filter(event => event.type === "gridcraft:merged-adopted"))
+      const failedSaves: string[] = []
+      if (race === "slow save during reauthorization") page.on("requestfailed", request => {
+        if (new URL(request.url()).pathname.endsWith("/craft/document/save")) failedSaves.push(request.failure()?.errorText ?? "")
+      })
       const busyAttempts: string[] = []
       let reconciles = 0
       let capturesBeforeBusy = 0
@@ -359,7 +364,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
           if (new URL(request.url()).pathname.endsWith("/craft/document/reconcile")) reconciles++
         })
       }
-      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || race === "after local captures" || race === "worker busy" || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
+      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || race === "after local captures" || race === "worker busy" || slowSave || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
       await page.route("**/craft/document/save?**", async route => {
         const request = route.request().postDataJSON() as typeof binding & {
           attemptId: string; baseVersion: string; editorRevision: string; contentHash: string; bytes: string
@@ -373,7 +378,8 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         }
         const agentRanges = [...agentFootprints].filter(([version]) => version > Number(request.baseVersion)).map(([, range]) => range)
         const headRanges = race === "undeclared head edit" ? [] : [...headFootprints].filter(([version]) => version > Number(request.baseVersion)).map(([, range]) => range)
-        if (race === "late head-only edit") { receivedStaleSave(); await holdResponse }
+        if (race === "late head-only edit" || slowSave) { receivedStaleSave(); await holdResponse }
+        if (slowSave && failedSaves.length > 0) return
         const captured = await workbookCell(page, Buffer.from(request.bytes, "base64"), "Data", "B2")
         const human = captured.value === "human"
         const overlap = human ? agentRanges.filter(range => range.sheet === "Data" && range.a1 === "B2") : []
@@ -427,7 +433,20 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         expect((await workbookCell(page, Buffer.concat(await stream.toArray()), "Data", "C2")).value).toBe("late local value")
         return
       }
-      if (race === "saved revision") {
+      if (slowSave) {
+        await editCell(page, frame, "human", "B2")
+        await send(base + 1, operation)
+        await receivedCapture
+        try {
+          const renewed = page.waitForResponse(response => response.url().includes("/craft/sessions/reauthorize?") && response.status() === 200)
+          await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow")))
+          await renewed
+          await page.keyboard.press("Control+s")
+          // The first transport is still the only publication after its former
+          // ten-second deadline has passed.
+          await new Promise(resolve => setTimeout(resolve, 12_000))
+        } finally { releaseStaleSave() }
+      } else if (race === "saved revision") {
         await send(base + 1, cellSet("'Data'!A2", "first agent change"))
         await expect.poll(async () => (await adoptions()).length).toBe(1)
         await editCell(page, frame, "human", "B2")
@@ -448,9 +467,10 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         expect((await workbookCell(page, Buffer.concat(await stream.toArray()), "Data", "B2")).value).toBe("human")
         return
       }
+      if (slowSave) expect(failedSaves).toEqual([])
       const overlaps = race === "saved revision" || race === "same cell"
       const finalVersion = String(base + (race === "same cell" ? 1 : 2))
-      await expect.poll(async () => (await adoptions()).at(-1), { timeout: race === "worker busy" ? 15_000 : 5_000 }).toMatchObject({ version: finalVersion, dirty: false })
+      await expect.poll(async () => (await adoptions()).at(-1), { timeout: race === "worker busy" || slowSave ? 15_000 : 5_000 }).toMatchObject({ version: finalVersion, dirty: false })
       const head = await readWorkbook(context.request, craft)
       expect(head.version).toBe(finalVersion)
       expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe(overlaps ? "agent" : "human")
@@ -462,7 +482,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         expect(reconciles).toBe(0)
         expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(capturesBeforeBusy + 1)
       }
-      if (headOnly || race === "after local captures" || race === "worker busy") {
+      if (headOnly || race === "after local captures" || race === "worker busy" || slowSave) {
         await panel.getByRole("button", { name: "Close Sheet" }).click()
         await page.getByTestId("sheet-chat-card").getByRole("button", { name: `Open ${name}`, exact: true }).click()
         await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion)
@@ -529,3 +549,35 @@ for (const transition of ["switch chat", "narrow window"] as const) {
     }
   })
 }
+
+test("Sheet autosaves the full cell input when typing continues after a partial save", async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: origin, storageState: await loginStorageState(origin, account), viewport: native.VIEWPORT })
+  try {
+    const { name, craft, url } = await fixture(context.request)
+    const page = await context.newPage()
+    await page.goto(url)
+    await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
+    const frame = await openEditor(page)
+    const saved = (version: number) => page.waitForResponse(async response => {
+      if (!response.url().includes("/craft/document/save?") || response.status() !== 200) return false
+      return (await response.json() as { version?: string }).version === String(version)
+    }, { timeout: 25_000 })
+    const partial = saved(2)
+    await frame.locator("canvas").first().click({ position: { x: 104, y: 239 } })
+    await page.keyboard.type("1")
+    await frame.waitForFunction(() => document.activeElement?.tagName === "INPUT")
+    await partial
+    const first = await readWorkbook(context.request, craft)
+    expect((await workbookCell(page, first.bytes, "Data", "B2")).value).toBe("1")
+
+    const complete = saved(3)
+    await page.keyboard.type("234")
+    await page.keyboard.press("Enter")
+    await complete
+    const head = await readWorkbook(context.request, craft)
+    expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe("1234")
+    await page.reload()
+    await openEditor(page)
+    await expect(page.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", head.version)
+  } finally { await context.close() }
+})

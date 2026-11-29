@@ -83,6 +83,7 @@ export interface SingleEditorSaveOptions {
 }
 interface Prepared { draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number }
 
+const REALTIME_PUBLICATION_TIMEOUT_MS = 60_000
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
 const RECONCILE_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000]
 
@@ -94,6 +95,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   const workbook = options.format !== undefined
   if (workbook ? options.applicationId !== "gridcraft" || !validWorkbookFormat(options.format) : typeof options.engine.validate !== "function") throw new Error("invalid_native_session")
   const idleMs = options.idleMs ?? 300, timeoutMs = options.timeoutMs ?? 10_000
+  // A realtime save can import several workbooks to prove and apply a merge.
+  // Give the publication time to finish while keeping local journal and reconciliation deadlines short.
+  const publicationTimeoutMs = options.timeoutMs ?? (options.adoptMerged ? REALTIME_PUBLICATION_TIMEOUT_MS : timeoutMs)
   if (!Number.isFinite(idleMs) || idleMs < 1 || idleMs > (workbook ? MAX_WORKBOOK_IDLE_MS : MAX_IDLE_MS) || !Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new Error("invalid_save_deadline")
   let active = true, writable = true, dirty = false, edits = 0, baseVersion = options.baseVersion
   // While access is being confirmed, input cannot be seen by whoever types it, so it
@@ -322,14 +326,14 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     blocked = "storage"
     emit("draft", newerThan(attempt) ? "storage" : "unretired")
   }
-  async function bounded(callback: (signal: AbortSignal) => Promise<unknown>, abort: AbortController): Promise<unknown> {
+  async function bounded(callback: (signal: AbortSignal) => Promise<unknown>, abort: AbortController, deadlineMs = timeoutMs): Promise<unknown> {
     let onAbort!: () => void
     const aborted = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Error("save_unconfirmed"))
       abort.signal.addEventListener("abort", onAbort, { once: true })
       if (abort.signal.aborted) onAbort()
     })
-    const deadline = setTimeout(() => abort.abort(), timeoutMs)
+    const deadline = setTimeout(() => abort.abort(), deadlineMs)
     try {
       return await Promise.race([Promise.resolve().then(() => { if (abort.signal.aborted) throw new Error("save_retired"); return callback(abort.signal) }), aborted])
     } finally { clearTimeout(deadline); abort.signal.removeEventListener("abort", onAbort) }
@@ -369,7 +373,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       for (let retry = 0; ; retry++) {
         let result: unknown
         try {
-          result = await bounded(signal => reconcile ? options.transport.reconcile!(attempt.draft, signal) : options.transport.save(attempt.draft, signal), operation.abort)
+          result = await bounded(signal => reconcile ? options.transport.reconcile!(attempt.draft, signal) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs)
         } catch (error) {
           if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
           if (!active || !writable || pending !== operation) return

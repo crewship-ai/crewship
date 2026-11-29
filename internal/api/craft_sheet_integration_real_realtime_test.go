@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -633,4 +635,85 @@ func TestSheetITRealtimeFormulaCommitAfterNoOp(t *testing.T) {
 		return
 	}
 	t.Fatal("open Sheet did not receive the committed formula version")
+}
+
+func TestSheetITRealtimeSlowSaveAcrossRenewalWithTheRealEngine(t *testing.T) {
+	engine := newRealSheetEngine(t)
+	adapter := NewCraftNativeSheetAgentAdapter(engine)
+	base := realSheetTestWorkbook(t, sitCells{"B8": "=1+1|2", "B10": "=2+2|4"})
+	submitted := realSheetTestWorkbook(t, sitCells{"B8": "=20+1|21", "B10": "=30+1|31"})
+	s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
+	s.m.config.AgentApply, s.m.config.AgentInspect = adapter.Apply, adapter.Inspect
+	s.human = craftNativeFreshContext(t, s.f.rig, s.human, 5*time.Minute)
+	s.send("Change B8", true)
+	call, editor := s.agent(), s.realtimeAdmission()
+	result, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{
+		"generation": s.acquire(call), "base_version": "1", "request_id": "agent-before-renewal",
+		"commands": sitCommands(sitCmd("range.setValues", map[string]any{"sheet": "L", "range": "B8", "values": [][]string{{"=10+1"}}})),
+	})
+	if refused || s.head() != 2 {
+		t.Fatalf("agent write: %s", result)
+	}
+
+	mergeStarted, releaseMerge := make(chan struct{}), make(chan struct{})
+	var entered, released sync.Once
+	unblock := func() { released.Do(func() { close(releaseMerge) }) }
+	defer unblock()
+	s.m.config.AgentApply = func(ctx context.Context, profile CraftNativeDocumentProfile, workbook []byte, commands json.RawMessage) ([]byte, error) {
+		if craftNativeUndo(ctx) {
+			entered.Do(func() { close(mergeStarted) })
+			select {
+			case <-releaseMerge:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return adapter.Apply(ctx, profile, workbook, commands)
+	}
+	saved := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		saved <- s.humanSaveWith(editor.SessionToken, editor.Generation, "1", submitted, "human-before-renewal", "",
+			map[string]string{"X-Craft-Touched": `["'L'!B8","'L'!B10"]`})
+	}()
+	select {
+	case <-mergeStarted:
+	case w := <-saved:
+		t.Fatalf("save returned before the merge: %d %s", w.Code, w.Body)
+	case <-time.After(15 * time.Second):
+		t.Fatal("save did not reach the WASI merge")
+	}
+
+	fresh := craftNativeFreshContext(t, s.f.rig, s.human, 10*time.Minute)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/pages/sheet-own/craft/sessions/reauthorize", nil).WithContext(fresh)
+	request.SetPathValue("slug", "sheet-own")
+	request.Header.Set("X-Craft-Session", editor.SessionToken)
+	renewal := httptest.NewRecorder()
+	s.m.human.reauthorize(renewal, request)
+	if renewal.Code != http.StatusOK || !strings.Contains(renewal.Body.String(), `"renewed":true`) {
+		t.Fatalf("reauthorization: %d %s", renewal.Code, renewal.Body)
+	}
+	unblock()
+	select {
+	case w := <-saved:
+		var merged craftRealtimeMerged
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &merged) != nil || merged.Receipt.BaseVersion != "2" ||
+			merged.Receipt.Version != "3" || !reflect.DeepEqual(merged.Overlap, []craftSheetRange{{Sheet: "L", A1: "B8"}}) ||
+			!bytes.Equal(merged.Bytes, s.stored(3)) {
+			t.Fatalf("save across renewal: %d %s", w.Code, w.Body)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("save did not finish after reauthorization")
+	}
+
+	cold, release, err := engine.Open(t.Context(), s.stored(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for cell, formula := range map[string]string{"B8": "=10+1", "B10": "=30+1"} {
+		actual, err := cold.GetCell(t.Context(), "'L'!"+cell)
+		if err != nil || actual.Formula != formula {
+			t.Fatalf("reopened %s: formula %q, want %q (%v)", cell, actual.Formula, formula, err)
+		}
+	}
 }

@@ -422,3 +422,41 @@ it("captures a second publication after the first receipt installs the new packa
     expect(controller.confirmedVersion()).toBe("3")
   } finally { releaseFirst(); await controller.close() }
 })
+
+it("keeps a slow realtime save in flight when another save is requested", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  let release!: () => void
+  const response = new Promise<void>(resolve => { release = resolve })
+  let started!: (signal: AbortSignal) => void
+  const sending = new Promise<AbortSignal>(resolve => { started = resolve })
+  const save = vi.fn(async (request: NativeSaveRequest, _signal: AbortSignal): Promise<unknown> => exactReceipt(request))
+    .mockImplementationOnce(async (request, signal) => {
+      started(signal)
+      await response
+      return merged(request)
+    })
+  const reconcile = vi.fn()
+  const rig = saveRig({ save, reconcile })
+  const first = rig.controller.catchUp("2")
+  const outcome = Promise.all([first, sending]).catch(() => {})
+  let second: Promise<unknown> | undefined
+  try {
+    const signal = await sending
+    rig.edit()
+    second = rig.controller.save("manual").catch(error => error)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(signal.aborted).toBe(false)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(reconcile).not.toHaveBeenCalled()
+    release()
+    expect(await first).toBe(true)
+    expect(await second).toBeUndefined()
+    expect(rig.adoptMerged).toHaveBeenCalledOnce()
+  } finally {
+    release()
+    await outcome
+    await second
+    await rig.controller.close()
+    vi.useRealTimers()
+  }
+})
