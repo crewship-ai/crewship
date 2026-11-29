@@ -31,8 +31,8 @@ func datasetChatID(workspace, agent, scenario string) string {
 
 // Match the response following this exact user turn. A later conversation,
 // including a person's subsequent edits and replies, belongs to the user.
-var sheetQuantity = regexp.MustCompile(`(?i)licence crewship team[^0-9\n]*\b25\b`)
-var sheetPrice = regexp.MustCompile(`(?i)licence crewship team[^0-9\n]*\b2[ \x{a0}\x{202f}]?500\b`)
+var sheetQuantity = regexp.MustCompile(`(?i)^Licence Crewship Team: 25 kusů$`)
+var sheetPrice = regexp.MustCompile(`(?i)^Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč$`)
 
 func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID string) {
 	for _, row := range rows {
@@ -57,9 +57,9 @@ func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, r
 			matches := strings.Contains(strings.ToLower(content), strings.ToLower(turn.expected))
 			if turn.scenario == "sheet-quote" {
 				if turn.turn == "quantity" {
-					matches = sheetQuantity.MatchString(content)
+					matches = sheetQuantity.MatchString(strings.TrimSpace(content))
 				} else {
-					matches = sheetPrice.MatchString(content)
+					matches = sheetPrice.MatchString(strings.TrimSpace(content))
 				}
 			}
 			if matches {
@@ -252,12 +252,12 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir string, o
 	if err := run(datasetChatTurn{agent: lead, scenario: "memory-recall", turn: "recall", prompt: "Jaké interní označení vzorové zásilky jsme si ponechali v trvalé paměti? Načti ho a odpověz označením.", expected: fact}); err != nil {
 		return err
 	}
-	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "quantity", prompt: "Přečti z přiloženého sešitu Cenová nabídka množství u položky Licence Crewship Team. Odpověz celým názvem položky a množstvím.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
+	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "quantity", prompt: "Přečti z přiloženého sešitu Cenová nabídka množství u položky Licence Crewship Team. Použij jediný řádek přesně ve formátu Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
 	if err := run(sheet); err != nil {
 		return err
 	}
 	sheet.turn = "price"
-	sheet.prompt = "Ve stejném řádku vyhledej ještě jednotkovou cenu. Odpověz celým názvem položky následovaným pouze jednotkovou cenou bez oddělovače tisíců."
+	sheet.prompt = "Ve stejném řádku vyhledej ještě jednotkovou cenu. Použij jediný řádek přesně ve formátu Licence Crewship Team: <jednotková cena> Kč."
 	sheet.expected = "2500"
 	if err := run(sheet); err != nil {
 		return err
