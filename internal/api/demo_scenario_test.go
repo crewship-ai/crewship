@@ -146,3 +146,29 @@ func TestDemoMemoryProposal(t *testing.T) {
 		t.Fatalf("approved history %q %v %v", got, created, err)
 	}
 }
+
+func TestDemoSchedules(t *testing.T) {
+	f := newInstanceFixture(t)
+	var err error
+	f.r, err = NewRouter(f.db, "this-is-a-32-char-test-secret-pad", newTestLogger(), func(r *Router) { r.demoWorkspace = "ws-old" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"missed_schedule", "paused_schedule"} {
+		var id string
+		for _, status := range []string{"CREATED", "EXISTING"} {
+			resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id=ws-old", `{"key":"`+key+`","version":1}`)
+			var got struct{ Status, ID string }
+			if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil || got.Status != status || got.ID == "" || id != "" && got.ID != id {
+				t.Fatalf("%s: %s", key, resp.Body.String())
+			}
+			id = got.ID
+		}
+		var reason string
+		var failures, missed int
+		err = f.db.QueryRow(`SELECT COALESCE(s.disabled_reason,''),s.consecutive_failures,s.last_missed_count FROM pipeline_schedules s JOIN inbox_items i ON s.id=json_extract(i.payload_json,'$.schedule_id') WHERE i.id=? AND s.workspace_id='ws-old'`, id).Scan(&reason, &failures, &missed)
+		if err != nil || key == "paused_schedule" && (reason != "circuit_breaker" || failures != 2) || key == "missed_schedule" && missed < 2 {
+			t.Fatalf("%s: reason=%s failures=%d missed=%d err=%v", key, reason, failures, missed, err)
+		}
+	}
+}

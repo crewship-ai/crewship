@@ -8,6 +8,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/inbox"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
 const demoScenarioPath = "/api/v1/demo/scenarios"
@@ -82,6 +83,12 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	var created bool
 	var scenarioErr error
 	switch input.Key {
+	case "missed_schedule", "paused_schedule":
+		store := pipeline.NewStore(r.db)
+		executor := pipeline.NewExecutor(store, pipeline.NewResolver(r.db), nil, r.Journal())
+		sched := pipeline.NewPipelineScheduler(pipeline.NewScheduleStore(r.db), store, executor, r.logger)
+		sched.SetEmitter(r.Journal())
+		id, created, scenarioErr = sched.EnsureDemoSchedule(inbox.WithInternalDelivery(ctx), r.demoWorkspace, UserFromContext(ctx).ID, input.Key)
 	case "memory_proposal":
 		worker := consolidate.Consolidator{DB: r.db, Journal: r.Journal(), Logger: r.logger}
 		id, created, scenarioErr = worker.EnsureDemoHandoffProposal(inbox.WithInternalDelivery(ctx), r.demoWorkspace, r.storagePath)
