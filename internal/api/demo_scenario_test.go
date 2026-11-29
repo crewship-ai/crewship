@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 )
@@ -50,4 +51,39 @@ func TestDemoScenarioAuthority(t *testing.T) {
 	configure()
 	wantCode(t, f.do(carol, "POST", demoScenarioPath+"?workspace_id=ws-new", `{"key":"backup_incident","version":1}`), 403, "instance scenario requires instance administrator")
 	wantCode(t, f.do(carol, "POST", demoScenarioPath+"?workspace_id=ws-new", valid), 200, "owner scenario")
+}
+
+func TestDemoGateDecisions(t *testing.T) {
+	f := newInstanceFixture(t)
+	path := demoScenarioPath + "?workspace_id=ws-old"
+	// Build a router that actually registered the gated operation.
+	var err error
+	f.r, err = NewRouter(f.db, "this-is-a-32-char-test-secret-pad", newTestLogger(), func(r *Router) { r.demoWorkspace = "ws-old" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"destructive_op", "cost_threshold", "target_environment", "custom"} {
+		body := `{"key":"` + key + `","version":1}`
+		id := ""
+		for _, status := range []string{"CREATED", "EXISTING"} {
+			resp := f.do(f.boss, "POST", path, body)
+			var v struct{ Status, ID string }
+			if err := json.Unmarshal(resp.Body.Bytes(), &v); err != nil || resp.Code != 200 || v.ID == "" || v.Status != status || (id != "" && id != v.ID) {
+				t.Fatalf("%s: %s", key, resp.Body.String())
+			}
+			id = v.ID
+		}
+		decision, want := "approved", "published"
+		if key == "destructive_op" {
+			want = "retired"
+		}
+		if key == "custom" {
+			decision, want = "denied", "rejected"
+		}
+		wantCode(t, f.do(f.boss, "POST", "/api/v1/approvals/"+id+"/decide?workspace_id=ws-old", `{"status":"`+decision+`"}`), 200, key)
+		var state string
+		if err := f.db.QueryRow("SELECT state FROM demo_release_samples WHERE approval_id=? AND scenario=?", id, key).Scan(&state); err != nil || state != want {
+			t.Fatalf("%s state %q, err %v", key, state, err)
+		}
+	}
 }

@@ -2,10 +2,11 @@ package api
 
 import (
 	"encoding/json"
-	"github.com/crewship-ai/crewship/internal/inbox"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/inbox"
 )
 
 const demoScenarioPath = "/api/v1/demo/scenarios"
@@ -77,20 +78,23 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	status, id := "MISSING", ""
-	if input.Key == "digest" {
-		var created bool
-		var err error
-		id, created, err = inbox.EnsureWorkspaceDigest(ctx, r.db, r.logger, r.demoWorkspace)
-		switch {
-		case err != nil:
-			status = "FAILED"
-		case id == "":
-			status = "MISSING"
-		case created:
-			status = "CREATED"
-		default:
-			status = "EXISTING"
-		}
+	var created bool
+	var scenarioErr error
+	switch input.Key {
+	case "digest":
+		id, created, scenarioErr = inbox.EnsureWorkspaceDigest(ctx, r.db, r.logger, r.demoWorkspace)
+	case "destructive_op", "cost_threshold", "target_environment", "custom":
+		id, created, scenarioErr = r.requestDemoRelease(ctx, input.Key, UserFromContext(ctx).ID)
+	}
+	switch {
+	case scenarioErr != nil:
+		status = "FAILED"
+	case id == "":
+		status = "MISSING"
+	case created:
+		status = "CREATED"
+	default:
+		status = "EXISTING"
 	}
 	if err := audit(status); err != nil {
 		replyInternalError(w, r.logger, "audit demo scenario result", err)
