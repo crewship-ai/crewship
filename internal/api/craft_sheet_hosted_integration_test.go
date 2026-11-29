@@ -60,7 +60,9 @@ func TestHostedGridcraftNativeMCP(t *testing.T) {
 	}
 	defer releaseSecond()
 
-	call := func(session *craftsession.Session, method string, args any) json.RawMessage {
+	call := func(session interface {
+		HostedCall(context.Context, string, any) (json.RawMessage, error)
+	}, method string, args any) json.RawMessage {
 		t.Helper()
 		raw, err := session.HostedCall(ctx, "crewship."+method, args)
 		if err != nil {
@@ -122,7 +124,7 @@ func TestHostedGridcraftNativeMCP(t *testing.T) {
 			t.Fatalf("%s: %s", tc.name, result)
 		}
 	}
-	read := func(session *craftsession.Session, prefix string) {
+	read := func(session *craftsession.HostedReader, prefix string) {
 		t.Helper()
 		result := call(session, "read", tool("read_range", map[string]any{"range": "Data!B8:B9", "formulas": true}))
 		if !strings.Contains(string(result), prefix) || !strings.Contains(string(result), `"isError":false`) {
@@ -444,5 +446,75 @@ func TestHostedGridcraftWorkerBudgetReal(t *testing.T) {
 	defer releaseRetry()
 	if write.Alive() {
 		t.Fatal("closed hosted worker survived legacy retry")
+	}
+}
+
+func TestHostedGridcraftHandoffDiscardsCanceledMutation(t *testing.T) {
+	engine := os.Getenv("GRIDCRAFT_ENGINE_WASM")
+	module, err := os.ReadFile(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(module)
+	pin := hex.EncodeToString(sum[:])
+	var budget craftsession.WorkerBudget
+	launched := 0
+	start := craftsession.ExecLauncher("gridcraft", engine, pin, 1024)
+	manager := craftsession.NewManager(craftsession.Config{
+		HostedGridcraft: true,
+		WorkerBudget:    &budget,
+		Launch: func(ctx context.Context, dir string, args []string) (*craftengine.Worker, error) {
+			launched++
+			return start(ctx, dir, args)
+		},
+	})
+	t.Cleanup(manager.Close)
+	ctx := t.Context()
+	base := realSheetTestWorkbook(t, sitCells{"B8": "old"})
+	key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "sheet", Version: 1, EnginePin: pin}
+	load := func() ([]byte, error) { return base, nil }
+	reader, releaseRead, err := manager.AcquireHostedReader(ctx, key, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseRead()
+	writeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	writer, closeWriter, err := manager.OpenHostedWriteFromRead(writeCtx, key, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWriter()
+	if launched != 1 {
+		t.Fatal("write did not take over the reader worker")
+	}
+	if _, err := reader.GetCell(ctx, "L!B8"); !errors.Is(err, craftsession.ErrDiscarded) {
+		t.Fatalf("old read capability survived takeover: %v", err)
+	}
+	call := gridCraftMCPToolCall{Name: "set_cell", Arguments: json.RawMessage(`{"cell":"L!B8","input":"new"}`)}
+	plan, err := gridCraftMCPPlan(writeCtx, writer, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := writer.HostedCall(writeCtx, "crewship.apply", map[string]any{"name": call.Name, "arguments": call.Arguments, "plan": plan.worker})
+	if _, err := gridCraftMCPWorkerResult(raw, err); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := writer.Snapshot(writeCtx); err == nil {
+		t.Fatal("canceled write unexpectedly returned a candidate")
+	}
+	closeWriter()
+	if writer.Alive() || manager.Len() != 0 {
+		t.Fatal("a canceled mutation left a worker in the pool")
+	}
+	reopened, closeRead, err := manager.AcquireHostedReader(ctx, key, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeRead()
+	cell, err := reopened.GetCell(ctx, "L!B8")
+	if err != nil || launched != 2 || cell.Value != "old" {
+		t.Fatal("next read inherited an unpublished mutation")
 	}
 }

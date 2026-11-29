@@ -107,6 +107,13 @@ func NewManager(cfg Config) *Manager {
 // in use is never closed to make room. load returns the last SAVED version of
 // the document, so a lost session never loses anything saved.
 func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, error)) (*Session, func(), error) {
+	if m.cfg.HostedGridcraft {
+		return nil, nil, ErrRefused
+	}
+	return m.acquireManaged(ctx, key, load)
+}
+
+func (m *Manager) acquireManaged(ctx context.Context, key string, load func() ([]byte, error)) (*Session, func(), error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -314,6 +321,7 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	}, m.cfg.InputPolicy, m.snap)
 	sess.format = format
 	sess.hosted = m.cfg.HostedGridcraft
+	sess.openedDigest = sum
 	if format == "" {
 		sess.computed = m.Computed
 	}

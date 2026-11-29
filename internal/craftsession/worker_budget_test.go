@@ -38,24 +38,8 @@ func TestWorkerBudgetDisallowsHostedAndLegacyResidencyTogether(t *testing.T) {
 	legacy, hosted := makeManager(false), makeManager(true)
 	ctx := t.Context()
 	key := HostedWorkbookKey{WorkspaceID: "w", PageID: "hosted-chat-sheet", Version: 1, EnginePin: "pin"}
-	var workbook bytes.Buffer
-	zipper := zip.NewWriter(&workbook)
-	for name, body := range map[string]string{
-		"[Content_Types].xml": `<Types><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`,
-		"xl/workbook.xml":     "<workbook/>",
-	} {
-		file, err := zipper.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = file.Write([]byte(body)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := zipper.Close(); err != nil {
-		t.Fatal(err)
-	}
-	load := func() ([]byte, error) { return workbook.Bytes(), nil }
+	workbook := hostedBudgetWorkbook(t)
+	load := func() ([]byte, error) { return workbook, nil }
 
 	legacySession, releaseLegacy, err := legacy.Acquire(ctx, "legacy-chat-sheet", doc(""))
 	if err != nil {
@@ -104,6 +88,143 @@ func TestWorkerBudgetDisallowsHostedAndLegacyResidencyTogether(t *testing.T) {
 	defer releaseAgain()
 	if read.Alive() || !again.Alive() || len(workers) != 4 {
 		t.Fatal("legacy retry did not evict the idle hosted reader and open one worker")
+	}
+}
+
+func hostedBudgetWorkbook(t *testing.T) []byte {
+	t.Helper()
+	var workbook bytes.Buffer
+	zipper := zip.NewWriter(&workbook)
+	for name, body := range map[string]string{
+		"[Content_Types].xml": `<Types><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`,
+		"xl/workbook.xml":     "<workbook/>",
+	} {
+		file, err := zipper.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = file.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zipper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return workbook.Bytes()
+}
+
+func TestHostedHandoffRevokesAllReaderHandlesAndReleasesBudget(t *testing.T) {
+	var budget WorkerBudget
+	var launches int
+	launch := fakeLauncher(1 << 20)
+	manager := newMgr(t, func(c *Config) {
+		c.HostedGridcraft, c.WorkerBudget = true, &budget
+		c.Launch = func(ctx context.Context, dir string, args []string) (*craftengine.Worker, error) {
+			launches++
+			return launch(ctx, dir, args)
+		}
+	})
+	key := HostedWorkbookKey{WorkspaceID: "w", PageID: "sheet", Version: 1, EnginePin: "pin"}
+	book := hostedBudgetWorkbook(t)
+	load := func() ([]byte, error) { return book, nil }
+	ctx := t.Context()
+	reader, release, err := manager.AcquireHostedReader(ctx, key, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	copied := *reader
+	second, releaseSecond, err := manager.AcquireHostedReader(ctx, key, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseSecond()
+	release()
+	if _, _, err := manager.OpenHostedWriteFromRead(ctx, key, load); !errors.Is(err, ErrBusy) || !second.Alive() {
+		t.Fatalf("held reader must exclude handoff: %v", err)
+	}
+	releaseSecond()
+	if budget.managers[manager] != 0 || launches != 1 {
+		t.Fatal("released reads must share one worker and leave admission available")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := manager.OpenHostedWriteFromRead(canceled, key, load); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled handoff: %v", err)
+	}
+	writer, closeWriter, err := manager.OpenHostedWriteFromRead(ctx, key, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWriter()
+	if launches != 1 || !writer.Alive() {
+		t.Fatalf("warm handoff launched another worker, launches=%d", launches)
+	}
+	for _, old := range []*HostedReader{reader, second, &copied} {
+		for _, method := range []string{"crewship.info", "crewship.apply"} {
+			if _, err := old.HostedCall(ctx, method, struct{}{}); !errors.Is(err, ErrDiscarded) {
+				t.Fatalf("released handle retained access to %s: %v", method, err)
+			}
+		}
+	}
+	if _, _, err := manager.AcquireHostedReader(ctx, key, load); !errors.Is(err, ErrBusy) {
+		t.Fatalf("new reader during a write: %v", err)
+	}
+	closeWriter()
+	if writer.Alive() || manager.Len() != 0 || budget.managers[manager] != 0 {
+		t.Fatal("writer must exit before admitting another operation")
+	}
+	reopened, closeReopened, err := manager.AcquireHostedReader(ctx, key, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeReopened()
+	if launches != 2 || !reopened.Alive() {
+		t.Fatal("a closed writer must not reenter the read pool")
+	}
+}
+
+func TestHostedHandoffRequiresIdenticalScopeAndBytes(t *testing.T) {
+	for _, field := range []string{"workspace", "page", "version", "engine", "bytes"} {
+		t.Run(field, func(t *testing.T) {
+			var budget WorkerBudget
+			var launches int
+			launch := fakeLauncher(1 << 20)
+			manager := newMgr(t, func(c *Config) {
+				c.HostedGridcraft, c.WorkerBudget = true, &budget
+				c.Launch = func(ctx context.Context, dir string, args []string) (*craftengine.Worker, error) {
+					launches++
+					return launch(ctx, dir, args)
+				}
+			})
+			key := HostedWorkbookKey{WorkspaceID: "workspace", PageID: "sheet", Version: 1, EnginePin: "pin"}
+			book := hostedBudgetWorkbook(t)
+			_, release, err := manager.AcquireHostedReader(t.Context(), key, func() ([]byte, error) { return book, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			switch field {
+			case "workspace":
+				key.WorkspaceID = "other"
+			case "page":
+				key.PageID = "other"
+			case "version":
+				key.Version = 2
+			case "engine":
+				key.EnginePin = "other"
+			case "bytes":
+				book = append(bytes.Clone(book), 0)
+			}
+			writer, closeWriter, err := manager.OpenHostedWriteFromRead(t.Context(), key, func() ([]byte, error) { return book, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeWriter()
+			if launches != 2 || !writer.Alive() {
+				t.Fatalf("mismatched %s inherited the old worker", field)
+			}
+		})
 	}
 }
 

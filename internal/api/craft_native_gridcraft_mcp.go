@@ -342,7 +342,7 @@ func gridCraftMCPResource(uri string) bool {
 	return uri == "gridcraft://workbook" || uri == "gridcraft://commands" || uri == "gridcraft://functions"
 }
 
-func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.Session, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, string) {
+func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedReader, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, string) {
 	const maxResult = 1 << 20
 	switch method {
 	case "initialize", "tools/list", "resources/list":
