@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -20,20 +22,38 @@ import (
 // same HTTP and chat-run entry points with the packaged WASM adapter and reopens
 // the committed XLSX in a cold engine session.
 func TestSheetITRealtimeWithTheRealEngine(t *testing.T) {
-	engine := newRealSheetEngine(t)
+	var budget craftsession.WorkerBudget
+	engine := newRealSheetEngineWithBudget(t, &budget)
 	adapter := NewCraftNativeSheetAgentAdapter(engine)
+
+	const worksheet = "xl/worksheets/sheet1.xml"
+	const rowHeader = `<row r="2" ht="26.25" customHeight="1">`
+	const humanInput = "human line one\nhuman line two"
+	const agentInput = "agent line one\nagent line two"
+	workbook := func(t *testing.T, cells sitCells) []byte {
+		t.Helper()
+		raw := realSheetTestWorkbook(t, cells)
+		xml := strings.Replace(string(sitParts(t, raw)[worksheet]), `<row r="2">`, rowHeader, 1)
+		if !strings.Contains(xml, rowHeader) {
+			t.Fatal("the fixture needs a saved explicit row height")
+		}
+		return workbookEdited(t, raw, "", map[string]string{worksheet: xml})
+	}
 	for _, order := range []string{"agent_first", "human_first"} {
 		t.Run(order, func(t *testing.T) {
-			base := realSheetTestWorkbook(t, sitCells{"B2": "open B2", "B3": "open B3", "B4": "open B4"})
-			submitted := realSheetTestWorkbook(t, sitCells{"B2": "human B2", "B3": "human B3", "B4": "open B4"})
+			base := workbook(t, sitCells{"B2": "open B2", "B3": "open B3", "B4": "open B4"})
+			submitted := workbook(t, sitCells{"B2": humanInput, "B3": "human B3", "B4": "open B4"})
 			s := newSheetITScenarioWithWorkbook(t, base, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
 			s.m.config.AgentApply, s.m.config.AgentInspect = adapter.Apply, adapter.Inspect
 			s.send("Update B3 and B4", true)
 			call := s.agent()
 			generation := s.acquire(call)
 			editor := s.realtimeAdmission()
+			save := func() *httptest.ResponseRecorder {
+				return s.humanSaveWith(editor.SessionToken, editor.Generation, "1", submitted, "real-sheet-human", "", map[string]string{"X-Craft-Touched": `["'L'!B2:B3"]`})
+			}
 			human := func() {
-				w := s.humanSaveWith(editor.SessionToken, editor.Generation, "1", submitted, "real-sheet-human", "", map[string]string{"X-Craft-Touched": `["'L'!B2:B3"]`})
+				w := save()
 				if w.Code != 200 {
 					t.Fatalf("human save: %d %s", w.Code, w.Body)
 				}
@@ -50,7 +70,7 @@ func TestSheetITRealtimeWithTheRealEngine(t *testing.T) {
 			agent := func() {
 				text, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{
 					"generation": generation, "base_version": "1", "request_id": "real-sheet-agent",
-					"commands": sitCommands(sitCmd("range.setValues", map[string]any{"sheet": "L", "range": "B3:B4", "values": [][]string{{"agent B3"}, {"agent B4"}}})),
+					"commands": sitCommands(sitCmd("range.setValues", map[string]any{"sheet": "L", "range": "B3:B4", "values": [][]string{{"agent B3"}, {agentInput}}})),
 				})
 				var receipt struct {
 					ID       string `json:"operation_id"`
@@ -63,6 +83,19 @@ func TestSheetITRealtimeWithTheRealEngine(t *testing.T) {
 			}
 			if order == "agent_first" {
 				agent()
+				hosted := newRealSheetManager(t, &budget, true)
+				snapshot := s.stored(2)
+				key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "other-run", Version: 2, EnginePin: "test"}
+				_, release, err := hosted.OpenHostedWrite(t.Context(), key, func() ([]byte, error) { return snapshot, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				w := save()
+				if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"busy"`) || s.head() != 2 {
+					t.Fatalf("save during a held native writer: %d %s", w.Code, w.Body)
+				}
+				release()
 				human()
 			} else {
 				human()
@@ -71,6 +104,9 @@ func TestSheetITRealtimeWithTheRealEngine(t *testing.T) {
 			read := func(version int64, wanted []any) {
 				t.Helper()
 				stored := s.stored(version)
+				if !bytes.Contains(sitParts(t, stored)[worksheet], []byte(rowHeader)) {
+					t.Fatalf("v%d changed the explicit row height of the multiline input", version)
+				}
 				warm, release, err := engine.Open(t.Context(), stored)
 				if err != nil {
 					t.Fatal(err)
@@ -92,7 +128,7 @@ func TestSheetITRealtimeWithTheRealEngine(t *testing.T) {
 					}
 				}
 			}
-			read(3, []any{"human B2", "agent B3", "agent B4"})
+			read(3, []any{humanInput, "agent B3", agentInput})
 			w := s.undo(editor.SessionToken, editor.Generation, operation)
 			if w.Code != 201 || !strings.Contains(w.Body.String(), `"restored":2`) {
 				t.Fatalf("undo real merge: %d %s", w.Code, w.Body)
@@ -101,12 +137,12 @@ func TestSheetITRealtimeWithTheRealEngine(t *testing.T) {
 			if order == "human_first" {
 				restored = "human B3"
 			}
-			read(4, []any{"human B2", restored, "open B4"})
+			read(4, []any{humanInput, restored, "open B4"})
 
 			// A stale capture can cross the actual workbook's Undo version.
 			// The adapter may rewrite the workbook, so prove the cell inputs
 			// from the cold persisted bytes rather than from warm engine state.
-			stale := realSheetTestWorkbook(t, sitCells{"B2": "open B2", "B3": "open B3", "B4": "open B4", "C2": "human C2"})
+			stale := workbook(t, sitCells{"B2": "open B2", "B3": "open B3", "B4": "open B4", "C2": "human C2"})
 			w = s.humanSaveWith(editor.SessionToken, editor.Generation, "1", stale, "real-sheet-save-after-undo", "", map[string]string{"X-Craft-Touched": `["'L'!C2"]`})
 			var afterUndo craftRealtimeMerged
 			wantedHeadRange := "B2"

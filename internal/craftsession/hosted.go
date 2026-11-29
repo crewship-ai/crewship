@@ -57,7 +57,7 @@ func (m *Manager) ReserveHostedExclusive() (release func(), err error) {
 	if !m.hostedGate.TryLock() {
 		return nil, ErrBusy
 	}
-	// An opposite-mode admission can also drain these workers. Serialize
+	// Admission through another manager can also drain these workers. Serialize
 	// their exit so admission cannot overlook a worker already removed.
 	if b := m.cfg.WorkerBudget; b != nil {
 		b.mu.Lock()

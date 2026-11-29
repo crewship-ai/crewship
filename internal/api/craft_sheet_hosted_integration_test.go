@@ -332,7 +332,7 @@ func TestHostedGridcraftWorkerBudgetReal(t *testing.T) {
 			select {
 			case <-worker.Done():
 			default:
-				t.Error("hosted and legacy worker processes overlapped")
+				t.Error("budgeted worker processes overlapped")
 			}
 		}
 		next, err := launchWorker(ctx, dir, args)
@@ -343,6 +343,9 @@ func TestHostedGridcraftWorkerBudgetReal(t *testing.T) {
 	}
 	legacy := craftsession.NewManager(craftsession.Config{Launch: launch, WorkerBudget: &budget})
 	defer legacy.Close()
+	// A second legacy manager stands in for a retained engine pin.
+	otherLegacy := craftsession.NewManager(craftsession.Config{Launch: launch, WorkerBudget: &budget})
+	defer otherLegacy.Close()
 	hosted := craftsession.NewManager(craftsession.Config{Launch: launch, WorkerBudget: &budget, HostedGridcraft: true, MaxSessions: 1})
 	defer hosted.Close()
 
@@ -374,6 +377,23 @@ func TestHostedGridcraftWorkerBudgetReal(t *testing.T) {
 	}
 	defer releaseOld()
 	logWorkerMemory("legacy")
+	shared, releaseShared, err := legacy.Acquire(ctx, "legacy-chat", loadLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseShared()
+	if shared != old {
+		t.Fatal("two reads of the same key did not share the worker")
+	}
+	for _, manager := range []*craftsession.Manager{legacy, otherLegacy} {
+		if _, release, err := manager.Acquire(ctx, "second-legacy-chat", loadHosted); !errors.Is(err, craftsession.ErrBusy) {
+			if release != nil {
+				release()
+			}
+			t.Fatalf("second legacy document during active work: %v", err)
+		}
+	}
+	releaseShared()
 	if _, release, err := hosted.OpenHostedWrite(ctx, key, loadHosted); !errors.Is(err, craftsession.ErrBusy) {
 		if release != nil {
 			release()
@@ -381,13 +401,31 @@ func TestHostedGridcraftWorkerBudgetReal(t *testing.T) {
 		t.Fatalf("hosted write during active legacy chat: %v", err)
 	}
 	releaseOld()
+	second, releaseSecond, err := legacy.Acquire(ctx, "second-legacy-chat", loadHosted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseSecond()
+	if old.Alive() || !second.Alive() {
+		t.Fatal("same manager did not retire the idle worker before opening the next workbook")
+	}
+	releaseSecond()
+	peer, releasePeer, err := otherLegacy.Acquire(ctx, "retained-pin", loadLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releasePeer()
+	if second.Alive() || !peer.Alive() {
+		t.Fatal("other legacy manager did not evict the idle worker")
+	}
+	releasePeer()
 
 	write, releaseWrite, err := hosted.OpenHostedWrite(ctx, key, loadHosted)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer releaseWrite()
-	if old.Alive() || !write.Alive() {
+	if peer.Alive() || !write.Alive() {
 		t.Fatal("idle legacy worker survived hosted write admission")
 	}
 	if _, release, err := legacy.Acquire(ctx, "legacy-chat", loadLegacy); !errors.Is(err, craftsession.ErrBusy) {

@@ -190,6 +190,10 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     if("code" in problem&&problem.code==="fidelity_loss")throw new NativeSaveError("fidelity_loss")
    }
   }
+  if(response.status===503&&operation==="save"&&applicationId==="gridcraft"&&options.chatId){
+   const problem:unknown=await response.clone().json().catch(()=>null);ready()
+   if(problem&&typeof problem==="object"&&"reason" in problem&&problem.reason==="busy")throw new NativeSaveError("busy")
+  }
   if(response.status===507&&await refusalCode(response)==="storage_headroom")throw new NativeSaveError("storage_headroom")
   if(response.status===413){
    // The server says "quota" for a full version history; any other 413 (the body cap, a proxy in

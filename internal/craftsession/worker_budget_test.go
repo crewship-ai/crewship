@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftengine"
 )
@@ -142,5 +144,91 @@ func TestWorkerBudgetShutdownCancelsOpeningAndRemovesAdmission(t *testing.T) {
 	}
 	if len(budget.managers) != 0 || manager.Len() != 0 {
 		t.Fatal("closing left a budget registration or an opening worker")
+	}
+}
+
+func TestWorkerBudgetKeepsAdmissionAndIdleWorkerExitOrdered(t *testing.T) {
+	var budget WorkerBudget
+	var first *craftengine.Worker
+	launch := fakeLauncher(1 << 20)
+	launchedNext := make(chan struct{})
+	legacy := newMgr(t, func(c *Config) {
+		c.WorkerBudget = &budget
+		c.IdleTTL = time.Hour
+		c.Launch = func(ctx context.Context, dir string, args []string) (*craftengine.Worker, error) {
+			if first != nil {
+				select {
+				case <-first.Done():
+				default:
+					t.Error("new worker launched while the retired worker was still running")
+				}
+				close(launchedNext)
+			}
+			w, err := launch(ctx, dir, args)
+			if first == nil {
+				first = w
+			}
+			return w, err
+		}
+	})
+	old, release, err := legacy.Acquire(t.Context(), "old", doc(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	old.mu.Lock()
+	old.last = time.Now().Add(-2 * time.Hour)
+	old.mu.Unlock()
+
+	// Reserve a new acquisition, then run the idle reaper before it accesses
+	// the session map. That reservation must protect the registered worker.
+	admitted, err := budget.acquire(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admitted()
+	legacy.reapIdle()
+	if legacy.Len() != 1 || !old.Alive() {
+		t.Fatal("reaper retired a worker after admission of a same-manager acquisition")
+	}
+	admitted()
+
+	// Pause the old worker's Close before its process exits. Once the reaper
+	// removes it from the table, new admission must still wait for that exit.
+	closing, allowExit := make(chan struct{}), make(chan struct{})
+	unpause := sync.OnceFunc(func() { close(allowExit) })
+	defer unpause()
+	go old.done.Do(func() {
+		close(closing)
+		<-allowExit
+		_ = old.w.Close()
+		old.onClose()
+	})
+	<-closing
+	go legacy.reapIdle()
+	deadline := time.After(2 * time.Second)
+	for legacy.Len() != 0 {
+		select {
+		case <-deadline:
+			t.Fatal("reaper did not retire the idle entry")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	finished := make(chan error, 1)
+	go func() {
+		_, release, err := legacy.Acquire(t.Context(), "next", doc(""))
+		if release != nil {
+			release()
+		}
+		finished <- err
+	}()
+	select {
+	case <-launchedNext:
+		t.Fatal("launcher did not wait for the old worker exit")
+	case <-time.After(25 * time.Millisecond):
+	}
+	unpause()
+	if err := <-finished; err != nil {
+		t.Fatal(err)
 	}
 }

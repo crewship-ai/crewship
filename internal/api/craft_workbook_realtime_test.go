@@ -420,6 +420,47 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 	}
 }
 
+func TestSheetITRealtimeSaveRetriesAfterWorkerBusy(t *testing.T) {
+	s := newSheetITScenario(t)
+	s.send("Change the status cells", true)
+	call, editor := s.agent(), s.realtimeAdmission()
+	version, refused := s.toolCall(call, "craft_sheet_apply", sitApply(s.acquire(call), "agent-before-busy"))
+	if refused || s.head() != 2 {
+		t.Fatalf("agent write: %s", version)
+	}
+	human := sitInitialL()
+	human["B2"] = "human B2"
+	submitted := sitWorkbook(human, sitInitialOther())
+	original := s.m.config.AgentInspect
+	busyRead := 1
+	reads := 0
+	s.m.config.AgentInspect = func(ctx context.Context, p CraftNativeDocumentProfile, raw []byte, query json.RawMessage) (json.RawMessage, error) {
+		reads++
+		if reads == busyRead {
+			return nil, ErrCraftNativeSheetBusy
+		}
+		return original(ctx, p, raw, query)
+	}
+	save := func() *httptest.ResponseRecorder {
+		return s.humanSaveWith(editor.SessionToken, editor.Generation, "1", submitted, "realtime-worker-busy", "",
+			map[string]string{"X-Craft-Touched": `["'L'!B2"]`})
+	}
+	for _, busyRead = range []int{1, 2} {
+		reads = 0
+		if w := save(); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"busy"`) || s.head() != 2 {
+			t.Fatalf("busy read %d created a version or was not retryable: %d %s", busyRead, w.Code, w.Body)
+		}
+	}
+	busyRead = 0
+	if w := save(); w.Code != http.StatusOK || s.head() != 3 || len(s.opsRows()) != 2 {
+		t.Fatalf("retry did not commit once: %d %s", w.Code, w.Body)
+	}
+	head := s.headSheets(editor.SessionToken)["L"]
+	if head["B2"] != "human B2" {
+		t.Fatal("the retried save did not preserve the human input")
+	}
+}
+
 func TestSheetITRealtimeSaveRetriesCASAgainstBothAgentWrites(t *testing.T) {
 	s := newSheetITScenario(t)
 	s.send("Change the status cells", true)

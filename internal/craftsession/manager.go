@@ -27,7 +27,7 @@ type Launcher func(ctx context.Context, dir string, engineArgs []string) (*craft
 // Config bounds a Manager.
 type Config struct {
 	Launch Launcher
-	// WorkerBudget coordinates worker residency with managers in the other mode.
+	// WorkerBudget limits all participating managers to one resident worker.
 	WorkerBudget *WorkerBudget
 	// HostedGridcraft selects the restricted GridCraft workbook RPC profile.
 	HostedGridcraft bool
@@ -81,7 +81,9 @@ type entry struct {
 
 // NewManager starts the idle reaper.
 func NewManager(cfg Config) *Manager {
-	if cfg.MaxSessions <= 0 {
+	if cfg.WorkerBudget != nil {
+		cfg.MaxSessions = 1
+	} else if cfg.MaxSessions <= 0 {
 		cfg.MaxSessions = 2
 	}
 	if cfg.IdleTTL <= 0 {
@@ -145,6 +147,7 @@ func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, 
 			return nil, nil, err
 		}
 		m.mu.Lock()
+		var evicted *Session
 		e := m.open[key]
 		if e != nil {
 			select {
@@ -154,9 +157,12 @@ func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, 
 					m.mu.Unlock()
 					return e.sess, m.releaser(e), nil
 				}
-				delete(m.open, key) // failed or dead: open again below
-				m.mu.Unlock()
-				continue
+				delete(m.open, key)
+				if m.cfg.WorkerBudget != nil {
+					// A broken session might still be terminating. Publish
+					// the opening entry below before waiting for its exit.
+					evicted = e.sess
+				}
 			default:
 				// somebody else is opening it: wait, then re-check
 				m.mu.Unlock()
@@ -168,7 +174,6 @@ func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, 
 				}
 			}
 		}
-		var evicted *Session
 		if len(m.open) >= m.cfg.MaxSessions {
 			evicted = m.evictOneLocked()
 			if evicted == nil {
@@ -360,36 +365,43 @@ func (m *Manager) reap() {
 		case <-m.stop:
 			return
 		case <-tick.C:
-			if m.cfg.HostedGridcraft && !m.hostedGate.TryRLock() {
-				continue
-			}
-			if b := m.cfg.WorkerBudget; b != nil {
-				b.mu.Lock()
-			}
-			m.mu.Lock()
-			var idle []*Session
-			for k, e := range m.open {
-				select {
-				case <-e.ready:
-				default:
-					continue
-				}
-				if e.err == nil && e.sess != nil && (!e.sess.Alive() || (e.refs == 0 && time.Since(e.sess.LastUsed()) > m.cfg.IdleTTL)) {
-					idle = append(idle, e.sess)
-					delete(m.open, k)
-				}
-			}
-			m.mu.Unlock()
-			for _, s := range idle {
-				s.Close()
-			}
-			if b := m.cfg.WorkerBudget; b != nil {
-				b.mu.Unlock()
-			}
-			if m.cfg.HostedGridcraft {
-				m.hostedGate.RUnlock()
-			}
+			m.reapIdle()
 		}
+	}
+}
+
+func (m *Manager) reapIdle() {
+	if m.cfg.HostedGridcraft {
+		if !m.hostedGate.TryRLock() {
+			return
+		}
+		defer m.hostedGate.RUnlock()
+	}
+	if b := m.cfg.WorkerBudget; b != nil {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		// A caller may have reserved the worker and not yet entered
+		// m.acquire. Keep the entry visible until that reservation ends.
+		if b.managers[m] > 0 {
+			return
+		}
+	}
+	m.mu.Lock()
+	var idle []*Session
+	for k, e := range m.open {
+		select {
+		case <-e.ready:
+		default:
+			continue
+		}
+		if e.err == nil && e.sess != nil && (!e.sess.Alive() || (e.refs == 0 && time.Since(e.sess.LastUsed()) > m.cfg.IdleTTL)) {
+			idle = append(idle, e.sess)
+			delete(m.open, k)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range idle {
+		s.Close()
 	}
 }
 

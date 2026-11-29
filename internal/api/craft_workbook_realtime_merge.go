@@ -195,14 +195,25 @@ func craftRealtimeOps(cells []craftRealtimeCell) json.RawMessage {
 	return raw
 }
 
+type craftRealtimeReplayKey struct{}
+
+// CraftNativeSheetRealtimeSave identifies the interactive save path, which
+// returns worker contention to the editor so it can retry the same capture.
+func CraftNativeSheetRealtimeSave(ctx context.Context) bool {
+	return ctx.Value(craftRealtimeReplayKey{}) == true
+}
+
 func craftRealtimeReplay(ctx context.Context, agents *craftNativeAgentManager, p CraftNativeDocumentProfile, head, submitted []byte, cells []craftRealtimeCell) ([]byte, error) {
 	if len(cells) == 0 {
 		return head, nil
 	}
-	ctx = craftNativeUndoContext(ctx)
+	ctx = context.WithValue(craftNativeUndoContext(ctx), craftRealtimeReplayKey{}, true)
 	ops := craftRealtimeOps(cells)
-	before, ok := craftUndoReadValues(ctx, agents.config.AgentInspect, p, submitted, ops, true)
-	if !ok {
+	before, err := craftUndoInspectValues(ctx, agents.config.AgentInspect, p, submitted, ops, true)
+	if err != nil {
+		if errors.Is(err, ErrCraftNativeSheetBusy) {
+			return nil, err
+		}
 		return nil, errCraftRealtimeUnproved
 	}
 	commands := make([]json.RawMessage, 0, len(cells))
@@ -238,8 +249,11 @@ func craftRealtimeReplay(ctx context.Context, agents *craftNativeAgentManager, p
 	if lost := craftWorkbookPartsLost(ctx, head, candidate, edits); lost != nil {
 		return nil, &craftsession.FidelityLossError{Parts: lost}
 	}
-	after, ok := craftUndoReadValues(ctx, agents.config.AgentInspect, p, candidate, ops, true)
-	if !ok {
+	after, err := craftUndoInspectValues(ctx, agents.config.AgentInspect, p, candidate, ops, true)
+	if err != nil {
+		if errors.Is(err, ErrCraftNativeSheetBusy) {
+			return nil, err
+		}
 		return nil, errCraftRealtimeUnproved
 	}
 	for i := range cells {

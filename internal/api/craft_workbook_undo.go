@@ -271,9 +271,14 @@ func craftUndoA1(col, row int) string {
 // refuses ranges with held values because typing their formulas cannot put
 // back the value saved by Excel. Comparing versions can still read them.
 func craftUndoReadValues(ctx context.Context, inspect CraftNativeAgentInspect, p CraftNativeDocumentProfile, raw []byte, ops json.RawMessage, forRestore bool) ([][][]any, bool) {
+	out, err := craftUndoInspectValues(ctx, inspect, p, raw, ops, forRestore)
+	return out, err == nil
+}
+
+func craftUndoInspectValues(ctx context.Context, inspect CraftNativeAgentInspect, p CraftNativeDocumentProfile, raw []byte, ops json.RawMessage, forRestore bool) ([][][]any, error) {
 	reads, ok := craftUndoReads(ops)
 	if !ok || inspect == nil {
-		return nil, false
+		return nil, errCraftNativeAgentUndoUnavailable
 	}
 	out := make([][][]any, len(reads))
 	for i, rd := range reads {
@@ -285,12 +290,15 @@ func craftUndoReadValues(ctx context.Context, inspect CraftNativeAgentInspect, p
 				HeldValues []string `json:"heldValues"`
 			} `json:"result"`
 		}
-		if err != nil || json.Unmarshal(answer, &view) != nil || forRestore && len(view.Result.HeldValues) > 0 {
-			return nil, false
+		if err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(answer, &view) != nil || forRestore && len(view.Result.HeldValues) > 0 {
+			return nil, errCraftNativeAgentUndoUnavailable
 		}
 		out[i] = view.Result.Values
 	}
-	return out, true
+	return out, nil
 }
 
 func craftUndoCapture(ctx context.Context, inspect CraftNativeAgentInspect, p CraftNativeDocumentProfile, raw []byte, ops json.RawMessage) (json.RawMessage, bool) {

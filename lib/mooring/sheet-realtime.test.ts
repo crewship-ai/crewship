@@ -5,7 +5,7 @@ import contract from "../../testdata/craft/sheet-realtime-contract.json"
 import { createNativeDocumentClient } from "./native-document-client"
 import { readMergedSheetSave, readSheetPresence, readSheetRealtimeAuthority, type SheetRange } from "./sheet-realtime"
 import type { NativeDraft, NativeRecovery } from "./native-draft"
-import { createSingleEditorSave, type NativeSaveRequest } from "./single-editor-save"
+import { createSingleEditorSave, NativeSaveError, type NativeSaveRequest } from "./single-editor-save"
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto))
 afterEach(() => vi.unstubAllGlobals())
@@ -91,6 +91,22 @@ it("opens the server contract's chat admission and proves the matching lease", a
   }
 })
 
+it("classifies only the realtime worker's explicit 503 as safe to retry", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(contract.session))
+    .mockResolvedValueOnce(Response.json({ reason: "busy" }, { status: 503 }))
+    .mockResolvedValueOnce(new Response("Unavailable", { status: 503 }))
+  const receipt = contract.merged.receipt
+  const client = createNativeDocumentClient({ workspaceId: receipt.workspaceId, pageId: receipt.pageId, chatId: "chat-1", fetch })
+  const signal = new AbortController().signal
+  const request = { ...submitted, ...receipt, attemptId: contract.merged.submitted.attempt_id }
+  try {
+    await client.open(signal)
+    await expect(client.save(request, signal)).rejects.toMatchObject({ reason: "busy" })
+    await expect(client.save(request, signal)).rejects.toThrow("native_snapshot_unconfirmed")
+  } finally { client.close() }
+})
+
 it.each([contract.merged, contract.merged_unchanged])("accepts the canonical merge contract for $submitted.attempt_id", async value => {
   const { receipt, submitted: attempt } = value
   const request: NativeSaveRequest = {
@@ -116,24 +132,27 @@ it("uses the shared presence snapshot, start and end messages", () => {
 
 const overlap = [{ sheet: "Other", a1: "B2:B258" }]
 
-function saveRig(transport: Parameters<typeof createSingleEditorSave>[0]["transport"]) {
+function saveRig(transport: Parameters<typeof createSingleEditorSave>[0]["transport"], idleMs = 30_000) {
   let revision = 4
   let bytes = submitted.bytes
   const onReceipt = vi.fn()
+  const onState = vi.fn()
   const onConflict = vi.fn()
   const adoptMerged = vi.fn(async () => ({ nativeState: "doc:5", dirty: false }))
   const persist = vi.fn(async () => {})
+  const discard = vi.fn()
+  const snapshot = vi.fn(async () => ({ bytes, editorRevision: `doc:${revision}`, nativeState: `doc:${revision}`, captureId: `capture-${revision}` }))
   const confirm = vi.fn(async () => {})
   const archiveConflict = vi.fn(async (draft: NativeDraft, ranges: SheetRange[]): Promise<NativeRecovery> =>
     ({ draft, overlap: ranges, actions: ["compare", "copy"] }))
   const controller = createSingleEditorSave({
-    ...submitted, idleMs: 30_000,
+    ...submitted, idleMs,
     journal: { persist, confirm, archiveConflict, async recovery() { return [] }, onRetire() { return () => {} }, async close() {}, async revokeRead() {}, async discardRecovered() {} },
-    engine: { async snapshot() { return { bytes, editorRevision: `doc:${revision}`, nativeState: `doc:${revision}`, captureId: `capture-${revision}` } } },
-    transport, adoptMerged, onReceipt, onConflict, onState() {},
+    engine: { snapshot },
+    transport, adoptMerged, onReceipt, onConflict, onDiscardCapture: discard, onState,
   })
   return {
-    controller, adoptMerged, onReceipt, onConflict, persist, confirm, archiveConflict,
+    controller, adoptMerged, onReceipt, onState, onConflict, persist, confirm, archiveConflict, discard, snapshot,
     edit() { revision++; bytes = Uint8Array.of(80, 75, 3, 4, revision); controller.edited(`doc:${revision}`) },
   }
 }
@@ -163,6 +182,88 @@ it("reconciles the original plain realtime no-op after a lost reply, then publis
     expect(save.mock.calls[1][0]).toMatchObject({ baseVersion: "1", editorRevision: "doc:5" })
     expect(r.controller.currentBase()).toBe("2")
   } finally { await r.controller.close() }
+})
+
+it("automatically retries explicit worker contention with one capture and one attempt", async () => {
+  const reconcile = vi.fn()
+  let busy = true
+  const save = vi.fn(async (request: NativeSaveRequest) => {
+    if (busy) throw new NativeSaveError("busy")
+    return merged(request)
+  })
+  const r = saveRig({ save, reconcile })
+  try {
+    const saving = r.controller.catchUp("3")
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
+    expect(r.discard).not.toHaveBeenCalled()
+    r.edit()
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(5), { timeout: 7_000 })
+    expect(r.snapshot).toHaveBeenCalledOnce()
+    expect(r.persist).toHaveBeenCalledOnce()
+    expect(r.discard).not.toHaveBeenCalled()
+    busy = false
+    await expect(saving).resolves.toBe(true)
+    expect(save).toHaveBeenCalledTimes(6)
+    const original = save.mock.calls[0][0]
+    expect(original.attemptId).toBeTruthy()
+    for (const [request] of save.mock.calls) expect(request).toBe(original)
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(r.adoptMerged).toHaveBeenCalledWith(expect.any(Object), "capture-4")
+    expect(r.confirm).toHaveBeenCalledOnce()
+    expect(r.discard).toHaveBeenCalledOnce()
+    expect(r.controller.currentBase()).toBe("3")
+  } finally { await r.controller.close() }
+})
+
+it("persists and releases a newer local draft while the original save keeps retrying", async () => {
+  const reconcile = vi.fn()
+  const save = vi.fn(async (_: NativeSaveRequest) => { throw new NativeSaveError("busy") })
+  const r = saveRig({ save, reconcile }, 20)
+  const saving = r.controller.catchUp("3")
+  try {
+    await vi.waitFor(() => expect(save).toHaveBeenCalled())
+    r.edit()
+    await vi.waitFor(() => expect(r.discard).toHaveBeenCalledWith("capture-5"))
+    expect(r.discard).not.toHaveBeenCalledWith("capture-4")
+    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5", bytes: Uint8Array.of(80, 75, 3, 4, 5) }))
+    await vi.waitFor(() => expect(save.mock.calls.length).toBeGreaterThan(1))
+    for (const [request] of save.mock.calls) expect(request).toBe(save.mock.calls[0][0])
+    expect(r.snapshot).toHaveBeenCalledTimes(2)
+    expect(r.confirm).not.toHaveBeenCalled()
+    expect(reconcile).not.toHaveBeenCalled()
+  } finally {
+    await r.controller.close()
+    await expect(saving).resolves.toBe(false)
+  }
+})
+
+it("stops after the busy retry limit and lets a person save the draft again", async () => {
+  let busy = true
+  const save = vi.fn(async (request: NativeSaveRequest) => {
+    if (busy) throw new NativeSaveError("busy")
+    return merged(request)
+  })
+  const r = saveRig({ save })
+  vi.useFakeTimers()
+  try {
+    const saving = r.controller.catchUp("3")
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(12_000)
+    await expect(saving).resolves.toBe(false)
+    expect(save).toHaveBeenCalledTimes(9)
+    expect(r.snapshot).toHaveBeenCalledOnce()
+    expect(r.onState).toHaveBeenLastCalledWith({ phase: "draft", dirty: true, reason: "busy" })
+    expect(r.confirm).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(save).toHaveBeenCalledTimes(9)
+    busy = false
+    await r.controller.save("manual")
+    expect(save).toHaveBeenCalledTimes(10)
+    expect(r.controller.currentBase()).toBe("3")
+  } finally {
+    vi.useRealTimers()
+    await r.controller.close()
+  }
 })
 
 it.each(["save", "proactive"] as const)("keeps the captured overlap before adopting in the %s path", async mode => {

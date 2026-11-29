@@ -2,8 +2,8 @@ package craftsession
 
 import "sync"
 
-// WorkerBudget prevents hosted and legacy workers from spending memory at the
-// same time. Managers sharing the budget retain their own per-mode limits.
+// WorkerBudget allows one resident workbook worker across all its managers.
+// Multiple callers may share that manager's one session for the same document.
 // Its zero value is ready to use.
 type WorkerBudget struct {
 	mu       sync.Mutex
@@ -17,14 +17,14 @@ func (b *WorkerBudget) acquire(m *Manager) (func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for peer, active := range b.managers {
-		if peer.cfg.HostedGridcraft != m.cfg.HostedGridcraft && active > 0 {
+		if peer != m && active > 0 {
 			return nil, ErrBusy
 		}
 	}
 	// Keep admission locked until the operating system confirms worker exit.
-	// All opposite-mode entries are idle because no caller holds admission.
+	// All other managers are idle because no caller holds their admission.
 	for peer := range b.managers {
-		if peer.cfg.HostedGridcraft != m.cfg.HostedGridcraft {
+		if peer != m {
 			peer.closeIdle()
 		}
 	}

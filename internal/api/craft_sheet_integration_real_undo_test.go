@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -25,6 +26,9 @@ type undoTestEngine struct{ manager *craftsession.Manager }
 
 func (e undoTestEngine) Open(ctx context.Context, base []byte) (CraftNativeSheetSession, func(), error) {
 	session, release, err := e.manager.Acquire(ctx, sheetKey(base), func() ([]byte, error) { return base, nil })
+	if errors.Is(err, craftsession.ErrBusy) {
+		return nil, nil, ErrCraftNativeSheetBusy
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,18 +145,30 @@ func seedLegacyUndo(t *testing.T, s *sitScenario, candidate []byte, commands, in
 
 func newRealSheetEngine(t *testing.T) undoTestEngine {
 	t.Helper()
+	return newRealSheetEngineWithBudget(t, nil)
+}
+
+func newRealSheetEngineWithBudget(t *testing.T, budget *craftsession.WorkerBudget) undoTestEngine {
+	t.Helper()
+	return undoTestEngine{manager: newRealSheetManager(t, budget, false)}
+}
+
+func newRealSheetManager(t *testing.T, budget *craftsession.WorkerBudget, hosted bool) *craftsession.Manager {
+	t.Helper()
 	enginePath := os.Getenv("GRIDCRAFT_ENGINE_WASM")
 	module, err := os.ReadFile(enginePath)
 	if err != nil {
 		t.Fatalf("real GridCraft module at GRIDCRAFT_ENGINE_WASM: %v", err)
 	}
 	sum := sha256.Sum256(module)
-	engine := undoTestEngine{manager: craftsession.NewManager(craftsession.Config{
-		Launch:      craftsession.ExecLauncher("gridcraft", enginePath, hex.EncodeToString(sum[:]), 4096),
-		InputPolicy: craftsession.InputPolicy(CraftNativeAgentInputPolicy(false)),
-	})}
-	t.Cleanup(engine.manager.Close)
-	return engine
+	manager := craftsession.NewManager(craftsession.Config{
+		Launch:          craftsession.ExecLauncher("gridcraft", enginePath, hex.EncodeToString(sum[:]), 4096),
+		InputPolicy:     craftsession.InputPolicy(CraftNativeAgentInputPolicy(false)),
+		WorkerBudget:    budget,
+		HostedGridcraft: hosted,
+	})
+	t.Cleanup(manager.Close)
+	return manager
 }
 
 func TestSheetITUndoWithTheRealEngine(t *testing.T) {

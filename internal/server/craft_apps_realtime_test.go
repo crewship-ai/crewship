@@ -28,6 +28,14 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if !craftRealtimeChatSheetPin(clear) {
 		t.Fatal("the hosted clear_range pair should be admitted")
 	}
+	preserveLayout := clear
+	preserveLayout.Engine.SHA256 = "f9ea68f06449df22320a7ac50d4075460c92edb20b2f2b580b30276ae250ba7b"
+	preserveLayout.Editor.Digest = "9060520af05786a4f8795cc593765be3b698d3813075d86f7a5ade411cc9c011"
+	if !craftRealtimeChatSheetPin(preserveLayout) {
+		t.Fatal("the verified layout-preserving GridCraft pair should be admitted")
+	}
+	layoutEngine, layoutEditor := preserveLayout, preserveLayout
+	layoutEngine.Editor, layoutEditor.Engine = clear.Editor, clear.Engine
 	clearEngine, clearEditor := clear, clear
 	clearEngine.Editor, clearEditor.Engine = hosted.Editor, hosted.Engine
 	pilotEngine, hostedEngine := pilot, hosted
@@ -38,14 +46,16 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	previous.Engine, previous.Editor = otherEngine.Engine, otherEditor.Editor
 	native.DocumentFormat = ""
 	for name, component := range map[string]craftassets.Component{
-		"previous engine with current editor": otherEngine,
-		"current engine with previous editor": otherEditor,
-		"previous pair serves preview only":   previous,
-		"native document format":              native,
-		"pilot engine with hosted editor":     pilotEngine,
-		"hosted engine with pilot editor":     hostedEngine,
-		"clear engine with previous editor":   clearEngine,
-		"previous engine with clear editor":   clearEditor,
+		"previous engine with current editor":        otherEngine,
+		"current engine with previous editor":        otherEditor,
+		"previous pair serves preview only":          previous,
+		"native document format":                     native,
+		"pilot engine with hosted editor":            pilotEngine,
+		"hosted engine with pilot editor":            hostedEngine,
+		"clear engine with previous editor":          clearEngine,
+		"previous engine with clear editor":          clearEditor,
+		"layout-preserving engine with clear editor": layoutEngine,
+		"clear engine with layout-preserving editor": layoutEditor,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if craftRealtimeChatSheetPin(component) {

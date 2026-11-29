@@ -34,7 +34,7 @@ func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craft
 func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
 	engine := profile.CLISHA256
 	if profile.Application != "gridcraft" || !profile.Workbook ||
-		(engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256) {
+		(engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256 && engine != hostedGridCraftPreserveLayoutEngineSHA256) {
 		return nil
 	}
 	return s.managerMode(profile, true)
@@ -50,10 +50,8 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 	// path; an installed package carries it as verified bytes, written once to
 	// a private file for the workers (as the import does).
 	key := profile.CLISHA256
-	maxSessions := sheetSessionLimit
 	if hosted {
 		key = "hosted:" + key
-		maxSessions = 1 // experimental use, separate from legacy editor work
 	}
 	if s.managers == nil {
 		s.managers = map[string]*craftsession.Manager{}
@@ -83,11 +81,7 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 	}
 	m := craftsession.NewManager(craftsession.Config{
 		Launch: craftsession.ExecLauncher("gridcraft", path, profile.CLISHA256, 4096),
-		// A large workbook holds about 2.3 GiB while open (1.8 GiB more while it
-		// serialises) and the server has no cap on resident memory: two sessions
-		// at once. A running operation is never evicted; a third Sheet is told
-		// the engine is busy.
-		MaxSessions:     maxSessions,
+		// Share one worker across the hosted and legacy paths and all pins.
 		HostedGridcraft: hosted,
 		WorkerBudget:    &s.budget,
 		// Formulas stay off until the owner enables them: the policy is the
@@ -144,16 +138,18 @@ func contentKey(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// sheetSessionLimit is how many Sheets the engine keeps open at once.
-const sheetSessionLimit = 2
-
 func (e sheetEngine) Open(ctx context.Context, base []byte) (goapi.CraftNativeSheetSession, func(), error) {
 	var (
 		s       *craftsession.Session
 		release func()
 	)
-	// Every slot held by other Sheets: wait in turn rather than fail at once.
-	err := waitForSlot(ctx, sheetSlotWait, 250*time.Millisecond, func(err error) bool { return errors.Is(err, craftsession.ErrBusy) }, func() (err error) {
+	// Agent operations can wait. Interactive saves retry before their
+	// transport deadline with the same capture rather than reconciling.
+	wait := sheetSlotWait
+	if goapi.CraftNativeSheetRealtimeSave(ctx) {
+		wait = 0
+	}
+	err := waitForSlot(ctx, wait, 250*time.Millisecond, func(err error) bool { return errors.Is(err, craftsession.ErrBusy) }, func() (err error) {
 		s, release, err = e.m.Acquire(ctx, contentKey(base), func() ([]byte, error) { return base, nil })
 		return err
 	})
