@@ -19,6 +19,14 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
+			switch r.URL.Path {
+			case "/api/v1/inbox":
+				fmt.Fprintf(w, `{"rows":[{"id":"item-1","workspace_id":%q,"kind":"message","source_id":"mention_chat-1_user","target_user_id":"user","payload":{"subkind":"mention","conversation_id":"chat-1"}}]}`, covWorkspaceIDCli1)
+				return
+			case "/api/v1/conversations/chat-1":
+				fmt.Fprint(w, `{"id":"chat-1"}`)
+				return
+			}
 			var input struct {
 				Key     string
 				Version int
@@ -45,7 +53,7 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 		if len(rows) != 21 || err == nil {
 			t.Fatalf("got %d rows, err %v", len(rows), err)
 		}
-		expected, count := []string{"EXISTING custom id-1", "CREATED run_needs_input id-1", "FAILED digest", "PLANNED dm"}, 4
+		expected, count := []string{"EXISTING custom id-1", "CREATED run_needs_input id-1", "FAILED digest", "PLANNED dm", "EXISTING mention item-1", "MISSING agent_request_result"}, 3
 		if absent {
 			expected = []string{"MISSING digest", "PLANNED dm"}
 			count = 17

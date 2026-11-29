@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -22,9 +23,7 @@ func seedDatasetInboxScenarios(ctx context.Context, client *cli.Client, out io.W
 		result := seedDatasetInboxScenario(client, key)
 		results = append(results, result)
 	}
-	for _, key := range []string{"mention", "agent_request_result"} {
-		results = append(results, datasetStepResult{Step: key, Status: "MISSING", Detail: "Inbox projection has not been verified"})
-	}
+	results = append(results, seedDatasetInboxProjections(client)...)
 	for _, key := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
 		results = append(results, datasetStepResult{Step: key, Status: "PLANNED"})
 	}
@@ -84,3 +83,98 @@ func seedDatasetInboxScenario(client *cli.Client, key string) datasetStepResult 
 	result.Status = body.Status
 	return result
 }
+
+// Only report personal projections whose source still opens for this caller.
+func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
+	rows := []datasetStepResult{{Step: "mention", Status: "MISSING"}, {Step: "agent_request_result", Status: "MISSING"}}
+	cursor := ""
+	seen := map[string]bool{}
+	for {
+		resp, err := client.Get("/api/v1/inbox?kind=message&state=all&limit=100&cursor=" + url.QueryEscape(cursor))
+		var page struct {
+			Rows []struct {
+				ID        string
+				Kind      string
+				Workspace string `json:"workspace_id"`
+				Recipient string `json:"target_user_id"`
+				Role      string `json:"target_role"`
+				Source    string `json:"source_id"`
+				Payload   struct {
+					Subkind      string
+					Conversation string `json:"conversation_id"`
+					Page         string `json:"page_id"`
+				}
+			}
+			More bool   `json:"has_more"`
+			Next string `json:"next_cursor"`
+		}
+		if err == nil {
+			err = cli.CheckError(resp)
+		}
+		if err == nil {
+			err = cli.ReadJSON(resp, &page)
+		}
+		if err != nil {
+			break
+		}
+		for _, item := range page.Rows {
+			if item.Workspace != client.GetWorkspaceID() || item.Kind != "message" || item.Role != "" || item.Recipient == "" || !demoInboxResourceID.MatchString(item.ID) {
+				continue
+			}
+			var index int
+			var source, path string
+			switch item.Payload.Subkind {
+			case "mention":
+				source = item.Payload.Conversation
+				if item.Source != "mention_"+source+"_"+item.Recipient {
+					continue
+				}
+				path = "/api/v1/conversations/" + source
+			case "agent_request_result":
+				index = 1
+				source = item.Payload.Page
+				if item.Source != "document-result:"+source {
+					continue
+				}
+				path = "/api/v1/pages/@" + source
+			default:
+				continue
+			}
+			if rows[index].Status == "EXISTING" || !demoInboxSourceID.MatchString(source) {
+				continue
+			}
+			target, err := client.Get(path)
+			if err != nil {
+				rows[index].Status = "FAILED"
+				continue
+			}
+			if err := cli.CheckError(target); err != nil {
+				if target.StatusCode != http.StatusNotFound {
+					rows[index].Status = "FAILED"
+				}
+				continue
+			}
+			var resource struct{ ID string }
+			if err := cli.ReadJSON(target, &resource); err == nil && resource.ID == source {
+				rows[index].Status, rows[index].ID = "EXISTING", item.ID
+			}
+		}
+		if !page.More || rows[0].ID != "" && rows[1].ID != "" {
+			return rows
+		}
+		if page.Next == "" || seen[page.Next] {
+			break
+		}
+		cursor = page.Next
+		seen[cursor] = true
+	}
+	for i := range rows {
+		if rows[i].Status != "EXISTING" {
+			rows[i].Status = "FAILED"
+			rows[i].Detail = "Could not verify personal inbox projections"
+		}
+	}
+	return rows
+}
+
+var demoInboxSourceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
