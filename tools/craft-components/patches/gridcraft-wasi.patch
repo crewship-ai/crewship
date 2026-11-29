@@ -9366,7 +9366,7 @@ index d2f1f0bf..56a391c1 100644
          // In Solver Options, Escape (or closing the window) cancels the options only.
          if in_solver_options(&d) {
 diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
-index 00ebf6ce..6664cdb3 100644
+index 00ebf6ce..af0eb5da 100644
 --- a/crates/ui-egui/src/formula_bar.rs
 +++ b/crates/ui-egui/src/formula_bar.rs
 @@ -123,7 +123,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
@@ -9453,6 +9453,83 @@ index 00ebf6ce..6664cdb3 100644
      let EditorKeyOutcome { action, arrow, cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
      // The text widget.
      let refs = formula_refs(&ed.text);
+@@ -535,13 +562,36 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+         ed.keep_selection = true;
+     }
+     let synced = mine && !dialog_open && (ed.request_focus || ed.sync_caret);
++    if synced {
++        // The first frame of this widget may already contain typing or Enter.
++        // Install its focus and cursor before TextEdit reads the queued events.
++        if ed.request_focus {
++            ui.memory_mut(|memory| memory.request_focus(id));
++        }
++        // A dismissed dialog restores the selection. AutoSum selects its proposed range.
++        let range = if let Some(from) = ed.select_from.take() {
++            ed.anchor = from;
++            egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(ed.caret))
++        } else if ed.keep_selection && !ed.sync_caret {
++            egui::text::CCursorRange::two(egui::text::CCursor::new(ed.anchor), egui::text::CCursor::new(ed.caret))
++        } else {
++            ed.anchor = ed.caret;
++            egui::text::CCursorRange::one(egui::text::CCursor::new(ed.caret))
++        };
++        ed.request_focus = false;
++        ed.sync_caret = false;
++        ed.keep_selection = false;
++        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
++        state.cursor.set_char_range(Some(range));
++        state.store(ui.ctx(), id);
++    }
+     let edit = if multiline || ed.text.contains('\n') { TextEdit::multiline(&mut ed.text) } else { TextEdit::singleline(&mut ed.text) };
+     let edit = edit.interactive(!dialog_open);
+     let caret_index = ed.caret;
+     // The in-cell editor grows with its text and never scrolls, so the field keeps its whole width
+     // for the text (a scroll area would take the bar's width off it and wrap the text narrower
+     // than the cell does). The formula bar shows its lines and scrolls past them.
+-    let mut output = if on_sheet {
++    let output = if on_sheet {
+         show_edit(edit, ui, id, font, width, &mut layouter)
+     } else {
+         egui::ScrollArea::vertical()
+@@ -563,36 +613,13 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+     // Both editors are text inputs without a visible label next to them: name the one being shown.
+     let accessible_name = (if on_sheet { app.ui.language.tr("Cell Editor") } else { app.ui.language.tr("Formula Bar") }).to_string();
+     let resp = output.response.response.clone().accessible_name(accessible_name);
+-    if synced {
+-        if ed.request_focus {
+-            resp.request_focus();
+-        }
+-        ed.request_focus = false;
+-        // Closing a dialog that changed nothing (Cancel) gives the selection back as it was, and
+-        // AutoSum's proposed range comes selected (`select_from`).
+-        let range = if let Some(from) = ed.select_from.take() {
+-            ed.anchor = from;
+-            egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(ed.caret))
+-        } else if ed.keep_selection && !ed.sync_caret {
+-            egui::text::CCursorRange::two(egui::text::CCursor::new(ed.anchor), egui::text::CCursor::new(ed.caret))
+-        } else {
+-            ed.anchor = ed.caret;
+-            egui::text::CCursorRange::one(egui::text::CCursor::new(ed.caret))
+-        };
+-        ed.sync_caret = false;
+-        ed.keep_selection = false;
+-        output.state.cursor.set_char_range(Some(range));
+-        output.state.store(ui.ctx(), id);
+-    } else if resp.clicked() || resp.gained_focus() {
++    if !synced && (resp.clicked() || resp.gained_focus()) {
+         // Clicking into the other editor moves editing there.
+         ed.from_formula_bar = id == egui::Id::unique("gridcraft.formula_bar");
+         ed.enter_mode = false;
+         app.session.mode = gridcraft_engine::Mode::Edit;
+     }
+-    if !synced
+-        && !dialog_open
+-        && let Some(r) = output.cursor_range
+-    {
++    if !dialog_open && let Some(r) = output.cursor_range {
+         ed.caret = r.primary.index.into();
+         ed.anchor = r.secondary.index.into();
+     }
 @@ -648,6 +675,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
              app.commit_edit(dr, dc, array, fill);
          }
@@ -10792,10 +10869,10 @@ index 56bfc1b7..cb19ac76 100644
 +    assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "F9");
 +}
 diff --git a/crates/ui-egui/tests/it/interaction.rs b/crates/ui-egui/tests/it/interaction.rs
-index 20f251f9..175c43a3 100644
+index 20f251f9..986e4e17 100644
 --- a/crates/ui-egui/tests/it/interaction.rs
 +++ b/crates/ui-egui/tests/it/interaction.rs
-@@ -1812,3 +1812,325 @@ fn header_footer_dialog_opens_on_the_saved_header_and_footer() {
+@@ -1812,3 +1812,339 @@ fn header_footer_dialog_opens_on_the_saved_header_and_footer() {
      let pr = &h.state().session.active().unwrap().wb.active().unwrap().print;
      assert_eq!((pr.header.as_str(), pr.footer.as_str()), ("&CNew", "&CConfidential"));
  }
@@ -10915,6 +10992,20 @@ index 20f251f9..175c43a3 100644
 +    more(&mut h, 173.0);
 +    assert!(h.query_by_label("Open…").is_some(), "managed popup really opened");
 +    assert!(h.query_by_label("New Workbook").is_none());
++}
++
++#[test]
++fn a_new_cell_editor_takes_pending_text_before_the_first_enter() {
++    let mut h = harness(blank());
++    name_box_go_to(&mut h, "E1");
++    h.state_mut().begin_edit(Some("1234".into()), false);
++    h.input_mut().events.extend([
++        Event::Text("5".into()),
++        Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
++        Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
++    ]);
++    h.run_steps(2);
++    assert_eq!(value(&h, "E1"), Value::Number(12345.0));
 +}
 +
 +#[test]
