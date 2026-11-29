@@ -1,0 +1,615 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"filippo.io/age"
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/automation"
+	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/cli"
+)
+
+// Do not propagate response bodies, request URLs or transport errors. Some
+// operations carry one-time credentials in either the path or response body.
+type opsHTTPError int
+
+func (e opsHTTPError) Error() string { return fmt.Sprintf("server returned HTTP %d", e) }
+func opsRequest(c *cli.Client, method, path string, body, out any) error {
+	r, e := c.Do(method, path, body)
+	if e != nil {
+		return errors.New("request could not be delivered")
+	}
+	if r.StatusCode < 200 || r.StatusCode >= 300 {
+		r.Body.Close()
+		return opsHTTPError(r.StatusCode)
+	}
+	if out == nil {
+		return r.Body.Close()
+	}
+	if e = cli.ReadJSON(r, out); e != nil {
+		return errors.New("invalid API response")
+	}
+	return nil
+}
+
+func opsIdentity(dir string) (*age.X25519Identity, error) {
+	path := filepath.Join(dir, "backup.agekey")
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return nil, e
+	}
+	f, e := openNoFollow(path)
+	if errors.Is(e, os.ErrNotExist) {
+		id, e := age.GenerateX25519Identity()
+		if e != nil {
+			return nil, e
+		}
+		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			return nil, e
+		}
+		_, e = io.WriteString(f, id.String()+"\n")
+		ce := f.Close()
+		if e != nil || ce != nil {
+			return nil, errors.New("could not save recovery key")
+		}
+		return id, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || !authFilePermOK(f, st) {
+		return nil, errors.New("unsafe recovery key permissions")
+	}
+	raw, e := io.ReadAll(io.LimitReader(f, 256))
+	if e != nil {
+		return nil, e
+	}
+	return age.ParseX25519Identity(strings.TrimSpace(string(raw)))
+}
+
+type opsDataset struct {
+	ctx                 context.Context
+	c                   *cli.Client
+	ws, crew, root, dir string
+	identity            *age.X25519Identity
+}
+
+func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]datasetStepResult, error) {
+	c := client.WithContext(ctx)
+	c.Verbose = false
+	ws, e := c.ResolveWorkspaceIDStrict(ctx)
+	if e != nil || ws == "" {
+		return nil, errors.New("cannot resolve operations workspace")
+	}
+	crew, e := resolveCrewID(c, seeddata.BoardCrew)
+	if e != nil {
+		return nil, errors.New("cannot resolve demo crew")
+	}
+	var actual struct{ Name, Slug, Description string }
+	if e = opsRequest(c, "GET", "/api/v1/crews/"+url.PathEscape(crew), nil, &actual); e != nil {
+		return nil, e
+	}
+	own := false
+	for _, def := range seeddata.Crews {
+		if def.Slug == seeddata.BoardCrew {
+			own = actual.Slug == def.Slug && actual.Name == def.Name && actual.Description == def.Description
+		}
+	}
+	if !own {
+		return nil, errors.New("crew does not match demo catalog")
+	}
+	home, e := os.UserHomeDir()
+	if e != nil {
+		return nil, e
+	}
+	key := sha256.Sum256([]byte(c.BaseURL + "\x00" + ws))
+	dir := filepath.Join(home, ".crewship", "dataset", hex.EncodeToString(key[:16]))
+	identity, e := opsIdentity(dir)
+	if e != nil {
+		return nil, errors.New("could not load private dataset recovery key")
+	}
+	d := opsDataset{ctx, c, ws, crew, "/api/v1/workspaces/" + url.PathEscape(ws), dir, identity}
+	var rows []datasetStepResult
+	var failures []error
+	for _, s := range []struct {
+		name string
+		run  func() (string, string, error)
+	}{
+		{"ops.notification-channel", func() (string, string, error) {
+			return "SKIP", "webhook notification transport blocks loopback delivery", nil
+		}},
+		{"ops.hook", d.hook},
+		{"ops.receiver", d.receiver},
+		{"ops.workspace-webhook", d.webhook},
+		{"ops.automation", d.automation},
+		{"ops.keeper", d.keeper},
+		{"ops.backup", d.backup},
+		{"ops.direct-share", d.share},
+	} {
+		if e := ctx.Err(); e != nil {
+			return rows, e
+		}
+		status, id, e := s.run()
+		row := datasetStepResult{Step: s.name, Status: status, ID: id}
+		if status == "SKIP" {
+			row.Detail = id
+			row.ID = ""
+		}
+		if e != nil {
+			if status == "" {
+				row.Status = "FAILED"
+			}
+			if row.Status != "MISSING" {
+				row.Status = "FAILED"
+			}
+			row.Detail = e.Error()
+			failures = append(failures, fmt.Errorf("%s: %s", s.name, row.Detail))
+		}
+		rows = append(rows, row)
+	}
+	return rows, errors.Join(failures...)
+}
+func (d opsDataset) hook() (string, string, error) {
+	e := opsRequest(d.c, "GET", "/api/v1/hooks", nil, nil)
+	if e == opsHTTPError(503) {
+		return "SKIP", "lifecycle hooks are unavailable on this installation", nil
+	}
+	if e != nil {
+		return "", "", e
+	}
+	return "SKIP", "no supported loopback receipt adapter configured", nil
+}
+
+func (d opsDataset) receipt() (string, error) {
+	var p struct {
+		ID, Status string
+		Crew       string `json:"author_crew_id"`
+		Definition any
+	}
+	if e := opsRequest(d.c, "GET", d.root+"/pipelines/"+seeddata.OpsReceiver, nil, &p); e != nil {
+		return "", e
+	}
+	var def any
+	if e := json.Unmarshal([]byte(seeddata.OpsReceiptDefinition), &def); e != nil {
+		return "", e
+	}
+	if p.ID == "" || p.Crew != d.crew || p.Status != "active" || !reflect.DeepEqual(def, p.Definition) {
+		return "", errors.New("local receiver differs from demo catalog")
+	}
+	return p.ID, nil
+}
+func (d opsDataset) receiver() (string, string, error) {
+	id, e := d.receipt()
+	if e == nil {
+		return "EXISTING", id, nil
+	}
+	if e != opsHTTPError(404) {
+		return "", "", e
+	}
+	body := map[string]any{"slug": seeddata.OpsReceiver, "name": seeddata.OpsWebhook, "description": "Record an in-instance dispatch receipt.", "author_crew_id": d.crew, "definition": json.RawMessage(seeddata.OpsReceiptDefinition), "skip_test_gate": true}
+	if e = opsRequest(d.c, "POST", d.root+"/pipelines/save", body, nil); e != nil {
+		return "", "", e
+	}
+	id, e = d.receipt()
+	return "CREATED", id, e
+}
+
+func (d opsDataset) automation() (string, string, error) {
+	if _, e := d.receipt(); e != nil {
+		return "", "", e
+	}
+	rows, e := boardRows(d.c, "/api/v1/issues", url.Values{"q": {seeddata.BoardIssue}, "crew_id": {d.crew}})
+	if e != nil {
+		return "", "", errors.New("could not read dispatch issue")
+	}
+	var issue string
+	for _, r := range rows {
+		if r.Title == seeddata.BoardIssue && r.CrewID == d.crew && r.Description == seeddata.BoardDescription {
+			if issue != "" {
+				return "", "", errors.New("ambiguous dispatch issue")
+			}
+			issue = r.ID
+		}
+	}
+	if issue == "" {
+		return "MISSING", "", errors.New("dispatch issue unavailable")
+	}
+	const path = "/api/v1/automations"
+	var list struct{ Automations []automation.Automation }
+	if e = opsRequest(d.c, "GET", path, nil, &list); e != nil {
+		return "", "", e
+	}
+	matcher := automation.Matcher{MissionIDs: []string{issue}}
+	action := automation.Action{RoutineSlug: seeddata.OpsReceiver}
+	const event = "mission.status_change"
+	for _, a := range list.Automations {
+		if a.Name == seeddata.OpsAutomation {
+			if !a.Enabled || a.EventType != event || !reflect.DeepEqual(a.Matcher, matcher) || a.Action.RoutineSlug != action.RoutineSlug {
+				return "", "", errors.New("existing automation differs from catalog")
+			}
+			return "EXISTING", a.ID, nil
+		}
+	}
+	var created automation.Automation
+	e = opsRequest(d.c, "POST", path, map[string]any{"name": seeddata.OpsAutomation, "event_type": event, "matcher": matcher, "action": action, "max_per_hour": 4}, &created)
+	if e == nil && created.ID == "" {
+		e = errors.New("missing automation ID")
+	}
+	return "CREATED", created.ID, e
+}
+
+type opsWebhook struct {
+	ID, Name, Token string
+	Target          string `json:"target_pipeline_id"`
+	Enabled         bool
+	LastRun         string `json:"last_run_id"`
+}
+
+func (d opsDataset) webhook() (string, string, error) {
+	receiver, e := d.receipt()
+	if e != nil {
+		return "", "", e
+	}
+	path := d.root + "/pipeline-webhooks"
+	var rows []opsWebhook
+	if e = opsRequest(d.c, "GET", path, nil, &rows); e != nil {
+		return "", "", e
+	}
+	mac := hmac.New(sha256.New, []byte(d.identity.String()))
+	mac.Write([]byte("dispatch-receipt-signing-v1"))
+	secret := hex.EncodeToString(mac.Sum(nil))
+	var hook opsWebhook
+	status := "EXISTING"
+	for _, r := range rows {
+		if r.Name == seeddata.OpsWebhook {
+			if hook.ID != "" || r.Target != receiver || !r.Enabled {
+				return "", "", errors.New("existing webhook differs from catalog")
+			}
+			hook = r
+		}
+	}
+	if hook.ID == "" {
+		status = "CREATED"
+		e = opsRequest(d.c, "POST", path, map[string]any{"name": seeddata.OpsWebhook, "target_pipeline_id": receiver, "signing_secret": secret, "rate_limit_per_min": 5}, &hook)
+		if e != nil {
+			return "", "", e
+		}
+	}
+	if hook.ID == "" || hook.Token == "" {
+		return "", "", errors.New("incomplete webhook response")
+	}
+	if hook.LastRun == "" {
+		body := `{"dispatch":"received"}`
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		sig := hmac.New(sha256.New, []byte(secret))
+		sig.Write([]byte(ts + "." + body))
+		public := cli.NewClient(d.c.BaseURL, "", "").WithContext(d.ctx).WithHeader("X-Crewship-Timestamp", ts).WithHeader("X-Crewship-Signature", hex.EncodeToString(sig.Sum(nil))).WithHeader("Idempotency-Key", "seed-dispatch-receipt-v1")
+		var receipt struct {
+			RunID string `json:"run_id"`
+		}
+		if e = opsRequest(public, "POST", "/api/v1/webhooks/"+url.PathEscape(hook.Token), strings.NewReader(body), &receipt); e != nil {
+			return "", "", e
+		}
+		if receipt.RunID == "" {
+			return "", "", errors.New("delivery has no receipt")
+		}
+	}
+	return status, hook.ID, nil
+}
+
+func (d opsDataset) keeper() (string, string, error) {
+	// A memory-health verdict is crew-scoped and has no agent_id. Its
+	// workspace-scoped transition ledger includes that case.
+	state := filepath.Join(d.dir, "memory-health-request")
+	raw, e := os.ReadFile(state)
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return "", "", errors.New("cannot read memory health checkpoint")
+	}
+	id := strings.TrimSpace(string(raw))
+	status := "EXISTING"
+	for pass := 0; pass < 2; pass++ {
+		if id != "" {
+			var events []struct {
+				ID    string `json:"request_id"`
+				Crew  string `json:"requesting_crew_id"`
+				Type  string `json:"request_type"`
+				State string
+			}
+			if e := opsRequest(d.c, "GET", "/api/v1/admin/keeper/requests/"+url.PathEscape(id)+"/events", nil, &events); e != nil {
+				return "", "", e
+			}
+			for _, ev := range events {
+				if ev.Crew != d.crew || ev.Type != "memory_health" {
+					continue
+				}
+				if ev.State == "ESCALATE" || ev.State == "DENY" {
+					return status, id, nil
+				}
+				return "MISSING", id, errors.New("crew memory evaluated without an adverse finding")
+			}
+			if pass == 1 {
+				return "", "", errors.New("no matching memory health transition")
+			}
+		}
+		var checked struct {
+			ID string `json:"request_id"`
+		}
+		e = opsRequest(d.c, "POST", "/api/v1/admin/keeper/review/memory-health/run", map[string]string{"crew_id": d.crew}, &checked)
+		if e != nil {
+			return "", "", e
+		}
+		if !strings.HasPrefix(checked.ID, "kpr_") {
+			return "", "", errors.New("missing memory health request ID")
+		}
+		id = checked.ID
+		if e = os.WriteFile(state, []byte(id), 0600); e != nil {
+			return "", "", errors.New("cannot record memory health checkpoint")
+		}
+		status = "CREATED"
+	}
+	return "", "", errors.New("memory health verdict unavailable")
+}
+
+func (d opsDataset) backup() (string, string, error) {
+	const path = "/api/v1/admin/backups"
+	recipient := d.identity.Recipient().String()
+	var list struct {
+		Data []struct {
+			Path, Scope string
+			Encrypted   bool
+		}
+	}
+	if e := opsRequest(d.c, "GET", path, nil, &list); e != nil {
+		return "", "", e
+	}
+	var file string
+	for _, r := range list.Data {
+		if r.Scope != "crew" || !r.Encrypted {
+			continue
+		}
+		var info struct{ Manifest backup.Manifest }
+		if e := opsRequest(d.c, "GET", path+"/inspect?path="+url.QueryEscape(r.Path), nil, &info); e != nil {
+			return "", "", e
+		}
+		m := info.Manifest
+		if len(m.Encryption.Recipients) == 1 && m.Encryption.Recipients[0] == recipient && len(m.Contents.Crews) == 1 && m.Contents.Crews[0].ID == d.crew {
+			file = r.Path
+			break
+		}
+	}
+	status := "EXISTING"
+	if file == "" {
+		status = "CREATED"
+		var created struct {
+			Path      string
+			Encrypted bool
+			Missing   []string `json:"missing_container_crews"`
+		}
+		if e := opsRequest(d.c, "POST", path, map[string]string{"scope": "crew", "crew_id": d.crew, "scope_level": "quick", "recipient": recipient}, &created); e != nil {
+			return "", "", e
+		}
+		if created.Path == "" || !created.Encrypted || len(created.Missing) > 0 {
+			return "", "", errors.New("incomplete demo crew backup")
+		}
+		file = created.Path
+	}
+	var checked struct {
+		Valid    bool
+		Manifest backup.Manifest
+		Size     int64 `json:"size_bytes"`
+	}
+	if e := opsRequest(d.c, "GET", path+"/verify?path="+url.QueryEscape(file), nil, &checked); e != nil {
+		return "", "", e
+	}
+	m := checked.Manifest
+	if !checked.Valid || checked.Size == 0 || len(m.Contents.Crews) != 1 || m.Contents.Crews[0].ID != d.crew || len(m.Contents.MissingContainerCrews) > 0 {
+		return "", "", errors.New("demo backup verification failed")
+	}
+	if e := opsRequest(d.c, "POST", path+"/restore", map[string]any{"path": file, "identity": d.identity.String(), "as_crew": "demo-dispatch-restore-check", "dry_run": true}, nil); e != nil {
+		return "", "", e
+	}
+	return status, m.Checksums.PayloadSHA256, nil
+}
+
+type opsShare struct {
+	Grant struct {
+		ID string `json:"id"`
+	} `json:"share"`
+	Token string `json:"token"`
+}
+
+type dispatchTranscript struct {
+	Messages []struct{ Role, Content string }
+}
+
+func (t dispatchTranscript) safeComplete() (bool, error) {
+	var user, assistant int
+	for _, m := range t.Messages {
+		switch m.Role {
+		case "user":
+			user++
+			if m.Content != seeddata.DispatchPrompt {
+				return false, errors.New("unexpected user text in dedicated chat")
+			}
+		case "assistant":
+			if strings.TrimSpace(m.Content) == "" {
+				continue
+			}
+			assistant++
+			if strings.TrimSpace(m.Content) != seeddata.DispatchReply {
+				return false, errors.New("reply differs from shareable demo text")
+			}
+		}
+	}
+	if user > 1 || assistant > 1 {
+		return false, errors.New("dedicated chat contains extra turns")
+	}
+	return user == 1 && assistant == 1, nil
+}
+
+func (d opsDataset) share() (string, string, error) {
+	agent, e := findLeadAgent(d.c, d.crew)
+	if e != nil {
+		return "", "", errors.New("demo lead unavailable")
+	}
+	hash := sha256.Sum256([]byte("dispatch-share-v1/" + d.ws + "/" + agent))
+	chat := "c" + hex.EncodeToString(hash[:12])
+	base := "/api/v1/agents/" + url.PathEscape(agent) + "/chats"
+	if e = opsRequest(d.c, "POST", base, map[string]string{"session_id": chat, "origin": "CLI"}, nil); e != nil {
+		return "", "", e
+	}
+	var transcript dispatchTranscript
+	read := func() error {
+		transcript = dispatchTranscript{}
+		return opsRequest(d.c, "GET", "/api/v1/chats/"+chat+"/messages?limit=500", nil, &transcript)
+	}
+	if e = read(); e != nil {
+		return "", "", e
+	}
+	complete, e := transcript.safeComplete()
+	if e != nil {
+		return "", "", e
+	}
+	if !complete {
+		if len(transcript.Messages) == 0 {
+			token, e := cli.WSTokenFromServer(d.c)
+			if e != nil {
+				return "", "", errors.New("cannot authenticate live chat")
+			}
+			socket, e := cli.NewWSClient(d.c.BaseURL, token)
+			if e != nil {
+				return "", "", errors.New("cannot connect live chat")
+			}
+			defer socket.Close()
+			if e = socket.Subscribe("session:" + chat); e != nil {
+				return "", "", errors.New("cannot subscribe to live chat")
+			}
+			if e = socket.SendMessage("agent:"+agent, chat, seeddata.DispatchPrompt, 1); e != nil {
+				return "", "", errors.New("cannot submit demo prompt")
+			}
+		}
+		deadline := time.Now().Add(2 * time.Minute)
+		for !complete && time.Now().Before(deadline) {
+			select {
+			case <-d.ctx.Done():
+				return "", "", d.ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
+			if e = read(); e != nil {
+				return "", "", e
+			}
+			complete, e = transcript.safeComplete()
+			if e != nil {
+				return "", "", e
+			}
+		}
+		if !complete {
+			return "MISSING", "", errors.New("dedicated chat has no verified reply")
+		}
+	}
+	path := base + "/" + chat + "/shares"
+	verify := func(grant opsShare) error {
+		if grant.Grant.ID == "" || !strings.HasPrefix(grant.Token, "cshr_") {
+			return errors.New("invalid chat grant")
+		}
+		// A separate client carries only the share bearer.
+		public := cli.NewClient(d.c.BaseURL, grant.Token, "").WithContext(d.ctx)
+		var t dispatchTranscript
+		if e := opsRequest(public, "GET", "/api/v1/shared-chats/"+url.PathEscape(grant.Grant.ID)+"/messages", nil, &t); e != nil {
+			return e
+		}
+		ok, e := t.safeComplete()
+		if e != nil || !ok {
+			return errors.New("shared text verification failed")
+		}
+		return nil
+	}
+	statePath := filepath.Join(d.dir, "dispatch-share.json")
+	f, e := openNoFollow(statePath)
+	if e == nil {
+		defer f.Close()
+		st, e := f.Stat()
+		if e != nil || !st.Mode().IsRegular() || !authFilePermOK(f, st) {
+			return "", "", errors.New("unsafe share state file")
+		}
+		var grant opsShare
+		if e = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&grant); e != nil {
+			return "", "", errors.New("invalid share state")
+		}
+		e = verify(grant)
+		if e == nil {
+			return "EXISTING", grant.Grant.ID, nil
+		}
+		if e != opsHTTPError(404) {
+			return "", "", e
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return "", "", errors.New("cannot read private share state")
+	}
+	mint := func() (opsShare, error) {
+		var g opsShare
+		e := opsRequest(d.c, "POST", path, map[string]int{"ttl_seconds": 604800}, &g)
+		return g, e
+	}
+	revoke := func(g opsShare) error {
+		return opsRequest(d.c, "DELETE", path+"/"+url.PathEscape(g.Grant.ID), nil, nil)
+	}
+	probe, e := mint()
+	if e != nil {
+		return "", "", e
+	}
+	before := verify(probe)
+	if e = revoke(probe); e != nil {
+		return "", "", errors.New("could not revoke probe share")
+	}
+	if before != nil {
+		return "", "", before
+	}
+	if e = verify(probe); e != opsHTTPError(http.StatusNotFound) {
+		return "", "", errors.New("revoked probe did not return 404")
+	}
+	grant, e := mint()
+	if e != nil {
+		return "", "", e
+	}
+	if e = verify(grant); e == nil {
+		var tmp *os.File
+		tmp, e = os.CreateTemp(d.dir, ".dispatch-share-*")
+		if e == nil {
+			defer os.Remove(tmp.Name())
+			e = json.NewEncoder(tmp).Encode(grant)
+			closed := tmp.Close()
+			if e == nil {
+				e = closed
+			}
+			if e == nil {
+				e = os.Rename(tmp.Name(), statePath)
+			}
+		}
+	}
+	if e != nil {
+		if revoke(grant) != nil {
+			return "", "", errors.New("failed to revoke unverified share")
+		}
+		return "", "", errors.New("could not verify and retain private share")
+	}
+	return "CREATED", grant.Grant.ID, nil
+}
