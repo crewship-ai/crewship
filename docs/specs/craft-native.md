@@ -690,6 +690,31 @@ snapshot and remains the same through refresh and end. A range list marked
 private read authority for the referenced Page and chat. Session retirement
 ends the stream and leaves recovery to the existing draft policy.
 
+### Native Word MCP pilot
+
+A host-selected Claude Code chat may receive WordCraft MCP when a person attaches
+one native Word document they own in personal space. The instance settings
+`wordcraft_mcp_read_pilot` and `wordcraft_mcp_write_pilot` accept an agent or crew
+selector. An absent selector is off. The exact document and runtime pins must
+match a qualified WASI engine.
+
+`get_text` and `inspect_document` read an immutable head and return a
+`read_receipt` tied to that version and run. The write pilot offers
+`append_text` when the attachment has explicit `word_write_version` consent. The chat
+submission includes `word_write_submission_id` and commits consent together
+with the user turn. A retry of the same submission confirms its saved
+message ID. The receiver claims the invocation before editing and saves through a version compare-and-swap
+under the document lease. An exact retry returns the saved receipt. The receipt
+contains identifiers, versions and the action, with no added text.
+
+An authorized Word owner receives `craft_agent_presence` snapshots for active
+operations and `craft_agent_commit` receipts on the private Craft event stream. `GET craft/document/operations?from=<version>` includes
+`word_commit` for catch-up. Word operations use a document reload after any
+unsaved draft is retained. `POST craft/document/undo` uses the commit ID as
+`operation_id`; it restores the preceding version only while the committed
+version is still the head. The Undo result is durable and `GET
+craft/document/undo?operation_id=<id>` retrieves it.
+
 ## Native agent tasks
 
 `craft_native.agents_enabled` or `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true`

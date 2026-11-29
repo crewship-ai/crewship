@@ -10,13 +10,17 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
-func artifactRefsStartRun(t *testing.T, f *artifactPrincipalFixture, run, message string) int {
+func artifactRefsStartRun(t *testing.T, f *artifactPrincipalFixture, run, message string, metadata ...map[string]any) int {
 	t.Helper()
 	writer := journal.NewWriter(f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(f.rig.db, "synthetic-refs-master", newTestLogger())
 	h.SetJournal(writer)
-	raw, _ := json.Marshal(map[string]any{"id": run, "workspace_id": f.a.WorkspaceID, "agent_id": f.a.AgentID, "chat_id": f.a.ChatID, "trigger_type": "USER", "human_authority": f.receipt, "trigger_message_id": message})
+	body := map[string]any{"id": run, "workspace_id": f.a.WorkspaceID, "agent_id": f.a.AgentID, "chat_id": f.a.ChatID, "trigger_type": "USER", "human_authority": f.receipt, "trigger_message_id": message}
+	if len(metadata) > 0 {
+		body["metadata"] = metadata[0]
+	}
+	raw, _ := json.Marshal(body)
 	w := httptest.NewRecorder()
 	h.CreateRun(w, httptest.NewRequest("POST", "/api/v1/internal/runs", bytes.NewReader(raw)))
 	return w.Code

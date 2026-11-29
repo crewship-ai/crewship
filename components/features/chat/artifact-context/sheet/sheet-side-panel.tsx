@@ -42,7 +42,9 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, onApplication }: {
+  /** Told which Craft application the open page is, once the server says: a Word document goes with a message in its own way. */
+  onApplication?: (pageId: string, application: "wordcraft" | "gridcraft") => void
   realtimeChatId?: string
   workspaceId: string
   pageId: string
@@ -62,6 +64,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   opener?: Element | null
 }) {
   const { page } = usePage(workspaceId, `@${pageId}`)
+  const application = page?.nativeCraftApplication
+  useEffect(() => { if (application) onApplication?.(pageId, application) }, [application, pageId]) // eslint-disable-line react-hooks/exhaustive-deps -- once per page and answer
   const [status, setStatus] = useState<NativeCraftHostStatus>()
   const localPrepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
   const prepareLeaveRef = suppliedPrepareLeaveRef ?? localPrepareLeaveRef
@@ -104,7 +108,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     const active = document.activeElement
     if (!active || active === document.body || (opener && active === opener)) headingRef.current?.focus()
   }, [hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- each time it is shown
-  const title = page?.name || "Sheet"
+  const title = page?.name || (application === "wordcraft" ? "Word document" : "Sheet")
   const realtime=Boolean(realtimeChatId)
   const agentHolds = !realtime && status?.holder?.kind === "agent" && !status.holderIsMe
   // The host's bar (who edits, the saved-values badge, the menu) renders into this element.

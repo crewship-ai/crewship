@@ -2,78 +2,32 @@ package api
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
-	"strconv"
-	"strings"
+
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
-type gridCraftMCPReceiverWriteKey struct{}
+type hostedMCPReceiverWriteKey struct{}
 
 func (m *craftNativeAgentManager) gridCraftMCPWriteAllowed(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority) bool {
 	return a != nil && m.config.GridCraftMCPWritePilot != nil && m.human.pages.artifactMasterToken != "" &&
 		m.config.GridCraftMCPWritePilot(ctx, tx, a.AgentID, a.CrewID)
 }
 
-type gridCraftMCPReadProof struct {
-	key     []byte
-	session string
+func hostedMCPReadProof(master, app string, a *artifactRunAuthority, pageID, enginePin string) mooring.HostedMCPReadProof {
+	return mooring.NewHostedMCPReadProof(master, app, a.WorkspaceID, a.CrewID, a.AgentID, a.HumanUserID, a.RunID, a.ChatID, a.MessageID, pageID, enginePin)
 }
 
-// A run has one logical MCP session per attachment and engine pin. Reconnects
-// preserve invocation identity. A reused RPC ID must match the durable claim.
-func newGridCraftMCPReadProof(master string, a *artifactRunAuthority, pageID, enginePin string) gridCraftMCPReadProof {
-	h := hmac.New(sha256.New, []byte(master))
-	scope, _ := json.Marshal([]string{a.WorkspaceID, a.CrewID, a.AgentID, a.HumanUserID, a.RunID, a.ChatID, a.MessageID, pageID, enginePin})
-	h.Write([]byte("crewship/gridcraft-mcp/v1\x00"))
-	h.Write(scope)
-	proof := gridCraftMCPReadProof{key: h.Sum(nil)}
-	proof.session = proof.sign("session")
-	return proof
-}
-
-func (p gridCraftMCPReadProof) sign(value string) string {
-	h := hmac.New(sha256.New, p.key)
-	h.Write([]byte(value))
-	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-}
-
-func (p gridCraftMCPReadProof) receipt(version int64) string {
-	v := strconv.FormatInt(version, 10)
-	return v + "." + p.sign("read:"+v)
-}
-
-func (p gridCraftMCPReadProof) verify(receipt string) (int64, bool) {
-	v, _, ok := strings.Cut(receipt, ".")
-	version, err := strconv.ParseInt(v, 10, 64)
-	return version, ok && err == nil && version > 0 && hmac.Equal([]byte(receipt), []byte(p.receipt(version)))
-}
-
-func (p gridCraftMCPReadProof) invocation(id json.RawMessage) string {
-	if len(id) == 0 || len(id) > 256 {
-		return ""
-	}
-	var visit string
-	if id[0] == '"' {
-		var value string
-		if json.Unmarshal(id, &value) != nil {
-			return ""
-		}
-		visit = "s:" + value
-	} else {
-		n, err := strconv.ParseInt(string(id), 10, 64)
-		if err != nil {
-			return ""
-		}
-		visit = "n:" + strconv.FormatInt(n, 10)
-	}
-	return p.sign("invocation:" + visit)
+func newGridCraftMCPReadProof(master string, a *artifactRunAuthority, pageID, enginePin string) mooring.HostedMCPReadProof {
+	return hostedMCPReadProof(master, "gridcraft", a, pageID, enginePin)
 }
 
 func gridCraftMCPAddReadReceipt(result any, receipt string) any {
+	return hostedMCPAddReadReceipt(result, "GridCraft read_receipt for this workbook revision: "+receipt)
+}
+
+func hostedMCPAddReadReceipt(result any, noteText string) any {
 	raw, ok := result.(json.RawMessage)
 	var envelope map[string]json.RawMessage
 	if !ok || json.Unmarshal(raw, &envelope) != nil {
@@ -85,7 +39,7 @@ func gridCraftMCPAddReadReceipt(result any, receipt string) any {
 	}
 	note, _ := json.Marshal(map[string]string{
 		"type": "text",
-		"text": "GridCraft read_receipt for this workbook revision: " + receipt,
+		"text": noteText,
 	})
 	envelope["content"], _ = json.Marshal(append(content, note))
 	return envelope

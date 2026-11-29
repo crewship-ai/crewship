@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -369,7 +370,7 @@ func (d *craftNativeDocumentsHTTP) readUndoReceipt(w http.ResponseWriter, r *htt
 		craftNativeDocumentError(w, missingNativeDocumentProfile(proof.application))
 		return
 	}
-	if profile.application.Store.Format != mooring.NativeFormatWorkbook {
+	if profile.application.Store.Format != mooring.NativeFormatWorkbook && proof.application != craftapps.Word {
 		replyCode(w, 404, "not_workbook", "undo is kept for workbook Sheets only")
 		return
 	}
@@ -377,6 +378,13 @@ func (d *craftNativeDocumentsHTTP) readUndoReceipt(w http.ResponseWriter, r *htt
 	if operationID == "" || len(operationID) > 300 {
 		replyError(w, 400, "undo receipt needs operation_id")
 		return
+	}
+	if proof.application == craftapps.Word {
+		change, loadErr := loadWordCraftCommit(ctx, tx, scope, operationID)
+		if loadErr != nil || !wordCraftCommitOwner(ctx, tx, scope, change.ChatID, source.UserID) {
+			replyCode(w, 404, "not_found", "no saved undo for this Word operation")
+			return
+		}
 	}
 	receipt, err := readCraftUndoReceipt(ctx, tx, scope, operationID)
 	_ = tx.Rollback()
@@ -412,7 +420,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		d.human.apps.refuse(w, r.Context(), entry.application)
 		return
 	}
-	if !s.Workbook() {
+	if !s.Workbook() && entry.application != craftapps.Word {
 		replyCode(w, 404, "not_workbook", "undo is kept for workbook Sheets only")
 		return
 	}
@@ -440,6 +448,10 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 	}
 	realtime := entry.chatID != ""
 	lease := mooring.EditLease{Scope: scope, Holder: craftNativePrincipal(entry), Generation: generation}
+	if entry.application == craftapps.Word {
+		d.undoWordCraftOperation(w, r, entry, s, lease, body.OperationID)
+		return
+	}
 	if realtime {
 		if r.Header.Get("X-Craft-Generation") != craftRealtimeGeneration || !entry.realtimeWrite {
 			craftNativeDocumentError(w, errCraftNativeAccess)

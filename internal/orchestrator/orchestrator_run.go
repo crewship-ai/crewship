@@ -1913,6 +1913,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 				GridCraftEnabled:    o.gridCraftEnabled,
 				CraftSheetEnabled:   o.craftSheetEnabled,
 				GridCraftMCPEnabled: o.gridCraftMCPPilot != nil,
+				WordCraftMCPEnabled: o.wordCraftMCPPilot != nil,
 				BaseURL:             ipcBaseURL,
 				Token:               internalAPIToken,
 				AgentID:             req.AgentID,
@@ -2291,7 +2292,8 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// Adapters that don't support MCP (currently none after the multi-CLI
 	// wave; unknownAdapter only) make this a no-op.
 	req.GridCraftMCPRead = req.GridCraftMCPRead && o.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter)
-	hasMCP := req.GridCraftMCPRead || req.CrewMCPConfigJSON != "" || req.AgentMCPConfigJSON != "" || len(req.MCPServers) > 0
+	req.WordCraftMCPRead = req.WordCraftMCPRead && o.WordCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter)
+	hasMCP := req.GridCraftMCPRead || req.WordCraftMCPRead || req.CrewMCPConfigJSON != "" || req.AgentMCPConfigJSON != "" || len(req.MCPServers) > 0
 	mcpAdapter := getAdapter(req.CLIAdapter)
 	if mcpAdapter.SupportsMCP() {
 		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {

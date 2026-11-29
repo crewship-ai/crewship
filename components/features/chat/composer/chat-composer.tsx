@@ -41,6 +41,8 @@ import { recordAskProvenance } from "../asks/ask-provenance"
 import { isAttachmentField, type AskForm, type RenderAskTemplate } from "../asks/types"
 
 interface ChatComposerProps {
+  /** In the person's own private chat: start an empty Word document beside it ("+" › Blank Word document). */
+  onNewWordDocument?: () => void
   agentId: string
   sessionId: string
   agentName?: string
@@ -151,6 +153,7 @@ const COMPOSER_SHELL = [
 ].join(" ")
 
 export function ChatComposer({
+  onNewWordDocument,
   agentId,
   sessionId,
   agentName,
@@ -593,7 +596,7 @@ export function ChatComposer({
   // reaches an agent without consent to create it.
   // No text toggle beside the paperclip, with or without the projects flag; a kind is picked here and shows as a chip.
   const newArtifactKinds = availableArtifactKinds({ projects: canCreateArtifact, documents: canCreateDocument })
-  const newArtifactMenu = <NewArtifactMenu kinds={newArtifactKinds} disabled={isStreaming || !canSend} onPick={(kind, prompt) => {
+  const newArtifactMenu = <NewArtifactMenu kinds={newArtifactKinds} disabled={isStreaming || !canSend} onBlankWord={onNewWordDocument} onPick={(kind, prompt) => {
     if (kind === "word") { setCreationSelection(creationScope); creationPacket.current = null }
     if (kind === "project") { setCreationSelection(artifactScope); creationPacket.current = null }
     // The starter goes in front; text the person already typed stays.
@@ -613,7 +616,7 @@ export function ChatComposer({
     </span>
   ) : null
   const withdrawnNotice = projectWithdrawn ? <span role="status" className="text-xs text-muted-foreground">A workbook opens as a Sheet, so no artifact project is started.</span> : null
-  const creationControls = newArtifactKinds.length > 0 ? <>{newArtifactMenu}{pickedKindChip}{withdrawnNotice}</> : withdrawnNotice
+  const creationControls = newArtifactKinds.length > 0 || onNewWordDocument ? <>{newArtifactMenu}{pickedKindChip}{withdrawnNotice}</> : withdrawnNotice
 
   if (variant === "mobile") {
     // The mobile branch used to be a bare input: no attachments at all, so a

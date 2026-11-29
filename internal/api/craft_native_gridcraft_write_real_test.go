@@ -334,9 +334,9 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 	}
 	input := craftNativeAgentToolRequest{
 		Operation: "gridcraft-mcp", BaseVersion: "1", Commands: canonical,
-		RequestID: gridCraftMCPRequestID(entry.grant.Scope, store.EnginePin(), proof.invocation(json.RawMessage("13"))),
+		RequestID: gridCraftMCPRequestID(entry.grant.Scope, store.EnginePin(), proof.Invocation(json.RawMessage("13"))),
 	}
-	abandoned, fresh, err := s.m.beginGridCraftMCPClaim(t.Context(), &entry.chat.authority, input)
+	abandoned, fresh, err := s.m.beginHostedMCPClaim(t.Context(), &entry.chat.authority, "gridcraft", input)
 	if err != nil || !fresh {
 		t.Fatal("claim before interruption", err)
 	}

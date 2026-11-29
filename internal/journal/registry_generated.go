@@ -40,6 +40,7 @@ var AllEntryTypes = []EntryType{
 	EntryType("artifact.run_capability_lost"),      // journalArtifactRunCapabilityLost, internal/api/pages_artifact_unattended_run.go:73:7
 	EntryType("artifact.run_capability_withheld"),  // EntryArtifactRunCapabilityWithheld, internal/pipeline/routine_artifact_run.go:18:7
 	EntryArtifactSheetRead,
+	EntryArtifactWordRead,
 	EntryAssignmentCancel,
 	EntryAssignmentDone,
 	EntryAssignmentCreate,
@@ -126,7 +127,7 @@ var AllEntryTypes = []EntryType{
 	EntryNotificationDelivered,
 	EntryNotificationDropped,
 	EntryNotificationFailed,
-	EntryType("onboarding.proposal_applied"), // journalEntryOnboardingProposalApplied, internal/api/onboarding_proposal.go:43:7
+	EntryType("onboarding.proposal_applied"), // journalEntryOnboardingProposalApplied, internal/api/onboarding_proposal.go:45:7
 	EntryPageActionDispatched,
 	EntryType("page.folder_acl_changed"),          // entryPageFolderACLChanged, internal/api/pages_folder_acl.go:84:7
 	EntryType("page.folder_agent_access_changed"), // entryPageFolderAgentAccessChanged, internal/api/pages_folder_agent_access.go:30:7

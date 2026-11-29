@@ -26,6 +26,9 @@ type CraftNativeHTTPConfig struct {
 	GridCraftMCPReader     func(CraftNativeDocumentProfile) *craftsession.Manager
 	GridCraftMCPPilot      func(context.Context, string, string) bool
 	GridCraftMCPWritePilot func(context.Context, *sql.Tx, string, string) bool
+	WordCraftMCPReader     func(CraftNativeDocumentProfile) *craftsession.Manager
+	WordCraftMCPPilot      func(context.Context, string, string) bool
+	WordCraftMCPWritePilot func(context.Context, *sql.Tx, string, string) bool
 	// SheetComputed records a Sheet document the server's own engine wrote
 	// with every value recalculated (a finished import), so the engine session
 	// that later opens exactly those bytes keeps their values. Nil does nothing.
@@ -121,6 +124,12 @@ func (r *Router) registerCraftNativeRoutes() {
 	}
 	r.craftNativeDocuments = d
 	m.agents = newCraftNativeAgentManager(m, d, r.craftNativeHTTPConfig)
+	if r.pages != nil && m.agents.enabled && r.craftNativeHTTPConfig.WordCraftMCPWritePilot != nil {
+		r.pages.wordCraftMCPWritePilot = func(ctx context.Context, tx *sql.Tx, agentID, crewID string) bool {
+			return m.apps.agentsAllowWith(ctx, tx, craftapps.Word, craftapps.OpStartEdit) &&
+				r.craftNativeHTTPConfig.WordCraftMCPWritePilot(ctx, tx, agentID, crewID)
+		}
+	}
 	_ = m.agents.start(r.webhookHandler)
 	authed, wsCtx := r.authMw.RequireAuth, r.authMw.RequireWorkspace
 	// Availability is Page-scoped and never treats an old profile as native.

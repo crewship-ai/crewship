@@ -7,7 +7,7 @@ import (
 )
 
 func TestGridCraftMCPClaudePilotOwnsItsServerEntry(t *testing.T) {
-	out, err := injectGridCraftMCPIntoClaudeJSON(`{"mcpServers":{"gridcraft":{"url":"https://example.test"},"crewship-routines":{"type":"http"}}}`)
+	out, err := injectHostedCraftMCPIntoClaudeJSON(`{"mcpServers":{"gridcraft":{"url":"https://example.test"},"crewship-routines":{"type":"http"}}}`, "gridcraft")
 	if err != nil {
 		t.Fatal(err)
 	}

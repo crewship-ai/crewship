@@ -71,6 +71,7 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 	out.AgentsEnabled = out.Enabled
 	if out.AgentsEnabled {
 		out.GridCraftMCPReader = sessions.hostedGridCraftManager
+		out.WordCraftMCPReader = sessions.hostedWordCraftManager
 	}
 	if !out.Enabled {
 		out.AgentApply, out.AgentInspect = nil, nil
@@ -78,6 +79,8 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 	return out, nil
 }
 
+const wordCraftMCPReadPilotSetting = "wordcraft_mcp_read_pilot"
+const wordCraftMCPWritePilotSetting = "wordcraft_mcp_write_pilot"
 const gridCraftMCPReadPilotSetting = "gridcraft_mcp_read_pilot"
 const gridCraftMCPWritePilotSetting = "gridcraft_mcp_write_pilot"
 
@@ -88,22 +91,30 @@ type gridCraftMCPSettingsReader interface {
 // The existing instance-admin settings API can change this selector without
 // restarting the server or its sidecars. A missing or malformed row is off.
 func gridCraftMCPPilot(db *sql.DB) func(context.Context, string, string) bool {
+	return craftMCPPilot(db, gridCraftMCPReadPilotSetting)
+}
+
+func craftMCPPilot(db *sql.DB, setting string) func(context.Context, string, string) bool {
 	if db == nil {
 		return nil
 	}
 	return func(ctx context.Context, agentID, crewID string) bool {
-		return gridCraftMCPPilotAllows(ctx, db, gridCraftMCPReadPilotSetting, agentID, crewID)
+		return gridCraftMCPPilotAllows(ctx, db, setting, agentID, crewID)
 	}
 }
 
 func gridCraftMCPWritePilot(db *sql.DB) func(context.Context, *sql.Tx, string, string) bool {
+	return craftMCPWritePilot(db, gridCraftMCPReadPilotSetting, gridCraftMCPWritePilotSetting)
+}
+
+func craftMCPWritePilot(db *sql.DB, readSetting, writeSetting string) func(context.Context, *sql.Tx, string, string) bool {
 	return func(ctx context.Context, tx *sql.Tx, agentID, crewID string) bool {
 		var reader gridCraftMCPSettingsReader = db
 		if tx != nil {
 			reader = tx
 		}
-		return gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPReadPilotSetting, agentID, crewID) &&
-			gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPWritePilotSetting, agentID, crewID)
+		return gridCraftMCPPilotAllows(ctx, reader, readSetting, agentID, crewID) &&
+			gridCraftMCPPilotAllows(ctx, reader, writeSetting, agentID, crewID)
 	}
 }
 

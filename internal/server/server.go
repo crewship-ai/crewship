@@ -1107,11 +1107,16 @@ func (s *Server) mountAPIRouter(
 		nativeConfig.GridCraftMCPPilot = gridCraftMCPPilot(s.db)
 		nativeConfig.GridCraftMCPWritePilot = gridCraftMCPWritePilot(s.db)
 	}
+	if nativeConfig.WordCraftMCPReader != nil {
+		nativeConfig.WordCraftMCPPilot = craftMCPPilot(s.db, wordCraftMCPReadPilotSetting)
+		nativeConfig.WordCraftMCPWritePilot = craftMCPWritePilot(s.db, wordCraftMCPReadPilotSetting, wordCraftMCPWritePilotSetting)
+	}
 	opts = append(opts, goapi.WithCraftNativeHTTP(nativeConfig))
 	// The tools are listed only where native documents and agents are on; each
 	// call is still refused by the host unless a Sheet is attached to its run.
 	s.orchestrator.SetCraftSheetEnabled(nativeConfig.Enabled && nativeConfig.AgentsEnabled)
 	s.orchestrator.SetGridCraftMCPPilot(nativeConfig.GridCraftMCPPilot)
+	s.orchestrator.SetWordCraftMCPPilot(nativeConfig.WordCraftMCPPilot)
 	opts = s.configureMooringHTTP(opts)
 	apiRouter, err := goapi.NewRouter(deps.DB, cfg.Auth.JWTSecret, logger, opts...)
 	if err != nil {

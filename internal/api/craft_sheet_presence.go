@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -166,8 +167,14 @@ func (m *craftNativeAgentManager) sheetPresence(ctx context.Context, e *craftNat
 		ranges = []craftSheetRange{}
 	}
 	ranges, truncated := craftClipSheetPresenceRanges(ranges)
+	scope := craftSheetPresenceScope{page: e.grant.Scope, chat: a.ChatID}
+	if e.grant.Application == craftapps.Word {
+		// Word admission is Page-bound; its owner can see the active attached
+		// run regardless of which private chat they opened the editor from.
+		scope.chat = ""
+	}
 	return m.human.sheetPresence.start(craftSheetPresenceOperation{
-		scope: craftSheetPresenceScope{page: e.grant.Scope, chat: a.ChatID}, ctx: ctx,
+		scope: scope, ctx: ctx,
 		entry: e, expires: time.Now().Add(craftNativeChatRunWriteWindow),
 		event: craftSheetPresenceEvent{OpID: id, RunID: a.RunID, Agent: craftSheetPresenceAgent{ID: a.AgentID, Name: name}, Phase: "started", Kind: kind, Ranges: ranges, Truncated: truncated, TTL: craftSheetPresenceTTL.Milliseconds()},
 	})
@@ -260,4 +267,27 @@ func craftSheetPresenceRange(sheet, rng string) (craftSheetRange, bool) {
 	r := craftSheetRange{Sheet: sheet, A1: rng}
 	_, ok := craftWireSheetRange(r)
 	return r, ok
+}
+
+type wordCraftPresenceSnapshot struct {
+	Application string                    `json:"application"`
+	PageID      string                    `json:"page_id"`
+	Operations  []craftSheetPresenceEvent `json:"operations"`
+}
+
+func (m *craftNativeHTTP) wordCraftPresence(entry *craftNativeSession) wordCraftPresenceSnapshot {
+	snapshot := wordCraftPresenceSnapshot{Application: craftapps.Word, PageID: entry.scope.ArtifactID, Operations: []craftSheetPresenceEvent{}}
+	if m.agents == nil || m.agents.config.WordCraftMCPPilot == nil {
+		return snapshot
+	}
+	pending, _ := m.sheetPresence.observe(craftSheetPresenceScope{page: entry.scope})
+	for _, op := range pending {
+		a := op.entry.chat.authority
+		if op.entry.grant.Application == craftapps.Word && a.HumanUserID == entry.source.UserID &&
+			m.agents.config.WordCraftMCPPilot(op.ctx, a.AgentID, a.CrewID) &&
+			m.agents.toolAuthority(op.ctx, op.entry) == nil {
+			snapshot.Operations = append(snapshot.Operations, op.event)
+		}
+	}
+	return snapshot
 }

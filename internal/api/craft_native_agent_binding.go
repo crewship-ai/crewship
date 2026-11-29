@@ -112,7 +112,8 @@ func (m *craftNativeAgentManager) bindTool(r *http.Request) (*http.Request, *cra
 	hash := sha256.Sum256([]byte(parts[1]))
 	m.mu.Lock()
 	e := m.runs[run]
-	valid := e != nil && !e.closed && e.grant.Scope.WorkspaceID == ws && e.grant.AgentID == agent && e.grant.CrewID == crew && e.bearerHash == hash
+	// Hosted Word chat authority is usable only through the Word MCP receiver.
+	valid := e != nil && !e.closed && (e.chat == nil || e.grant.Application != "wordcraft") && e.grant.Scope.WorkspaceID == ws && e.grant.AgentID == agent && e.grant.CrewID == crew && e.bearerHash == hash
 	m.mu.Unlock()
 	if !valid {
 		return nil, nil, errCraftNativeAgentDenied
@@ -132,17 +133,17 @@ func (m *craftNativeAgentManager) authorize(ctx context.Context, tx *sql.Tx, sco
 		return mooring.EditLeasePrincipal{}, errCraftNativeAgentDenied
 	}
 	if err := m.checkRun(ctx, tx, c.entry); err != nil {
-		if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil && c.entry.chat != nil {
+		if ctx.Value(hostedMCPReceiverWriteKey{}) != nil && c.entry.chat != nil {
 			authCtx := context.WithValue(ctx, pageAuthReaderKey{}, tx)
-			if m.gridCraftMCPCredentialRefusal(authCtx, &c.entry.chat.authority) == CraftSheetReasonAuthExpired {
+			if m.hostedMCPCredentialRefusal(authCtx, &c.entry.chat.authority) == CraftSheetReasonAuthExpired {
 				return mooring.EditLeasePrincipal{}, craftNativeChatRefusal{reason: CraftSheetReasonAuthExpired}
 			}
 		}
 		return mooring.EditLeasePrincipal{}, err
 	}
 	if intent == "write" || intent == "acquire" || intent == "renew" {
-		if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil {
-			if c.entry.chat == nil || !m.gridCraftMCPWriteAllowed(ctx, tx, &c.entry.chat.authority) {
+		if ctx.Value(hostedMCPReceiverWriteKey{}) != nil {
+			if c.entry.chat == nil || !m.hostedMCPWriteAllowed(ctx, tx, c.entry) {
 				return mooring.EditLeasePrincipal{}, craftNativeChatRefusal{reason: CraftSheetReasonFeatureOff}
 			}
 			op := craftapps.OpContinue
@@ -197,7 +198,7 @@ func (m *craftNativeAgentManager) checkDirectMandate(ctx context.Context, tx *sq
 func (m *craftNativeAgentManager) authorizeLease(ctx context.Context, tx *sql.Tx, a mooring.EditLeaseAccess) error {
 	p, err := m.authorize(ctx, tx, a.Scope, a.Intent)
 	var refusal craftNativeChatRefusal
-	if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil && errors.As(err, &refusal) {
+	if ctx.Value(hostedMCPReceiverWriteKey{}) != nil && errors.As(err, &refusal) {
 		return err
 	}
 	if err != nil || p != a.Principal {

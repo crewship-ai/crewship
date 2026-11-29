@@ -558,6 +558,10 @@ func nativeAgentChangedCells(commands json.RawMessage) int {
 }
 
 func (m *craftNativeAgentManager) bindChatRun(r *http.Request, a *artifactRunAuthority) (*http.Request, *craftNativeAgentEntry, error) {
+	return m.bindChatRunForApplication(r, a, craftapps.Sheet)
+}
+
+func (m *craftNativeAgentManager) bindChatRunForApplication(r *http.Request, a *artifactRunAuthority, application string) (*http.Request, *craftNativeAgentEntry, error) {
 	parts := strings.Fields(r.Header.Get("Authorization"))
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 		return nil, nil, chatRunDenied(1)
@@ -568,12 +572,12 @@ func (m *craftNativeAgentManager) bindChatRun(r *http.Request, a *artifactRunAut
 	m.mu.Unlock()
 	if e == nil {
 		var err error
-		if e, err = m.attachChatRunEntry(r.Context(), a, hash); err != nil {
+		if e, err = m.attachChatRunEntryForApplication(r.Context(), a, hash, application); err != nil {
 			return nil, nil, err
 		}
 	}
 	m.mu.Lock()
-	valid := e.chat != nil && !e.closed && e.bearerHash == hash && e.grant.AgentID == a.AgentID && e.grant.CrewID == a.CrewID && e.grant.Scope.WorkspaceID == a.WorkspaceID && e.chat.authority.MessageID == a.MessageID
+	valid := e.chat != nil && !e.closed && e.grant.Application == application && e.bearerHash == hash && e.grant.AgentID == a.AgentID && e.grant.CrewID == a.CrewID && e.grant.Scope.WorkspaceID == a.WorkspaceID && e.chat.authority.MessageID == a.MessageID
 	m.mu.Unlock()
 	if !valid {
 		return nil, nil, chatRunDenied(2)
@@ -583,10 +587,13 @@ func (m *craftNativeAgentManager) bindChatRun(r *http.Request, a *artifactRunAut
 	return r.WithContext(ctx), e, nil
 }
 
-// attachChatRunEntry registers the one attached Sheet of a chat run, once, in
-// the same writer transaction that checks its reach. It refuses anything but
-// exactly one attached native Sheet that the run's human owns personally.
 func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *artifactRunAuthority, hash [sha256.Size]byte) (*craftNativeAgentEntry, error) {
+	return m.attachChatRunEntryForApplication(ctx, a, hash, craftapps.Sheet)
+}
+
+// attachChatRunEntryForApplication registers the one matching attachment in the
+// writer transaction that checks reach and personal ownership.
+func (m *craftNativeAgentManager) attachChatRunEntryForApplication(ctx context.Context, a *artifactRunAuthority, hash [sha256.Size]byte, application string) (*craftNativeAgentEntry, error) {
 	if m == nil || !m.enabled || m.human == nil || m.human.clock == nil || m.documents == nil || a == nil ||
 		!mooring.ValidWireIdentifier(a.RunID) || !mooring.ValidWireIdentifier(a.AgentID) || !mooring.ValidWireIdentifier(a.CrewID) || !mooring.ValidWireIdentifier(a.ChatID) || !mooring.ValidWireIdentifier(a.MessageID) {
 		return nil, chatRunDenied(3)
@@ -626,6 +633,9 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	if rows.Close() != nil || rows.Err() != nil {
 		return nil, chatRunDenied(8)
 	}
+	if application == craftapps.Word && len(attached) != 1 {
+		return nil, chatRunDenied(9)
+	}
 	var (
 		rec   *pageRecord
 		proof craftNativeProof
@@ -644,7 +654,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 			skipped = 2
 			continue
 		}
-		if p.application != "gridcraft" {
+		if p.application != application {
 			skipped = 3
 			continue
 		}
@@ -656,7 +666,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	// Nothing attached: the one Sheet the agent was given, read only, when the person still may and
 	// this is their own private chat with the agent (agent_files grants nothing by itself).
 	viaFiles := false
-	if rec == nil && len(attached) == 0 {
+	if application == craftapps.Sheet && rec == nil && len(attached) == 0 {
 		if id, ok := chatRunAgentFile(ctx, tx, a); ok {
 			if candidate, loadErr := pages.loadPageForRead(ctx, a.WorkspaceID, "@"+id); loadErr == nil {
 				s := mooring.EditLeaseScope{WorkspaceID: a.WorkspaceID, ArtifactID: candidate.ID}

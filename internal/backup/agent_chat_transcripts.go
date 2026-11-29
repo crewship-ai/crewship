@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ type pinnedAgentTranscript struct {
 	id, workspace string
 	file          *os.File
 	size          int64
+	artifactTurns []portableArtifactTurn
 }
 type pinnedAgentTranscripts struct {
 	files   []pinnedAgentTranscript
@@ -38,7 +40,9 @@ func (p *pinnedAgentTranscripts) Close() {
 		return
 	}
 	for _, f := range p.files {
-		_ = f.file.Close()
+		if f.file != nil {
+			_ = f.file.Close()
+		}
 	}
 	p.files = nil
 }
@@ -93,8 +97,12 @@ func pinAgentChatTranscripts(ctx context.Context, storage string, dump *DBDump, 
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
+		turns := dump.artifactTurns[id]
 		if f == nil {
-			if transcriptMessageCount(row) > 0 {
+			if len(turns) != 0 {
+				pinned.files = append(pinned.files, pinnedAgentTranscript{id: id, workspace: workspace, artifactTurns: turns})
+			}
+			if transcriptMessageCount(row) > float64(len(turns)) || dump.artifactChatHasLegacy[id] {
 				pinned.missing++
 			}
 			continue
@@ -104,7 +112,7 @@ func pinAgentChatTranscripts(ctx context.Context, storage string, dump *DBDump, 
 			_ = f.Close()
 			return nil, err
 		}
-		pinned.files = append(pinned.files, pinnedAgentTranscript{id: id, workspace: workspace, file: f, size: info.Size()})
+		pinned.files = append(pinned.files, pinnedAgentTranscript{id: id, workspace: workspace, file: f, size: info.Size(), artifactTurns: turns})
 	}
 	return pinned, nil
 }
@@ -119,14 +127,30 @@ func (p *pinnedAgentTranscripts) write(ctx context.Context, dst *TarZstWriter, d
 		if err := ctx.Err(); err != nil {
 			return incomplete, err
 		}
-		validSize, skipped, err := measurePinnedTranscript(ctx, io.NewSectionReader(f.file, 0, f.size), f.id)
-		if err != nil {
-			return incomplete, fmt.Errorf("backup: read chat %s transcript: %w", f.id, err)
+		var validSize int64
+		var skipped int
+		var unterminated bool
+		var err error
+		var src io.Reader = bytes.NewReader(nil)
+		if f.file != nil {
+			validSize, skipped, unterminated, err = measurePinnedTranscript(ctx, io.NewSectionReader(f.file, 0, f.size), f.id)
+			if err != nil {
+				return incomplete, fmt.Errorf("backup: read chat %s transcript: %w", f.id, err)
+			}
+			src = io.NewSectionReader(f.file, 0, f.size)
 		}
-		var src io.Reader = io.NewSectionReader(f.file, 0, f.size)
 		if skipped > 0 {
 			incomplete = append(incomplete, IncompleteItem{Kind: "agent_chat_transcript_invalid_lines", Count: skipped, Workspace: f.workspace, Detail: fmt.Sprintf("Chat %s: skipped %d malformed or foreign-session transcript lines", f.id, skipped)})
 			src = &validTranscriptReader{ctx: ctx, reader: bufio.NewReader(src), chatID: f.id}
+		}
+		if len(f.artifactTurns) != 0 {
+			if unterminated {
+				validSize++
+			}
+			for _, turn := range f.artifactTurns {
+				validSize += int64(len(turn.line))
+			}
+			src = &artifactTranscriptReader{ctx: ctx, legacy: bufio.NewReader(src), turns: f.artifactTurns}
 		}
 		if err = dst.WriteStream(agentChatsPrefix+f.id+".jsonl", 0o600, now, validSize, src); err != nil {
 			return incomplete, err
@@ -134,6 +158,122 @@ func (p *pinnedAgentTranscripts) write(ctx context.Context, dst *TarZstWriter, d
 		dump.AgentChatTranscripts[f.id] = f.id
 	}
 	return incomplete, nil
+}
+
+// Capture the accepted message payload under the same database snapshot as
+// its chat. A portable archive carries the history, without the fingerprint or
+// the active artifact consent that authorized the original run.
+func collectArtifactTurns(ctx context.Context, tx *sql.Tx, dump *DBDump) error {
+	chats := dump.Tables["chats"]
+	if len(chats) == 0 {
+		return nil
+	}
+	present, err := tableExists(ctx, tx, "conversation_artifact_turns")
+	if err != nil || !present {
+		return err
+	}
+	selected := make(map[string]struct{}, len(chats))
+	for _, chat := range chats {
+		id, _ := chat["id"].(string)
+		selected[id] = struct{}{}
+	}
+	where, scopeID := "c.workspace_id=?", dump.WorkspaceID
+	if dump.CrewID != "" {
+		where, scopeID = "c.agent_id IN (SELECT id FROM agents WHERE crew_id=?)", dump.CrewID
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.session_id,t.payload FROM conversation_artifact_turns t
+		JOIN chats c ON c.id=t.session_id WHERE `+where+` ORDER BY t.session_id,t.timestamp,t.message_id`, scopeID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	dump.artifactTurns = make(map[string][]portableArtifactTurn)
+	for rows.Next() {
+		var id string
+		var payload []byte
+		if err := rows.Scan(&id, &payload); err != nil {
+			return err
+		}
+		if _, ok := selected[id]; !ok {
+			continue
+		}
+		if !validPinnedTranscriptLine(payload, id) {
+			return fmt.Errorf("backup: invalid accepted transcript entry for chat %s", id)
+		}
+		turn := portableArtifactTurn{line: append(payload, '\n'), timestamp: transcriptLineTime(payload)}
+		dump.artifactTurns[id] = append(dump.artifactTurns[id], turn)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	dump.artifactChatHasLegacy = make(map[string]bool, len(dump.artifactTurns))
+	for id := range dump.artifactTurns {
+		var hasLegacy bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM conversation_messages m LEFT JOIN conversation_artifact_turns t ON t.message_id=m.id
+			WHERE m.session_id=? AND t.message_id IS NULL
+		)`, id).Scan(&hasLegacy)
+		if err != nil {
+			return err
+		}
+		dump.artifactChatHasLegacy[id] = hasLegacy
+	}
+	return nil
+}
+
+type portableArtifactTurn struct {
+	line      []byte
+	timestamp time.Time
+}
+
+// Merge the accepted user turns into the file transcript. The file's
+// existing relative order and exact bytes are preserved.
+type artifactTranscriptReader struct {
+	ctx          context.Context
+	legacy       *bufio.Reader
+	turns        []portableArtifactTurn
+	line         []byte
+	lineTime     time.Time
+	pending      []byte
+	legacyClosed bool
+}
+
+func transcriptLineTime(line []byte) time.Time {
+	var timestamp struct {
+		Time time.Time `json:"ts"`
+	}
+	_ = json.Unmarshal(line, &timestamp)
+	return timestamp.Time
+}
+
+func (r *artifactTranscriptReader) Read(dst []byte) (int, error) {
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	for len(r.pending) == 0 {
+		if len(r.line) == 0 && !r.legacyClosed {
+			line, _, err := readPinnedTranscriptLine(r.ctx, r.legacy)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return 0, err
+			}
+			r.legacyClosed = errors.Is(err, io.EOF)
+			if len(line) != 0 && line[len(line)-1] != '\n' {
+				line = append(line, '\n')
+			}
+			r.line, r.lineTime = line, transcriptLineTime(line)
+		}
+		if len(r.line) == 0 && len(r.turns) == 0 {
+			return 0, io.EOF
+		}
+		if len(r.turns) != 0 && (len(r.line) == 0 || !r.turns[0].timestamp.After(r.lineTime)) {
+			r.pending, r.turns = r.turns[0].line, r.turns[1:]
+		} else {
+			r.pending, r.line = r.line, nil
+		}
+	}
+	n := copy(dst, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
 }
 
 // Low-level compatibility helper. Production uses the explicit pin/write split
@@ -189,21 +329,22 @@ func validPinnedTranscriptLine(line []byte, id string) bool {
 	}
 	return json.Unmarshal(line, &message) == nil && message.SessionID == id
 }
-func measurePinnedTranscript(ctx context.Context, src io.Reader, id string) (size int64, skipped int, err error) {
+func measurePinnedTranscript(ctx context.Context, src io.Reader, id string) (size int64, skipped int, unterminated bool, err error) {
 	reader := bufio.NewReader(src)
 	for {
 		line, oversized, readErr := readPinnedTranscriptLine(ctx, reader)
 		if errors.Is(readErr, io.EOF) {
-			return size, skipped, nil
+			return size, skipped, unterminated, nil
 		}
 		if readErr != nil {
-			return size, skipped, readErr
+			return size, skipped, unterminated, readErr
 		}
 		if oversized || !validPinnedTranscriptLine(line, id) {
 			skipped++
 			continue
 		}
 		size += int64(len(line))
+		unterminated = len(line) != 0 && line[len(line)-1] != '\n'
 	}
 }
 

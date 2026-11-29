@@ -582,7 +582,12 @@ owner on 2026-11-13.
    (a positive decimal string). The consent is that one revision: a Sheet
    saved again since is refused as `consent_stale` before the message is
    stored. Without `version` (the CLI shows nothing) the consent is the
-   Sheet's latest revision when the message is recorded.
+   Sheet's latest revision when the message is recorded. A Word attachment
+   uses `word_write_version` in place of `version` to consent to an append
+   for the enabled Word MCP write pilot. For an explicit Word write, send
+   `word_write_submission_id` in the top-level message metadata. Use 8 to 64
+   letters, digits, underscores or hyphens. Retain that ID and the exact
+   payload when retrying an unconfirmed send.
 2. **The server resolves references when the message is sent, as the human
    would be as an ordinary member.** Before the message is stored it checks
    each reference against the sending human with their workspace role read as
@@ -603,7 +608,13 @@ owner on 2026-11-13.
    page of the workspace, and a scope row mirrors its own principal message's
    references. An internal token or an agent can neither record a reference
    nor widen a scope. If access is lost between the pre-check and the record,
-   the stored message keeps no references and starts no run.
+   the stored message keeps no references and starts no run. For explicit
+   Word write consent, the transcript entry and references commit together
+   in SQLite. A refused consent leaves no user turn. After a successful
+   commit, retrying the same submission confirms the existing message ID.
+   Send again for a saved Word turn uses its original attachment and version
+   after rechecking current access and head. It needs only the saved message
+   ID and cannot bind different Word consent to that turn.
 4. **A follow-up message carries its own references.** An attached artifact is
    not in reach of the next run unless that message attaches it again (the
    composer keeps chips sticky and the server re-checks them every time).

@@ -78,9 +78,11 @@ type Session struct {
 	// computed records a snapshot taken in automatic calculation (Manager.Computed).
 	computed func([]byte)
 	// format is "xlsx" or "xlsm" when the engine opened the Sheet's workbook file.
-	format       string
-	hosted       bool
-	openedDigest [32]byte
+	format          string
+	hosted          bool
+	hostedWritable  bool
+	hostedWordCraft bool
+	openedDigest    [32]byte
 }
 
 // InputPolicy decides whether the content of one cell may be entered. It

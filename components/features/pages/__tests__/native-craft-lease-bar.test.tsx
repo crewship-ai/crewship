@@ -63,4 +63,14 @@ describe("native Craft lease controls",()=>{
   act(()=>screen.getByRole("button",{name:"Hand back"}).focus())
   expect(screen.getByRole("tooltip")).toHaveTextContent("You stop editing and the agent may change the workbook again.")
  })
+ // A Word document is a document, not a workbook.
+ it("says document in the editing hints of a Word document",()=>{
+  const {unmount}=render(<NativeCraftLeaseBar applicationId="wordcraft" variant="inline" view={{...view,holder:null,generation:null}} mayEdit onAction={vi.fn()}/>)
+  act(()=>screen.getByRole("button",{name:"Take over editing"}).focus())
+  expect(screen.getByRole("tooltip")).toHaveTextContent("You start editing the document; the agent does not write to it meanwhile.")
+  unmount()
+  render(<NativeCraftLeaseBar applicationId="wordcraft" variant="inline" view={{...view,mine:true,can_write:true}} mayEdit onAction={vi.fn()}/>)
+  act(()=>screen.getByRole("button",{name:"Hand back"}).focus())
+  expect(screen.getByRole("tooltip")).toHaveTextContent("You stop editing and the agent may change the document again.")
+ })
 })

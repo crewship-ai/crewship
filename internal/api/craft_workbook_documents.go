@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -239,16 +240,17 @@ func recordCraftVersionOps(ctx context.Context, tx *sql.Tx, o craftVersionOps) e
 const craftOperationsMaxVersions = 50
 
 type craftOperationsVersion struct {
-	Version     string          `json:"version"`
-	BaseVersion string          `json:"base_version"`
-	ActorKind   string          `json:"actor_kind"`
-	ActorName   string          `json:"actor_name"`
-	OperationID string          `json:"operation_id,omitempty"`
-	EnginePin   string          `json:"engine_pin,omitempty"`
-	Calculate   string          `json:"calculate,omitempty"`
-	Replayable  bool            `json:"replayable"`
-	Ops         json.RawMessage `json:"ops,omitempty"`
-	Digest      string          `json:"digest,omitempty"`
+	Version     string                  `json:"version"`
+	BaseVersion string                  `json:"base_version"`
+	ActorKind   string                  `json:"actor_kind"`
+	ActorName   string                  `json:"actor_name"`
+	OperationID string                  `json:"operation_id,omitempty"`
+	EnginePin   string                  `json:"engine_pin,omitempty"`
+	Calculate   string                  `json:"calculate,omitempty"`
+	Replayable  bool                    `json:"replayable"`
+	Ops         json.RawMessage         `json:"ops,omitempty"`
+	Digest      string                  `json:"digest,omitempty"`
+	WordCommit  *wordCraftCommitReceipt `json:"word_commit,omitempty"`
 	// SignatureInvalidated: this version no longer matches the workbook's XML package signature.
 	SignatureInvalidated bool `json:"signature_invalidated,omitempty"`
 }
@@ -279,7 +281,7 @@ func (d *craftNativeDocumentsHTTP) listOperations(w http.ResponseWriter, r *http
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if !s.Workbook() {
+	if !s.Workbook() && entry.application != craftapps.Word {
 		replyCode(w, 404, "not_workbook", "operations are kept for workbook Sheets only")
 		return
 	}
@@ -297,16 +299,22 @@ func (d *craftNativeDocumentsHTTP) listOperations(w http.ResponseWriter, r *http
 		return
 	}
 	if len(recent) == 0 || from > recent[0].Version {
-		replyCode(w, 400, "from_invalid", "from is not a version of this Sheet")
+		replyCode(w, 400, "from_invalid", "from is not a version of this document")
 		return
 	}
 	head := recent[0]
 	if head.Version-from > craftOperationsMaxVersions {
-		replyCode(w, 413, "too_many", "too many versions behind; reload the Sheet")
+		replyCode(w, 413, "too_many", "too many versions behind; reload the document")
 		return
 	}
-	rows, err := d.human.pages.db.QueryContext(r.Context(), `SELECT version,base_version,actor_kind,actor_name,operation_id,engine_pin,calculate,replayable,ops,COALESCE(digest,'') FROM craft_version_ops
- WHERE workspace_id=? AND page_id=? AND version>? AND version<=?`, entry.scope.WorkspaceID, entry.scope.ArtifactID, from, head.Version)
+	rows, err := d.human.pages.db.QueryContext(r.Context(), `SELECT o.version,o.base_version,o.actor_kind,o.actor_name,o.operation_id,o.engine_pin,o.calculate,o.replayable,o.ops,COALESCE(o.digest,''), a.receipt
+	FROM craft_version_ops o
+	LEFT JOIN chat_sheet_apply_audits a ON ?='wordcraft' AND a.id=o.operation_id AND a.chat_id=o.chat_id AND a.run_id=o.run_id AND a.application='wordcraft' AND a.state='saved'
+	  AND EXISTS (SELECT 1 FROM pages p JOIN chats c ON c.workspace_id=p.workspace_id
+	    WHERE p.workspace_id=o.workspace_id AND p.id=o.page_id AND p.owner_user_id=? AND p.owner_crew_id IS NULL
+	    AND p.private_audience=1 AND p.folder_id IS NULL AND p.archived_at IS NULL
+	    AND c.id=o.chat_id AND c.created_by=p.owner_user_id AND c.visibility='private')
+	WHERE o.workspace_id=? AND o.page_id=? AND o.version>? AND o.version<=?`, entry.application, entry.source.UserID, entry.scope.WorkspaceID, entry.scope.ArtifactID, from, head.Version)
 	if err != nil {
 		craftNativeDocumentError(w, err)
 		return
@@ -316,10 +324,19 @@ func (d *craftNativeDocumentsHTTP) listOperations(w http.ResponseWriter, r *http
 		var v craftOperationsVersion
 		var version, base int64
 		var ops string
-		if err = rows.Scan(&version, &base, &v.ActorKind, &v.ActorName, &v.OperationID, &v.EnginePin, &v.Calculate, &v.Replayable, &ops, &v.Digest); err != nil {
+		var commit []byte
+		if err = rows.Scan(&version, &base, &v.ActorKind, &v.ActorName, &v.OperationID, &v.EnginePin, &v.Calculate, &v.Replayable, &ops, &v.Digest, &commit); err != nil {
 			break
 		}
 		v.Version, v.BaseVersion = strconv.FormatInt(version, 10), strconv.FormatInt(base, 10)
+		if entry.application == craftapps.Word {
+			v.Replayable = false
+			receipt, decodeErr := decodeWordCraftCommit(commit, entry.scope.ArtifactID, v.OperationID, version, base)
+			if decodeErr != nil {
+				continue
+			}
+			v.WordCommit = &receipt
+		}
 		if v.Replayable {
 			v.Ops = json.RawMessage(ops)
 		}

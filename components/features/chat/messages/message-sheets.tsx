@@ -2,18 +2,20 @@
 
 import { useContext } from "react"
 import { QueryClientContext } from "@tanstack/react-query"
-import { FileSpreadsheet } from "lucide-react"
+import { FileSpreadsheet, FileText } from "lucide-react"
 import { usePage } from "@/hooks/use-pages"
 import { useMessageSheets } from "../artifact-context/sheet/use-conversation-sheets"
 
 /** One Sheet the message went with: its name once the server confirms this reader sees a Sheet there. */
 function MessageSheet({ workspaceId, pageId }: { workspaceId: string; pageId: string }) {
   const { page } = usePage(workspaceId, `@${pageId}`)
-  if (!page || (page.artifactKind !== "sheet" && page.nativeCraftApplication !== "gridcraft")) return null
-  const title = page.name || "Sheet"
-  return <li title={`Sent with the Sheet ${title}`}
+  if (!page) return null
+  const word = page.nativeCraftApplication === "wordcraft"
+  if (!word && page.artifactKind !== "sheet" && page.nativeCraftApplication !== "gridcraft") return null
+  const title = page.name || (word ? "Word document" : "Sheet")
+  return <li title={word ? `Sent with the Word document ${title}` : `Sent with the Sheet ${title}`}
     className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border bg-background px-2 py-0.5 text-xs text-muted-foreground">
-    <FileSpreadsheet className="size-3.5 shrink-0 text-sheet" aria-hidden /><span className="truncate">{title}</span>
+    {word ? <FileText className="size-3.5 shrink-0 text-primary" aria-hidden /> : <FileSpreadsheet className="size-3.5 shrink-0 text-sheet" aria-hidden />}<span className="truncate">{title}</span>
   </li>
 }
 

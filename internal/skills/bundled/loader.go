@@ -114,6 +114,7 @@ var manifests = map[string]skillManifest{
 	"crewship/crewship-design":    {category: "DESIGN", icon: "layers"},
 	"crewship/crewship-craft":     {category: "WRITING", icon: "pen"},
 	"crewship/crewship-excel":     {category: "DATA", icon: "table"},
+	"crewship/wordcraft-mcp":      {category: "WRITING", icon: "file-text"},
 }
 
 // Install upserts every embedded SKILL.md into the skills table. Idempotent:

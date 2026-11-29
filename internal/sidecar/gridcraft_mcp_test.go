@@ -12,6 +12,15 @@ import (
 )
 
 func TestGridCraftMCPRoutesRequestsThroughRunAuthority(t *testing.T) {
+	checkHostedCraftMCPRunAuthority(t, "gridcraft", gridCraftMCPHostPath, func(s *Server) { s.ipc.GridCraftMCPEnabled = true })
+}
+
+func TestWordCraftMCPRoutesRequestsThroughRunAuthority(t *testing.T) {
+	checkHostedCraftMCPRunAuthority(t, "wordcraft", wordCraftMCPHostPath, func(s *Server) { s.ipc.WordCraftMCPEnabled = true })
+}
+
+func checkHostedCraftMCPRunAuthority(t *testing.T, application, hostPath string, enable func(*Server)) {
+	t.Helper()
 	s, key := newRunIdentityServer(t)
 	s.ipc.CraftSheetEnabled = true
 	s.ipc.Token = "test-ipc"
@@ -24,7 +33,7 @@ func TestGridCraftMCPRoutesRequestsThroughRunAuthority(t *testing.T) {
 			return
 		}
 		forwarded.Add(1)
-		if r.Method != http.MethodPost || r.URL.Path != gridCraftMCPHostPath ||
+		if r.Method != http.MethodPost || r.URL.Path != hostPath ||
 			bearerToken(r) != token || r.Header.Get("X-Internal-Token") != "test-ipc" ||
 			r.Header.Get(actingAgentSlugHeader) != "boot" || r.Header.Get("X-Invocation-Id") != "" {
 			t.Error("the host request did not preserve trusted run authority")
@@ -38,7 +47,7 @@ func TestGridCraftMCPRoutesRequestsThroughRunAuthority(t *testing.T) {
 		case "initialize":
 			w.Header().Set("Mcp-Session-Id", "host-session")
 			writeJSONResponse(w, http.StatusOK, memoryMCPResponse{
-				JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{"serverInfo":{"name":"gridcraft"}}`),
+				JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{"serverInfo":{"name":"` + application + `"}}`),
 			})
 		case "tools/list":
 			if r.Header.Get("Mcp-Session-Id") != "host-session" {
@@ -56,7 +65,7 @@ func TestGridCraftMCPRoutesRequestsThroughRunAuthority(t *testing.T) {
 
 	handler := s.buildHandler(NewProxy(ProxyConfig{CredStore: NewCredStore(), Allowlist: NewDomainAllowlist(nil), Logger: testLogger()}))
 	request := func(method, body, auth, session, origin string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, "http://127.0.0.1:9119/mcp/gridcraft", strings.NewReader(body))
+		r := httptest.NewRequest(method, "http://127.0.0.1:9119/mcp/"+application, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:12345"
 		r.Header.Set("Authorization", "Bearer "+auth)
 		r.Header.Set("Mcp-Session-Id", session)
@@ -71,7 +80,7 @@ func TestGridCraftMCPRoutesRequestsThroughRunAuthority(t *testing.T) {
 	if w := request(http.MethodPost, initialize, token, "", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("disabled endpoint returned %d", w.Code)
 	}
-	s.ipc.GridCraftMCPEnabled = true
+	enable(s)
 	for _, tc := range []struct {
 		name, auth, origin string
 	}{

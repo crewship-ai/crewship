@@ -122,6 +122,8 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		m.streamSheetPresence(r, entry, ticks, send, retire)
 		return
 	}
+	var announcedWordVersion int64
+	var wordPresenceActive bool
 	for {
 		// Repeat original-source, scope and current Page read authority immediately
 		// before each metadata delivery. No document bytes flow through this stream.
@@ -162,6 +164,20 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		entry = freshEntry
 		if !send("lease", view) {
 			return
+		}
+		if entry.application == craftapps.Word {
+			snapshot := m.wordCraftPresence(entry)
+			active := len(snapshot.Operations) != 0
+			if (active || wordPresenceActive) && !send("craft_agent_presence", snapshot) {
+				return
+			}
+			wordPresenceActive = active
+			if commit, ok := latestWordCraftCommit(r.Context(), m.pages.db, entry.scope, entry.source.UserID, announcedWordVersion); ok {
+				if !send("craft_agent_commit", commit) {
+					return
+				}
+				announcedWordVersion = commit.Version
+			}
 		}
 		select {
 		case <-r.Context().Done():

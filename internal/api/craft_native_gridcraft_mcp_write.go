@@ -44,7 +44,7 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 	e.callMu.Lock()
 	defer e.callMu.Unlock()
 	if m.toolAuthority(ctx, e) != nil {
-		return nil, m.gridCraftMCPCredentialRefusal(ctx, &e.chat.authority)
+		return nil, m.hostedMCPCredentialRefusal(ctx, &e.chat.authority)
 	}
 	if !m.human.apps.agentsAllow(ctx, e.grant.Application, craftAgentToolOperation("apply")) {
 		return nil, CraftSheetReasonAgentPolicy
@@ -64,7 +64,7 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 	}
 	requestID := gridCraftMCPRequestID(e.grant.Scope, store.EnginePin(), invocationID)
 	db := m.human.pages.db
-	audit, fresh, err := m.beginGridCraftMCPClaim(ctx, &e.chat.authority, craftNativeAgentToolRequest{
+	audit, fresh, err := m.beginHostedMCPClaim(ctx, &e.chat.authority, "gridcraft", craftNativeAgentToolRequest{
 		Operation: "gridcraft-mcp", RequestID: requestID, BaseVersion: strconv.FormatInt(base, 10), Commands: canonical,
 	})
 	switch {
@@ -153,8 +153,12 @@ func (m *craftNativeAgentManager) clearTerminalGridCraftMCPAttempt(ctx context.C
 }
 
 func gridCraftMCPRequestID(scope mooring.EditLeaseScope, enginePin, invocationID string) string {
+	return hostedMCPRequestID("gridcraft", scope, enginePin, invocationID)
+}
+
+func hostedMCPRequestID(application string, scope mooring.EditLeaseScope, enginePin, invocationID string) string {
 	id := sha256.Sum256([]byte(scope.WorkspaceID + "\x00" + scope.ArtifactID + "\x00" + enginePin + "\x00" + invocationID))
-	return "gridcraft-mcp:" + hex.EncodeToString(id[:])
+	return application + "-mcp:" + hex.EncodeToString(id[:])
 }
 
 func gridCraftMCPReplay(e *craftNativeAgentEntry, store *mooring.NativeStore, requestID string, audit sheetApplyAudit) (any, string) {

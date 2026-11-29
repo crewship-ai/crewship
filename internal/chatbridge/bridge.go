@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -556,12 +557,15 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		return fmt.Errorf("resolve chat: queued human authority changed")
 	}
 	msgOpt.HumanAuthority = info.HumanAuthority
-	// "Send again" of a message saved as not run (agent busy elsewhere): the saved turn runs, with
-	// only its Sheet references from the client, which are checked again below.
+	// "Send again" runs a saved message marked not run. Check its artifact
+	// consent again below.
 	resendOf, resend, staleRefs, err := b.resendNotRun(ctx, info, userID, chatID, msgOpt.Metadata)
 	if errors.Is(err, ErrArtifactConsentStale) {
 		streamFn(savedSheetConsentRefusal(resendOf.ID, staleRefs))
 		return err
+	}
+	if err == nil && resend {
+		msgOpt.Metadata, err = b.resendArtifactMetadata(ctx, chatID, resendOf, msgOpt.Metadata)
 	}
 	if err != nil {
 		streamFn(ws.ChatEvent{Type: "error", Content: "This message can no longer be sent again.", Metadata: map[string]any{"reason": "resend_unavailable"}})
@@ -569,11 +573,6 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	if resend {
 		content = resendOf.Content
-		kept := map[string]any{}
-		if refs, ok := msgOpt.Metadata[ArtifactRefsMetadataKey]; ok {
-			kept[ArtifactRefsMetadataKey] = refs
-		}
-		msgOpt.Metadata = kept
 		msgOpt.OriginalTriggerMessageID, msgOpt.UserMessagePersisted = resendOf.ID, true
 	}
 	askEnvelope, err := validateAskSubmission(info, chatID, content, msgOpt.Metadata)
@@ -609,8 +608,45 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		refsErr = ErrArtifactRefUnavailable
 	}
 	artifactRefVersions := requestedArtifactRefVersions(msgOpt.Metadata)
+	wordWriteVersions := readArtifactRefVersions(msgOpt.Metadata, "word_write_version")
+	wordConsent, hasWordConsent := b.artifactRefRecorder.(wordArtifactConsentRecorder)
+	var wordMessageID, wordFingerprint string
+	confirmWordRetry := func() {
+		streamFn(ws.ChatEvent{Type: "user_message", Content: content, Metadata: map[string]any{"author_user_id": userID, "message_id": wordMessageID}})
+		streamFn(ws.ChatEvent{Type: "done", Metadata: map[string]any{"no_reply": true}})
+	}
+	if refsErr == nil && len(wordWriteVersions) != 0 {
+		if !resend {
+			wordMessageID, wordFingerprint, refsErr = wordWriteIdentity(msgOpt.Metadata, info.WorkspaceID, chatID, userID, info.AgentID, content)
+		}
+		if refsErr == nil && !resend && !msgOpt.UserMessagePersisted {
+			accepted, err := b.convStore.ArtifactTurnAccepted(ctx, chatID, wordMessageID, wordFingerprint)
+			if accepted {
+				confirmWordRetry()
+				return nil
+			}
+			refsErr = err
+		}
+		if refsErr == nil && (!hasArtifactRefs || !hasWordConsent) {
+			refsErr = ErrArtifactRefUnavailable
+		}
+	}
 	if refsErr == nil && hasArtifactRefs {
-		refsErr = b.artifactRefRecorder.CheckArtifactRefVersions(ctx, info.HumanAuthority, artifactRefs, artifactRefVersions)
+		if hasWordConsent && len(wordWriteVersions) != 0 {
+			refsErr = wordConsent.CheckArtifactRefConsent(ctx, info.HumanAuthority, artifactRefs, artifactRefVersions, wordWriteVersions)
+		} else {
+			refsErr = b.artifactRefRecorder.CheckArtifactRefVersions(ctx, info.HumanAuthority, artifactRefs, artifactRefVersions)
+		}
+	}
+	wordConsentRefused := func(err error) bool {
+		if !errors.Is(err, ErrWordArtifactConsentStale) {
+			return false
+		}
+		streamFn(ws.ChatEvent{Type: "error", Content: WordArtifactConsentStaleText, Metadata: map[string]any{"reason": "word_consent_stale"}})
+		return true
+	}
+	if wordConsentRefused(refsErr) {
+		return ErrWordArtifactConsentStale
 	}
 	if errors.Is(refsErr, ErrArtifactConsentStale) {
 		if staleRefs != nil {
@@ -628,7 +664,13 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		return ErrArtifactRefUnavailable
 	}
 	triggerMessageID := generateMsgID()
+	if wordMessageID != "" {
+		triggerMessageID = wordMessageID
+	}
 	if (msgOpt.HumanResume || resend) && msgOpt.OriginalTriggerMessageID != "" {
+		if wordMessageID != "" && wordMessageID != msgOpt.OriginalTriggerMessageID {
+			return ErrArtifactRefUnavailable
+		}
 		triggerMessageID = msgOpt.OriginalTriggerMessageID
 	}
 	documentCreation, err := documentCreationForSend(b.cfg.DocumentCreationEnabled, msgOpt, info, userID, chatID, content, hasPage, triggerMessageID)
@@ -776,18 +818,28 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		if documentCreation != nil {
 			return b.convStore.AppendDocumentCreation(ctx, chatID, message, *documentCreation, info.HumanAuthority)
 		}
-		if err := b.convStore.Append(ctx, chatID, message); err != nil {
-			return err
-		}
-		if err := b.convStore.SyncSession(ctx, chatID); err != nil {
-			return err
-		}
-		if hasArtifactRefs {
-			if err := b.artifactRefRecorder.RecordArtifactRefVersions(ctx, info.HumanAuthority, triggerMessageID, artifactRefs, artifactRefVersions); err != nil {
-				if errors.Is(err, ErrArtifactConsentStale) {
-					return ErrArtifactConsentStale
+		if hasArtifactRefs && hasWordConsent && len(wordWriteVersions) != 0 {
+			message.Metadata = map[string]any{ArtifactRefsMetadataKey: msgOpt.Metadata[ArtifactRefsMetadataKey]}
+			err := b.convStore.AppendWithArtifactRefs(ctx, chatID, message, wordFingerprint, func(ctx context.Context, tx *sql.Tx) error {
+				return wordConsent.RecordArtifactRefConsentTx(ctx, tx, info.HumanAuthority, triggerMessageID, artifactRefs, artifactRefVersions, wordWriteVersions)
+			})
+			if err != nil {
+				return err
+			}
+		} else {
+			if err := b.convStore.Append(ctx, chatID, message); err != nil {
+				return err
+			}
+			if err := b.convStore.SyncSession(ctx, chatID); err != nil {
+				return err
+			}
+			if hasArtifactRefs {
+				if err := b.artifactRefRecorder.RecordArtifactRefVersions(ctx, info.HumanAuthority, triggerMessageID, artifactRefs, artifactRefVersions); err != nil {
+					if errors.Is(err, ErrArtifactConsentStale) {
+						return err
+					}
+					return ErrArtifactRefUnavailable
 				}
-				return ErrArtifactRefUnavailable
 			}
 		}
 		if artifactProject != nil {
@@ -863,6 +915,13 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 				if errors.Is(err, ErrArtifactConsentStale) {
 					return reportSavedSheetConsent(), nil
 				}
+				if wordConsentRefused(err) {
+					return ErrWordArtifactConsentStale, nil
+				}
+				if errors.Is(err, conversation.ErrArtifactTurnAccepted) {
+					confirmWordRetry()
+					return err, nil
+				}
 				b.logger.Error("failed to save the refused user message", "error", err, "chat_id", chatID, "code", code)
 				return refusal, nil
 			}
@@ -895,7 +954,10 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	if info.AgentStatus == AgentStatusPendingReview {
 		msg := "Agent hire is awaiting operator approval — once approved on the inbox, send your message again."
 		refusal, kept := keepNotRun(fmt.Errorf("agent %s pending review: hire not approved", info.AgentID), "pending_review", notRunPendingReviewReason)
-		if errors.Is(refusal, ErrArtifactConsentStale) {
+		if errors.Is(refusal, conversation.ErrArtifactTurnAccepted) {
+			return nil
+		}
+		if errors.Is(refusal, ErrArtifactConsentStale) || errors.Is(refusal, ErrWordArtifactConsentStale) {
 			return refusal
 		}
 		streamFn(ws.ChatEvent{
@@ -917,6 +979,13 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		if err := persistUserMsg(); err != nil {
 			if errors.Is(err, ErrArtifactConsentStale) {
 				return reportSavedSheetConsent()
+			}
+			if wordConsentRefused(err) {
+				return ErrWordArtifactConsentStale
+			}
+			if errors.Is(err, conversation.ErrArtifactTurnAccepted) {
+				confirmWordRetry()
+				return nil
 			}
 			b.logger.Error("failed to persist user message", "error", err)
 			streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
@@ -1026,7 +1095,10 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			// something to act on.
 			msg := fmt.Sprintf("Crew %q has devcontainer configuration but no provisioned image. Run `crewship crew provision %s`.", info.CrewSlug, info.CrewSlug)
 			refusal, kept := keepNotRun(fmt.Errorf("%s", msg), "runtime_unavailable", notRunRuntimeReason)
-			if errors.Is(refusal, ErrArtifactConsentStale) {
+			if errors.Is(refusal, conversation.ErrArtifactTurnAccepted) {
+				return nil
+			}
+			if errors.Is(refusal, ErrArtifactConsentStale) || errors.Is(refusal, ErrWordArtifactConsentStale) {
 				return refusal
 			}
 			streamFn(ws.ChatEvent{Type: "error", Content: msg, Metadata: withNotRun(nil, kept)})
@@ -1057,6 +1129,13 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 				if errors.Is(err, ErrArtifactConsentStale) {
 					return reportSavedSheetConsent()
 				}
+				if wordConsentRefused(err) {
+					return ErrWordArtifactConsentStale
+				}
+				if errors.Is(err, conversation.ErrArtifactTurnAccepted) {
+					confirmWordRetry()
+					return nil
+				}
 				b.logger.Error("failed to persist deferred user message", "error", err, "chat_id", chatID)
 				streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
 				return fmt.Errorf("persist user message: %w", err)
@@ -1073,7 +1152,10 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		if enqErr != nil {
 			var kept map[string]any
 			enqRefusal, kept = keepNotRun(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", notRunProvisionReason)
-			if errors.Is(enqRefusal, ErrArtifactConsentStale) {
+			if errors.Is(enqRefusal, conversation.ErrArtifactTurnAccepted) {
+				return nil
+			}
+			if errors.Is(enqRefusal, ErrArtifactConsentStale) || errors.Is(enqRefusal, ErrWordArtifactConsentStale) {
 				return enqRefusal
 			}
 			evtMeta = withNotRun(evtMeta, kept)
@@ -1177,6 +1259,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	if !b.tryMarkRunStart(chatID) {
 		b.logger.Info("rejecting send: agent already running for chat", "chat_id", chatID, "user_id", userID)
 		refusal, _ := keepNotRun(fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy), "agent_busy_chat", notRunBusyChatReason)
+		if errors.Is(refusal, conversation.ErrArtifactTurnAccepted) {
+			return nil
+		}
 		return refusal
 	}
 	defer b.markRunEnd(chatID)
@@ -1196,6 +1281,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		b.logger.Info("rejecting send: agent already running (cross-surface)",
 			"chat_id", chatID, "agent_id", info.AgentID, "user_id", userID)
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
+		if errors.Is(refusal, conversation.ErrArtifactTurnAccepted) {
+			return nil
+		}
 		return refusal
 	}
 	// The pump runs AFTER End releases the lock (not before — a pump while
@@ -1236,6 +1324,13 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	if err := persistErr; err != nil {
 		if errors.Is(err, ErrArtifactConsentStale) {
 			return reportSavedSheetConsent()
+		}
+		if wordConsentRefused(err) {
+			return ErrWordArtifactConsentStale
+		}
+		if errors.Is(err, conversation.ErrArtifactTurnAccepted) {
+			confirmWordRetry()
+			return nil
 		}
 		var accepted *conversation.DocumentCreationAlreadyAccepted
 		if errors.As(err, &accepted) || errors.Is(err, conversation.ErrDocumentCreationSubmissionConflict) {
@@ -1418,7 +1513,10 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		if err != nil {
 			if !upgrading && errors.Is(err, crewstart.ErrSidecarStart) {
 				refusal, kept := keepNotRun(fmt.Errorf("ensure crew services: %w", err), "runtime_unavailable", notRunRuntimeReason)
-				if errors.Is(refusal, ErrArtifactConsentStale) {
+				if errors.Is(refusal, conversation.ErrArtifactTurnAccepted) {
+					return nil
+				}
+				if errors.Is(refusal, ErrArtifactConsentStale) || errors.Is(refusal, ErrWordArtifactConsentStale) {
 					return refusal
 				}
 				streamFn(ws.ChatEvent{Type: "error", Content: "failed to start sidecar services: " + err.Error(), Metadata: withNotRun(nil, kept)})
@@ -1448,7 +1546,10 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 				}
 			}
 			refusal, kept := keepNotRun(fmt.Errorf("ensure team runtime: %w", err), "runtime_unavailable", notRunRuntimeReason)
-			if errors.Is(refusal, ErrArtifactConsentStale) {
+			if errors.Is(refusal, conversation.ErrArtifactTurnAccepted) {
+				return nil
+			}
+			if errors.Is(refusal, ErrArtifactConsentStale) || errors.Is(refusal, ErrWordArtifactConsentStale) {
 				return refusal
 			}
 			streamFn(ws.ChatEvent{Type: "error", Content: msg, Metadata: withNotRun(map[string]any{"code": code}, kept)})
@@ -1469,7 +1570,10 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		b.logger.Info("team container ensured", "crew_id", info.CrewID, "container_id", truncateID(containerID, 12))
 	} else if containerID == "" {
 		refusal, kept := keepNotRun(fmt.Errorf("no container provider and no container ID"), "runtime_unavailable", notRunRuntimeReason)
-		if errors.Is(refusal, ErrArtifactConsentStale) {
+		if errors.Is(refusal, conversation.ErrArtifactTurnAccepted) {
+			return nil
+		}
+		if errors.Is(refusal, ErrArtifactConsentStale) || errors.Is(refusal, ErrWordArtifactConsentStale) {
 			return refusal
 		}
 		streamFn(ws.ChatEvent{Type: "error", Content: "container provider not configured", Metadata: withNotRun(nil, kept)})
@@ -1598,10 +1702,17 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// mints for CreateRun and journal.WithRunID, so a chat turn and a
 	// concurrent routine/webhook run of the same agent no longer share them.
 	if hasArtifactRefs {
-		if len(artifactRefs) == 1 && b.orch.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter) {
+		finder, hasFinder := b.artifactRefRecorder.(wordArtifactRefFinder)
+		switch {
+		case len(artifactRefs) == 1 && hasFinder &&
+			b.orch.WordCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter) &&
+			finder.IsNativeWordArtifactRef(ctx, info.HumanAuthority, triggerMessageID, artifactRefs[0]):
+			req.WordCraftMCPRead = true
+			req.UserMessage = attachedWordCraftRunPrompt(req.UserMessage)
+		case len(artifactRefs) == 1 && b.orch.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter):
 			req.GridCraftMCPRead = true
 			req.UserMessage = attachedGridCraftRunPrompt(req.UserMessage, artifactRefs[0])
-		} else {
+		default:
 			req.UserMessage = attachedSheetRunPrompt(req.UserMessage, artifactRefs)
 		}
 	}
@@ -1624,6 +1735,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	if req.GridCraftMCPRead {
 		runMeta["gridcraft_mcp_read"] = true
+	}
+	if req.WordCraftMCPRead {
+		runMeta["wordcraft_mcp_read"] = true
 	}
 	if documentCreation != nil {
 		runMeta["document_creation_intent"] = documentCreation

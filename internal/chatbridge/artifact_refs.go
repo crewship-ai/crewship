@@ -2,6 +2,10 @@ package chatbridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -21,10 +25,15 @@ var ErrArtifactConsentStale = errors.New("the Sheet changed after you allowed th
 // ArtifactConsentStaleText is what the person is told; the UI keys on the reason.
 const ArtifactConsentStaleText = "The Sheet changed after you allowed the agent to change it. Allow it again."
 
+const WordArtifactConsentStaleText = "The Word document changed after you allowed the agent to change it. Allow it again."
+
+var ErrWordArtifactConsentStale = errors.New(WordArtifactConsentStaleText)
+
 // ArtifactRefsMetadataKey is the message metadata the composer sends for its
 // attachment chips. Only these structured ids are references; text in the
 // message, names and links never are.
 const ArtifactRefsMetadataKey = "artifact_refs"
+const wordWriteSubmissionIDKey = "word_write_submission_id"
 
 // maxArtifactRefs and artifactRefID mirror the server's bound and id shape.
 const maxArtifactRefs = 10
@@ -41,6 +50,11 @@ type ArtifactRefRecorder interface {
 	// the agent change (metadata version); it may be nil or partial.
 	CheckArtifactRefVersions(context.Context, *chataudience.Receipt, []string, map[string]int64) error
 	RecordArtifactRefVersions(context.Context, *chataudience.Receipt, string, []string, map[string]int64) error
+}
+
+type wordArtifactConsentRecorder interface {
+	CheckArtifactRefConsent(context.Context, *chataudience.Receipt, []string, map[string]int64, map[string]int64) error
+	RecordArtifactRefConsentTx(context.Context, *sql.Tx, *chataudience.Receipt, string, []string, map[string]int64, map[string]int64) error
 }
 
 func (b *Bridge) SetArtifactRefRecorder(recorder ArtifactRefRecorder) {
@@ -62,12 +76,16 @@ var artifactRefVersionText = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
 // requestedArtifactRefVersions is the revision each reference names, for the
 // references requestedArtifactRefs accepted.
 func requestedArtifactRefVersions(metadata map[string]any) map[string]int64 {
+	return readArtifactRefVersions(metadata, "version")
+}
+
+func readArtifactRefVersions(metadata map[string]any, field string) map[string]int64 {
 	list, _ := metadata[ArtifactRefsMetadataKey].([]any)
 	out := map[string]int64{}
 	for _, item := range list {
 		obj, _ := item.(map[string]any)
 		id, _ := obj["page_id"].(string)
-		if v, ok := artifactRefVersion(obj["version"]); ok && id != "" {
+		if v, ok := artifactRefVersion(obj[field]); ok && id != "" {
 			out[id] = v
 		}
 	}
@@ -75,7 +93,7 @@ func requestedArtifactRefVersions(metadata map[string]any) map[string]int64 {
 }
 
 // requestedArtifactRefs reads `artifact_refs: [{"page_id": "<id>", "version": "<n>"}, ...]`;
-// version is optional and names the revision the person saw.
+// The optional version names a Sheet revision. The optional word_write_version names explicit Word write consent.
 // Any other shape is refused, never partly used.
 func requestedArtifactRefs(metadata map[string]any) ([]string, bool, error) {
 	raw, exists := metadata[ArtifactRefsMetadataKey]
@@ -97,11 +115,12 @@ func requestedArtifactRefs(metadata map[string]any) ([]string, bool, error) {
 		if !ok || len(obj) < 1 || len(obj) > 2 {
 			return nil, false, ErrArtifactRefUnavailable
 		}
-		if _, hasVersion := obj["version"]; len(obj) == 2 && !hasVersion {
-			return nil, false, ErrArtifactRefUnavailable
-		}
-		if raw, hasVersion := obj["version"]; hasVersion {
-			if _, valid := artifactRefVersion(raw); !valid {
+		if len(obj) == 2 {
+			version, gotVersion := obj["version"]
+			if !gotVersion {
+				version = obj["word_write_version"]
+			}
+			if _, valid := artifactRefVersion(version); !valid {
 				return nil, false, ErrArtifactRefUnavailable
 			}
 		}
@@ -142,4 +161,32 @@ func attachedGridCraftRunPrompt(content, pageID string) string {
 		"If the person requested an edit and write_range or set_cell is offered, use the appropriate tool with the read_receipt from the target read and check the save result. " +
 		"The server checks consent and permissions. If no write tool is offered or the server refuses the edit, tell the person why. " +
 		"Keep the work on the attached Sheet and do not open or edit a copy."
+}
+
+// Native Word discovery uses the already recorded host attachment.
+type wordArtifactRefFinder interface {
+	IsNativeWordArtifactRef(context.Context, *chataudience.Receipt, string, string) bool
+}
+
+func attachedWordCraftRunPrompt(content string) string {
+	return content + "\n\nThe person attached a Word document to this message. Use the wordcraft MCP tools get_text and inspect_document to read this attachment. If the person requests an append and append_text is offered, pass the read_receipt from the version you read. Keep the work on the attached document. If the available tools cannot complete the request, tell the person."
+}
+
+// Word write retries carry the same submission ID, scoped to this human chat.
+func wordWriteIdentity(metadata map[string]any, workspace, chat, user, agent, content string) (string, string, error) {
+	nonce, _ := metadata[wordWriteSubmissionIDKey].(string)
+	if len(nonce) < 8 || !artifactRefID.MatchString(nonce) {
+		return "", "", ErrArtifactRefUnavailable
+	}
+	scope, _ := json.Marshal([]string{workspace, chat, user, nonce})
+	id := sha256.Sum256(scope)
+	body, err := json.Marshal(struct {
+		Agent, Content string
+		Metadata       map[string]any
+	}{agent, content, metadata})
+	if err != nil {
+		return "", "", ErrArtifactRefUnavailable
+	}
+	digest := sha256.Sum256(body)
+	return "msg_word_" + hex.EncodeToString(id[:24]), hex.EncodeToString(digest[:]), nil
 }

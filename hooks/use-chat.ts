@@ -12,7 +12,7 @@ import { projectInputVersionIds } from "@/components/features/chat/files/project
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
 import { AskSubmissionError, askSubmissionError } from "@/lib/ask-submission-error"
 import { ASK_SUBMISSION_METADATA_KEY } from "@/components/features/chat/asks/ask-envelope"
-import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
+import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, WORD_CONSENT_STALE } from "@/lib/artifact-refusal"
 import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } from "@/lib/chat-not-run"
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -1574,7 +1574,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (msg.type === "chat_event" && channelSessionId === sessionId) {
         const event = msg.payload && typeof msg.payload === "object" ? msg.payload as Record<string, unknown> : {}
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata as Record<string, unknown> : {}
-        if (event.type === "error" && metadata.reason === SHEET_CONSENT_STALE && metadata.message_id === undefined && envSeq === 0) {
+        if (event.type === "error" && (metadata.reason === SHEET_CONSENT_STALE || metadata.reason === WORD_CONSENT_STALE) && metadata.message_id === undefined && envSeq === 0) {
           const pending = pendingSheetSendRef.current
           if (pending) {
             if (metadata.receipt_id !== pending.id) return
@@ -1588,7 +1588,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
             setTurns(turns => turns.filter(turn => turn.id !== turnId))
           }
           optimisticSheetTurnRef.current = null
-          sendRefusedRef.current?.(SHEET_CONSENT_STALE)
+          sendRefusedRef.current?.(metadata.reason === WORD_CONSENT_STALE ? WORD_CONSENT_STALE : SHEET_CONSENT_STALE)
           return
         }
         if (event.type === "ask_submission_error" && typeof metadata.submission_id === "string") {
@@ -2039,10 +2039,12 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     const content = original?.parts.find(part => part.type === "text")?.content?.trim()
     if (!content) return false
     const refs = stalePage ? renewedRefs : original?.metadata?.artifact_refs
+    // A Word change keeps the submission id of the message it runs again.
+    const wordSubmission = stalePage ? undefined : original?.metadata?.word_write_submission_id
     const sent = send({
       type: "send_message",
       channel: "session:" + sessionId,
-      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) } }),
+      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}), ...(typeof wordSubmission === "string" && wordSubmission ? { word_write_submission_id: wordSubmission } : {}) } }),
     })
     if (sent === false) return false
     setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))

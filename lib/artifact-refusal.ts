@@ -16,6 +16,8 @@ export const SEND_REFUSED = "refused"
 
 /** The Sheet moved before this message was saved. Ask for the choice again. */
 export const SHEET_CONSENT_STALE = "consent_stale"
+/** The Word document changed after the person allowed the agent to change it; the server stored nothing. */
+export const WORD_CONSENT_STALE = "word_consent_stale"
 
 export const SHEET_SEND_UNCONFIRMED = "sheet_send_unconfirmed"
 export const SHEET_SEND_UNCONFIRMED_MESSAGE = "Delivery could not be confirmed. Check the conversation before sending again. Your draft is still here."

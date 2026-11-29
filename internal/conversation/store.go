@@ -225,14 +225,15 @@ type SearchHit struct {
 // Store persists chat conversation messages as JSONL files, one file per
 // session. When a *sql.DB is wired (Option WithDB), Append also dual-writes
 // a row into conversation_messages so Search can do cross-session keyword
-// recall. The JSONL files remain the durable source of truth; the DB row is
-// a searchable mirror that can be rebuilt from JSONL if ever needed.
+// recall. Ordinary messages are stored in JSONL. Messages with atomic artifact
+// consent are stored alongside their consent in SQLite.
 type Store struct {
-	basePath string
-	logger   *slog.Logger
-	mu       sync.Mutex
-	files    map[string]*os.File
-	db       *sql.DB
+	basePath      string
+	logger        *slog.Logger
+	mu            sync.Mutex
+	files         map[string]*os.File
+	db            *sql.DB
+	artifactTurns bool
 }
 
 // Option configures a Store at construction time. Variadic so the common
@@ -258,6 +259,12 @@ func NewStore(basePath string, logger *slog.Logger, opts ...Option) *Store {
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.db != nil {
+		err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_artifact_turns')`).Scan(&s.artifactTurns)
+		if err != nil && s.logger != nil {
+			s.logger.Error("check artifact turn storage", "error", err)
+		}
 	}
 	return s
 }
@@ -397,11 +404,17 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 // appendMirror inserts the searchable row. Triggers (migration v111) keep
 // conversation_messages_fts in sync, so this is a single INSERT.
 func (s *Store) appendMirror(ctx context.Context, sessionID string, msg Message) error {
+	return appendConversationMirror(ctx, s.db, sessionID, msg)
+}
+
+func appendConversationMirror(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, sessionID string, msg Message) error {
 	var authorUserID any
 	if msg.AuthorUserID != "" {
 		authorUserID = msg.AuthorUserID
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := q.ExecContext(ctx,
 		`INSERT INTO conversation_messages (id, session_id, agent_id, role, content, tool_summary, ts, author_user_id, run_id, native_craft_instruction)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ID, sessionID, msg.AgentID, string(msg.Role), msg.Content, msg.ToolSummary,
@@ -442,7 +455,7 @@ func (s *Store) Search(ctx context.Context, agentID, query string, limit int) ([
 	return s.SearchAgents(ctx, []string{agentID}, query, limit)
 }
 
-// Read returns messages from a session's JSONL file with optional pagination.
+// Read returns a session's messages with optional pagination.
 // Like every read here except ReadTranscript, it leaves out native Craft
 // instructions: those reach the strict task run and the people who may read the
 // transcript, and no prompt, memory or other reader built on this store.
@@ -457,7 +470,7 @@ func (s *Store) ReadTranscript(ctx context.Context, sessionID string) ([]Message
 	return s.read(ctx, sessionID, 0, 0, true)
 }
 
-func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, instructions bool) ([]Message, error) {
+func (s *Store) readJSONL(ctx context.Context, sessionID string, offset, limit int, instructions bool) ([]Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -513,7 +526,7 @@ func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, i
 // turns; loading it whole just to keep the recent window is wasteful and,
 // at the extreme, a memory hazard. maxMessages <= 0 means "no cap" and
 // behaves like a full read. A missing session file returns (nil, nil).
-func (s *Store) ReadTail(ctx context.Context, sessionID string, maxMessages int) ([]Message, error) {
+func (s *Store) readJSONLTail(ctx context.Context, sessionID string, maxMessages int) ([]Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

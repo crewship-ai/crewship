@@ -1,0 +1,1 @@
+- **Edit a Word document from chat.** Open a blank document, share it with the selected agent, and see saved edits in the editor.

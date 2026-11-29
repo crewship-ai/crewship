@@ -16,7 +16,7 @@ const gridCraftMCPAuditLimit = "audit_limit_reached"
 // cannot publish after expiration, even if it resumes before the next caller.
 const gridCraftMCPClaimWindow = craftNativeChatRunWriteWindow + 30*time.Second
 
-func (m *craftNativeAgentManager) beginGridCraftMCPClaim(ctx context.Context, a *artifactRunAuthority, input craftNativeAgentToolRequest) (sheetApplyAudit, bool, error) {
+func (m *craftNativeAgentManager) beginHostedMCPClaim(ctx context.Context, a *artifactRunAuthority, application string, input craftNativeAgentToolRequest) (sheetApplyAudit, bool, error) {
 	var audit sheetApplyAudit
 	tx, err := m.writer(ctx)
 	if err != nil {
@@ -38,7 +38,7 @@ func (m *craftNativeAgentManager) beginGridCraftMCPClaim(ctx context.Context, a 
 	}
 	canonical, _ := json.Marshal(input)
 	digest := sha256.Sum256(canonical)
-	audit, err = loadSheetApplyAudit(ctx, tx, a, input.RequestID, digest)
+	audit, err = loadHostedApplyAudit(ctx, tx, a, application, input.RequestID, digest)
 	if !errors.Is(err, sql.ErrNoRows) {
 		if err != nil {
 			return audit, false, err
@@ -60,9 +60,9 @@ func (m *craftNativeAgentManager) beginGridCraftMCPClaim(ctx context.Context, a 
 		}
 		return audit, false, errSheetApplyAuditClaimBusy
 	}
-	err = tx.QueryRowContext(ctx, `INSERT INTO chat_sheet_apply_audits(id, chat_id, run_id, request_id, request_digest, claim_until)
-		VALUES(?,?,?,?,?,unixepoch()+?) RETURNING id, state, claim_until`, generateCUID(), a.ChatID, a.RunID,
-		input.RequestID, digest[:], int64(gridCraftMCPClaimWindow/time.Second)).Scan(&audit.ID, &audit.State, &audit.deadline)
+	err = tx.QueryRowContext(ctx, `INSERT INTO chat_sheet_apply_audits(id, chat_id, run_id, request_id, request_digest, claim_until, application)
+		VALUES(?,?,?,?,?,unixepoch()+?,?) RETURNING id, state, claim_until`, generateCUID(), a.ChatID, a.RunID,
+		input.RequestID, digest[:], int64(gridCraftMCPClaimWindow/time.Second), application).Scan(&audit.ID, &audit.State, &audit.deadline)
 	if err != nil {
 		return audit, false, err
 	}
