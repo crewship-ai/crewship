@@ -252,3 +252,24 @@ func TestDemoAutomationFailure(t *testing.T) {
 		t.Fatalf("failures=%d pending=%d err=%v", failures, pending, err)
 	}
 }
+
+func TestDemoProviderLogin(t *testing.T) {
+	f := newInstanceFixture(t)
+	f.r.demoWorkspace = "ws-old"
+	ctx := t.Context()
+	if id, _, err := f.r.demoExpiredLogin(ctx, "boss"); err != nil || id != "" {
+		t.Fatalf("shared: %q %v", id, err)
+	}
+	mustExec(t, f.db, `UPDATE workspaces SET deleted_at=datetime('now') WHERE id='ws-new'`)
+	first, created, err := f.r.demoExpiredLogin(ctx, "boss")
+	if err != nil || !created || first == "" {
+		t.Fatalf("create: %q %t %v", first, created, err)
+	}
+	if id, created, err := f.r.demoExpiredLogin(ctx, "boss"); err != nil || created || id != first {
+		t.Fatalf("replay: %q %t %v", id, created, err)
+	}
+	var failures int
+	if err := f.db.QueryRow(`SELECT p.failures FROM provider_login_refresh p JOIN inbox_items i ON i.id=? AND json_extract(i.payload_json,'$.credential_id')=p.credential_id WHERE p.status='needs_relogin' AND i.target_role='ADMIN'`, first).Scan(&failures); err != nil || failures != 1 {
+		t.Fatalf("failures=%d err=%v", failures, err)
+	}
+}

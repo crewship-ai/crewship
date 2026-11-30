@@ -493,9 +493,10 @@ func (r *ProviderLoginRefresher) recordFailure(ctx context.Context, credID, wsID
 	updated, err := r.db.ExecContext(ctx, `
 		UPDATE provider_login_refresh SET status = ?, next_at = ?, error = ?, failures = ?, updated_at = ?
 		WHERE credential_id = ? AND EXISTS (
-		 SELECT 1 FROM credential_fields f JOIN credentials c ON c.id = f.credential_id
-		 WHERE f.credential_id = ? AND f.key = ? AND f.encrypted_value = ? AND c.deleted_at IS NULL
-		)`, status, nextAt, msg, failures, nowS, credID, credID, providerlogin.PartRefreshToken, expectedRefreshEnc)
+		 SELECT 1 FROM credentials c WHERE c.id=? AND c.deleted_at IS NULL AND
+		 ((?<>'' AND EXISTS(SELECT 1 FROM credential_fields f WHERE f.credential_id=c.id AND f.key=? AND f.encrypted_value=?))
+		  OR (?='' AND c.status='EXPIRED' AND c.encrypted_value='' AND NOT EXISTS(SELECT 1 FROM credential_fields f WHERE f.credential_id=c.id AND f.key=?)))
+		)`, status, nextAt, msg, failures, nowS, credID, credID, expectedRefreshEnc, providerlogin.PartRefreshToken, expectedRefreshEnc, expectedRefreshEnc, providerlogin.PartRefreshToken)
 	if err != nil {
 		r.logger.Warn("provider login refresh: record failure", "credential_id", credID, "error", err)
 		return
