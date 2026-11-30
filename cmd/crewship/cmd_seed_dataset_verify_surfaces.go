@@ -78,7 +78,10 @@ func (v *datasetVerifier) board() {
 	}
 	v.evidence("board.review-task", e, reviewID)
 	var visible, depID string
-	if vfBool(review, "needs_review") && vfString(review, "status") == "AWAITING_APPROVAL" {
+	// Same criterion as the seed and the server scenario: a NEEDS_HUMAN
+	// handoff leaves the task AWAITING_APPROVAL (and the product shows the
+	// owner a run_needs_human card); a low confidence also flags it for review.
+	if verifyBoardReviewVisible(review) {
 		visible = reviewID
 	}
 	dep := vfFind(tasks, "title", "Hand the parcels to the courier")
@@ -340,4 +343,9 @@ func verifyDefaultKeeper(config verifyObject) bool {
 	model := vfObject(slot, "model")
 	provider := vfObject(slot, "provider")
 	return slot != nil && vfString(model, "value") != "" && !vfBool(slot, "overridden") && vfString(vfObject(slot, "credential_id"), "value") == "" && vfString(model, "source") == "default" && vfString(provider, "source") == "default" && vfString(provider, "value") != "ollama"
+}
+
+func verifyBoardReviewVisible(review verifyObject) bool {
+	st := vfString(review, "status")
+	return (vfBool(review, "needs_review") || st == "AWAITING_APPROVAL") && st != "COMPLETED" && st != "SKIPPED"
 }
