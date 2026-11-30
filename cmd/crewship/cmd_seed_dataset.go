@@ -200,6 +200,8 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
 	}
+	craftRows, craftErr := seedDatasetCraftApps(ctx, client, 5*time.Minute)
+	printDatasetRows(cmd.OutOrStdout(), craftRows)
 	vaultRows, vaultErr := seedDatasetVault(actor, actorID, dir)
 	printDatasetRows(cmd.OutOrStdout(), vaultRows)
 	showcaseErr := runDatasetPhases(cmd.OutOrStdout(), []datasetPhase{{"showcase", func() (bool, error) {
@@ -256,7 +258,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
-	}, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
+	}, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
 }
 
 func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {
