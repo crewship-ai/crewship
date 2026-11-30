@@ -328,7 +328,7 @@ func TestSeedVerifyDatasetAttestedPrerequisite(t *testing.T) {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "GET" && r.URL.Path == "/api/v1/workspaces" {
-					_, _ = w.Write([]byte("[]"))
+					_ = json.NewEncoder(w).Encode([]verifyObject{{"id": "c00000000000000000001", "slug": "ws"}})
 					return
 				}
 				if r.Method != "GET" || r.URL.Path != "/api/v1/demo/scenarios" {
