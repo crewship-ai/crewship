@@ -220,21 +220,24 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	printDatasetRows(cmd.OutOrStdout(), producers)
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
 	printDatasetRows(cmd.OutOrStdout(), inbox)
-	var producerErr error
-	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
+	return finishDatasetPageProducers(pageProducerRoutineSlugs(seeddata.Pages), func(slug string) error {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {
 			if ready, _ := packRunnable(pack); !ready {
 				fmt.Fprintf(cmd.OutOrStdout(), "SKIP producer/%s missing optional integration\n", slug)
-				continue
+				return nil
 			}
 		}
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
-		if err != nil {
-			producerErr = errors.Join(producerErr, err)
-		}
+		return err
+	}, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, inboxErr)
+}
+
+func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {
+	for _, slug := range slugs {
+		failures = append(failures, run(slug))
 	}
-	return errors.Join(vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, inboxErr, producerErr)
+	return errors.Join(failures...)
 }
 
 type datasetPhase struct {

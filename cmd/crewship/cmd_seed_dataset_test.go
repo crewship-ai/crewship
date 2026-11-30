@@ -138,3 +138,19 @@ func TestSeedDatasetFullClosedWordPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedDatasetContinuesPageProducersAfterChatFailure(t *testing.T) {
+	chatErr := errors.New("chat failed")
+	pageErr := errors.New("producer failed")
+	var calls []string
+	err := finishDatasetPageProducers([]string{"first", "second"}, func(slug string) error {
+		calls = append(calls, slug)
+		if slug == "first" {
+			return pageErr
+		}
+		return nil
+	}, chatErr)
+	if !errors.Is(err, chatErr) || !errors.Is(err, pageErr) || len(calls) != 2 || calls[1] != "second" {
+		t.Fatalf("producer calls=%v, errors=%v", calls, err)
+	}
+}
