@@ -499,7 +499,7 @@ func TestSeedDatasetHirePreflight(t *testing.T) {
 				case "/api/v1/inbox":
 					fmt.Fprint(w, `{"rows":[]}`)
 				case "/api/v1/crews/crew":
-					fmt.Fprint(w, `{"id":"crew","slug":"engineering","workspace_id":"ws"}`)
+					fmt.Fprintf(w, `{"id":"crew","slug":"engineering","workspace_id":%q}`, covWorkspaceIDCli1)
 				case "/api/v1/crews/crew/policy":
 					fmt.Fprint(w, `{"crew_id":"crew","autonomy_level":"guided"}`)
 				case "/api/v1/crew-templates/api-integrations":
@@ -516,7 +516,7 @@ func TestSeedDatasetHirePreflight(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			p := inboxProducer{c: cli.NewClient(srv.URL, "token", "ws"), ws: "ws", crew: "crew", dir: t.TempDir()}
+			p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
 			for i := 0; i < 2; i++ {
 				row, err := p.hireExample("open")
 				if row.Status != tc.status || (err != nil) != (tc.status == "FAILED") {
@@ -547,7 +547,7 @@ func TestSeedDatasetIssueReviewOptIn(t *testing.T) {
 			}
 			fmt.Fprint(w, "[]")
 		}))
-		p := inboxProducer{c: cli.NewClient(srv.URL, "token", "ws"), ws: "ws", crew: "crew", dir: t.TempDir()}
+		p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
 		row, err := p.issueReview(context.Background(), "open", "demo")
 		srv.Close()
 		if err != nil || row.Status != "SKIP" || !strings.Contains(row.Detail, "SEED_DEV_ISSUE_REVIEW_SERVER") {
@@ -558,7 +558,7 @@ func TestSeedDatasetIssueReviewOptIn(t *testing.T) {
 
 func TestSeedDatasetExistingHireBeforeTemplate(t *testing.T) {
 	const reason = "Dispatch staffing review · demo-inbox-hire-open"
-	card := actionItem{ID: "card", Kind: "waitpoint", State: "unread", Source: "agent", Workspace: "ws", Body: "\n\n**Reason:** " + reason, Payload: map[string]any{"agent_id": "agent", "crew_id": "crew", "kind": "hire"}}
+	card := actionItem{ID: "card", Kind: "waitpoint", State: "unread", Source: "agent", Workspace: covWorkspaceIDCli1, Body: "\n\n**Reason:** " + reason, Payload: map[string]any{"agent_id": "agent", "crew_id": "crew", "kind": "hire"}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {
 			t.Error(r.Method)
@@ -576,7 +576,7 @@ func TestSeedDatasetExistingHireBeforeTemplate(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	p := inboxProducer{c: cli.NewClient(srv.URL, "token", "ws"), ws: "ws", crew: "crew", dir: t.TempDir()}
+	p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
 	row, err := p.hireExample("open")
 	if err != nil || row.Status != "EXISTING" || row.ID != "card" {
 		t.Fatal(row, err)
@@ -599,7 +599,7 @@ func TestSeedDatasetIssueReviewMissingRoutineWithoutOptIn(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	p := inboxProducer{c: cli.NewClient(srv.URL, "token", "ws"), ws: "ws", crew: "crew", root: "/ws", dir: t.TempDir()}
+	p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", root: "/ws", dir: t.TempDir()}
 	_, err := p.issueReview(context.Background(), "open", "demo")
 	if err != opsHTTPError(404) || lookups != 1 {
 		t.Fatal(err, lookups)
