@@ -281,13 +281,21 @@ func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datase
 	var rows []datasetStepResult
 	var errs []error
 	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire", "skill_proposal", "artifact_creation_held", "autonomy_hold", "issue_ready", "gate.tool_call", "credential_approval"} {
+		gateHistoryFailed := false
 		for _, copy := range []string{"history", "open"} {
+			if gateHistoryFailed {
+				r := datasetStepResult{Step: "inbox.gate.tool_call.open", Status: "MISSING", Detail: "historical gate run has not been verified as stopped"}
+				rows = append(rows, r)
+				fmt.Fprintln(out, r.Step, r.Status)
+				continue
+			}
 			window, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			r, err := p.actionExample(window, kind, copy)
 			cancel()
 			if err != nil {
 				r.Status = "MISSING"
 				r.Detail = err.Error()
+				gateHistoryFailed = kind == "gate.tool_call" && copy == "history"
 				errs = append(errs, fmt.Errorf("%s: %w", r.Step, err))
 			}
 			rows = append(rows, r)

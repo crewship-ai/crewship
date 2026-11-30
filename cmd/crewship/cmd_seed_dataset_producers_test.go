@@ -440,3 +440,36 @@ func TestSeedDatasetRejectedCredentialMustBeRetired(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedDatasetGateStopsDependentSubmission(t *testing.T) {
+	gateCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/crews" && r.Method == "POST" {
+			gateCalls++
+		}
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), crew: "crew", dir: dir}
+	rows, err := p.moreActions(context.Background(), io.Discard)
+	if err == nil || gateCalls != 1 {
+		t.Fatal(err, gateCalls)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+	var blocked, following bool
+	for _, r := range rows {
+		if r.Step == "inbox.gate.tool_call.open" && r.Status == "MISSING" && strings.Contains(r.Detail, "historical gate") {
+			blocked = true
+		}
+		if r.Step == "inbox.credential_approval.open" {
+			following = true
+		}
+	}
+	if !blocked || !following {
+		t.Fatal("gate dependency or following independent producer missing")
+	}
+}
