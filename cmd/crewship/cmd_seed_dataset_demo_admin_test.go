@@ -31,7 +31,7 @@ func TestDatasetEnsureDemoInstanceAdminGrantsOnlyTheDemoOwnerOnce(t *testing.T) 
 		}
 	}))
 	defer srv.Close()
-	c := cli.NewClient(srv.URL, "owner", "ws")
+	c := cli.NewClient(srv.URL, "owner", "")
 	for _, want := range []string{"CREATED", "EXISTING"} {
 		row, err := datasetEnsureDemoInstanceAdmin(c, "demo")
 		if err != nil || row.Status != want {
