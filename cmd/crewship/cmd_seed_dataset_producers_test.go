@@ -338,3 +338,47 @@ func TestSeedDatasetAgentWithoutReceiptFails(t *testing.T) {
 	}
 	t.Fatal("missing skill proposal reported as success")
 }
+
+func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
+	started := false
+	var definition any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws/pipelines/demo":
+			if definition == nil {
+				w.WriteHeader(404)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"id": "routine", "definition": definition, "author_crew_id": "crew", "status": "active", "description": producerMarker, "definition_hash": strings.Repeat("b", 64)})
+		case "/ws/pipelines/save":
+			var b struct{ Definition any }
+			json.NewDecoder(r.Body).Decode(&b)
+			definition = b.Definition
+			fmt.Fprint(w, "{}")
+		case "/api/v1/issues", "/api/v1/crews/crew/issues/ENG-1":
+			issue := map[string]any{"title": "Dispatch receipt sign-off · open", "description": "Confirm that the bound receipt routine returned true. That result is the only acceptance criterion. The dispatch operator reviews the outcome.", "crew_id": "crew", "routine_id": "routine", "id": "issue", "identifier": "ENG-1", "status": "BACKLOG", "client_review_required": true}
+			if started {
+				issue["status"] = "REVIEW"
+				issue["execution"] = map[string]string{"id": "execution", "routine_run_id": "B"}
+			}
+			if r.URL.Path == "/api/v1/issues" {
+				json.NewEncoder(w).Encode([]any{issue})
+			} else {
+				json.NewEncoder(w).Encode(issue)
+			}
+		case "/api/v1/crews/crew/issues/ENG-1/start":
+			started = true
+			fmt.Fprint(w, `{"run_id":"A"}`)
+		default:
+			t.Error("unexpected request after receipt changed", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SEED_DEV_ISSUE_REVIEW_SERVER", srv.URL)
+	p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), ws: "ws", crew: "crew", root: "/ws", dir: t.TempDir()}
+	_, err := p.issueReview(context.Background(), "open", "demo")
+	if !started || err == nil || !strings.Contains(err.Error(), "replaced") {
+		t.Fatal(started, err)
+	}
+}

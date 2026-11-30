@@ -54,6 +54,10 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 	if err = get(); err != nil {
 		return r, err
 	}
+	expectedRun := ""
+	if detail.Execution != nil {
+		expectedRun = detail.Execution.Run
+	}
 	if detail.Execution == nil {
 		if detail.Status != "BACKLOG" || detail.AssigneeID != "" {
 			return r, errors.New("unstarted review issue was edited")
@@ -87,14 +91,15 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 		if launched.Run == "" {
 			return r, errors.New("issue start missing run receipt")
 		}
+		expectedRun = launched.Run
 		r.Status = "CREATED"
 	}
 	for {
 		if err = get(); err != nil {
 			return r, err
 		}
-		if detail.Execution == nil || detail.Execution.Run == "" {
-			return r, errors.New("issue execution receipt missing")
+		if detail.Execution == nil || expectedRun == "" || detail.Execution.Run != expectedRun {
+			return r, errors.New("issue execution receipt missing or replaced")
 		}
 		if detail.Status == "REVIEW" {
 			break
