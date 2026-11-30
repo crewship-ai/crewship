@@ -13,6 +13,17 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
+const gateExpiryPolicy = "approval gates expire after 60 min (product default)"
+
+func init() {
+	seedCmd.Flags().Bool("refresh-expired-gate", false, "With the full dataset, request one new whole-run approval after the demo approval expires")
+}
+
+func datasetGateChatID(workspace, agent, copy string) string {
+	sum := sha256.Sum256([]byte(workspace + "/" + agent + "/dispatch-gate/" + copy))
+	return "c" + hex.EncodeToString(sum[:12])
+}
+
 const gatePrompt = "Confirm the dispatch review receipt in one sentence."
 
 type toolGateCard struct {
@@ -21,8 +32,9 @@ type toolGateCard struct {
 		Trigger string `json:"trigger_message_id" yaml:"trigger_message_id"`
 	}
 	Decision struct {
-		Status string
-		Source struct{ Type, ID, Version string }
+		Status    string
+		ExpiresAt time.Time `json:"expires_at" yaml:"expires_at"`
+		Source    struct{ Type, ID, Version string }
 	}
 }
 
@@ -73,8 +85,51 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 	if identity.ID != agent || identity.Description != producerMarker || identity.Crew != crew || identity.Slug != agentSlug {
 		return r, errors.New("gate agent differs from catalog")
 	}
-	sum := sha256.Sum256([]byte(p.ws + "/" + agent + "/dispatch-gate/" + copy))
-	chat := "c" + hex.EncodeToString(sum[:12])
+	refresh, err := seedCmd.Flags().GetBool("refresh-expired-gate")
+	if err != nil {
+		return r, err
+	}
+	return p.gateGenerations(ctx, agent, crew, copy, refresh)
+}
+
+func (p inboxProducer) gateGenerations(ctx context.Context, agent, crew, copy string, refresh bool) (datasetStepResult, error) {
+	chat := datasetGateChatID(p.ws, agent, copy)
+	maySend := true
+	seen := map[string]bool{}
+	for {
+		if err := ctx.Err(); err != nil {
+			return datasetStepResult{Step: "inbox.gate.tool_call." + copy}, err
+		}
+		r, err := p.gateGeneration(ctx, agent, crew, copy, chat, maySend)
+		if err != nil || r.Status != "POLICY" {
+			return r, err
+		}
+		if seen[r.ID] {
+			return r, errors.New("cyclic gate renewal receipts")
+		}
+		seen[r.ID] = true
+		chat = datasetGateChatID(p.ws, agent, "open/after/"+r.ID)
+		var chats []struct{ ID string }
+		if err = opsRequest(p.c, "GET", "/api/v1/agents/"+url.PathEscape(agent)+"/chats?chat_id="+url.QueryEscape(chat), nil, &chats); err != nil {
+			return r, err
+		}
+		if len(chats) > 1 || (len(chats) == 1 && chats[0].ID != chat) {
+			return r, errors.New("unexpected renewal chat identity")
+		}
+		maySend = len(chats) == 0
+		if maySend && !refresh {
+			return r, nil
+		}
+		if maySend {
+			refresh = false
+		}
+	}
+}
+
+func (p inboxProducer) gateGeneration(ctx context.Context, agent, crew, copy, chat string, maySend bool) (datasetStepResult, error) {
+	r := datasetStepResult{Step: "inbox.gate.tool_call." + copy, Status: "EXISTING"}
+	agentPath := "/api/v1/agents/" + url.PathEscape(agent)
+	var err error
 	if err = opsRequest(p.c, "POST", agentPath+"/chats", map[string]string{"session_id": chat, "origin": "CLI"}, nil); err != nil {
 		return r, err
 	}
@@ -107,6 +162,9 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 	}
 	path := "/api/v1/chats/" + url.PathEscape(chat)
 	if card.Decision.Source.ID == "" {
+		if !maySend {
+			return r, errors.New("existing renewal chat lacks its approval receipt")
+		}
 		var transcript dispatchTranscript
 		if err := opsRequest(p.c, "GET", path+"/messages?limit=5", nil, &transcript); err != nil {
 			return r, err
@@ -181,21 +239,27 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 		expected = "rejected"
 		status = "denied"
 	}
-	if actual.Decision.Source.ID != src.ID || actual.Anchor != card.Anchor || actual.Decision.Status != expected {
+	if actual.Decision.Source.ID != src.ID || actual.Anchor != card.Anchor {
 		return r, errors.New("gate chat decision does not match expected disposition")
 	}
-	var approval struct {
-		ID, Kind, Status string
-		Crew             string `json:"crew_id" yaml:"crew_id"`
-		Agent            string `json:"agent_id" yaml:"agent_id"`
-	}
+	var approval gateApproval
 	if err = opsRequest(p.c, "GET", "/api/v1/approvals/"+url.PathEscape(src.ID), nil, &approval); err != nil {
 		return r, err
 	}
-	if approval.ID != src.ID || approval.Kind != "tool_call" || approval.Status != status || approval.Crew != crew || approval.Agent != agent {
+	if approval.ID != src.ID || approval.Workspace != p.ws || approval.Kind != "tool_call" || approval.Crew != crew || approval.Agent != agent {
 		return r, errors.New("approval does not match the chat decision")
 	}
-
+	if copy == "open" && actual.Decision.Status == "expired" {
+		if !approval.defaultExpiry(actual.Decision.ExpiresAt, time.Now()) {
+			return r, errors.New("gate expiry does not match its approval receipt")
+		}
+		r.Status = "POLICY"
+		r.Detail = gateExpiryPolicy
+		return r, nil
+	}
+	if actual.Decision.Status != expected || approval.Status != status {
+		return r, errors.New("gate disposition does not match the chat decision")
+	}
 	if copy == "history" {
 		if err := p.waitRejectedGate(ctx, card.Anchor.Run, agent, chat); err != nil {
 			return r, err
@@ -283,4 +347,17 @@ func (p inboxProducer) waitRejectedGate(ctx context.Context, id, agent, chat str
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+type gateApproval struct {
+	ID, Kind, Status string
+	Crew             string    `json:"crew_id" yaml:"crew_id"`
+	Agent            string    `json:"agent_id" yaml:"agent_id"`
+	Workspace        string    `json:"workspace_id" yaml:"workspace_id"`
+	Created          time.Time `json:"created_at" yaml:"created_at"`
+	Deadline         time.Time `json:"timeout_at" yaml:"timeout_at"`
+}
+
+func (a gateApproval) defaultExpiry(expires, now time.Time) bool {
+	return (a.Status == "timeout" || a.Status == "pending") && !a.Created.IsZero() && a.Deadline.Equal(a.Created.Add(time.Hour)) && expires.Equal(a.Deadline) && !now.Before(a.Deadline)
 }
