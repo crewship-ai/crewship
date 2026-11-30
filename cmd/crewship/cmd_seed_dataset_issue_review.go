@@ -10,7 +10,7 @@ import (
 )
 
 type inboxReviewIssue struct {
-	boardRecord
+	boardRecord `json:",inline" yaml:",inline"`
 	Routine     string `json:"routine_id" yaml:"routine_id"`
 	NeedsClient bool   `json:"client_review_required" yaml:"client_review_required"`
 	Execution   *struct {
