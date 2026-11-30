@@ -11,7 +11,7 @@ import (
 
 const demoBoardMission = "Demo · Dispatch readiness"
 const demoBoardMarker = "Full demo dataset: dispatch readiness and evidence."
-const demoReviewPrompt = "Review the dispatch evidence supplied here: no signed receipt was supplied. Without using tools, explain whether dispatch can be confirmed and ask the owner for the missing evidence. Use the normal ---HANDOFF--- block with summary, confidence, artifacts and outcome, ending with ---END HANDOFF---. Report your actual confidence and whether human input is needed."
+const demoReviewPrompt = "Review the dispatch evidence supplied here: no signed receipt was supplied. Without using tools, explain whether dispatch can be confirmed and ask the owner for the missing evidence. Use the normal ---HANDOFF--- block with summary, confidence, artifacts and outcome, ending with ---END HANDOFF---. Assess confidence in the claim that dispatch was accepted. Our evidence rubric rates this claim low when neither a signed receipt nor an independent confirmation is present, medium with one unverified report, and high with a verified signed receipt. There is no independent confirmation in this record. Explain your rating and whether the owner must supply evidence."
 
 // Use the durable human mention to obtain a real assignment. Only apply its
 // persisted low-confidence handoff to the exact review task in that mission.
