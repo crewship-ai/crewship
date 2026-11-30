@@ -204,9 +204,11 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	printDatasetRows(cmd.OutOrStdout(), vaultRows)
 	showcaseErr := runDatasetPhases(cmd.OutOrStdout(), []datasetPhase{{"showcase", func() (bool, error) {
 		stats, err := seedShowcase(ctx, client, cmd.ErrOrStderr())
-		if stats.ClosedWord > 0 {
+		if stats.ClosedWord+stats.ClosedGrid > 0 {
 			for _, item := range seeddata.ShowcaseCrafts {
-				if item.Application == "wordcraft" {
+				if item.Application == "gridcraft" && stats.ClosedGrid > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "PREREQ showcase/%s native Sheet closed by administrator\n", item.Slug)
+				} else if item.Application == "wordcraft" && stats.ClosedWord > 0 {
 					fmt.Fprintf(cmd.OutOrStdout(), "PREREQ showcase/%s native Word closed by administrator\n", item.Slug)
 				}
 			}
@@ -354,7 +356,7 @@ func datasetShowcaseOutcome(stats showcaseStats, err error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	unavailable := stats.Unavailable - stats.ClosedWord - stats.DocsDisabled
+	unavailable := stats.Unavailable - stats.ClosedWord - stats.ClosedGrid - stats.DocsDisabled
 	if stats.Incomplete != 0 || unavailable != 0 {
 		return false, fmt.Errorf("required showcase objects: %d incomplete, %d unavailable", stats.Incomplete, unavailable)
 	}

@@ -24,6 +24,7 @@ const showcaseTestWS = "cshowcasewsabcdefghi"
 // showcaseKnobs turn one capability off the way a real server refuses it.
 type showcaseKnobs struct {
 	wordNative, gridNative bool
+	gridMode               string
 	statusCode             int            // documents/status; 0 = 200
 	initializeStatus       int            // 0 = 201
 	flagStatus             int            // override PUT; 0 = 200
@@ -117,7 +118,7 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				refuse(k.statusCode)
 				return
 			}
-			reply(200, map[string]bool{"enabled": k.docs, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative})
+			reply(200, map[string]any{"enabled": k.docs, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative, "applications": map[string]string{"gridcraft": k.gridMode}})
 		case r.Method == "GET" && path == "/api/v1/feature-flags":
 			var list []map[string]any
 			for key, f := range s.flags {
@@ -416,6 +417,8 @@ func TestSeedShowcase_Phase(t *testing.T) {
 		runs  []showcaseKnobs
 		want  []showcaseWant
 	}{
+		{name: "administrator closed GridCraft", runs: []showcaseKnobs{{wordNative: true, gridMode: "closed"}}, want: []showcaseWant{{stats: showcaseStats{Created: 9, Unavailable: 3, ClosedGrid: 3}, pageCreates: 4, initializes: 4, releases: 4, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7}}},
+		{name: "administrator opened GridCraft", runs: []showcaseKnobs{{wordNative: true, gridNative: true, gridMode: "open"}}, want: []showcaseWant{full}},
 		{name: "everything available", runs: []showcaseKnobs{allOn}, want: []showcaseWant{full}},
 		{
 			name: "native craft unavailable skips documents only", runs: []showcaseKnobs{{}},

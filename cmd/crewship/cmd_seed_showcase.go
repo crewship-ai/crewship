@@ -49,7 +49,7 @@ type showcaseStats struct {
 	// later step was refused; the next run retries that step. Unavailable: the
 	// server cannot hold it right now; nothing was created.
 	Created, Completed, Skipped, Incomplete, Unavailable int
-	ClosedWord, DocsDisabled                             int
+	ClosedWord, ClosedGrid, DocsDisabled                 int
 }
 
 var showcaseCraftLabel = map[string]string{"wordcraft": "native Word (WordCraft)", "gridcraft": "native Sheet (GridCraft)"}
@@ -64,7 +64,7 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 
 	seedShowcaseFlags(client, out)
 
-	available, wordClosed, statusErr := seedShowcaseCraftAvailability(client)
+	available, closed, statusErr := seedShowcaseCraftAvailability(client)
 	for _, item := range seeddata.ShowcaseCrafts {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -75,8 +75,10 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 			continue
 		}
 		if !available[item.Application] {
-			if item.Application == "wordcraft" && wordClosed {
+			if item.Application == "wordcraft" && closed["wordcraft"] {
 				stats.ClosedWord++
+			} else if item.Application == "gridcraft" && closed["gridcraft"] {
+				stats.ClosedGrid++
 			}
 			fmt.Fprintf(out, "  = %s: skipped (%s is not available on this server)\n", item.Slug, showcaseCraftLabel[item.Application])
 			stats.Unavailable++
@@ -217,24 +219,24 @@ func seedShowcaseFlags(client *cli.Client, out io.Writer) {
 // an unavailable one is skipped before an empty Page is created for it. An
 // unanswered question is an error, not a "no": the line then says the check
 // failed rather than that the engine is missing.
-func seedShowcaseCraftAvailability(client *cli.Client) (map[string]bool, bool, error) {
+func seedShowcaseCraftAvailability(client *cli.Client) (map[string]bool, map[string]bool, error) {
 	resp, err := client.Get("/api/v1/documents/status")
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, seedPageError(resp)
+		return nil, nil, seedPageError(resp)
 	}
 	var status struct {
 		Applications map[string]string `json:"applications" yaml:"applications"`
 		Word         bool              `json:"wordcraft_native" yaml:"wordcraft_native"`
-		Grid         bool              `json:"gridcraft_native" yaml:"gridcraft_native"`
+		Grid         *bool             `json:"gridcraft_native" yaml:"gridcraft_native"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&status); err != nil {
-		return nil, false, fmt.Errorf("unreadable answer: %w", err)
+		return nil, nil, fmt.Errorf("unreadable answer: %w", err)
 	}
-	return map[string]bool{"wordcraft": status.Word, "gridcraft": status.Grid}, status.Applications["wordcraft"] == "closed", nil
+	return map[string]bool{"wordcraft": status.Word, "gridcraft": status.Grid != nil && *status.Grid}, map[string]bool{"wordcraft": status.Applications["wordcraft"] == "closed", "gridcraft": status.Grid != nil && !*status.Grid && status.Applications["gridcraft"] == "closed"}, nil
 }
 
 // showcasePage is the part of GET /api/v1/pages/{slug} that says whether the
