@@ -1,0 +1,272 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type actionRun struct {
+	ID, Status, Output string
+	Pipeline           string            `json:"pipeline_id" yaml:"pipeline_id"`
+	Hash               string            `json:"definition_hash" yaml:"definition_hash"`
+	Key                string            `json:"idempotency_key" yaml:"idempotency_key"`
+	Steps              map[string]string `json:"step_outputs" yaml:"step_outputs"`
+}
+
+// Every sample has a private routine. Recover the server's receipt before
+// reserving an invocation, including runs which failed after a side effect.
+func (p inboxProducer) actionRun(ctx context.Context, slug, id, hash string) (actionRun, error) {
+	var run actionRun
+	key := "full-inbox-v1-" + slug
+	var entries []struct {
+		Run      string `json:"run_id" yaml:"run_id"`
+		Pipeline string `json:"pipeline_id" yaml:"pipeline_id"`
+	}
+	path := p.root + "/pipelines/" + slug
+	if err := opsRequest(p.c, "GET", path+"/runs", nil, &entries); err != nil {
+		return run, err
+	}
+	rid := ""
+	for _, e := range entries {
+		if e.Pipeline != id || e.Run == "" {
+			continue
+		}
+		if rid != "" && rid != e.Run {
+			return run, errors.New("multiple runs in dedicated inbox routine")
+		}
+		rid = e.Run
+	}
+	if rid == "" {
+		marker, err := os.OpenFile(filepath.Join(p.dir, "inbox-action-"+id), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return run, errors.New("inbox sample submission already reserved or unavailable")
+		}
+		if err = marker.Close(); err != nil {
+			return run, err
+		}
+		var receipt struct {
+			Run string `json:"run_id" yaml:"run_id"`
+		}
+		if err = opsRequest(p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", key), "POST", path+"/run", map[string]string{"expected_definition_hash": hash}, &receipt); err != nil {
+			return run, err
+		}
+		rid = receipt.Run
+	}
+	if rid == "" {
+		return run, errors.New("missing inbox run receipt")
+	}
+	for {
+		if err := opsRequest(p.c, "GET", p.root+"/pipeline-runs/"+url.PathEscape(rid), nil, &run); err != nil {
+			return run, err
+		}
+		if run.ID != rid || run.Pipeline != id || run.Key != key || run.Hash != hash {
+			return run, errors.New("inbox run identity or definition mismatch")
+		}
+		switch strings.ToLower(run.Status) {
+		case "completed":
+			return run, nil
+		case "pending", "running", "queued", "in_progress":
+		default:
+			return run, errors.New("inbox producer run did not complete")
+		}
+		select {
+		case <-ctx.Done():
+			return run, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+type actionItem struct {
+	ID, Kind, State, Title string
+	Source                 string `json:"source_id" yaml:"source_id"`
+	Workspace              string `json:"workspace_id" yaml:"workspace_id"`
+	Payload                map[string]any
+}
+
+func (p inboxProducer) findAction(kind string, match func(actionItem) bool) (actionItem, error) {
+	var found actionItem
+	seen := map[string]bool{}
+	cursor := ""
+	for {
+		var page struct {
+			Rows []actionItem
+			Next string `json:"next_cursor" yaml:"next_cursor"`
+			More bool   `json:"has_more" yaml:"has_more"`
+		}
+		if err := opsRequest(p.c, "GET", "/api/v1/inbox?state=all&limit=500&kind="+url.QueryEscape(kind)+"&cursor="+url.QueryEscape(cursor), nil, &page); err != nil {
+			return found, err
+		}
+		for _, r := range page.Rows {
+			if r.ID != "" && r.Kind == kind && r.Workspace == p.ws && r.Source != "" && match(r) {
+				if found.ID != "" {
+					return found, errors.New("ambiguous inbox sample")
+				}
+				found = r
+			}
+		}
+		if !page.More {
+			return found, nil
+		}
+		if page.Next == "" || seen[page.Next] {
+			return found, errors.New("inbox cursor did not advance")
+		}
+		cursor = page.Next
+		seen[cursor] = true
+	}
+}
+
+func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (datasetStepResult, error) {
+	r := datasetStepResult{Step: "inbox." + kind + "." + copy}
+	slug := "demo-inbox-" + strings.ReplaceAll(kind, "_", "-") + "-" + copy
+	inboxKind := "escalation"
+	step := map[string]any{"id": "sample"}
+	def := map[string]any{"name": slug, "dsl_version": "1.0", "steps": []any{step}}
+	body := map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
+	switch kind {
+	case "routine_proposal":
+		def["agentless"] = true
+		step["type"] = "code"
+		step["code"] = map[string]string{"runtime": "expr", "code": "1+1"}
+	case "routine_update":
+		inboxKind = "message"
+		def["agentless"] = true
+		step["type"] = "notify"
+		step["notify"] = map[string]string{"to": "role:OWNER", "title": "Dispatch update · " + copy, "body": "The demo dispatch receipt is ready for inspection."}
+	case "question", "link", "credential_request":
+		agent, err := resolveAgentID(p.c, "alex")
+		if err != nil {
+			return r, err
+		}
+		sum := sha256.Sum256([]byte(p.ws + "/" + slug + "/" + agent))
+		chat := "c" + hex.EncodeToString(sum[:12])
+		if err := opsRequest(p.c, "POST", "/api/v1/agents/"+url.PathEscape(agent)+"/chats", map[string]string{"session_id": chat, "origin": "CLI"}, nil); err != nil {
+			return r, err
+		}
+		typ := "TEXT"
+		args := map[string]any{"chat_id": chat, "reason": "Dispatch review · " + slug, "from_slug": "alex"}
+		if kind == "link" {
+			typ = "LINK"
+			args["metadata"] = strings.TrimRight(p.c.BaseURL, "/") + "/inbox/"
+		}
+		if kind == "credential_request" {
+			typ = "CREDENTIAL"
+			meta, err := json.Marshal(map[string]any{"name": slug, "type": "SECRET", "purpose": "Read the demo dispatch receipt", "hosts": []string{"dispatch.invalid"}})
+			if err != nil {
+				return r, err
+			}
+			args["metadata"] = string(meta)
+		}
+		args["type"] = typ
+		step["type"] = "crewship"
+		step["action"] = "escalation.create"
+		step["args"] = args
+	default:
+		return r, errors.New("unknown inbox producer")
+	}
+	id, hash, err := p.ensureInboxRoutine(slug, body, kind == "routine_proposal")
+	if err != nil {
+		return r, err
+	}
+	source := "routineprop:" + p.ws + ":" + slug
+	if kind != "routine_proposal" {
+		run, err := p.actionRun(ctx, slug, id, hash)
+		if err != nil {
+			return r, err
+		}
+		source = run.ID + ":sample"
+		if kind != "routine_update" {
+			var esc struct {
+				ID string `json:"escalation_id" yaml:"escalation_id"`
+			}
+			if err := json.Unmarshal([]byte(run.Steps["sample"]), &esc); err != nil || esc.ID == "" {
+				return r, errors.New("producer returned no escalation receipt")
+			}
+			source = esc.ID
+		}
+	}
+	item, err := p.findAction(inboxKind, func(x actionItem) bool {
+		if x.Source != source {
+			return false
+		}
+		switch kind {
+		case "routine_proposal":
+			return x.Payload["pipeline_id"] == id && x.Payload["kind"] == "routine_proposal"
+		case "routine_update":
+			return x.Payload["subkind"] == "routine_update" && x.Payload["step_id"] == "sample"
+		case "question":
+			return x.Payload["escalation_type"] == "TEXT"
+		case "link":
+			return x.Payload["escalation_type"] == "LINK"
+		default:
+			return x.Payload["escalation_type"] == "CREDENTIAL" && x.Payload["needs_credential_value"] == true
+		}
+	})
+	if err != nil {
+		return r, err
+	}
+	if item.ID == "" {
+		return r, errors.New("domain receipt has no matching inbox card")
+	}
+	r.ID = item.ID
+	r.Status = "EXISTING"
+	if copy == "open" && item.State == "resolved" {
+		return r, errors.New("open sample was resolved by an operator")
+	}
+	if copy == "history" && item.State != "resolved" {
+		switch kind {
+		case "routine_proposal":
+			err = opsRequest(p.c, "POST", p.root+"/pipelines/"+slug+"/approve", map[string]string{}, nil)
+		case "routine_update":
+			err = opsRequest(p.c, "PATCH", "/api/v1/inbox/"+url.PathEscape(item.ID), map[string]string{"state": "resolved"}, nil)
+		default:
+			decision := map[string]string{"action": "approve", "resolution": "Dispatch review completed."}
+			if kind == "credential_request" {
+				decision = map[string]string{"action": "reject"}
+			}
+			err = opsRequest(p.c, "PATCH", "/api/v1/escalations/"+url.PathEscape(source)+"/resolve", decision, nil)
+		}
+		if err != nil {
+			return r, err
+		}
+		r.Status = "CREATED"
+	}
+	var detail actionItem
+	if err = opsRequest(p.c, "GET", "/api/v1/inbox/"+url.PathEscape(item.ID), nil, &detail); err != nil {
+		return r, err
+	}
+	if detail.ID != item.ID || detail.Source != source || (detail.State == "resolved") != (copy == "history") {
+		return r, errors.New("domain decision not visible in inbox")
+	}
+	return r, nil
+}
+
+func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datasetStepResult, error) {
+	var rows []datasetStepResult
+	var errs []error
+	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request"} {
+		for _, copy := range []string{"history", "open"} {
+			window, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			r, err := p.actionExample(window, kind, copy)
+			cancel()
+			if err != nil {
+				r.Status = "MISSING"
+				r.Detail = err.Error()
+				errs = append(errs, fmt.Errorf("%s: %w", r.Step, err))
+			}
+			rows = append(rows, r)
+			fmt.Fprintln(out, r.Step, r.Status)
+		}
+	}
+	return rows, errors.Join(errs...)
+}

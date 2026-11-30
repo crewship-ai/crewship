@@ -86,6 +86,11 @@ func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 			body["trigger"] = map[string]any{"kind": "schedule", "timezone": "UTC", "cron": "* * * * *", "max_consecutive_failures": 1}
 		}
 	}
+	return p.ensureInboxRoutine(slug, body, false)
+}
+
+func (p inboxProducer) ensureInboxRoutine(slug string, body map[string]any, proposal bool) (string, string, error) {
+	def := body["definition"]
 	var expected any
 	raw, err := json.Marshal(def)
 	if err != nil {
@@ -109,7 +114,7 @@ func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if routine.ID == "" || routine.Crew != p.crew || routine.Status != "active" || routine.Description != producerMarker || !reflect.DeepEqual(expected, routine.Definition) {
+	if routine.ID == "" || routine.Crew != p.crew || (routine.Status != "active" && !(proposal && routine.Status == "proposed")) || routine.Description != producerMarker || !reflect.DeepEqual(expected, routine.Definition) {
 		return "", "", errors.New("inbox routine differs from catalog")
 	}
 	digest, err := hex.DecodeString(routine.Hash)
