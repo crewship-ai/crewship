@@ -334,8 +334,15 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 	if err := opsRequest(c, "GET", path+"/events", nil, &history); err != nil {
 		return err
 	}
-	if history.Latest != 1 || len(history.Events) != 1 {
-		return errors.New("dispatch issue has subsequent activity")
+	if history.Latest < 1 || len(history.Events) != history.Latest {
+		return errors.New("dispatch issue history is incomplete")
+	}
+	// An agent's comment leaves the issue's disposition as the owner set it;
+	// any other later change means someone worked on it, so leave it alone.
+	for i, later := range history.Events[1:] {
+		if later.Seq != i+2 || later.Mission != issue.ID || later.Action != "commented" || later.Type != "agent" {
+			return errors.New("dispatch issue has subsequent activity")
+		}
 	}
 	event := history.Events[0]
 	if event.Seq != 1 || event.Action != "created" || event.Mission != issue.ID || event.Type != "user" || event.Actor != detail.Creator.ID {

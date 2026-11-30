@@ -130,8 +130,12 @@ func TestSeedDatasetOperations(t *testing.T) {
 			name, actor         string
 			latest, patchStatus int
 			wantPatch, wantOK   bool
+			later               string
 		}{
-			{"pristine", "creator", 1, 200, true, true}, {"manual change", "creator", 2, 200, false, false}, {"unknown actor", "other", 1, 200, false, false}, {"foreign creator", "foreign", 1, 200, false, false}, {"concurrent change", "creator", 1, 409, true, false},
+			{"pristine", "creator", 1, 200, true, true, ""}, {"manual change", "creator", 2, 200, false, false, ""}, {"unknown actor", "other", 1, 200, false, false, ""}, {"foreign creator", "foreign", 1, 200, false, false, ""}, {"concurrent change", "creator", 1, 409, true, false, ""},
+			{"agent comment keeps disposition", "creator", 2, 200, true, true, `,{"seq":2,"mission_id":"issue","actor_type":"agent","actor_id":"alex","action":"commented"}`},
+			{"owner comment", "creator", 2, 200, false, false, `,{"seq":2,"mission_id":"issue","actor_type":"user","actor_id":"creator","action":"commented"}`},
+			{"agent status change", "creator", 2, 200, false, false, `,{"seq":2,"mission_id":"issue","actor_type":"agent","actor_id":"alex","action":"status_changed"}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				patched := false
@@ -144,7 +148,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 					case r.URL.Path == "/api/v1/projects/project/milestones":
 						fmt.Fprintf(w, `[{"id":"milestone","name":%q,"description":%q}]`, seeddata.BoardMilestone, seeddata.BoardDescription)
 					case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/events"):
-						fmt.Fprintf(w, `{"latest_seq":%d,"events":[{"seq":1,"mission_id":"issue","actor_type":"user","actor_id":%q,"action":"created"}]}`, tc.latest, tc.actor)
+						fmt.Fprintf(w, `{"latest_seq":%d,"events":[{"seq":1,"mission_id":"issue","actor_type":"user","actor_id":%q,"action":"created"}%s]}`, tc.latest, tc.actor, tc.later)
 					case r.Method == "GET":
 						creator := "creator"
 						if tc.actor == "foreign" {
