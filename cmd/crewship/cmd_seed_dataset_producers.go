@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -33,8 +35,8 @@ type producerCard struct {
 }
 
 type inboxProducer struct {
-	c              *cli.Client
-	ws, crew, root string
+	c                   *cli.Client
+	ws, crew, root, dir string
 }
 
 func (p inboxProducer) cards(kind string) ([]producerCard, error) {
@@ -68,6 +70,9 @@ func (p inboxProducer) routine(slug, kind string) (string, error) {
 	def["name"] = slug
 	body := map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
 	switch kind {
+	case "run_needs_human":
+		delete(def, "agentless")
+		def["steps"] = []map[string]any{{"id": "review", "type": "agent_run", "agent_slug": "alex", "prompt": "A dispatch has two possible delivery windows. Ask the operator to choose. Do not call tools. End your answer with this handoff on separate lines:\n---HANDOFF---\noutcome: NEEDS_HUMAN\nsummary: Which delivery window should dispatch use?\nconfidence: high\n---END HANDOFF---"}}
 	case "escalation":
 		body["trigger"] = map[string]any{"kind": "schedule", "timezone": "UTC", "cron": "0 12 1 1 *"}
 		body["activation"] = "draft"
@@ -120,18 +125,50 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 			id = h.ID
 		}
 	}
-	if id != "" {
-		return id, nil
-	}
+	filename := filepath.Join(p.dir, slug+".json")
 	var h struct {
 		ID, Token string
 		Secret    string `json:"signing_secret"`
 	}
-	if err := opsRequest(p.c, "POST", path, map[string]any{"name": slug, "target_pipeline_id": pipeline, "rate_limit_per_min": 5}, &h); err != nil {
-		return "", err
+	if id != "" {
+		cards, err := p.cards("webhook_fire_failed")
+		if err != nil {
+			return "", err
+		}
+		for _, card := range cards {
+			if card.Source == id && card.Payload.Pipeline == pipeline && card.Workspace == p.ws {
+				return id, nil
+			}
+		}
+		f, err := openNoFollow(filename)
+		if err != nil {
+			return "", errors.New("existing webhook has no delivery credentials in private state")
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() || !authFilePermOK(f, st) {
+			return "", errors.New("unsafe webhook state file")
+		}
+		if err = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&h); err != nil || h.ID != id {
+			return "", errors.New("webhook state mismatch")
+		}
+	} else {
+		if err := opsRequest(p.c, "POST", path, map[string]any{"name": slug, "target_pipeline_id": pipeline, "rate_limit_per_min": 10}, &h); err != nil {
+			return "", err
+		}
+		if h.ID == "" || h.Token == "" || h.Secret == "" {
+			return "", errors.New("missing webhook delivery credentials")
+		}
+		raw, err := json.Marshal(h)
+		if err != nil {
+			return "", err
+		}
+		if err = craftWritePrivateFile(filename, raw); err != nil {
+			return "", errors.New("could not persist webhook state")
+		}
 	}
-	if h.ID == "" || h.Token == "" || h.Secret == "" {
-		return "", errors.New("missing webhook delivery credentials")
+	if h.Token == "" || h.Secret == "" {
+		return "", errors.New("incomplete webhook state")
 	}
 	// Three correctly signed requests without the required form value exercise
 	// the ordinary admission failure threshold. None creates a routine run.
@@ -144,8 +181,87 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 		if err := opsRequest(client, "POST", "/api/v1/webhooks/"+url.PathEscape(h.Token), strings.NewReader(body), nil); err != opsHTTPError(400) {
 			return "", errors.New("expected webhook admission rejection")
 		}
+		cards, err := p.cards("webhook_fire_failed")
+		if err != nil {
+			return "", err
+		}
+		for _, card := range cards {
+			if card.Source == h.ID && card.Workspace == p.ws && card.Payload.Pipeline == pipeline {
+				return h.ID, nil
+			}
+		}
+
 	}
-	return h.ID, nil
+	return "", errors.New("webhook failure streak did not produce a card")
+}
+
+// The journal survives lost client state. Reserve the one paid attempt
+// locally before submission as well, to cover an ambiguous HTTP failure.
+func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline string) (string, error) {
+	path := p.root + "/pipelines/" + slug
+	var history []struct {
+		Run      string `json:"run_id"`
+		Pipeline string `json:"pipeline_id"`
+	}
+	if err := opsRequest(p.c, "GET", path+"/runs", nil, &history); err != nil {
+		return "", err
+	}
+	var run string
+	for _, event := range history {
+		if event.Pipeline == pipeline && event.Run != "" {
+			if run != "" && run != event.Run {
+				return "", errors.New("ambiguous human review run")
+			}
+			run = event.Run
+		}
+	}
+	if run == "" {
+		marker, err := os.OpenFile(filepath.Join(p.dir, "human-"+pipeline), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return "", errors.New("human review run was already reserved")
+		}
+		if err = marker.Close(); err != nil {
+			return "", err
+		}
+		client := p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", "full-demo-human-review-v1")
+		var receipt struct {
+			Run string `json:"run_id"`
+		}
+		if err = opsRequest(client, "POST", path+"/run", map[string]any{"inputs": map[string]any{}}, &receipt); err != nil {
+			return "", err
+		}
+		run = receipt.Run
+	}
+	if run == "" {
+		return "", errors.New("no human review run in receipt")
+	}
+	for {
+		var r struct {
+			ID, Status, Outcome string
+			Pipeline            string `json:"pipeline_id"`
+		}
+		if err := opsRequest(p.c, "GET", p.root+"/pipeline-runs/"+url.PathEscape(run), nil, &r); err != nil {
+			return "", err
+		}
+		if r.ID != run || r.Pipeline != pipeline {
+			return "", errors.New("human review run source mismatch")
+		}
+		switch strings.ToLower(r.Status) {
+		case "completed":
+			if r.Outcome != "NEEDS_HUMAN" {
+				return "", errors.New("review run did not request human input")
+			}
+			return run, nil
+		case "pending", "queued", "running", "in_progress":
+		default:
+			return "", errors.New("review run did not complete")
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.New("human review run still pending")
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (datasetStepResult, error) {
@@ -162,6 +278,12 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 			return result, err
 		}
 	}
+	if kind == "run_needs_human" {
+		source, err = p.humanRun(ctx, slug, pipeline)
+		if err != nil {
+			return result, err
+		}
+	}
 	for {
 		rows, err := p.cards(kind)
 		if err != nil {
@@ -172,6 +294,10 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 				continue
 			}
 			switch kind {
+			case "run_needs_human":
+				if card.Source != source {
+					continue
+				}
 			case "webhook_fire_failed":
 				if card.Source != source || card.Payload.Pipeline != pipeline {
 					continue
@@ -251,13 +377,25 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 	if err != nil {
 		return nil, err
 	}
-	p := inboxProducer{c, ws, crew, "/api/v1/workspaces/" + url.PathEscape(ws)}
+	home, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := teamSeedPrivateState(filepath.Join(home, "crewship", "inbox-producers"), c.BaseURL, ws)
+	if err != nil {
+		return nil, err
+	}
+	p := inboxProducer{c, ws, crew, "/api/v1/workspaces/" + url.PathEscape(ws), dir}
 	var results []datasetStepResult
 	var failures []error
 	for _, kind := range []string{"escalation", "run_needs_human", "webhook_fire_failed", "automation_enqueue_failed", "schedule_missed", "schedule_circuit_breaker_tripped", "memory_consolidation"} {
 		switch kind {
-		case "escalation", "webhook_fire_failed", "schedule_circuit_breaker_tripped":
-			for _, copy := range []string{"open", "history"} {
+		case "escalation", "webhook_fire_failed", "schedule_circuit_breaker_tripped", "run_needs_human":
+			copies := []string{"open", "history"}
+			if kind == "run_needs_human" {
+				copies = []string{"history"}
+			}
+			for _, copy := range copies {
 				window, cancel := context.WithTimeout(ctx, 150*time.Second)
 				r, e := p.exercise(window, kind, copy)
 				cancel()
