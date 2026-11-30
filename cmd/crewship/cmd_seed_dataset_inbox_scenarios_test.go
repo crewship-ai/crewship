@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -184,5 +185,57 @@ func TestSeedDatasetAttestedRoute(t *testing.T) {
 				t.Fatalf("rows=%+v err=%v", rows, err)
 			}
 		})
+	}
+}
+
+func TestSeedDatasetAcceptedScenarioThenNotFound(t *testing.T) {
+	for _, board := range []bool{false, true} {
+		t.Run(fmt.Sprintf("board=%t", board), func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 1 {
+					w.Header().Set("Retry-After", "1")
+					w.WriteHeader(http.StatusAccepted)
+					fmt.Fprint(w, `{"key":"issue_task_review","status":"PENDING","started":false}`)
+				} else {
+					http.NotFound(w, r)
+				}
+			}))
+			defer api.Close()
+			c := cli.NewClient(api.URL, "test", covWorkspaceIDCli1)
+			if board {
+				_, err := boardReviewScenario(t.Context(), c)
+				if err == nil || errors.Is(err, errBoardScenarioUnavailable) {
+					t.Fatalf("unexpected board error %v", err)
+				}
+			} else if row := seedDatasetInboxScenario(t.Context(), c, "issue_task_review"); row.Status != "FAILED" {
+				t.Fatalf("unexpected result %+v", row)
+			}
+		})
+	}
+}
+
+func TestSeedDatasetMentionCardWithUnavailableTarget(t *testing.T) {
+	for _, code := range []int{200, 404} {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/documents/status":
+				fmt.Fprint(w, `{"enabled":false}`)
+			case "/api/v1/inbox":
+				fmt.Fprintf(w, `{"rows":[{"id":"card","kind":"message","workspace_id":%q,"target_user_id":"owner","source_id":"mention_room_owner","payload":{"subkind":"mention","conversation_id":"room"}}]}`, covWorkspaceIDCli1)
+			case "/api/v1/conversations/room":
+				w.WriteHeader(code)
+				fmt.Fprint(w, "invalid")
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+			}
+		}))
+		rows := seedDatasetInboxProjections(cli.NewClient(api.URL, "test", covWorkspaceIDCli1), datasetInboxSources{ConversationID: "room", RecipientID: "owner"})
+		api.Close()
+		if rows[0].Status != "FAILED" {
+			t.Fatalf("HTTP %d rows=%+v", code, rows)
+		}
 	}
 }

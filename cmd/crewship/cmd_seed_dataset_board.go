@@ -228,6 +228,7 @@ func boardReviewScenario(ctx context.Context, client *cli.Client) (string, error
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	c := client.WithContext(ctx)
+	pendingSeen := false
 	for {
 		r, err := c.Post("/api/v1/demo/scenarios", map[string]any{"key": "issue_task_review", "version": 1})
 		if err != nil {
@@ -235,6 +236,9 @@ func boardReviewScenario(ctx context.Context, client *cli.Client) (string, error
 		}
 		if r.StatusCode == http.StatusNotFound {
 			r.Body.Close()
+			if pendingSeen {
+				return "MISSING", errors.New("previously accepted task review returned HTTP 404")
+			}
 			return "MISSING", errBoardScenarioUnavailable
 		}
 		if err := cli.CheckError(r); err != nil {
@@ -250,6 +254,7 @@ func boardReviewScenario(ctx context.Context, client *cli.Client) (string, error
 		case r.StatusCode == http.StatusOK && scenario.Status == "MISSING":
 			return "MISSING", fmt.Errorf("scenario did not produce the task review")
 		case r.StatusCode == http.StatusAccepted && scenario.Status == "PENDING":
+			pendingSeen = true
 			seconds, err := strconv.Atoi(r.Header.Get("Retry-After"))
 			if err != nil || seconds < 1 {
 				seconds = 5

@@ -170,6 +170,7 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 	if key == "custom_history" {
 		requestKey, version = "custom", 2
 	}
+	pendingSeen := false
 	started := false
 	var resp *http.Response
 	var err error
@@ -178,6 +179,7 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 		if err != nil || resp.StatusCode != http.StatusAccepted {
 			break
 		}
+		pendingSeen = true
 		var pending struct {
 			Key, Status string
 			Started     bool
@@ -200,6 +202,10 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound && pendingSeen {
+			result.Detail = "Previously accepted scenario returned HTTP 404"
+			return result
+		}
 		if resp.StatusCode == http.StatusNotFound {
 			result.Status = "MISSING"
 		}
@@ -370,15 +376,15 @@ func seedDatasetInboxProjections(client *cli.Client, sources datasetInboxSources
 			if rows[index].Status == "EXISTING" || !demoInboxSourceID.MatchString(source) {
 				continue
 			}
+			// The matching card exists. An inaccessible or invalid source is a
+			// verification failure, even when this installation lacks scenarios.
+			rows[index].Status = "FAILED"
 			target, err := client.Get(path)
 			if err != nil {
 				rows[index].Status = "FAILED"
 				continue
 			}
 			if err := cli.CheckError(target); err != nil {
-				if target.StatusCode != http.StatusNotFound {
-					rows[index].Status = "FAILED"
-				}
 				continue
 			}
 			var resource struct {
