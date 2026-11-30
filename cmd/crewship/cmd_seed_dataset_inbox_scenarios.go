@@ -46,6 +46,9 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 			incomplete++
 		}
 		label := row.Step
+		if row.Status == "PREREQ" {
+			label += " " + row.Detail
+		}
 		if row.ID != "" {
 			label += " " + row.ID
 		}
@@ -129,6 +132,24 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 // Only report personal projections whose source still opens for this caller.
 func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 	rows := []datasetStepResult{{Step: "mention", Status: "MISSING"}, {Step: "agent_request_result", Status: "MISSING"}}
+	status, err := client.Get("/api/v1/documents/status")
+	var service struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err == nil {
+		err = cli.CheckError(status)
+	}
+	if err == nil {
+		err = cli.ReadJSON(status, &service)
+	}
+	docsEnabled := err == nil && service.Enabled != nil && *service.Enabled
+	if !docsEnabled {
+		if err != nil || service.Enabled == nil {
+			rows[1].Status, rows[1].Detail = "FAILED", "Could not confirm Documents availability"
+		} else {
+			rows[1].Status, rows[1].Detail = "PREREQ", "documents service not configured on this installation"
+		}
+	}
 	cursor := ""
 	seen := map[string]bool{}
 	for {
@@ -173,6 +194,9 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 				}
 				path = "/api/v1/conversations/" + source
 			case "agent_request_result":
+				if !docsEnabled {
+					continue
+				}
 				index = 1
 				source = item.Payload.Page
 				if item.Source != "document-result:"+source {
@@ -201,7 +225,7 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 				rows[index].Status, rows[index].ID = "EXISTING", item.ID
 			}
 		}
-		if !page.More || rows[0].ID != "" && rows[1].ID != "" {
+		if !page.More || rows[0].ID != "" && (!docsEnabled || rows[1].ID != "") {
 			return rows
 		}
 		if page.Next == "" || seen[page.Next] {
@@ -211,7 +235,7 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 		seen[cursor] = true
 	}
 	for i := range rows {
-		if rows[i].Status != "EXISTING" {
+		if rows[i].Status == "MISSING" {
 			rows[i].Status = "FAILED"
 			rows[i].Detail = "Could not verify personal inbox projections"
 		}

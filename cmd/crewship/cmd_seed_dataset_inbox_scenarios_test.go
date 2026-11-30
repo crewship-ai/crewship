@@ -22,6 +22,9 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 				return
 			}
 			switch r.URL.Path {
+			case "/api/v1/documents/status":
+				fmt.Fprint(w, `{"enabled":false}`)
+				return
 			case "/api/v1/inbox":
 				fmt.Fprintf(w, `{"rows":[{"id":"item-1","workspace_id":%q,"kind":"message","source_id":"mention_chat-1_user","target_user_id":"user","payload":{"subkind":"mention","conversation_id":"chat-1"}}]}`, covWorkspaceIDCli1)
 				return
@@ -70,9 +73,9 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 		if len(rows) != 21 || err == nil {
 			t.Fatalf("got %d rows, err %v", len(rows), err)
 		}
-		expected, count := []string{"EXISTING custom id-1", "CREATED run_needs_input id-1", "FAILED digest", "PLANNED dm", "EXISTING mention item-1", "MISSING agent_request_result"}, 3
+		expected, count := []string{"EXISTING custom id-1", "CREATED run_needs_input id-1", "FAILED digest", "PLANNED dm", "EXISTING mention item-1", "PREREQ agent_request_result documents service not configured on this installation"}, 2
 		if absent {
-			expected = []string{"MISSING digest", "PLANNED dm"}
+			expected = []string{"MISSING digest", "PLANNED dm", "FAILED agent_request_result"}
 			count = 17
 		}
 		for _, line := range expected {
