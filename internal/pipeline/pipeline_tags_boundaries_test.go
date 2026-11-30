@@ -131,3 +131,13 @@ func TestPipelineTagStorageErrorsReachCaller(t *testing.T) {
 		t.Error("discovery ignored closed storage")
 	}
 }
+
+func TestPipelineTagsCreationReceipt(t *testing.T) {
+	store, _ := tagBoundaryStore(t)
+	for _, want := range []bool{true, false} {
+		added, err := store.AddWithReceipt(t.Context(), "ws", "outside-first-page", []string{"tour", "Tour"})
+		if added != want || err != nil {
+			t.Fatalf("added=%v err=%v", added, err)
+		}
+	}
+}
