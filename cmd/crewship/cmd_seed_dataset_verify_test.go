@@ -23,7 +23,7 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 			w.WriteHeader(405)
 			return
 		}
-		var data any = []any{}
+		var data any
 		switch r.URL.Path {
 		case "/api/v1/workspaces/ws/access/me":
 			data = verifyObject{"membership_id": "admin-member"}
@@ -34,24 +34,24 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 		case "/api/v1/memory/export":
 			data = verifyObject{"documents": []any{verifyObject{"path": "daily/2026-10-01.md", "body": "Jantar47"}, verifyObject{"path": "notes/2026-10-02.md", "body": "another record"}}}
 		case "/api/v1/inbox":
-			row := verifyObject{"id": "active", "workspace_id": "ws", "source_id": "s", "state": "unread", "kind": "schedule_missed", "payload": verifyObject{"schedule_id": "s"}}
+			row := verifyObject{"id": "ibx_s:2026-11-30T00:01:00Z", "workspace_id": "ws", "source_id": "s:2026-11-30T00:01:00Z", "state": "unread", "kind": "schedule_missed", "payload": verifyObject{"schedule_id": "s", "missed_count": 2, "catchup_policy": "skip"}}
 			if r.URL.Query().Get("state") != "all" {
 				t.Errorf("verify omitted history")
 			}
 			if r.URL.Query().Get("cursor") == "" {
 				data = verifyObject{"rows": []any{row}, "has_more": true, "next_cursor": "next"}
 			} else {
-				row["id"] = "archived"
+				row["id"] = "ibx_h:2026-11-29T00:01:00Z"
 				row["state"] = "resolved"
 				data = verifyObject{"rows": []any{row}}
 			}
-		case "/api/v1/inbox/active", "/api/v1/inbox/archived":
+		case "/api/v1/inbox/ibx_s:2026-11-30T00:01:00Z", "/api/v1/inbox/ibx_h:2026-11-29T00:01:00Z":
 			id := strings.TrimPrefix(r.URL.Path, "/api/v1/inbox/")
 			state := "unread"
-			if id == "archived" {
+			if id == "ibx_h:2026-11-29T00:01:00Z" {
 				state = "resolved"
 			}
-			data = verifyObject{"id": id, "workspace_id": "ws", "kind": "schedule_missed", "source_id": "s", "state": state, "payload": verifyObject{"schedule_id": "s"}}
+			data = verifyObject{"id": id, "workspace_id": "ws", "kind": "schedule_missed", "source_id": "s:2026-11-30T00:01:00Z", "state": state, "payload": verifyObject{"schedule_id": "s", "missed_count": 2, "catchup_policy": "skip"}}
 		case "/api/v1/workspaces/ws/pipeline-schedules":
 			data = []any{verifyObject{"id": "s"}}
 		case "/api/v1/approvals":
@@ -73,12 +73,12 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 	var previous string
 	for i := 0; i < 2; i++ {
 		var out bytes.Buffer
-		e := verifyFullDataset(cli.NewClient(server.URL, "x", "ws"), &out)
+		e := verifyFullDataset(cli.NewClient(server.URL, "x", "ws"), &out, false)
 		if e == nil {
 			t.Fatal("missing rows must fail")
 		}
 		text := out.String()
-		for _, want := range []string{"memory.record OK 1 " + verifyMemoryID("crew", "daily/2026-10-01.md"), "memory.entries OK 2", "users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 active", "inbox.history.resolved OK 1 archived", "chat.reply POLICY 0", "showcase.obchodni-nabidka PREREQ 0", "inbox.dm SKIP 0"} {
+		for _, want := range []string{"memory.record OK 1 " + verifyMemoryID("crew", "daily/2026-10-01.md"), "memory.entries OK 2", "users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 ibx_s:2026-11-30T00:01:00Z", "inbox.history.resolved OK 1 ibx_h:2026-11-29T00:01:00Z", "chat.reply POLICY 0", "showcase.obchodni-nabidka PREREQ 0", "inbox.dm SKIP 0"} {
 			if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
 				t.Errorf("missing %q", want)
 			}
@@ -318,6 +318,98 @@ func TestSeedVerifyDatasetResolvedSkill(t *testing.T) {
 			ok, e := v.inboxSource(verifyInboxKind{key: "skill_proposal"}, card)
 			if e != nil || ok != tc.ok {
 				t.Fatalf("%t %v", ok, e)
+			}
+		})
+	}
+}
+
+func TestSeedVerifyDatasetAttestedPrerequisite(t *testing.T) {
+	for _, code := range []int{404, 405, 500} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" && r.URL.Path == "/api/v1/workspaces" {
+					_ = json.NewEncoder(w).Encode([]verifyObject{{"id": "c00000000000000000001", "slug": "ws"}})
+					return
+				}
+				if r.Method != "GET" || r.URL.Path != "/api/v1/demo/scenarios" {
+					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(code)
+			}))
+			defer server.Close()
+			v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws")}
+			v.row("inbox.missed_schedule", "OK", "ibx_s:2026-11-30T00:01:00Z")
+			v.scenarioEvidence("inbox.gate.custom", nil, false)
+			v.row("inbox.question", "MISSING")
+			v.row("inbox.digest", "FAILED")
+			v.scenarioEvidence("inbox.paused_schedule", nil, false)
+			v.scenarioEvidence("inbox.memory_proposal", nil, true)
+			v.scenarioEvidence("inbox.system_notice", datasetHTTPStatus(404), false)
+			v.checkScenarioPrerequisite()
+			want := "MISSING"
+			if code == 404 {
+				want = "PREREQ"
+			}
+			if v.rows[0].status != "OK" || v.rows[1].status != want || v.rows[2].status != "MISSING" || v.rows[3].status != "FAILED" || v.rows[4].status != "MISSING" || v.rows[5].status != "MISSING" || v.rows[6].status != "MISSING" || (len(v.rows) == 8) != (code == 500) {
+				t.Fatal(v.rows)
+			}
+		})
+	}
+}
+
+func TestSeedVerifyDatasetReadBlockingIsStillOpen(t *testing.T) {
+	card := verifyObject{"id": "item", "kind": "run_needs_human", "workspace_id": "ws", "source_id": "run", "state": "read", "blocking": true, "payload": verifyObject{"context": verifyObject{"run": "run", "mission_id": "mission", "issue": "D-1"}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/inbox":
+			_ = json.NewEncoder(w).Encode(verifyObject{"rows": []any{card}})
+		case "/api/v1/inbox/item":
+			_ = json.NewEncoder(w).Encode(card)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws"), ws: "ws"}
+	v.inbox()
+	var out bytes.Buffer
+	_ = v.print(&out)
+	report := strings.Join(strings.Fields(out.String()), " ")
+	if !strings.Contains(report, "inbox.run_needs_input OK 1 item") || !strings.Contains(report, "inbox.run_needs_input.history MISSING 0") || !strings.Contains(report, "inbox.history.read OK 1 item") {
+		t.Fatal(report)
+	}
+}
+
+func TestSeedVerifyDatasetAttestedCustomApprovals(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		correlation verifyObject
+		want        string
+	}{
+		{"ordinary", verifyObject{}, "PREREQ"}, {"wrong source", verifyObject{"demo_sample": "other"}, "MISSING"}, {"missing detail", verifyObject{"demo_sample": "a"}, "MISSING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Errorf("unexpected %s", r.Method)
+				}
+				switch r.URL.Path {
+				case "/api/v1/approvals":
+					_ = json.NewEncoder(w).Encode(verifyObject{"rows": []any{verifyObject{"id": "a", "kind": "custom", "status": "pending", "payload": verifyObject{"correlation": tc.correlation}}}})
+				case "/api/v1/inbox":
+					_ = json.NewEncoder(w).Encode(verifyObject{"rows": []any{}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws"), ws: "ws"}
+			v.inbox()
+			v.checkScenarioPrerequisite()
+			for _, row := range v.rows {
+				if (row.area == "inbox.gate.custom" || row.area == "inbox.history.custom") && row.status != tc.want {
+					t.Fatal(row)
+				}
 			}
 		})
 	}

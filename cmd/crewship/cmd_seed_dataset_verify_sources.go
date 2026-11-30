@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -83,7 +84,15 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 		return listContains("/api/v1/agents/"+url.PathEscape(agent)+"/chats?chat_id="+url.QueryEscape(chat), "chats", chat)
 	case "issue_ready":
 		return src == "issue_review_"+vfString(p, "mission_id") && vfString(p, "new_status") == "REVIEW", nil
-	case "routine_proposal", "routine_trigger_ready":
+	case "routine_trigger_ready":
+		schedule, pipeline, slug := vfString(p, "schedule_id"), vfString(p, "pipeline_id"), vfString(p, "slug")
+		if schedule == "" || pipeline == "" || slug == "" || src != "routinetrigger:"+v.ws+":"+schedule {
+			return false, nil
+		}
+		rows, err := v.list(root+"/pipeline-schedules", "schedules")
+		row := vfFind(rows, "id", schedule)
+		return vfString(row, "target_pipeline_id") == pipeline && vfString(row, "target_pipeline_slug") == slug, err
+	case "routine_proposal":
 		slug := vfString(p, "slug")
 		return objectMatches(root+"/pipelines/"+url.PathEscape(slug), "slug", slug)
 	case "provider_login":
@@ -93,9 +102,24 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 		proposal := vfString(p, "proposal_id")
 		return objectMatches("/api/v1/consolidate/proposed/"+url.PathEscape(proposal)+"/explain", "proposal_id", proposal)
 	case "missed_schedule", "paused_schedule":
-		return listContains(root+"/pipeline-schedules", "schedules", vfString(p, "schedule_id"))
+		schedule := vfString(p, "schedule_id")
+		if k.key == "missed_schedule" {
+			stamp, ok := strings.CutPrefix(src, schedule+":")
+			_, err := time.Parse(time.RFC3339, stamp)
+			count, _ := p["missed_count"].(float64)
+			policy := vfString(p, "catchup_policy")
+			if !ok || err != nil || count < 1 || (policy != "skip" && policy != "once") {
+				return false, nil
+			}
+		} else if src != schedule {
+			return false, nil
+		}
+		return listContains(root+"/pipeline-schedules", "schedules", schedule)
 	case "webhook":
-		return listContains(root+"/pipeline-webhooks", "webhooks", vfString(p, "webhook_id"))
+		if src != vfString(p, "webhook_id") {
+			return false, nil
+		}
+		return listContains(root+"/pipeline-webhooks", "webhooks", src)
 	case "automation_enqueue_failed":
 		return listContains("/api/v1/automations", "automations", vfString(p, "automation_id"))
 	case "backup_incident":

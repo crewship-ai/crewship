@@ -87,7 +87,7 @@ func (v *datasetVerifier) board() {
 		depID = vfString(dep, "id")
 	}
 	v.evidence("board.dependency", e, depID)
-	v.evidence("inbox.issue_task_review", e, visible)
+	v.scenarioEvidence("inbox.issue_task_review", e, reviewID == "" || vfBool(review, "needs_review") || vfString(review, "status") == "AWAITING_APPROVAL", visible)
 }
 
 func (v *datasetVerifier) showcase() {

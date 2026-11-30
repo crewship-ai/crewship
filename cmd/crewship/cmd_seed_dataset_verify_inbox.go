@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 )
 
 type verifyInboxKind struct{ key, kind, field, value, sourceField string }
@@ -90,6 +91,7 @@ func (v *datasetVerifier) inbox() {
 			continue
 		}
 		var ids, history []string
+		observed := false
 		rowErr := e
 		personal := k.key == "mention" || k.key == "agent_request_result" || k.key == "reply"
 		if personal && (v.owner == "" || v.owner != v.actor) {
@@ -97,7 +99,14 @@ func (v *datasetVerifier) inbox() {
 			continue
 		}
 		for _, r := range items {
-			if vfString(r, "workspace_id") != v.ws || !k.matches(r) {
+			if vfString(r, "workspace_id") != v.ws {
+				continue
+			}
+			// A projection with a stale or malformed source still exists.
+			if (k.kind == "" || vfString(r, "kind") == k.kind) && (k.field == "" || vfString(vfObject(r, "payload"), k.field) == k.value) {
+				observed = true
+			}
+			if !k.matches(r) {
 				continue
 			}
 			if personal && vfString(r, "target_user_id") != v.owner {
@@ -117,7 +126,6 @@ func (v *datasetVerifier) inbox() {
 			switch vfString(r, "state") {
 			case "read":
 				read = append(read, id)
-				history = append(history, id)
 				if vfBool(r, "blocking") {
 					ids = append(ids, id)
 				}
@@ -131,9 +139,9 @@ func (v *datasetVerifier) inbox() {
 		if len(ids) > 0 {
 			rowErr = nil
 		}
-		v.evidence(key, rowErr, ids...)
-		if len(history) > 0 {
-			v.evidence(key+".history", nil, history...)
+		v.scenarioEvidence(key, rowErr, observed, ids...)
+		if len(history) > 0 || k.key == "run_needs_input" || k.key == "routine_trigger_ready" || k.key == "missed_schedule" || k.key == "paused_schedule" || k.key == "webhook" {
+			v.scenarioEvidence(key+".history", rowErr, observed, history...)
 		}
 	}
 	v.evidence("inbox.history.read", e, read...)
@@ -142,12 +150,23 @@ func (v *datasetVerifier) inbox() {
 	for _, kind := range []string{"tool_call", "destructive_op", "cost_threshold", "target_environment", "custom"} {
 		var active, history []string
 		gateErr := err
+		observed := false
 		for _, r := range approvals {
 			id := vfString(r, "id")
-			if vfString(r, "kind") != kind || id == "" {
+			if vfString(r, "kind") != kind {
 				continue
 			}
-			if kind != "tool_call" && vfString(vfObject(vfObject(r, "payload"), "correlation"), "demo_sample") != id {
+			if kind != "tool_call" {
+				correlation := vfObject(vfObject(r, "payload"), "correlation")
+				if _, marked := correlation["demo_sample"]; !marked {
+					continue
+				}
+				observed = true
+				if vfString(correlation, "demo_sample") != id {
+					continue
+				}
+			}
+			if id == "" {
 				continue
 			}
 			detail, readErr := v.object("/api/v1/approvals/" + url.PathEscape(id))
@@ -167,12 +186,51 @@ func (v *datasetVerifier) inbox() {
 				history = append(history, id)
 			}
 		}
-		v.evidence("inbox.gate."+kind, gateErr, active...)
+		v.scenarioEvidence("inbox.gate."+kind, gateErr, observed, active...)
 		if kind == "custom" {
-			v.evidence("inbox.history.custom", gateErr, history...)
+			v.scenarioEvidence("inbox.history.custom", gateErr, observed, history...)
 		}
 	}
 	for _, k := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
 		v.row("inbox."+k, "SKIP")
 	}
+}
+
+// The scenario endpoint accepts POST only. A GET cannot execute a scenario.
+// An absent endpoint returns 404; a registered POST endpoint returns 405.
+func (v *datasetVerifier) checkScenarioPrerequisite() {
+	_, err := v.read("/api/v1/demo/scenarios")
+	switch {
+	case errors.Is(err, datasetHTTPStatus(405)):
+		return
+	case errors.Is(err, datasetHTTPStatus(404)):
+		// Existing producer evidence wins even on a server without this route.
+		for i, r := range v.rows {
+			if r.scenarioAbsent {
+				v.rows[i].status = "PREREQ"
+				v.rows[i].detail = "demo scenario route unavailable (HTTP 404, operator attested)"
+			}
+		}
+	default:
+		v.row("inbox.scenario-route", "FAILED")
+	}
+}
+
+func requiresScenarioRoute(area string) bool {
+	switch strings.TrimSuffix(area, ".history") {
+	case "inbox.keeper_access_request", "inbox.memory_proposal", "inbox.issue_task_review",
+		"inbox.digest", "inbox.automation_enqueue_failed",
+		"inbox.backup_incident", "inbox.provider_login", "inbox.system_notice",
+		"inbox.gate.destructive_op", "inbox.gate.cost_threshold", "inbox.gate.target_environment", "inbox.gate.custom", "inbox.history.custom":
+		return true
+	}
+	return false
+}
+
+// Only an authoritative empty list can establish the missing prerequisite.
+// If any matching projection exists, its source still needs to verify.
+func (v *datasetVerifier) scenarioEvidence(area string, err error, observed bool, ids ...string) {
+	v.evidence(area, err, ids...)
+	row := &v.rows[len(v.rows)-1]
+	row.scenarioAbsent = err == nil && !observed && requiresScenarioRoute(area) && row.status == "MISSING"
 }
