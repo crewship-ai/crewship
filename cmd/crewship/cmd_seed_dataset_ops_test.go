@@ -37,6 +37,20 @@ func TestSeedDatasetOperations(t *testing.T) {
 			}
 		}
 	})
+	t.Run("one summary after an error", func(t *testing.T) {
+		var tr dispatchTranscript
+		start := fmt.Sprintf(`{"role":"user","content":%q},{"role":"assistant","parts":[{"type":"error"}]}`, seeddata.DispatchPrompt)
+		summary := fmt.Sprintf(`,{"role":"user","content":%q}`, dispatchSummaryPrompt)
+		for i, tail := range []string{"", summary, summary + fmt.Sprintf(`,{"role":"assistant","content":%q}`, seeddata.DispatchReply), summary + `,{"role":"assistant","parts":[{"type":"error"}]}`} {
+			if err := json.Unmarshal([]byte(`{"messages":[`+start+tail+`]}`), &tr); err != nil {
+				t.Fatal(err)
+			}
+			retry, done, projection, err := tr.summaryState()
+			if retry != (i == 0) || done != (i == 2) || (err != nil) != (i == 3) || (done && len(projection) != 3) {
+				t.Fatal(i, retry, done, err)
+			}
+		}
+	})
 	t.Run("notification", testDatasetNotification)
 	dir := t.TempDir()
 	grants := map[string]string{}

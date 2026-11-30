@@ -678,6 +678,67 @@ func (t dispatchTranscript) check() (complete bool, publicText []string, err err
 	return users == 1 && replies == 1, publicText, nil
 }
 
+const dispatchSummaryPrompt = "Summarize the demo dispatch receipt in one short sentence. Reply with exactly: Dispatch receipt confirmed. Return plain text without tools."
+
+// Only the dedicated two-message failed exchange authorizes one summary.
+// Legacy share projections expose content when a message has no parts;
+// structured errors must have no public text before a grant is minted.
+func (t dispatchTranscript) summaryState() (retry bool, complete bool, projection []string, err error) {
+	if len(t.Messages) < 2 {
+		complete, projection, err = t.check()
+		return
+	}
+	failed := t.Messages[1]
+	isError := failed.Role == "assistant" && len(failed.Parts) > 0 && failed.Parts[len(failed.Parts)-1].Type == "error"
+	if !isError {
+		complete, projection, err = t.check()
+		return
+	}
+	matchesUser := func(i int, prompt string) bool {
+		m := t.Messages[i]
+		if m.Role != "user" || m.Content != prompt {
+			return false
+		}
+		if len(m.Parts) == 0 {
+			return true
+		}
+		var text strings.Builder
+		for _, part := range m.Parts {
+			if part.Type != "text" {
+				return false
+			}
+			text.WriteString(part.Content)
+		}
+		return text.String() == prompt
+	}
+	if !matchesUser(0, seeddata.DispatchPrompt) {
+		return false, false, nil, errDispatchTurnFailed
+	}
+	for _, part := range failed.Parts {
+		if part.Type == "text" && part.Content != "" {
+			return false, false, nil, errDispatchTurnFailed
+		}
+	}
+	if len(t.Messages) == 2 {
+		return true, false, nil, nil
+	}
+	tail := dispatchTranscript{Messages: append(t.Messages[:0:0], t.Messages[2:]...)}
+	if !matchesUser(2, dispatchSummaryPrompt) {
+		return false, false, nil, errDispatchTurnFailed
+	}
+	tail.Messages[0].Content = seeddata.DispatchPrompt
+	tail.Messages[0].Parts = nil
+	complete, projection, err = tail.check()
+	if complete {
+		if len(projection) != 2 {
+			return false, false, nil, errDispatchTurnFailed
+		}
+		projection[0] = "user\n" + dispatchSummaryPrompt
+		projection = append([]string{"user\n" + seeddata.DispatchPrompt}, projection...)
+	}
+	return false, complete, projection, err
+}
+
 func (d opsDataset) share() (string, string, error) {
 	agent, e := findLeadAgent(d.c, d.crew)
 	if e != nil {
@@ -697,7 +758,7 @@ func (d opsDataset) share() (string, string, error) {
 	if e = read(); e != nil {
 		return "", "", e
 	}
-	complete, expectedText, e := transcript.check()
+	retry, complete, expectedText, e := transcript.summaryState()
 	if errors.Is(e, errDispatchTurnFailed) {
 		return "MISSING", "", e
 	}
@@ -705,7 +766,7 @@ func (d opsDataset) share() (string, string, error) {
 		return "", "", e
 	}
 	if !complete {
-		if len(transcript.Messages) == 0 {
+		if retry || len(transcript.Messages) == 0 {
 			token, e := cli.WSTokenFromServer(d.c)
 			if e != nil {
 				return "", "", errors.New("cannot authenticate live chat")
@@ -718,7 +779,21 @@ func (d opsDataset) share() (string, string, error) {
 			if e = socket.Subscribe("session:" + chat); e != nil {
 				return "", "", errors.New("cannot subscribe to live chat")
 			}
-			if e = socket.SendMessage("agent:"+agent, chat, seeddata.DispatchPrompt, 1); e != nil {
+			prompt := seeddata.DispatchPrompt
+			if retry {
+				marker, err := os.OpenFile(filepath.Join(d.dir, "summary-"+chat), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+				if errors.Is(err, os.ErrExist) {
+					return "MISSING", "", errors.New("summary already attempted; awaiting server transcript")
+				}
+				if err != nil {
+					return "", "", err
+				}
+				if err := marker.Close(); err != nil {
+					return "", "", err
+				}
+				prompt = dispatchSummaryPrompt
+			}
+			if e = socket.SendMessage("agent:"+agent, chat, prompt, 1); e != nil {
 				return "", "", errors.New("cannot submit demo prompt")
 			}
 		}
@@ -732,7 +807,7 @@ func (d opsDataset) share() (string, string, error) {
 			if e = read(); e != nil {
 				return "", "", e
 			}
-			complete, expectedText, e = transcript.check()
+			_, complete, expectedText, e = transcript.summaryState()
 			if errors.Is(e, errDispatchTurnFailed) {
 				return "MISSING", "", e
 			}
