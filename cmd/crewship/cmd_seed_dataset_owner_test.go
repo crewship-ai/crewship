@@ -28,10 +28,10 @@ func TestSeedDatasetLiveChatTemporarySession(t *testing.T) {
 	}
 }
 
-func TestSeedDatasetLiveChatNewOwnerNeedsPrivatePassword(t *testing.T) {
-	for _, row := range []struct{ name, pw, members string }{{"missing default", "", "[]"}, {"explicit default", devDefaultPassword, "[]"}, {"unrelated member", "private-fixture-secret", `[{"user_id":"other","email":"demo@crewship.ai","role":"MEMBER"}]`}} {
+func TestSeedDatasetLiveChatForeignOwnerProtected(t *testing.T) {
+	for _, row := range []struct{ name, email, pw, members string }{{"custom email missing password", "another@example.test", "", "[]"}, {"custom email default password", "another@example.test", devDefaultPassword, "[]"}, {"unrelated member", "demo@crewship.ai", "private-fixture-secret", `[{"user_id":"other","email":"demo@crewship.ai","role":"MEMBER"}]`}} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Setenv("SEED_DEMO_EMAIL", "demo@crewship.ai")
+			t.Setenv("SEED_DEMO_EMAIL", row.email)
 			t.Setenv("SEED_DEMO_PASSWORD", row.pw)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
