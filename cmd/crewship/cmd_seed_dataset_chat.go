@@ -189,7 +189,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 	return result, errors.New("reply persisted but absent from conversation search")
 }
 
-func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID string, out io.Writer) error {
+func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID string, out io.Writer, sources *datasetInboxSources) error {
 	crews, _, err := verifyListCrews(client)
 	if err != nil {
 		return err
@@ -235,7 +235,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	memoryErr := seedDatasetMemoryConversation(client, lead, crews["engineering"], run)
 	sheetErr := seedDatasetSheetConversation(ctx, client, lead, actorID, dir, run)
 	askErr := seedDatasetAskConversation(ctx, client, agents["casey"], actorID, run)
-	docErr := seedDatasetDocumentConversation(client, lead, actorID, out, run)
+	docErr := seedDatasetDocumentConversation(client, lead, actorID, out, run, sources)
 	return errors.Join(memoryErr, sheetErr, askErr, docErr)
 }
 
@@ -318,7 +318,7 @@ func (r datasetDocumentResult) matchesSubmission(submission, actor, agent string
 	return submission != "" && r.Submission == submission && r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run != "" && r.Revision > 0
 }
 
-func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, out io.Writer, run func(datasetChatTurn) error) error {
+func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, out io.Writer, run func(datasetChatTurn) error, sources *datasetInboxSources) error {
 	var status struct {
 		Enabled *bool `json:"enabled"`
 	}
@@ -348,6 +348,10 @@ func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, ou
 				Document bool   `json:"has_document"`
 			}
 			if err := teamSeedJSON(client, "GET", "/api/v1/pages/"+url.PathEscape(r.Slug), nil, &page); err == nil && page.ID == r.PageID && page.Document {
+				sources.DocumentPageID = page.ID
+				sources.DocumentChatID = chat
+				sources.SubmissionID = r.Submission
+				sources.AgentID = r.Agent
 				fmt.Fprintf(out, "EXISTING document/chat-result %s\n", page.ID)
 				return nil
 			}

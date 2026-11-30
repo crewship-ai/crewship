@@ -12,7 +12,12 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
-func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceClient *cli.Client, out io.Writer) ([]datasetStepResult, error) {
+type datasetInboxSources struct {
+	ConversationID, RecipientID                           string
+	DocumentPageID, DocumentChatID, SubmissionID, AgentID string
+}
+
+func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceClient *cli.Client, out io.Writer, evidence ...datasetInboxSources) ([]datasetStepResult, error) {
 	workspaceClient = workspaceClient.WithContext(ctx)
 	if instanceClient != nil {
 		instanceClient = instanceClient.WithContext(ctx)
@@ -36,7 +41,11 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 		result := seedDatasetInboxScenario(ctx, client, key)
 		results = append(results, result)
 	}
-	results = append(results, seedDatasetInboxProjections(workspaceClient)...)
+	var sources datasetInboxSources
+	if len(evidence) == 1 {
+		sources = evidence[0]
+	}
+	results = append(results, seedDatasetInboxProjections(workspaceClient, sources)...)
 	for _, key := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
 		results = append(results, datasetStepResult{Step: key, Status: "PLANNED"})
 	}
@@ -187,7 +196,7 @@ func confirmDemoApprovalHistory(client *cli.Client, id string) error {
 }
 
 // Only report personal projections whose source still opens for this caller.
-func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
+func seedDatasetInboxProjections(client *cli.Client, sources datasetInboxSources) []datasetStepResult {
 	rows := []datasetStepResult{{Step: "mention", Status: "MISSING"}, {Step: "agent_request_result", Status: "MISSING"}}
 	status, err := client.Get("/api/v1/documents/status")
 	var service struct {
@@ -205,6 +214,13 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 			rows[1].Status, rows[1].Detail = "FAILED", "Could not confirm Documents availability"
 		} else {
 			rows[1].Status, rows[1].Detail = "PREREQ", "documents service not configured on this installation"
+		}
+	}
+	documentMatches := false
+	if docsEnabled {
+		documentMatches, err = confirmInboxDocument(client, sources)
+		if err != nil {
+			rows[1].Status, rows[1].Detail = "FAILED", "Could not verify the source document request"
 		}
 	}
 	cursor := ""
@@ -238,7 +254,7 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 			break
 		}
 		for _, item := range page.Rows {
-			if item.Workspace != client.GetWorkspaceID() || item.Kind != "message" || item.Role != "" || item.Recipient == "" || !demoInboxResourceID.MatchString(item.ID) {
+			if item.Workspace != client.GetWorkspaceID() || item.Kind != "message" || item.Role != "" || item.Recipient == "" || item.Recipient != sources.RecipientID || !demoInboxResourceID.MatchString(item.ID) {
 				continue
 			}
 			var index int
@@ -246,17 +262,17 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 			switch item.Payload.Subkind {
 			case "mention":
 				source = item.Payload.Conversation
-				if item.Source != "mention_"+source+"_"+item.Recipient {
+				if source != sources.ConversationID || item.Source != "mention_"+source+"_"+item.Recipient {
 					continue
 				}
 				path = "/api/v1/conversations/" + source
 			case "agent_request_result":
-				if !docsEnabled {
+				if !documentMatches {
 					continue
 				}
 				index = 1
 				source = item.Payload.Page
-				if item.Source != "document-result:"+source {
+				if source != sources.DocumentPageID || item.Source != "document-result:"+source {
 					continue
 				}
 				path = "/api/v1/pages/@" + source
@@ -277,8 +293,11 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 				}
 				continue
 			}
-			var resource struct{ ID string }
-			if err := cli.ReadJSON(target, &resource); err == nil && resource.ID == source {
+			var resource struct {
+				ID          string
+				HasDocument bool `json:"has_document"`
+			}
+			if err := cli.ReadJSON(target, &resource); err == nil && resource.ID == source && (index == 0 || resource.HasDocument) {
 				rows[index].Status, rows[index].ID = "EXISTING", item.ID
 			}
 		}
@@ -298,6 +317,32 @@ func seedDatasetInboxProjections(client *cli.Client) []datasetStepResult {
 		}
 	}
 	return rows
+}
+
+func confirmInboxDocument(client *cli.Client, s datasetInboxSources) (bool, error) {
+	if !demoInboxSourceID.MatchString(s.DocumentChatID) || !demoInboxSourceID.MatchString(s.DocumentPageID) || s.SubmissionID == "" || s.AgentID == "" || s.RecipientID == "" {
+		return false, nil
+	}
+	var page struct {
+		Results []struct {
+			Page       string `json:"page_id"`
+			Submission string `json:"submission_id"`
+			Owner      string `json:"on_behalf_of_user_id"`
+			Agent      string `json:"agent_id"`
+			Run        string `json:"run_id"`
+			Revision   int
+			Type       string
+		}
+	}
+	if err := verifyBusinessGet(client, "/api/v1/chats/"+s.DocumentChatID+"/document-results", &page); err != nil {
+		return false, err
+	}
+	for _, r := range page.Results {
+		if r.Type == "document" && r.Submission == s.SubmissionID && r.Page == s.DocumentPageID && r.Owner == s.RecipientID && r.Agent == s.AgentID && r.Run != "" && r.Revision > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 var demoInboxSourceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)

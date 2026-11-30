@@ -103,6 +103,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, closeDatasetSession(actor)) }()
+	var sources datasetInboxSources
 	steps := []datasetPhase{
 		{"users", func() (bool, error) {
 			members, err := teamSeedMembers(client, ws)
@@ -181,6 +182,10 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		{"model-access", func() (bool, error) { return seedDatasetModel(client, owner) }},
 		{"team-chat", func() (bool, error) {
 			r, err := seedTeamChatRoster(ctx, client, base, actorID)
+			if err == nil {
+				sources.ConversationID = r.ChannelID
+				sources.RecipientID = actorID
+			}
 			return r.channelCreated, err
 		}},
 		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
@@ -206,10 +211,10 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	// a separate document editor is unavailable.
 	rows, boardErr := seedDatasetBoard(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), rows)
-	liveErr := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout())
+	liveErr := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout(), &sources)
 	ops, opsErr := seedDatasetOps(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), ops)
-	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard)
+	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
 	printDatasetRows(cmd.OutOrStdout(), inbox)
 	var producerErr error
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {

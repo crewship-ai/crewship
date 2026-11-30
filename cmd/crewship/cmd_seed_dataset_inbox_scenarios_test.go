@@ -84,7 +84,7 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]string{"key": input.Key, "status": status, "id": id})
 		}))
 		var out bytes.Buffer
-		rows, err := seedDatasetInboxScenarios(t.Context(), cli.NewClient(s.URL, "test", covWorkspaceIDCli1), cli.NewClient(s.URL, "admin-test", covWorkspaceIDCli1), &out)
+		rows, err := seedDatasetInboxScenarios(t.Context(), cli.NewClient(s.URL, "test", covWorkspaceIDCli1), cli.NewClient(s.URL, "admin-test", covWorkspaceIDCli1), &out, datasetInboxSources{ConversationID: "chat-1", RecipientID: "user"})
 		s.Close()
 		if len(rows) != 22 || err == nil {
 			t.Fatalf("got %d rows, err %v", len(rows), err)
@@ -102,5 +102,38 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 		if strings.Contains(out.String(), "bad\nID") || !strings.HasPrefix(err.Error(), fmt.Sprint(count)+" ") {
 			t.Fatalf("unexpected output %s or error %v", out.String(), err)
 		}
+	}
+}
+
+func TestSeedDatasetInboxProjectionsRequireExactSources(t *testing.T) {
+	for _, tc := range []struct{ name, conversation, page, submission, wantMention, wantDoc string }{
+		{"unrelated history", "old-chat", "old-page", "turn", "MISSING", "MISSING"},
+		{"different submission", "room", "page", "old-turn", "EXISTING", "MISSING"},
+		{"matching sources", "room", "page", "turn", "EXISTING", "EXISTING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/documents/status":
+					fmt.Fprint(w, `{"enabled":true}`)
+				case "/api/v1/chats/chat/document-results":
+					fmt.Fprintf(w, `{"results":[{"page_id":"page","submission_id":%q,"agent_id":"agent","on_behalf_of_user_id":"user","run_id":"run","revision":1,"type":"document"}]}`, tc.submission)
+				case "/api/v1/inbox":
+					fmt.Fprintf(w, `{"rows":[{"id":"mention","workspace_id":%q,"kind":"message","source_id":%q,"target_user_id":"user","payload":{"subkind":"mention","conversation_id":%q}},{"id":"result","workspace_id":%q,"kind":"message","source_id":%q,"target_user_id":"user","payload":{"subkind":"agent_request_result","page_id":%q}}]}`, covWorkspaceIDCli1, "mention_"+tc.conversation+"_user", tc.conversation, covWorkspaceIDCli1, "document-result:"+tc.page, tc.page)
+				case "/api/v1/pages/@page":
+					fmt.Fprint(w, `{"id":"page","has_document":true}`)
+				case "/api/v1/conversations/room":
+					fmt.Fprint(w, `{"id":"room"}`)
+				default:
+					t.Errorf("opened unrelated resource %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			got := seedDatasetInboxProjections(cli.NewClient(srv.URL, "test", covWorkspaceIDCli1), datasetInboxSources{ConversationID: "room", RecipientID: "user", DocumentChatID: "chat", DocumentPageID: "page", SubmissionID: "turn", AgentID: "agent"})
+			if got[0].Status != tc.wantMention || got[1].Status != tc.wantDoc {
+				t.Fatalf("projections %+v", got)
+			}
+		})
 	}
 }
