@@ -27,6 +27,8 @@ func TestSeedDatasetCredentials(t *testing.T) {
 		}
 	}
 	var entry, binding map[string]any
+	var routine map[string]any
+	reads := 0
 	updates := 0
 	reject := false
 	const secret = "fake-vault-test-value"
@@ -55,6 +57,9 @@ func TestSeedDatasetCredentials(t *testing.T) {
 			entry["created_by_actor_id"] = "actor"
 			entry["created_by_actor_type"] = "user"
 			entry["status"] = "ACTIVE"
+			if entry["type"] == "OAUTH2" && entry["value"] == "" {
+				entry["status"] = "PENDING"
+			}
 			delete(entry, "value")
 			_ = enc.Encode(entry)
 		case "GET /api/v1/credentials/entry":
@@ -75,6 +80,31 @@ func TestSeedDatasetCredentials(t *testing.T) {
 			}
 			binding["id"] = "binding"
 			w.WriteHeader(201)
+		case "POST /api/v1/workspaces/workspace/pipelines/save":
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				t.Error("invalid routine")
+				return
+			}
+			status := "proposed"
+			if body["skip_governance_gate"] == true {
+				status = "active"
+			}
+			routine = map[string]any{"id": "pipeline", "status": status, "definition_hash": strings.Repeat("a", 64), "author_crew_id": body["author_crew_id"], "definition": body["definition"]}
+			w.WriteHeader(201)
+		case "GET /api/v1/workspaces/workspace/pipelines/demo-read-google-workspace":
+			if routine == nil {
+				w.WriteHeader(404)
+				return
+			}
+			_ = enc.Encode(routine)
+		case "POST /api/v1/workspaces/workspace/pipelines/demo-read-google-workspace/run":
+			reads++
+			if reject {
+				http.Error(w, secret, 403)
+				return
+			}
+			_ = enc.Encode(map[string]string{"pipeline_id": "pipeline", "status": "COMPLETED", "run_id": "run", "output": "drive#fileList"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -112,4 +142,26 @@ func TestSeedDatasetCredentials(t *testing.T) {
 	if err == nil || rows[0].Status != "FAILED" || updates != 1 {
 		t.Fatal("foreign entry was accepted or modified")
 	}
+	t.Run("web consent and provider read", func(t *testing.T) {
+		entry, binding = nil, nil
+		t.Setenv("SEED_GOOGLE_PASSWORD", "")
+		t.Setenv("SEED_GOOGLE_OAUTH_CLIENT_ID", "test-client")
+		t.Setenv("SEED_GOOGLE_OAUTH_CLIENT_SECRET", "test-secret")
+		receipts := t.TempDir()
+		rows, err := seedDatasetVault(client, "actor", receipts)
+		if err != nil || rows[2].Status != "PREREQ" || reads != 0 {
+			t.Fatalf("pending: %v %v", rows[2], err)
+		}
+		entry["status"] = "ACTIVE"
+		rows, err = seedDatasetVault(client, "actor", receipts)
+		if err != nil || rows[2].Status != "EXISTING" || reads != 1 {
+			t.Fatalf("active: %v %v", rows[2], err)
+		}
+		reject = true
+		rows, err = seedDatasetVault(client, "actor", receipts)
+		if err == nil || rows[2].Status != "FAILED" || strings.Contains(err.Error(), secret) {
+			t.Fatal("rejected provider read must fail without exposing response")
+		}
+	})
+
 }

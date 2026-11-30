@@ -178,8 +178,8 @@ func storeDatasetCredential(c *cli.Client, actor, dir string, in datasetVaultInp
 	if r.ClientMAC != "" && clientMAC != r.ClientMAC {
 		return row, errors.New("OAuth client registration differs")
 	}
-	if in.value == "" && r.ID != "" && valueMAC != r.ValueMAC {
-		return row, errors.New("existing credential requires its access token")
+	if current.Status != "ACTIVE" && current.Status != "PENDING" {
+		return row, errors.New("vault entry has unexpected status")
 	}
 	if valueMAC != r.ValueMAC && in.value != "" {
 		if teamSeedJSON(c, "PATCH", resource, map[string]string{"value": in.value}, nil) != nil {
@@ -187,12 +187,15 @@ func storeDatasetCredential(c *cli.Client, actor, dir string, in datasetVaultInp
 		}
 		row.Status = "CREATED"
 	}
-	r.ID, r.ValueMAC, r.ClientMAC = id, valueMAC, clientMAC
+	r.ID, r.ClientMAC = id, clientMAC
+	if in.value != "" {
+		r.ValueMAC = valueMAC
+	}
 	if saveVaultReceipt(path, r) != nil {
 		return row, errors.New("could not persist vault receipt")
 	}
 	row.ID = id
-	if in.value == "" {
+	if in.value == "" && current.Status == "PENDING" {
 		row.Status = "PREREQ"
 		row.Detail = "OAuth client registered; user consent required"
 		return row, nil
@@ -280,7 +283,7 @@ func verifyDatasetVaultRead(c *cli.Client, in datasetVaultInput, crew, name stri
 	err := teamSeedJSON(c, "GET", path, nil, &record)
 	var status *teamSeedStatusError
 	if errors.As(err, &status) && status.status == 404 {
-		if teamSeedJSON(c, "POST", root+"/save", map[string]any{"name": slug, "slug": slug, "author_crew_id": crew, "definition": def, "skip_test_gate": true}, nil) != nil {
+		if teamSeedJSON(c, "POST", root+"/save", map[string]any{"name": slug, "slug": slug, "author_crew_id": crew, "definition": def, "skip_test_gate": true, "skip_governance_gate": true}, nil) != nil {
 			return errors.New("could not create demo provider read")
 		}
 		err = teamSeedJSON(c, "GET", path, nil, &record)
