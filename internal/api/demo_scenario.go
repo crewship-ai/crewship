@@ -80,7 +80,7 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 		replyInternalError(w, r.logger, "audit demo scenario", err)
 		return
 	}
-	status, id := "MISSING", ""
+	var status, id string
 	var created bool
 	var scenarioErr error
 	switch input.Key {
