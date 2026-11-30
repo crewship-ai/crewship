@@ -423,6 +423,7 @@ func TestVerifyInboxProducerPrerequisites(t *testing.T) {
 		probe                                    bool
 	}{
 		{"unconfigured", "unrelated", "", 200, 200, 404, "PREREQ", "SKIP", true},
+		{"malformed-issue", "malformed-issue", "", 200, 200, 404, "PREREQ", "MISSING", true},
 		{"configured", "", "selected", 200, 200, 200, "MISSING", "MISSING", true},
 		{"different-server", "", "other", 200, 200, 403, "FAILED", "SKIP", true},
 		{"template-unavailable", "", "", 200, 200, 500, "FAILED", "SKIP", true},
@@ -452,6 +453,10 @@ func TestVerifyInboxProducerPrerequisites(t *testing.T) {
 					switch tc.card {
 					case "both":
 						rows = append(rows, hire, issue)
+					case "malformed-issue":
+						issue["source_id"] = "another"
+						delete(vfObject(issue, "payload"), "new_status")
+						rows = append(rows, issue)
 					case "unrelated":
 						rows = append(rows, verifyObject{"workspace_id": "ws", "kind": "message", "source_id": "another"})
 					}

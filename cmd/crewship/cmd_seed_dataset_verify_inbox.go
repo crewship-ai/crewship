@@ -105,7 +105,7 @@ func (v *datasetVerifier) inbox() {
 			}
 			// A projection with a stale or malformed source still exists.
 			if (k.kind == "" || vfString(r, "kind") == k.kind) && (k.field == "" || vfString(vfObject(r, "payload"), k.field) == k.value) {
-				if k.key != "issue_ready" || strings.HasPrefix(vfString(r, "source_id"), "issue_review_") || vfString(vfObject(r, "payload"), "new_status") == "REVIEW" {
+				if k.key != "issue_ready" || vfString(vfObject(r, "payload"), "issue_identifier") != "" || strings.HasPrefix(vfString(r, "source_id"), "issue_review_") || vfString(vfObject(r, "payload"), "new_status") == "REVIEW" {
 					observed = true
 				}
 			}
