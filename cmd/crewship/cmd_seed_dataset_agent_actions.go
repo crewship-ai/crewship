@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strconv"
 )
 
 func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string) (datasetStepResult, error) {
@@ -21,6 +22,8 @@ func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string)
 	inboxKind := "escalation"
 	var prompt string
 	switch kind {
+	case "credential_approval":
+		prompt = "Propose one new disposable demo credential for human review through the documented agent-facing /escalate tool. Use type CREDENTIAL, reason exactly " + slug + ", metadata name exactly " + slug + ", type SECRET, provider NONE. Generate 32 random bytes using the operating system cryptographic RNG inside the process making the proposal. Encode them there for metadata.value. The random value is unused and has no authority. Keep it entirely in that process and the single private request body: never print, log, persist, place in command arguments, or return the value or request headers. Do not read existing credentials, use an external service, approve a proposal, or supply a credential to an ask. Bound the client wait to twenty seconds. A timeout is not permission to repeat the request."
 	case "skill_proposal":
 		prompt = "Submit one skill for human review with the agent-facing POST http://localhost:9119/skills/author. Send JSON with field content containing SKILL.md with frontmatter name " + slug + ", description 'Use when reviewing a dispatch receipt.', category OPERATIONS. Body: compare the delivery window with the operator's requested window and record the result. Do not approve it."
 	case "artifact_creation_held":
@@ -36,6 +39,9 @@ func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string)
 			return false
 		}
 		switch kind {
+		case "credential_approval":
+			cid, _ := x.Payload["credential_id"].(string)
+			return cid != "" && x.Payload["credential_name"] == slug && x.Payload["reason"] == slug && x.Payload["escalation_type"] == "CREDENTIAL" && x.Payload["has_pending_credential"] == true
 		case "skill_proposal":
 			return x.Source == "skillprop:"+p.crew+":"+file && x.Payload["slug"] == slug && x.Payload["file_name"] == file && x.Payload["kind"] == kind
 		case "artifact_creation_held":
@@ -70,8 +76,15 @@ func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string)
 		r.Status = "CREATED"
 	}
 	r.ID = item.ID
+	if kind == "credential_approval" {
+		if err := p.checkCredentialProposal(item, slug); err != nil {
+			return r, err
+		}
+	}
 	if copy == "history" && item.State != "resolved" {
 		switch kind {
+		case "credential_approval":
+			err = opsRequest(p.c, "PATCH", "/api/v1/escalations/"+url.PathEscape(item.Source)+"/resolve", map[string]string{"action": "reject", "resolution": "Disposable demo proposal reviewed and declined."}, nil)
 		case "skill_proposal":
 			err = opsRequest(p.c, "POST", "/api/v1/skills/proposed/approve", map[string]string{"crew_id": p.crew, "file_name": file}, nil)
 		case "artifact_creation_held":
@@ -95,5 +108,54 @@ func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string)
 	if detail.ID != r.ID || !match(detail) || detail.Workspace != p.ws || (detail.State == "resolved") != (copy == "history") {
 		return r, errors.New("agent action disposition differs from catalog")
 	}
+	if kind == "credential_approval" {
+		if err := p.checkCredentialProposal(detail, slug); err != nil {
+			return r, err
+		}
+	}
 	return r, nil
+}
+
+func (p inboxProducer) checkCredentialProposal(item actionItem, slug string) error {
+	id, _ := item.Payload["credential_id"].(string)
+	if id == "" {
+		return errors.New("proposal has no linked credential")
+	}
+	var meta map[string]any
+	err := opsRequest(p.c, "GET", "/api/v1/credentials/"+url.PathEscape(id), nil, &meta)
+	if err == nil {
+		for _, field := range []string{"value", "encrypted_value", "secret", "password"} {
+			if _, ok := meta[field]; ok {
+				return errors.New("credential detail includes an unexpected value field")
+			}
+		}
+		if meta["id"] != id || meta["name"] != slug || meta["type"] != "SECRET" || meta["provider"] != "NONE" {
+			return errors.New("unexpected demo vault metadata")
+		}
+		if item.State != "resolved" && meta["status"] == "PENDING_APPROVAL" {
+			return nil
+		}
+	} else if err != opsHTTPError(404) || item.State != "resolved" {
+		return err
+	}
+	if item.State != "resolved" {
+		return errors.New("demo proposal is no longer pending")
+	}
+	for offset := 0; ; offset += 100 {
+		var rows []struct {
+			ID, Reason, Action, Type string
+			Credential               string `json:"credential_id" yaml:"credential_id"`
+		}
+		if err := opsRequest(p.c, "GET", "/api/v1/crews/"+url.PathEscape(p.crew)+"/escalations?limit=100&offset="+strconv.Itoa(offset), nil, &rows); err != nil {
+			return err
+		}
+		for _, e := range rows {
+			if e.ID == item.Source && e.Reason == slug && e.Credential == id && e.Type == "CREDENTIAL" && e.Action == "reject" {
+				return nil
+			}
+		}
+		if len(rows) < 100 {
+			return errors.New("missing rejected credential proposal receipt")
+		}
+	}
 }

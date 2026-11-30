@@ -374,7 +374,9 @@ func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
 				Routine string         `json:"expected_routine_id"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Inputs == nil || body.Routine != "routine" {
-				t.Fatal("invalid bound start")
+				t.Error("invalid bound start")
+				w.WriteHeader(400)
+				return
 			}
 			started = true
 			fmt.Fprint(w, `{"run_id":"A"}`)
