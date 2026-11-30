@@ -442,7 +442,7 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 		r.Status = "FAILED"
 		return r, err
 	}
-	if agent.ID != item.Source || agent.Crew != p.crew || agent.Reason != reason || !agent.Ephemeral ||
+	if agent.ID != item.Source || agent.Crew != p.crew || !matchesInitialHireReason(agent.Reason, reason) || !agent.Ephemeral ||
 		(item.State != "resolved" && (agent.Status != "PENDING_REVIEW" || (item.State != "read" && item.State != "unread"))) ||
 		(item.State == "resolved" && agent.Status == "PENDING_REVIEW") {
 		return r, errors.New("hire approval does not match the source agent")
@@ -462,6 +462,21 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 		return r, errors.New("hire approval state differs from catalog")
 	}
 	return r, nil
+}
+
+// The hire API records its initial reason as one UTC audit line. A later
+// rehire appends a line and belongs to a different lifecycle decision.
+func matchesInitialHireReason(audit, reason string) bool {
+	entry, ok := strings.CutPrefix(audit, "[")
+	if !ok {
+		return false
+	}
+	stamp, text, ok := strings.Cut(entry, "] hire: ")
+	if !ok || text != reason {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, stamp)
+	return err == nil && t.UTC().Format(time.RFC3339) == stamp
 }
 
 // These responses reject the hire before insertion. Transport and server

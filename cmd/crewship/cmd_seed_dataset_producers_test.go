@@ -557,29 +557,36 @@ func TestSeedDatasetIssueReviewOptIn(t *testing.T) {
 }
 
 func TestSeedDatasetExistingHireBeforeTemplate(t *testing.T) {
-	const reason = "Dispatch staffing review · demo-inbox-hire-open"
-	card := actionItem{ID: "card", Kind: "waitpoint", State: "unread", Source: "agent", Workspace: covWorkspaceIDCli1, Body: "\n\n**Reason:** " + reason, Payload: map[string]any{"agent_id": "agent", "crew_id": "crew", "kind": "hire"}}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			t.Error(r.Method)
-		}
-		switch r.URL.Path {
-		case "/api/v1/inbox":
-			json.NewEncoder(w).Encode(map[string]any{"rows": []actionItem{card}})
-		case "/api/v1/inbox/card":
-			json.NewEncoder(w).Encode(card)
-		case "/api/v1/agents/agent":
-			json.NewEncoder(w).Encode(map[string]any{"id": "agent", "crew_id": "crew", "ephemeral": true, "status": "PENDING_REVIEW", "hire_reason": reason})
-		default:
-			t.Errorf("unexpected request %s", r.URL.Path)
-			w.WriteHeader(500)
-		}
-	}))
-	defer srv.Close()
-	p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
-	row, err := p.hireExample("open")
-	if err != nil || row.Status != "EXISTING" || row.ID != "card" {
-		t.Fatal(row, err)
+	for _, tc := range []struct{ copy, state, status string }{
+		{"open", "unread", "PENDING_REVIEW"},
+		{"history", "resolved", "IDLE"},
+	} {
+		t.Run(tc.copy, func(t *testing.T) {
+			reason := "Dispatch staffing review · demo-inbox-hire-" + tc.copy
+			card := actionItem{ID: "card", Kind: "waitpoint", State: tc.state, Source: "agent", Workspace: covWorkspaceIDCli1, Body: "\n\n**Reason:** " + reason, Payload: map[string]any{"agent_id": "agent", "crew_id": "crew", "kind": "hire"}}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error(r.Method)
+				}
+				switch r.URL.Path {
+				case "/api/v1/inbox":
+					json.NewEncoder(w).Encode(map[string]any{"rows": []actionItem{card}})
+				case "/api/v1/inbox/card":
+					json.NewEncoder(w).Encode(card)
+				case "/api/v1/agents/agent":
+					json.NewEncoder(w).Encode(map[string]any{"id": "agent", "crew_id": "crew", "ephemeral": true, "status": tc.status, "hire_reason": "[2026-05-21T11:00:00Z] hire: " + reason})
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(500)
+				}
+			}))
+			defer srv.Close()
+			p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
+			row, err := p.hireExample(tc.copy)
+			if err != nil || row.Status != "EXISTING" || row.ID != "card" {
+				t.Fatal(row, err)
+			}
+		})
 	}
 }
 
@@ -603,5 +610,19 @@ func TestSeedDatasetIssueReviewMissingRoutineWithoutOptIn(t *testing.T) {
 	_, err := p.issueReview(context.Background(), "open", "demo")
 	if err != opsHTTPError(404) || lookups != 1 {
 		t.Fatal(err, lookups)
+	}
+}
+
+func TestSeedDatasetRejectsUnverifiedHireReason(t *testing.T) {
+	const reason = "Dispatch staffing review · demo-inbox-hire-open"
+	const stamp = "[2026-05-21T11:00:00Z]"
+	for _, audit := range []string{
+		reason, "[not-a-date] hire: " + reason, stamp + " rehire: " + reason,
+		stamp + " hire: " + reason + " suffix", stamp + " hire: " + reason + "\n" + stamp + " rehire: operator changed the assignment",
+		stamp + " hire: another agent\n" + stamp + " hire: " + reason,
+	} {
+		if matchesInitialHireReason(audit, reason) {
+			t.Errorf("accepted unexpected audit line %q", audit)
+		}
 	}
 }
