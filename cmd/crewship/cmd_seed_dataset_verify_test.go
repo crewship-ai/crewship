@@ -57,7 +57,7 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 		case "/api/v1/approvals":
 			data = verifyObject{"rows": []any{}}
 		case "/api/v1/documents/status":
-			data = verifyObject{"enabled": false, "wordcraft_native": false, "gridcraft_native": false}
+			data = verifyObject{"enabled": false, "wordcraft_native": false, "gridcraft_native": false, "applications": verifyObject{"wordcraft": "closed", "gridcraft": "closed"}}
 		default:
 			if strings.Contains(r.URL.Path, "/agents/") && strings.Contains(r.URL.Path, "/chats") {
 				t.Error("bootstrap read another user's chats")
@@ -491,6 +491,39 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Fatalf("%+v: %s", tc, got)
+		}
+	}
+}
+
+func TestSeedVerifyDatasetGridAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		enabled bool
+		want    string
+	}{
+		{"closed", false, "PREREQ"}, {"open", false, "FAILED"}, {"", false, "FAILED"}, {"open", true, "OK"},
+	} {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/documents/status":
+				json.NewEncoder(w).Encode(verifyObject{"enabled": false, "gridcraft_native": tc.enabled, "applications": verifyObject{"gridcraft": tc.mode}})
+			case "/api/v1/pages/cenova-nabidka":
+				fmt.Fprint(w, `{"id":"sheet","native_craft_application":"gridcraft"}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		v := datasetVerifier{reader: cli.NewClient(api.URL, "", covWorkspaceIDCli1)}
+		v.showcase()
+		api.Close()
+		got := ""
+		for _, r := range v.rows {
+			if r.area == "showcase.cenova-nabidka" {
+				got = r.status
+			}
+		}
+		if got != tc.want {
+			t.Fatalf("%+v => %s", tc, got)
 		}
 	}
 }

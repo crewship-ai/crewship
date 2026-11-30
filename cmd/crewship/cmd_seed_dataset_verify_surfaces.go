@@ -120,7 +120,11 @@ func (v *datasetVerifier) showcase() {
 			continue
 		}
 		if !enabled {
-			v.row(key, "PREREQ")
+			if vfString(vfObject(status, "applications"), c.Application) == "closed" {
+				v.row(key, "PREREQ")
+			} else {
+				v.row(key, "FAILED")
+			}
 			continue
 		}
 		p, e := v.object("/api/v1/pages/" + url.PathEscape(c.Slug))
