@@ -24,6 +24,8 @@ func TestDatasetOwnerNameReplacesOnlyThePlaceholder(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workspaces":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "ws", "slug": "ws", "name": "Harbor Goods"}})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workspaces/ws/members":
 				_ = json.NewEncoder(w).Encode([]map[string]any{{"user_id": "demo", "role": "OWNER", "user": map[string]string{"id": "demo", "email": "demo@crewship.ai", "full_name": tc.current}}})
 			case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/users/me":
