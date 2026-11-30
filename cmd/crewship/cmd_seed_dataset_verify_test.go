@@ -105,3 +105,78 @@ func TestSeedVerifyDataset(t *testing.T) {
 		t.Fatal(fmt.Sprint(kinds))
 	}
 }
+
+func TestSeedVerifyDatasetDispatchGrant(t *testing.T) {
+	const ws, actor, agent = "ws", "owner", "alex-id"
+	dedicated := verifyDispatchChat(ws, agent)
+	for _, tc := range []struct{ name, id, first, second string }{
+		{"unrelated", "unrelated", "MISSING", "MISSING"},
+		{"dedicated-tool-only", dedicated, "OK", "MISSING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grantsRead := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var data any
+				switch r.URL.Path {
+				case "/api/v1/agents":
+					data = []any{verifyObject{"slug": "alex", "id": agent}}
+				case "/api/v1/agents/alex-id/chats":
+					data = []any{verifyObject{"id": tc.id, "agent_id": agent, "created_by_caller": true}}
+				case "/api/v1/chats/" + tc.id + "/messages":
+					data = verifyObject{"messages": []any{verifyObject{"role": "user", "content": "Reply with exactly this sentence and nothing else: Dispatch receipt confirmed."}, verifyObject{"role": "assistant", "parts": []any{verifyObject{"type": "tool_call", "tool_name": "search"}}}}}
+				case "/api/v1/agents/alex-id/chats/" + tc.id + "/shares":
+					grantsRead++
+					data = verifyObject{"shares": []any{verifyObject{"id": "g", "chat_id": tc.id, "workspace_id": ws, "agent_id": agent, "issued_by_user_id": actor, "expires_at": "2099-01-01T00:00:00Z"}}}
+				default:
+					data = []any{}
+				}
+				_ = json.NewEncoder(w).Encode(data)
+			}))
+			defer server.Close()
+			v := datasetVerifier{ws: ws, actor: actor, owner: actor}
+			v.reader = cli.NewClient(server.URL, "x", "")
+			v.chats()
+			for _, row := range v.rows {
+				if row.area == "chat.shared" && row.status != tc.first || row.area == "ops.direct-share" && row.status != tc.second {
+					t.Errorf("%s %s", row.area, row.status)
+				}
+			}
+			if (grantsRead > 0) != (tc.id == dedicated) {
+				t.Fatalf("unexpected grant reads: %d", grantsRead)
+			}
+		})
+	}
+}
+
+func TestSeedVerifyDatasetAutomationHistory(t *testing.T) {
+	rule := verifyObject{"enabled": true, "event_type": "mission.status_change", "matcher": verifyObject{"mission_ids": []any{"issue"}}, "action": verifyObject{"routine_slug": "demo-dispatch-receipt"}}
+	if !verifyDispatchRule(rule, "issue") || verifyDispatchRule(rule, "other") {
+		t.Fatal("issue matcher scope")
+	}
+	rule["matcher"].(verifyObject)["crew_ids"] = []any{"edited"}
+	if verifyDispatchRule(rule, "issue") {
+		t.Fatal("changed rule matched")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data any
+		switch {
+		case r.URL.Path == "/api/v1/journal" && r.URL.Query().Get("cursor") == "":
+			data = verifyObject{"entries": []any{verifyObject{"payload": verifyObject{"pipeline_id": "other"}}}, "next_cursor": "older"}
+		case r.URL.Path == "/api/v1/journal" && r.URL.Query().Get("cursor") == "older":
+			data = verifyObject{"entries": []any{verifyObject{"payload": verifyObject{"pipeline_id": "receiver", "run_id": "run"}}}}
+		case r.URL.Path == "/workspace/pipeline-runs/run":
+			data = verifyObject{"id": "run", "pipeline_slug": "demo-dispatch-receipt", "triggered_via": "automation", "triggered_by_id": "rule", "status": "completed", "outcome": "SUCCEEDED", "output": "true"}
+		default:
+			t.Error(r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(data)
+	}))
+	defer server.Close()
+	v := datasetVerifier{reader: cli.NewClient(server.URL, "", "")}
+	id, e := v.automationReceipt("/workspace", "receiver", "rule")
+	if e != nil || id != "rule" {
+		t.Fatal(id, e)
+	}
+}

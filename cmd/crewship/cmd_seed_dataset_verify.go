@@ -28,12 +28,13 @@ type verifyObject = map[string]any
 type datasetVerifyRow struct {
 	area, status string
 	ids          []string
+	detail       string
 }
 type datasetVerifier struct {
-	server                 string
-	reader                 datasetVerifyReader
-	ws, actor, owner, crew string
-	rows                   []datasetVerifyRow
+	server                              string
+	reader                              datasetVerifyReader
+	ws, actor, owner, crew, issue, lead string
+	rows                                []datasetVerifyRow
 }
 
 func vfString(o verifyObject, k string) string       { s, _ := o[k].(string); return s }
@@ -130,7 +131,7 @@ func (v *datasetVerifier) row(area, status string, ids ...string) {
 		status = "MISSING"
 	}
 	sort.Strings(safe)
-	v.rows = append(v.rows, datasetVerifyRow{area, status, safe})
+	v.rows = append(v.rows, datasetVerifyRow{area: area, status: status, ids: safe})
 }
 func (v *datasetVerifier) evidence(area string, err error, ids ...string) {
 	status := "OK"
@@ -151,10 +152,10 @@ func verifyFullDataset(client *cli.Client, out io.Writer) error {
 }
 func (v *datasetVerifier) print(out io.Writer) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "AREA\tSTATUS\tCOUNT\tIDS")
+	fmt.Fprintln(w, "AREA\tSTATUS\tCOUNT\tIDS\tDETAIL")
 	incomplete := 0
 	for _, r := range v.rows {
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", r.area, r.status, len(r.ids), strings.Join(r.ids, ","))
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", r.area, r.status, len(r.ids), strings.Join(r.ids, ","), r.detail)
 		if r.status == "MISSING" || r.status == "FAILED" {
 			incomplete++
 		}
@@ -181,6 +182,16 @@ func (v *datasetVerifier) inspect() {
 	}
 	v.evidence("identity", authErr, v.actor)
 	v.evidence("users.demo-owner", e, v.owner)
+	for _, want := range demoUsers {
+		var id string
+		for _, m := range members {
+			if vfString(vfObject(m, "user"), "email") == want.Email && vfString(m, "role") == want.Role {
+				id = vfString(m, "user_id")
+				break
+			}
+		}
+		v.evidence("users."+strings.ToLower(want.Role), e, id)
+	}
 	crews, e := v.list("/api/v1/crews", "crews", "data")
 	v.crew = vfString(vfFind(crews, "slug", "engineering"), "id")
 	v.evidence("crews.engineering", e, v.crew)

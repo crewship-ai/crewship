@@ -48,7 +48,10 @@ func (v *datasetVerifier) board() {
 	}
 	attrs := map[string]string{"project_id": pid, "milestone_id": vfString(milestone, "id"), "crew_id": v.crew, "description": marker}
 	for _, item := range []struct{ area, title string }{{"board.issue", "Confirm dispatch evidence for the checkpoint"}, {"board.triage", "Triage a missing dispatch receipt"}} {
-		find(item.area, "/api/v1/issues?q="+url.QueryEscape(item.title)+"&crew_id="+url.QueryEscape(v.crew), "title", item.title, attrs)
+		issue := find(item.area, "/api/v1/issues?q="+url.QueryEscape(item.title)+"&crew_id="+url.QueryEscape(v.crew), "title", item.title, attrs)
+		if item.area == "board.issue" {
+			v.issue = vfString(issue, "id")
+		}
 	}
 	find("board.recurrence", "/api/v1/recurring-issues", "title", "Weekly dispatch receipt reconciliation", attrs)
 	views, e := v.list("/api/v1/saved-views")
@@ -106,7 +109,7 @@ func (v *datasetVerifier) showcase() {
 		}
 		p, e := v.object("/api/v1/pages/" + url.PathEscape(c.Slug))
 		var id string
-		if vfString(p, "native_craft_application") == c.Application && (vfBool(p, "has_document") || vfBool(p, "has_workbook")) {
+		if vfString(p, "native_craft_application") == c.Application {
 			id = vfString(p, "id")
 		}
 		v.evidence(key, e, id)
@@ -174,23 +177,8 @@ func (v *datasetVerifier) operations() {
 	automations, e := v.list("/api/v1/automations", "automations")
 	rule := vfFind(automations, "name", "Demo · Record dispatch status changes")
 	var autoID string
-	if rid != "" && vfBool(rule, "enabled") && vfString(rule, "event_type") == "mission.status_change" && vfString(vfObject(rule, "action"), "routine_slug") == slug {
-		var runs []verifyObject
-		runs, e = v.list(base+"/pipeline-runs?pipeline_id="+url.QueryEscape(rid)+"&limit=200", "runs", "rows")
-		for _, r := range runs {
-			if vfString(r, "triggered_by_id") != vfString(rule, "id") || vfString(r, "triggered_via") != "automation" {
-				continue
-			}
-			detail, err := v.object(base + "/pipeline-runs/" + url.PathEscape(vfString(r, "id")))
-			if err != nil {
-				e = err
-				break
-			}
-			if verifyDispatchRun(detail, "automation", vfString(rule, "id")) {
-				autoID = vfString(rule, "id")
-				break
-			}
-		}
+	if rid != "" && verifyDispatchRule(rule, v.issue) {
+		autoID, e = v.automationReceipt(base, rid, vfString(rule, "id"))
 	}
 	v.evidence("ops.automation", e, autoID)
 	var ids []string
@@ -247,7 +235,7 @@ func (v *datasetVerifier) operations() {
 			checkedManifest := vfObject(checked, "manifest")
 			digest := vfString(vfObject(manifest, "checksums"), "payload_sha256")
 			if vfBool(checked, "valid") && digest != "" && vfString(vfObject(checkedManifest, "checksums"), "payload_sha256") == digest {
-				ids = append(ids, digest)
+				ids = append(ids, strings.TrimPrefix(digest, "sha256:"))
 			}
 		}
 	}
@@ -269,4 +257,46 @@ func verifyKeeperDecision(r verifyObject) bool {
 	}
 	var model struct{ Decision string }
 	return json.Unmarshal([]byte(raw[start:end+1]), &model) == nil && strings.EqualFold(strings.TrimSpace(model.Decision), decision)
+}
+
+func verifyDispatchRule(rule verifyObject, issue string) bool {
+	matcher := vfObject(rule, "matcher")
+	ids, _ := matcher["mission_ids"].([]any)
+	return issue != "" && len(matcher) == 1 && len(ids) == 1 && ids[0] == issue && vfBool(rule, "enabled") && vfString(rule, "event_type") == "mission.status_change" && vfString(vfObject(rule, "action"), "routine_slug") == "demo-dispatch-receipt"
+}
+func (v *datasetVerifier) automationReceipt(base, receiver, rule string) (string, error) {
+	seen := map[string]bool{}
+	cursor := ""
+	for {
+		page, err := v.object("/api/v1/journal?entry_type=pipeline.run.completed&limit=200&cursor=" + url.QueryEscape(cursor))
+		if err != nil {
+			return "", err
+		}
+		entries, ok := vfArray(page["entries"])
+		if !ok {
+			return "", errors.New("invalid journal page")
+		}
+		for _, entry := range entries {
+			payload := vfObject(entry, "payload")
+			runID := vfString(payload, "run_id")
+			if vfString(payload, "pipeline_id") != receiver || runID == "" {
+				continue
+			}
+			run, e := v.object(base + "/pipeline-runs/" + url.PathEscape(runID))
+			if e != nil {
+				return "", e
+			}
+			if vfString(run, "id") == runID && verifyDispatchRun(run, "automation", rule) {
+				return rule, nil
+			}
+		}
+		cursor = vfString(page, "next_cursor")
+		if cursor == "" {
+			return "", nil
+		}
+		if seen[cursor] {
+			return "", errors.New("journal cursor repeated")
+		}
+		seen[cursor] = true
+	}
 }

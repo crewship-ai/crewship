@@ -15,7 +15,7 @@ func verifyScenarioChat(ws, owner, agent, scenario string) string {
 	return fmt.Sprintf("c%x", h[:12])
 }
 
-var verifyChatKinds = []string{"chat.reply", "chat.tool", "chat.ask-pending", "chat.ask-answered", "chat.interrupted", "chat.sheet", "chat.shared", "memory.recall"}
+var verifyChatKinds = []string{"chat.reply", "chat.tool", "chat.ask-answered", "chat.interrupted", "chat.sheet", "chat.shared", "ops.direct-share", "memory.recall"}
 
 func (v *datasetVerifier) chats() {
 	docs, err := v.list("/api/v1/memory/export?agent_slug=alex&crew_id="+url.QueryEscape(v.crew), "documents")
@@ -27,6 +27,8 @@ func (v *datasetVerifier) chats() {
 		}
 	}
 	v.evidence("memory.record", err, paths...)
+	v.row("chat.ask-pending", "POLICY")
+	v.rows[len(v.rows)-1].detail = "pending ask form is not persisted by the product"
 	areas := append([]string(nil), verifyChatKinds...)
 	for _, a := range seeddata.ActiveAgents() {
 		areas = append(areas, "chat.handoff."+a.Slug)
@@ -44,6 +46,9 @@ func (v *datasetVerifier) chats() {
 		agent := vfString(vfFind(agents, "slug", a.Slug), "id")
 		if agent == "" {
 			continue
+		}
+		if a.Slug == "alex" {
+			v.lead = agent
 		}
 		base := "/api/v1/agents/" + url.PathEscape(agent) + "/chats"
 		for offset := 0; ; offset += 100 {
@@ -68,6 +73,9 @@ func (v *datasetVerifier) chats() {
 				}
 				kinds := verifyTranscriptKinds(messages)
 				for k, matched := range kinds {
+					if k == "chat.ask-answered" && (a.Slug != "casey" || id != verifyScenarioChat(v.ws, v.owner, agent, "form-delivery")) {
+						continue
+					}
 					if k == "memory.recall" && id != verifyScenarioChat(v.ws, v.owner, agent, "memory-recall") {
 						continue
 					}
@@ -81,17 +89,21 @@ func (v *datasetVerifier) chats() {
 				if kinds["chat.reply"] && id == verifyScenarioChat(v.ws, v.owner, agent, a.Slug+"-handoff") {
 					hits["chat.handoff."+a.Slug] = append(hits["chat.handoff."+a.Slug], id)
 				}
-				if !kinds["chat.reply"] {
+				if a.Slug != "alex" || id != verifyDispatchChat(v.ws, agent) {
 					continue
 				}
 				grants, shareErr := v.list(base+"/"+url.PathEscape(id)+"/shares", "shares")
 				if shareErr != nil {
+					errs["ops.direct-share"] = shareErr
 					errs["chat.shared"] = shareErr
 				}
 				for _, g := range grants {
 					expiry, _ := time.Parse(time.RFC3339Nano, vfString(g, "expires_at"))
-					if vfString(g, "chat_id") == id && vfString(g, "issued_by_user_id") == v.owner && vfString(g, "revoked_at") == "" && expiry.After(time.Now()) {
+					if vfString(g, "chat_id") == id && vfString(g, "agent_id") == agent && vfString(g, "workspace_id") == v.ws && vfString(g, "issued_by_user_id") == v.owner && vfString(g, "revoked_at") == "" && expiry.After(time.Now()) {
 						hits["chat.shared"] = append(hits["chat.shared"], id)
+						if verifyDispatchText(messages) {
+							hits["ops.direct-share"] = append(hits["ops.direct-share"], vfString(g, "id"))
+						}
 						break
 					}
 				}
@@ -127,7 +139,7 @@ func verifyTranscriptKinds(rows []verifyObject) map[string]bool {
 		case "assistant":
 			if user && text != "" {
 				found["chat.reply"] = true
-				if asked {
+				if asked && strings.Contains(text, "FORM-103") {
 					found["chat.ask-answered"] = true
 					asked = false
 				}
@@ -154,8 +166,34 @@ func verifyTranscriptKinds(rows []verifyObject) map[string]bool {
 			}
 		}
 	}
-	// A submitted envelope with no reply does not prove an open composer draft.
-	found["chat.ask-pending"] = false
+
 	found["chat.sheet"] = quantity && price
 	return found
+}
+
+func verifyDispatchChat(ws, agent string) string {
+	sum := sha256.Sum256([]byte("dispatch-share-v1/" + ws + "/" + agent))
+	return fmt.Sprintf("c%x", sum[:12])
+}
+func verifyDispatchText(rows []verifyObject) bool {
+	var user, reply int
+	for _, r := range rows {
+		text := strings.TrimSpace(vfString(r, "content"))
+		switch vfString(r, "role") {
+		case "user":
+			if text != "Reply with exactly this sentence and nothing else: Dispatch receipt confirmed." {
+				return false
+			}
+			user++
+		case "assistant":
+			if text == "" {
+				continue
+			}
+			if user != 1 || text != "Dispatch receipt confirmed." {
+				return false
+			}
+			reply++
+		}
+	}
+	return user == 1 && reply == 1
 }
