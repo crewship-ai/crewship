@@ -227,7 +227,7 @@ func seedShowcaseCraftAvailability(client *cli.Client) (map[string]bool, bool, e
 		return nil, false, seedPageError(resp)
 	}
 	var status struct {
-		Applications map[string]string `json:"applications"`
+		Applications map[string]string `json:"applications" yaml:"applications"`
 		Word         bool              `json:"wordcraft_native" yaml:"wordcraft_native"`
 		Grid         bool              `json:"gridcraft_native" yaml:"gridcraft_native"`
 	}

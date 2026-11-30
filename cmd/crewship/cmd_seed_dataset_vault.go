@@ -130,9 +130,9 @@ func storeDatasetCredential(c *cli.Client, actor, dir string, in datasetVaultInp
 	purpose := "Full dataset " + in.step + " " + r.mac("purpose")[:24]
 	type metadata struct {
 		ID, Name, Description, Type, Scope, Provider, Status string
-		Actor                                                string   `json:"created_by_actor_id"`
-		ActorType                                            string   `json:"created_by_actor_type"`
-		Crews                                                []string `json:"crew_ids"`
+		Actor                                                string   `json:"created_by_actor_id" yaml:"created_by_actor_id"`
+		ActorType                                            string   `json:"created_by_actor_type" yaml:"created_by_actor_type"`
+		Crews                                                []string `json:"crew_ids" yaml:"crew_ids"`
 	}
 	var list []metadata
 	if teamSeedJSON(c, "GET", credentialsListPath, nil, &list) != nil {
@@ -219,8 +219,8 @@ func ensureVaultBinding(c *cli.Client, id, crew, slot string) error {
 	query := url.Values{"scope": {"CREW"}, "crew_id": {crew}, "slot": {slot}}
 	type binding struct {
 		ID, Scope, Slot string
-		Credential      string `json:"credential_id"`
-		Crew            string `json:"crew_id"`
+		Credential      string `json:"credential_id" yaml:"credential_id"`
+		Crew            string `json:"crew_id" yaml:"crew_id"`
 	}
 	read := func() (bool, error) {
 		var page struct{ Bindings []binding }
@@ -276,8 +276,8 @@ func verifyDatasetVaultRead(c *cli.Client, in datasetVaultInput, crew, name stri
 	path := root + "/" + slug
 	var record struct {
 		ID, Status string
-		Crew       string `json:"author_crew_id"`
-		Hash       string `json:"definition_hash"`
+		Crew       string `json:"author_crew_id" yaml:"author_crew_id"`
+		Hash       string `json:"definition_hash" yaml:"definition_hash"`
 		Definition json.RawMessage
 	}
 	err := teamSeedJSON(c, "GET", path, nil, &record)
@@ -295,8 +295,8 @@ func verifyDatasetVaultRead(c *cli.Client, in datasetVaultInput, crew, name stri
 		return errors.New("provider read routine differs from demo definition")
 	}
 	var run struct {
-		ID             string `json:"run_id"`
-		Pipeline       string `json:"pipeline_id"`
+		ID             string `json:"run_id" yaml:"run_id"`
+		Pipeline       string `json:"pipeline_id" yaml:"pipeline_id"`
 		Status, Output string
 	}
 	if teamSeedJSON(c, "POST", path+"/run", map[string]any{"expected_definition_hash": record.Hash, "queue_if_busy": false}, &run) != nil || run.ID == "" || run.Pipeline != record.ID || run.Status != "COMPLETED" || run.Output == "" || run.Output == "null" {

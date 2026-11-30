@@ -200,7 +200,7 @@ func seedDatasetInboxProjections(client *cli.Client, sources datasetInboxSources
 	rows := []datasetStepResult{{Step: "mention", Status: "MISSING"}, {Step: "agent_request_result", Status: "MISSING"}}
 	status, err := client.Get("/api/v1/documents/status")
 	var service struct {
-		Enabled *bool `json:"enabled"`
+		Enabled *bool `json:"enabled" yaml:"enabled"`
 	}
 	if err == nil {
 		err = cli.CheckError(status)
@@ -231,18 +231,18 @@ func seedDatasetInboxProjections(client *cli.Client, sources datasetInboxSources
 			Rows []struct {
 				ID        string
 				Kind      string
-				Workspace string `json:"workspace_id"`
-				Recipient string `json:"target_user_id"`
-				Role      string `json:"target_role"`
-				Source    string `json:"source_id"`
+				Workspace string `json:"workspace_id" yaml:"workspace_id"`
+				Recipient string `json:"target_user_id" yaml:"target_user_id"`
+				Role      string `json:"target_role" yaml:"target_role"`
+				Source    string `json:"source_id" yaml:"source_id"`
 				Payload   struct {
 					Subkind      string
-					Conversation string `json:"conversation_id"`
-					Page         string `json:"page_id"`
+					Conversation string `json:"conversation_id" yaml:"conversation_id"`
+					Page         string `json:"page_id" yaml:"page_id"`
 				}
 			}
-			More bool   `json:"has_more"`
-			Next string `json:"next_cursor"`
+			More bool   `json:"has_more" yaml:"has_more"`
+			Next string `json:"next_cursor" yaml:"next_cursor"`
 		}
 		if err == nil {
 			err = cli.CheckError(resp)
@@ -295,7 +295,7 @@ func seedDatasetInboxProjections(client *cli.Client, sources datasetInboxSources
 			}
 			var resource struct {
 				ID          string
-				HasDocument bool `json:"has_document"`
+				HasDocument bool `json:"has_document" yaml:"has_document"`
 			}
 			if err := cli.ReadJSON(target, &resource); err == nil && resource.ID == source && (index == 0 || resource.HasDocument) {
 				rows[index].Status, rows[index].ID = "EXISTING", item.ID
@@ -325,11 +325,11 @@ func confirmInboxDocument(client *cli.Client, s datasetInboxSources) (bool, erro
 	}
 	var page struct {
 		Results []struct {
-			Page       string `json:"page_id"`
-			Submission string `json:"submission_id"`
-			Owner      string `json:"on_behalf_of_user_id"`
-			Agent      string `json:"agent_id"`
-			Run        string `json:"run_id"`
+			Page       string `json:"page_id" yaml:"page_id"`
+			Submission string `json:"submission_id" yaml:"submission_id"`
+			Owner      string `json:"on_behalf_of_user_id" yaml:"on_behalf_of_user_id"`
+			Agent      string `json:"agent_id" yaml:"agent_id"`
+			Run        string `json:"run_id" yaml:"run_id"`
 			Revision   *int
 			Type       string
 		}

@@ -33,9 +33,9 @@ func claimDatasetStop(c *cli.Client, channel, actor, chat string) (bool, error) 
 	}
 	var msg struct {
 		ID     string
-		Client string `json:"client_id"`
-		Room   string `json:"conversation_id"`
-		Author string `json:"author_user_id"`
+		Client string `json:"client_id" yaml:"client_id"`
+		Room   string `json:"conversation_id" yaml:"conversation_id"`
+		Author string `json:"author_user_id" yaml:"author_user_id"`
 	}
 	if cli.ReadJSON(resp, &msg) != nil || msg.ID == "" || msg.Client != key || msg.Room != channel || msg.Author != actor {
 		return false, errors.New("invalid stop demonstration claim")
@@ -45,8 +45,8 @@ func claimDatasetStop(c *cli.Client, channel, actor, chat string) (bool, error) 
 
 type datasetStopRun struct {
 	ID, Status, Kind string
-	Agent            string `json:"agent_id"`
-	Chat             string `json:"chat_id"`
+	Agent            string `json:"agent_id" yaml:"agent_id"`
+	Chat             string `json:"chat_id" yaml:"chat_id"`
 }
 
 func (r datasetStopRun) cancelled(id, chat, agent string) bool {
@@ -83,7 +83,7 @@ func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent
 			var runs struct {
 				Data       []datasetStopRun
 				Pagination struct {
-					Pages int `json:"total_pages"`
+					Pages int `json:"total_pages" yaml:"total_pages"`
 				}
 			}
 			path := fmt.Sprintf("/api/v1/runs?agent_id=%s&limit=100&page=%d", url.QueryEscape(agent), page)

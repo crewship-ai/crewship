@@ -30,8 +30,8 @@ func datasetSheetAttachment(ctx context.Context, c *cli.Client, agent, chat stri
 		return "", errors.New("cannot open demo workbook for reading")
 	}
 	var snapshot struct {
-		Application string `json:"applicationId"`
-		Bytes       []byte `json:"bytes"`
+		Application string `json:"applicationId" yaml:"applicationId"`
+		Bytes       []byte `json:"bytes" yaml:"bytes"`
 	}
 	if err := teamSeedJSON(craft, "GET", base+"/craft/document", nil, &snapshot); err != nil || snapshot.Application != "gridcraft" || !datasetSheetMatches(snapshot.Bytes, seeddata.ShowcaseFile("sheet/nabidka.json")) {
 		return "", errors.New("current workbook differs from the demo fixture")
@@ -57,7 +57,7 @@ func datasetSheetAttachment(ctx context.Context, c *cli.Client, agent, chat stri
 	}
 	agentPath := "/api/v1/agents/" + url.PathEscape(agent) + "/chats"
 	var opened struct {
-		ID string `json:"id"`
+		ID string `json:"id" yaml:"id"`
 	}
 	if err := teamSeedJSON(c, "POST", agentPath, map[string]string{"session_id": chat, "origin": "CLI"}, &opened); err != nil || opened.ID != chat {
 		return "", errors.New("cannot confirm the workbook chat")

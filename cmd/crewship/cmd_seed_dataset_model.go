@@ -14,17 +14,17 @@ import (
 // The bootstrap installation already has an owner-attributed provider login.
 // Verify its identity and delivery mode before granting it to a demo agent.
 type datasetModelLogin struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Scope     string `json:"scope"`
-	Type      string `json:"type"`
-	Provider  string `json:"provider"`
-	Creator   string `json:"created_by_actor_id"`
-	ActorType string `json:"created_by_actor_type"`
+	ID        string `json:"id" yaml:"id"`
+	Name      string `json:"name" yaml:"name"`
+	Scope     string `json:"scope" yaml:"scope"`
+	Type      string `json:"type" yaml:"type"`
+	Provider  string `json:"provider" yaml:"provider"`
+	Creator   string `json:"created_by_actor_id" yaml:"created_by_actor_id"`
+	ActorType string `json:"created_by_actor_type" yaml:"created_by_actor_type"`
 	Login     *struct {
-		Mode  string `json:"mode"`
-		Owner string `json:"owner_user_id"`
-	} `json:"login"`
+		Mode  string `json:"mode" yaml:"mode"`
+		Owner string `json:"owner_user_id" yaml:"owner_user_id"`
+	} `json:"login" yaml:"login"`
 }
 
 func (c datasetModelLogin) matches(id, name, owner, provider, mode string) bool {
@@ -67,7 +67,7 @@ func seedDatasetModel(client *cli.Client, owner string) (bool, error) {
 	changed := false
 	if id == "" {
 		var created struct {
-			ID string `json:"id"`
+			ID string `json:"id" yaml:"id"`
 		}
 		if err := teamSeedJSON(client, "POST", "/api/v1/credentials", map[string]string{"name": def.Name, "type": def.Type, "provider": def.Provider, "mode": def.Mode, "scope": "WORKSPACE", "value": def.Value}, &created); err != nil {
 			return false, errors.New("provider login creation failed")
@@ -90,9 +90,9 @@ func seedDatasetModel(client *cli.Client, owner string) (bool, error) {
 		agentID := agents[fixture.Slug]
 		path := "/api/v1/agents/" + url.PathEscape(agentID)
 		var a struct {
-			agentDetailResponse
-			Workspace string `json:"workspace_id"`
-			Creator   string `json:"created_by_user_id"`
+			agentDetailResponse `json:",inline" yaml:",inline"`
+			Workspace           string `json:"workspace_id" yaml:"workspace_id"`
+			Creator             string `json:"created_by_user_id" yaml:"created_by_user_id"`
 		}
 		if err := teamSeedJSON(client, "GET", path, nil, &a); err != nil {
 			return changed, err

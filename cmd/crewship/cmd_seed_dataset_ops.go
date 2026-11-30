@@ -184,7 +184,7 @@ func (d opsDataset) hook() (string, string, error) {
 func (d opsDataset) receipt() (string, error) {
 	var p struct {
 		ID, Status string
-		Crew       string `json:"author_crew_id"`
+		Crew       string `json:"author_crew_id" yaml:"author_crew_id"`
 		Definition any
 	}
 	if e := opsRequest(d.c, "GET", d.root+"/pipelines/"+seeddata.OpsReceiver, nil, &p); e != nil {
@@ -274,8 +274,8 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 		boardRecord
 		Revision int
 		Priority string
-		Via      string                    `json:"authored_via"`
-		Creator  struct{ Type, ID string } `json:"created_by"`
+		Via      string                    `json:"authored_via" yaml:"authored_via"`
+		Creator  struct{ Type, ID string } `json:"created_by" yaml:"created_by"`
 		Labels   []json.RawMessage
 	}
 	if err := opsRequest(c, "GET", path, nil, &detail); err != nil {
@@ -322,13 +322,13 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 		return errors.New("dispatch milestone differs from catalog")
 	}
 	var history struct {
-		Latest int `json:"latest_seq"`
+		Latest int `json:"latest_seq" yaml:"latest_seq"`
 		Events []struct {
 			Seq     int
 			Action  string
-			Mission string `json:"mission_id"`
-			Actor   string `json:"actor_id"`
-			Type    string `json:"actor_type"`
+			Mission string `json:"mission_id" yaml:"mission_id"`
+			Actor   string `json:"actor_id" yaml:"actor_id"`
+			Type    string `json:"actor_type" yaml:"actor_type"`
 		}
 	}
 	if err := opsRequest(c, "GET", path+"/events", nil, &history); err != nil {
@@ -357,11 +357,11 @@ func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRe
 			var page struct {
 				Entries []struct {
 					Payload struct {
-						Pipeline string `json:"pipeline_id"`
-						Run      string `json:"run_id"`
+						Pipeline string `json:"pipeline_id" yaml:"pipeline_id"`
+						Run      string `json:"run_id" yaml:"run_id"`
 					}
 				}
-				Next string `json:"next_cursor"`
+				Next string `json:"next_cursor" yaml:"next_cursor"`
 			}
 			if e := opsRequest(c, "GET", "/api/v1/journal?entry_type=pipeline.run.completed&limit=200&cursor="+url.QueryEscape(cursor), nil, &page); e != nil {
 				return "", id, e
@@ -372,8 +372,8 @@ func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRe
 				}
 				var r struct {
 					ID, Status, Output, Outcome string
-					Via                         string `json:"triggered_via"`
-					By                          string `json:"triggered_by_id"`
+					Via                         string `json:"triggered_via" yaml:"triggered_via"`
+					By                          string `json:"triggered_by_id" yaml:"triggered_by_id"`
 				}
 				if e := opsRequest(c, "GET", d.root+"/pipeline-runs/"+url.PathEscape(entry.Payload.Run), nil, &r); e != nil {
 					return "", id, e
@@ -406,9 +406,9 @@ func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRe
 
 type opsWebhook struct {
 	ID, Name, Token string
-	Target          string `json:"target_pipeline_id"`
+	Target          string `json:"target_pipeline_id" yaml:"target_pipeline_id"`
 	Enabled         bool
-	LastRun         string `json:"last_run_id"`
+	LastRun         string `json:"last_run_id" yaml:"last_run_id"`
 }
 
 func (d opsDataset) webhook() (string, string, error) {
@@ -451,7 +451,7 @@ func (d opsDataset) webhook() (string, string, error) {
 		sig.Write([]byte(ts + "." + body))
 		public := cli.NewClient(d.c.BaseURL, "", "").WithContext(d.ctx).WithHeader("X-Crewship-Timestamp", ts).WithHeader("X-Crewship-Signature", hex.EncodeToString(sig.Sum(nil))).WithHeader("Idempotency-Key", "seed-dispatch-receipt-v1")
 		var receipt struct {
-			RunID string `json:"run_id"`
+			RunID string `json:"run_id" yaml:"run_id"`
 		}
 		if e = opsRequest(public, "POST", "/api/v1/webhooks/"+url.PathEscape(hook.Token), strings.NewReader(body), &receipt); e != nil {
 			return "", "", e
@@ -474,9 +474,9 @@ func (d opsDataset) verifyReceipt(run, source, sourceID string) error {
 	for {
 		var r struct {
 			ID, Status, Output, Outcome string
-			Slug                        string `json:"pipeline_slug"`
-			Via                         string `json:"triggered_via"`
-			By                          string `json:"triggered_by_id"`
+			Slug                        string `json:"pipeline_slug" yaml:"pipeline_slug"`
+			Via                         string `json:"triggered_via" yaml:"triggered_via"`
+			By                          string `json:"triggered_by_id" yaml:"triggered_by_id"`
 		}
 		e := opsRequest(c, "GET", d.root+"/pipeline-runs/"+url.PathEscape(run), nil, &r)
 		if e == nil {
@@ -514,10 +514,10 @@ func (d opsDataset) keeper() (string, string, error) {
 	const intent = "F4.2 behavior check on " + tool
 	type verdict struct {
 		ID, Decision, Intent string
-		Raw                  string `json:"ollama_raw_response"`
-		Type                 string `json:"request_type"`
-		Crew                 string `json:"crew_id"`
-		Agent                string `json:"agent_id"`
+		Raw                  string `json:"ollama_raw_response" yaml:"ollama_raw_response"`
+		Type                 string `json:"request_type" yaml:"request_type"`
+		Crew                 string `json:"crew_id" yaml:"crew_id"`
+		Agent                string `json:"agent_id" yaml:"agent_id"`
 	}
 	find := func() (verdict, error) {
 		for offset := 0; ; offset += 200 {
@@ -542,11 +542,11 @@ func (d opsDataset) keeper() (string, string, error) {
 	status := "EXISTING"
 	if row.ID == "" {
 		var config struct {
-			JudgeModel string `json:"judge_model"`
+			JudgeModel string `json:"judge_model" yaml:"judge_model"`
 			Slots      []struct {
 				Slot            string
 				Provider, Model struct{ Value, Source string }
-				Credential      struct{ Value string } `json:"credential_id"`
+				Credential      struct{ Value string } `json:"credential_id" yaml:"credential_id"`
 				Overridden      bool
 			}
 		}
@@ -565,7 +565,7 @@ func (d opsDataset) keeper() (string, string, error) {
 			return "MISSING", "", errors.New("keeper behavior aux slot not configured: configure /api/v1/admin/keeper/aux/behavior and restart the server")
 		}
 		var check struct {
-			ID string `json:"request_id"`
+			ID string `json:"request_id" yaml:"request_id"`
 		}
 		r, err := d.c.Do("POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual demo review: dispatch requested before the evidence review was approved. No dispatch took place."})
 		if err != nil {
@@ -644,7 +644,7 @@ func (d opsDataset) backup() (string, string, error) {
 		var created struct {
 			Path      string
 			Encrypted bool
-			Missing   []string `json:"missing_container_crews"`
+			Missing   []string `json:"missing_container_crews" yaml:"missing_container_crews"`
 		}
 		if e := opsRequest(d.c, "POST", path, map[string]string{"scope": "crew", "crew_id": d.crew, "scope_level": "quick", "recipient": recipient}, &created); e != nil {
 			return "", "", e
@@ -657,7 +657,7 @@ func (d opsDataset) backup() (string, string, error) {
 	var checked struct {
 		Valid    bool
 		Manifest backup.Manifest
-		Size     int64 `json:"size_bytes"`
+		Size     int64 `json:"size_bytes" yaml:"size_bytes"`
 	}
 	if e := opsRequest(d.c, "GET", path+"/verify?path="+url.QueryEscape(file), nil, &checked); e != nil {
 		return "", "", e
@@ -674,21 +674,21 @@ func (d opsDataset) backup() (string, string, error) {
 
 type opsShare struct {
 	Grant struct {
-		ID string `json:"id"`
-	} `json:"share"`
-	Token string `json:"token"`
+		ID string `json:"id" yaml:"id"`
+	} `json:"share" yaml:"share"`
+	Token string `json:"token" yaml:"token"`
 }
 
 type dispatchTranscript struct {
 	Messages []struct {
 		Role, Content string
-		Run           string `json:"run_id"`
+		Run           string `json:"run_id" yaml:"run_id"`
 		Parts         []struct {
 			Type, Content string
-			ToolID        string `json:"tool_id"`
+			ToolID        string `json:"tool_id" yaml:"tool_id"`
 			Metadata      struct {
-				IsError bool `json:"is_error"`
-			} `json:"metadata"`
+				IsError bool `json:"is_error" yaml:"is_error"`
+			} `json:"metadata" yaml:"metadata"`
 		}
 	}
 }
@@ -848,8 +848,8 @@ func (d opsDataset) awaitDispatch(ctx context.Context, chat, agent string, send 
 			}
 			var run struct {
 				ID, Status string
-				Agent      string `json:"agent_id"`
-				Exit       *int   `json:"exit_code"`
+				Agent      string `json:"agent_id" yaml:"agent_id"`
+				Exit       *int   `json:"exit_code" yaml:"exit_code"`
 			}
 			if err := opsRequest(c, "GET", "/api/v1/runs/"+url.PathEscape(runID), nil, &run); err != nil {
 				return nil, err
@@ -1174,7 +1174,7 @@ func (d opsDataset) notification() (string, string, error) {
 	}
 	var receipt struct {
 		OK        bool
-		ChannelID string `json:"channel_id"`
+		ChannelID string `json:"channel_id" yaml:"channel_id"`
 	}
 	if err := opsRequest(d.c, "POST", path+"/"+url.PathEscape(saved.ID)+"/test", nil, &receipt); err != nil {
 		return "", saved.ID, err
