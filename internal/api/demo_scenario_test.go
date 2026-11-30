@@ -5,6 +5,11 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
+
+	"filippo.io/age"
+
+	"github.com/crewship-ai/crewship/internal/backupplan"
 
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/inbox"
@@ -350,5 +355,63 @@ func TestDemoTaskReviewRequiresOriginalHandoff(t *testing.T) {
 	var blocked bool
 	if err := f.db.QueryRow(`SELECT status='BLOCKED' FROM mission_tasks WHERE id='publish'`).Scan(&blocked); err != nil || !blocked {
 		t.Fatal("dependent task was released", err)
+	}
+}
+
+func TestDemoBackupIncidentScopedRecovery(t *testing.T) {
+	f := newInstanceFixture(t)
+	const ws = "ws-old"
+	f.r.demoWorkspace = ws
+	ctx := t.Context()
+	seedInstanceUser(t, f.db, "demo-admin", "demo@crewship.ai", ws, "OWNER")
+	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='demo-admin'`)
+	mustExec(t, f.db, `UPDATE workspaces SET deleted_at=datetime('now') WHERE id='ws-new'`)
+	empty := func() {
+		t.Helper()
+		if id, _, err := f.r.demoBackupIncident(ctx, "boss"); err != nil || id != "" {
+			t.Fatalf("expected absent: %q %v", id, err)
+		}
+	}
+	empty()
+	key, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient := backupplan.Recipient{Name: "Demo dispatch recovery", PublicKey: key.Recipient().String()}
+	if err := backupplan.InsertRecipient(ctx, f.db, &recipient, "boss", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, f.db, `UPDATE backup_settings SET alert_channels='["external"]' WHERE id=1`)
+	empty()
+	mustExec(t, f.db, `UPDATE backup_settings SET alert_channels='[]' WHERE id=1`)
+	first, created, err := f.r.demoBackupIncident(ctx, "boss")
+	if err != nil || !created || first == "" {
+		t.Fatalf("new %q %t %v", first, created, err)
+	}
+	check := func() {
+		t.Helper()
+		id, created, err := f.r.demoBackupIncident(ctx, "boss")
+		if err != nil || created || id != first {
+			t.Fatalf("replay %q %t %v", id, created, err)
+		}
+	}
+	check()
+	var plan, incident string
+	if err := f.db.QueryRow(`SELECT json_extract(payload_json,'$.plan_id'),json_extract(payload_json,'$.incident_id') FROM inbox_items WHERE id=? AND target_user_id='demo-admin'`, first).Scan(&plan, &incident); err != nil {
+		t.Fatal(err)
+	}
+	p, err := backupplan.GetPlan(ctx, f.db, plan)
+	if err != nil || p.Enabled || len(p.WorkspaceIDs) != 1 || p.WorkspaceIDs[0] != ws || len(p.RecipientIDs) != 1 || p.RecipientIDs[0] != recipient.ID {
+		t.Fatalf("plan scope %+v %v", p, err)
+	}
+	closed, err := backupplan.ResolveIncidents(ctx, f.db, plan, []string{backupplan.IncidentIncomplete}, time.Now())
+	if err != nil || len(closed) != 1 || closed[0].ID != incident {
+		t.Fatalf("close %v %v", closed, err)
+	}
+	(backupIncidentAlerter{db: f.db, logger: newTestLogger()}).Resolved(ctx, closed[0])
+	check()
+	var state string
+	if err := f.db.QueryRow(`SELECT state FROM inbox_items WHERE id=?`, first).Scan(&state); err != nil || state != "resolved" {
+		t.Fatalf("resolved state %s %v", state, err)
 	}
 }

@@ -90,6 +90,8 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 		id, created, scenarioErr = r.demoTaskReview(req)
 	case "automation_enqueue_failed":
 		id, created, scenarioErr = r.demoAutomationFailure(inbox.WithInternalDelivery(ctx), UserFromContext(ctx).ID)
+	case "backup_incident":
+		id, created, scenarioErr = r.demoBackupIncident(ctx, UserFromContext(ctx).ID)
 	case "provider_login":
 		id, created, scenarioErr = r.demoExpiredLogin(ctx, UserFromContext(ctx).ID)
 	case "system_notice":
