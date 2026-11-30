@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
@@ -24,7 +23,7 @@ func (r *Router) verifyDemoJournal(ctx context.Context, owner string) (string, b
 		return "", false, err
 	}
 	defer tx.Rollback()
-	recipient, err := isolatedDemoAdmin(ctx, tx, ws, owner)
+	recipient, err := demoInstanceRecipient(ctx, tx, ws, owner)
 	if err != nil || recipient == "" {
 		return "", false, err
 	}
@@ -65,40 +64,24 @@ func (r *Router) verifyDemoJournal(ctx context.Context, owner string) (string, b
 	return id, created, err
 }
 
-// Only the calling owner and the demo owner may administer this installation.
-// Validate the demo user's current instance authority and workspace ownership
-// before returning the single personal recipient for local delivery.
-func isolatedDemoAdmin(ctx context.Context, tx *sql.Tx, workspace, owner string) (string, error) {
-	var isolated bool
-	if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM workspaces WHERE id<>? AND deleted_at IS NULL) AND NOT EXISTS(SELECT 1 FROM notification_channels WHERE enabled=1 AND deleted_at IS NULL) AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='OWNER')`, workspace, workspace, owner).Scan(&isolated); err != nil || !isolated {
+// demoInstanceRecipient returns the only account an instance-level demo
+// scenario may deliver to: demo@crewship.ai, an unsuspended instance
+// administrator who owns the pinned demo workspace. The scenario route only
+// exists in the development opt-in, and every delivery is personal and kept
+// out of external channels, so other administrators, other workspaces and
+// configured notification channels never see the demo item.
+func demoInstanceRecipient(ctx context.Context, tx *sql.Tx, workspace, owner string) (string, error) {
+	var callerOwns bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='OWNER')`, workspace, owner).Scan(&callerOwns); err != nil || !callerOwns {
 		return "", err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT u.id,u.email,COALESCE(u.instance_role,''),COALESCE(m.role,'') FROM users u LEFT JOIN workspace_members m ON m.user_id=u.id AND m.workspace_id=? WHERE u.suspended_at IS NULL`, workspace)
-	if err != nil {
+	var id, email, instanceRole string
+	err := tx.QueryRowContext(ctx, `SELECT u.id,u.email,COALESCE(u.instance_role,'') FROM users u JOIN workspace_members m ON m.user_id=u.id AND m.workspace_id=? AND m.role='OWNER' WHERE u.suspended_at IS NULL AND lower(u.email)='demo@crewship.ai'`, workspace).Scan(&id, &email, &instanceRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || instanceAdminSourceFor(email, instanceRole, false) == "" {
 		return "", err
 	}
-	defer rows.Close()
-	var recipient string
-	foundOwner := false
-	for rows.Next() {
-		var id, email, instanceRole, workspaceRole string
-		if err := rows.Scan(&id, &email, &instanceRole, &workspaceRole); err != nil {
-			return "", err
-		}
-		if instanceAdminSourceFor(email, instanceRole, false) == "" {
-			continue
-		}
-		if strings.EqualFold(email, "demo@crewship.ai") && workspaceRole == "OWNER" {
-			recipient = id
-		} else if id != owner {
-			return "", nil
-		}
-		if id == owner {
-			foundOwner = true
-		}
-	}
-	if err := rows.Err(); err != nil || !foundOwner {
-		return "", err
-	}
-	return recipient, nil
+	return id, nil
 }

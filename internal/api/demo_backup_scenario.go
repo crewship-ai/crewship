@@ -16,7 +16,7 @@ func (r *Router) demoBackupIncident(ctx context.Context, owner string) (string, 
 	}
 	defer tx.Rollback()
 	ws := r.demoWorkspace
-	user, err := isolatedDemoAdmin(ctx, tx, ws, owner)
+	user, err := demoInstanceRecipient(ctx, tx, ws, owner)
 	if err != nil || user == "" {
 		return "", false, err
 	}

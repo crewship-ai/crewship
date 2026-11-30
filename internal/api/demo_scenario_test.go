@@ -205,14 +205,15 @@ func TestDemoSystemNotice(t *testing.T) {
 		}
 		return result.ID
 	}
-	post("MISSING")
-	mustExec(t, f.db, `UPDATE workspaces SET deleted_at=datetime('now') WHERE id='ws-new'`)
+	// Another workspace and another instance administrator stay on the
+	// instance; the demo account is still the only recipient.
 	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='wsadmin'`)
+	mustExec(t, f.db, `UPDATE users SET instance_role=NULL WHERE id='demo-admin'`)
 	post("MISSING")
-	mustExec(t, f.db, `UPDATE users SET instance_role=NULL WHERE id='wsadmin'`)
 	if f.audited("audit.workspace_verified") {
-		t.Fatal("shared instance recorded verification")
+		t.Fatal("verification recorded without an administrating demo account")
 	}
+	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='demo-admin'`)
 	first := post("CREATED")
 	if first == "" || post("EXISTING") != first || !f.audited("audit.workspace_verified") {
 		t.Fatal("missing stable verification receipt")
@@ -220,6 +221,17 @@ func TestDemoSystemNotice(t *testing.T) {
 	var evidence int
 	if err := f.db.QueryRow(`SELECT count(*) FROM inbox_items i JOIN instance_audit_logs a ON a.id=json_extract(i.payload_json,'$.verification_id') WHERE i.id=? AND i.target_user_id='demo-admin' AND a.user_id='boss' AND a.target_workspace_id=i.workspace_id AND json_extract(a.metadata,'$.verified_entries')>0`, first).Scan(&evidence); err != nil || evidence != 1 {
 		t.Fatalf("evidence %d, %v", evidence, err)
+	}
+	assertOnlyDemoAdminInbox(t, f)
+}
+
+// assertOnlyDemoAdminInbox fails when an instance demo scenario reached any
+// account other than the demo administrator.
+func assertOnlyDemoAdminInbox(t *testing.T, f *instanceFixture) {
+	t.Helper()
+	var others int
+	if err := f.db.QueryRow(`SELECT count(*) FROM inbox_items WHERE target_user_id IS NULL OR target_user_id<>'demo-admin'`).Scan(&others); err != nil || others != 0 {
+		t.Fatalf("demo scenario reached %d other recipients: %v", others, err)
 	}
 }
 
@@ -267,10 +279,7 @@ func TestDemoProviderLogin(t *testing.T) {
 	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='demo-admin'`)
 	f.r.demoWorkspace = "ws-old"
 	ctx := t.Context()
-	if id, _, err := f.r.demoExpiredLogin(ctx, "boss"); err != nil || id != "" {
-		t.Fatalf("shared: %q %v", id, err)
-	}
-	mustExec(t, f.db, `UPDATE workspaces SET deleted_at=datetime('now') WHERE id='ws-new'`)
+	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='wsadmin'`)
 	first, created, err := f.r.demoExpiredLogin(ctx, "boss")
 	if err != nil || !created || first == "" {
 		t.Fatalf("create: %q %t %v", first, created, err)
@@ -282,6 +291,7 @@ func TestDemoProviderLogin(t *testing.T) {
 	if err := f.db.QueryRow(`SELECT p.failures FROM provider_login_refresh p JOIN inbox_items i ON i.id=? AND json_extract(i.payload_json,'$.credential_id')=p.credential_id WHERE p.status='needs_relogin' AND i.target_user_id='demo-admin' AND i.target_role IS NULL`, first).Scan(&failures); err != nil || failures != 1 {
 		t.Fatalf("failures=%d err=%v", failures, err)
 	}
+	assertOnlyDemoAdminInbox(t, f)
 }
 
 func TestDemoInputRunAdmission(t *testing.T) {
@@ -372,7 +382,7 @@ func TestDemoBackupIncidentScopedRecovery(t *testing.T) {
 	ctx := t.Context()
 	seedInstanceUser(t, f.db, "demo-admin", "demo@crewship.ai", ws, "OWNER")
 	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='demo-admin'`)
-	mustExec(t, f.db, `UPDATE workspaces SET deleted_at=datetime('now') WHERE id='ws-new'`)
+	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='wsadmin'`)
 	empty := func() {
 		t.Helper()
 		if id, _, err := f.r.demoBackupIncident(ctx, "boss"); err != nil || id != "" {
@@ -395,6 +405,7 @@ func TestDemoBackupIncidentScopedRecovery(t *testing.T) {
 	if err != nil || !created || first == "" {
 		t.Fatalf("new %q %t %v", first, created, err)
 	}
+	assertOnlyDemoAdminInbox(t, f)
 	check := func() {
 		t.Helper()
 		id, created, err := f.r.demoBackupIncident(ctx, "boss")

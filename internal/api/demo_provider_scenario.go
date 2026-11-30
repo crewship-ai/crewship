@@ -23,7 +23,7 @@ func (r *Router) demoExpiredLogin(ctx context.Context, owner string) (string, bo
 		return "", false, err
 	}
 	defer tx.Rollback()
-	recipient, err := isolatedDemoAdmin(ctx, tx, ws, owner)
+	recipient, err := demoInstanceRecipient(ctx, tx, ws, owner)
 	if err != nil || recipient == "" {
 		return "", false, err
 	}

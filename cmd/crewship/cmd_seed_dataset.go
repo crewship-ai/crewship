@@ -227,6 +227,12 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	producers, producerInboxErr := seedDatasetInboxProducers(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), producers)
 	sources.KeeperDenied = datasetKeeperDenied(producers)
+	var demoAdminErr error
+	if sources.ScenariosEnabled {
+		var row datasetStepResult
+		row, demoAdminErr = datasetEnsureDemoInstanceAdmin(client, actorID)
+		printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{row})
+	}
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
 	if sources.ScenariosEnabled && errors.Is(boardErr, errBoardScenarioUnavailable) && datasetScenarioRouteUnavailable(inbox) {
 		for i := range rows {
@@ -248,7 +254,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
-	}, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, inboxErr)
+	}, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
 }
 
 func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {
