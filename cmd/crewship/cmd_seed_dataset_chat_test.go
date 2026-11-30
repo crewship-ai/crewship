@@ -64,15 +64,18 @@ func TestSeedDatasetLiveChatSheetProof(t *testing.T) {
 	}
 }
 
-func TestSeedDatasetLiveChatDocumentRun(t *testing.T) {
-	user := func(submission string) map[string]any {
-		return map[string]any{"role": "user", "author_user_id": "demo", "metadata": map[string]any{"document_creation": map[string]any{"submission_id": submission, "drafting": true}}}
+func TestSeedDatasetLiveChatDocumentSubmission(t *testing.T) {
+	// An older run may finish after the current prompt in the same chat.
+	r := datasetDocumentResult{Type: "document", Agent: "agent", Owner: "demo", PageID: "id", Slug: "page", Run: "older-run", Revision: 1, Submission: "older-request"}
+	if r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("accepted late older result")
 	}
-	rows := []map[string]any{user("other"), {"role": "assistant", "run_id": "created-older-doc"}, user("seed"), {"role": "assistant", "run_id": "current-run"}}
-	if id := datasetDocumentRun(rows, "seed", "demo"); id != "current-run" {
-		t.Fatal(id)
+	r.Submission = ""
+	if r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("accepted uncorrelated server result")
 	}
-	if id := datasetDocumentRun(rows[:3], "seed", "demo"); id != "" {
-		t.Fatal("unanswered request attributed to older document")
+	r.Submission = "current-request"
+	if !r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("rejected persisted receipt")
 	}
 }
