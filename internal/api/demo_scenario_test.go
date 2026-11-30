@@ -290,14 +290,21 @@ func TestDemoInputRunAdmission(t *testing.T) {
 	seedAgentRow(t, f.db, "demo-lead", ws, "demo-crew", "Alex", "alex", "LEAD")
 	seedAgentRow(t, f.db, "demo-sam", ws, "demo-crew", "Sam", "sam", "AGENT")
 	f.r.issueMutationHandler.SetMentionDispatcher(&stubMentionDispatcher{})
-	for range 2 {
-		resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id="+ws, `{"key":"run_needs_input","version":1}`)
-		if resp.Code != 202 {
-			t.Fatalf("admission %d %s", resp.Code, resp.Body.String())
+	ensureEncryptionKey(t)
+	for _, key := range []string{"run_needs_input", "keeper_access_request"} {
+		for range 2 {
+			resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id="+ws, `{"key":"`+key+`","version":1}`)
+			if resp.Code != 202 {
+				t.Fatalf("admission %d %s", resp.Code, resp.Body.String())
+			}
 		}
 	}
+	var slots int
+	if err := f.db.QueryRow(`SELECT count(*) FROM agent_credentials ac JOIN credentials c ON c.id=ac.credential_id WHERE c.workspace_id=? AND ac.agent_id='demo-sam' AND ac.env_var_name='DEMO_DISPATCH_RECEIPT' AND c.security_level=4`, ws).Scan(&slots); err != nil || slots != 1 {
+		t.Fatalf("keeper slots=%d err=%v", slots, err)
+	}
 	var sources int
-	if err := f.db.QueryRow(`SELECT count(*) FROM mission_comments c JOIN mission_comment_mentions d ON d.comment_id=c.id JOIN missions m ON m.id=c.mission_id WHERE c.author_id='boss' AND c.chat_origin_id IS NOT NULL AND m.owner_user_id=c.author_id AND m.delegate_agent_id='demo-sam' AND d.agent_id=m.delegate_agent_id AND d.workspace_id=?`, ws).Scan(&sources); err != nil || sources != 1 {
+	if err := f.db.QueryRow(`SELECT count(*) FROM mission_comments c JOIN mission_comment_mentions d ON d.comment_id=c.id JOIN missions m ON m.id=c.mission_id WHERE c.author_id='boss' AND c.chat_origin_id IS NOT NULL AND m.owner_user_id=c.author_id AND m.delegate_agent_id='demo-sam' AND d.agent_id=m.delegate_agent_id AND d.workspace_id=?`, ws).Scan(&sources); err != nil || sources != 2 {
 		t.Fatalf("sources=%d err=%v", sources, err)
 	}
 }

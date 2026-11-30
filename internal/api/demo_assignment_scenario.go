@@ -19,7 +19,7 @@ var errDemoRunPending = errors.New("demo assignment awaiting its original run")
 const demoInputTitle = "Demo · Confirm dispatch receipt"
 const demoInputQuestion = "The dispatch record is missing the recipient's acceptance. Ask the owner which receipt to use before proceeding. End your response with the normal CHECKPOINT block and outcome NEEDS_HUMAN. Use no tools and change no records."
 
-func (r *Router) demoInputRun(req *http.Request) (string, bool, error) {
+func (r *Router) demoInputRun(req *http.Request, key string) (string, bool, error) {
 	ctx := req.Context()
 	ws, owner := r.demoWorkspace, UserFromContext(ctx).ID
 	if limitedChatToken(ctx) || r.issueMutationHandler == nil || r.issueMutationHandler.mentionDispatch == nil {
@@ -39,13 +39,19 @@ func (r *Router) demoInputRun(req *http.Request) (string, bool, error) {
 		return "", false, err
 	}
 	comment := "demo_input_v1_" + ws
+	title, prompt := demoInputTitle, demoInputQuestion
+	if key == "keeper_access_request" {
+		comment = "demo_keeper_v1_" + ws
+		title = "Demo · Review dispatch credential access"
+		prompt = "Ask Keeper for access to the local dispatch receipt once using crewship keeper request DEMO_DISPATCH_RECEIPT --intent 'Review the local demo dispatch receipt'. Report only the decision. Do not request other credentials or execute a credential command."
+	}
 	var mission string
 	err = tx.QueryRowContext(ctx, `SELECT m.id FROM mission_comments c JOIN missions m ON m.id=c.mission_id WHERE c.id=? AND c.author_id=? AND m.workspace_id=? AND m.crew_id=? AND m.owner_user_id=? AND m.delegate_agent_id=?`, comment, owner, ws, crew, owner, agent).Scan(&mission)
 	if err == nil {
 		if err := tx.Commit(); err != nil {
 			return "", false, err
 		}
-		return r.demoInputReceipt(ctx, ws, mission, comment, agent, owner)
+		return r.demoInputReceipt(ctx, ws, mission, comment, agent, owner, key)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", false, err
@@ -54,9 +60,14 @@ func (r *Router) demoInputRun(req *http.Request) (string, bool, error) {
 	if err != nil || !allowed {
 		return "", false, err
 	}
+	if key == "keeper_access_request" {
+		if err := createDemoKeeperSlot(ctx, tx, ws, owner, agent); err != nil {
+			return "", false, err
+		}
+	}
 	agentType := "agent"
 	desc := "The dispatch receipt for this demo needs an owner's decision."
-	mission, ident, err := insertIssueTx(ctx, tx, r.logger, issueSpec{WorkspaceID: ws, CrewID: crew, Title: demoInputTitle, Description: &desc, AssigneeType: &agentType, AssigneeID: &agent, CreatedByUserID: owner, AuthoredVia: "user_api"})
+	mission, ident, err := insertIssueTx(ctx, tx, r.logger, issueSpec{WorkspaceID: ws, CrewID: crew, Title: title, Description: &desc, AssigneeType: &agentType, AssigneeID: &agent, CreatedByUserID: owner, AuthoredVia: "user_api"})
 	if err != nil {
 		return "", false, err
 	}
@@ -67,7 +78,7 @@ func (r *Router) demoInputRun(req *http.Request) (string, bool, error) {
 	if err != nil || origin == "" {
 		return "", false, err
 	}
-	body := fmt.Sprintf("[@Sam](crewship:agent/%s) %s", agent, demoInputQuestion)
+	body := fmt.Sprintf("[@Sam](crewship:agent/%s) %s", agent, prompt)
 	stamp := tsformat.Format(time.Now())
 	if _, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'user',?,?,?,?,?)`, comment, mission, owner, body, stamp, stamp, origin); err != nil {
 		return "", false, err
@@ -75,7 +86,7 @@ func (r *Router) demoInputRun(req *http.Request) (string, bool, error) {
 	if _, err = persistIssueActivityTx(ctx, tx, issueEvent{MissionID: mission, ActorType: "user", ActorID: owner, Action: actionCommented, Details: "Comment added"}); err != nil {
 		return "", false, err
 	}
-	if err = persistCommentMentionsTx(ctx, tx, mentionContext{WorkspaceID: ws, MissionID: mission, Identifier: ident, IssueTitle: demoInputTitle, IssueCrewID: crew, CommentID: comment, CommentBody: body, AuthorType: "user", AuthorID: owner, AuthorName: UserFromContext(ctx).Name}); err != nil {
+	if err = persistCommentMentionsTx(ctx, tx, mentionContext{WorkspaceID: ws, MissionID: mission, Identifier: ident, IssueTitle: title, IssueCrewID: crew, CommentID: comment, CommentBody: body, AuthorType: "user", AuthorID: owner, AuthorName: UserFromContext(ctx).Name}); err != nil {
 		return "", false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -84,13 +95,20 @@ func (r *Router) demoInputRun(req *http.Request) (string, bool, error) {
 	return "", false, errDemoRunPending
 }
 
-func (r *Router) demoInputReceipt(ctx context.Context, ws, mission, comment, agent, owner string) (string, bool, error) {
+func (r *Router) demoInputReceipt(ctx context.Context, ws, mission, comment, agent, owner, key string) (string, bool, error) {
 	var delivery, dispatch string
 	err := r.db.QueryRowContext(ctx, `SELECT id,dispatch_state FROM mission_comment_mentions WHERE workspace_id=? AND mission_id=? AND comment_id=? AND agent_id=?`, ws, mission, comment, agent).Scan(&delivery, &dispatch)
 	if err != nil {
 		return "", false, err
 	}
 	assignment := stableMentionAssignmentID(delivery)
+	if key == "keeper_access_request" {
+		var id string
+		err := r.db.QueryRowContext(ctx, `SELECT i.id FROM journal_entries j JOIN keeper_requests k ON k.requesting_run_id=j.trace_id AND k.requesting_agent_id=j.agent_id AND k.requesting_crew_id=j.crew_id JOIN inbox_items i ON i.source_id=k.id AND i.workspace_id=j.workspace_id JOIN credentials c ON c.id=k.credential_id AND c.workspace_id=j.workspace_id WHERE j.workspace_id=? AND j.entry_type='run.started' AND json_extract(j.payload,'$.assignment_id')=? AND j.agent_id=? AND k.credential_id=? AND i.kind='escalation' AND json_extract(i.payload_json,'$.request_type')='access' AND c.deleted_at IS NULL`, ws, assignment, agent, "cred_demo_dispatch_v1_"+ws).Scan(&id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return id, false, err
+		}
+	}
 	var status, outcome, sessionState string
 	err = r.db.QueryRowContext(ctx, `SELECT a.status,COALESCE(a.outcome,''),s.state FROM assignments a JOIN issue_agent_sessions s ON s.id=a.session_id AND s.agent_id=a.assigned_to_id AND s.mission_id=a.mission_id AND s.workspace_id=a.workspace_id WHERE a.id=? AND a.workspace_id=? AND a.mission_id=? AND a.assigned_to_id=? AND a.created_by_user_id=?`, assignment, ws, mission, agent, owner).Scan(&status, &outcome, &sessionState)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (status == "RUNNING" || status == "PENDING") {
@@ -98,6 +116,9 @@ func (r *Router) demoInputReceipt(ctx context.Context, ws, mission, comment, age
 	}
 	if err != nil {
 		return "", false, err
+	}
+	if key == "keeper_access_request" {
+		return "", false, nil
 	}
 	if status != "COMPLETED" || outcome != "NEEDS_HUMAN" {
 		return "", false, nil
