@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -223,4 +224,35 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 			t.Fatal(calls)
 		}
 	})
+}
+
+func TestSeedDatasetInboxActions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/crews" {
+			fmt.Fprint(w, `[{"id":"crew","slug":"engineering"}]`)
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	rows, err := seedDatasetInboxProducers(context.Background(), cli.NewClient(srv.URL, "test", "cmwxcrixl0002a6d89fec"), io.Discard)
+	if err == nil {
+		t.Fatal("missing producer failures")
+	}
+	for _, kind := range []string{"question", "link", "routine_update", "routine_proposal", "credential_request", "hire"} {
+		for _, copy := range []string{"history", "open"} {
+			key := "inbox." + kind + "." + copy
+			found := false
+			for _, r := range rows {
+				if r.Step == key && r.Status == "MISSING" && r.Detail != "" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("missing failure for %s: %v", key, err)
+			}
+		}
+	}
 }

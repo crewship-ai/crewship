@@ -497,6 +497,20 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 					failures = append(failures, fmt.Errorf("%s: %w", r.Step, e))
 				}
 				results = append(results, r)
+				if kind == "escalation" {
+					trigger := r
+					trigger.Step = "inbox.routine_trigger_ready." + copy
+					results = append(results, trigger)
+					if copy == "open" && e == nil {
+						read, readErr := p.markTriggerRead(r.ID)
+						if readErr != nil {
+							read.Status = "MISSING"
+							read.Detail = readErr.Error()
+							failures = append(failures, readErr)
+						}
+						results = append(results, read)
+					}
+				}
 			}
 		case "automation_enqueue_failed", "memory_consolidation":
 			// A missing routine is skipped before enqueue, while disabling
@@ -517,5 +531,8 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 		}
 		fmt.Fprintf(out, "%s active=%d resolved=%d\n", kind, len(cards)-history, history)
 	}
+	actions, err := p.moreActions(ctx, out)
+	results = append(results, actions...)
+	failures = append(failures, err)
 	return results, errors.Join(failures...)
 }

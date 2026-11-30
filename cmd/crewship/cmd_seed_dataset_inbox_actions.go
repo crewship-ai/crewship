@@ -90,6 +90,7 @@ func (p inboxProducer) actionRun(ctx context.Context, slug, id, hash string) (ac
 type actionItem struct {
 	ID, Kind, State, Title string
 	Source                 string `json:"source_id" yaml:"source_id"`
+	Body                   string `json:"body_md" yaml:"body_md"`
 	Workspace              string `json:"workspace_id" yaml:"workspace_id"`
 	Payload                map[string]any
 }
@@ -134,6 +135,8 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	def := map[string]any{"name": slug, "dsl_version": "1.0", "steps": []any{step}}
 	body := map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
 	switch kind {
+	case "hire":
+		return p.hireExample(copy)
 	case "routine_proposal":
 		def["agentless"] = true
 		step["type"] = "code"
@@ -174,6 +177,10 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	default:
 		return r, errors.New("unknown inbox producer")
 	}
+	before, err := p.cards(inboxKind)
+	if err != nil {
+		return r, err
+	}
 	id, hash, err := p.ensureInboxRoutine(slug, body, kind == "routine_proposal")
 	if err != nil {
 		return r, err
@@ -187,9 +194,15 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 		source = run.ID + ":sample"
 		if kind != "routine_update" {
 			var esc struct {
-				ID string `json:"escalation_id" yaml:"escalation_id"`
+				Decision, Status string
+				ID               string `json:"escalation_id" yaml:"escalation_id"`
 			}
 			if err := json.Unmarshal([]byte(run.Steps["sample"]), &esc); err != nil || esc.ID == "" {
+				if kind == "credential_request" && esc.Decision == "deny" && esc.Status == "DENIED" {
+					r.Status = "PREREQ"
+					r.Detail = "Keeper denied the credential request; needs server scenario (PR #5707)"
+					return r, nil
+				}
 				return r, errors.New("producer returned no escalation receipt")
 			}
 			source = esc.ID
@@ -219,7 +232,13 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 		return r, errors.New("domain receipt has no matching inbox card")
 	}
 	r.ID = item.ID
-	r.Status = "EXISTING"
+	r.Status = "CREATED"
+	for _, prior := range before {
+		if prior.ID == item.ID {
+			r.Status = "EXISTING"
+			break
+		}
+	}
 	if copy == "open" && item.State == "resolved" {
 		return r, errors.New("open sample was resolved by an operator")
 	}
@@ -254,7 +273,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datasetStepResult, error) {
 	var rows []datasetStepResult
 	var errs []error
-	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request"} {
+	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire"} {
 		for _, copy := range []string{"history", "open"} {
 			window, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			r, err := p.actionExample(window, kind, copy)
@@ -269,4 +288,96 @@ func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datase
 		}
 	}
 	return rows, errors.Join(errs...)
+}
+
+func (p inboxProducer) markTriggerRead(id string) (datasetStepResult, error) {
+	r := datasetStepResult{Step: "inbox.history.read", ID: id, Status: "EXISTING"}
+	path := "/api/v1/inbox/" + url.PathEscape(id)
+	var item actionItem
+	if err := opsRequest(p.c, "GET", path, nil, &item); err != nil {
+		return r, err
+	}
+	matches := func() bool {
+		return item.ID == id && item.Workspace == p.ws && item.Payload["kind"] == "routine_trigger_activation" && item.Payload["slug"] == "demo-inbox-escalation-open" && item.Payload["schedule_id"] != "" && item.Source == fmt.Sprint("routinetrigger:", p.ws, ":", item.Payload["schedule_id"])
+	}
+	if !matches() {
+		return r, errors.New("unexpected activation card")
+	}
+	if item.State == "read" {
+		return r, nil
+	}
+	if item.State != "unread" {
+		return r, errors.New("activation card already decided")
+	}
+	if err := opsRequest(p.c, "PATCH", path, map[string]string{"state": "read"}, nil); err != nil {
+		return r, err
+	}
+	item = actionItem{}
+	if err := opsRequest(p.c, "GET", path, nil, &item); err != nil {
+		return r, err
+	}
+	if !matches() || item.State != "read" {
+		return r, errors.New("read state not visible")
+	}
+	r.Status = "CREATED"
+	return r, nil
+}
+
+func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
+	r := datasetStepResult{Step: "inbox.hire." + copy, Status: "EXISTING"}
+	reason := "Dispatch staffing review · demo-inbox-hire-" + copy
+	match := func(item actionItem) bool {
+		return item.Source != "" && item.Payload["agent_id"] == item.Source && item.Payload["crew_id"] == p.crew && item.Payload["kind"] == "hire" && strings.HasSuffix(item.Body, "\n\n**Reason:** "+reason)
+	}
+	item, err := p.findAction("waitpoint", match)
+	if err != nil {
+		return r, err
+	}
+	if item.ID == "" {
+		lead, err := resolveAgentID(p.c, "alex")
+		if err != nil {
+			return r, err
+		}
+		marker, err := os.OpenFile(filepath.Join(p.dir, "hire-"+copy), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return r, errors.New("hire submission already reserved or unavailable")
+		}
+		if err = marker.Close(); err != nil {
+			return r, err
+		}
+		var receipt struct {
+			ID      string
+			Card    string `json:"inbox_item_id" yaml:"inbox_item_id"`
+			Pending bool   `json:"pending_review" yaml:"pending_review"`
+		}
+		if err = opsRequest(p.c, "POST", "/api/v1/agents/hire", map[string]any{"crew_id": p.crew, "template_slug": "api-integrations", "ttl_minutes": 1440, "parent_lead_id": lead, "reason": reason}, &receipt); err != nil {
+			return r, err
+		}
+		if !receipt.Pending || receipt.ID == "" || receipt.Card == "" {
+			return r, errors.New("hire did not produce an approval waitpoint")
+		}
+		item, err = p.findAction("waitpoint", match)
+		if err != nil {
+			return r, err
+		}
+		if item.ID != receipt.Card || item.Source != receipt.ID {
+			return r, errors.New("hire receipt does not match inbox")
+		}
+		r.Status = "CREATED"
+	}
+	r.ID = item.ID
+	if copy == "history" && item.State != "resolved" {
+		if err := opsRequest(p.c, "POST", "/api/v1/agents/"+url.PathEscape(item.Source)+"/approve-hire", map[string]string{}, nil); err != nil {
+			return r, err
+		}
+		r.Status = "CREATED"
+	}
+	var detail actionItem
+	if err := opsRequest(p.c, "GET", "/api/v1/inbox/"+url.PathEscape(item.ID), nil, &detail); err != nil {
+		return r, err
+	}
+	if detail.ID != item.ID || detail.Workspace != p.ws || !match(detail) || (detail.State == "resolved") != (copy == "history") {
+		return r, errors.New("hire approval state differs from catalog")
+	}
+	return r, nil
 }
