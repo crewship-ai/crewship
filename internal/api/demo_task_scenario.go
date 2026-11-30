@@ -17,7 +17,12 @@ const (
 	demoBoardReview  = "Review the packing list"
 	demoBoardPublish = "Hand the parcels to the courier"
 )
-const demoReviewPrompt = "Review the packing list task in this mission. The only evidence is what is written here: the courier has not supplied a signed pickup receipt, and there is no independent confirmation. Answer only in this reply. Do not use tools, and do not comment on, update or open any issue or task. Explain whether courier pickup can be confirmed and ask the owner for the missing evidence. Use the normal ---HANDOFF--- block with summary, confidence, artifacts and outcome, ending with ---END HANDOFF---. Assess confidence in the claim that the courier accepted the parcels. Our evidence rubric rates this claim low when neither a signed receipt nor an independent confirmation is present, medium with one unverified report, and high with a verified signed receipt. There is no independent confirmation in this record. Explain your rating and whether the owner must supply evidence."
+
+// The mention reaches Alex inside the product's issue-mention instructions,
+// which ask for a reply on the issue. This mission has no issue, so the
+// prompt keeps Alex on this record and states what the handoff must carry:
+// a long rubric let Alex rate its own completed work instead of the claim.
+const demoReviewPrompt = "Review the packing list task in this mission. This mission has no issue; do not look for one. The courier has not supplied a signed pickup receipt and nothing independently confirms the pickup, so courier pickup cannot be confirmed. Ask the owner for the signed receipt. Use no tools and change no records. End your response with the normal ---HANDOFF--- block with confidence: low and outcome: NEEDS_HUMAN, ending with ---END HANDOFF---."
 
 // Use the durable human mention to obtain a real assignment. Only apply its
 // persisted low-confidence handoff to the exact review task in that mission.
@@ -48,7 +53,9 @@ func (r *Router) demoTaskReview(req *http.Request) (string, bool, error) {
 	if err != nil || hasHold && !approved {
 		return "", false, err
 	}
-	comment := "demo_review_v1_" + ws
+	// v2: the v1 prompt could finish without the review; a new mention lets
+	// an instance that kept a finished v1 attempt try again.
+	comment := "demo_review_v2_" + ws
 	var delivery string
 	err = tx.QueryRowContext(ctx, `SELECT d.id FROM mission_comment_mentions d JOIN mission_comments c ON c.id=d.comment_id AND c.mission_id=d.mission_id WHERE d.workspace_id=? AND d.agent_id=? AND c.mission_id=? AND c.id=? AND c.author_type='user' AND c.author_id=? AND c.chat_origin_id IS NOT NULL`, ws, agent, mission, comment, owner).Scan(&delivery)
 	if errors.Is(err, sql.ErrNoRows) {

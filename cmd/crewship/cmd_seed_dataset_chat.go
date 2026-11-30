@@ -37,6 +37,14 @@ func datasetChatID(workspace, agent, scenario string) string {
 var sheetQuantity = regexp.MustCompile(`(?i)^Licence Crewship Team: 25 kusů\.?$`)
 var sheetPrice = regexp.MustCompile(`(?i)^Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč\.?$`)
 
+// datasetFinalLine returns the last non-empty line of an agent reply. A reply
+// that read a file carries the agent's progress notes before the answer, so
+// the requested one-line format is checked on the line that ends the reply.
+func datasetFinalLine(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
 func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID string) {
 	for _, row := range rows {
 		switch row["role"] {
@@ -60,9 +68,9 @@ func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, r
 			matches := strings.Contains(strings.ToLower(content), strings.ToLower(turn.expected))
 			if turn.scenario == "sheet-quote" {
 				if turn.turn == "quantity" || turn.turn == "file-quantity" {
-					matches = sheetQuantity.MatchString(strings.TrimSpace(content))
+					matches = sheetQuantity.MatchString(datasetFinalLine(content))
 				} else {
-					matches = sheetPrice.MatchString(strings.TrimSpace(content))
+					matches = sheetPrice.MatchString(datasetFinalLine(content))
 				}
 			}
 			if matches {

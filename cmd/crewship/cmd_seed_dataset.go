@@ -188,6 +188,15 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
 	}
+	crews, _, err := verifyListCrews(client)
+	if err != nil {
+		return err
+	}
+	generation, err := datasetCheckGeneration(dir, crews[seeddata.BoardCrew], time.Now())
+	printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{generation})
+	if err != nil {
+		return fmt.Errorf("local seed state: %w", err)
+	}
 	// The team conversation and the tour are independent of the rest of the
 	// dataset: a failure is reported and joined into the result, and the
 	// remaining steps still run.

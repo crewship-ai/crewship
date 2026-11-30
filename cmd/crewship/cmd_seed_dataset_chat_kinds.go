@@ -276,7 +276,7 @@ func datasetHistoryKinds(c *cli.Client, actor, lead, casey string) ([]datasetSte
 				if chat == ask && strings.Contains(content, "FORM-103") {
 					rows[1].Status = "EXISTING"
 				}
-				if chat == sheet && (sheetQuantity.MatchString(strings.TrimSpace(content)) || sheetPrice.MatchString(strings.TrimSpace(content))) {
+				if chat == sheet && (sheetQuantity.MatchString(datasetFinalLine(content)) || sheetPrice.MatchString(datasetFinalLine(content))) {
 					rows[2].Status = "EXISTING"
 					parts, _ := m["parts"].([]any)
 					if datasetCompletedTool(parts) {

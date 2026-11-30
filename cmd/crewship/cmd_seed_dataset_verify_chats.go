@@ -181,7 +181,7 @@ func verifyTranscriptKinds(rows []verifyObject, sheetID string) map[string]bool 
 					found["memory.recall"] = true
 				}
 				if sheet && vfString(m, "run_id") != "" {
-					answer := strings.NewReplacer(" ", "", "\u00a0", "", "\u202f", "").Replace(strings.TrimSuffix(text, "."))
+					answer := strings.NewReplacer(" ", "", "\u00a0", "", "\u202f", "").Replace(strings.TrimSuffix(datasetFinalLine(text), "."))
 					quantity = quantity || answer == "LicenceCrewshipTeam:25kusů"
 					price = price || answer == "LicenceCrewshipTeam:2500Kč"
 					if (answer == "LicenceCrewshipTeam:25kusů" || answer == "LicenceCrewshipTeam:2500Kč") && verifyCompletedChatTool(m) {
