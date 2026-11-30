@@ -206,7 +206,7 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 
 // The journal survives lost client state. Reserve the one paid attempt
 // locally before submission as well, to cover an ambiguous HTTP failure.
-func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string) (string, error) {
+func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash, copy string) (string, error) {
 	path := p.root + "/pipelines/" + slug
 	var history []struct {
 		Run      string `json:"run_id" yaml:"run_id"`
@@ -215,17 +215,64 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string
 	if err := opsRequest(p.c, "GET", path+"/runs", nil, &history); err != nil {
 		return "", err
 	}
-	var run string
+	const originalKey = "full-demo-human-review-v1"
+	const openKey = "full-demo-human-review-open-v1"
+	key := originalKey
+	markerName := "human-" + pipeline
+	if copy == "open" {
+		key = openKey
+		markerName += "-open"
+	} else if copy != "history" {
+		return "", errors.New("unknown review copy")
+	}
+	var run, historyRun string
+	seen := map[string]bool{}
 	for _, event := range history {
-		if event.Pipeline == pipeline && event.Run != "" {
-			if run != "" && run != event.Run {
-				return "", errors.New("ambiguous human review run")
+		if event.Pipeline != pipeline || event.Run == "" || seen[event.Run] {
+			continue
+		}
+		seen[event.Run] = true
+		var receipt struct {
+			ID       string
+			Pipeline string `json:"pipeline_id" yaml:"pipeline_id"`
+			Hash     string `json:"definition_hash" yaml:"definition_hash"`
+			Key      string `json:"idempotency_key" yaml:"idempotency_key"`
+		}
+		if err := opsRequest(p.c, "GET", p.root+"/pipeline-runs/"+url.PathEscape(event.Run), nil, &receipt); err != nil {
+			return "", err
+		}
+		if receipt.ID != event.Run || receipt.Pipeline != pipeline || receipt.Hash != hash || (receipt.Key != originalKey && receipt.Key != openKey) {
+			return "", errors.New("unexpected run in dedicated review routine")
+		}
+		if receipt.Key == originalKey {
+			historyRun = event.Run
+		}
+		if receipt.Key == key {
+			if run != "" {
+				return "", errors.New("ambiguous review copy")
 			}
 			run = event.Run
 		}
 	}
+	if copy == "open" && run == "" {
+		var resolved bool
+		cards, err := p.cards("run_needs_human")
+		if err != nil {
+			return "", err
+		}
+		for _, card := range cards {
+			if historyRun != "" && card.Workspace == p.ws && card.Source == historyRun && card.Kind == "run_needs_human" && card.State == "resolved" {
+				resolved = true
+				break
+			}
+		}
+		if !resolved {
+			return "", errors.New("a resolved review is required before starting the open copy")
+		}
+	}
+
 	if run == "" {
-		marker, err := os.OpenFile(filepath.Join(p.dir, "human-"+pipeline), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		marker, err := os.OpenFile(filepath.Join(p.dir, markerName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if errors.Is(err, os.ErrExist) {
 			return "", errors.New("human review run was already reserved")
 		}
@@ -235,7 +282,7 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string
 		if err = marker.Close(); err != nil {
 			return "", err
 		}
-		client := p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", "full-demo-human-review-v1")
+		client := p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", key)
 		var receipt struct {
 			Run string `json:"run_id" yaml:"run_id"`
 		}
@@ -262,7 +309,7 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string
 		}
 		switch strings.ToLower(r.Status) {
 		case "completed":
-			if r.Hash != hash || r.Key != "full-demo-human-review-v1" {
+			if r.Hash != hash || r.Key != key {
 				return "", errors.New("human review run definition or submission key mismatch")
 			}
 			if r.Outcome != "NEEDS_HUMAN" {
@@ -284,6 +331,9 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string
 func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (datasetStepResult, error) {
 	result := datasetStepResult{Step: "inbox." + kind + "." + copy}
 	slug := "demo-inbox-" + strings.ReplaceAll(kind, "_", "-") + "-" + copy
+	if kind == "run_needs_human" {
+		slug = "demo-inbox-run-needs-human-history"
+	}
 	before, err := p.cards(kind)
 	if err != nil {
 		return result, err
@@ -306,7 +356,7 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 		}
 	}
 	if kind == "run_needs_human" {
-		source, err = p.humanRun(ctx, slug, pipeline, hash)
+		source, err = p.humanRun(ctx, slug, pipeline, hash, copy)
 		if err != nil {
 			return result, err
 		}
@@ -430,7 +480,7 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 		case "escalation", "webhook_fire_failed", "schedule_circuit_breaker_tripped", "run_needs_human", "schedule_missed":
 			copies := []string{"open", "history"}
 			if kind == "run_needs_human" {
-				copies = []string{"history"}
+				copies = []string{"history", "open"}
 			}
 			for _, copy := range copies {
 				window, cancel := context.WithTimeout(ctx, 3*time.Minute)
