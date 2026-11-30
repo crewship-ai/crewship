@@ -178,6 +178,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 			err = seedAgentMemoryCount(ctx, client, owned, &written)
 			return written > 0, err
 		}},
+		{"model-access", func() (bool, error) { return seedDatasetModel(client, owner) }},
 		{"team-chat", func() (bool, error) {
 			r, err := seedTeamChatRoster(ctx, client, base, actorID)
 			return r.channelCreated, err
