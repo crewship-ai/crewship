@@ -340,6 +340,13 @@ func TestDemoTaskReviewRequiresOriginalHandoff(t *testing.T) {
 	}
 	check(200, "MISSING")
 	mustExec(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,description,status,depends_on) VALUES('publish','mission','Publish dispatch handoff',?,'BLOCKED','["review"]')`, demoBoardMarker)
+	mustExec(t, f.db, `INSERT INTO approvals_queue(id,workspace_id,requested_by,kind,reason,payload,status) VALUES('mission-hold',?,'boss','autonomy_gate','review','{"target_id":"mission"}','denied')`, ws)
+	check(200, "MISSING")
+	var comments int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM mission_comments WHERE mission_id='mission'`).Scan(&comments); err != nil || comments != 0 {
+		t.Fatal("held mission received work", comments, err)
+	}
+	mustExec(t, f.db, `DELETE FROM approvals_queue WHERE id='mission-hold'`)
 	check(202, "PENDING")
 	check(202, "PENDING")
 	var delivery string

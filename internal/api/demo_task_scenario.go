@@ -32,9 +32,14 @@ func (r *Router) demoTaskReview(req *http.Request) (string, bool, error) {
 	err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(t.id,''),COALESCE(m.id,''),COALESCE(c.id,''),COALESCE(a.id,''),COALESCE(t.assignment_id,''),COALESCE(t.status,''),COALESCE(t.completion_assignment_id,''),COALESCE(t.needs_review,0)
         FROM mission_tasks t JOIN missions m ON m.id=t.mission_id JOIN crews c ON c.id=m.crew_id AND c.workspace_id=m.workspace_id JOIN agents a ON a.id=t.assigned_agent_id AND a.id=m.lead_agent_id AND a.crew_id=c.id AND a.workspace_id=m.workspace_id
         WHERE m.workspace_id=? AND c.slug='engineering' AND c.deleted_at IS NULL AND a.slug='alex' AND a.agent_role='LEAD' AND a.deleted_at IS NULL AND a.status<>'PENDING_REVIEW'
+        AND m.status IN ('PLANNING','IN_PROGRESS') AND (SELECT COUNT(*) FROM mission_tasks mt WHERE mt.mission_id=m.id)=2
         AND m.title=? AND m.description=? AND t.title='Review dispatch evidence' AND t.description=?
         AND EXISTS(SELECT 1 FROM mission_tasks d WHERE d.mission_id=m.id AND d.title='Publish dispatch handoff' AND d.description=? AND d.depends_on=json_array(t.id))`, ws, demoBoardMission, demoBoardMarker, demoBoardMarker, demoBoardMarker).Scan(&count, &task, &mission, &crew, &agent, &linked, &state, &completion, &needsReview)
 	if err != nil || count != 1 {
+		return "", false, err
+	}
+	approved, hasHold, err := autonomyGateApproved(ctx, tx, ws, mission)
+	if err != nil || hasHold && !approved {
 		return "", false, err
 	}
 	comment := "demo_review_v1_" + ws
