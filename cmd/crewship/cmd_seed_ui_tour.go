@@ -252,8 +252,8 @@ func seedTourTag(client *cli.Client, routinesPath, slug, tag string) (bool, erro
 	// The membership is confirmed by the write route itself. Older servers
 	// return only the final tags and cannot attribute an insertion to this call.
 	var after struct {
-		Tags    []string `json:"tags"`
-		Created bool     `json:"created"`
+		Tags    []string `json:"tags" yaml:"tags"`
+		Created bool     `json:"created" yaml:"created"`
 	}
 	if err := teamSeedJSON(client, "PUT", routinesPath+"/"+url.PathEscape(slug)+"/tags", map[string]any{"tags": []string{tag}}, &after); err != nil {
 		return false, err

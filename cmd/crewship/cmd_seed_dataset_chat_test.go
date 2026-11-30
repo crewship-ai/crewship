@@ -66,7 +66,7 @@ func TestSeedDatasetLiveChatSheetProof(t *testing.T) {
 
 func TestSeedDatasetLiveChatDocumentSubmission(t *testing.T) {
 	// An older run may finish after the current prompt in the same chat.
-	r := datasetDocumentResult{Type: "document", Agent: "agent", Owner: "demo", PageID: "id", Slug: "page", Run: "older-run", Revision: 1, Submission: "older-request"}
+	r := datasetDocumentResult{Type: "document", Agent: "agent", Owner: "demo", PageID: "id", Slug: "page", Run: "older-run", Revision: new(int), Submission: "older-request"}
 	if r.matchesSubmission("current-request", "demo", "agent") {
 		t.Fatal("accepted late older result")
 	}
@@ -77,6 +77,14 @@ func TestSeedDatasetLiveChatDocumentSubmission(t *testing.T) {
 	r.Submission = "current-request"
 	if !r.matchesSubmission("current-request", "demo", "agent") {
 		t.Fatal("rejected persisted receipt")
+	}
+	*r.Revision = 1
+	if r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("accepted a non-creation revision")
+	}
+	r.Revision = nil
+	if r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("accepted a receipt without a revision")
 	}
 }
 

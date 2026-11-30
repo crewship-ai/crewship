@@ -76,7 +76,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		return fmt.Errorf("could not identify the authenticated workspace owner")
 	}
 	var server struct {
-		Current string `json:"current"`
+		Current string `json:"current" yaml:"current"`
 	}
 	if err := verifyBusinessGet(client, "/api/v1/system/version", &server); err != nil || server.Current == "" {
 		return fmt.Errorf("could not verify server version")
@@ -103,6 +103,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, closeDatasetSession(actor)) }()
+	var channel string
 	steps := []datasetPhase{
 		{"users", func() (bool, error) {
 			members, err := teamSeedMembers(client, ws)
@@ -181,6 +182,9 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		{"model-access", func() (bool, error) { return seedDatasetModel(client, owner) }},
 		{"team-chat", func() (bool, error) {
 			r, err := seedTeamChatRoster(ctx, client, base, actorID)
+			if err == nil {
+				channel = r.ChannelID
+			}
 			return r.channelCreated, err
 		}},
 		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
@@ -204,7 +208,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	}}})
 	// The human-chat and memory scenarios also run on installations where
 	// a separate document editor is unavailable.
-	if err := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout()); err != nil {
+	if err := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout(), channel); err != nil {
 		return errors.Join(showcaseErr, err)
 	}
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
@@ -251,7 +255,7 @@ func runDatasetPhases(out io.Writer, phases []datasetPhase) error {
 
 func checkDatasetEnvironment(client *cli.Client) error {
 	var posture struct {
-		Environment string `json:"environment"`
+		Environment string `json:"environment" yaml:"environment"`
 	}
 	if err := verifyBusinessGet(client, "/api/v1/admin/security-posture", &posture); err != nil ||
 		(posture.Environment != "dev" && posture.Environment != "development") {
@@ -300,8 +304,8 @@ func seedDatasetProducer(client *cli.Client, ws, slug string) (datasetStepResult
 		return result, fmt.Errorf("dataset producer %s refused start (HTTP %d)", slug, resp.StatusCode)
 	}
 	var receipt struct {
-		RunID  string `json:"run_id"`
-		Status string `json:"status"`
+		RunID  string `json:"run_id" yaml:"run_id"`
+		Status string `json:"status" yaml:"status"`
 	}
 	if err := cli.ReadJSON(resp, &receipt); err != nil || receipt.RunID == "" {
 		return result, fmt.Errorf("dataset producer %s returned no run receipt", slug)
@@ -327,4 +331,17 @@ func datasetShowcaseOutcome(stats showcaseStats, err error) (bool, error) {
 		return false, fmt.Errorf("required showcase objects: %d incomplete, %d unavailable", stats.Incomplete, unavailable)
 	}
 	return stats.Created+stats.Completed > 0, nil
+}
+
+func printDatasetRows(out io.Writer, rows []datasetStepResult) {
+	for _, row := range rows {
+		fmt.Fprint(out, row.Status, " ", row.Step)
+		if row.ID != "" {
+			fmt.Fprint(out, " ", row.ID)
+		}
+		if row.Detail != "" {
+			fmt.Fprint(out, " ", row.Detail)
+		}
+		fmt.Fprintln(out)
+	}
 }

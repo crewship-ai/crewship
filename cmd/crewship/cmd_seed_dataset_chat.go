@@ -76,9 +76,9 @@ func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, r
 }
 
 type datasetSearchHit struct {
-	ID        string `json:"id"`
-	SessionID string `json:"session_id"`
-	Role      string `json:"role"`
+	ID        string `json:"id" yaml:"id"`
+	SessionID string `json:"session_id" yaml:"session_id"`
+	Role      string `json:"role" yaml:"role"`
 }
 
 func (hit datasetSearchHit) matches(chat, reply string) bool {
@@ -98,7 +98,22 @@ func reserveDatasetTurn(path string) (bool, error) {
 	return true, f.Close()
 }
 
-func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn datasetChatTurn) (datasetStepResult, error) {
+// Older clients recorded submissions locally before sending. Honor those receipts,
+// then let the server serialize new submissions across hosts.
+func claimDatasetChatSubmission(client *cli.Client, path, channel, actor, key, notice string) (bool, error) {
+	if _, err := os.Stat(path); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, errors.New("cannot inspect scenario submission")
+	}
+	claimed, err := claimDatasetTurn(client, channel, actor, key, notice)
+	if err != nil || !claimed {
+		return false, err
+	}
+	return reserveDatasetTurn(path)
+}
+
+func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel string, turn datasetChatTurn) (datasetStepResult, error) {
 	id := datasetChatID(client.GetWorkspaceID()+"/"+turn.actor, turn.agent, turn.scenario)
 	result := datasetStepResult{Step: "chat/" + turn.scenario + "/" + turn.turn, Status: "FAILED", ID: id}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -109,7 +124,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 		return result, errors.New("cannot open scenario chat")
 	}
 	var chat struct {
-		ID string `json:"id"`
+		ID string `json:"id" yaml:"id"`
 	}
 	if cli.CheckError(r) != nil || cli.ReadJSON(r, &chat) != nil || chat.ID != id {
 		return result, errors.New("server did not confirm scenario chat identity")
@@ -140,9 +155,11 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 		if err = socket.Subscribe("session:" + id); err != nil {
 			return result, errors.New("cannot subscribe to chat")
 		}
-		claimed, err := reserveDatasetTurn(filepath.Join(dir, id+"-"+turn.turn+".submitted"))
+		key := "demo-turn-" + id + "-" + turn.turn
+		notice := fmt.Sprintf("Zahajuji ukázku %s (%s).", turn.scenario, turn.turn)
+		claimed, err := claimDatasetChatSubmission(client, filepath.Join(dir, id+"-"+turn.turn+".submitted"), channel, turn.actor, key, notice)
 		if err != nil {
-			return result, errors.New("cannot persist scenario submission")
+			return result, err
 		}
 		if claimed {
 			created = true
@@ -165,7 +182,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 		}
 	}
 	var found struct {
-		Hits []datasetSearchHit `json:"hits"`
+		Hits []datasetSearchHit `json:"hits" yaml:"hits"`
 	}
 	// Search the mirror independently of the transcript. Missing indexing is
 	// recoverable and never authorizes another paid send.
@@ -189,7 +206,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 	return result, errors.New("reply persisted but absent from conversation search")
 }
 
-func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID string, out io.Writer) error {
+func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID string, out io.Writer, channel string) error {
 	crews, _, err := verifyListCrews(client)
 	if err != nil {
 		return err
@@ -217,7 +234,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	}
 	run := func(t datasetChatTurn) error {
 		t.actor = actorID
-		result, err := seedDatasetTurn(ctx, client, dir, t)
+		result, err := seedDatasetTurn(ctx, client, dir, channel, t)
 		fmt.Fprintf(out, "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
 	}
@@ -236,7 +253,14 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	sheetErr := seedDatasetSheetConversation(ctx, client, lead, actorID, dir, run)
 	askErr := seedDatasetAskConversation(ctx, client, agents["casey"], actorID, run)
 	docErr := seedDatasetDocumentConversation(client, lead, actorID, out, run)
-	return errors.Join(memoryErr, sheetErr, askErr, docErr)
+	kinds, kindsErr := datasetHistoryKinds(client, actorID, lead, agents["casey"])
+	printDatasetRows(out, kinds)
+	stopped, stopErr := seedDatasetInterruptedChat(ctx, client, actorID, lead, channel)
+	if stopErr != nil {
+		stopped.Detail = stopErr.Error()
+	}
+	printDatasetRows(out, []datasetStepResult{stopped})
+	return errors.Join(memoryErr, sheetErr, askErr, docErr, kindsErr, stopErr)
 }
 
 func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run func(datasetChatTurn) error) error {
@@ -246,7 +270,7 @@ func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run fu
 		return err
 	}
 	var memory struct {
-		Documents []seedMemoryDocument `json:"documents"`
+		Documents []seedMemoryDocument `json:"documents" yaml:"documents"`
 	}
 	if err := verifyBusinessGet(client, "/api/v1/memory/export?agent_slug=alex&crew_id="+url.QueryEscape(crew), &memory); err != nil {
 		return errors.New("cannot read agent memory")
@@ -304,23 +328,23 @@ func seedDatasetAskConversation(ctx context.Context, client *cli.Client, agent, 
 }
 
 type datasetDocumentResult struct {
-	PageID     string `json:"page_id"`
-	Slug       string `json:"page_slug"`
-	Agent      string `json:"agent_id"`
-	Owner      string `json:"on_behalf_of_user_id"`
-	Run        string `json:"run_id"`
-	Revision   int    `json:"revision"`
-	Type       string `json:"type"`
-	Submission string `json:"submission_id"`
+	PageID     string `json:"page_id" yaml:"page_id"`
+	Slug       string `json:"page_slug" yaml:"page_slug"`
+	Agent      string `json:"agent_id" yaml:"agent_id"`
+	Owner      string `json:"on_behalf_of_user_id" yaml:"on_behalf_of_user_id"`
+	Run        string `json:"run_id" yaml:"run_id"`
+	Revision   *int   `json:"revision" yaml:"revision"`
+	Type       string `json:"type" yaml:"type"`
+	Submission string `json:"submission_id" yaml:"submission_id"`
 }
 
 func (r datasetDocumentResult) matchesSubmission(submission, actor, agent string) bool {
-	return submission != "" && r.Submission == submission && r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run != "" && r.Revision > 0
+	return submission != "" && r.Submission == submission && r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run != "" && r.Revision != nil && *r.Revision == 0
 }
 
 func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, out io.Writer, run func(datasetChatTurn) error) error {
 	var status struct {
-		Enabled *bool `json:"enabled"`
+		Enabled *bool `json:"enabled" yaml:"enabled"`
 	}
 	if err := teamSeedJSON(client, "GET", "/api/v1/documents/status", nil, &status); err != nil || status.Enabled == nil {
 		return errors.New("cannot confirm Documents availability")
@@ -336,7 +360,7 @@ func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, ou
 		return err
 	}
 	var result struct {
-		Results []datasetDocumentResult `json:"results"`
+		Results []datasetDocumentResult `json:"results" yaml:"results"`
 	}
 	if err := teamSeedJSON(client, "GET", "/api/v1/chats/"+chat+"/document-results", nil, &result); err != nil {
 		return err
@@ -344,8 +368,8 @@ func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, ou
 	for _, r := range result.Results {
 		if r.matchesSubmission(submission, actor, agent) {
 			var page struct {
-				ID       string `json:"id"`
-				Document bool   `json:"has_document"`
+				ID       string `json:"id" yaml:"id"`
+				Document bool   `json:"has_document" yaml:"has_document"`
 			}
 			if err := teamSeedJSON(client, "GET", "/api/v1/pages/"+url.PathEscape(r.Slug), nil, &page); err == nil && page.ID == r.PageID && page.Document {
 				fmt.Fprintf(out, "EXISTING document/chat-result %s\n", page.ID)

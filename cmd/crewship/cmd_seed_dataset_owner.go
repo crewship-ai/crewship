@@ -55,9 +55,9 @@ func datasetOwnerSession(ctx context.Context, admin *cli.Client, dir string) (*c
 	}
 	if member == nil && pending == nil {
 		var provision struct {
-			UserID  string `json:"user_id"`
-			Created bool   `json:"created_user"`
-			Setup   string `json:"setup_url"`
+			UserID  string `json:"user_id" yaml:"user_id"`
+			Created bool   `json:"created_user" yaml:"created_user"`
+			Setup   string `json:"setup_url" yaml:"setup_url"`
 		}
 		err = teamSeedJSON(admin, "POST", "/api/v1/workspaces/"+url.PathEscape(admin.GetWorkspaceID())+"/members/provision", map[string]any{"email": email, "role": "MEMBER", "full_name": "Demo Owner", "create_only": true}, &provision)
 		if err != nil || !provision.Created || provision.UserID == "" {
@@ -119,8 +119,8 @@ func closeDatasetSession(actor *cli.Client) error {
 	defer cancel()
 	actor = actor.WithContext(ctx)
 	var rows []struct {
-		ID      string `json:"id"`
-		Current bool   `json:"is_current"`
+		ID      string `json:"id" yaml:"id"`
+		Current bool   `json:"is_current" yaml:"is_current"`
 	}
 	if err := teamSeedJSON(actor, "GET", "/api/v1/auth/sessions", nil, &rows); err != nil {
 		return err
