@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSeedDatasetOperations(t *testing.T) {
@@ -24,6 +25,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 		}{
 			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a"}]`, true, false},
 			{`[{"type":"tool_call","tool_id":"a"}]`, false, false},
+			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a","metadata":{"is_error":true}}]`, false, true},
 			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a"},{"type":"error"}]`, false, true},
 		} {
 			var transcript dispatchTranscript
@@ -51,6 +53,47 @@ func TestSeedDatasetOperations(t *testing.T) {
 			}
 		}
 	})
+	t.Run("summary recovery with terminal run", func(t *testing.T) {
+		msgs := []map[string]any{}
+		runStatus := "RUNNING"
+		reads := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/chats/chat/messages":
+				json.NewEncoder(w).Encode(map[string]any{"messages": msgs})
+			case "/api/v1/runs/final":
+				reads++
+				if reads == 2 {
+					runStatus = "COMPLETED"
+				}
+				json.NewEncoder(w).Encode(map[string]any{"id": "final", "agent_id": "agent", "status": runStatus})
+			default:
+				t.Error("unexpected request")
+				w.WriteHeader(404)
+			}
+		}))
+		defer srv.Close()
+		d := opsDataset{c: cli.NewClient(srv.URL, "fixture", ""), dir: t.TempDir()}
+		send := func(prompt string) error {
+			msgs = append(msgs, map[string]any{"role": "user", "content": prompt})
+			switch len(msgs) {
+			case 1:
+				msgs = append(msgs, map[string]any{"role": "assistant", "parts": []any{map[string]string{"type": "error"}}})
+			case 3:
+				msgs = append(msgs, map[string]any{"role": "assistant", "content": seeddata.DispatchReply, "run_id": "final"})
+			default:
+				t.Fatal("duplicate prompt")
+			}
+			return nil
+		}
+		if out, err := d.awaitDispatch(context.Background(), "chat", "agent", send, time.Millisecond); err != nil || len(out) != 3 || len(msgs) != 4 || reads != 2 {
+			t.Fatal(err, reads)
+		}
+		runStatus = "CANCELLED"
+		if _, err := d.awaitDispatch(context.Background(), "chat", "agent", send, time.Millisecond); err != errDispatchTurnFailed {
+			t.Fatal("canceled run accepted", err)
+		}
+	})
 	t.Run("notification", testDatasetNotification)
 	dir := t.TempDir()
 	grants := map[string]string{}
@@ -64,7 +107,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 	rawKeeper := `{"decision":"WARN"}`
 	verifiedBackup := false
 	queued := true
-	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply}}}
+	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply, "run_id": "run-chat"}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
@@ -102,6 +145,8 @@ func TestSeedDatasetOperations(t *testing.T) {
 				t.Error("invalid restore dry run")
 			}
 			verifiedBackup = true
+		case path == "/api/v1/runs/run-chat":
+			io.WriteString(w, `{"id":"run-chat","agent_id":"agent","status":"COMPLETED","exit_code":0}`)
 		case path == "/api/v1/agents":
 			json.NewEncoder(w).Encode([]any{map[string]string{"id": "agent", "agent_role": "LEAD", "crew_id": "crew"}})
 		case path == "/api/v1/agents/agent/chats":

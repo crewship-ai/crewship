@@ -608,9 +608,13 @@ type opsShare struct {
 type dispatchTranscript struct {
 	Messages []struct {
 		Role, Content string
+		Run           string `json:"run_id"`
 		Parts         []struct {
 			Type, Content string
 			ToolID        string `json:"tool_id"`
+			Metadata      struct {
+				IsError bool `json:"is_error"`
+			} `json:"metadata"`
 		}
 	}
 }
@@ -639,6 +643,9 @@ func (t dispatchTranscript) check() (complete bool, publicText []string, err err
 					}
 					pending[part.ToolID] = true
 				case "tool_result":
+					if part.Metadata.IsError {
+						return false, nil, errDispatchTurnFailed
+					}
 					if !pending[part.ToolID] {
 						return false, nil, errors.New("unmatched tool result in dedicated chat")
 					}
@@ -728,6 +735,13 @@ func (t dispatchTranscript) summaryState() (retry bool, complete bool, projectio
 	}
 	tail.Messages[0].Content = seeddata.DispatchPrompt
 	tail.Messages[0].Parts = nil
+	for _, m := range tail.Messages[1:] {
+		for _, part := range m.Parts {
+			if part.Type != "text" {
+				return false, false, nil, errDispatchTurnFailed
+			}
+		}
+	}
 	complete, projection, err = tail.check()
 	if complete {
 		if len(projection) != 2 {
@@ -737,6 +751,75 @@ func (t dispatchTranscript) summaryState() (retry bool, complete bool, projectio
 		projection = append([]string{"user\n" + seeddata.DispatchPrompt}, projection...)
 	}
 	return false, complete, projection, err
+}
+
+func (d opsDataset) awaitDispatch(ctx context.Context, chat, agent string, send func(string) error, interval time.Duration) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	c := d.c.WithContext(ctx)
+	first, summary := false, false
+	for {
+		var tr dispatchTranscript
+		if err := opsRequest(c, "GET", "/api/v1/chats/"+url.PathEscape(chat)+"/messages?limit=500", nil, &tr); err != nil {
+			return nil, err
+		}
+		retry, complete, projection, err := tr.summaryState()
+		if err != nil {
+			return nil, err
+		}
+		if complete {
+			m := tr.Messages[len(tr.Messages)-1]
+			if m.Role != "assistant" || m.Run == "" {
+				return nil, errors.New("dedicated reply has no verifiable run")
+			}
+			var run struct {
+				ID, Status string
+				Agent      string `json:"agent_id"`
+				Exit       *int   `json:"exit_code"`
+			}
+			if err := opsRequest(c, "GET", "/api/v1/runs/"+url.PathEscape(m.Run), nil, &run); err != nil {
+				return nil, err
+			}
+			if run.ID != m.Run || run.Agent != agent {
+				return nil, errors.New("dedicated reply run identity mismatch")
+			}
+			switch run.Status {
+			case "COMPLETED":
+				if run.Exit != nil && *run.Exit != 0 {
+					return nil, errDispatchTurnFailed
+				}
+				return projection, nil
+			case "PENDING", "QUEUED", "RUNNING":
+			default:
+				return nil, errDispatchTurnFailed
+			}
+		}
+		if len(tr.Messages) == 0 && !first && !summary {
+			first = true
+			if err := send(seeddata.DispatchPrompt); err != nil {
+				return nil, err
+			}
+		}
+		if retry && !summary {
+			summary = true
+			marker, err := os.OpenFile(filepath.Join(d.dir, "summary-"+chat), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err == nil {
+				if err = marker.Close(); err != nil {
+					return nil, err
+				}
+				if err = send(dispatchSummaryPrompt); err != nil {
+					return nil, err
+				}
+			} else if !errors.Is(err, os.ErrExist) {
+				return nil, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.New("dedicated chat has no verified reply")
+		case <-time.After(interval):
+		}
+	}
 }
 
 func (d opsDataset) share() (string, string, error) {
@@ -750,74 +833,27 @@ func (d opsDataset) share() (string, string, error) {
 	if e = opsRequest(d.c, "POST", base, map[string]string{"session_id": chat, "origin": "CLI"}, nil); e != nil {
 		return "", "", e
 	}
-	var transcript dispatchTranscript
-	read := func() error {
-		transcript = dispatchTranscript{}
-		return opsRequest(d.c, "GET", "/api/v1/chats/"+chat+"/messages?limit=500", nil, &transcript)
+	send := func(prompt string) error {
+		token, err := cli.WSTokenFromServer(d.c)
+		if err != nil {
+			return errors.New("cannot authenticate live chat")
+		}
+		socket, err := cli.NewWSClient(d.c.BaseURL, token)
+		if err != nil {
+			return errors.New("cannot connect live chat")
+		}
+		defer socket.Close()
+		if err := socket.Subscribe("session:" + chat); err != nil {
+			return errors.New("cannot subscribe to live chat")
+		}
+		if err := socket.SendMessage("agent:"+agent, chat, prompt, 1); err != nil {
+			return errors.New("cannot submit demo prompt")
+		}
+		return nil
 	}
-	if e = read(); e != nil {
-		return "", "", e
-	}
-	retry, complete, expectedText, e := transcript.summaryState()
-	if errors.Is(e, errDispatchTurnFailed) {
-		return "MISSING", "", e
-	}
+	expectedText, e := d.awaitDispatch(d.ctx, chat, agent, send, 2*time.Second)
 	if e != nil {
-		return "", "", e
-	}
-	if !complete {
-		if retry || len(transcript.Messages) == 0 {
-			token, e := cli.WSTokenFromServer(d.c)
-			if e != nil {
-				return "", "", errors.New("cannot authenticate live chat")
-			}
-			socket, e := cli.NewWSClient(d.c.BaseURL, token)
-			if e != nil {
-				return "", "", errors.New("cannot connect live chat")
-			}
-			defer socket.Close()
-			if e = socket.Subscribe("session:" + chat); e != nil {
-				return "", "", errors.New("cannot subscribe to live chat")
-			}
-			prompt := seeddata.DispatchPrompt
-			if retry {
-				marker, err := os.OpenFile(filepath.Join(d.dir, "summary-"+chat), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-				if errors.Is(err, os.ErrExist) {
-					return "MISSING", "", errors.New("summary already attempted; awaiting server transcript")
-				}
-				if err != nil {
-					return "", "", err
-				}
-				if err := marker.Close(); err != nil {
-					return "", "", err
-				}
-				prompt = dispatchSummaryPrompt
-			}
-			if e = socket.SendMessage("agent:"+agent, chat, prompt, 1); e != nil {
-				return "", "", errors.New("cannot submit demo prompt")
-			}
-		}
-		deadline := time.Now().Add(2 * time.Minute)
-		for !complete && time.Now().Before(deadline) {
-			select {
-			case <-d.ctx.Done():
-				return "", "", d.ctx.Err()
-			case <-time.After(2 * time.Second):
-			}
-			if e = read(); e != nil {
-				return "", "", e
-			}
-			_, complete, expectedText, e = transcript.summaryState()
-			if errors.Is(e, errDispatchTurnFailed) {
-				return "MISSING", "", e
-			}
-			if e != nil {
-				return "", "", e
-			}
-		}
-		if !complete {
-			return "MISSING", "", errors.New("dedicated chat has no verified reply")
-		}
+		return "MISSING", "", e
 	}
 	path := base + "/" + chat + "/shares"
 	verify := func(grant opsShare) error {
