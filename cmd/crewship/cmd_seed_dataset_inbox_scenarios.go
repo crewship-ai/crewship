@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
@@ -32,7 +33,7 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 			results = append(results, datasetStepResult{Step: key, Status: "MISSING", Detail: "Instance administrator client for the demo workspace is required"})
 			continue
 		}
-		result := seedDatasetInboxScenario(client, key)
+		result := seedDatasetInboxScenario(ctx, client, key)
 		results = append(results, result)
 	}
 	results = append(results, seedDatasetInboxProjections(workspaceClient)...)
@@ -60,9 +61,26 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 
 var demoInboxResourceID = regexp.MustCompile(`^[A-Za-z0-9_:.\-]{1,256}$`)
 
-func seedDatasetInboxScenario(client *cli.Client, key string) datasetStepResult {
+func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key string) datasetStepResult {
 	result := datasetStepResult{Step: key, Status: "FAILED"}
-	resp, err := client.Post("/api/v1/demo/scenarios", map[string]any{"key": key, "version": 1})
+	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	client = client.WithContext(waitCtx)
+	var resp *http.Response
+	var err error
+	for {
+		resp, err = client.Post("/api/v1/demo/scenarios", map[string]any{"key": key, "version": 1})
+		if err != nil || resp.StatusCode != http.StatusAccepted {
+			break
+		}
+		resp.Body.Close()
+		select {
+		case <-waitCtx.Done():
+			result.Detail = "Original scenario still pending"
+			return result
+		case <-time.After(5 * time.Second):
+		}
+	}
 	if err != nil {
 		result.Detail = "Request failed"
 		return result

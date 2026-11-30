@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -83,6 +84,8 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	var created bool
 	var scenarioErr error
 	switch input.Key {
+	case "run_needs_input":
+		id, created, scenarioErr = r.demoInputRun(req)
 	case "automation_enqueue_failed":
 		id, created, scenarioErr = r.demoAutomationFailure(inbox.WithInternalDelivery(ctx), UserFromContext(ctx).ID)
 	case "provider_login":
@@ -104,6 +107,8 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 		id, created, scenarioErr = r.requestDemoRelease(ctx, input.Key, UserFromContext(ctx).ID)
 	}
 	switch {
+	case errors.Is(scenarioErr, errDemoRunPending):
+		status = "PENDING"
 	case scenarioErr != nil:
 		status = "FAILED"
 	case id == "":
@@ -117,5 +122,10 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 		replyInternalError(w, r.logger, "audit demo scenario result", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": status, "key": input.Key, "id": id})
+	code := http.StatusOK
+	if status == "PENDING" {
+		code = http.StatusAccepted
+		w.Header().Set("Retry-After", "5")
+	}
+	writeJSON(w, code, map[string]string{"status": status, "key": input.Key, "id": id})
 }

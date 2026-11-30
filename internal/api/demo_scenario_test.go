@@ -277,3 +277,27 @@ func TestDemoProviderLogin(t *testing.T) {
 		t.Fatalf("failures=%d err=%v", failures, err)
 	}
 }
+
+func TestDemoInputRunAdmission(t *testing.T) {
+	f := newInstanceFixture(t)
+	ws := "ws-old"
+	var err error
+	f.r, err = NewRouter(f.db, "this-is-a-32-char-test-secret-pad", newTestLogger(), func(r *Router) { r.demoWorkspace = ws })
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCrewRow(t, f.db, "demo-crew", ws, "Engineering", "engineering")
+	seedAgentRow(t, f.db, "demo-lead", ws, "demo-crew", "Alex", "alex", "LEAD")
+	seedAgentRow(t, f.db, "demo-sam", ws, "demo-crew", "Sam", "sam", "AGENT")
+	f.r.issueMutationHandler.SetMentionDispatcher(&stubMentionDispatcher{})
+	for range 2 {
+		resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id="+ws, `{"key":"run_needs_input","version":1}`)
+		if resp.Code != 202 {
+			t.Fatalf("admission %d %s", resp.Code, resp.Body.String())
+		}
+	}
+	var sources int
+	if err := f.db.QueryRow(`SELECT count(*) FROM mission_comments c JOIN mission_comment_mentions d ON d.comment_id=c.id JOIN missions m ON m.id=c.mission_id WHERE c.author_id='boss' AND c.chat_origin_id IS NOT NULL AND m.owner_user_id=c.author_id AND m.delegate_agent_id='demo-sam' AND d.agent_id=m.delegate_agent_id AND d.workspace_id=?`, ws).Scan(&sources); err != nil || sources != 1 {
+		t.Fatalf("sources=%d err=%v", sources, err)
+	}
+}
