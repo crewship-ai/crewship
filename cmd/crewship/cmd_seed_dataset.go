@@ -210,23 +210,25 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	}}})
 	// The human-chat and memory scenarios also run on installations where
 	// a separate document editor is unavailable.
-	if err := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout(), channel); err != nil {
-		return errors.Join(vaultErr, showcaseErr, err)
-	}
-	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
+	liveErr := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout(), channel)
+	return finishDatasetPageProducers(pageProducerRoutineSlugs(seeddata.Pages), func(slug string) error {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {
 			if ready, _ := packRunnable(pack); !ready {
 				fmt.Fprintf(cmd.OutOrStdout(), "SKIP producer/%s missing optional integration\n", slug)
-				continue
+				return nil
 			}
 		}
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
-		if err != nil {
-			return errors.Join(vaultErr, showcaseErr, err)
-		}
+		return err
+	}, vaultErr, showcaseErr, liveErr)
+}
+
+func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {
+	for _, slug := range slugs {
+		failures = append(failures, run(slug))
 	}
-	return errors.Join(vaultErr, showcaseErr)
+	return errors.Join(failures...)
 }
 
 type datasetPhase struct {

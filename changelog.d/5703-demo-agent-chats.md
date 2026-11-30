@@ -1,0 +1,1 @@
+- **Full demo seeds now create personal agent conversations with verified memory, tool results and workbook answers.** Repeating the command reuses the stored turns.
