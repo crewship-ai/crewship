@@ -93,6 +93,7 @@ func (v *datasetVerifier) inbox() {
 		}
 		var ids, history []string
 		observed := false
+		verifiedSource := false
 		rowErr := e
 		personal := k.key == "mention" || k.key == "agent_request_result" || k.key == "reply"
 		if personal && (v.owner == "" || v.owner != v.actor) {
@@ -131,6 +132,7 @@ func (v *datasetVerifier) inbox() {
 			if !valid {
 				continue
 			}
+			verifiedSource = true
 			id := vfString(r, "id")
 			switch vfString(r, "state") {
 			case "read":
@@ -145,7 +147,7 @@ func (v *datasetVerifier) inbox() {
 				ids = append(ids, id)
 			}
 		}
-		if k.key == "mention" && observed && len(ids) == 0 && len(history) == 0 && rowErr == nil {
+		if k.key == "mention" && observed && !verifiedSource && rowErr == nil {
 			rowErr = errors.New("matching mention card has no verifiable source")
 		}
 		if len(ids) > 0 {

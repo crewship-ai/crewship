@@ -444,23 +444,27 @@ func TestSeedVerifyDatasetDenialProof(t *testing.T) {
 
 func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 	for _, tc := range []struct {
-		author   string
-		route    int
-		observed bool
-		want     string
+		author string
+		route  int
+		state  string
+		want   string
 	}{
-		{"sender", 404, false, "PREREQ"}, {"another", 404, false, "MISSING"}, {"sender", 405, false, "MISSING"}, {"sender", 404, true, "FAILED"},
+		{"sender", 404, "", "PREREQ"}, {"another", 404, "", "MISSING"}, {"sender", 405, "", "MISSING"}, {"sender", 404, "unread", "FAILED"}, {"sender", 404, "read", "MISSING"},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/v1/inbox":
 				room := "unrelated"
-				if tc.observed {
+				if tc.state != "" {
 					room = "room"
 				}
-				json.NewEncoder(w).Encode(verifyObject{"rows": []verifyObject{{"id": "card", "state": "unread", "workspace_id": covWorkspaceIDCli1, "target_user_id": "owner", "kind": "message", "source_id": "mention_" + room + "_owner", "payload": verifyObject{"subkind": "mention", "conversation_id": room}}}})
+				json.NewEncoder(w).Encode(verifyObject{"rows": []verifyObject{{"id": "card", "state": tc.state, "workspace_id": covWorkspaceIDCli1, "target_user_id": "owner", "kind": "message", "source_id": "mention_" + room + "_owner", "payload": verifyObject{"subkind": "mention", "conversation_id": room}}}})
 			case "/api/v1/inbox/card":
-				http.NotFound(w, r)
+				if tc.state == "read" {
+					json.NewEncoder(w).Encode(verifyObject{"id": "card", "state": "read", "workspace_id": covWorkspaceIDCli1, "kind": "message", "source_id": "mention_room_owner", "target_user_id": "owner", "payload": verifyObject{"conversation_id": "room", "subkind": "mention"}})
+				} else {
+					http.NotFound(w, r)
+				}
 			case "/api/v1/documents/status":
 				fmt.Fprint(w, `{"enabled":false}`)
 			case "/api/v1/approvals":
@@ -485,6 +489,9 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 		server.Close()
 		got := ""
 		for _, row := range v.rows {
+			if tc.state == "read" && row.area == "inbox.history.read" && row.status != "OK" {
+				t.Fatalf("read history: %+v", row)
+			}
 			if row.area == "inbox.mention" {
 				got = row.status
 			}
