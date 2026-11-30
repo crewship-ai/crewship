@@ -62,6 +62,8 @@ func TestSeedDatasetOperations(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/v1/chats/chat/messages":
 				json.NewEncoder(w).Encode(map[string]any{"messages": msgs})
+			case "/api/v1/agents/agent/runs":
+				json.NewEncoder(w).Encode([]any{})
 			case "/api/v1/runs/final":
 				reads++
 				if reads == 2 {
