@@ -1,0 +1,252 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/hooks"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSeedDatasetOperations(t *testing.T) {
+	t.Run("notification", testDatasetNotification)
+	dir := t.TempDir()
+	grants := map[string]string{}
+	minted, reviews := 0, 0
+	var unavailable, pinned bool
+	receiptOutput := "true"
+	identity, e := opsIdentity(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	rawKeeper := `{"decision":"WARN"}`
+	verifiedBackup := false
+	queued := true
+	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply}}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case path == "/api/v1/workspaces/ws/pipelines/"+seeddata.OpsReceiver:
+			fmt.Fprintf(w, `{"id":"pipeline","author_crew_id":"crew","status":"active","definition":%s}`, seeddata.OpsReceiptDefinition)
+		case path == "/api/v1/workspaces/ws/pipeline-webhooks" && r.Method == "GET":
+			fmt.Fprintf(w, `[{"id":"webhook","name":%q,"enabled":true,"target_pipeline_id":"pipeline","last_run_id":"run"}]`, seeddata.OpsWebhook)
+		case path == "/api/v1/workspaces/ws/pipeline-runs/run":
+			if queued {
+				queued = false
+				fmt.Fprintf(w, `{"id":"run","pipeline_slug":%q,"status":"QUEUED"}`, seeddata.OpsReceiver)
+				return
+			}
+			fmt.Fprintf(w, `{"id":"run","pipeline_slug":%q,"triggered_via":"webhook","triggered_by_id":"webhook","outcome":"SUCCEEDED","status":"completed","output":%q}`, seeddata.OpsReceiver, receiptOutput)
+		case path == "/api/v1/journal":
+			if r.URL.Query().Get("cursor") == "" {
+				io.WriteString(w, `{"entries":[],"next_cursor":"older"}`)
+			} else {
+				io.WriteString(w, `{"entries":[{"payload":{"pipeline_id":"pipeline","run_id":"older-run"}}]}`)
+			}
+		case path == "/api/v1/workspaces/ws/pipeline-runs/older-run":
+			io.WriteString(w, `{"id":"older-run","status":"completed","outcome":"SUCCEEDED","output":"true","triggered_via":"automation","triggered_by_id":"rule"}`)
+		case path == "/api/v1/admin/backups" && r.Method == "GET":
+			io.WriteString(w, `{"data":[{"path":"demo-bundle","scope":"crew","encrypted":true}]}`)
+		case path == "/api/v1/admin/backups/inspect":
+			fmt.Fprintf(w, `{"contents":{"crews":[{"id":"crew"}]},"encryption":{"recipients":[%q]}}`, identity.Recipient().String())
+		case path == "/api/v1/admin/backups/verify":
+			io.WriteString(w, `{"valid":true,"size_bytes":100,"manifest":{"contents":{"crews":[{"id":"crew"}]},"checksums":{"payload_sha256":"fixture-checksum"}}}`)
+		case path == "/api/v1/admin/backups/restore":
+			var b struct {
+				Dry      bool `json:"dry_run"`
+				Identity string
+			}
+			if json.NewDecoder(r.Body).Decode(&b) != nil || !b.Dry || b.Identity != identity.String() {
+				t.Error("invalid restore dry run")
+			}
+			verifiedBackup = true
+		case path == "/api/v1/agents":
+			json.NewEncoder(w).Encode([]any{map[string]string{"id": "agent", "agent_role": "LEAD", "crew_id": "crew"}})
+		case path == "/api/v1/agents/agent/chats":
+			io.WriteString(w, "{}")
+		case strings.HasPrefix(path, "/api/v1/chats/"):
+			json.NewEncoder(w).Encode(transcript)
+		case strings.HasSuffix(path, "/shares") && r.Method == "POST":
+			minted++
+			id := fmt.Sprintf("grant-%d", minted)
+			token := "cshr_" + id
+			grants[id] = token
+			json.NewEncoder(w).Encode(map[string]any{"share": map[string]string{"id": id}, "token": token})
+		case strings.HasPrefix(path, "/api/v1/shared-chats/"):
+			id := strings.Split(path, "/")[4]
+			if r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer cshr_"+id {
+				t.Error("public projection used workspace credentials or query")
+			}
+			if grants[id] == "" {
+				w.WriteHeader(404)
+				return
+			}
+			json.NewEncoder(w).Encode(transcript)
+		case r.Method == "DELETE":
+			delete(grants, filepath.Base(path))
+			w.WriteHeader(204)
+		case strings.HasSuffix(path, "/behavior/run"):
+			if unavailable {
+				w.WriteHeader(503)
+				io.WriteString(w, `{"error":"behavior evaluator not configured"}`)
+				return
+			}
+			var body map[string]string
+			json.NewDecoder(r.Body).Decode(&body)
+			if body["crew_id"] != "crew" {
+				t.Error("unscoped memory check")
+			}
+			reviews++
+			io.WriteString(w, `{"request_id":"kpr_test"}`)
+		case path == "/api/v1/admin/keeper/aux":
+			fmt.Fprintf(w, `{"slots":[{"slot":"behavior","overridden":%t,"model":{"value":"test"}}]}`, pinned)
+		case path == "/api/v1/admin/keeper/requests":
+			if reviews == 0 {
+				io.WriteString(w, "[]")
+			} else {
+				fmt.Fprintf(w, `[{"ollama_raw_response":%q,"id":"kpr_test","crew_id":"crew","agent_id":"agent","intent":"F4.2 behavior check on demo.dispatch_receipt_review","request_type":"behavior","decision":"WARN"}]`, rawKeeper)
+			}
+		default:
+			t.Errorf("unexpected route %s", path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	d := opsDataset{ctx: context.Background(), c: cli.NewClient(srv.URL, "owner-token", ""), ws: "ws", crew: "crew", dir: dir, root: "/api/v1/workspaces/ws"}
+	d.identity = identity
+	unavailable = true
+	for _, want := range []string{"SKIP", "MISSING"} {
+		pinned = want == "MISSING"
+		if status, _, err := d.keeper(); status != want || err == nil {
+			t.Fatalf("unavailable evaluator: got %s, want %s", status, want)
+		}
+	}
+	unavailable = false
+	if status, id, e := d.automationReceipt("EXISTING", "rule", "pipeline", boardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e != nil || status != "EXISTING" || id != "rule" {
+		t.Fatal(status, id, e)
+	}
+	if status, _, e := d.automationReceipt("EXISTING", "other-rule", "pipeline", boardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e == nil || status != "MISSING" {
+		t.Fatal("missing proof must preserve existing issue")
+	}
+
+	if status, id, e := d.backup(); e != nil || status != "EXISTING" || id != "fixture-checksum" || !verifiedBackup {
+		t.Fatalf("backup verification: %s %s %v", status, id, e)
+	}
+	for _, want := range []string{"CREATED", "EXISTING"} {
+		status, id, e := d.share()
+		if e != nil || status != want || id != "grant-2" {
+			t.Fatalf("share %s %s %v", status, id, e)
+		}
+		status, id, e = d.keeper()
+		if e != nil || status != want || id != "kpr_test" {
+			t.Fatalf("keeper %s %s %v", status, id, e)
+		}
+	}
+	if status, id, e := d.webhook(); e != nil || status != "EXISTING" || id != "webhook" {
+		t.Fatal("existing receipt", status, id, e)
+	}
+	receiptOutput = "false"
+	if _, _, e := d.webhook(); e == nil {
+		t.Fatal("unverified receipt")
+	}
+	rawKeeper = ""
+	if status, _, err := d.keeper(); status != "MISSING" || err == nil {
+		t.Fatal("audit without provider evidence")
+	}
+	if len(grants) != 1 || reviews != 1 || minted != 2 {
+		t.Fatal("seed duplicated a grant or paid check")
+	}
+	info, e := os.Stat(filepath.Join(dir, "dispatch-share.json"))
+	if e != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("share state must be private")
+	}
+}
+
+func testDatasetNotification(t *testing.T) {
+	for _, name := range []string{"SEED_NOTIFY_KIND", "SEED_NOTIFY_TARGET", "SEED_NOTIFY_SECRET"} {
+		t.Setenv(name, "")
+	}
+	if status, _, err := (opsDataset{}).notification(); status != "SKIP" || err == nil || err.Error() != "owner notification credential not provided" {
+		t.Fatal("missing owner credential must skip")
+	}
+	for _, kind := range []string{"email", "webhook", "ntfy", "telegram", "slack", "discord"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			identity, err := opsIdentity(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := "fixture-target"
+			t.Setenv("SEED_NOTIFY_KIND", kind)
+			t.Setenv("SEED_NOTIFY_TARGET", target)
+			t.Setenv("SEED_NOTIFY_SECRET", "fixture:secret")
+			var channels []map[string]any
+			tests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/hooks":
+					w.WriteHeader(503)
+					json.NewEncoder(w).Encode(map[string]string{"error": hooks.PausedMessage})
+				case r.Method == "GET":
+					json.NewEncoder(w).Encode(map[string]any{"channels": channels})
+				case r.URL.Path == "/api/v1/notification-channels":
+					var b map[string]any
+					if json.NewDecoder(r.Body).Decode(&b) != nil || b["personal"] != true {
+						t.Error("invalid channel request")
+					}
+					ch := map[string]any{"id": "channel", "scope": "user", "enabled": true, "type": b["type"], "provider": b["provider"], "to": b["to"], "url": b["url"]}
+					switch kind {
+					case "email":
+						if b["to"] != target {
+							t.Error("email target missing")
+						}
+					case "webhook":
+						if b["url"] != target || b["secret"] != "fixture:secret" {
+							t.Error("webhook settings missing")
+						}
+					default:
+						if b["type"] != "shoutrrr" || b["provider"] != kind || b["fields"] == nil {
+							t.Error("provider form missing")
+						}
+					}
+					channels = append(channels, ch)
+					json.NewEncoder(w).Encode(ch)
+				case r.URL.Path == "/api/v1/notification-channels/channel/test":
+					tests++
+					if tests == 1 {
+						http.Error(w, "fixture:secret", 502)
+						return
+					}
+					io.WriteString(w, `{"ok":true,"channel_id":"channel"}`)
+				default:
+					t.Errorf("unexpected notification route")
+					w.WriteHeader(404)
+				}
+			}))
+			defer srv.Close()
+			d := opsDataset{dir: dir, identity: identity, c: cli.NewClient(srv.URL, "fixture", "")}
+			if status, _, e := d.hook(); status != "POLICY" || e == nil {
+				t.Fatal("release pause must report policy")
+			}
+			if _, _, e := d.notification(); e == nil || strings.Contains(e.Error(), "fixture:secret") {
+				t.Fatal("delivery failure must be reported safely")
+			}
+			for range 2 {
+				if status, id, e := d.notification(); e != nil || id != "channel" || status != "EXISTING" {
+					t.Fatal(status, id, e)
+				}
+			}
+			if tests != 2 || len(channels) != 1 {
+				t.Fatal("repeated seed duplicated a channel or a successful test send")
+			}
+		})
+	}
+}

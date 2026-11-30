@@ -98,7 +98,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		return err
 	}
 	defer lock.Unlock()
-	actor, actorID, err := datasetOwnerSession(ctx, client)
+	actor, actorID, err := datasetOwnerSession(ctx, client, dir)
 	if err != nil {
 		return err
 	}
@@ -207,6 +207,8 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	rows, boardErr := seedDatasetBoard(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), rows)
 	liveErr := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout())
+	ops, opsErr := seedDatasetOps(ctx, actor, cmd.OutOrStdout())
+	printDatasetRows(cmd.OutOrStdout(), ops)
 	var producerErr error
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {
@@ -221,7 +223,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 			producerErr = errors.Join(producerErr, err)
 		}
 	}
-	return errors.Join(showcaseErr, boardErr, liveErr, producerErr)
+	return errors.Join(showcaseErr, boardErr, liveErr, opsErr, producerErr)
 }
 
 type datasetPhase struct {

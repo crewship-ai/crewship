@@ -42,7 +42,7 @@ func TestSeedDatasetLiveChatSheetProof(t *testing.T) {
 	user := map[string]any{"role": "user", "content": "read", "metadata": map[string]any{"page_context": map[string]any{"slug": "cenova-nabidka", "page_id": "page", "snapshot_at": "snapshot"}}}
 	reply := map[string]any{"role": "assistant", "id": "correct"}
 	rows := []map[string]any{user, reply}
-	for _, tc := range []struct{ answer, want string }{{"Licence Crewship Team: 2500 kusů", ""}, {"Licence Crewship Team: 25 000 kusů", ""}, {"Licence Crewship Team: -25 kusů", ""}, {"Jiný produkt: 25", ""}, {"Licence Crewship Team: 25 kusů", "correct"}} {
+	for _, tc := range []struct{ answer, want string }{{"Licence Crewship Team: 2500 kusů", ""}, {"Licence Crewship Team: 25 000 kusů", ""}, {"Licence Crewship Team: -25 kusů", ""}, {"Jiný produkt: 25", ""}, {"Licence Crewship Team: 25 kusů", "correct"}, {"Licence Crewship Team: 25 kusů.", "correct"}} {
 		reply["content"] = tc.answer
 		if _, id := datasetTurnState(rows, turn); id != tc.want {
 			t.Errorf("%s: got %q", tc.answer, id)
@@ -77,5 +77,18 @@ func TestSeedDatasetLiveChatDocumentSubmission(t *testing.T) {
 	r.Submission = "current-request"
 	if !r.matchesSubmission("current-request", "demo", "agent") {
 		t.Fatal("rejected persisted receipt")
+	}
+}
+
+func TestSeedDatasetLiveChatSheetAttachmentPreservesEditedWorkbook(t *testing.T) {
+	fixture := []byte(`{"sheets":[{"cell":25}]}`)
+	if !datasetSheetMatches([]byte(`{ "sheets": [ { "cell": 25 } ] }`), fixture) {
+		t.Fatal("same workbook refused")
+	}
+	if datasetSheetMatches([]byte(`{"sheets":[{"cell":2500}]}`), fixture) {
+		t.Fatal("edited workbook allowed")
+	}
+	if datasetSheetMatches([]byte(`{"sheets":["private"],"sheets":[{"cell":25}]}`), fixture) {
+		t.Fatal("accepted workbook with a duplicate key")
 	}
 }
