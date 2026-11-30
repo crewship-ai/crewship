@@ -426,7 +426,7 @@ func TestSeedVerifyDatasetDenialProof(t *testing.T) {
 				return
 			}
 			slug := storyFor("credential_request", "open").Slug()
-			if strings.HasSuffix(r.URL.Path, "history") {
+			if strings.Contains(r.URL.Path, storyFor("credential_request", "history").Slug()) || strings.Contains(r.URL.Path, "run-"+storyFor("credential_request", "history").Slug()) {
 				slug = storyFor("credential_request", "history").Slug()
 			}
 			if strings.Contains(r.URL.Path, "/pipelines/") {
