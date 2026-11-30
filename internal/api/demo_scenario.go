@@ -126,10 +126,10 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 		replyInternalError(w, r.logger, "audit demo scenario result", err)
 		return
 	}
-	code := http.StatusOK
 	if status == "PENDING" {
-		code = http.StatusAccepted
 		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": status, "key": input.Key, "started": created})
+		return
 	}
-	writeJSON(w, code, map[string]string{"status": status, "key": input.Key, "id": id})
+	writeJSON(w, http.StatusOK, map[string]string{"status": status, "key": input.Key, "id": id})
 }

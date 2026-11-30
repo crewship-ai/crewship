@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -14,6 +15,7 @@ import (
 
 func TestSeedDatasetInboxScenarios(t *testing.T) {
 	for _, absent := range []bool{false, true} {
+		var inputCalls atomic.Int32
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if absent {
 				http.NotFound(w, r)
@@ -45,6 +47,13 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 			}
 			status, id := "CREATED", "id-1"
 			switch input.Key {
+			case "run_needs_input":
+				if inputCalls.Add(1) == 1 {
+					w.WriteHeader(202)
+					fmt.Fprint(w, `{"key":"run_needs_input","status":"PENDING","started":true}`)
+					return
+				}
+				status = "EXISTING"
 			case "custom":
 				status = "EXISTING"
 			case "digest":

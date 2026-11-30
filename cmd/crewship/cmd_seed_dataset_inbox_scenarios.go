@@ -66,6 +66,7 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	client = client.WithContext(waitCtx)
+	started := false
 	var resp *http.Response
 	var err error
 	for {
@@ -73,7 +74,15 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 		if err != nil || resp.StatusCode != http.StatusAccepted {
 			break
 		}
-		resp.Body.Close()
+		var pending struct {
+			Key, Status string
+			Started     bool
+		}
+		if err := cli.ReadJSON(resp, &pending); err != nil || pending.Key != key || pending.Status != "PENDING" {
+			result.Detail = "Invalid pending receipt"
+			return result
+		}
+		started = started || pending.Started
 		select {
 		case <-waitCtx.Done():
 			result.Detail = "Original scenario still pending"
@@ -111,6 +120,9 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 		return result
 	}
 	result.Status = body.Status
+	if result.Status == "EXISTING" && started {
+		result.Status = "CREATED"
+	}
 	return result
 }
 
