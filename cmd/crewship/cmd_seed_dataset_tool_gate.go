@@ -15,8 +15,10 @@ import (
 
 const gateExpiryPolicy = "approval gates expire after 60 min (product default)"
 
+var refreshExpiredGate bool
+
 func init() {
-	seedCmd.Flags().Bool("refresh-expired-gate", false, "With the full dataset, request one new whole-run approval after the demo approval expires")
+	seedCmd.Flags().BoolVar(&refreshExpiredGate, "refresh-expired-gate", false, "With the full dataset, request one new whole-run approval after the demo approval expires")
 }
 
 func datasetGateChatID(workspace, agent, copy string) string {
@@ -85,11 +87,7 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 	if identity.ID != agent || identity.Description != producerMarker || identity.Crew != crew || identity.Slug != agentSlug {
 		return r, errors.New("gate agent differs from catalog")
 	}
-	refresh, err := seedCmd.Flags().GetBool("refresh-expired-gate")
-	if err != nil {
-		return r, err
-	}
-	return p.gateGenerations(ctx, agent, crew, copy, refresh)
+	return p.gateGenerations(ctx, agent, crew, copy, refreshExpiredGate)
 }
 
 func (p inboxProducer) gateGenerations(ctx context.Context, agent, crew, copy string, refresh bool) (datasetStepResult, error) {
