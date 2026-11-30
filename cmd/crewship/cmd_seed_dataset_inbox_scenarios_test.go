@@ -117,7 +117,7 @@ func TestSeedDatasetInboxProjectionsRequireExactSources(t *testing.T) {
 				case "/api/v1/documents/status":
 					fmt.Fprint(w, `{"enabled":true}`)
 				case "/api/v1/chats/chat/document-results":
-					fmt.Fprintf(w, `{"results":[{"page_id":"page","submission_id":%q,"agent_id":"agent","on_behalf_of_user_id":"user","run_id":"run","revision":1,"type":"document"}]}`, tc.submission)
+					fmt.Fprintf(w, `{"results":[{"page_id":"page","submission_id":%q,"agent_id":"agent","on_behalf_of_user_id":"user","run_id":"run","revision":0,"type":"document"}]}`, tc.submission)
 				case "/api/v1/inbox":
 					fmt.Fprintf(w, `{"rows":[{"id":"mention","workspace_id":%q,"kind":"message","source_id":%q,"target_user_id":"user","payload":{"subkind":"mention","conversation_id":%q}},{"id":"result","workspace_id":%q,"kind":"message","source_id":%q,"target_user_id":"user","payload":{"subkind":"agent_request_result","page_id":%q}}]}`, covWorkspaceIDCli1, "mention_"+tc.conversation+"_user", tc.conversation, covWorkspaceIDCli1, "document-result:"+tc.page, tc.page)
 				case "/api/v1/pages/@page":

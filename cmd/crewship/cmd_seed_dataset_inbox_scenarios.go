@@ -330,7 +330,7 @@ func confirmInboxDocument(client *cli.Client, s datasetInboxSources) (bool, erro
 			Owner      string `json:"on_behalf_of_user_id"`
 			Agent      string `json:"agent_id"`
 			Run        string `json:"run_id"`
-			Revision   int
+			Revision   *int
 			Type       string
 		}
 	}
@@ -338,7 +338,7 @@ func confirmInboxDocument(client *cli.Client, s datasetInboxSources) (bool, erro
 		return false, err
 	}
 	for _, r := range page.Results {
-		if r.Type == "document" && r.Submission == s.SubmissionID && r.Page == s.DocumentPageID && r.Owner == s.RecipientID && r.Agent == s.AgentID && r.Run != "" && r.Revision > 0 {
+		if r.Type == "document" && r.Submission == s.SubmissionID && r.Page == s.DocumentPageID && r.Owner == s.RecipientID && r.Agent == s.AgentID && r.Run != "" && r.Revision != nil && *r.Revision == 0 {
 			return true, nil
 		}
 	}
