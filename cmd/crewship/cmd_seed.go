@@ -47,6 +47,7 @@ All data is created through the REST API, ensuring business logic
 }
 
 func init() {
+	seedCmd.Flags().Bool("operator-attests-demo-scenarios", false, "Confirm that demo scenarios are enabled on the server for this exact workspace")
 	seedCmd.Flags().String("dataset", "", "Seed the full demo dataset in an explicit development workspace")
 	seedCmd.Flags().Bool("offline-demo", false, "Create UI/control-plane fixtures without provider credentials or automatic model execution")
 	seedCmd.Flags().Bool("nuke", false, "Delete all workspace contents before seeding")

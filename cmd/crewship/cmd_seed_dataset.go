@@ -29,6 +29,9 @@ type datasetStepResult struct {
 func checkDatasetFlags(cmd *cobra.Command, server *url.URL) error {
 	name, _ := cmd.Flags().GetString("dataset")
 	if name == "" && !cmd.Flags().Changed("dataset") {
+		if attested, _ := cmd.Flags().GetBool("operator-attests-demo-scenarios"); attested {
+			return fmt.Errorf("--operator-attests-demo-scenarios requires --dataset full")
+		}
 		return nil
 	}
 	if name != "full" {
@@ -104,6 +107,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	}
 	defer func() { runErr = errors.Join(runErr, closeDatasetSession(actor)) }()
 	var sources datasetInboxSources
+	sources.ScenariosEnabled, _ = cmd.Flags().GetBool("operator-attests-demo-scenarios")
 	steps := []datasetPhase{
 		{"users", func() (bool, error) {
 			members, err := teamSeedMembers(client, ws)
@@ -185,6 +189,9 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 			if err == nil {
 				sources.ConversationID = r.ChannelID
 				sources.RecipientID = actorID
+				if len(r.People) > 0 {
+					sources.MentionAuthorID = r.People[0].UserID
+				}
 			}
 			return r.channelCreated, err
 		}},
@@ -212,13 +219,21 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	// The human-chat and memory scenarios also run on installations where
 	// a separate document editor is unavailable.
 	rows, boardErr := seedDatasetBoard(ctx, actor, cmd.OutOrStdout())
-	printDatasetRows(cmd.OutOrStdout(), rows)
 	liveErr := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout(), &sources)
 	ops, opsErr := seedDatasetOps(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), ops)
 	producers, producerInboxErr := seedDatasetInboxProducers(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), producers)
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
+	if sources.ScenariosEnabled && errors.Is(boardErr, errBoardScenarioUnavailable) && datasetScenarioRouteUnavailable(inbox) {
+		for i := range rows {
+			if rows[i].Step == "board.inbox-review" && rows[i].Status == "MISSING" {
+				rows[i].Status, rows[i].Detail = "PREREQ", datasetScenarioPrerequisite
+				boardErr = nil
+			}
+		}
+	}
+	printDatasetRows(cmd.OutOrStdout(), rows)
 	printDatasetRows(cmd.OutOrStdout(), inbox)
 	return finishDatasetPageProducers(pageProducerRoutineSlugs(seeddata.Pages), func(slug string) error {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {

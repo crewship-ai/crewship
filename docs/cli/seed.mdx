@@ -47,6 +47,8 @@ the next invocation. Each phase reports CREATED, EXISTING, FAILED or SKIP.
 Full requires an existing authenticated workspace and refuses
 `--nuke` and `--offline-demo`.
 
+When an operator has verified that the running development server enables demo scenarios for the selected workspace, add `--operator-attests-demo-scenarios`. If every fixed scenario returns HTTP 404, the report identifies a server release prerequisite. Without this attestation, those missing scenarios count as failures.
+
 ### Optional accounts in the full dataset
 
 Supply development account credentials through the process environment. Store the source values in a secret manager or in an owner-managed file with mode `0600` outside the checkout. Keep the private seed state directory between runs so the CLI can recognize credentials it created and refresh a rotated token.

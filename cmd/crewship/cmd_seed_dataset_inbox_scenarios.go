@@ -7,25 +7,30 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 type datasetInboxSources struct {
+	ScenariosEnabled                                      bool
+	MentionAuthorID                                       string
 	ConversationID, RecipientID                           string
 	DocumentPageID, DocumentChatID, SubmissionID, AgentID string
 }
+
+var datasetInboxScenarioKeys = []string{"run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "custom_history", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "digest", "automation_enqueue_failed", "backup_incident", "provider_login", "system_notice"}
 
 func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceClient *cli.Client, out io.Writer, evidence ...datasetInboxSources) ([]datasetStepResult, error) {
 	workspaceClient = workspaceClient.WithContext(ctx)
 	if instanceClient != nil {
 		instanceClient = instanceClient.WithContext(ctx)
 	}
-	keys := []string{"run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "custom_history", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "digest", "automation_enqueue_failed", "backup_incident", "provider_login", "system_notice"}
+
 	var results []datasetStepResult
 
-	for _, key := range keys {
+	for _, key := range datasetInboxScenarioKeys {
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
@@ -45,7 +50,16 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 	if len(evidence) == 1 {
 		sources = evidence[0]
 	}
-	results = append(results, seedDatasetInboxProjections(workspaceClient, sources)...)
+	projections := seedDatasetInboxProjections(workspaceClient, sources)
+	if sources.ScenariosEnabled && datasetScenarioRouteUnavailable(results) {
+		for i := range results {
+			results[i].Status, results[i].Detail = "PREREQ", datasetScenarioPrerequisite
+		}
+		if projections[0].Status == "MISSING" && datasetMentionSourceExists(workspaceClient, sources) {
+			projections[0].Status, projections[0].Detail = "PREREQ", "needs server change (PR #5707)"
+		}
+	}
+	results = append(results, projections...)
 	for _, key := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
 		results = append(results, datasetStepResult{Step: key, Status: "PLANNED"})
 	}
@@ -69,6 +83,80 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 		return results, fmt.Errorf("%d required demo inbox scenarios incomplete", incomplete)
 	}
 	return results, nil
+}
+
+const datasetScenarioPrerequisite = "HTTP 404: server scenarios not in this release (PR #5707); operator attested configuration"
+
+// A single missing resource cannot establish that the scenario route is absent.
+func datasetScenarioRouteUnavailable(rows []datasetStepResult) bool {
+	if len(rows) < len(datasetInboxScenarioKeys) {
+		return false
+	}
+	for i, key := range datasetInboxScenarioKeys {
+		r := rows[i]
+		if r.Step != key {
+			return false
+		}
+		if !(r.Status == "MISSING" && r.Detail == "HTTP 404" || r.Status == "PREREQ" && r.Detail == datasetScenarioPrerequisite) {
+			return false
+		}
+	}
+	return true
+}
+
+func datasetMentionSourceExists(c *cli.Client, sources datasetInboxSources) bool {
+	if sources.ConversationID == "" || sources.RecipientID == "" || sources.MentionAuthorID == "" || sources.MentionAuthorID == sources.RecipientID {
+		return false
+	}
+	members, err := teamSeedMembers(c, c.GetWorkspaceID())
+	if err != nil {
+		return false
+	}
+	email := ""
+	for _, m := range members {
+		if m.UserID == sources.RecipientID && m.Role == "OWNER" {
+			email = m.email()
+			break
+		}
+	}
+	if email == "" {
+		return false
+	}
+	path := "/api/v1/conversations/" + url.PathEscape(sources.ConversationID) + "/messages?limit=100"
+	before := 0
+	for {
+		var page struct {
+			More     bool `json:"has_more" yaml:"has_more"`
+			Messages []struct {
+				ID, Content  string
+				Sequence     int
+				Conversation string `json:"conversation_id" yaml:"conversation_id"`
+				Author       string `json:"author_user_id" yaml:"author_user_id"`
+				Client       string `json:"client_id" yaml:"client_id"`
+			}
+		}
+		query := path
+		if before > 0 {
+			query += fmt.Sprintf("&before_sequence=%d", before)
+		}
+		if teamSeedJSON(c, "GET", query, nil, &page) != nil {
+			return false
+		}
+		oldest := before
+		for _, m := range page.Messages {
+			fields := strings.Fields(m.Content)
+			if m.ID != "" && m.Conversation == sources.ConversationID && m.Client == "team-chat-demo-mention-"+sources.RecipientID && m.Author == sources.MentionAuthorID && len(fields) > 0 && strings.EqualFold(fields[0], "@"+email) {
+				return true
+			}
+			if m.Sequence > 0 && (oldest == 0 || m.Sequence < oldest) {
+				oldest = m.Sequence
+			}
+		}
+		if !page.More || oldest == before {
+			return false
+		}
+		before = oldest
+	}
 }
 
 var demoInboxResourceID = regexp.MustCompile(`^[A-Za-z0-9_:.\-]{1,256}$`)

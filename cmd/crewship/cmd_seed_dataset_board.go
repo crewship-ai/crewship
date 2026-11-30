@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,7 +114,11 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 	defer func() {
 		if err != nil {
 			results = append(results, datasetStepResult{Step: step, Status: failureStatus, Detail: detail})
-			err = fmt.Errorf("%s: %s", step, detail)
+			if errors.Is(err, errBoardScenarioUnavailable) {
+				err = fmt.Errorf("%s: %w", step, errBoardScenarioUnavailable)
+			} else {
+				err = fmt.Errorf("%s: %s", step, detail)
+			}
 		}
 	}()
 	crew, err := resolveCrewID(c, seeddata.BoardCrew)
@@ -217,6 +222,8 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 	return append(results, datasetStepResult{Step: step, Status: status, ID: review.ID}), nil
 }
 
+var errBoardScenarioUnavailable = errors.New("issue_task_review scenario unavailable")
+
 func boardReviewScenario(ctx context.Context, client *cli.Client) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
@@ -228,7 +235,7 @@ func boardReviewScenario(ctx context.Context, client *cli.Client) (string, error
 		}
 		if r.StatusCode == http.StatusNotFound {
 			r.Body.Close()
-			return "MISSING", fmt.Errorf("issue_task_review scenario unavailable")
+			return "MISSING", errBoardScenarioUnavailable
 		}
 		if err := cli.CheckError(r); err != nil {
 			return "", fmt.Errorf("task review scenario returned HTTP %d", r.StatusCode)

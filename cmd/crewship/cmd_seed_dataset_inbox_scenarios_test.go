@@ -137,3 +137,52 @@ func TestSeedDatasetInboxProjectionsRequireExactSources(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedDatasetAttestedRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		attested, partial, realMention bool
+		expected, mention              string
+	}{
+		{"unattested", false, false, true, "MISSING", "MISSING"},
+		{"attested", true, false, true, "PREREQ", "PREREQ"},
+		{"wrong source", true, false, false, "PREREQ", "MISSING"},
+		{"partial route", true, true, true, "MISSING", "MISSING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/demo/scenarios":
+					var in struct{ Key string }
+					_ = json.NewDecoder(r.Body).Decode(&in)
+					if tc.partial && in.Key == "digest" {
+						w.WriteHeader(403)
+						return
+					}
+					http.NotFound(w, r)
+				case "/api/v1/documents/status":
+					fmt.Fprint(w, `{"enabled":false}`)
+				case "/api/v1/inbox":
+					fmt.Fprint(w, `{"rows":[]}`)
+				case "/api/v1/workspaces/" + covWorkspaceIDCli1 + "/members":
+					fmt.Fprint(w, `[{"user_id":"owner","role":"OWNER","email":"owner@example.com"}]`)
+				case "/api/v1/conversations/room/messages":
+					author := "member"
+					if !tc.realMention {
+						author = "owner"
+					}
+					fmt.Fprintf(w, `{"messages":[{"id":"m","client_id":"team-chat-demo-mention-owner","author_user_id":%q,"conversation_id":"room","content":"@owner@example.com hello"}]}`, author)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer api.Close()
+			c := cli.NewClient(api.URL, "token", covWorkspaceIDCli1)
+			rows, err := seedDatasetInboxScenarios(t.Context(), c, c, &bytes.Buffer{}, datasetInboxSources{ScenariosEnabled: tc.attested, ConversationID: "room", RecipientID: "owner", MentionAuthorID: "member"})
+			if rows[0].Status != tc.expected || rows[len(datasetInboxScenarioKeys)].Status != tc.mention || (err == nil) != (tc.name == "attested") {
+				t.Fatalf("rows=%+v err=%v", rows, err)
+			}
+		})
+	}
+}
