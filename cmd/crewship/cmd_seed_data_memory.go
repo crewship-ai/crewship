@@ -119,7 +119,7 @@ func seedAgentMemoryCount(ctx context.Context, client *cli.Client, crewIDs map[s
 			continue
 		}
 		if full {
-			month, err = datasetMemoryDay(client, a)
+			month, err = datasetMemoryDay(client, a, "")
 			if err != nil {
 				return fmt.Errorf("inspect agent %s daily memory: %w", a.Slug, err)
 			}
@@ -128,6 +128,12 @@ func seedAgentMemoryCount(ctx context.Context, client *cli.Client, crewIDs map[s
 		count, err := initialize(a.CrewID, a.Slug, docs)
 		if err != nil {
 			return fmt.Errorf("initialize agent %s memory: %w", a.Slug, err)
+		}
+		if full {
+			// Create-if-absent preserves a racing writer's content as well.
+			if _, err := datasetMemoryDay(client, a, month); err != nil {
+				return fmt.Errorf("verify agent %s daily memory: %w", a.Slug, err)
+			}
 		}
 		wrote += count
 	}
@@ -139,7 +145,7 @@ func seedAgentMemoryCount(ctx context.Context, client *cli.Client, crewIDs map[s
 }
 
 // Adopt the original dated fixture when upgrading an existing dataset.
-func datasetMemoryDay(client *cli.Client, a memorySeedAgent) (string, error) {
+func datasetMemoryDay(client *cli.Client, a memorySeedAgent, required string) (string, error) {
 	var export struct {
 		Documents []seedMemoryDocument `json:"documents" yaml:"documents"`
 	}
@@ -150,13 +156,22 @@ func datasetMemoryDay(client *cli.Client, a memorySeedAgent) (string, error) {
 	if export.Documents == nil {
 		return "", fmt.Errorf("missing memory documents")
 	}
+	occupied := map[string]bool{}
 	for _, d := range export.Documents {
+		occupied[d.Path] = true
 		day := strings.TrimSuffix(strings.TrimPrefix(d.Path, "daily/"), ".md")
-		if _, err := time.Parse(time.DateOnly, day); err == nil && d.Path == "daily/"+day+".md" && d.Body == demoDailyMD(day, a.Slug) {
+		if _, err := time.Parse(time.DateOnly, day); err == nil && (required == "" || day == required) && d.Path == "daily/"+day+".md" && d.Body == demoDailyMD(day, a.Slug) {
 			return day, nil
 		}
 	}
-	return "2026-10-30", nil
+	if required != "" {
+		return "", fmt.Errorf("daily fixture missing or changed")
+	}
+	day := time.Date(2026, time.October, 30, 0, 0, 0, 0, time.UTC)
+	for occupied["daily/"+day.Format(time.DateOnly)+".md"] {
+		day = day.AddDate(0, 0, -1)
+	}
+	return day.Format(time.DateOnly), nil
 }
 
 func demoAgentMD(agentSlug, crewSlug string) string {

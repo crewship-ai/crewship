@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -173,15 +172,18 @@ func TestSeedMemoryDoesNotDependOnClientHome(t *testing.T) {
 }
 
 func TestSeedDatasetMemoryReplay(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+	for _, fixture := range []string{"new", "legacy", "occupied"} {
+		t.Run(fixture, func(t *testing.T) {
 			stub := clitest.NewStubServer()
 			defer stub.Close()
 			stub.OnGet("/api/v1/agents", clitest.JSONResponse(200, []memorySeedAgent{
 				{"alex", "engineering-id"}, {"hired", "engineering-id"}, {"alex", "ops-id"},
 			}))
 			files := map[string]map[string]string{}
-			if legacy {
+			if fixture == "occupied" {
+				files["alex"] = map[string]string{"daily/2026-10-30.md": "original user note"}
+			}
+			if fixture == "legacy" {
 				files["alex"] = map[string]string{"daily/2025-12-12.md": demoDailyMD("2025-12-12", "alex")}
 			}
 			stub.OnGet("/api/v1/memory/export", func(r *http.Request, _ []byte) (int, []byte, string) {
@@ -231,7 +233,14 @@ func TestSeedDatasetMemoryReplay(t *testing.T) {
 				if err := seedAgentMemoryCount(context.Background(), client, map[string]string{"engineering": "engineering-id", "ops": "ops-id"}, true, day, &wrote); err != nil {
 					t.Fatal(err)
 				}
-				if len(files["alex"]) != 4 || (i == 1 && wrote != 0) {
+				wantFiles := 4
+				if fixture == "occupied" {
+					wantFiles++
+					if files["alex"]["daily/2026-10-30.md"] != "original user note" || files["alex"]["daily/2026-10-29.md"] != demoDailyMD("2026-10-29", "alex") {
+						t.Fatal("expected original and demo journals on distinct dates")
+					}
+				}
+				if len(files["alex"]) != wantFiles || (i == 1 && wrote != 0) {
 					t.Fatalf("pass %d: wrote %d, alex has %d files", i, wrote, len(files["alex"]))
 				}
 			}
