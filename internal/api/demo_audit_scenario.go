@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
@@ -23,8 +24,8 @@ func (r *Router) verifyDemoJournal(ctx context.Context, owner string) (string, b
 		return "", false, err
 	}
 	defer tx.Rollback()
-	ok, err := isolatedDemoAdmin(ctx, tx, ws, owner)
-	if err != nil || !ok {
+	recipient, err := isolatedDemoAdmin(ctx, tx, ws, owner)
+	if err != nil || recipient == "" {
 		return "", false, err
 	}
 	var receipt string
@@ -51,43 +52,53 @@ func (r *Router) verifyDemoJournal(ctx context.Context, owner string) (string, b
 		return "", false, err
 	}
 	alerter := auditChainAlerter{db: r.db, logger: r.logger}
-	source := "audit_verified:" + receipt + ":" + owner
-	item := inbox.Item{Kind: inbox.KindMessage, WorkspaceID: ws, SourceID: source, TargetUserID: owner, Title: "Workspace audit journal verified", BodyMD: "The journal passed its integrity check. Open the instance audit history to see the verification record.", SenderType: "system", SenderName: "Audit", Payload: map[string]any{"subkind": "audit_verification", "verification_id": receipt, "view_url": "/admin?tab=audit"}}
-	if err := alerter.deliver(inbox.WithInternalDelivery(ctx), owner, receipt, item); err != nil {
+	source := "audit_verified:" + receipt + ":" + recipient
+	item := inbox.Item{Kind: inbox.KindMessage, WorkspaceID: ws, SourceID: source, TargetUserID: recipient, Title: "Workspace audit journal verified", BodyMD: "The journal passed its integrity check. Open the instance audit history to see the verification record.", SenderType: "system", SenderName: "Audit", Payload: map[string]any{"subkind": "audit_verification", "verification_id": receipt, "view_url": "/admin?tab=audit"}}
+	if err := alerter.deliver(inbox.WithInternalDelivery(ctx), recipient, receipt, item); err != nil {
 		return "", false, err
 	}
 	var id string
-	err = r.db.QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE workspace_id=? AND kind='message' AND target_user_id=? AND source_id=?`, ws, owner, source).Scan(&id)
+	err = r.db.QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE workspace_id=? AND kind='message' AND target_user_id=? AND source_id=?`, ws, recipient, source).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	return id, created, err
 }
 
-// The receipt is personal, and the scenario is unavailable when another
-// workspace, another instance admin, or any enabled delivery channel exists.
-func isolatedDemoAdmin(ctx context.Context, tx *sql.Tx, workspace, owner string) (bool, error) {
+// Only the calling owner and the demo owner may administer this installation.
+// Validate the demo user's current instance authority and workspace ownership
+// before returning the single personal recipient for local delivery.
+func isolatedDemoAdmin(ctx context.Context, tx *sql.Tx, workspace, owner string) (string, error) {
 	var isolated bool
 	if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM workspaces WHERE id<>? AND deleted_at IS NULL) AND NOT EXISTS(SELECT 1 FROM notification_channels WHERE enabled=1 AND deleted_at IS NULL) AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='OWNER')`, workspace, workspace, owner).Scan(&isolated); err != nil || !isolated {
-		return false, err
+		return "", err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,email,COALESCE(instance_role,'') FROM users WHERE suspended_at IS NULL`)
+	rows, err := tx.QueryContext(ctx, `SELECT u.id,u.email,COALESCE(u.instance_role,''),COALESCE(m.role,'') FROM users u LEFT JOIN workspace_members m ON m.user_id=u.id AND m.workspace_id=? WHERE u.suspended_at IS NULL`, workspace)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer rows.Close()
-	found := false
+	var recipient string
+	foundOwner := false
 	for rows.Next() {
-		var id, email, role string
-		if err := rows.Scan(&id, &email, &role); err != nil {
-			return false, err
+		var id, email, instanceRole, workspaceRole string
+		if err := rows.Scan(&id, &email, &instanceRole, &workspaceRole); err != nil {
+			return "", err
 		}
-		if instanceAdminSourceFor(email, role, false) != "" {
-			if id != owner {
-				return false, nil
-			}
-			found = true
+		if instanceAdminSourceFor(email, instanceRole, false) == "" {
+			continue
+		}
+		if strings.EqualFold(email, "demo@crewship.ai") && workspaceRole == "OWNER" {
+			recipient = id
+		} else if id != owner {
+			return "", nil
+		}
+		if id == owner {
+			foundOwner = true
 		}
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil || !foundOwner {
+		return "", err
+	}
+	return recipient, nil
 }

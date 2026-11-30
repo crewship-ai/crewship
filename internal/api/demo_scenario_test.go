@@ -183,6 +183,8 @@ func TestDemoSchedules(t *testing.T) {
 
 func TestDemoSystemNotice(t *testing.T) {
 	f := newInstanceFixture(t)
+	seedInstanceUser(t, f.db, "demo-admin", "demo@crewship.ai", "ws-old", "OWNER")
+	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='demo-admin'`)
 	var err error
 	f.r, err = NewRouter(f.db, "this-is-a-32-char-test-secret-pad", newTestLogger(), func(r *Router) { r.demoWorkspace = "ws-old" })
 	if err != nil {
@@ -210,7 +212,7 @@ func TestDemoSystemNotice(t *testing.T) {
 		t.Fatal("missing stable verification receipt")
 	}
 	var evidence int
-	if err := f.db.QueryRow(`SELECT count(*) FROM inbox_items i JOIN instance_audit_logs a ON a.id=json_extract(i.payload_json,'$.verification_id') WHERE i.id=? AND i.target_user_id=a.user_id AND a.target_workspace_id=i.workspace_id AND json_extract(a.metadata,'$.verified_entries')>0`, first).Scan(&evidence); err != nil || evidence != 1 {
+	if err := f.db.QueryRow(`SELECT count(*) FROM inbox_items i JOIN instance_audit_logs a ON a.id=json_extract(i.payload_json,'$.verification_id') WHERE i.id=? AND i.target_user_id='demo-admin' AND a.user_id='boss' AND a.target_workspace_id=i.workspace_id AND json_extract(a.metadata,'$.verified_entries')>0`, first).Scan(&evidence); err != nil || evidence != 1 {
 		t.Fatalf("evidence %d, %v", evidence, err)
 	}
 }
@@ -255,6 +257,8 @@ func TestDemoAutomationFailure(t *testing.T) {
 
 func TestDemoProviderLogin(t *testing.T) {
 	f := newInstanceFixture(t)
+	seedInstanceUser(t, f.db, "demo-admin", "demo@crewship.ai", "ws-old", "OWNER")
+	mustExec(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id='demo-admin'`)
 	f.r.demoWorkspace = "ws-old"
 	ctx := t.Context()
 	if id, _, err := f.r.demoExpiredLogin(ctx, "boss"); err != nil || id != "" {
@@ -269,7 +273,7 @@ func TestDemoProviderLogin(t *testing.T) {
 		t.Fatalf("replay: %q %t %v", id, created, err)
 	}
 	var failures int
-	if err := f.db.QueryRow(`SELECT p.failures FROM provider_login_refresh p JOIN inbox_items i ON i.id=? AND json_extract(i.payload_json,'$.credential_id')=p.credential_id WHERE p.status='needs_relogin' AND i.target_role='ADMIN'`, first).Scan(&failures); err != nil || failures != 1 {
+	if err := f.db.QueryRow(`SELECT p.failures FROM provider_login_refresh p JOIN inbox_items i ON i.id=? AND json_extract(i.payload_json,'$.credential_id')=p.credential_id WHERE p.status='needs_relogin' AND i.target_user_id='demo-admin' AND i.target_role IS NULL`, first).Scan(&failures); err != nil || failures != 1 {
 		t.Fatalf("failures=%d err=%v", failures, err)
 	}
 }

@@ -23,13 +23,13 @@ func (r *Router) demoExpiredLogin(ctx context.Context, owner string) (string, bo
 		return "", false, err
 	}
 	defer tx.Rollback()
-	isolated, err := isolatedDemoAdmin(ctx, tx, ws, owner)
-	if err != nil || !isolated {
+	recipient, err := isolatedDemoAdmin(ctx, tx, ws, owner)
+	if err != nil || recipient == "" {
 		return "", false, err
 	}
 	source := "provider-login-relogin:" + id
 	var card string
-	err = tx.QueryRowContext(ctx, `SELECT i.id FROM inbox_items i JOIN credentials c ON c.workspace_id=i.workspace_id AND c.id=json_extract(i.payload_json,'$.credential_id') AND c.deleted_at IS NULL WHERE i.workspace_id=? AND i.source_id=? AND c.id=? AND i.target_role='ADMIN'`, ws, source, id).Scan(&card)
+	err = tx.QueryRowContext(ctx, `SELECT i.id FROM inbox_items i JOIN credentials c ON c.workspace_id=i.workspace_id AND c.id=json_extract(i.payload_json,'$.credential_id') AND c.deleted_at IS NULL WHERE i.workspace_id=? AND i.source_id=? AND c.id=? AND i.target_user_id=? AND i.target_role IS NULL`, ws, source, id, recipient).Scan(&card)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return card, false, err
 	}
@@ -61,7 +61,7 @@ func (r *Router) demoExpiredLogin(ctx context.Context, owner string) (string, bo
 		return "", false, errors.New("empty grant was not rejected locally")
 	}
 	refresher := ProviderLoginRefresher{db: r.db, logger: r.logger}
-	refresher.recordFailure(inbox.WithInternalDelivery(ctx), id, ws, name, "", denial, time.Now().UTC())
+	refresher.recordFailureForRecipient(inbox.WithInternalDelivery(ctx), id, ws, name, "", denial, time.Now().UTC(), recipient)
 	err = r.db.QueryRowContext(ctx, `SELECT i.id FROM inbox_items i JOIN provider_login_refresh p ON p.credential_id=json_extract(i.payload_json,'$.credential_id') WHERE i.workspace_id=? AND i.source_id=? AND p.credential_id=? AND p.status='needs_relogin'`, ws, source, id).Scan(&card)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil

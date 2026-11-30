@@ -477,6 +477,10 @@ func (r *ProviderLoginRefresher) storeRotated(ctx context.Context, credID, expec
 // MaxFailures — or a permanent error — marks the login needs_relogin and
 // tells the workspace administrators.
 func (r *ProviderLoginRefresher) recordFailure(ctx context.Context, credID, wsID, name, expectedRefreshEnc string, rerr error, now time.Time) {
+	r.recordFailureForRecipient(ctx, credID, wsID, name, expectedRefreshEnc, rerr, now, "")
+}
+
+func (r *ProviderLoginRefresher) recordFailureForRecipient(ctx context.Context, credID, wsID, name, expectedRefreshEnc string, rerr error, now time.Time, recipient string) {
 	msg := rerr.Error()
 	if len(msg) > 500 {
 		msg = msg[:500]
@@ -525,6 +529,10 @@ func (r *ProviderLoginRefresher) recordFailure(ctx context.Context, credID, wsID
 		Priority:       "high",
 		AttentionClass: inbox.AttentionRepair,
 		Payload:        map[string]interface{}{"credential_id": credID, "action": "relogin"},
+	}
+	if recipient != "" {
+		item.TargetRole = ""
+		item.TargetUserID = recipient
 	}
 	if err := inbox.Upsert(ctx, r.db, r.logger, item); err != nil {
 		r.logger.Warn("provider login: notify administrators", "credential_id", credID, "error", err)
