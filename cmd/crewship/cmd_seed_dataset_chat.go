@@ -236,7 +236,14 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	sheetErr := seedDatasetSheetConversation(ctx, client, lead, actorID, dir, run)
 	askErr := seedDatasetAskConversation(ctx, client, agents["casey"], actorID, run)
 	docErr := seedDatasetDocumentConversation(client, lead, actorID, out, run, sources)
-	return errors.Join(memoryErr, sheetErr, askErr, docErr)
+	kinds, kindsErr := datasetHistoryKinds(client, actorID, lead, agents["casey"])
+	printDatasetRows(out, kinds)
+	stopped, stopErr := seedDatasetInterruptedChat(ctx, client, actorID, lead, sources.ConversationID)
+	if stopErr != nil {
+		stopped.Detail = stopErr.Error()
+	}
+	printDatasetRows(out, []datasetStepResult{stopped})
+	return errors.Join(memoryErr, sheetErr, askErr, docErr, kindsErr, stopErr)
 }
 
 func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run func(datasetChatTurn) error) error {
