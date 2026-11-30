@@ -216,6 +216,8 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	liveErr := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout(), &sources)
 	ops, opsErr := seedDatasetOps(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), ops)
+	producers, producerInboxErr := seedDatasetInboxProducers(ctx, actor, cmd.OutOrStdout())
+	printDatasetRows(cmd.OutOrStdout(), producers)
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
 	printDatasetRows(cmd.OutOrStdout(), inbox)
 	var producerErr error
@@ -232,7 +234,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 			producerErr = errors.Join(producerErr, err)
 		}
 	}
-	return errors.Join(vaultErr, showcaseErr, boardErr, liveErr, opsErr, inboxErr, producerErr)
+	return errors.Join(vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, inboxErr, producerErr)
 }
 
 type datasetPhase struct {
