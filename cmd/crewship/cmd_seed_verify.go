@@ -58,6 +58,7 @@ Legacy external packs may be selected explicitly with --pack.`,
 }
 
 func init() {
+	seedVerifyCmd.Flags().String("dataset", "", "Read-only verification of a seeded dataset (full)")
 	seedVerifyCmd.Flags().Bool("complete-demo", false, "Also approve local demo actions and verify completed Issues (changes demo state)")
 	seedVerifyCmd.Flags().StringSlice("pack", nil, "Only verify these pack slugs (repeatable; default: every pack)")
 	seedVerifyCmd.Flags().Duration("timeout", 30*time.Minute, "Maximum wait per routine run")
@@ -105,6 +106,18 @@ func runSeedVerify(cmd *cobra.Command, _ []string) error {
 	client, err := requireAuthAndWorkspace()
 	if err != nil {
 		return err
+	}
+	if cmd.Flags().Changed("dataset") {
+		dataset, _ := cmd.Flags().GetString("dataset")
+		if dataset != "full" {
+			return fmt.Errorf("unsupported verify dataset %q", dataset)
+		}
+		for _, flag := range []string{"complete-demo", "pack", "timeout", "strict", "skip-report", "repo-dir"} {
+			if cmd.Flags().Changed(flag) {
+				return fmt.Errorf("--%s cannot be combined with --dataset full", flag)
+			}
+		}
+		return verifyFullDataset(client.WithContext(cmd.Context()), cmd.OutOrStdout())
 	}
 	opts := verifyOptions{now: time.Now}
 	opts.packs, _ = cmd.Flags().GetStringSlice("pack")

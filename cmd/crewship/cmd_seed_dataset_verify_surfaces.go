@@ -1,0 +1,272 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/artifacts"
+)
+
+func (v *datasetVerifier) board() {
+	const marker = "Full demo dataset: dispatch readiness and evidence."
+	base := "/api/v1/crews/" + url.PathEscape(v.crew) + "/missions"
+	find := func(area, path, field, name string, attrs map[string]string) verifyObject {
+		rows, e := v.list(path)
+		var ids []string
+		var result verifyObject
+		for _, r := range rows {
+			if vfString(r, field) != name {
+				continue
+			}
+			match := true
+			for k, s := range attrs {
+				if s == "" || vfString(r, k) != s {
+					match = false
+					break
+				}
+			}
+			if match {
+				ids = append(ids, vfString(r, "id"))
+				result = r
+			}
+		}
+		v.evidence(area, e, ids...)
+		return result
+	}
+	project := find("board.project", "/api/v1/projects", "name", "Demo · Dispatch desk", map[string]string{"description": marker})
+	pid := vfString(project, "id")
+	var milestone verifyObject
+	if pid != "" {
+		milestone = find("board.milestone", "/api/v1/projects/"+url.PathEscape(pid)+"/milestones", "name", "Dispatch readiness checkpoint", map[string]string{"description": marker})
+	} else {
+		v.row("board.milestone", "MISSING")
+	}
+	attrs := map[string]string{"project_id": pid, "milestone_id": vfString(milestone, "id"), "crew_id": v.crew, "description": marker}
+	for _, item := range []struct{ area, title string }{{"board.issue", "Confirm dispatch evidence for the checkpoint"}, {"board.triage", "Triage a missing dispatch receipt"}} {
+		find(item.area, "/api/v1/issues?q="+url.QueryEscape(item.title)+"&crew_id="+url.QueryEscape(v.crew), "title", item.title, attrs)
+	}
+	find("board.recurrence", "/api/v1/recurring-issues", "title", "Weekly dispatch receipt reconciliation", attrs)
+	views, e := v.list("/api/v1/saved-views")
+	var viewIDs []string
+	for _, r := range views {
+		var filter map[string]string
+		if vfString(r, "name") == "Demo · Dispatch checkpoint" && json.Unmarshal([]byte(vfString(r, "filters_json")), &filter) == nil && filter["project_id"] == pid && pid != "" && filter["crew_id"] == v.crew {
+			viewIDs = append(viewIDs, vfString(r, "id"))
+		}
+	}
+	v.evidence("board.view", e, viewIDs...)
+	mission := find("board.mission", base, "title", "Demo · Dispatch readiness", map[string]string{"description": marker})
+	var tasks []verifyObject
+	e = nil
+	if id := vfString(mission, "id"); id != "" {
+		var obj verifyObject
+		obj, e = v.object(base + "/" + url.PathEscape(id))
+		tasks, _ = vfArray(obj["tasks"])
+	}
+	review := vfFind(tasks, "title", "Review dispatch evidence")
+	var reviewID string
+	if vfString(review, "description") == marker {
+		reviewID = vfString(review, "id")
+	}
+	v.evidence("board.review-task", e, reviewID)
+	var visible, depID string
+	if vfBool(review, "needs_review") && vfString(review, "status") == "AWAITING_APPROVAL" {
+		visible = reviewID
+	}
+	dep := vfFind(tasks, "title", "Publish dispatch handoff")
+	var deps []string
+	if reviewID != "" && json.Unmarshal([]byte(vfString(dep, "depends_on")), &deps) == nil && len(deps) == 1 && deps[0] == reviewID {
+		depID = vfString(dep, "id")
+	}
+	v.evidence("board.dependency", e, depID)
+	v.evidence("inbox.issue_task_review", e, visible)
+}
+
+func (v *datasetVerifier) showcase() {
+	status, statusErr := v.object("/api/v1/documents/status")
+	for _, c := range seeddata.ShowcaseCrafts {
+		key := "showcase." + c.Slug
+		if statusErr != nil {
+			v.evidence(key, statusErr)
+			continue
+		}
+		enabled, ok := status[c.Application+"_native"].(bool)
+		if !ok {
+			v.row(key, "FAILED")
+			continue
+		}
+		if !enabled {
+			v.row(key, "PREREQ")
+			continue
+		}
+		p, e := v.object("/api/v1/pages/" + url.PathEscape(c.Slug))
+		var id string
+		if vfString(p, "native_craft_application") == c.Application && (vfBool(p, "has_document") || vfBool(p, "has_workbook")) {
+			id = vfString(p, "id")
+		}
+		v.evidence(key, e, id)
+	}
+	for _, a := range seeddata.ShowcaseArtifacts {
+		base := "/api/v1/pages/" + url.PathEscape(a.Slug)
+		p, e := v.object(base)
+		complete := vfBool(p, "has_artifact_project")
+		for _, data := range a.Data {
+			batch, err := artifacts.DecodeDataBatch(seeddata.ShowcaseFile(data.File))
+			if err != nil {
+				e = err
+				break
+			}
+			rows, err := v.list(base+"/artifact/data/"+url.PathEscape(data.Collection)+queryString("version", fmt.Sprint(batch.BaseVersion)), "documents")
+			if err != nil {
+				e = err
+				break
+			}
+			complete = complete && len(rows) > 0
+		}
+		id := ""
+		if complete {
+			id = vfString(p, "id")
+		}
+		v.evidence("showcase."+a.Slug, e, id)
+	}
+	for _, d := range seeddata.ShowcaseDesigns {
+		base := "/api/v1/pages/" + url.PathEscape(d.Slug)
+		p, e := v.object(base)
+		id := ""
+		if e == nil {
+			var nodes []verifyObject
+			nodes, e = v.list(base+"/design", "nodes")
+			if len(nodes) > 0 {
+				id = vfString(p, "id")
+			}
+		}
+		v.evidence("showcase."+d.Slug, e, id)
+	}
+}
+
+func (v *datasetVerifier) operations() {
+	base := "/api/v1/workspaces/" + url.PathEscape(v.ws)
+	const slug = "demo-dispatch-receipt"
+	receiver, e := v.object(base + "/pipelines/" + slug)
+	rid := ""
+	if vfString(receiver, "status") == "active" && vfString(receiver, "author_crew_id") == v.crew {
+		rid = vfString(receiver, "id")
+	}
+	v.evidence("ops.receiver", e, rid)
+	hooks, e := v.list(base + "/pipeline-webhooks")
+	hook := vfFind(hooks, "name", "Demo · Dispatch receipt")
+	by := vfString(hook, "id")
+	runID := vfString(hook, "last_run_id")
+	var hookID string
+	if rid != "" && vfString(hook, "target_pipeline_id") == rid && vfBool(hook, "enabled") && runID != "" {
+		var run verifyObject
+		run, e = v.object(base + "/pipeline-runs/" + url.PathEscape(runID))
+		if verifyDispatchRun(run, "webhook", by) {
+			hookID = by
+		}
+	}
+	v.evidence("ops.workspace-webhook", e, hookID)
+	automations, e := v.list("/api/v1/automations", "automations")
+	rule := vfFind(automations, "name", "Demo · Record dispatch status changes")
+	var autoID string
+	if rid != "" && vfBool(rule, "enabled") && vfString(rule, "event_type") == "mission.status_change" && vfString(vfObject(rule, "action"), "routine_slug") == slug {
+		var runs []verifyObject
+		runs, e = v.list(base+"/pipeline-runs?pipeline_id="+url.QueryEscape(rid)+"&limit=200", "runs", "rows")
+		for _, r := range runs {
+			if vfString(r, "triggered_by_id") != vfString(rule, "id") || vfString(r, "triggered_via") != "automation" {
+				continue
+			}
+			detail, err := v.object(base + "/pipeline-runs/" + url.PathEscape(vfString(r, "id")))
+			if err != nil {
+				e = err
+				break
+			}
+			if verifyDispatchRun(detail, "automation", vfString(rule, "id")) {
+				autoID = vfString(rule, "id")
+				break
+			}
+		}
+	}
+	v.evidence("ops.automation", e, autoID)
+	var ids []string
+	var saved struct {
+		ID       string
+		Verified bool
+	}
+	receiptErr := v.receipt("dispatch-notification.json", &saved)
+	if errors.Is(receiptErr, os.ErrNotExist) && os.Getenv("SEED_NOTIFY_KIND") == "" {
+		v.row("ops.notification-channel", "SKIP")
+	} else if receiptErr != nil {
+		v.evidence("ops.notification-channel", receiptErr)
+	} else {
+		channels, e := v.list("/api/v1/notification-channels", "channels")
+		for _, ch := range channels {
+			if vfBool(ch, "enabled") && vfString(ch, "id") == saved.ID && saved.Verified && vfString(ch, "scope") == "user" {
+				ids = append(ids, vfString(ch, "id"))
+			}
+		}
+		v.evidence("ops.notification-channel", e, ids...)
+	}
+	_, e = v.list("/api/v1/hooks", "hooks")
+	if errors.Is(e, errDatasetHooksPaused) {
+		v.row("ops.hook", "POLICY")
+	} else {
+		v.evidence("ops.hook", e)
+	}
+	reqs, e := v.list("/api/v1/admin/keeper/requests?limit=200", "rows")
+	ids = nil
+	for _, r := range reqs {
+		if vfString(r, "crew_id") == v.crew && vfString(r, "intent") == "F4.2 behavior check on demo.dispatch_receipt_review" && vfString(r, "request_type") == "behavior" && verifyKeeperDecision(r) {
+			ids = append(ids, vfString(r, "id"))
+		}
+	}
+	v.evidence("ops.keeper", e, ids...)
+	backups, e := v.list("/api/v1/admin/backups", "data")
+	ids = nil
+	for _, r := range backups {
+		if vfString(r, "scope") != "crew" || !vfBool(r, "encrypted") {
+			continue
+		}
+		manifest, err := v.object("/api/v1/admin/backups/inspect?path=" + url.QueryEscape(vfString(r, "path")))
+		if err != nil {
+			e = err
+			break
+		}
+		crews, _ := vfArray(vfObject(manifest, "contents")["crews"])
+		if len(crews) == 1 && vfString(crews[0], "id") == v.crew {
+			checked, err := v.object("/api/v1/admin/backups/verify?path=" + url.QueryEscape(vfString(r, "path")))
+			if err != nil {
+				e = err
+				break
+			}
+			checkedManifest := vfObject(checked, "manifest")
+			digest := vfString(vfObject(manifest, "checksums"), "payload_sha256")
+			if vfBool(checked, "valid") && digest != "" && vfString(vfObject(checkedManifest, "checksums"), "payload_sha256") == digest {
+				ids = append(ids, digest)
+			}
+		}
+	}
+	v.evidence("ops.backup", e, ids...)
+}
+func verifyDispatchRun(r verifyObject, via, by string) bool {
+	return by != "" && vfString(r, "pipeline_slug") == "demo-dispatch-receipt" && vfString(r, "triggered_via") == via && vfString(r, "triggered_by_id") == by && vfString(r, "status") == "completed" && vfString(r, "outcome") == "SUCCEEDED" && vfString(r, "output") == "true"
+}
+
+func verifyKeeperDecision(r verifyObject) bool {
+	decision := vfString(r, "decision")
+	if decision != "WARN" && decision != "DENY" && decision != "ESCALATE" {
+		return false
+	}
+	raw := vfString(r, "ollama_raw_response")
+	start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}')
+	if start < 0 || end < start {
+		return false
+	}
+	var model struct{ Decision string }
+	return json.Unmarshal([]byte(raw[start:end+1]), &model) == nil && strings.EqualFold(strings.TrimSpace(model.Decision), decision)
+}

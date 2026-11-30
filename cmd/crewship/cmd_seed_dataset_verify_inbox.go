@@ -1,0 +1,137 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+)
+
+type verifyInboxKind struct{ key, kind, field, value, sourceField string }
+
+var verifyInboxCatalog = []verifyInboxKind{
+	{"approval_step", "waitpoint", "", "", "pipeline_run_id"}, {"run_needs_input", "run_needs_human", "", "", ""},
+	{"question", "escalation", "escalation_type", "TEXT", ""}, {"link", "escalation", "escalation_type", "LINK", ""},
+	{"keeper_access_request", "escalation", "request_type", "access", "request_id"}, {"credential_request", "escalation", "escalation_type", "CREDENTIAL", ""},
+	{"hire", "waitpoint", "kind", "hire", ""}, {"autonomy_hold", "", "kind", "autonomy_gate", "approval_id"},
+	{"skill_proposal", "escalation", "kind", "skill_proposal", ""}, {"routine_proposal", "escalation", "kind", "routine_proposal", ""},
+	{"memory_proposal", "memory_consolidation", "", "", "proposal_id"}, {"artifact_creation_held", "escalation", "kind", "page_create_held", "requested_slug"},
+	{"routine_trigger_ready", "", "kind", "routine_trigger_activation", "schedule_id"}, {"reply", "message", "", "", "chat_url"}, {"issue_ready", "message", "", "", "issue_identifier"},
+	{"missed_schedule", "schedule_missed", "", "", "schedule_id"}, {"paused_schedule", "schedule_circuit_breaker_tripped", "", "", "schedule_id"},
+	{"routine_update", "message", "subkind", "routine_update", ""}, {"mention", "message", "subkind", "mention", "conversation_id"},
+	{"digest", "message", "subkind", "digest", ""}, {"agent_request_result", "message", "subkind", "agent_request_result", "page_id"},
+	{"failed_run", "failed_run", "", "", ""}, {"webhook", "webhook_fire_failed", "", "", ""}, {"automation_enqueue_failed", "automation_enqueue_failed", "", "", "automation_id"},
+	{"backup_incident", "message", "subkind", "backup_incident", "incident_id"}, {"provider_login", "message", "action", "relogin", "credential_id"},
+	{"system_notice", "message", "subkind", "audit_verification", "verification_id"},
+}
+
+func (k verifyInboxKind) matches(r verifyObject) bool {
+	p := vfObject(r, "payload")
+	if vfString(r, "id") == "" || vfString(r, "source_id") == "" || vfBool(r, "source_missing") || k.kind != "" && k.kind != vfString(r, "kind") || k.field != "" && vfString(p, k.field) != k.value || k.sourceField != "" && vfString(p, k.sourceField) == "" {
+		return false
+	}
+	switch k.key {
+	case "reply":
+		return vfString(p, "subkind") == "" && vfString(p, "conversation_id") == "" && vfString(r, "target_user_id") != ""
+	case "mention":
+		return vfString(r, "target_role") == "" && vfString(r, "source_id") == "mention_"+vfString(p, "conversation_id")+"_"+vfString(r, "target_user_id")
+	case "agent_request_result":
+		return vfString(r, "source_id") == "document-result:"+vfString(p, "page_id") && vfString(r, "target_user_id") != ""
+	case "run_needs_input":
+		return vfObject(p, "context") != nil
+	}
+	return true
+}
+
+func (v *datasetVerifier) inboxPages(approvals bool) ([]verifyObject, error) {
+	var out []verifyObject
+	cursor := ""
+	seen := map[string]bool{}
+	for {
+		path := "/api/v1/inbox?state=all&limit=200&cursor=" + url.QueryEscape(cursor)
+		if approvals {
+			path = fmt.Sprintf("/api/v1/approvals?status=all&limit=200&offset=%d", len(out))
+		}
+		obj, e := v.object(path)
+		if e != nil {
+			return nil, e
+		}
+		rows, ok := vfArray(obj["rows"])
+		if !ok && obj["rows"] != nil {
+			return nil, errors.New("invalid inbox list")
+		}
+		out = append(out, rows...)
+		if !vfBool(obj, "has_more") {
+			return out, nil
+		}
+		cursor = vfString(obj, "next_cursor")
+		if len(rows) == 0 || !approvals && (cursor == "" || seen[cursor]) {
+			return nil, errors.New("invalid inbox continuation")
+		}
+		seen[cursor] = true
+	}
+}
+
+func (v *datasetVerifier) inbox() {
+	items, e := v.inboxPages(false)
+	docs, docsErr := v.object("/api/v1/documents/status")
+	var read, resolved []string
+	for _, k := range verifyInboxCatalog {
+		key := "inbox." + k.key
+		if k.key == "agent_request_result" && docsErr == nil && docs["enabled"] == false {
+			v.row(key, "PREREQ")
+			continue
+		}
+		var ids []string
+		personal := k.key == "mention" || k.key == "agent_request_result" || k.key == "reply"
+		if personal && (v.owner == "" || v.owner != v.actor) {
+			v.row(key, "POLICY")
+			continue
+		}
+		for _, r := range items {
+			if vfString(r, "workspace_id") != v.ws || !k.matches(r) {
+				continue
+			}
+			if personal && vfString(r, "target_user_id") != v.owner {
+				continue
+			}
+			id := vfString(r, "id")
+			switch vfString(r, "state") {
+			case "read":
+				read = append(read, id)
+			case "resolved":
+				resolved = append(resolved, id)
+			case "unread":
+				ids = append(ids, id)
+			}
+		}
+		v.evidence(key, e, ids...)
+	}
+	v.evidence("inbox.history.read", e, read...)
+	v.evidence("inbox.history.resolved", e, resolved...)
+	approvals, err := v.inboxPages(true)
+	for _, kind := range []string{"tool_call", "destructive_op", "cost_threshold", "target_environment", "custom"} {
+		var active, history []string
+		for _, r := range approvals {
+			id := vfString(r, "id")
+			if vfString(r, "kind") != kind || id == "" {
+				continue
+			}
+			if kind != "tool_call" && vfString(vfObject(vfObject(r, "payload"), "correlation"), "demo_sample") != id {
+				continue
+			}
+			switch vfString(r, "status") {
+			case "pending":
+				active = append(active, id)
+			case "approved", "denied":
+				history = append(history, id)
+			}
+		}
+		v.evidence("inbox.gate."+kind, err, active...)
+		if kind == "custom" {
+			v.evidence("inbox.history.custom", err, history...)
+		}
+	}
+	for _, k := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
+		v.row("inbox."+k, "SKIP")
+	}
+}
