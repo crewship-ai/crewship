@@ -23,7 +23,7 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 			w.WriteHeader(405)
 			return
 		}
-		var data any = []any{}
+		var data any
 		switch r.URL.Path {
 		case "/api/v1/workspaces/ws/access/me":
 			data = verifyObject{"membership_id": "admin-member"}
