@@ -272,18 +272,39 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 	path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
 	var detail struct {
 		boardRecord
-		Revision    int
-		Priority    string
-		ProjectName string                    `json:"project_name"`
-		Via         string                    `json:"authored_via"`
-		Creator     struct{ Type, ID string } `json:"created_by"`
-		Labels      []json.RawMessage
+		Revision int
+		Priority string
+		Via      string                    `json:"authored_via"`
+		Creator  struct{ Type, ID string } `json:"created_by"`
+		Labels   []json.RawMessage
 	}
 	if err := opsRequest(c, "GET", path, nil, &detail); err != nil {
 		return err
 	}
-	if detail.ID != issue.ID || detail.Identifier != issue.Identifier || detail.CrewID != d.crew || detail.Title != seeddata.BoardIssue || detail.Description != seeddata.BoardDescription || detail.ProjectName != seeddata.BoardProject || detail.MilestoneID == "" || detail.MilestoneID != issue.MilestoneID || detail.ProjectID != issue.ProjectID || detail.Status != "BACKLOG" || detail.Priority != "none" || detail.AssigneeID != "" || len(detail.Labels) != 0 || detail.Revision < 1 || detail.Revision > 2 || detail.Via != "user_api" || detail.Creator.ID == "" || detail.Creator.Type != "user" {
+	if detail.ID != issue.ID || detail.Identifier != issue.Identifier || detail.CrewID != d.crew || detail.Title != seeddata.BoardIssue || detail.Description != seeddata.BoardDescription || detail.ProjectID == "" || detail.MilestoneID == "" || detail.MilestoneID != issue.MilestoneID || detail.ProjectID != issue.ProjectID || detail.Status != "BACKLOG" || detail.Priority != "none" || detail.AssigneeID != "" || len(detail.Labels) != 0 || detail.Revision < 1 || detail.Revision > 2 || detail.Via != "user_api" || detail.Creator.ID == "" || detail.Creator.Type != "user" {
 		return errors.New("dispatch issue differs from its initial catalog state")
+	}
+	var project boardRecord
+	projectPath := "/api/v1/projects/" + url.PathEscape(detail.ProjectID)
+	if err := opsRequest(c, "GET", projectPath, nil, &project); err != nil {
+		return err
+	}
+	if project.ID != detail.ProjectID || project.Name != seeddata.BoardProject || project.Description != seeddata.BoardDescription {
+		return errors.New("dispatch project differs from catalog")
+	}
+	milestones, err := boardRows(c, projectPath+"/milestones", nil)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, m := range milestones {
+		if m.ID == detail.MilestoneID && m.Name == seeddata.BoardMilestone && m.Description == seeddata.BoardDescription {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return errors.New("dispatch milestone differs from catalog")
 	}
 	var history struct {
 		Latest int `json:"latest_seq"`

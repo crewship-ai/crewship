@@ -137,6 +137,10 @@ func TestSeedDatasetOperations(t *testing.T) {
 				patched := false
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
+					case r.URL.Path == "/api/v1/projects/project":
+						fmt.Fprintf(w, `{"id":"project","name":%q,"description":%q}`, seeddata.BoardProject, seeddata.BoardDescription)
+					case r.URL.Path == "/api/v1/projects/project/milestones":
+						fmt.Fprintf(w, `[{"id":"milestone","name":%q,"description":%q}]`, seeddata.BoardMilestone, seeddata.BoardDescription)
 					case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/events"):
 						fmt.Fprintf(w, `{"latest_seq":%d,"events":[{"seq":1,"mission_id":"issue","actor_type":"user","actor_id":%q,"action":"created"}]}`, tc.latest, tc.actor)
 					case r.Method == "GET":
