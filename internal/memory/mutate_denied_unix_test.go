@@ -38,12 +38,6 @@ func TestMutateRootedPublishesThroughDeniedWriteWhenHostIsRefused(t *testing.T) 
 	}
 	denyHostWrites(t, parent)
 
-	refused := f.req("refused", OpAppend, "lost\n")
-	refused.StorageRoot = f.dir
-	if _, err := MutateRooted(context.Background(), f.db, refused); err == nil {
-		t.Fatal("denied host write succeeded without a container writer")
-	}
-
 	var published []string
 	req := f.req("denied", OpAppend, "next\n")
 	req.StorageRoot = f.dir
@@ -93,5 +87,21 @@ func TestMutateRootedCreatesADeniedParentThroughDeniedWrite(t *testing.T) {
 	}
 	if len(published) != 1 || published[0] != "shipped\n" {
 		t.Fatalf("container publications = %q", published)
+	}
+}
+
+func TestMutateRootedKeepsADeniedWriteAnErrorWithoutAContainerWriter(t *testing.T) {
+	f := newMutateFixture(t)
+	parent := filepath.Join(f.dir, "agent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.path = filepath.Join(parent, "AGENT.md")
+	denyHostWrites(t, parent)
+	req := f.req("refused", OpAppend, "lost\n")
+	req.StorageRoot = f.dir
+	_, err := MutateRooted(context.Background(), f.db, req)
+	if err == nil || !HostAccessDenied(err) {
+		t.Fatalf("err = %v, want a host access denial", err)
 	}
 }
