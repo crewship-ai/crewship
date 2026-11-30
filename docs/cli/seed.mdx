@@ -64,6 +64,22 @@ Supply development account credentials through the process environment. Store th
 
 A missing optional group reports `SKIP`. A registered OAuth client awaiting consent reports `PREREQ`. After granting consent, rerun the same command to verify the stored authorization. A rejected provider read reports `FAILED`. The summary includes the step and its status and omits credential values.
 
+## Development inbox scenarios
+
+The server registers `POST /api/v1/demo/scenarios` when its process starts with all three settings below. Restart the development service after changing them.
+
+| Setting | Required value |
+| --- | --- |
+| `CREWSHIP_ENV` | `dev` or `development` |
+| `CREWSHIP_DEMO_SCENARIOS` | `1` |
+| `CREWSHIP_DEMO_WORKSPACE_ID` | The ID of the selected demo workspace |
+
+An unset switch, an unrecognized environment or a request in another workspace returns HTTP 404. A workspace owner with administrative workspace scope can submit a versioned scenario, for example `{"key":"missed_schedule","version":1}`. The server chooses the affected resources. Provider login, backup incident and system notice also require instance administration. Their personal notifications require the demo owner to hold instance administration on the isolated development installation.
+
+A completed request returns its scenario key, status and resource ID. `CREATED` and `EXISTING` identify a domain object or its inbox projection. `MISSING` means a prerequisite or a verifiable result is absent. A model-backed scenario can return HTTP 202 while its original assignment runs. Repeat the same request to obtain its result.
+
+The backup incident checks the first recovery point of a dedicated, manually run local plan. The calling instance administrator must have registered the recovery operator’s public age key under the name `Demo dispatch recovery`. The recovery operator retains the private identity. Retrying the incident runs the normal encrypted backup.
+
 ## Flags
 
 | Flag | Default | Purpose |

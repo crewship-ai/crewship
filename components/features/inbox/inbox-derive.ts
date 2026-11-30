@@ -337,6 +337,20 @@ export function safeChatURL(item: InboxItem): string | null {
 export function jumpFor(
   item: InboxItem,
 ): { label: string; icon: LucideIcon; href: string } | null {
+  if (item.kind === "message" && payloadString(item, "action") === "relogin") {
+    const id = payloadString(item, "credential_id")
+    if (id) return { label: "Open provider login", icon: ArrowUpRight, href: `/credentials?tab=providers&id=${encodeURIComponent(id)}` }
+  }
+  if (item.kind === "message" && payloadString(item, "subkind") === "audit_verification") {
+    return { label: "Open audit history", icon: ArrowUpRight, href: "/admin?tab=audit" }
+  }
+  if (item.kind === "message" && payloadString(item, "subkind") === "agent_request_result") {
+    const page = payloadString(item, "page_id")
+    if (page) {
+      const query = new URLSearchParams({ ref: page, workspace_id: item.workspace_id })
+      return { label: "Open document", icon: ArrowUpRight, href: `/pages?${query}` }
+    }
+  }
   const chat = safeChatURL(item)
   if (chat) return { label: "Open chat", icon: MessageSquare, href: chat }
   const issue = payloadString(item, "issue_identifier")

@@ -448,3 +448,11 @@ The frontend re-fetches list + count on this event so every connected client see
 - [Inbox guide](/guides/inbox) — the user-facing UI on top of these endpoints, and the source-handler conflict rules.
 - [Approvals](/api-reference/approvals) — waitpoint approve/reject endpoints invoked when an inbox item's source is a waitpoint.
 - [WebSocket](/api-reference/websocket) — channel + event format for `inbox.updated`.
+
+## POST /api/v1/demo/scenarios
+
+Run one versioned demo scenario in an explicitly enabled development installation. Authentication requires a workspace owner with the workspace administration scope. Instance-wide scenarios also require an instance administrator with the instance administration scope. The server selects the actors and targets.
+
+The JSON request contains a fixed scenario `key` and integer `version`. For example, `{"key":"custom","version":1}` requests an approval for a local sample. Version 2 of `custom` provides a separate sample for approval history. The OpenAPI request schema lists all supported keys.
+
+A `200` response contains `key`, `status` and `id`. While work is pending, `202` returns `status: "PENDING"`, `key`, `started` and a `Retry-After` header. Retry with the same request. Invalid input returns `400`, insufficient permission returns `403`, and an unavailable route or a workspace outside the configured demo scope returns `404`.

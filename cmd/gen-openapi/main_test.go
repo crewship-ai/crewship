@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -270,5 +271,29 @@ func TestAuditedBodylessActionsPreserveOtherRequests(t *testing.T) {
 		if op["requestBody"] == nil {
 			t.Fatalf("audited actions removed unrelated create request: %s", path)
 		}
+	}
+}
+
+func TestDemoScenarioResponses(t *testing.T) {
+	const path = "/api/v1/demo/scenarios"
+	doc := buildDocument([]route{{method: "POST", path: path, auth: true}})
+	responses := doc["paths"].(map[string]any)[path].(map[string]any)["post"].(map[string]any)["responses"].(map[string]any)
+	schema := func(status, media string) map[string]any {
+		t.Helper()
+		return responses[status].(map[string]any)["content"].(map[string]any)[media].(map[string]any)["schema"].(map[string]any)
+	}
+	for _, tc := range []struct{ status, want, absent string }{{"200", "id", "started"}, {"202", "started", "id"}} {
+		s := schema(tc.status, "application/json")
+		props := s["properties"].(map[string]any)
+		if !slices.Contains(s["required"].([]string), tc.want) || props[tc.absent] != nil {
+			t.Fatal(tc.status, s)
+		}
+		states := props["status"].(map[string]any)["enum"].([]string)
+		if slices.Contains(states, "PENDING") != (tc.status == "202") {
+			t.Fatal(tc.status, states)
+		}
+	}
+	if responses["202"].(map[string]any)["headers"].(map[string]any)["Retry-After"] == nil || schema("404", "text/plain")["type"] != "string" || len(schema("403", "application/json")["oneOf"].([]any)) != 2 {
+		t.Fatal(responses)
 	}
 }

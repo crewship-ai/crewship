@@ -137,11 +137,18 @@ func SetExternalNotifierForTesting(n ExternalNotifier) func() {
 	return func() { externalNotifier = prev }
 }
 
+type internalDeliveryKey struct{}
+
+// WithInternalDelivery limits a server-owned demo operation to the product inbox.
+func WithInternalDelivery(ctx context.Context) context.Context {
+	return context.WithValue(ctx, internalDeliveryKey{}, true)
+}
+
 // notifyExternal calls the wired notifier, if any. A nil interface (no
 // notifier wired) or nil db is silently skipped — matches the rest of this
 // file's "caller bugs / unwired paths are a no-op, not a panic" contract.
 func notifyExternal(ctx context.Context, item Item) {
-	if externalNotifier == nil {
+	if externalNotifier == nil || ctx.Value(internalDeliveryKey{}) == true {
 		return
 	}
 	externalNotifier.NotifyInboxItem(ctx, item)

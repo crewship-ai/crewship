@@ -710,6 +710,7 @@ func (s *Server) mountAPIRouter(
 	// to plant a run_needs_human card without a live agent run. Registered
 	// only when CREWSHIP_E2E_FIXTURES asks for it, and never in production —
 	// goapi.E2EFixturesEnabled owns both halves of that decision.
+	opts = append(opts, goapi.WithDemoScenarioEnvironment(os.Getenv))
 	if goapi.E2EFixturesEnabled(os.Getenv) {
 		opts = append(opts, goapi.WithE2EFixtures())
 	}

@@ -17,8 +17,10 @@ import (
 // ModeNone short-circuits (rules ignored), ModeAsync enqueues and
 // returns immediately, ModeSync blocks until decision/timeout.
 type GateInput struct {
-	Mode Mode
-	Tool string
+	// RequestID is an optional host-reserved ID for a durable source operation.
+	RequestID string
+	Mode      Mode
+	Tool      string
 	// Args is hashed verbatim (key and value, see HashArgs) both to look
 	// up reward history here and to record it in AfterDecide — so it must
 	// hold only values stable across repeated, unrelated calls of the same
@@ -107,6 +109,7 @@ func Gate(ctx context.Context, db *sql.DB, j journal.Emitter, eval *Evaluator, i
 		payload["correlation"] = in.Correlation
 	}
 	req := Request{
+		ID:          in.RequestID,
 		WorkspaceID: in.WorkspaceID,
 		CrewID:      in.CrewID,
 		AgentID:     in.AgentID,

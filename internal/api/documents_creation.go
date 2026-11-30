@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/documents"
+	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -260,6 +261,17 @@ func (h *PageHandler) CreateDocumentAgent(w http.ResponseWriter, r *http.Request
 	// transaction, failing closed.
 	if err = h.recordKindRunAccess(ctx, tx, a, pageID, runReachCreated, "create"); err != nil {
 		replyError(w, 403, "document creation audit unavailable")
+		return
+	}
+	// The creation receipt binds this private result to the consented human
+	// submission. A replay reuses it. Keep document content and metadata out
+	// of inbox history and external notification channels.
+	if err = inbox.InsertTx(ctx, tx, h.logger, inbox.Item{
+		WorkspaceID: a.WorkspaceID, Kind: inbox.KindMessage, SourceID: "document-result:" + pageID, TargetUserID: a.HumanUserID,
+		Title: "Your requested document is ready", BodyMD: "Open the saved document to review the result.", SenderType: "agent",
+		Payload: map[string]any{"subkind": "agent_request_result", "page_id": pageID},
+	}); err != nil {
+		replyInternalError(w, h.logger, "record document result notification", err)
 		return
 	}
 	if err = tx.Commit(); err != nil {

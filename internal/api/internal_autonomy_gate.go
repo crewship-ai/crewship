@@ -577,7 +577,7 @@ func (c *capturedResponse) flush(w http.ResponseWriter) {
 //
 // A target with no gate row at all is not held (it was created under a
 // decision that did not stage it), so hasRow=false means "proceed".
-func autonomyGateApproved(ctx context.Context, db *sql.DB, workspaceID, targetID string) (approved, hasRow bool, err error) {
+func autonomyGateApproved(ctx context.Context, db rowQuerier, workspaceID, targetID string) (approved, hasRow bool, err error) {
 	var status string
 	qerr := db.QueryRowContext(ctx, `
 		SELECT status FROM approvals_queue

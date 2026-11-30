@@ -480,12 +480,20 @@ func (s *Store) RemoveMember(ctx context.Context, w, u, id, target string) error
 		return clearInbox(ctx, q, w, target, id, c.LastSequence)
 	})
 }
+
+// InboxSource is the stable per-recipient aggregate for mentions or room activity.
+func InboxSource(conversation, user string, mention bool) string {
+	if mention {
+		return "mention_" + conversation + "_" + user
+	}
+	return "conversation_" + conversation + "_" + user
+}
 func clearInbox(ctx context.Context, q querier, w, u, id string, sequence int64) error {
-	_, err := q.ExecContext(ctx, `UPDATE inbox_items SET state='read',updated_at=? WHERE workspace_id=? AND state!='resolved' AND kind='message' AND source_id=? AND CAST(COALESCE(json_extract(payload_json,'$.last_sequence'),0) AS INTEGER)<=?`, now(), w, "conversation_"+id+"_"+u, sequence)
+	_, err := q.ExecContext(ctx, `UPDATE inbox_items SET state='read',updated_at=? WHERE workspace_id=? AND state!='resolved' AND kind='message' AND source_id IN (?,?) AND CAST(COALESCE(json_extract(payload_json,'$.last_sequence'),0) AS INTEGER)<=?`, now(), w, InboxSource(id, u, false), InboxSource(id, u, true), sequence)
 	if err != nil {
 		return err
 	}
-	_, err = q.ExecContext(ctx, `INSERT INTO inbox_item_reads(inbox_item_id,user_id,read_at) SELECT id,?,? FROM inbox_items WHERE workspace_id=? AND kind='message' AND source_id=? AND CAST(COALESCE(json_extract(payload_json,'$.last_sequence'),0) AS INTEGER)<=? ON CONFLICT(inbox_item_id,user_id) DO UPDATE SET read_at=excluded.read_at`, u, now(), w, "conversation_"+id+"_"+u, sequence)
+	_, err = q.ExecContext(ctx, `INSERT INTO inbox_item_reads(inbox_item_id,user_id,read_at) SELECT id,?,? FROM inbox_items WHERE workspace_id=? AND kind='message' AND source_id IN (?,?) AND CAST(COALESCE(json_extract(payload_json,'$.last_sequence'),0) AS INTEGER)<=? ON CONFLICT(inbox_item_id,user_id) DO UPDATE SET read_at=excluded.read_at`, u, now(), w, InboxSource(id, u, false), InboxSource(id, u, true), sequence)
 	return err
 }
 

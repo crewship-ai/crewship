@@ -78,6 +78,10 @@ func TestDocumentCreationAtomicResultAndOriginalPayloadRetry(t *testing.T) {
 	}
 	creationExpect(t, call("changed", strings.Replace(documentCreationBody, "First useful paragraph", "Changed paragraph", 1)), 409)
 	creationExpect(t, call("new mutation", strings.Replace(documentCreationBody, "create-one", "create-two", 1)), 409)
+	var receipts int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM inbox_items i JOIN document_creations c ON c.page_id=json_extract(i.payload_json,'$.page_id') AND i.workspace_id=c.workspace_id AND i.target_user_id=c.human_user_id JOIN document_creation_consents k ON k.submission_id=c.submission_id AND k.run_id=c.run_id AND k.result_page_id=c.page_id WHERE i.workspace_id=? AND i.target_user_id=? AND c.page_id=? AND json_extract(i.payload_json,'$.subkind')='agent_request_result' AND i.target_role IS NULL`, workspace, user, created.PageID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("request-bound notifications %d: %v", receipts, err)
+	}
 	var owner, actor, creator string
 	var grants int
 	if err := h.db.QueryRow(`SELECT p.owner_user_id,r.actor,COALESCE(p.created_by_agent_id,''),(SELECT COUNT(*) FROM page_grants WHERE page_id=p.id AND subject_type='agent') FROM pages p JOIN document_receipts r ON r.page_id=p.id WHERE p.id=?`, created.PageID).Scan(&owner, &actor, &creator, &grants); err != nil || owner != user || actor != "agent:principal-agent:principal-run" || creator != "principal-agent" || grants != 0 {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/groupchat"
@@ -96,34 +97,34 @@ func (d *Dispatcher) project(ctx context.Context, event groupchat.Event) ([]stri
 }
 
 func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, event groupchat.Event) ([]string, error) {
-	var workspaceID, authorID string
+	var workspaceID, authorID, content string
 	var sequence int64
-	err := conn.QueryRowContext(ctx, `SELECT c.workspace_id, COALESCE(m.author_user_id,''),m.sequence
+	err := conn.QueryRowContext(ctx, `SELECT c.workspace_id, COALESCE(m.author_user_id,''),m.sequence,m.content
  FROM workspace_conversations c JOIN workspaces w ON w.id=c.workspace_id
  JOIN workspace_conversation_messages m ON m.conversation_id=c.id AND m.id=?
- WHERE c.id=? AND c.deleted_at IS NULL AND w.deleted_at IS NULL`, event.MessageID, event.ConversationID).Scan(&workspaceID, &authorID, &sequence)
+ WHERE c.id=? AND c.deleted_at IS NULL AND w.deleted_at IS NULL`, event.MessageID, event.ConversationID).Scan(&workspaceID, &authorID, &sequence, &content)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	rows, err := conn.QueryContext(ctx, `SELECT wm.user_id, COALESCE(cm.last_read_sequence,0),COALESCE(cm.muted,0)
- FROM workspace_members wm JOIN workspace_conversations c ON c.workspace_id=wm.workspace_id
+	rows, err := conn.QueryContext(ctx, `SELECT wm.user_id,u.email, COALESCE(cm.last_read_sequence,0),COALESCE(cm.muted,0)
+ FROM workspace_members wm JOIN users u ON u.id=wm.user_id JOIN workspace_conversations c ON c.workspace_id=wm.workspace_id
  LEFT JOIN workspace_conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=wm.user_id
  WHERE c.id=? AND (c.kind='channel' OR cm.user_id IS NOT NULL)`, event.ConversationID)
 	if err != nil {
 		return nil, err
 	}
 	type recipient struct {
-		id    string
-		read  int64
-		muted bool
+		id, email string
+		read      int64
+		muted     bool
 	}
 	var recipients []recipient
 	for rows.Next() {
 		var r recipient
-		if err := rows.Scan(&r.id, &r.read, &r.muted); err != nil {
+		if err := rows.Scan(&r.id, &r.email, &r.read, &r.muted); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -134,9 +135,14 @@ func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, e
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(map[string]any{"conversation_id": event.ConversationID, "chat_url": groupchat.URL(event.ConversationID), "last_sequence": sequence})
-	if err != nil {
-		return nil, err
+	mentions := map[string]bool{}
+	if authorID != "" {
+		for _, word := range strings.Fields(content) {
+			word = strings.Trim(word, ".,!?;:()[]")
+			if strings.HasPrefix(word, "@") {
+				mentions[strings.ToLower(strings.TrimPrefix(word, "@"))] = true
+			}
+		}
 	}
 	now := tsformat.Format(time.Now())
 	var userIDs []string
@@ -145,18 +151,29 @@ func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, e
 		if recipient.id == authorID || recipient.read >= sequence || recipient.muted {
 			continue
 		}
-		source := "conversation_" + event.ConversationID + "_" + recipient.id
+		mentioned := mentions[strings.ToLower(recipient.email)]
+		source := groupchat.InboxSource(event.ConversationID, recipient.id, mentioned)
+		title := "New conversation activity"
+		payloadFields := map[string]any{"conversation_id": event.ConversationID, "chat_url": groupchat.URL(event.ConversationID), "last_sequence": sequence}
+		if mentioned {
+			title = "You were mentioned in a conversation"
+			payloadFields["subkind"] = "mention"
+		}
+		payload, err := json.Marshal(payloadFields)
+		if err != nil {
+			return nil, err
+		}
 		// Workspace-scoped like every inbox id (#2274) — see
 		// internal/inbox writer.go's Insert.
 		id := "ibx_" + workspaceID + "_message_" + source
 		result, err := conn.ExecContext(ctx, `INSERT INTO inbox_items
    (id,workspace_id,kind,source_id,target_user_id,title,body_md,sender_type,state,priority,blocking,payload_json,created_at,updated_at)
-   VALUES (?,?,'message',?,?,'New conversation activity','Open the conversation to read new messages.','system','unread','medium',0,?,?,?)
+   VALUES (?,?,'message',?,?,?,'Open the conversation to read new messages.','system','unread','medium',0,?,?,?)
    ON CONFLICT(workspace_id,kind,source_id) DO UPDATE SET
     payload_json=excluded.payload_json,state='unread',read_at=NULL,read_by_user_id=NULL,
     resolved_at=NULL,resolved_by_user_id=NULL,resolved_action=NULL,created_at=excluded.created_at,updated_at=excluded.updated_at
    WHERE COALESCE(CAST(json_extract(inbox_items.payload_json,'$.last_sequence') AS INTEGER),0) < ?`,
-			id, workspaceID, source, recipient.id, string(payload), now, now, sequence)
+			id, workspaceID, source, recipient.id, title, string(payload), now, now, sequence)
 		if err != nil {
 			return nil, fmt.Errorf("project conversation inbox: %w", err)
 		}

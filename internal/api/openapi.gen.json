@@ -9414,6 +9414,9 @@
                 "run_id": {
                   "type": "string"
                 },
+                "submission_id": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -110036,6 +110039,317 @@
           "crewshipd"
         ],
         "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/demo/scenarios": {
+      "post": {
+        "description": "Create demo scenarios (POST /api/v1/demo/scenarios).",
+        "operationId": "post_api_v1_demo_scenarios",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "properties": {
+                      "version": {
+                        "enum": [
+                          1
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "key": {
+                        "enum": [
+                          "custom"
+                        ]
+                      },
+                      "version": {
+                        "enum": [
+                          2
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  }
+                ],
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "run_needs_input",
+                      "destructive_op",
+                      "cost_threshold",
+                      "target_environment",
+                      "custom",
+                      "keeper_access_request",
+                      "memory_proposal",
+                      "issue_task_review",
+                      "missed_schedule",
+                      "paused_schedule",
+                      "digest",
+                      "automation_enqueue_failed",
+                      "backup_incident",
+                      "provider_login",
+                      "system_notice"
+                    ],
+                    "type": "string"
+                  },
+                  "version": {
+                    "description": "Version 2 is available only for the custom approval history sample.",
+                    "enum": [
+                      1,
+                      2
+                    ],
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "key",
+                  "version"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "enum": [
+                        "run_needs_input",
+                        "destructive_op",
+                        "cost_threshold",
+                        "target_environment",
+                        "custom",
+                        "keeper_access_request",
+                        "memory_proposal",
+                        "issue_task_review",
+                        "missed_schedule",
+                        "paused_schedule",
+                        "digest",
+                        "automation_enqueue_failed",
+                        "backup_incident",
+                        "provider_login",
+                        "system_notice"
+                      ],
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "CREATED",
+                        "EXISTING",
+                        "MISSING",
+                        "FAILED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "status",
+                    "id"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "key": {
+                      "enum": [
+                        "run_needs_input",
+                        "destructive_op",
+                        "cost_threshold",
+                        "target_environment",
+                        "custom",
+                        "keeper_access_request",
+                        "memory_proposal",
+                        "issue_task_review",
+                        "missed_schedule",
+                        "paused_schedule",
+                        "digest",
+                        "automation_enqueue_failed",
+                        "backup_incident",
+                        "provider_login",
+                        "system_notice"
+                      ],
+                      "type": "string"
+                    },
+                    "started": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "enum": [
+                        "PENDING"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "status",
+                    "started"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Retry-After": {
+                "description": "Retry after five seconds.",
+                "schema": {
+                  "enum": [
+                    "5"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "integer"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "title",
+                        "status",
+                        "detail"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Create demo scenarios",
+        "tags": [
+          "demo"
+        ],
+        "x-crewship-read-only": false
       }
     },
     "/api/v1/documents/status": {
