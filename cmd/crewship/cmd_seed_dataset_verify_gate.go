@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net/url"
 	"time"
 )
@@ -48,7 +46,7 @@ func (v *datasetVerifier) verifyToolGates(listErr error) {
 		}
 		v.row(area, status, id)
 		if status == "POLICY" {
-			v.rows[len(v.rows)-1].detail = "approval gates expire after 60 min (product default)"
+			v.rows[len(v.rows)-1].detail = gateExpiryPolicy
 		}
 	}
 }
@@ -57,8 +55,7 @@ func (v *datasetVerifier) gateGeneration(crew, agent, copy string, now time.Time
 	seen := map[string]bool{}
 	expired := ""
 	for {
-		sum := sha256.Sum256([]byte(v.ws + "/" + agent + "/dispatch-gate/" + copy))
-		chat := "c" + hex.EncodeToString(sum[:12])
+		chat := datasetGateChatID(v.ws, agent, copy)
 		chats, err := v.list("/api/v1/agents/"+url.PathEscape(agent)+"/chats?chat_id="+chat, "chats")
 		if err != nil {
 			return "", "", err
@@ -66,8 +63,11 @@ func (v *datasetVerifier) gateGeneration(crew, agent, copy string, now time.Time
 		if len(chats) == 0 && expired != "" {
 			return "POLICY", expired, nil
 		}
-		room := vfFind(chats, "id", chat)
-		if vfString(room, "agent_id") != agent || vfString(room, "workspace_id") != v.ws || !vfBool(room, "created_by_caller") {
+		if len(chats) != 1 {
+			return "MISSING", "", nil
+		}
+		room := chats[0]
+		if vfString(room, "id") != chat || vfString(room, "agent_id") != agent || vfString(room, "workspace_id") != v.ws || !vfBool(room, "created_by_caller") {
 			return "MISSING", "", nil
 		}
 		status, id, err := v.gateDisposition(crew, agent, chat, now)
@@ -146,7 +146,7 @@ func (v *datasetVerifier) gateDisposition(crew, agent, chat string, now time.Tim
 	switch {
 	case state == "pending" && status == "pending" && defaultDeadline && now.Before(deadline):
 	case state == "rejected" && status == "denied":
-	case state == "expired" && (status == "timeout" || status == "pending") && defaultDeadline && !now.Before(deadline):
+	case state == "expired" && e1 == nil && e2 == nil && e3 == nil && (gateApproval{Status: status, Created: created, Deadline: deadline}).defaultExpiry(expires, now):
 	default:
 		return "", "", nil
 	}
