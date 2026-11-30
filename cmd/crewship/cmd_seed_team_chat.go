@@ -227,7 +227,12 @@ func teamSeedLogin(ctx context.Context, owner *cli.Client, account *teamSeedAcco
 	if err != nil {
 		return nil, fmt.Errorf("team-chat account login failed; no password changes attempted")
 	}
-	return cli.NewClient(owner.BaseURL, token, owner.WorkspaceID).WithContext(ctx).WithTimeout(30 * time.Second), nil
+	client := cli.NewClient(owner.BaseURL, token, owner.WorkspaceID).WithContext(ctx).WithTimeout(30 * time.Second)
+	email, password := account.Email, account.Password
+	client.HTTPClient.Transport = newSeedSessionTransport(client.HTTPClient.Transport, token, func() (string, error) {
+		return exchangeCredentialsForSession(teamSeedAuthClient(ctx, owner.BaseURL), owner.BaseURL, email, password)
+	})
+	return client, nil
 }
 func teamSeedAvatar(ctx context.Context, client *cli.Client, key string) error {
 	image, err := seeddata.TeamChatAvatar(key)
