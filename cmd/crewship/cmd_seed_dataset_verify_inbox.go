@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 )
 
@@ -112,7 +113,13 @@ func (v *datasetVerifier) inbox() {
 			}
 			// A projection with a stale or malformed source still exists.
 			if (k.kind == "" || vfString(r, "kind") == k.kind) && (k.field == "" || vfString(vfObject(r, "payload"), k.field) == k.value) {
-				if k.key != "credential_request" || !vfBool(vfObject(r, "payload"), "has_pending_credential") || vfBool(vfObject(r, "payload"), "needs_credential_value") {
+				payload := vfObject(r, "payload")
+				switch k.key {
+				case "credential_request":
+					observed = observed || !vfBool(payload, "has_pending_credential") || vfBool(payload, "needs_credential_value")
+				case "issue_ready":
+					observed = observed || vfString(payload, "issue_identifier") != "" || strings.HasPrefix(vfString(r, "source_id"), "issue_review_") || vfString(payload, "new_status") == "REVIEW"
+				default:
 					observed = true
 				}
 			}
@@ -149,6 +156,13 @@ func (v *datasetVerifier) inbox() {
 		}
 		if k.key == "mention" && observed && !verifiedSource && rowErr == nil {
 			rowErr = errors.New("matching mention card has no verifiable source")
+		}
+		if k.key == "hire" || k.key == "issue_ready" {
+			v.producerCardEvidence(key, rowErr, observed, ids)
+			if len(history) > 0 {
+				v.evidence(key+".history", nil, history...)
+			}
+			continue
 		}
 		if len(ids) > 0 {
 			rowErr = nil
@@ -213,6 +227,36 @@ func (v *datasetVerifier) inbox() {
 	for _, k := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
 		v.row("inbox."+k, "SKIP")
 	}
+}
+
+// A producer prerequisite can explain an absent card only after a successful
+// inbox read. An observed card with a stale source still needs repair.
+func (v *datasetVerifier) producerCardEvidence(area string, readErr error, observed bool, ids []string) {
+	if readErr != nil {
+		v.row(area, "FAILED")
+		return
+	}
+	if observed || len(ids) > 0 {
+		v.evidence(area, nil, ids...)
+		return
+	}
+	status, detail := "MISSING", ""
+	switch area {
+	case "inbox.hire":
+		template, err := v.object("/api/v1/crew-templates/api-integrations")
+		switch {
+		case errors.Is(err, datasetHTTPStatus(404)):
+			status, detail = "PREREQ", "crew template api-integrations not installed"
+		case err != nil || vfString(template, "slug") != "api-integrations" || vfString(template, "id") == "":
+			status, detail = "FAILED", "could not verify crew template api-integrations"
+		}
+	case "inbox.issue_ready":
+		if v.server == "" || os.Getenv("SEED_DEV_ISSUE_REVIEW_SERVER") != v.server {
+			status, detail = "SKIP", "SEED_DEV_ISSUE_REVIEW_SERVER does not match the selected server"
+		}
+	}
+	v.row(area, status)
+	v.rows[len(v.rows)-1].detail = detail
 }
 
 // The scenario endpoint accepts POST only. A GET cannot execute a scenario.

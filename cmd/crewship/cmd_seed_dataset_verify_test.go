@@ -652,3 +652,99 @@ func TestSeedVerifyDatasetChatMissingSheet(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyInboxProducerPrerequisites(t *testing.T) {
+	for _, tc := range []struct {
+		name, card, optIn                        string
+		listStatus, detailStatus, templateStatus int
+		hire, issue                              string
+		probe                                    bool
+	}{
+		{"unconfigured", "unrelated", "", 200, 200, 404, "PREREQ", "SKIP", true},
+		{"malformed-issue", "malformed-issue", "", 200, 200, 404, "PREREQ", "MISSING", true},
+		{"configured", "", "selected", 200, 200, 200, "MISSING", "MISSING", true},
+		{"different-server", "", "other", 200, 200, 403, "FAILED", "SKIP", true},
+		{"template-unavailable", "", "", 200, 200, 500, "FAILED", "SKIP", true},
+		{"list-unavailable", "", "", 404, 200, 404, "FAILED", "FAILED", false},
+		{"existing", "both", "", 200, 200, 404, "OK", "OK", false},
+		{"stale", "both", "", 200, 404, 404, "MISSING", "MISSING", false},
+		{"detail-unavailable", "both", "", 200, 403, 404, "FAILED", "FAILED", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const selected = "https://example.test"
+			opt := tc.optIn
+			if opt == "selected" {
+				opt = selected
+			}
+			t.Setenv("SEED_DEV_ISSUE_REVIEW_SERVER", opt)
+			hire := verifyObject{"id": "hire", "workspace_id": "ws", "kind": "waitpoint", "source_id": "agent", "state": "unread", "payload": verifyObject{"kind": "hire", "agent_id": "agent"}}
+			issue := verifyObject{"id": "review", "workspace_id": "ws", "kind": "message", "source_id": "issue_review_task", "state": "unread", "payload": verifyObject{"mission_id": "task", "issue_identifier": "ENG-1", "new_status": "REVIEW"}}
+			templateReads := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected %s", r.Method)
+				}
+				var body any
+				switch r.URL.Path {
+				case "/api/v1/inbox":
+					rows := []verifyObject{}
+					switch tc.card {
+					case "both":
+						rows = append(rows, hire, issue)
+					case "malformed-issue":
+						issue["source_id"] = "another"
+						delete(vfObject(issue, "payload"), "new_status")
+						rows = append(rows, issue)
+					case "unrelated":
+						rows = append(rows, verifyObject{"workspace_id": "ws", "kind": "message", "source_id": "another"})
+					}
+					w.WriteHeader(tc.listStatus)
+					body = verifyObject{"rows": rows}
+				case "/api/v1/inbox/hire", "/api/v1/inbox/review":
+					w.WriteHeader(tc.detailStatus)
+					body = issue
+					if r.URL.Path == "/api/v1/inbox/hire" {
+						body = hire
+					}
+				case "/api/v1/crew-templates/api-integrations":
+					templateReads++
+					w.WriteHeader(tc.templateStatus)
+					body = verifyObject{"id": "tmpl", "slug": "api-integrations"}
+				case "/api/v1/agents/agent":
+					body = verifyObject{"id": "agent"}
+				case "/api/v1/documents/status":
+					body = verifyObject{"enabled": false}
+				case "/api/v1/approvals":
+					body = verifyObject{"rows": []any{}}
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(body)
+			}))
+			defer server.Close()
+			v := datasetVerifier{ws: "ws", server: selected, reader: cli.NewClient(server.URL, "x", "ws")}
+			v.inbox()
+			if (templateReads == 1) != tc.probe || templateReads > 1 {
+				t.Errorf("template GETs %d", templateReads)
+			}
+			want := map[string]string{"inbox.hire": tc.hire, "inbox.issue_ready": tc.issue}
+			for _, row := range v.rows {
+				status, ok := want[row.area]
+				if !ok {
+					continue
+				}
+				delete(want, row.area)
+				if row.status != status {
+					t.Errorf("%s = %s, want %s", row.area, row.status, status)
+				}
+				if status == "PREREQ" && !strings.Contains(row.detail, "api-integrations") || status == "SKIP" && !strings.Contains(row.detail, "SEED_DEV_ISSUE_REVIEW_SERVER") {
+					t.Errorf("%s missing reason: %q", row.area, row.detail)
+				}
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing rows %v", want)
+			}
+		})
+	}
+}
