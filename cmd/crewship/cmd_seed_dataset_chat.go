@@ -98,6 +98,21 @@ func reserveDatasetTurn(path string) (bool, error) {
 	return true, f.Close()
 }
 
+// Older clients recorded submissions locally before sending. Honor those receipts,
+// then let the server serialize new submissions across hosts.
+func claimDatasetChatSubmission(client *cli.Client, path, channel, actor, key, notice string) (bool, error) {
+	if _, err := os.Stat(path); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, errors.New("cannot inspect scenario submission")
+	}
+	claimed, err := claimDatasetTurn(client, channel, actor, key, notice)
+	if err != nil || !claimed {
+		return false, err
+	}
+	return reserveDatasetTurn(path)
+}
+
 func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel string, turn datasetChatTurn) (datasetStepResult, error) {
 	id := datasetChatID(client.GetWorkspaceID()+"/"+turn.actor, turn.agent, turn.scenario)
 	result := datasetStepResult{Step: "chat/" + turn.scenario + "/" + turn.turn, Status: "FAILED", ID: id}
@@ -140,19 +155,11 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 		if err = socket.Subscribe("session:" + id); err != nil {
 			return result, errors.New("cannot subscribe to chat")
 		}
-		claimed, err := reserveDatasetTurn(filepath.Join(dir, id+"-"+turn.turn+".submitted"))
+		key := "demo-turn-" + id + "-" + turn.turn
+		notice := fmt.Sprintf("Zahajuji ukázku %s (%s).", turn.scenario, turn.turn)
+		claimed, err := claimDatasetChatSubmission(client, filepath.Join(dir, id+"-"+turn.turn+".submitted"), channel, turn.actor, key, notice)
 		if err != nil {
-			return result, errors.New("cannot persist scenario submission")
-		}
-		if claimed {
-			// The private marker also protects submissions made by older CLIs.
-			// The server claim handles independent hosts and state directories.
-			key := "demo-turn-" + id + "-" + turn.turn
-			notice := fmt.Sprintf("Zahajuji ukázku %s (%s).", turn.scenario, turn.turn)
-			claimed, err = claimDatasetTurn(client, channel, turn.actor, key, notice)
-			if err != nil {
-				return result, err
-			}
+			return result, err
 		}
 		if claimed {
 			created = true

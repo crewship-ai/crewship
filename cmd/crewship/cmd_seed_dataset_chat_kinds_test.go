@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -76,5 +77,30 @@ func TestSeedDatasetLiveChatRejectsReplacementRun(t *testing.T) {
 	result := map[string]any{"type": "tool_result", "tool_id": "tool"}
 	if !datasetCompletedTool([]any{call, result}) {
 		t.Fatal("top-level tool result id was ignored")
+	}
+}
+
+func TestSeedDatasetLiveChatRetryAfterClaimRefused(t *testing.T) {
+	requests := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "receipt", "author_user_id": "owner", "conversation_id": "room", "client_id": "turn"})
+	}))
+	defer api.Close()
+	c := cli.NewClient(api.URL, "token", "cmwxcrixl0002a6d89fec")
+	path := filepath.Join(t.TempDir(), "turn.submitted")
+	for i, want := range []bool{false, true, false} {
+		send, err := claimDatasetChatSubmission(c, path, "room", "owner", "turn", "notice")
+		if send != want || (err != nil) != (i == 0) {
+			t.Fatalf("attempt %d: send=%v err=%v", i, send, err)
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("claim requests = %d", requests)
 	}
 }
