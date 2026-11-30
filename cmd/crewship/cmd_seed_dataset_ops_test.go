@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -14,9 +15,162 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSeedDatasetOperations(t *testing.T) {
+	t.Run("tool-only response", func(t *testing.T) {
+		for _, tc := range []struct {
+			parts            string
+			complete, failed bool
+		}{
+			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a"}]`, true, false},
+			{`[{"type":"tool_call","tool_id":"a"}]`, false, false},
+			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a","metadata":{"is_error":true}}]`, false, true},
+			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a"},{"type":"error"}]`, false, true},
+		} {
+			var transcript dispatchTranscript
+			raw := fmt.Sprintf(`{"messages":[{"role":"user","content":%q},{"role":"assistant","parts":%s}]}`, seeddata.DispatchPrompt, tc.parts)
+			if err := json.Unmarshal([]byte(raw), &transcript); err != nil {
+				t.Fatal(err)
+			}
+			ok, text, _, err := transcript.check()
+			if ok != tc.complete || (err == errDispatchTurnFailed) != tc.failed || (ok && (len(text) != 1 || text[0] != "user\n"+seeddata.DispatchPrompt)) {
+				t.Fatal(ok, text, err)
+			}
+		}
+	})
+	t.Run("one summary after an error", func(t *testing.T) {
+		var tr dispatchTranscript
+		start := fmt.Sprintf(`{"role":"user","content":%q},{"role":"assistant","parts":[{"type":"error"}]}`, seeddata.DispatchPrompt)
+		summary := fmt.Sprintf(`,{"role":"user","content":%q}`, dispatchSummaryPrompt)
+		for i, tail := range []string{"", summary, summary + fmt.Sprintf(`,{"role":"assistant","content":%q}`, seeddata.DispatchReply), summary + `,{"role":"assistant","parts":[{"type":"error"}]}`} {
+			if err := json.Unmarshal([]byte(`{"messages":[`+start+tail+`]}`), &tr); err != nil {
+				t.Fatal(err)
+			}
+			retry, done, projection, _, err := tr.summaryState()
+			if retry != (i == 0) || done != (i == 2) || (err != nil) != (i == 3) || (done && len(projection) != 3) {
+				t.Fatal(i, retry, done, err)
+			}
+		}
+	})
+	t.Run("summary recovery with terminal run", func(t *testing.T) {
+		msgs := []map[string]any{}
+		runStatus := "RUNNING"
+		reads := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/chats/chat/messages":
+				json.NewEncoder(w).Encode(map[string]any{"messages": msgs})
+			case "/api/v1/runs/final":
+				reads++
+				if reads == 2 {
+					runStatus = "COMPLETED"
+				}
+				json.NewEncoder(w).Encode(map[string]any{"id": "final", "agent_id": "agent", "status": runStatus})
+			default:
+				t.Error("unexpected request")
+				w.WriteHeader(404)
+			}
+		}))
+		defer srv.Close()
+		d := opsDataset{c: cli.NewClient(srv.URL, "fixture", ""), dir: t.TempDir()}
+		send := func(prompt string) error {
+			msgs = append(msgs, map[string]any{"role": "user", "content": prompt})
+			switch len(msgs) {
+			case 1:
+				msgs = append(msgs, map[string]any{"role": "assistant", "parts": []any{map[string]string{"type": "error"}}})
+			case 3:
+				msgs = append(msgs, map[string]any{"role": "assistant", "content": seeddata.DispatchReply, "run_id": "final"})
+			default:
+				t.Fatal("duplicate prompt")
+			}
+			return nil
+		}
+		if out, err := d.awaitDispatch(context.Background(), "chat", "agent", send, time.Millisecond); err != nil || len(out) != 3 || len(msgs) != 4 || reads != 2 {
+			t.Fatal(err, reads)
+		}
+		runStatus = "CANCELLED"
+		if _, err := d.awaitDispatch(context.Background(), "chat", "agent", send, time.Millisecond); err != errDispatchTurnFailed {
+			t.Fatal("canceled run accepted", err)
+		}
+	})
+	t.Run("run belongs to accepted reply", func(t *testing.T) {
+		var tr dispatchTranscript
+		raw := fmt.Sprintf(`{"messages":[{"role":"user","content":%q},{"role":"assistant","parts":[{"type":"tool_call","tool_id":"x"},{"type":"tool_result","tool_id":"x"}],"run_id":"cancelled"},{"role":"assistant","parts":[{"type":"thinking"}],"run_id":"unrelated"}]}`, seeddata.DispatchPrompt)
+		if err := json.Unmarshal([]byte(raw), &tr); err != nil {
+			t.Fatal(err)
+		}
+		_, ok, _, run, err := tr.summaryState()
+		if !ok || err != nil || run != "cancelled" {
+			t.Fatal(ok, run, err)
+		}
+	})
+	t.Run("summary reservation at submission", func(t *testing.T) {
+		d := opsDataset{dir: t.TempDir()}
+		attempts := 0
+		send := func(connected bool) error {
+			if !connected {
+				return errors.New("subscribe failed")
+			}
+			return d.submitDispatch("chat", dispatchSummaryPrompt, func() error { attempts++; return io.ErrUnexpectedEOF })
+		}
+		if err := send(false); err == nil {
+			t.Fatal("unexpected subscription")
+		}
+		if err := send(true); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatal(err)
+		}
+		if err := send(true); !errors.Is(err, os.ErrExist) || attempts != 1 {
+			t.Fatal(err, attempts)
+		}
+	})
+	t.Run("automation only moves the original issue revision", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, actor         string
+			latest, patchStatus int
+			wantPatch, wantOK   bool
+		}{
+			{"pristine", "creator", 1, 200, true, true}, {"manual change", "creator", 2, 200, false, false}, {"unknown actor", "other", 1, 200, false, false}, {"foreign creator", "foreign", 1, 200, false, false}, {"concurrent change", "creator", 1, 409, true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				patched := false
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.URL.Path == "/api/v1/workspaces/ws/members":
+						io.WriteString(w, `[{"user_id":"creator","email":"demo@crewship.ai","role":"OWNER"}]`)
+					case r.URL.Path == "/api/v1/projects/project":
+						fmt.Fprintf(w, `{"id":"project","name":%q,"description":%q}`, seeddata.BoardProject, seeddata.BoardDescription)
+					case r.URL.Path == "/api/v1/projects/project/milestones":
+						fmt.Fprintf(w, `[{"id":"milestone","name":%q,"description":%q}]`, seeddata.BoardMilestone, seeddata.BoardDescription)
+					case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/events"):
+						fmt.Fprintf(w, `{"latest_seq":%d,"events":[{"seq":1,"mission_id":"issue","actor_type":"user","actor_id":%q,"action":"created"}]}`, tc.latest, tc.actor)
+					case r.Method == "GET":
+						creator := "creator"
+						if tc.actor == "foreign" {
+							creator = tc.actor
+						}
+						fmt.Fprintf(w, `{"id":"issue","identifier":"ENG-1","crew_id":"crew","project_id":"project","milestone_id":"milestone","project_name":%q,"title":%q,"description":%q,"status":"BACKLOG","priority":"none","revision":2,"authored_via":"user_api","created_by":{"id":%q,"type":"user"}}`, seeddata.BoardProject, seeddata.BoardIssue, seeddata.BoardDescription, creator)
+					case r.Method == "PATCH":
+						var patch map[string]any
+						if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch["expected_revision"] != float64(2) || patch["status"] != "TODO" {
+							t.Error(patch, err)
+						}
+						patched = true
+						w.WriteHeader(tc.patchStatus)
+					default:
+						t.Error(r.Method)
+					}
+				}))
+				defer srv.Close()
+				d := opsDataset{crew: "crew", ws: "ws"}
+				err := d.transitionDispatch(cli.NewClient(srv.URL, "fixture", ""), boardRecord{ID: "issue", Identifier: "ENG-1", ProjectID: "project", MilestoneID: "milestone"})
+				if (err == nil) != tc.wantOK || patched != tc.wantPatch {
+					t.Fatal(err, patched)
+				}
+			})
+		}
+	})
 	t.Run("notification", testDatasetNotification)
 	dir := t.TempDir()
 	grants := map[string]string{}
@@ -30,7 +184,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 	rawKeeper := `{"decision":"WARN"}`
 	verifiedBackup := false
 	queued := true
-	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply}}}
+	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply, "run_id": "run-chat"}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
@@ -68,6 +222,8 @@ func TestSeedDatasetOperations(t *testing.T) {
 				t.Error("invalid restore dry run")
 			}
 			verifiedBackup = true
+		case path == "/api/v1/runs/run-chat":
+			io.WriteString(w, `{"id":"run-chat","agent_id":"agent","status":"COMPLETED","exit_code":0}`)
 		case path == "/api/v1/agents":
 			json.NewEncoder(w).Encode([]any{map[string]string{"id": "agent", "agent_role": "LEAD", "crew_id": "crew"}})
 		case path == "/api/v1/agents/agent/chats":

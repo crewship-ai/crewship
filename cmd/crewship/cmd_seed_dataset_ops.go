@@ -263,23 +263,94 @@ func (d opsDataset) automation() (string, string, error) {
 	return d.automationReceipt("CREATED", created.ID, receiver, issue)
 }
 
+// A fresh dispatch issue may already have revision two after its default
+// work record is initialized. Check attribution and activity before CAS.
+func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
+	if issue.ID == "" || issue.Identifier == "" {
+		return errors.New("missing dispatch issue")
+	}
+	path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
+	var detail struct {
+		boardRecord
+		Revision int
+		Priority string
+		Via      string                    `json:"authored_via"`
+		Creator  struct{ Type, ID string } `json:"created_by"`
+		Labels   []json.RawMessage
+	}
+	if err := opsRequest(c, "GET", path, nil, &detail); err != nil {
+		return err
+	}
+	if detail.ID != issue.ID || detail.Identifier != issue.Identifier || detail.CrewID != d.crew || detail.Title != seeddata.BoardIssue || detail.Description != seeddata.BoardDescription || detail.ProjectID == "" || detail.MilestoneID == "" || detail.MilestoneID != issue.MilestoneID || detail.ProjectID != issue.ProjectID || detail.Status != "BACKLOG" || detail.Priority != "none" || detail.AssigneeID != "" || len(detail.Labels) != 0 || detail.Revision < 1 || detail.Revision > 2 || detail.Via != "user_api" || detail.Creator.ID == "" || detail.Creator.Type != "user" {
+		return errors.New("dispatch issue differs from its initial catalog state")
+	}
+	members, err := teamSeedMembers(c, d.ws)
+	if err != nil {
+		return errors.New("could not verify demo owner identity")
+	}
+	owner := teamSeedFindMember(members, "demo@crewship.ai")
+	if owner == nil || owner.Role != "OWNER" {
+		return errors.New("demo owner unavailable")
+	}
+	actor := owner.UserID
+	if owner.User != nil {
+		actor = owner.User.ID
+	}
+	if detail.Creator.ID != actor {
+		return errors.New("dispatch issue was not created by the demo owner")
+	}
+	var project boardRecord
+	projectPath := "/api/v1/projects/" + url.PathEscape(detail.ProjectID)
+	if err := opsRequest(c, "GET", projectPath, nil, &project); err != nil {
+		return err
+	}
+	if project.ID != detail.ProjectID || project.Name != seeddata.BoardProject || project.Description != seeddata.BoardDescription {
+		return errors.New("dispatch project differs from catalog")
+	}
+	milestones, err := boardRows(c, projectPath+"/milestones", nil)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, m := range milestones {
+		if m.ID == detail.MilestoneID && m.Name == seeddata.BoardMilestone && m.Description == seeddata.BoardDescription {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return errors.New("dispatch milestone differs from catalog")
+	}
+	var history struct {
+		Latest int `json:"latest_seq"`
+		Events []struct {
+			Seq     int
+			Action  string
+			Mission string `json:"mission_id"`
+			Actor   string `json:"actor_id"`
+			Type    string `json:"actor_type"`
+		}
+	}
+	if err := opsRequest(c, "GET", path+"/events", nil, &history); err != nil {
+		return err
+	}
+	if history.Latest != 1 || len(history.Events) != 1 {
+		return errors.New("dispatch issue has subsequent activity")
+	}
+	event := history.Events[0]
+	if event.Seq != 1 || event.Action != "created" || event.Mission != issue.ID || event.Type != "user" || event.Actor != detail.Creator.ID {
+		return errors.New("dispatch issue creator could not be verified")
+	}
+	return opsRequest(c, "PATCH", path, map[string]any{"status": "TODO", "expected_revision": detail.Revision}, nil)
+}
+
 // Exercise one transition on the catalog issue. A subsequent seed only
 // observes its receipt and preserves the issue's current disposition.
 func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRecord) (string, string, error) {
 	ctx, cancel := context.WithTimeout(d.ctx, 90*time.Second)
 	defer cancel()
 	c := d.c.WithContext(ctx)
-	// A newly created rule gets one opportunity to move a pristine catalog
-	// issue. A conflict or a previously created rule must never move it.
-	if status == "CREATED" && issue.Status == "BACKLOG" && issue.Identifier != "" {
-		path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
-		if e := opsRequest(c, "PATCH", path, map[string]any{"status": "TODO", "expected_revision": 1}, nil); e != nil {
-			if e == opsHTTPError(409) {
-				return "MISSING", id, errors.New("dispatch issue changed before the automation proof")
-			}
-			return "", id, e
-		}
-	}
+	attempted := false
 	for {
 		cursor := ""
 		for {
@@ -319,8 +390,11 @@ func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRe
 			}
 			cursor = page.Next
 		}
-		if status == "EXISTING" {
-			return "MISSING", id, errors.New("no verified dispatch automation receipt in routine history")
+		if !attempted {
+			attempted = true
+			if err := d.transitionDispatch(c, issue); err != nil {
+				return "MISSING", id, err
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -606,32 +680,228 @@ type opsShare struct {
 }
 
 type dispatchTranscript struct {
-	Messages []struct{ Role, Content string }
+	Messages []struct {
+		Role, Content string
+		Run           string `json:"run_id"`
+		Parts         []struct {
+			Type, Content string
+			ToolID        string `json:"tool_id"`
+			Metadata      struct {
+				IsError bool `json:"is_error"`
+			} `json:"metadata"`
+		}
+	}
 }
 
-func (t dispatchTranscript) safeComplete() (bool, error) {
-	var user, assistant int
+var errDispatchTurnFailed = errors.New("dedicated chat ended with an agent error")
+
+// Return the text visible through a share. The public endpoint omits tools
+// and omits assistant messages whose projected text is empty.
+func (t dispatchTranscript) check() (complete bool, publicText []string, runID string, err error) {
+	var users, replies int
 	for _, m := range t.Messages {
+		content := m.Content
+		pending := map[string]bool{}
+		finished := false
+		if len(m.Parts) > 0 {
+			var text strings.Builder
+			for _, part := range m.Parts {
+				switch part.Type {
+				case "error":
+					return false, nil, "", errDispatchTurnFailed
+				case "text":
+					text.WriteString(part.Content)
+				case "tool_call":
+					if part.ToolID == "" || pending[part.ToolID] {
+						return false, nil, "", errors.New("ambiguous tool call in dedicated chat")
+					}
+					pending[part.ToolID] = true
+				case "tool_result":
+					if part.Metadata.IsError {
+						return false, nil, "", errDispatchTurnFailed
+					}
+					if !pending[part.ToolID] {
+						return false, nil, "", errors.New("unmatched tool result in dedicated chat")
+					}
+					delete(pending, part.ToolID)
+					finished = true
+				}
+			}
+			content = text.String()
+		}
 		switch m.Role {
 		case "user":
-			user++
-			if m.Content != seeddata.DispatchPrompt {
-				return false, errors.New("unexpected user text in dedicated chat")
+			users++
+			if users != 1 || replies != 0 || content != seeddata.DispatchPrompt {
+				return false, nil, "", errors.New("unexpected user turn in dedicated chat")
 			}
 		case "assistant":
-			if strings.TrimSpace(m.Content) == "" {
+			if len(pending) > 0 {
+				return false, nil, "", nil
+			}
+			if content == "" && !finished {
 				continue
 			}
-			assistant++
-			if strings.TrimSpace(m.Content) != seeddata.DispatchReply {
-				return false, errors.New("reply differs from shareable demo text")
+			if users != 1 || replies != 0 {
+				return false, nil, "", errors.New("unexpected assistant turn in dedicated chat")
+			}
+			replies++
+			runID = m.Run
+			if content != "" && strings.TrimSpace(content) != seeddata.DispatchReply {
+				return false, nil, "", errors.New("reply differs from shareable demo text")
+			}
+		default:
+			continue
+		}
+		if content != "" {
+			publicText = append(publicText, m.Role+"\n"+content)
+		}
+	}
+	return users == 1 && replies == 1, publicText, runID, nil
+}
+
+const dispatchSummaryPrompt = "Summarize the demo dispatch receipt in one short sentence. Reply with exactly: Dispatch receipt confirmed. Return plain text without tools."
+
+// Only the dedicated two-message failed exchange authorizes one summary.
+// Legacy share projections expose content when a message has no parts;
+// structured errors must have no public text before a grant is minted.
+func (t dispatchTranscript) summaryState() (retry bool, complete bool, projection []string, runID string, err error) {
+	if len(t.Messages) < 2 {
+		complete, projection, runID, err = t.check()
+		return
+	}
+	failed := t.Messages[1]
+	isError := failed.Role == "assistant" && len(failed.Parts) > 0 && failed.Parts[len(failed.Parts)-1].Type == "error"
+	if !isError {
+		complete, projection, runID, err = t.check()
+		return
+	}
+	matchesUser := func(i int, prompt string) bool {
+		m := t.Messages[i]
+		if m.Role != "user" || m.Content != prompt {
+			return false
+		}
+		if len(m.Parts) == 0 {
+			return true
+		}
+		var text strings.Builder
+		for _, part := range m.Parts {
+			if part.Type != "text" {
+				return false
+			}
+			text.WriteString(part.Content)
+		}
+		return text.String() == prompt
+	}
+	if !matchesUser(0, seeddata.DispatchPrompt) {
+		return false, false, nil, "", errDispatchTurnFailed
+	}
+	for _, part := range failed.Parts {
+		if part.Type == "text" && part.Content != "" {
+			return false, false, nil, "", errDispatchTurnFailed
+		}
+	}
+	if len(t.Messages) == 2 {
+		return true, false, nil, "", nil
+	}
+	tail := dispatchTranscript{Messages: append(t.Messages[:0:0], t.Messages[2:]...)}
+	if !matchesUser(2, dispatchSummaryPrompt) {
+		return false, false, nil, "", errDispatchTurnFailed
+	}
+	tail.Messages[0].Content = seeddata.DispatchPrompt
+	tail.Messages[0].Parts = nil
+	for _, m := range tail.Messages[1:] {
+		for _, part := range m.Parts {
+			if part.Type != "text" {
+				return false, false, nil, "", errDispatchTurnFailed
 			}
 		}
 	}
-	if user > 1 || assistant > 1 {
-		return false, errors.New("dedicated chat contains extra turns")
+	complete, projection, runID, err = tail.check()
+	if complete {
+		if len(projection) != 2 {
+			return false, false, nil, "", errDispatchTurnFailed
+		}
+		projection[0] = "user\n" + dispatchSummaryPrompt
+		projection = append([]string{"user\n" + seeddata.DispatchPrompt}, projection...)
 	}
-	return user == 1 && assistant == 1, nil
+	return false, complete, projection, runID, err
+}
+
+func (d opsDataset) awaitDispatch(ctx context.Context, chat, agent string, send func(string) error, interval time.Duration) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	c := d.c.WithContext(ctx)
+	first, summary := false, false
+	for {
+		var tr dispatchTranscript
+		if err := opsRequest(c, "GET", "/api/v1/chats/"+url.PathEscape(chat)+"/messages?limit=500", nil, &tr); err != nil {
+			return nil, err
+		}
+		retry, complete, projection, runID, err := tr.summaryState()
+		if err != nil {
+			return nil, err
+		}
+		if complete {
+			if runID == "" {
+				return nil, errors.New("dedicated reply has no verifiable run")
+			}
+			var run struct {
+				ID, Status string
+				Agent      string `json:"agent_id"`
+				Exit       *int   `json:"exit_code"`
+			}
+			if err := opsRequest(c, "GET", "/api/v1/runs/"+url.PathEscape(runID), nil, &run); err != nil {
+				return nil, err
+			}
+			if run.ID != runID || run.Agent != agent {
+				return nil, errors.New("dedicated reply run identity mismatch")
+			}
+			switch run.Status {
+			case "COMPLETED":
+				if run.Exit != nil && *run.Exit != 0 {
+					return nil, errDispatchTurnFailed
+				}
+				return projection, nil
+			case "PENDING", "QUEUED", "RUNNING":
+			default:
+				return nil, errDispatchTurnFailed
+			}
+		}
+		if len(tr.Messages) == 0 && !first && !summary {
+			first = true
+			if err := send(seeddata.DispatchPrompt); err != nil {
+				return nil, err
+			}
+		}
+		if retry && !summary {
+			summary = true
+			if err := send(dispatchSummaryPrompt); err != nil && !errors.Is(err, os.ErrExist) {
+				return nil, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.New("dedicated chat has no verified reply")
+		case <-time.After(interval):
+		}
+	}
+}
+
+// Reserve the one paid summary only after the connection is ready. Once
+// submission starts, a transport error cannot prove that delivery failed.
+func (d opsDataset) submitDispatch(chat, prompt string, submit func() error) error {
+	if prompt == dispatchSummaryPrompt {
+		path := filepath.Join(d.dir, "summary-"+chat)
+		marker, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		if err := marker.Close(); err != nil {
+			return errors.Join(err, os.Remove(path))
+		}
+	}
+	return submit()
 }
 
 func (d opsDataset) share() (string, string, error) {
@@ -645,54 +915,29 @@ func (d opsDataset) share() (string, string, error) {
 	if e = opsRequest(d.c, "POST", base, map[string]string{"session_id": chat, "origin": "CLI"}, nil); e != nil {
 		return "", "", e
 	}
-	var transcript dispatchTranscript
-	read := func() error {
-		transcript = dispatchTranscript{}
-		return opsRequest(d.c, "GET", "/api/v1/chats/"+chat+"/messages?limit=500", nil, &transcript)
+	send := func(prompt string) error {
+		token, err := cli.WSTokenFromServer(d.c)
+		if err != nil {
+			return errors.New("cannot authenticate live chat")
+		}
+		socket, err := cli.NewWSClient(d.c.BaseURL, token)
+		if err != nil {
+			return errors.New("cannot connect live chat")
+		}
+		defer socket.Close()
+		if err := socket.Subscribe("session:" + chat); err != nil {
+			return errors.New("cannot subscribe to live chat")
+		}
+		return d.submitDispatch(chat, prompt, func() error {
+			if err := socket.SendMessage("agent:"+agent, chat, prompt, 1); err != nil {
+				return errors.New("cannot submit demo prompt")
+			}
+			return nil
+		})
 	}
-	if e = read(); e != nil {
-		return "", "", e
-	}
-	complete, e := transcript.safeComplete()
+	expectedText, e := d.awaitDispatch(d.ctx, chat, agent, send, 2*time.Second)
 	if e != nil {
-		return "", "", e
-	}
-	if !complete {
-		if len(transcript.Messages) == 0 {
-			token, e := cli.WSTokenFromServer(d.c)
-			if e != nil {
-				return "", "", errors.New("cannot authenticate live chat")
-			}
-			socket, e := cli.NewWSClient(d.c.BaseURL, token)
-			if e != nil {
-				return "", "", errors.New("cannot connect live chat")
-			}
-			defer socket.Close()
-			if e = socket.Subscribe("session:" + chat); e != nil {
-				return "", "", errors.New("cannot subscribe to live chat")
-			}
-			if e = socket.SendMessage("agent:"+agent, chat, seeddata.DispatchPrompt, 1); e != nil {
-				return "", "", errors.New("cannot submit demo prompt")
-			}
-		}
-		deadline := time.Now().Add(2 * time.Minute)
-		for !complete && time.Now().Before(deadline) {
-			select {
-			case <-d.ctx.Done():
-				return "", "", d.ctx.Err()
-			case <-time.After(2 * time.Second):
-			}
-			if e = read(); e != nil {
-				return "", "", e
-			}
-			complete, e = transcript.safeComplete()
-			if e != nil {
-				return "", "", e
-			}
-		}
-		if !complete {
-			return "MISSING", "", errors.New("dedicated chat has no verified reply")
-		}
+		return "MISSING", "", e
 	}
 	path := base + "/" + chat + "/shares"
 	verify := func(grant opsShare) error {
@@ -705,8 +950,14 @@ func (d opsDataset) share() (string, string, error) {
 		if e := opsRequest(public, "GET", "/api/v1/shared-chats/"+url.PathEscape(grant.Grant.ID)+"/messages", nil, &t); e != nil {
 			return e
 		}
-		ok, e := t.safeComplete()
-		if e != nil || !ok {
+		var visible []string
+		for _, m := range t.Messages {
+			if len(m.Parts) != 0 {
+				return errors.New("unexpected structured parts in public transcript")
+			}
+			visible = append(visible, m.Role+"\n"+m.Content)
+		}
+		if !reflect.DeepEqual(expectedText, visible) {
 			return errors.New("shared text verification failed")
 		}
 		return nil
