@@ -22,11 +22,11 @@ func (v *datasetVerifier) chats() {
 	var paths, entries []string
 	for _, d := range docs {
 		path := vfString(d, "path")
-		if verifySafeID.MatchString(path) && vfString(d, "body") != "" {
-			entries = append(entries, path)
+		if path != "" && vfString(d, "body") != "" {
+			entries = append(entries, verifyMemoryID(v.crew, path))
 		}
 		if strings.Contains(vfString(d, "body"), "Jantar47") && path != "" {
-			paths = append(paths, path)
+			paths = append(paths, verifyMemoryID(v.crew, path))
 		}
 	}
 	v.evidence("memory.entries", err, entries...)
@@ -335,4 +335,11 @@ func verifyCompletedChatTool(m verifyObject) bool {
 		}
 	}
 	return false
+}
+
+func verifyMemoryID(crew, path string) string {
+	// The export exposes document paths as keys. Report a stable digest so nested
+	// paths count normally and user-chosen filenames never enter the report.
+	sum := sha256.Sum256([]byte(crew + "/alex/" + path))
+	return fmt.Sprintf("mem-%x", sum[:12])
 }

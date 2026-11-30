@@ -92,6 +92,22 @@ func (v *datasetVerifier) board() {
 
 func (v *datasetVerifier) showcase() {
 	status, statusErr := v.object("/api/v1/documents/status")
+	docKey := "showcase." + seeddata.MirrorQakfDoc.Slug
+	switch {
+	case statusErr != nil:
+		v.evidence(docKey, statusErr)
+	case status["enabled"] == false:
+		v.row(docKey, "PREREQ")
+	case status["enabled"] != true:
+		v.row(docKey, "FAILED")
+	default:
+		p, e := v.object("/api/v1/pages/" + seeddata.MirrorQakfDoc.Slug)
+		id := ""
+		if vfBool(p, "has_document") {
+			id = vfString(p, "id")
+		}
+		v.evidence(docKey, e, id)
+	}
 	for _, c := range seeddata.ShowcaseCrafts {
 		key := "showcase." + c.Slug
 		if statusErr != nil {
@@ -213,7 +229,17 @@ func (v *datasetVerifier) operations() {
 			ids = append(ids, vfString(r, "id"))
 		}
 	}
-	v.evidence("ops.keeper", e, ids...)
+	if e == nil && len(ids) == 0 {
+		config, err := v.object("/api/v1/admin/keeper/aux")
+		if err == nil && verifyDefaultKeeper(config) {
+			v.row("ops.keeper", "SKIP")
+			v.rows[len(v.rows)-1].detail = "no stored adverse verdict or explicitly configured behavior judge"
+		} else {
+			v.evidence("ops.keeper", err)
+		}
+	} else {
+		v.evidence("ops.keeper", e, ids...)
+	}
 	backups, e := v.list("/api/v1/admin/backups", "data")
 	ids = nil
 	for _, r := range backups {
@@ -299,4 +325,15 @@ func (v *datasetVerifier) automationReceipt(base, receiver, rule string) (string
 		}
 		seen[cursor] = true
 	}
+}
+
+func verifyDefaultKeeper(config verifyObject) bool {
+	if vfString(config, "judge_model") != "" {
+		return false
+	}
+	slots, _ := vfArray(config["slots"])
+	slot := vfFind(slots, "slot", "behavior")
+	model := vfObject(slot, "model")
+	provider := vfObject(slot, "provider")
+	return slot != nil && vfString(model, "value") != "" && !vfBool(slot, "overridden") && vfString(vfObject(slot, "credential_id"), "value") == "" && vfString(model, "source") == "default" && vfString(provider, "source") == "default" && vfString(provider, "value") != "ollama"
 }

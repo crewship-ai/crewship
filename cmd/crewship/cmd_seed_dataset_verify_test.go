@@ -32,7 +32,7 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 		case "/api/v1/crews":
 			data = []any{verifyObject{"slug": "engineering", "id": "crew"}}
 		case "/api/v1/memory/export":
-			data = verifyObject{"documents": []any{}}
+			data = verifyObject{"documents": []any{verifyObject{"path": "daily/2026-10-01.md", "body": "Jantar47"}, verifyObject{"path": "notes/2026-10-02.md", "body": "another record"}}}
 		case "/api/v1/inbox":
 			row := verifyObject{"id": "active", "workspace_id": "ws", "source_id": "s", "state": "unread", "kind": "schedule_missed", "payload": verifyObject{"schedule_id": "s"}}
 			if r.URL.Query().Get("state") != "all" {
@@ -45,6 +45,15 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 				row["state"] = "resolved"
 				data = verifyObject{"rows": []any{row}}
 			}
+		case "/api/v1/inbox/active", "/api/v1/inbox/archived":
+			id := strings.TrimPrefix(r.URL.Path, "/api/v1/inbox/")
+			state := "unread"
+			if id == "archived" {
+				state = "resolved"
+			}
+			data = verifyObject{"id": id, "workspace_id": "ws", "kind": "schedule_missed", "source_id": "s", "state": state, "payload": verifyObject{"schedule_id": "s"}}
+		case "/api/v1/workspaces/ws/pipeline-schedules":
+			data = []any{verifyObject{"id": "s"}}
 		case "/api/v1/approvals":
 			data = verifyObject{"rows": []any{}}
 		case "/api/v1/documents/status":
@@ -69,7 +78,7 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 			t.Fatal("missing rows must fail")
 		}
 		text := out.String()
-		for _, want := range []string{"users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 active", "inbox.history.resolved OK 1 archived", "chat.reply POLICY 0", "showcase.obchodni-nabidka PREREQ 0", "inbox.dm SKIP 0"} {
+		for _, want := range []string{"memory.record OK 1 " + verifyMemoryID("crew", "daily/2026-10-01.md"), "memory.entries OK 2", "users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 active", "inbox.history.resolved OK 1 archived", "chat.reply POLICY 0", "showcase.obchodni-nabidka PREREQ 0", "inbox.dm SKIP 0"} {
 			if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
 				t.Errorf("missing %q", want)
 			}

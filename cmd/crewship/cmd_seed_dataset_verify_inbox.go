@@ -77,11 +77,16 @@ func (v *datasetVerifier) inbox() {
 	var read, resolved []string
 	for _, k := range verifyInboxCatalog {
 		key := "inbox." + k.key
+		if k.key == "agent_request_result" && (docsErr != nil || docs["enabled"] == nil) {
+			v.row(key, "FAILED")
+			continue
+		}
 		if k.key == "agent_request_result" && docsErr == nil && docs["enabled"] == false {
 			v.row(key, "PREREQ")
 			continue
 		}
-		var ids []string
+		var ids, history []string
+		rowErr := e
 		personal := k.key == "mention" || k.key == "agent_request_result" || k.key == "reply"
 		if personal && (v.owner == "" || v.owner != v.actor) {
 			v.row(key, "POLICY")
@@ -94,17 +99,38 @@ func (v *datasetVerifier) inbox() {
 			if personal && vfString(r, "target_user_id") != v.owner {
 				continue
 			}
+			valid, err := v.inboxSource(k, r)
+			if err != nil {
+				if !errors.Is(err, datasetHTTPStatus(404)) {
+					rowErr = err
+				}
+				continue
+			}
+			if !valid {
+				continue
+			}
 			id := vfString(r, "id")
 			switch vfString(r, "state") {
 			case "read":
 				read = append(read, id)
+				history = append(history, id)
+				if vfBool(r, "blocking") {
+					ids = append(ids, id)
+				}
 			case "resolved":
 				resolved = append(resolved, id)
+				history = append(history, id)
 			case "unread":
 				ids = append(ids, id)
 			}
 		}
-		v.evidence(key, e, ids...)
+		if len(ids) > 0 {
+			rowErr = nil
+		}
+		v.evidence(key, rowErr, ids...)
+		if len(history) > 0 {
+			v.evidence(key+".history", nil, history...)
+		}
 	}
 	v.evidence("inbox.history.read", e, read...)
 	v.evidence("inbox.history.resolved", e, resolved...)
@@ -117,6 +143,16 @@ func (v *datasetVerifier) inbox() {
 				continue
 			}
 			if kind != "tool_call" && vfString(vfObject(vfObject(r, "payload"), "correlation"), "demo_sample") != id {
+				continue
+			}
+			detail, readErr := v.object("/api/v1/approvals/" + url.PathEscape(id))
+			if readErr != nil {
+				if !errors.Is(readErr, datasetHTTPStatus(404)) {
+					err = readErr
+				}
+				continue
+			}
+			if vfString(detail, "id") != id || vfString(detail, "kind") != kind || vfString(detail, "status") != vfString(r, "status") {
 				continue
 			}
 			switch vfString(r, "status") {
