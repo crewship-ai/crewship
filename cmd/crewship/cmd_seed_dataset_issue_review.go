@@ -48,7 +48,7 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 			return skip()
 		}
 	}
-	routine, hash, err := p.routine(slug, "issue_ready")
+	routine, hash, err := p.routine(slug, "issue_ready", optedIn)
 	if err != nil {
 		return r, err
 	}
@@ -100,7 +100,7 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 			return r, err
 		}
 		// Confirm the catalog definition and hash immediately before start.
-		id, current, err := p.routine(slug, "issue_ready")
+		id, current, err := p.routine(slug, "issue_ready", false)
 		if err != nil {
 			return r, err
 		}
@@ -153,10 +153,16 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 		return r, err
 	}
 	if item.ID == "" {
+		if !optedIn {
+			return skip()
+		}
 		return r, errors.New("mission review notice missing")
 	}
 	r.ID = item.ID
 	if copy == "history" && item.State != "resolved" {
+		if !optedIn {
+			return skip()
+		}
 		if err = opsRequest(p.c, "PATCH", "/api/v1/inbox/"+url.PathEscape(item.ID), map[string]string{"state": "resolved"}, nil); err != nil {
 			return r, err
 		}

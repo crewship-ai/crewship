@@ -582,3 +582,26 @@ func TestSeedDatasetExistingHireBeforeTemplate(t *testing.T) {
 		t.Fatal(row, err)
 	}
 }
+
+func TestSeedDatasetIssueReviewMissingRoutineWithoutOptIn(t *testing.T) {
+	t.Setenv("SEED_DEV_ISSUE_REVIEW_SERVER", "")
+	lookups := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/issues":
+			fmt.Fprint(w, `[{"id":"issue","title":"Dispatch receipt sign-off · open","crew_id":"crew"}]`)
+		case r.Method == "GET" && r.URL.Path == "/ws/pipelines/demo":
+			lookups++
+			w.WriteHeader(404)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "token", "ws"), ws: "ws", crew: "crew", root: "/ws", dir: t.TempDir()}
+	_, err := p.issueReview(context.Background(), "open", "demo")
+	if err != opsHTTPError(404) || lookups != 1 {
+		t.Fatal(err, lookups)
+	}
+}

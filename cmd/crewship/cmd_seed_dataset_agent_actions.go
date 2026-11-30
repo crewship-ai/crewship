@@ -56,7 +56,7 @@ func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string)
 	}
 	step := map[string]string{"id": "sample", "type": "agent_run", "agent_slug": "alex", "prompt": prompt + " Use only the documented product interface. If unavailable or denied, stop. Do not retry. Return a brief status."}
 	def := map[string]any{"name": slug, "dsl_version": "1.0", "steps": []any{step}}
-	id, hash, err := p.ensureInboxRoutine(slug, map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}, false)
+	id, hash, err := p.ensureInboxRoutine(slug, map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}, false, true)
 	if err != nil {
 		return r, err
 	}

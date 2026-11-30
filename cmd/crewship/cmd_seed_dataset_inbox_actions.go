@@ -189,7 +189,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	if err != nil {
 		return r, err
 	}
-	id, hash, err := p.ensureInboxRoutine(slug, body, kind == "routine_proposal")
+	id, hash, err := p.ensureInboxRoutine(slug, body, kind == "routine_proposal", true)
 	if err != nil {
 		return r, err
 	}
