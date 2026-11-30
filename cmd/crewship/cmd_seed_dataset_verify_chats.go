@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -48,6 +49,15 @@ func (v *datasetVerifier) chats() {
 	sheetID := vfString(sheetPage, "id")
 	hits := map[string][]string{}
 	errs := map[string]error{}
+	sheetClosed := errors.New("Sheet app closed on this instance")
+	if errors.Is(sheetErr, datasetHTTPStatus(404)) {
+		status, err := v.object("/api/v1/documents/status")
+		if err == nil && status["gridcraft_native"] == false && vfString(vfObject(status, "applications"), "gridcraft") == "closed" {
+			sheetErr = sheetClosed
+		} else {
+			sheetErr = errors.New("required Sheet page is unavailable")
+		}
+	}
 	errs["chat.sheet"] = sheetErr
 	errs["chat.tool"] = sheetErr
 	for _, a := range seeddata.ActiveAgents() {
@@ -136,6 +146,11 @@ func (v *datasetVerifier) chats() {
 		err := e
 		if err == nil && len(hits[k]) == 0 {
 			err = errs[k]
+		}
+		if err == sheetClosed {
+			v.row(k, "PREREQ")
+			v.rows[len(v.rows)-1].detail = sheetClosed.Error()
+			continue
 		}
 		v.evidence(k, err, hits[k]...)
 	}

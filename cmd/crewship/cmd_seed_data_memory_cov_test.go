@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/cli/clitest"
@@ -167,5 +169,72 @@ func TestSeedMemoryDoesNotDependOnClientHome(t *testing.T) {
 	}
 	if _, err := os.Stat(os.Getenv("CREWSHIP_STORAGE_BASE_PATH")); !os.IsNotExist(err) {
 		t.Fatalf("created local storage: %v", err)
+	}
+}
+
+func TestSeedDatasetMemoryReplay(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			stub.OnGet("/api/v1/agents", clitest.JSONResponse(200, []memorySeedAgent{
+				{"alex", "engineering-id"}, {"hired", "engineering-id"}, {"alex", "ops-id"},
+			}))
+			files := map[string]map[string]string{}
+			if legacy {
+				files["alex"] = map[string]string{"daily/2025-12-12.md": demoDailyMD("2025-12-12", "alex")}
+			}
+			stub.OnGet("/api/v1/memory/export", func(r *http.Request, _ []byte) (int, []byte, string) {
+				if r.URL.Query().Get("agent_slug") != "alex" || r.URL.Query().Get("crew_id") != "engineering-id" {
+					t.Error("unexpected agent scope")
+				}
+				docs := []seedMemoryDocument{}
+				for path, data := range files["alex"] {
+					docs = append(docs, seedMemoryDocument{path, data})
+				}
+				result, _ := json.Marshal(map[string]any{"documents": docs})
+				return 200, result, "application/json"
+			})
+			stub.OnPost("/api/v1/memory/initialize", func(_ *http.Request, b []byte) (int, []byte, string) {
+				var p struct {
+					Agent string               `json:"agent_slug"`
+					Crew  string               `json:"crew_id"`
+					Docs  []seedMemoryDocument `json:"documents"`
+				}
+				if err := json.Unmarshal(b, &p); err != nil {
+					t.Fatal(err)
+				}
+				if p.Agent != "" && (p.Agent != "alex" || p.Crew != "engineering-id") {
+					t.Errorf("wrote foreign agent %s/%s", p.Crew, p.Agent)
+				}
+				scope := p.Agent
+				if scope == "" {
+					scope = p.Crew
+				}
+				if files[scope] == nil {
+					files[scope] = map[string]string{}
+				}
+				created := 0
+				for _, d := range p.Docs {
+					if _, ok := files[scope][d.Path]; !ok {
+						files[scope][d.Path] = d.Body
+						created++
+					}
+				}
+				result, _ := json.Marshal(map[string]int{"written": created, "existing": len(p.Docs) - created})
+				return 200, result, "application/json"
+			})
+			client := cli.NewClient(stub.URL(), "", covWorkspaceIDCli1)
+			for i := 0; i < 2; i++ {
+				var wrote int
+				day := time.Date(2026, 7, 31+i, 12, 0, 0, 0, time.UTC)
+				if err := seedAgentMemoryCount(context.Background(), client, map[string]string{"engineering": "engineering-id", "ops": "ops-id"}, true, day, &wrote); err != nil {
+					t.Fatal(err)
+				}
+				if len(files["alex"]) != 4 || (i == 1 && wrote != 0) {
+					t.Fatalf("pass %d: wrote %d, alex has %d files", i, wrote, len(files["alex"]))
+				}
+			}
+		})
 	}
 }

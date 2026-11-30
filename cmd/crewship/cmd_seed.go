@@ -345,7 +345,7 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := seedAgentMemory(ctx, client, crewIDs); err != nil {
+		if err := seedAgentMemoryCount(ctx, client, crewIDs, full, time.Now(), nil); err != nil {
 			return fmt.Errorf("demo memory initialization: %w", err)
 		}
 	}

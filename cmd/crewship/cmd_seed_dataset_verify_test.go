@@ -616,3 +616,39 @@ func TestSeedVerifyDatasetGateExpiry(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedVerifyDatasetChatMissingSheet(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		native any
+		want   string
+	}{
+		{"closed", false, "PREREQ"}, {"open", false, "FAILED"}, {"", false, "FAILED"}, {"closed", nil, "FAILED"}, {"closed", true, "FAILED"},
+	} {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/agents":
+				fmt.Fprint(w, `[]`)
+			case "/api/v1/documents/status":
+				json.NewEncoder(w).Encode(verifyObject{"gridcraft_native": tc.native, "applications": verifyObject{"gridcraft": tc.mode}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		v := datasetVerifier{reader: cli.NewClient(api.URL, "", covWorkspaceIDCli1), owner: "demo", actor: "demo"}
+		v.chats()
+		api.Close()
+		count := 0
+		for _, row := range v.rows {
+			if row.area == "chat.sheet" || row.area == "chat.tool" {
+				count++
+				if row.status != tc.want || (tc.want == "PREREQ" && row.detail != "Sheet app closed on this instance") {
+					t.Errorf("%+v: %+v", tc, row)
+				}
+			}
+		}
+		if count != 2 {
+			t.Fatalf("got %d rows", count)
+		}
+	}
+}

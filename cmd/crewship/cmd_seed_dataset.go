@@ -180,7 +180,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 				}
 			}
 			var written int
-			err = seedAgentMemoryCount(ctx, client, owned, &written)
+			err = seedAgentMemoryCount(ctx, client, owned, true, time.Now(), &written)
 			return written > 0, err
 		}},
 		{"model-access", func() (bool, error) { return seedDatasetModel(client, owner) }},
