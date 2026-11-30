@@ -200,7 +200,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
 	}
-	craftRows, craftErr := seedDatasetCraftApps(ctx, client, 5*time.Minute)
+	craftRows, craftErr := seedDatasetCraftApps(ctx, client, 5*time.Minute, os.Getenv("SEED_CRAFT_PACKAGES_DIR"))
 	printDatasetRows(cmd.OutOrStdout(), craftRows)
 	vaultRows, vaultErr := seedDatasetVault(actor, actorID, dir)
 	printDatasetRows(cmd.OutOrStdout(), vaultRows)

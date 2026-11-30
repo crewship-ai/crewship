@@ -3,6 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -43,7 +47,12 @@ func datasetCraftApps(c *cli.Client) (map[string]datasetCraftApp, error) {
 // its verified component; the step waits until it is ready. Repeated seeds
 // find both ready and change nothing. Sheet is required for the full dataset;
 // Word stays a prerequisite when this release cannot run it.
-func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.Duration) ([]datasetStepResult, error) {
+//
+// A build without a download address (a development candidate) installs the
+// component from packagesDir instead, when it holds
+// crewship-craft-<application>.craftpkg. The server accepts a package only if
+// its manifest matches the pin compiled into the build.
+func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.Duration, packagesDir string) ([]datasetStepResult, error) {
 	c := instance.WithContext(ctx)
 	var results []datasetStepResult
 	var failure error
@@ -64,12 +73,18 @@ func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.D
 		case current.Locked && current.Desired != "enabled":
 			r.Status, r.Detail = "PREREQ", "application setting is locked by the installation"
 		default:
+			if !current.Component.Available && packagesDir != "" {
+				if err := datasetInstallCraftPackage(ctx, instance, app, filepath.Join(packagesDir, "crewship-craft-"+app+".craftpkg")); err != nil {
+					r.Status, r.Detail = "FAILED", err.Error()
+					break
+				}
+			}
 			if current.Desired != "enabled" {
 				if err := opsRequest(c, "PATCH", datasetCraftAppsPath+"/"+app, map[string]any{"desired": "enabled"}, nil); err != nil {
 					r.Status, r.Detail = "FAILED", "turning the application on was refused"
 					break
 				}
-			} else if !current.Component.Available && current.Component.Reason == "component_not_installed" {
+			} else if !current.Component.Available && packagesDir == "" && current.Component.Reason == "component_not_installed" {
 				// Enabled earlier but never installed: start the download again.
 				_ = opsRequest(c, "POST", datasetCraftAppsPath+"/"+app+"/install", nil, nil)
 			}
@@ -103,4 +118,34 @@ func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.D
 		results = append(results, r)
 	}
 	return results, failure
+}
+
+// datasetInstallCraftPackage uploads one verified Craft package through the
+// instance administrator's "install from a file" route.
+func datasetInstallCraftPackage(ctx context.Context, instance *cli.Client, app, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("package for %s not found in SEED_CRAFT_PACKAGES_DIR", app)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("package for %s is not a regular file", app)
+	}
+	c := instance.WithContext(ctx).WithTimeout(15 * time.Minute)
+	req, err := c.NewRequest(ctx, http.MethodPost, datasetCraftAppsPath+"/"+app+"/install", f)
+	if err != nil {
+		return fmt.Errorf("package upload for %s could not start", app)
+	}
+	req.ContentLength = info.Size()
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("package upload for %s failed", app)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("package for %s refused (HTTP %d)", app, resp.StatusCode)
+	}
+	return nil
 }

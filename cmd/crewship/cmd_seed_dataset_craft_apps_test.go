@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -23,10 +26,12 @@ func TestSeedDatasetCraftAppsTurnsSheetAndWordOnOnce(t *testing.T) {
 		wantWord    string
 		wantErr     bool
 		wantPatches int
+		fromFile    bool
 	}{
-		{"fresh install", map[string]app{"gridcraft": {"disabled", "unavailable"}, "wordcraft": {"disabled", "unavailable"}}, true, "CREATED", "CREATED", false, 2},
-		{"already ready", map[string]app{"gridcraft": {"enabled", "ready"}, "wordcraft": {"enabled", "ready"}}, true, "EXISTING", "EXISTING", false, 0},
-		{"component never arrives", map[string]app{"gridcraft": {"disabled", "unavailable"}, "wordcraft": {"disabled", "unavailable"}}, false, "MISSING", "PREREQ", true, 2},
+		{"fresh install", map[string]app{"gridcraft": {"disabled", "unavailable"}, "wordcraft": {"disabled", "unavailable"}}, true, "CREATED", "CREATED", false, 2, false},
+		{"already ready", map[string]app{"gridcraft": {"enabled", "ready"}, "wordcraft": {"enabled", "ready"}}, true, "EXISTING", "EXISTING", false, 0, false},
+		{"component never arrives", map[string]app{"gridcraft": {"disabled", "unavailable"}, "wordcraft": {"disabled", "unavailable"}}, false, "MISSING", "PREREQ", true, 2, false},
+		{"installed from verified files", map[string]app{"gridcraft": {"disabled", "unavailable"}, "wordcraft": {"disabled", "unavailable"}}, false, "CREATED", "CREATED", false, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -34,7 +39,16 @@ func TestSeedDatasetCraftAppsTurnsSheetAndWordOnOnce(t *testing.T) {
 			for k, v := range tc.start {
 				apps[k] = v
 			}
-			patches := 0
+			patches, uploads := 0, 0
+			dir := ""
+			if tc.fromFile {
+				dir = t.TempDir()
+				for _, id := range []string{"gridcraft", "wordcraft"} {
+					if err := os.WriteFile(filepath.Join(dir, "crewship-craft-"+id+".craftpkg"), []byte("package-"+id), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -55,14 +69,25 @@ func TestSeedDatasetCraftAppsTurnsSheetAndWordOnOnce(t *testing.T) {
 					}
 					apps[id] = a
 					w.Write([]byte(`{}`))
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/install"):
+					id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, datasetCraftAppsPath+"/"), "/install")
+					body, _ := io.ReadAll(r.Body)
+					if r.Header.Get("Content-Type") != "application/octet-stream" || string(body) != "package-"+id {
+						t.Errorf("install %s: %q %q", id, r.Header.Get("Content-Type"), body)
+					}
+					uploads++
+					a := apps[id]
+					a.state = "ready"
+					apps[id] = a
+					w.Write([]byte(`{}`))
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
 			defer srv.Close()
-			rows, err := seedDatasetCraftApps(context.Background(), cli.NewClient(srv.URL, "owner", ""), 10*time.Millisecond)
-			if (err != nil) != tc.wantErr || len(rows) != 2 || rows[0].Status != tc.wantSheet || rows[1].Status != tc.wantWord || patches != tc.wantPatches {
+			rows, err := seedDatasetCraftApps(context.Background(), cli.NewClient(srv.URL, "owner", ""), 10*time.Millisecond, dir)
+			if (err != nil) != tc.wantErr || len(rows) != 2 || rows[0].Status != tc.wantSheet || rows[1].Status != tc.wantWord || patches != tc.wantPatches || (uploads == 2) != tc.fromFile {
 				t.Fatalf("rows=%+v err=%v patches=%d", rows, err, patches)
 			}
 		})
