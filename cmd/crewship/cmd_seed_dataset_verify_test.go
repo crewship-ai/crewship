@@ -253,3 +253,39 @@ func TestSeedVerifyDatasetCancelledRun(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedVerifyDatasetNeedsHumanSources(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ctx           verifyObject
+		slug, outcome string
+		ok            bool
+	}{
+		{"issue", verifyObject{"run": "run", "issue": "ENG-2", "mission_id": "m"}, "", "", true},
+		{"routine", verifyObject{"run": "run", "routine": "needs-review"}, "needs-review", "NEEDS_HUMAN", true},
+		{"other-routine", verifyObject{"run": "run", "routine": "needs-review"}, "unrelated", "NEEDS_HUMAN", false},
+		{"other-outcome", verifyObject{"run": "run", "routine": "needs-review"}, "needs-review", "SUCCEEDED", false},
+		{"other-source", verifyObject{"run": "different", "routine": "needs-review"}, "needs-review", "NEEDS_HUMAN", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := verifyObject{"id": "item", "workspace_id": "ws", "source_id": "run", "kind": "run_needs_human", "state": "resolved", "payload": verifyObject{"context": tc.ctx}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/inbox/item":
+					_ = json.NewEncoder(w).Encode(card)
+				case "/api/v1/workspaces/ws/pipeline-runs/run":
+					_ = json.NewEncoder(w).Encode(verifyObject{"id": "run", "pipeline_slug": tc.slug, "outcome": tc.outcome})
+				default:
+					t.Error(r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			v := datasetVerifier{reader: cli.NewClient(server.URL, "", ""), ws: "ws"}
+			ok, e := v.inboxSource(verifyInboxKind{key: "run_needs_input"}, card)
+			if e != nil || ok != tc.ok {
+				t.Fatal(ok, e)
+			}
+		})
+	}
+}

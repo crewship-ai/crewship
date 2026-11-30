@@ -102,7 +102,9 @@ type verifyOptions struct {
 }
 
 func runSeedVerify(cmd *cobra.Command, _ []string) error {
-	loadDotEnvLocal()
+	if !cmd.Flags().Changed("dataset") {
+		loadDotEnvLocal()
+	}
 	client, err := requireAuthAndWorkspace()
 	if err != nil {
 		return err

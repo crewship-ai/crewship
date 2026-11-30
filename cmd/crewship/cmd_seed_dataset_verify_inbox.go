@@ -11,7 +11,7 @@ type verifyInboxKind struct{ key, kind, field, value, sourceField string }
 var verifyInboxCatalog = []verifyInboxKind{
 	{"approval_step", "waitpoint", "", "", "pipeline_run_id"}, {"run_needs_input", "run_needs_human", "", "", ""},
 	{"question", "escalation", "escalation_type", "TEXT", ""}, {"link", "escalation", "escalation_type", "LINK", ""},
-	{"keeper_access_request", "escalation", "request_type", "access", "request_id"}, {"credential_request", "escalation", "escalation_type", "CREDENTIAL", ""},
+	{"keeper_access_request", "escalation", "request_type", "access", "request_id"}, {"credential_request", "escalation", "escalation_type", "CREDENTIAL", ""}, {"credential_approval", "escalation", "escalation_type", "CREDENTIAL", "credential_id"},
 	{"hire", "waitpoint", "kind", "hire", ""}, {"autonomy_hold", "", "kind", "autonomy_gate", "approval_id"},
 	{"skill_proposal", "escalation", "kind", "skill_proposal", ""}, {"routine_proposal", "escalation", "kind", "routine_proposal", ""},
 	{"memory_proposal", "memory_consolidation", "", "", "proposal_id"}, {"artifact_creation_held", "escalation", "kind", "page_create_held", "requested_slug"},
@@ -30,6 +30,10 @@ func (k verifyInboxKind) matches(r verifyObject) bool {
 		return false
 	}
 	switch k.key {
+	case "credential_request":
+		return vfBool(p, "needs_credential_value")
+	case "credential_approval":
+		return vfBool(p, "has_pending_credential")
 	case "reply":
 		return vfString(p, "subkind") == "" && vfString(p, "conversation_id") == "" && vfString(r, "target_user_id") != ""
 	case "mention":
@@ -56,7 +60,7 @@ func (v *datasetVerifier) inboxPages(approvals bool) ([]verifyObject, error) {
 			return nil, e
 		}
 		rows, ok := vfArray(obj["rows"])
-		if !ok && obj["rows"] != nil {
+		if _, exists := obj["rows"]; !exists || (!ok && obj["rows"] != nil) {
 			return nil, errors.New("invalid inbox list")
 		}
 		out = append(out, rows...)
@@ -137,6 +141,7 @@ func (v *datasetVerifier) inbox() {
 	approvals, err := v.inboxPages(true)
 	for _, kind := range []string{"tool_call", "destructive_op", "cost_threshold", "target_environment", "custom"} {
 		var active, history []string
+		gateErr := err
 		for _, r := range approvals {
 			id := vfString(r, "id")
 			if vfString(r, "kind") != kind || id == "" {
@@ -148,7 +153,7 @@ func (v *datasetVerifier) inbox() {
 			detail, readErr := v.object("/api/v1/approvals/" + url.PathEscape(id))
 			if readErr != nil {
 				if !errors.Is(readErr, datasetHTTPStatus(404)) {
-					err = readErr
+					gateErr = readErr
 				}
 				continue
 			}
@@ -162,9 +167,9 @@ func (v *datasetVerifier) inbox() {
 				history = append(history, id)
 			}
 		}
-		v.evidence("inbox.gate."+kind, err, active...)
+		v.evidence("inbox.gate."+kind, gateErr, active...)
 		if kind == "custom" {
-			v.evidence("inbox.history.custom", err, history...)
+			v.evidence("inbox.history.custom", gateErr, history...)
 		}
 	}
 	for _, k := range []string{"dm", "email", "security_notice", "ownership_transfer"} {

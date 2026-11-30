@@ -43,7 +43,7 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 		return v.mentionSource(vfString(p, "conversation_id"))
 	case "agent_request_result":
 		return v.documentSource(vfString(p, "page_id"))
-	case "question", "link", "credential_request":
+	case "question", "link", "credential_request", "credential_approval":
 		return detail["source_missing"] == false, nil
 	case "approval_step", "routine_update", "failed_run":
 		run := vfString(p, "pipeline_run_id")
@@ -62,7 +62,15 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 		}
 		return vfString(row, "id") == run, e
 	case "run_needs_input":
-		return src == vfString(vfObject(p, "context"), "run") && vfString(vfObject(p, "context"), "mission_id") != "", nil
+		context := vfObject(p, "context")
+		if src == "" || src != vfString(context, "run") {
+			return false, nil
+		}
+		if slug := vfString(context, "routine"); slug != "" {
+			run, e := v.object(root + "/pipeline-runs/" + url.PathEscape(src))
+			return vfString(run, "id") == src && vfString(run, "pipeline_slug") == slug && vfString(run, "outcome") == "NEEDS_HUMAN", e
+		}
+		return vfString(context, "mission_id") != "" && vfString(context, "issue") != "", nil
 	case "autonomy_hold":
 		aid := vfString(p, "approval_id")
 		return objectMatches("/api/v1/approvals/"+url.PathEscape(aid), "id", aid)
@@ -97,6 +105,22 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 		}
 		rows, e := v.list("/api/v1/admin/instance/backups/incidents?limit=500", "data")
 		return vfString(vfFind(rows, "id", incident), "plan_id") == plan, e
+	case "hire":
+		agent := vfString(p, "agent_id")
+		return objectMatches("/api/v1/agents/"+url.PathEscape(agent), "id", agent)
+	case "skill_proposal":
+		crew, file := vfString(p, "crew_id"), vfString(p, "file_name")
+		if crew == "" || file == "" {
+			return false, nil
+		}
+		rows, e := v.list("/api/v1/skills/proposed?crew_id="+url.QueryEscape(crew), "proposals")
+		return vfFind(rows, "file_name", file) != nil, e
+	case "artifact_creation_held":
+		return vfString(p, "crew_id") != "" && vfString(p, "autonomy_level") != "" && vfString(detail, "target_role") == "ADMIN", nil
+	case "system_notice":
+		return src == "audit_verified:"+vfString(p, "verification_id")+":"+vfString(detail, "target_user_id"), nil
+	case "keeper_access_request":
+		return vfString(p, "request_id") != "" && vfString(p, "agent_id") != "" && vfString(p, "credential_id") != "", nil
 	case "digest":
 		return src == "digest:"+v.ws, nil
 	}
