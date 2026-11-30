@@ -334,6 +334,15 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 		return r, err
 	}
 	if item.ID == "" {
+		guided, err := p.guidedCrew()
+		if err != nil {
+			return r, err
+		}
+		if !guided {
+			r.Status = "PREREQ"
+			r.Detail = "hire approval requires a guided crew"
+			return r, nil
+		}
 		lead, err := resolveAgentID(p.c, "alex")
 		if err != nil {
 			return r, err
@@ -380,4 +389,18 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 		return r, errors.New("hire approval state differs from catalog")
 	}
 	return r, nil
+}
+
+func (p inboxProducer) guidedCrew() (bool, error) {
+	var policy struct {
+		Crew  string `json:"crew_id" yaml:"crew_id"`
+		Level string `json:"autonomy_level" yaml:"autonomy_level"`
+	}
+	if err := opsRequest(p.c, "GET", "/api/v1/crews/"+url.PathEscape(p.crew)+"/policy", nil, &policy); err != nil {
+		return false, err
+	}
+	if policy.Crew != p.crew || policy.Level == "" {
+		return false, errors.New("policy does not identify the producer crew")
+	}
+	return policy.Level == "guided", nil
 }

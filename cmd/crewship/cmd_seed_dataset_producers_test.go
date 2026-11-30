@@ -256,3 +256,28 @@ func TestSeedDatasetInboxActions(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedDatasetHireRequiresGuided(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			switch r.URL.Path {
+			case "/api/v1/inbox":
+				fmt.Fprint(w, `{"rows":[]}`)
+				return
+			case "/api/v1/crews/crew/policy":
+				fmt.Fprint(w, `{"crew_id":"crew","autonomy_level":"trusted"}`)
+				return
+			}
+		}
+		t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), crew: "crew", dir: t.TempDir()}
+	for _, copy := range []string{"open", "history"} {
+		r, err := p.hireExample(copy)
+		if err != nil || r.Status != "PREREQ" {
+			t.Fatal(r, err)
+		}
+	}
+}
