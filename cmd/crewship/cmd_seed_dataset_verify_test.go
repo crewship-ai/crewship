@@ -95,13 +95,13 @@ func TestSeedVerifyDataset(t *testing.T) {
 			}
 		})
 	}
-	messages := []verifyObject{{"role": "user", "metadata": verifyObject{"ask_submission": verifyObject{"form_id": "check-form", "submission_id": "id"}}}}
-	if kinds := verifyTranscriptKinds(messages); kinds["chat.ask-pending"] || kinds["chat.ask-answered"] {
+	messages := []verifyObject{{"role": "user", "metadata": verifyObject{"ask_submission": verifyObject{"form_id": "check-form", "submission_id": "id", "values": verifyObject{"record": "FORM-103"}}}}}
+	if kinds := verifyTranscriptKinds(messages, "sheet"); kinds["chat.ask-pending"] || kinds["chat.ask-answered"] {
 		t.Fatal("submission alone is not a pending draft or answer")
 	}
-	messages = append(messages, verifyObject{"role": "assistant", "content": "FORM-103", "parts": []any{verifyObject{"type": "tool_call", "tool_name": "read"}}})
-	kinds := verifyTranscriptKinds(messages)
-	if !kinds["chat.ask-answered"] || !kinds["chat.tool"] || !kinds["chat.reply"] {
+	messages = append(messages, verifyObject{"role": "assistant", "content": "FORM-103", "run_id": "r", "parts": []any{verifyObject{"type": "tool_call", "tool_name": "read"}}})
+	kinds := verifyTranscriptKinds(messages, "sheet")
+	if !kinds["chat.ask-answered"] || kinds["chat.tool"] || !kinds["chat.reply"] {
 		t.Fatal(fmt.Sprint(kinds))
 	}
 }
@@ -178,5 +178,69 @@ func TestSeedVerifyDatasetAutomationHistory(t *testing.T) {
 	id, e := v.automationReceipt("/workspace", "receiver", "rule")
 	if e != nil || id != "rule" {
 		t.Fatal(id, e)
+	}
+}
+
+func TestSeedVerifyDatasetDispatchOutcomes(t *testing.T) {
+	user := verifyObject{"role": "user", "content": verifyDispatchPrompt}
+	summary := verifyObject{"role": "user", "content": verifyDispatchSummary}
+	fail := verifyObject{"role": "assistant", "content": "flattened private diagnostic", "parts": []any{verifyObject{"type": "error", "content": "private"}}}
+	reply := verifyObject{"role": "assistant", "run_id": "r", "content": "private flattened tool trace", "parts": []any{verifyObject{"type": "text", "content": "Dispatch receipt confirmed."}}}
+	call := verifyObject{"type": "tool_call", "tool_id": "t"}
+	result := verifyObject{"type": "tool_result", "tool_id": "t"}
+	for _, tc := range []struct {
+		name string
+		rows []verifyObject
+		want string
+	}{
+		{"summary", []verifyObject{user, fail, summary, reply}, "r"},
+		{"completed-tools", []verifyObject{user, {"role": "assistant", "run_id": "r", "parts": []any{call, result}}}, "r"},
+		{"unmatched-tool", []verifyObject{user, {"role": "assistant", "run_id": "r", "parts": []any{result}}}, ""},
+		{"failed-tool", []verifyObject{user, {"role": "assistant", "run_id": "r", "parts": []any{call, verifyObject{"type": "tool_result", "tool_id": "t", "metadata": verifyObject{"is_error": true}}}}}, ""},
+		{"flattened-does-not-override-text", []verifyObject{user, {"role": "assistant", "run_id": "r", "content": "Dispatch receipt confirmed.", "parts": []any{verifyObject{"type": "text", "content": "different"}}}}, ""},
+		{"without-run", []verifyObject{user, {"role": "assistant", "content": "Dispatch receipt confirmed."}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := verifyDispatchRunID(tc.rows); got != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		agent, status string
+		exit          int
+		ok            bool
+	}{{"a", "COMPLETED", 0, true}, {"other", "COMPLETED", 0, false}, {"a", "CANCELLED", 0, false}, {"a", "COMPLETED", 1, false}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(verifyObject{"id": "r", "agent_id": tc.agent, "status": tc.status, "exit_code": tc.exit})
+		}))
+		v := datasetVerifier{reader: cli.NewClient(server.URL, "", "")}
+		ok, err := v.completedDispatch([]verifyObject{user, reply}, "a")
+		server.Close()
+		if ok != tc.ok || err != nil {
+			t.Fatalf("%v: %t %v", tc, ok, err)
+		}
+	}
+}
+func TestSeedVerifyDatasetCancelledRun(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows := []any{verifyObject{"status": "CANCELLED", "kind": "agent", "agent_id": "a", "chat_id": "other"}}
+		if r.URL.Query().Get("page") == "2" {
+			rows = []any{verifyObject{"status": "CANCELLED", "kind": "agent", "agent_id": "a", "chat_id": "demo"}}
+		}
+		_ = json.NewEncoder(w).Encode(verifyObject{"data": rows, "pagination": verifyObject{"total_pages": 2}})
+	}))
+	defer server.Close()
+	v := datasetVerifier{reader: cli.NewClient(server.URL, "", "")}
+	prompt := []verifyObject{{"role": "user", "content": "stop"}}
+	for _, tc := range []struct {
+		chat     string
+		messages []verifyObject
+		ok       bool
+	}{{"demo", prompt, true}, {"unrelated", prompt, false}, {"demo", append(prompt, verifyObject{"role": "user", "content": "later edit"}), false}} {
+		ok, e := v.stoppedChat(tc.messages, "a", tc.chat, "stop")
+		if ok != tc.ok || e != nil {
+			t.Fatal(ok, e)
+		}
 	}
 }
