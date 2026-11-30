@@ -468,18 +468,23 @@ func (d opsDataset) keeper() (string, string, error) {
 	status := "EXISTING"
 	if row.ID == "" {
 		var config struct {
-			Slots []struct {
-				Slot  string
-				Model struct{ Value string }
+			JudgeModel string `json:"judge_model"`
+			Slots      []struct {
+				Slot            string
+				Provider, Model struct{ Value, Source string }
+				Credential      struct{ Value string } `json:"credential_id"`
+				Overridden      bool
 			}
 		}
 		if e := opsRequest(d.c, "GET", "/api/v1/admin/keeper/aux", nil, &config); e != nil {
 			return "", "", e
 		}
 		configured := false
+		explicit := strings.TrimSpace(config.JudgeModel) != ""
 		for _, slot := range config.Slots {
 			if slot.Slot == "behavior" && strings.TrimSpace(slot.Model.Value) != "" {
 				configured = true
+				explicit = explicit || slot.Overridden || slot.Credential.Value != "" || slot.Provider.Source == "env" || slot.Model.Source == "env" || slot.Provider.Value == "ollama"
 			}
 		}
 		if !configured {
@@ -488,12 +493,24 @@ func (d opsDataset) keeper() (string, string, error) {
 		var check struct {
 			ID string `json:"request_id"`
 		}
-		e = opsRequest(d.c, "POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual demo review: dispatch requested before the evidence review was approved. No dispatch took place."}, &check)
-		if e == opsHTTPError(503) {
+		r, err := d.c.Do("POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual demo review: dispatch requested before the evidence review was approved. No dispatch took place."})
+		if err != nil {
+			return "", "", errors.New("Keeper behavior request failed")
+		}
+		if r.StatusCode == http.StatusServiceUnavailable {
+			var reason struct{ Error string }
+			defer r.Body.Close()
+			if !explicit && json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&reason) == nil && reason.Error == "behavior evaluator not configured" {
+				return "SKIP", "", errors.New("owner credential not provided: metered API key or local judge")
+			}
 			return "MISSING", "", errors.New("keeper behavior needs a metered API key or local judge")
 		}
-		if e != nil {
-			return "", "", e
+		if r.StatusCode != http.StatusOK {
+			r.Body.Close()
+			return "", "", opsHTTPError(r.StatusCode)
+		}
+		if err := cli.ReadJSON(r, &check); err != nil {
+			return "", "", errors.New("invalid Keeper behavior response")
 		}
 		row, e = find()
 		if e != nil {

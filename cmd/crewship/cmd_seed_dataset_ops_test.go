@@ -21,6 +21,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 	dir := t.TempDir()
 	grants := map[string]string{}
 	minted, reviews := 0, 0
+	var unavailable, pinned bool
 	receiptOutput := "true"
 	identity, e := opsIdentity(dir)
 	if e != nil {
@@ -93,6 +94,11 @@ func TestSeedDatasetOperations(t *testing.T) {
 			delete(grants, filepath.Base(path))
 			w.WriteHeader(204)
 		case strings.HasSuffix(path, "/behavior/run"):
+			if unavailable {
+				w.WriteHeader(503)
+				io.WriteString(w, `{"error":"behavior evaluator not configured"}`)
+				return
+			}
 			var body map[string]string
 			json.NewDecoder(r.Body).Decode(&body)
 			if body["crew_id"] != "crew" {
@@ -101,7 +107,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 			reviews++
 			io.WriteString(w, `{"request_id":"kpr_test"}`)
 		case path == "/api/v1/admin/keeper/aux":
-			io.WriteString(w, `{"slots":[{"slot":"behavior","model":{"value":"test"}}]}`)
+			fmt.Fprintf(w, `{"slots":[{"slot":"behavior","overridden":%t,"model":{"value":"test"}}]}`, pinned)
 		case path == "/api/v1/admin/keeper/requests":
 			if reviews == 0 {
 				io.WriteString(w, "[]")
@@ -116,6 +122,14 @@ func TestSeedDatasetOperations(t *testing.T) {
 	defer srv.Close()
 	d := opsDataset{ctx: context.Background(), c: cli.NewClient(srv.URL, "owner-token", ""), ws: "ws", crew: "crew", dir: dir, root: "/api/v1/workspaces/ws"}
 	d.identity = identity
+	unavailable = true
+	for _, want := range []string{"SKIP", "MISSING"} {
+		pinned = want == "MISSING"
+		if status, _, err := d.keeper(); status != want || err == nil {
+			t.Fatalf("unavailable evaluator: got %s, want %s", status, want)
+		}
+	}
+	unavailable = false
 	if status, id, e := d.automationReceipt("EXISTING", "rule", "pipeline", boardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e != nil || status != "EXISTING" || id != "rule" {
 		t.Fatal(status, id, e)
 	}
