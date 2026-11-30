@@ -36,6 +36,8 @@ func TestSeedDatasetCredentials(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)
 		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/workspaces":
+			_ = enc.Encode([]map[string]string{{"id": "workspace", "slug": "workspace"}})
 		case "GET /api/v1/crews":
 			_ = enc.Encode([]map[string]string{{"id": "crew", "slug": "ops"}, {"id": "eng", "slug": "engineering"}})
 		case "GET /api/v1/credentials":
