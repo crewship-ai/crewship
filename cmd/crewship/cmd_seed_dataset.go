@@ -204,9 +204,10 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	}}})
 	// The human-chat and memory scenarios also run on installations where
 	// a separate document editor is unavailable.
-	if err := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout()); err != nil {
-		return errors.Join(showcaseErr, err)
-	}
+	rows, boardErr := seedDatasetBoard(ctx, actor, cmd.OutOrStdout())
+	printDatasetRows(cmd.OutOrStdout(), rows)
+	liveErr := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout())
+	var producerErr error
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {
 			if ready, _ := packRunnable(pack); !ready {
@@ -217,10 +218,10 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		if err != nil {
-			return err
+			producerErr = errors.Join(producerErr, err)
 		}
 	}
-	return showcaseErr
+	return errors.Join(showcaseErr, boardErr, liveErr, producerErr)
 }
 
 type datasetPhase struct {
@@ -327,4 +328,17 @@ func datasetShowcaseOutcome(stats showcaseStats, err error) (bool, error) {
 		return false, fmt.Errorf("required showcase objects: %d incomplete, %d unavailable", stats.Incomplete, unavailable)
 	}
 	return stats.Created+stats.Completed > 0, nil
+}
+
+func printDatasetRows(out io.Writer, rows []datasetStepResult) {
+	for _, row := range rows {
+		fmt.Fprint(out, row.Status, " ", row.Step)
+		if row.ID != "" {
+			fmt.Fprint(out, " ", row.ID)
+		}
+		if row.Detail != "" {
+			fmt.Fprint(out, " ", row.Detail)
+		}
+		fmt.Fprintln(out)
+	}
 }
