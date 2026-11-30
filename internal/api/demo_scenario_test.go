@@ -367,6 +367,8 @@ func TestDemoTaskReviewRequiresOriginalHandoff(t *testing.T) {
 	mustExec(t, f.db, `INSERT INTO assignments(id,workspace_id,mission_id,chat_id,assigned_by_id,assigned_to_id,created_by_user_id,task,status,outcome,result_summary) VALUES(?,?,'mission','mission','lead','lead','boss','review','COMPLETED','NEEDS_HUMAN','no structured handoff')`, assignment, ws)
 	check(200, "MISSING")
 	mustExec(t, f.db, `UPDATE assignments SET result_summary=? WHERE id=?`, "---HANDOFF---\nsummary: Missing signed receipt.\nconfidence: low\nartifacts: none\noutcome: NEEDS_HUMAN\n---END HANDOFF---", assignment)
+	// The finished mention already posted its result comment on the mission.
+	mustExec(t, f.db, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES(?,'mission','agent','lead','**Lead needs your input.**','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z')`, "assignment-comment:"+assignment)
 	check(200, "CREATED")
 	check(200, "EXISTING")
 	var blocked bool

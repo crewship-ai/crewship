@@ -67,7 +67,7 @@ func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, r
 			content, _ := row["content"].(string)
 			matches := strings.Contains(strings.ToLower(content), strings.ToLower(turn.expected))
 			if turn.scenario == "sheet-quote" {
-				if turn.turn == "quantity" || turn.turn == "file-quantity" {
+				if turn.turn == "quantity" || turn.turn == "file-quantity" || turn.turn == "workbook-quantity" {
 					matches = sheetQuantity.MatchString(datasetFinalLine(content))
 				} else {
 					matches = sheetPrice.MatchString(datasetFinalLine(content))
@@ -305,7 +305,10 @@ func seedDatasetSheetConversation(ctx context.Context, client *cli.Client, lead,
 	if err != nil {
 		return err
 	}
-	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "file-quantity", prompt: "Otevři připojený sešit cenova-nabidka.xlsx (soubor xlsx, přečti ho například v python3 přes zipfile) a přečti z listu Nabídka množství u položky Licence Crewship Team. Použij jediný řádek přesně ve formátu Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
+	// workbook-quantity replaces file-quantity: without the workbook's layout
+	// the agent spent its turn finding the sheet inside the zip and ended
+	// before reading it. A new turn name gives a fresh reservation.
+	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "workbook-quantity", prompt: "Přečti z připojeného sešitu cenova-nabidka.xlsx list Nabídka a najdi množství u položky Licence Crewship Team. Sešit načti v python3: s openpyxl přes load_workbook(cesta, data_only=True), jinak přes zipfile. Uvnitř zipu je list Nabídka v souboru xl/worksheets/sheet1.xml (cesta bez úvodního lomítka) a texty jsou přímo v buňkách jako inlineStr. Odpověz až po přečtení hodnoty a jako poslední řádek odpovědi uveď přesně: Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
 	sheet.prompt = composeMessageWithAttachments(sheet.prompt, []string{path})
 	if _, err := os.Stat(filepath.Join(dir, chat+"-quantity.submitted")); err == nil {
 		if err := os.WriteFile(filepath.Join(dir, chat+"-quantity.superseded"), []byte("file-quantity\n"), 0600); err != nil {
