@@ -17,6 +17,8 @@ import (
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/askforms"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/documents"
+	"github.com/google/uuid"
 )
 
 type datasetChatTurn struct {
@@ -230,6 +232,14 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 		}
 	}
 	lead := agents["alex"]
+	memoryErr := seedDatasetMemoryConversation(client, lead, crews["engineering"], run)
+	sheetErr := seedDatasetSheetConversation(lead, run)
+	askErr := seedDatasetAskConversation(ctx, client, agents["casey"], actorID, run)
+	docErr := seedDatasetDocumentConversation(client, lead, actorID, out, run)
+	return errors.Join(memoryErr, sheetErr, askErr, docErr)
+}
+
+func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run func(datasetChatTurn) error) error {
 	const fact = "Jantar47"
 	write := datasetChatTurn{agent: lead, scenario: "memory-write", turn: "record", prompt: "Přidej běžnou operací memory.write do své trvalé paměti nový ukázkový fakt: interní označení vzorové zásilky je Jantar47. Zachovej všechny ostatní záznamy. Po úspěchu potvrď označení.", expected: fact}
 	if err := run(write); err != nil {
@@ -238,7 +248,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	var memory struct {
 		Documents []seedMemoryDocument `json:"documents"`
 	}
-	if err := verifyBusinessGet(client, "/api/v1/memory/export?agent_slug=alex&crew_id="+url.QueryEscape(crews["engineering"]), &memory); err != nil {
+	if err := verifyBusinessGet(client, "/api/v1/memory/export?agent_slug=alex&crew_id="+url.QueryEscape(crew), &memory); err != nil {
 		return errors.New("cannot read agent memory")
 	}
 	durable := false
@@ -254,6 +264,10 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	if err := run(datasetChatTurn{agent: lead, scenario: "memory-recall", turn: "recall", prompt: "Jaké interní označení vzorové zásilky jsme si ponechali v trvalé paměti? Načti ho a odpověz označením.", expected: fact}); err != nil {
 		return err
 	}
+	return nil
+}
+
+func seedDatasetSheetConversation(lead string, run func(datasetChatTurn) error) error {
 	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "quantity", prompt: "Přečti z přiloženého sešitu Cenová nabídka množství u položky Licence Crewship Team. Použij jediný řádek přesně ve formátu Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
 	if err := run(sheet); err != nil {
 		return err
@@ -264,11 +278,68 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	if err := run(sheet); err != nil {
 		return err
 	}
-	agent := agents["casey"]
+	return nil
+}
+
+func seedDatasetAskConversation(ctx context.Context, client *cli.Client, agent, actorID string, run func(datasetChatTurn) error) error {
 	chat := datasetChatID(client.GetWorkspaceID()+"/"+actorID, agent, "form-delivery")
 	prompt, envelope, err := buildAskSubmission(ctx, client, agent, chat, "check-form", []string{"record=FORM-103", "destination=Demo sales inbox", "problem=The demo inquiry did not arrive."}, nil)
 	if err != nil {
 		return err
 	}
 	return run(datasetChatTurn{agent: agent, scenario: "form-delivery", turn: "investigate", prompt: prompt, expected: "FORM-103", metadata: map[string]any{askforms.EnvelopeMetadataKey: envelope}})
+}
+
+type datasetDocumentResult struct {
+	PageID     string `json:"page_id"`
+	Slug       string `json:"page_slug"`
+	Agent      string `json:"agent_id"`
+	Owner      string `json:"on_behalf_of_user_id"`
+	Run        string `json:"run_id"`
+	Revision   int    `json:"revision"`
+	Type       string `json:"type"`
+	Submission string `json:"submission_id"`
+}
+
+func (r datasetDocumentResult) matchesSubmission(submission, actor, agent string) bool {
+	return submission != "" && r.Submission == submission && r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run != "" && r.Revision > 0
+}
+
+func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, out io.Writer, run func(datasetChatTurn) error) error {
+	var status struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := teamSeedJSON(client, "GET", "/api/v1/documents/status", nil, &status); err != nil || status.Enabled == nil {
+		return errors.New("cannot confirm Documents availability")
+	}
+	if !*status.Enabled {
+		fmt.Fprintln(out, "PREREQ chat/create-document documents service not configured on this installation")
+		return nil
+	}
+	const scenario = "create-document"
+	chat := datasetChatID(client.GetWorkspaceID()+"/"+actor, agent, scenario)
+	submission := uuid.NewSHA1(uuid.NameSpaceOID, []byte(chat+"/create")).String()
+	if err := run(datasetChatTurn{agent: agent, scenario: scenario, turn: "create", prompt: "V tomto soukromém chatu vytvoř nový dokument s názvem Expedice a napiš do něj krátký postup pro vzorovou zásilku. Po uložení potvrď název Expedice.", expected: "expedice", metadata: map[string]any{documents.ComposerCreationMetadataKey: map[string]any{"submission_id": submission, "drafting": true}}}); err != nil {
+		return err
+	}
+	var result struct {
+		Results []datasetDocumentResult `json:"results"`
+	}
+	if err := teamSeedJSON(client, "GET", "/api/v1/chats/"+chat+"/document-results", nil, &result); err != nil {
+		return err
+	}
+	for _, r := range result.Results {
+		if r.matchesSubmission(submission, actor, agent) {
+			var page struct {
+				ID       string `json:"id"`
+				Document bool   `json:"has_document"`
+			}
+			if err := teamSeedJSON(client, "GET", "/api/v1/pages/"+url.PathEscape(r.Slug), nil, &page); err == nil && page.ID == r.PageID && page.Document {
+				fmt.Fprintf(out, "EXISTING document/chat-result %s\n", page.ID)
+				return nil
+			}
+		}
+	}
+	fmt.Fprintln(out, "MISSING document/chat-result")
+	return errors.New("created Document absent from the source conversation or inaccessible")
 }

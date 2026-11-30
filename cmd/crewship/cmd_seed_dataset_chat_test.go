@@ -63,3 +63,19 @@ func TestSeedDatasetLiveChatSheetProof(t *testing.T) {
 		t.Fatal("unrelated search hit accepted")
 	}
 }
+
+func TestSeedDatasetLiveChatDocumentSubmission(t *testing.T) {
+	// An older run may finish after the current prompt in the same chat.
+	r := datasetDocumentResult{Type: "document", Agent: "agent", Owner: "demo", PageID: "id", Slug: "page", Run: "older-run", Revision: 1, Submission: "older-request"}
+	if r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("accepted late older result")
+	}
+	r.Submission = ""
+	if r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("accepted uncorrelated server result")
+	}
+	r.Submission = "current-request"
+	if !r.matchesSubmission("current-request", "demo", "agent") {
+		t.Fatal("rejected persisted receipt")
+	}
+}
