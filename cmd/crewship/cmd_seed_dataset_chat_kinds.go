@@ -43,6 +43,16 @@ func claimDatasetStop(c *cli.Client, channel, actor, chat string) (bool, error) 
 	return resp.StatusCode == http.StatusCreated, nil
 }
 
+type datasetStopRun struct {
+	ID, Status, Kind string
+	Agent            string `json:"agent_id"`
+	Chat             string `json:"chat_id"`
+}
+
+func (r datasetStopRun) cancelled(id, chat, agent string) bool {
+	return id != "" && r.ID == id && r.Chat == chat && r.Agent == agent && r.Kind == "agent" && r.Status == "CANCELLED"
+}
+
 func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent, channel string) (datasetStepResult, error) {
 	chat := datasetChatID(c.GetWorkspaceID()+"/"+actor, agent, "interrupted-dispatch")
 	row := datasetStepResult{Step: "chat.interrupted", Status: "MISSING", ID: chat}
@@ -68,29 +78,25 @@ func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent
 		}
 		return state, nil
 	}
-	runStatus := func() (string, error) {
+	findRun := func() (datasetStopRun, error) {
 		for page := 1; ; page++ {
 			var runs struct {
-				Data []struct {
-					Agent        string `json:"agent_id"`
-					Chat         string `json:"chat_id"`
-					Status, Kind string
-				}
+				Data       []datasetStopRun
 				Pagination struct {
 					Pages int `json:"total_pages"`
 				}
 			}
 			path := fmt.Sprintf("/api/v1/runs?agent_id=%s&limit=100&page=%d", url.QueryEscape(agent), page)
 			if teamSeedJSON(c, "GET", path, nil, &runs) != nil {
-				return "", errors.New("cannot verify cancellation in run history")
+				return datasetStopRun{}, errors.New("cannot verify cancellation in run history")
 			}
 			for _, r := range runs.Data {
 				if r.Agent == agent && r.Chat == chat && r.Kind == "agent" {
-					return r.Status, nil
+					return r, nil
 				}
 			}
 			if page >= runs.Pagination.Pages {
-				return "", nil
+				return datasetStopRun{}, nil
 			}
 		}
 	}
@@ -100,11 +106,11 @@ func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent
 	}
 	if state != "empty" {
 		if state == "sent" {
-			status, e := runStatus()
+			run, e := findRun()
 			if e != nil {
 				return row, e
 			}
-			if status == "CANCELLED" {
+			if run.cancelled(run.ID, chat, agent) {
 				row.Status = "EXISTING"
 				return row, nil
 			}
@@ -153,22 +159,23 @@ func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent
 		if state != "sent" {
 			continue
 		}
-		status, err := runStatus()
+		run, err := findRun()
 		if err != nil {
 			return row, err
 		}
-		if status == "" {
+		if run.ID == "" {
 			continue
 		}
-		if status != "RUNNING" {
+		if run.Status != "RUNNING" {
 			return row, errors.New("demonstration finished before cancellation")
 		}
 		request := uuid.NewString()
-		if ws.CancelMessageWithID(chat, request) != nil || waitForRunEnd(ws, chat, request, 30*time.Second) != nil {
+		if ws.CancelOwnMessageWithID(chat, request) != nil || waitForRunEnd(ws, chat, request, 30*time.Second) != nil {
 			return row, errors.New("server did not confirm the stop request")
 		}
-		status, err = runStatus()
-		if err != nil || status != "CANCELLED" {
+		var terminal datasetStopRun
+		err = teamSeedJSON(c, "GET", "/api/v1/runs/"+url.PathEscape(run.ID), nil, &terminal)
+		if err != nil || !terminal.cancelled(run.ID, chat, agent) {
 			return row, errors.New("cancelled run absent from history")
 		}
 		row.Status = "CREATED"
@@ -191,7 +198,10 @@ func datasetCompletedTool(parts []any) bool {
 				calls[id] = true
 			}
 		case "tool_result":
-			id := metaStr(meta, "tool_use_id")
+			id := metaStr(p, "tool_id")
+			if id == "" {
+				id = metaStr(meta, "tool_use_id")
+			}
 			if id == "" {
 				id = metaStr(meta, "tool_id")
 			}

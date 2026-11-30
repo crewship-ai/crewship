@@ -62,3 +62,19 @@ func TestSeedDatasetLiveChatToolEvidence(t *testing.T) {
 		t.Fatal("accepted unrelated tool result")
 	}
 }
+
+func TestSeedDatasetLiveChatRejectsReplacementRun(t *testing.T) {
+	r := datasetStopRun{ID: "other", Kind: "agent", Agent: "lead", Chat: "chat", Status: "CANCELLED"}
+	if r.cancelled("original", "chat", "lead") {
+		t.Fatal("replacement proved the original was cancelled")
+	}
+	r.ID = "original"
+	if !r.cancelled("original", "chat", "lead") {
+		t.Fatal("original cancellation rejected")
+	}
+	call := map[string]any{"type": "tool_call", "tool_id": "tool"}
+	result := map[string]any{"type": "tool_result", "tool_id": "tool"}
+	if !datasetCompletedTool([]any{call, result}) {
+		t.Fatal("top-level tool result id was ignored")
+	}
+}
