@@ -101,12 +101,63 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 		}))
 		defer srv.Close()
 		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), dir: t.TempDir()}
-		if _, err := p.humanRun(context.Background(), "demo", "pipe", expected); err != opsHTTPError(409) {
+		if _, err := p.humanRun(context.Background(), "demo", "pipe", expected, "history"); err != opsHTTPError(409) {
 			t.Fatal(err)
 		}
 		hasHistory = true
-		if _, err := p.humanRun(context.Background(), "demo", "pipe", expected); err == nil || starts != 0 {
+		if _, err := p.humanRun(context.Background(), "demo", "pipe", expected, "history"); err == nil || starts != 0 {
 			t.Fatal(err, starts)
+		}
+	})
+	t.Run("one additional run only after resolution", func(t *testing.T) {
+		const previous = "full-demo-human-review-v1"
+		const current = "full-demo-human-review-open-v1"
+		started := 0
+		resolved := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/pipelines/demo/runs":
+				if started == 0 {
+					fmt.Fprint(w, `[{"pipeline_id":"pipe","run_id":"old"}]`)
+				} else {
+					fmt.Fprint(w, `[{"pipeline_id":"pipe","run_id":"new"},{"pipeline_id":"pipe","run_id":"old"}]`)
+				}
+			case "/pipeline-runs/old", "/pipeline-runs/new":
+				id, key := "old", previous
+				if strings.HasSuffix(r.URL.Path, "/new") {
+					id, key = "new", current
+				}
+				fmt.Fprintf(w, `{"id":%q,"idempotency_key":%q,"pipeline_id":"pipe","definition_hash":"hash","status":"completed","outcome":"NEEDS_HUMAN"}`, id, key)
+			case "/api/v1/inbox":
+				state := "unread"
+				if resolved {
+					state = "resolved"
+				}
+				fmt.Fprintf(w, `{"rows":[{"id":"card","workspace_id":"ws","kind":"run_needs_human","source_id":"old","state":%q}]}`, state)
+			case "/pipelines/demo/run":
+				var body struct {
+					Hash string `json:"expected_definition_hash"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Hash != "hash" || r.Header.Get("Idempotency-Key") != current {
+					t.Error("missing open-copy pin")
+				}
+				started++
+				fmt.Fprint(w, `{"run_id":"new"}`)
+			default:
+				t.Error(r.URL.Path)
+				w.WriteHeader(404)
+			}
+		}))
+		defer srv.Close()
+		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), ws: "ws", dir: t.TempDir()}
+		if _, err := p.humanRun(context.Background(), "demo", "pipe", "hash", "open"); err == nil || started != 0 {
+			t.Fatal(err, started)
+		}
+		resolved = true
+		for i := 0; i < 2; i++ {
+			if id, err := p.humanRun(context.Background(), "demo", "pipe", "hash", "open"); err != nil || id != "new" || started != 1 {
+				t.Fatal(id, err, started)
+			}
 		}
 	})
 	t.Run("missed occurrence uses a disabled pinned schedule", func(t *testing.T) {
@@ -164,7 +215,7 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 		defer srv.Close()
 		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), dir: t.TempDir()}
 		for i := 0; i < 2; i++ {
-			if _, err := p.humanRun(context.Background(), "demo", "pipe", strings.Repeat("a", 64)); err == nil {
+			if _, err := p.humanRun(context.Background(), "demo", "pipe", strings.Repeat("a", 64), "history"); err == nil {
 				t.Fatal("expected failure")
 			}
 		}
