@@ -90,6 +90,11 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err := requireCreateOnlyProvision(client); err != nil {
 		return err
 	}
+	disk, err := datasetCheckDisk(client)
+	printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{disk})
+	if err != nil {
+		return err
+	}
 	base, _ := cmd.Flags().GetString("state-dir")
 	state, err := teamSeedPrivateState(base, client.BaseURL, ws)
 	if err != nil {
