@@ -28,6 +28,11 @@ Sheets:
 gridcraft-cli run --script sheet/nabidka.jsonl --out sheet/nabidka.json
 ```
 
+The server keeps a Sheet as an xlsx workbook, so the seed uploads
+`sheet/*.xlsx`. Convert each native document with openpyxl (values, formulas,
+bold text, number formats and column widths); a native document whose cell
+indices are zero-based starts at B2 when its first cell is (1, 1).
+
 Artifact manifests, data batches and Design operations are authored by hand.
 
 After regenerating, run `go test ./cmd/crewship/ -run 'TestShowcaseCatalogue|TestSeedShowcase'`

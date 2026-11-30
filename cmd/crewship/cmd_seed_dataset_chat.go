@@ -297,7 +297,7 @@ func seedDatasetSheetConversation(ctx context.Context, client *cli.Client, lead,
 	if err != nil {
 		return err
 	}
-	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "file-quantity", prompt: "Otevři připojený soubor GridCraft JSON a přečti z přiloženého sešitu Cenová nabídka množství u položky Licence Crewship Team. Použij jediný řádek přesně ve formátu Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
+	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "file-quantity", prompt: "Otevři připojený sešit cenova-nabidka.xlsx (soubor xlsx, přečti ho například v python3 přes zipfile) a přečti z listu Nabídka množství u položky Licence Crewship Team. Použij jediný řádek přesně ve formátu Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
 	sheet.prompt = composeMessageWithAttachments(sheet.prompt, []string{path})
 	if _, err := os.Stat(filepath.Join(dir, chat+"-quantity.submitted")); err == nil {
 		if err := os.WriteFile(filepath.Join(dir, chat+"-quantity.superseded"), []byte("file-quantity\n"), 0600); err != nil {

@@ -8,7 +8,7 @@ import "embed"
 // (see showcase/README.md for how each one was produced) and posted verbatim;
 // the server is what judges the bytes.
 //
-//go:embed showcase/word/*.json showcase/sheet/*.json showcase/art/*.json showcase/mirror
+//go:embed showcase/word/*.json showcase/sheet/*.xlsx showcase/art/*.json showcase/mirror
 var showcaseFS embed.FS
 
 // ShowcaseFile returns one embedded showcase file. Panics on a missing path:
@@ -75,9 +75,9 @@ var ShowcaseCrafts = []ShowcaseCraftDef{
 	{"zapis-z-porady", "Zápis z porady vedení 7. 11.", "wordcraft", "word/02-zapis-z-porady.json"},
 	{"shrnuti-smlouvy", "Shrnutí smlouvy o službách", "wordcraft", "word/03-shrnuti-smlouvy.json"},
 	{"playbook-onboarding", "Playbook: první týden obchodníka", "wordcraft", "word/04-playbook-onboarding.json"},
-	{"cenova-nabidka", "Cenová nabídka (kalkulace)", "gridcraft", "sheet/nabidka.json"},
-	{"rozpocet-2027", "Rozpočet 2027", "gridcraft", "sheet/rozpocet.json"},
-	{"pipeline-q4", "Obchodní pipeline Q4", "gridcraft", "sheet/pipeline.json"},
+	{"cenova-nabidka", "Cenová nabídka (kalkulace)", "gridcraft", "sheet/nabidka.xlsx"},
+	{"rozpocet-2027", "Rozpočet 2027", "gridcraft", "sheet/rozpocet.xlsx"},
+	{"pipeline-q4", "Obchodní pipeline Q4", "gridcraft", "sheet/pipeline.xlsx"},
 }
 
 // ShowcaseArtifacts are the artifact projects, in creation order.

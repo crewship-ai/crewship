@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
+
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 )
 
 func TestSeedDatasetLiveChatRetainsUncertainSubmission(t *testing.T) {
@@ -89,14 +92,19 @@ func TestSeedDatasetLiveChatDocumentSubmission(t *testing.T) {
 }
 
 func TestSeedDatasetLiveChatSheetAttachmentPreservesEditedWorkbook(t *testing.T) {
-	fixture := []byte(`{"sheets":[{"cell":25}]}`)
-	if !datasetSheetMatches([]byte(`{ "sheets": [ { "cell": 25 } ] }`), fixture) {
+	fixture := seeddata.ShowcaseFile("sheet/nabidka.xlsx")
+	if !bytes.HasPrefix(fixture, []byte("PK\x03\x04")) {
+		t.Fatal("showcase Sheet fixture is not an xlsx package")
+	}
+	if !datasetSheetMatches(bytes.Clone(fixture), fixture) {
 		t.Fatal("same workbook refused")
 	}
-	if datasetSheetMatches([]byte(`{"sheets":[{"cell":2500}]}`), fixture) {
+	edited := bytes.Clone(fixture)
+	edited[len(edited)-1] ^= 1
+	if datasetSheetMatches(edited, fixture) {
 		t.Fatal("edited workbook allowed")
 	}
-	if datasetSheetMatches([]byte(`{"sheets":["private"],"sheets":[{"cell":25}]}`), fixture) {
-		t.Fatal("accepted workbook with a duplicate key")
+	if datasetSheetMatches(nil, nil) {
+		t.Fatal("accepted an empty workbook")
 	}
 }

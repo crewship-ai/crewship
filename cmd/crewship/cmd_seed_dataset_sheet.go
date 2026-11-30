@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -15,9 +14,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
+// datasetSheetMatches accepts only the unchanged fixture workbook. The server
+// keeps a Sheet as its xlsx file, so any edit changes the bytes.
 func datasetSheetMatches(snapshot, fixture []byte) bool {
-	var a, b bytes.Buffer
-	return json.Compact(&a, snapshot) == nil && json.Compact(&b, fixture) == nil && bytes.Equal(a.Bytes(), b.Bytes())
+	return len(fixture) > 0 && bytes.Equal(snapshot, fixture)
 }
 
 // Read the current workbook through the human native session. Only publish
@@ -33,7 +33,7 @@ func datasetSheetAttachment(ctx context.Context, c *cli.Client, agent, chat stri
 		Application string `json:"applicationId" yaml:"applicationId"`
 		Bytes       []byte `json:"bytes" yaml:"bytes"`
 	}
-	if err := teamSeedJSON(craft, "GET", base+"/craft/document", nil, &snapshot); err != nil || snapshot.Application != "gridcraft" || !datasetSheetMatches(snapshot.Bytes, seeddata.ShowcaseFile("sheet/nabidka.json")) {
+	if err := teamSeedJSON(craft, "GET", base+"/craft/document", nil, &snapshot); err != nil || snapshot.Application != "gridcraft" || !datasetSheetMatches(snapshot.Bytes, seeddata.ShowcaseFile("sheet/nabidka.xlsx")) {
 		return "", errors.New("current workbook differs from the demo fixture")
 	}
 	var grants pageGrantsJSON
@@ -62,7 +62,7 @@ func datasetSheetAttachment(ctx context.Context, c *cli.Client, agent, chat stri
 	if err := teamSeedJSON(c, "POST", agentPath, map[string]string{"session_id": chat, "origin": "CLI"}, &opened); err != nil || opened.ID != chat {
 		return "", errors.New("cannot confirm the workbook chat")
 	}
-	const filename = "cenova-nabidka.gridcraft.json"
+	const filename = "cenova-nabidka.xlsx"
 	var attachments []struct{ Filename, Path, SHA256 string }
 	if err := teamSeedJSON(c, "GET", agentPath+"/"+chat+"/attachments", nil, &attachments); err != nil {
 		return "", err

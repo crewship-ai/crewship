@@ -555,8 +555,17 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 		if c.Application != "wordcraft" && c.Application != "gridcraft" {
 			t.Errorf("%s: application %q", c.Slug, c.Application)
 		}
-		if raw := seeddata.ShowcaseFile(c.File); !json.Valid(raw) || len(raw) > craftNativeBytesLimit {
-			t.Errorf("%s: %s is not a native JSON document within the limit", c.Slug, c.File)
+		raw := seeddata.ShowcaseFile(c.File)
+		switch c.Application {
+		case "gridcraft":
+			// The server keeps Sheets as workbook files and refuses native JSON.
+			if !bytes.HasPrefix(raw, []byte("PK\x03\x04")) || !strings.HasSuffix(c.File, ".xlsx") || len(raw) > craftNativeBytesLimit {
+				t.Errorf("%s: %s is not an xlsx workbook within the limit", c.Slug, c.File)
+			}
+		default:
+			if !json.Valid(raw) || len(raw) > craftNativeBytesLimit {
+				t.Errorf("%s: %s is not a native JSON document within the limit", c.Slug, c.File)
+			}
 		}
 	}
 	for _, a := range seeddata.ShowcaseArtifacts {
