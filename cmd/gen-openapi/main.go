@@ -413,6 +413,7 @@ func buildDocument(routes []route) map[string]any {
 		"secureSessionCookie": map[string]any{"type": "apiKey", "in": "cookie", "name": "__Secure-authjs.session-token"},
 	}
 
+	schemasByRoute := routeSchemaCatalog()
 	for _, rt := range routes {
 		opPath := openAPIPath(rt.path)
 		opsForPath, ok := paths[opPath].(map[string]any)
@@ -494,6 +495,12 @@ func buildDocument(routes []route) map[string]any {
 		// handler reached for. Success responses retain the generic schema
 		// until endpoint-specific schemas are added.
 		for status, response := range responses {
+			if fields := schemasByRoute[rt.method+" "+rt.path].StatusResponses[status]; fields != nil {
+				for key, value := range fields {
+					response.(map[string]any)[key] = value
+				}
+				continue
+			}
 			// Informational responses (including WebSocket's 101 upgrade) have
 			// headers but no HTTP message body. Do not invent a JSON error body.
 			if status[0] == '1' {
@@ -921,6 +928,9 @@ func routeSchemaCatalog() map[string]DomainSchema {
 }
 
 func mergeDomainSchema(existing, incoming DomainSchema) DomainSchema {
+	if incoming.StatusResponses != nil {
+		existing.StatusResponses = incoming.StatusResponses
+	}
 	existing.NoRequest = existing.NoRequest || incoming.NoRequest
 	if incoming.SuccessHeaders != nil {
 		existing.SuccessHeaders = incoming.SuccessHeaders

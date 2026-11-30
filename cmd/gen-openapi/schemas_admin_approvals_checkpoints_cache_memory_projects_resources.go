@@ -311,7 +311,12 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 	return map[string]DomainSchema{
 		"POST /api/v1/demo/scenarios": {
 			Request: demoRequest, RequestRequired: true,
-			Response:        object(map[string]any{"key": demoKey, "status": map[string]any{"type": "string", "enum": []string{"CREATED", "EXISTING", "MISSING", "FAILED", "PENDING"}}, "id": str(), "started": boolean()}, "key", "status"),
+			Response: object(map[string]any{"key": demoKey, "status": map[string]any{"type": "string", "enum": []string{"CREATED", "EXISTING", "MISSING", "FAILED"}}, "id": str()}, "key", "status", "id"),
+			StatusResponses: map[string]map[string]any{
+				"202": {"content": map[string]any{"application/json": map[string]any{"schema": object(map[string]any{"key": demoKey, "status": map[string]any{"type": "string", "enum": []string{"PENDING"}}, "started": boolean()}, "key", "status", "started")}}, "headers": map[string]any{"Retry-After": map[string]any{"description": "Retry after five seconds.", "schema": map[string]any{"type": "string", "enum": []string{"5"}}}}},
+				"403": {"content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"oneOf": []any{problemSchema(), errorSchema()}}}}},
+				"404": {"content": map[string]any{"text/plain": map[string]any{"schema": str()}}},
+			},
 			SuccessStatuses: []string{"200", "202"}, ErrorStatuses: []string{"400", "401", "403", "404", "500"},
 		},
 		"GET /api/v1/admin/stats":      {Response: stats},

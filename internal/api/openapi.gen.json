@@ -110146,23 +110146,20 @@
                       ],
                       "type": "string"
                     },
-                    "started": {
-                      "type": "boolean"
-                    },
                     "status": {
                       "enum": [
                         "CREATED",
                         "EXISTING",
                         "MISSING",
-                        "FAILED",
-                        "PENDING"
+                        "FAILED"
                       ],
                       "type": "string"
                     }
                   },
                   "required": [
                     "key",
-                    "status"
+                    "status",
+                    "id"
                   ],
                   "type": "object"
                 }
@@ -110175,9 +110172,6 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "id": {
-                      "type": "string"
-                    },
                     "key": {
                       "enum": [
                         "run_needs_input",
@@ -110203,10 +110197,6 @@
                     },
                     "status": {
                       "enum": [
-                        "CREATED",
-                        "EXISTING",
-                        "MISSING",
-                        "FAILED",
                         "PENDING"
                       ],
                       "type": "string"
@@ -110214,13 +110204,25 @@
                   },
                   "required": [
                     "key",
-                    "status"
+                    "status",
+                    "started"
                   ],
                   "type": "object"
                 }
               }
             },
-            "description": "Accepted"
+            "description": "Accepted",
+            "headers": {
+              "Retry-After": {
+                "description": "Retry after five seconds.",
+                "schema": {
+                  "enum": [
+                    "5"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -110262,15 +110264,42 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "error": {
-                      "type": "string"
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "integer"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "title",
+                        "status",
+                        "detail"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error"
+                      ],
+                      "type": "object"
                     }
-                  },
-                  "required": [
-                    "error"
-                  ],
-                  "type": "object"
+                  ]
                 }
               }
             },
@@ -110278,17 +110307,9 @@
           },
           "404": {
             "content": {
-              "application/json": {
+              "text/plain": {
                 "schema": {
-                  "properties": {
-                    "error": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "error"
-                  ],
-                  "type": "object"
+                  "type": "string"
                 }
               }
             },
