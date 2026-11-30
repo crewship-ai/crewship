@@ -110041,6 +110041,85 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/demo/scenarios": {
+      "post": {
+        "description": "Create demo scenarios (POST /api/v1/demo/scenarios).",
+        "operationId": "post_api_v1_demo_scenarios",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Create demo scenarios",
+        "tags": [
+          "demo"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/documents/status": {
       "get": {
         "description": "Get documents status (GET /api/v1/documents/status).",

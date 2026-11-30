@@ -958,7 +958,7 @@ func TestWriteThreaded_DefaultMerge_LatestTitleAndBodyWin(t *testing.T) {
 
 func TestEnsureWorkspaceDigest(t *testing.T) {
 	db := newDigestTestDB(t)
-	seedRun(t, db, "real-run", "SUCCEEDED", time.Now().UTC().Format(time.RFC3339Nano))
+	seedRun(t, db, "real-run", "SUCCEEDED", tsformat.Format(time.Now()))
 	ctx := t.Context()
 	if id, _, err := EnsureWorkspaceDigest(ctx, db, quietLogger(), "other"); err != nil || id != "" {
 		t.Fatalf("foreign workspace got %q %v", id, err)
@@ -983,7 +983,7 @@ func TestEnsureWorkspaceDigest(t *testing.T) {
 func TestEnsureWorkspaceDigestDuringScheduledWrite(t *testing.T) {
 	db := newDigestTestDB(t)
 	ctx := t.Context()
-	seedRun(t, db, "recent", "SUCCEEDED", time.Now().UTC().Format(time.RFC3339Nano))
+	seedRun(t, db, "recent", "SUCCEEDED", tsformat.Format(time.Now()))
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -39,7 +39,7 @@ func (r *Router) registerRoutes() {
 	}
 
 	if r.demoWorkspace != "" {
-		r.authedMut("POST", demoScenarioPath, roleManage, r.demoScenario)
+		r.authedMut("POST", "/api/v1/demo/scenarios", roleManage, r.demoScenario)
 	}
 
 	// Browser-test fixtures (#2403) — only on an instance built with
