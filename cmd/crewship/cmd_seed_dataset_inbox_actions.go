@@ -137,6 +137,8 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	switch kind {
 	case "skill_proposal", "artifact_creation_held", "autonomy_hold":
 		return p.agentAction(ctx, kind, copy, slug)
+	case "gate.tool_call":
+		return p.toolGate(ctx, copy)
 	case "issue_ready":
 		return p.issueReview(ctx, copy, slug)
 	case "hire":
@@ -278,7 +280,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datasetStepResult, error) {
 	var rows []datasetStepResult
 	var errs []error
-	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire", "skill_proposal", "artifact_creation_held", "autonomy_hold", "issue_ready"} {
+	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire", "skill_proposal", "artifact_creation_held", "autonomy_hold", "issue_ready", "gate.tool_call"} {
 		for _, copy := range []string{"history", "open"} {
 			window, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			r, err := p.actionExample(window, kind, copy)

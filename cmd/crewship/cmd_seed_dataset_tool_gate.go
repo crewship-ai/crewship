@@ -1,0 +1,196 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/cli"
+)
+
+type toolGateCard struct {
+	Anchor struct {
+		Run     string `json:"run_id" yaml:"run_id"`
+		Trigger string `json:"trigger_message_id" yaml:"trigger_message_id"`
+	}
+	Decision struct {
+		Status string
+		Source struct{ Type, ID, Version string }
+	}
+}
+
+func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepResult, error) {
+	r := datasetStepResult{Step: "inbox.gate.tool_call." + copy, Status: "EXISTING"}
+	const crewSlug = "demo-dispatch-approvals"
+	const agentSlug = "dispatch-review-clerk"
+	crew, created, err := createOrResolve(p.c, "/api/v1/crews", map[string]string{"name": "Dispatch approvals", "slug": crewSlug, "description": producerMarker}, "/api/v1/crews?limit=500", crewSlug)
+	if err != nil {
+		return r, err
+	}
+	crewPath := "/api/v1/crews/" + url.PathEscape(crew)
+	var fixture struct{ ID, Slug, Description string }
+	if err = opsRequest(p.c, "GET", crewPath, nil, &fixture); err != nil {
+		return r, err
+	}
+	if fixture.ID != crew || fixture.Slug != crewSlug || fixture.Description != producerMarker {
+		return r, errors.New("gate crew differs from catalog")
+	}
+	if created {
+		if err = opsRequest(p.c, "PUT", crewPath+"/policy", map[string]any{"autonomy_level": "guided", "behavior_mode": "block", "whole_run_approval": true, "reason": producerMarker}, nil); err != nil {
+			return r, err
+		}
+	}
+	var policy struct {
+		Crew  string `json:"crew_id" yaml:"crew_id"`
+		Level string `json:"autonomy_level" yaml:"autonomy_level"`
+		Whole bool   `json:"whole_run_approval" yaml:"whole_run_approval"`
+	}
+	if err = opsRequest(p.c, "GET", crewPath+"/policy", nil, &policy); err != nil {
+		return r, err
+	}
+	if policy.Crew != crew || policy.Level != "guided" || !policy.Whole {
+		return r, errors.New("dedicated crew lacks whole-run approval")
+	}
+	agent, _, err := createOrResolve(p.c, "/api/v1/agents", map[string]any{"name": "Dispatch review clerk", "slug": agentSlug, "description": producerMarker, "crew_id": crew, "agent_role": "AGENT", "tool_profile": "CODING", "timeout_seconds": 120}, "/api/v1/agents?limit=500", agentSlug)
+	if err != nil {
+		return r, err
+	}
+	agentPath := "/api/v1/agents/" + url.PathEscape(agent)
+	var identity struct {
+		ID, Description, Slug string
+		Crew                  string `json:"crew_id" yaml:"crew_id"`
+	}
+	if err = opsRequest(p.c, "GET", agentPath, nil, &identity); err != nil {
+		return r, err
+	}
+	if identity.ID != agent || identity.Description != producerMarker || identity.Crew != crew || identity.Slug != agentSlug {
+		return r, errors.New("gate agent differs from catalog")
+	}
+	sum := sha256.Sum256([]byte(p.ws + "/" + agent + "/dispatch-gate/" + copy))
+	chat := "c" + hex.EncodeToString(sum[:12])
+	if err = opsRequest(p.c, "POST", agentPath+"/chats", map[string]string{"session_id": chat, "origin": "CLI"}, nil); err != nil {
+		return r, err
+	}
+	read := func() (toolGateCard, error) {
+		var card toolGateCard
+		var page struct {
+			Refs []toolGateCard
+			More bool `json:"has_more" yaml:"has_more"`
+		}
+		if err := opsRequest(p.c, "GET", chatDecisionListPath(chat)+"?limit=100", nil, &page); err != nil {
+			return card, err
+		}
+		if page.More {
+			return card, errors.New("unexpected number of decisions in dedicated chat")
+		}
+		for _, row := range page.Refs {
+			if row.Decision.Source.Type != "run_approval" {
+				continue
+			}
+			if card.Decision.Source.ID != "" || row.Anchor.Run == "" || row.Anchor.Trigger == "" || row.Decision.Source.ID == "" || row.Decision.Source.Version == "" {
+				return card, errors.New("ambiguous chat approval")
+			}
+			card = row
+		}
+		return card, nil
+	}
+	card, err := read()
+	if err != nil {
+		return r, err
+	}
+	path := "/api/v1/chats/" + url.PathEscape(chat)
+	if card.Decision.Source.ID == "" {
+		var transcript dispatchTranscript
+		if err := opsRequest(p.c, "GET", path+"/messages?limit=5", nil, &transcript); err != nil {
+			return r, err
+		}
+		if len(transcript.Messages) > 0 {
+			return r, errors.New("gate chat already has a turn without an approval")
+		}
+		var pre struct {
+			Agent string `json:"agent_id" yaml:"agent_id"`
+			Gate  struct {
+				Blocking bool
+				Matches  bool `json:"rule_matches" yaml:"rule_matches"`
+			}
+		}
+		if err := opsRequest(p.c, "GET", path+"/run-preflight", nil, &pre); err != nil {
+			return r, err
+		}
+		if pre.Agent != agent || !pre.Gate.Blocking || !pre.Gate.Matches {
+			return r, errors.New("chat preflight did not predict a blocking rule")
+		}
+		token, err := cli.WSTokenFromServer(p.c)
+		if err != nil {
+			return r, errors.New("cannot authenticate gate chat")
+		}
+		socket, err := cli.NewWSClient(p.c.BaseURL, token)
+		if err != nil {
+			return r, errors.New("cannot connect gate chat")
+		}
+		defer socket.Close()
+		if err = socket.Subscribe("session:" + chat); err != nil {
+			return r, errors.New("cannot subscribe to gate chat")
+		}
+		marker, err := os.OpenFile(filepath.Join(p.dir, "gate-"+chat), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return r, errors.New("gate submission reserved without receipt")
+		}
+		if err = marker.Close(); err != nil {
+			return r, err
+		}
+		if err = socket.SendMessage("agent:"+agent, chat, "Confirm the dispatch review receipt in one sentence.", 1); err != nil {
+			return r, errors.New("gate submission uncertain")
+		}
+		r.Status = "CREATED"
+		for card.Decision.Source.ID == "" {
+			select {
+			case <-ctx.Done():
+				return r, errors.New("no whole-run decision observed")
+			case <-time.After(2 * time.Second):
+			}
+			card, err = read()
+			if err != nil {
+				return r, err
+			}
+		}
+	}
+	src := card.Decision.Source
+	r.ID = src.ID
+	if copy == "history" && card.Decision.Status == "pending" {
+		if err := opsRequest(p.c.WithHeader("Idempotency-Key", "full-gate-reject-"+chat), "POST", chatDecisionSourcePath(chat, "run_approval", src.ID)+"/answer", map[string]any{"source_id": src.ID, "expected_version": src.Version, "action": "reject", "values": map[string]any{}}, nil); err != nil {
+			return r, err
+		}
+		r.Status = "CREATED"
+	}
+	actual, err := read()
+	if err != nil {
+		return r, err
+	}
+	expected := "pending"
+	status := "pending"
+	if copy == "history" {
+		expected = "rejected"
+		status = "denied"
+	}
+	if actual.Decision.Source.ID != src.ID || actual.Anchor != card.Anchor || actual.Decision.Status != expected {
+		return r, errors.New("gate chat decision does not match expected disposition")
+	}
+	var approval struct {
+		ID, Kind, Status string
+		Crew             string `json:"crew_id" yaml:"crew_id"`
+		Agent            string `json:"agent_id" yaml:"agent_id"`
+	}
+	if err = opsRequest(p.c, "GET", "/api/v1/approvals/"+url.PathEscape(src.ID), nil, &approval); err != nil {
+		return r, err
+	}
+	if approval.ID != src.ID || approval.Kind != "tool_call" || approval.Status != status || approval.Crew != crew || approval.Agent != agent {
+		return r, errors.New("approval does not match the chat decision")
+	}
+	return r, nil
+}
