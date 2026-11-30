@@ -135,7 +135,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	slug := story.Slug()
 	inboxKind := "escalation"
 	step := map[string]any{"id": "sample"}
-	def := map[string]any{"name": story.Name, "dsl_version": "1.0", "steps": []any{step}}
+	def := map[string]any{"name": slug, "dsl_version": "1.0", "steps": []any{step}}
 	body := map[string]any{"slug": slug, "name": story.Name, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
 	switch kind {
 	case "skill_proposal", "artifact_creation_held", "autonomy_hold", "credential_approval":

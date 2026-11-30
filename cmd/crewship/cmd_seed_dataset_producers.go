@@ -68,7 +68,7 @@ func (p inboxProducer) routine(slug, kind string, createIfMissing bool) (string,
 		return "", "", err
 	}
 	name := storyBySlug(slug).Name
-	def["name"] = name
+	def["name"] = slug
 	body := map[string]any{"slug": slug, "name": name, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
 	switch kind {
 	case "run_needs_human":

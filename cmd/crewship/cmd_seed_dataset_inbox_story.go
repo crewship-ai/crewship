@@ -44,7 +44,7 @@ var inboxStories = map[string]map[string]inboxStory{
 		"history": {Name: "Nightly price sync"},
 	},
 	"schedule_missed": {
-		"open":    {Name: "Morning order digest"},
+		"open":    {Name: "Morning stock count"},
 		"history": {Name: "Evening order digest"},
 	},
 	"routine_proposal": {
@@ -84,7 +84,7 @@ var inboxStories = map[string]map[string]inboxStory{
 		"history": {Name: "Draft restock email", Reason: "Use when a sold-out product is back in stock and waiting customers should be told."},
 	},
 	"artifact_creation_held": {
-		"open":    {Name: "Weekly sales summary", Reason: "One page with last week's orders, revenue and the best selling products."},
+		"open":    {Name: "Weekly sales recap", Reason: "One page with last week's orders, revenue and the best selling products."},
 		"history": {Name: "Supplier price comparison", Reason: "A page that compares Birchwood Timber's prices with the two other suppliers."},
 	},
 	"autonomy_hold": {
