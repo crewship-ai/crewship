@@ -16,9 +16,10 @@ func TestPhase2VaultCredentialBoot(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	store := auxStoreFor(t)
+	db := openTestDB(t)
 	vault := &credLookup{key: "fixture-key"}
 	build := func() phase2Evaluators {
-		return buildPhase2Evaluators(store.Resolved(), nil, "", "", store, nil, vault.lookup, nil, nil, slog.Default())
+		return buildPhase2Evaluators(store.Resolved(), nil, "", "", store, nil, vault.lookup, nil, db, slog.Default())
 	}
 	if ev := build(); ev.behavior != nil || ev.skillReview != nil {
 		t.Fatal("evaluators without any provider should remain unavailable")
