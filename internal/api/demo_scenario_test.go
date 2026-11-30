@@ -329,7 +329,7 @@ func TestDemoTaskReviewRequiresOriginalHandoff(t *testing.T) {
 	seedAgentRow(t, f.db, "lead", ws, "engineering", "Alex", "alex", "LEAD")
 	seedChatRow(t, f.db, "mission", "lead", ws)
 	mustExec(t, f.db, `INSERT INTO missions(id,workspace_id,crew_id,lead_agent_id,trace_id,title,description,status) VALUES('mission',?,'engineering','lead','trace',?,?,'PLANNING')`, ws, demoBoardMission, demoBoardMarker)
-	mustExec(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,description,status,assigned_agent_id) VALUES('review','mission','Review dispatch evidence',?,'PENDING','lead')`, demoBoardMarker)
+	mustExec(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,description,status,assigned_agent_id) VALUES('review','mission','Review the packing list',?,'PENDING','lead')`, demoBoardMarker)
 	check := func(code int, status string) {
 		t.Helper()
 		resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id="+ws, `{"key":"issue_task_review","version":1}`)
@@ -339,7 +339,7 @@ func TestDemoTaskReviewRequiresOriginalHandoff(t *testing.T) {
 		}
 	}
 	check(200, "MISSING")
-	mustExec(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,description,status,depends_on) VALUES('publish','mission','Publish dispatch handoff',?,'BLOCKED','["review"]')`, demoBoardMarker)
+	mustExec(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,description,status,depends_on) VALUES('publish','mission','Hand the parcels to the courier',?,'BLOCKED','["review"]')`, demoBoardMarker)
 	mustExec(t, f.db, `INSERT INTO approvals_queue(id,workspace_id,requested_by,kind,reason,payload,status) VALUES('mission-hold',?,'boss','autonomy_gate','review','{"target_id":"mission"}','denied')`, ws)
 	check(200, "MISSING")
 	var comments int

@@ -16,7 +16,7 @@ import (
 // inspects the same comment and assignment, including after a server restart.
 var errDemoRunPending = errors.New("demo assignment awaiting its original run")
 
-const demoInputTitle = "Demo · Confirm dispatch receipt"
+const demoInputTitle = "Confirm the dispatch receipt"
 const demoInputQuestion = "The dispatch record is missing the recipient's acceptance. Ask the owner which receipt to use before proceeding. End your response with the normal CHECKPOINT block and outcome NEEDS_HUMAN. Use no tools and change no records."
 
 func (r *Router) demoInputRun(req *http.Request, key string) (string, bool, error) {
@@ -42,7 +42,7 @@ func (r *Router) demoInputRun(req *http.Request, key string) (string, bool, erro
 	title, prompt := demoInputTitle, demoInputQuestion
 	if key == "keeper_access_request" {
 		comment = "demo_keeper_v1_" + ws
-		title = "Demo · Review dispatch credential access"
+		title = "Review access to the dispatch receipt"
 		prompt = "Ask Keeper for access to the local dispatch receipt once using crewship keeper request DEMO_DISPATCH_RECEIPT --intent 'Review the local demo dispatch receipt'. Report only the decision. Do not request other credentials or execute a credential command."
 	}
 	var mission string

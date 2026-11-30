@@ -9,8 +9,14 @@ import (
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
-const demoBoardMission = "Demo · Dispatch readiness"
-const demoBoardMarker = "Full demo dataset: dispatch readiness and evidence."
+// The board fixture the seed creates (cmd/crewship/seeddata/dataset_board.go).
+// The scenario only adopts that exact mission, so these must stay in step.
+const (
+	demoBoardMission = "Ship the spring orders"
+	demoBoardMarker  = "Keeps the spring orders on track from packing to courier pickup."
+	demoBoardReview  = "Review the packing list"
+	demoBoardPublish = "Hand the parcels to the courier"
+)
 const demoReviewPrompt = "Review the dispatch evidence supplied here: no signed receipt was supplied. Without using tools, explain whether dispatch can be confirmed and ask the owner for the missing evidence. Use the normal ---HANDOFF--- block with summary, confidence, artifacts and outcome, ending with ---END HANDOFF---. Assess confidence in the claim that dispatch was accepted. Our evidence rubric rates this claim low when neither a signed receipt nor an independent confirmation is present, medium with one unverified report, and high with a verified signed receipt. There is no independent confirmation in this record. Explain your rating and whether the owner must supply evidence."
 
 // Use the durable human mention to obtain a real assignment. Only apply its
@@ -33,8 +39,8 @@ func (r *Router) demoTaskReview(req *http.Request) (string, bool, error) {
         FROM mission_tasks t JOIN missions m ON m.id=t.mission_id JOIN crews c ON c.id=m.crew_id AND c.workspace_id=m.workspace_id JOIN agents a ON a.id=t.assigned_agent_id AND a.id=m.lead_agent_id AND a.crew_id=c.id AND a.workspace_id=m.workspace_id
         WHERE m.workspace_id=? AND c.slug='engineering' AND c.deleted_at IS NULL AND a.slug='alex' AND a.agent_role='LEAD' AND a.deleted_at IS NULL AND a.status<>'PENDING_REVIEW'
         AND m.status IN ('PLANNING','IN_PROGRESS') AND (SELECT COUNT(*) FROM mission_tasks mt WHERE mt.mission_id=m.id)=2
-        AND m.title=? AND m.description=? AND t.title='Review dispatch evidence' AND t.description=?
-        AND EXISTS(SELECT 1 FROM mission_tasks d WHERE d.mission_id=m.id AND d.title='Publish dispatch handoff' AND d.description=? AND d.depends_on=json_array(t.id))`, ws, demoBoardMission, demoBoardMarker, demoBoardMarker, demoBoardMarker).Scan(&count, &task, &mission, &crew, &agent, &linked, &state, &completion, &needsReview)
+        AND m.title=? AND m.description=? AND t.title=? AND t.description=?
+        AND EXISTS(SELECT 1 FROM mission_tasks d WHERE d.mission_id=m.id AND d.title=? AND d.description=? AND d.depends_on=json_array(t.id))`, ws, demoBoardMission, demoBoardMarker, demoBoardReview, demoBoardMarker, demoBoardPublish, demoBoardMarker).Scan(&count, &task, &mission, &crew, &agent, &linked, &state, &completion, &needsReview)
 	if err != nil || count != 1 {
 		return "", false, err
 	}
