@@ -1,0 +1,143 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type inboxReviewIssue struct {
+	boardRecord
+	Routine     string `json:"routine_id" yaml:"routine_id"`
+	NeedsClient bool   `json:"client_review_required" yaml:"client_review_required"`
+	Execution   *struct {
+		ID, Stage string
+		Run       string `json:"routine_run_id" yaml:"routine_run_id"`
+	}
+}
+
+// Issue start fences its binding by ID but does not forward a definition hash.
+// Permit that tradeoff only for an explicitly selected development server.
+func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (datasetStepResult, error) {
+	r := datasetStepResult{Step: "inbox.issue_ready." + copy, Status: "EXISTING"}
+	routine, hash, err := p.routine(slug, "issue_ready")
+	if err != nil {
+		return r, err
+	}
+	title := "Dispatch receipt sign-off · " + copy
+	const brief = "Confirm that the bound receipt routine returned true. That result is the only acceptance criterion. The dispatch operator reviews the outcome."
+	base := "/api/v1/crews/" + url.PathEscape(p.crew) + "/issues"
+	rows, err := boardRows(p.c, "/api/v1/issues", url.Values{"crew_id": {p.crew}, "q": {title}})
+	if err != nil {
+		return r, err
+	}
+	var steps []datasetStepResult
+	issue, err := boardEnsure(p.c, &steps, r.Step, base, title, rows, map[string]any{"title": title, "description": brief, "routine_id": routine}, func(x boardRecord) bool { return x.Description == brief && x.CrewID == p.crew })
+	if err != nil {
+		return r, err
+	}
+	path := base + "/" + url.PathEscape(issue.Identifier)
+	var detail inboxReviewIssue
+	get := func() error {
+		detail = inboxReviewIssue{}
+		if err := opsRequest(p.c, "GET", path, nil, &detail); err != nil {
+			return err
+		}
+		if detail.ID != issue.ID || detail.Title != title || detail.Description != brief || detail.Routine != routine || !detail.NeedsClient || detail.CrewID != p.crew {
+			return errors.New("issue review binding or acceptance criteria changed")
+		}
+		return nil
+	}
+	if err = get(); err != nil {
+		return r, err
+	}
+	if detail.Execution == nil {
+		if detail.Status != "BACKLOG" || detail.AssigneeID != "" {
+			return r, errors.New("unstarted review issue was edited")
+		}
+		if os.Getenv("SEED_DEV_ISSUE_REVIEW_SERVER") != p.c.BaseURL {
+			r.Status = "PREREQ"
+			r.Detail = "issue start lacks a server-side definition pin"
+			return r, nil
+		}
+		marker, err := os.OpenFile(filepath.Join(p.dir, "issue-review-"+issue.ID), os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			return r, errors.New("review submission reserved without receipt; inspect issue before retrying")
+		}
+		if err = marker.Close(); err != nil {
+			return r, err
+		}
+		// Confirm the catalog definition and hash immediately before start.
+		id, current, err := p.routine(slug, "issue_ready")
+		if err != nil {
+			return r, err
+		}
+		if id != routine || current != hash {
+			return r, errors.New("bound review routine changed before start")
+		}
+		var launched struct {
+			Run string `json:"run_id" yaml:"run_id"`
+		}
+		if err := opsRequest(p.c, "POST", path+"/start", map[string]string{"expected_routine_id": routine}, &launched); err != nil {
+			return r, err
+		}
+		if launched.Run == "" {
+			return r, errors.New("issue start missing run receipt")
+		}
+		r.Status = "CREATED"
+	}
+	for {
+		if err = get(); err != nil {
+			return r, err
+		}
+		if detail.Execution == nil || detail.Execution.Run == "" {
+			return r, errors.New("issue execution receipt missing")
+		}
+		if detail.Status == "REVIEW" {
+			break
+		}
+		if detail.Status != "IN_PROGRESS" {
+			return r, errors.New("issue execution did not reach client review")
+		}
+		select {
+		case <-ctx.Done():
+			return r, errors.New("issue review not visible before deadline")
+		case <-time.After(3 * time.Second):
+		}
+	}
+	var run actionRun
+	if err = opsRequest(p.c, "GET", p.root+"/pipeline-runs/"+url.PathEscape(detail.Execution.Run), nil, &run); err != nil {
+		return r, err
+	}
+	if run.ID != detail.Execution.Run || run.Hash != hash || run.Pipeline != routine || run.Status != "completed" {
+		return r, errors.New("issue routine run differs from reviewed definition")
+	}
+	match := func(x actionItem) bool {
+		return x.Source == "issue_review_"+issue.ID && x.Payload["mission_id"] == issue.ID && x.Payload["issue_identifier"] == issue.Identifier && x.Payload["new_status"] == "REVIEW"
+	}
+	item, err := p.findAction("message", match)
+	if err != nil {
+		return r, err
+	}
+	if item.ID == "" {
+		return r, errors.New("mission review notice missing")
+	}
+	r.ID = item.ID
+	if copy == "history" && item.State != "resolved" {
+		if err = opsRequest(p.c, "PATCH", "/api/v1/inbox/"+url.PathEscape(item.ID), map[string]string{"state": "resolved"}, nil); err != nil {
+			return r, err
+		}
+		r.Status = "CREATED"
+	}
+	var card actionItem
+	if err = opsRequest(p.c, "GET", "/api/v1/inbox/"+url.PathEscape(item.ID), nil, &card); err != nil {
+		return r, err
+	}
+	if card.ID != item.ID || !match(card) || (card.State == "resolved") != (copy == "history") {
+		return r, errors.New("mission review notice disposition differs from catalog")
+	}
+	return r, nil
+}

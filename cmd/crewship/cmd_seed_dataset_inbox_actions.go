@@ -137,6 +137,8 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	switch kind {
 	case "skill_proposal", "artifact_creation_held", "autonomy_hold":
 		return p.agentAction(ctx, kind, copy, slug)
+	case "issue_ready":
+		return p.issueReview(ctx, copy, slug)
 	case "hire":
 		return p.hireExample(copy)
 	case "routine_proposal":
@@ -196,13 +198,14 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 		source = run.ID + ":sample"
 		if kind != "routine_update" {
 			var esc struct {
-				Decision, Status string
-				ID               string `json:"escalation_id" yaml:"escalation_id"`
+				Decision, Status, Reason string
+				ID                       string `json:"escalation_id" yaml:"escalation_id"`
 			}
 			if err := json.Unmarshal([]byte(run.Steps["sample"]), &esc); err != nil || esc.ID == "" {
-				if kind == "credential_request" && esc.Decision == "deny" && esc.Status == "DENIED" {
+				if kind == "credential_request" && esc.Decision == "deny" && esc.Status == "DENIED" && esc.Reason == "Keeper not configured" {
+					r.ID = run.ID
 					r.Status = "PREREQ"
-					r.Detail = "Keeper denied the credential request; needs server scenario (PR #5707)"
+					r.Detail = "Keeper not configured; decision=deny"
 					return r, nil
 				}
 				return r, errors.New("producer returned no escalation receipt")
@@ -275,7 +278,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datasetStepResult, error) {
 	var rows []datasetStepResult
 	var errs []error
-	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire", "skill_proposal", "artifact_creation_held", "autonomy_hold"} {
+	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire", "skill_proposal", "artifact_creation_held", "autonomy_hold", "issue_ready"} {
 		for _, copy := range []string{"history", "open"} {
 			window, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			r, err := p.actionExample(window, kind, copy)

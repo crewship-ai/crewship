@@ -237,7 +237,7 @@ func TestSeedDatasetInboxActions(t *testing.T) {
 		w.WriteHeader(503)
 	}))
 	defer srv.Close()
-	rows, err := seedDatasetInboxProducers(context.Background(), cli.NewClient(srv.URL, "test", "cmwxcrixl0002a6d89fec"), io.Discard)
+	rows, err := seedDatasetInboxProducers(context.Background(), cli.NewClient(srv.URL, "test", covWorkspaceIDCli1), io.Discard)
 	if err == nil {
 		t.Fatal("missing producer failures")
 	}
@@ -287,7 +287,7 @@ func TestSeedDatasetAgentWithoutReceiptFails(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var definition any
 	hash := strings.Repeat("b", 64)
-	ws := "cmwxcrixl0002a6d89fec"
+	ws := covWorkspaceIDCli1
 	root := "/api/v1/workspaces/" + ws
 	slug := "demo-inbox-skill-proposal-open"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
