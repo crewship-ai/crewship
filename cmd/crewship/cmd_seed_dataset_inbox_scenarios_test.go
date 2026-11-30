@@ -16,12 +16,24 @@ import (
 func TestSeedDatasetInboxScenarios(t *testing.T) {
 	for _, absent := range []bool{false, true} {
 		var inputCalls atomic.Int32
+		var decided atomic.Bool
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if absent {
 				http.NotFound(w, r)
 				return
 			}
 			switch r.URL.Path {
+			case "/api/v1/approvals/history":
+				state := "pending"
+				if decided.Load() {
+					state = "denied"
+				}
+				fmt.Fprintf(w, `{"id":"history","kind":"custom","status":%q}`, state)
+				return
+			case "/api/v1/approvals/history/decide":
+				decided.Store(true)
+				fmt.Fprint(w, `{"status":"denied"}`)
+				return
 			case "/api/v1/documents/status":
 				fmt.Fprint(w, `{"enabled":false}`)
 				return
@@ -36,7 +48,7 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 				Key     string
 				Version int
 			}
-			if json.NewDecoder(r.Body).Decode(&input) != nil || input.Version != 1 {
+			if json.NewDecoder(r.Body).Decode(&input) != nil || (input.Version != 1 && !(input.Key == "custom" && input.Version == 2)) {
 				http.Error(w, "bad request", 400)
 				return
 			}
@@ -58,7 +70,11 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 				}
 				status = "EXISTING"
 			case "custom":
-				status = "EXISTING"
+				if input.Version == 2 {
+					id = "history"
+				} else {
+					status = "EXISTING"
+				}
 			case "digest":
 				id = "bad\nID"
 			case "paused_schedule":
@@ -70,13 +86,13 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 		var out bytes.Buffer
 		rows, err := seedDatasetInboxScenarios(t.Context(), cli.NewClient(s.URL, "test", covWorkspaceIDCli1), cli.NewClient(s.URL, "admin-test", covWorkspaceIDCli1), &out)
 		s.Close()
-		if len(rows) != 21 || err == nil {
+		if len(rows) != 22 || err == nil {
 			t.Fatalf("got %d rows, err %v", len(rows), err)
 		}
-		expected, count := []string{"EXISTING custom id-1", "CREATED run_needs_input id-1", "FAILED digest", "PLANNED dm", "EXISTING mention item-1", "PREREQ agent_request_result documents service not configured on this installation"}, 2
+		expected, count := []string{"EXISTING custom id-1", "CREATED custom_history history", "CREATED run_needs_input id-1", "FAILED digest", "PLANNED dm", "EXISTING mention item-1", "PREREQ agent_request_result documents service not configured on this installation"}, 2
 		if absent {
 			expected = []string{"MISSING digest", "PLANNED dm", "FAILED agent_request_result"}
-			count = 17
+			count = 18
 		}
 		for _, line := range expected {
 			if !strings.Contains(out.String(), line+"\n") {

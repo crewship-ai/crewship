@@ -17,7 +17,7 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 	if instanceClient != nil {
 		instanceClient = instanceClient.WithContext(ctx)
 	}
-	keys := []string{"run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "digest", "automation_enqueue_failed", "backup_incident", "provider_login", "system_notice"}
+	keys := []string{"run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "custom_history", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "digest", "automation_enqueue_failed", "backup_incident", "provider_login", "system_notice"}
 	var results []datasetStepResult
 
 	for _, key := range keys {
@@ -69,11 +69,15 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	client = client.WithContext(waitCtx)
+	requestKey, version := key, 1
+	if key == "custom_history" {
+		requestKey, version = "custom", 2
+	}
 	started := false
 	var resp *http.Response
 	var err error
 	for {
-		resp, err = client.Post("/api/v1/demo/scenarios", map[string]any{"key": key, "version": 1})
+		resp, err = client.Post("/api/v1/demo/scenarios", map[string]any{"key": requestKey, "version": version})
 		if err != nil || resp.StatusCode != http.StatusAccepted {
 			break
 		}
@@ -81,7 +85,7 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 			Key, Status string
 			Started     bool
 		}
-		if err := cli.ReadJSON(resp, &pending); err != nil || pending.Key != key || pending.Status != "PENDING" {
+		if err := cli.ReadJSON(resp, &pending); err != nil || pending.Key != requestKey || pending.Status != "PENDING" {
 			result.Detail = "Invalid pending receipt"
 			return result
 		}
@@ -106,7 +110,7 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 		return result
 	}
 	var body struct{ Key, Status, ID string }
-	if err := cli.ReadJSON(resp, &body); err != nil || body.Key != key {
+	if err := cli.ReadJSON(resp, &body); err != nil || body.Key != requestKey {
 		result.Detail = "Invalid scenario response"
 		return result
 	}
@@ -126,7 +130,60 @@ func seedDatasetInboxScenario(ctx context.Context, client *cli.Client, key strin
 	if result.Status == "EXISTING" && started {
 		result.Status = "CREATED"
 	}
+	if key == "custom_history" && result.ID != "" {
+		if err := confirmDemoApprovalHistory(client, result.ID); err != nil {
+			result.Status = "FAILED"
+			result.Detail = "Could not verify the historical approval decision"
+		}
+	}
 	return result
+}
+
+// The historical specimen is a separate version of the custom gate. Decide it
+// through the same endpoint as the inbox, preserving any previous human choice.
+func confirmDemoApprovalHistory(client *cli.Client, id string) error {
+	path := "/api/v1/approvals/" + id
+	read := func() (string, error) {
+		resp, err := client.Get(path)
+		if err != nil {
+			return "", err
+		}
+		if err := cli.CheckError(resp); err != nil {
+			return "", err
+		}
+		var row struct{ ID, Status, Kind string }
+		if err := cli.ReadJSON(resp, &row); err != nil {
+			return "", err
+		}
+		if row.ID != id || row.Kind != "custom" {
+			return "", fmt.Errorf("unexpected approval source")
+		}
+		return row.Status, nil
+	}
+	state, err := read()
+	if err != nil {
+		return err
+	}
+	if state == "pending" {
+		resp, err := client.Post(path+"/decide", map[string]string{"status": "denied"})
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusConflict {
+			if err := cli.CheckError(resp); err != nil {
+				return err
+			}
+		}
+		resp.Body.Close()
+		state, err = read()
+		if err != nil {
+			return err
+		}
+	}
+	if state != "approved" && state != "denied" {
+		return fmt.Errorf("approval decision unavailable")
+	}
+	return nil
 }
 
 // Only report personal projections whose source still opens for this caller.

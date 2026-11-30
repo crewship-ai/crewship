@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-
 	"fmt"
 	"regexp"
 	"time"
@@ -12,14 +11,14 @@ import (
 
 // The only target of these reviews is a local release sample. The approval
 // decision and the sample transition commit together in SQLite.
-func (r *Router) requestDemoRelease(ctx context.Context, key, owner string) (string, bool, error) {
+func (r *Router) requestDemoRelease(ctx context.Context, key, owner string, version int) (string, bool, error) {
 	ws := r.demoWorkspace
-	_, err := r.db.ExecContext(ctx, `INSERT INTO demo_release_samples(workspace_id,scenario,version,approval_id) VALUES(?,?,1,?) ON CONFLICT(workspace_id,scenario,version) DO NOTHING`, ws, key, "ap_demo_"+generateCUID())
+	_, err := r.db.ExecContext(ctx, `INSERT INTO demo_release_samples(workspace_id,scenario,version,approval_id) VALUES(?,?,?,?) ON CONFLICT(workspace_id,scenario,version) DO NOTHING`, ws, key, version, "ap_demo_"+generateCUID())
 	if err != nil {
 		return "", false, err
 	}
 	var id, state string
-	err = r.db.QueryRowContext(ctx, `SELECT approval_id,state FROM demo_release_samples WHERE workspace_id=? AND scenario=? AND version=1`, ws, key).Scan(&id, &state)
+	err = r.db.QueryRowContext(ctx, `SELECT approval_id,state FROM demo_release_samples WHERE workspace_id=? AND scenario=? AND version=?`, ws, key, version).Scan(&id, &state)
 	if err != nil {
 		return "", false, err
 	}

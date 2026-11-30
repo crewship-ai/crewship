@@ -40,7 +40,7 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, 512))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.Version != 1 {
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || (input.Version != 1 && !(input.Key == "custom" && input.Version == 2)) {
 		replyError(w, 400, "invalid scenario")
 		return
 	}
@@ -108,7 +108,7 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	case "digest":
 		id, created, scenarioErr = inbox.EnsureWorkspaceDigest(ctx, r.db, r.logger, r.demoWorkspace)
 	case "destructive_op", "cost_threshold", "target_environment", "custom":
-		id, created, scenarioErr = r.requestDemoRelease(ctx, input.Key, UserFromContext(ctx).ID)
+		id, created, scenarioErr = r.requestDemoRelease(ctx, input.Key, UserFromContext(ctx).ID, input.Version)
 	}
 	switch {
 	case errors.Is(scenarioErr, errDemoRunPending):

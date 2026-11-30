@@ -42,7 +42,7 @@ func TestDemoScenarioAuthority(t *testing.T) {
 	wantCode(t, f.do(f.wsAdmin, "POST", path, valid), 403, "workspace admin")
 	carol := mintTokenFor(t, f.db, "carol", "scenarioauthoritycarol000000000")
 	wantCode(t, f.do(carol, "POST", demoScenarioPath+"?workspace_id=ws-new", valid), 404, "owner of another workspace")
-	for _, body := range []string{`{"key":"custom","version":2}`, `{"key":"custom","version":1,"actor":"boss"}`, valid + valid, `{"key":"unknown","version":1}`} {
+	for _, body := range []string{`{"key":"custom","version":3}`, `{"key":"digest","version":2}`, `{"key":"custom","version":1,"actor":"boss"}`, valid + valid, `{"key":"unknown","version":1}`} {
 		wantCode(t, f.do(f.boss, "POST", path, body), 400, "invalid scenario input")
 	}
 	for _, tc := range []struct {
@@ -413,5 +413,37 @@ func TestDemoBackupIncidentScopedRecovery(t *testing.T) {
 	var state string
 	if err := f.db.QueryRow(`SELECT state FROM inbox_items WHERE id=?`, first).Scan(&state); err != nil || state != "resolved" {
 		t.Fatalf("resolved state %s %v", state, err)
+	}
+}
+
+func TestDemoApprovalHistoryHasSeparateSource(t *testing.T) {
+	f := newInstanceFixture(t)
+	var err error
+	f.r, err = NewRouter(f.db, "this-is-a-32-char-test-secret-pad", newTestLogger(), func(r *Router) { r.demoWorkspace = "ws-old" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := demoScenarioPath + "?workspace_id=ws-old"
+	post := func(input string) string {
+		t.Helper()
+		rec := f.do(f.boss, "POST", path, input)
+		var row struct{ ID, Status string }
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &row) != nil || row.ID == "" {
+			t.Fatal(rec.Body.String())
+		}
+		return row.ID
+	}
+	active := post(`{"key":"custom","version":1}`)
+	history := post(`{"key":"custom","version":2}`)
+	if active == history {
+		t.Fatal("live and historical decisions share a source")
+	}
+	wantCode(t, f.do(f.boss, "POST", "/api/v1/approvals/"+history+"/decide?workspace_id=ws-old", `{"status":"approved"}`), 200, "owner decided")
+	if post(`{"key":"custom","version":2}`) != history {
+		t.Fatal("lost historical decision")
+	}
+	var a, h string
+	if err := f.db.QueryRow(`SELECT a.state,h.state FROM demo_release_samples a JOIN demo_release_samples h ON h.workspace_id=a.workspace_id WHERE a.approval_id=? AND h.approval_id=?`, active, history).Scan(&a, &h); err != nil || a != "draft" || h != "published" {
+		t.Fatalf("samples %q %q %v", a, h, err)
 	}
 }
