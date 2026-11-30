@@ -45,7 +45,7 @@ func TestSeedDatasetLiveChatSheetProof(t *testing.T) {
 	user := map[string]any{"role": "user", "content": "read", "metadata": map[string]any{"page_context": map[string]any{"slug": "cenova-nabidka", "page_id": "page", "snapshot_at": "snapshot"}}}
 	reply := map[string]any{"role": "assistant", "id": "correct"}
 	rows := []map[string]any{user, reply}
-	for _, tc := range []struct{ answer, want string }{{"Licence Crewship Team: 2500 kusů", ""}, {"Licence Crewship Team: 25 000 kusů", ""}, {"Licence Crewship Team: -25 kusů", ""}, {"Jiný produkt: 25", ""}, {"Licence Crewship Team: 25 kusů", "correct"}, {"Licence Crewship Team: 25 kusů.", "correct"}, {"Found the file.Row B5 confirms the count.\n\nLicence Crewship Team: 25 kusů.", "correct"}, {"Licence Crewship Team: 25 kusů.\nAlso 30 more later.", ""}} {
+	for _, tc := range []struct{ answer, want string }{{"Licence Crewship Team: 2500 kusů", ""}, {"Licence Crewship Team: 25 000 kusů", ""}, {"Licence Crewship Team: -25 kusů", ""}, {"Jiný produkt: 25", ""}, {"Licence Crewship Team: 25 kusů", "correct"}, {"Licence Crewship Team: 25 kusů.", "correct"}, {"Found the file.Row B5 confirms the count.\n\nLicence Crewship Team: 25 kusů.", "correct"}, {"Licence Crewship Team: 25 kusů.\nAlso 30 more later.", ""}, {"Row 5 read.\n\nLicence Crewship Team: 25 kusů.\n\n⛵ alex", "correct"}, {"⛵ alex", ""}} {
 		reply["content"] = tc.answer
 		if _, id := datasetTurnState(rows, turn); id != tc.want {
 			t.Errorf("%s: got %q", tc.answer, id)

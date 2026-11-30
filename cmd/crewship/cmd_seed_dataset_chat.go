@@ -40,8 +40,18 @@ var sheetPrice = regexp.MustCompile(`(?i)^Licence Crewship Team: 2[ \x{a0}\x{202
 // datasetFinalLine returns the last non-empty line of an agent reply. A reply
 // that read a file carries the agent's progress notes before the answer, so
 // the requested one-line format is checked on the line that ends the reply.
+//
+// The seeded agent memory asks agents to sign off reports with "⛵ <name>"
+// (cmd_seed_data_memory.go), so a trailing sign-off line is skipped.
 func datasetFinalLine(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for len(lines) > 1 {
+		last := strings.TrimSpace(lines[len(lines)-1])
+		if last != "" && !strings.HasPrefix(last, "⛵") {
+			break
+		}
+		lines = lines[:len(lines)-1]
+	}
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
