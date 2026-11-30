@@ -167,7 +167,8 @@ func (v *datasetVerifier) inbox() {
 	v.evidence("inbox.history.read", e, read...)
 	v.evidence("inbox.history.resolved", e, resolved...)
 	approvals, err := v.inboxPages(true)
-	for _, kind := range []string{"tool_call", "destructive_op", "cost_threshold", "target_environment", "custom"} {
+	v.verifyToolGates(err)
+	for _, kind := range []string{"destructive_op", "cost_threshold", "target_environment", "custom"} {
 		var active, history []string
 		gateErr := err
 		observed := false
@@ -176,15 +177,13 @@ func (v *datasetVerifier) inbox() {
 			if vfString(r, "kind") != kind {
 				continue
 			}
-			if kind != "tool_call" {
-				correlation := vfObject(vfObject(r, "payload"), "correlation")
-				if _, marked := correlation["demo_sample"]; !marked {
-					continue
-				}
-				observed = true
-				if vfString(correlation, "demo_sample") != id {
-					continue
-				}
+			correlation := vfObject(vfObject(r, "payload"), "correlation")
+			if _, marked := correlation["demo_sample"]; !marked {
+				continue
+			}
+			observed = true
+			if vfString(correlation, "demo_sample") != id {
+				continue
 			}
 			if id == "" {
 				continue

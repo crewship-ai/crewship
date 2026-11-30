@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
@@ -459,6 +462,8 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 					room = "room"
 				}
 				json.NewEncoder(w).Encode(verifyObject{"rows": []verifyObject{{"id": "card", "state": tc.state, "workspace_id": covWorkspaceIDCli1, "target_user_id": "owner", "kind": "message", "source_id": "mention_" + room + "_owner", "payload": verifyObject{"subkind": "mention", "conversation_id": room}}}})
+			case "/api/v1/crews", "/api/v1/agents":
+				fmt.Fprint(w, "[]")
 			case "/api/v1/inbox/card":
 				if tc.state == "read" {
 					json.NewEncoder(w).Encode(verifyObject{"id": "card", "state": "read", "workspace_id": covWorkspaceIDCli1, "kind": "message", "source_id": "mention_room_owner", "target_user_id": "owner", "payload": verifyObject{"conversation_id": "room", "subkind": "mention"}})
@@ -532,5 +537,73 @@ func TestSeedVerifyDatasetGridAvailability(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("%+v => %s", tc, got)
 		}
+	}
+}
+
+func TestSeedVerifyDatasetGateExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	gateChat := func(copy string) string {
+		sum := sha256.Sum256([]byte(covWorkspaceIDCli1 + "/agent/dispatch-gate/" + copy))
+		return "c" + hex.EncodeToString(sum[:12])
+	}
+	root, next := gateChat("open"), gateChat("open/after/first")
+	for _, tc := range []struct {
+		name, state, approval  string
+		ttl                    time.Duration
+		wrongAnchor, successor bool
+		want                   string
+	}{
+		{"expired", "expired", "timeout", time.Hour, false, false, "POLICY"},
+		{"before sweep", "expired", "pending", time.Hour, false, false, "POLICY"},
+		{"different deadline", "expired", "timeout", 30 * time.Minute, false, false, "MISSING"},
+		{"wrong anchor", "expired", "timeout", time.Hour, true, false, "MISSING"},
+		{"manual denial", "rejected", "denied", time.Hour, false, false, "MISSING"},
+		{"successor", "expired", "timeout", time.Hour, false, true, "OK"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("unexpected mutation")
+				}
+				chat := root
+				id := "first"
+				state, approval := tc.state, tc.approval
+				created := now.Add(-2 * time.Hour)
+				if strings.Contains(r.URL.Path, next) || strings.HasSuffix(r.URL.Path, "/second") {
+					chat, id, state, approval, created = next, "second", "pending", "pending", now
+				}
+				var data any
+				switch {
+				case r.URL.Path == "/api/v1/agents/agent/chats":
+					chat = r.URL.Query().Get("chat_id")
+					if chat == root || chat == next && tc.successor {
+						data = []verifyObject{{"id": chat, "agent_id": "agent", "workspace_id": covWorkspaceIDCli1, "created_by_caller": true}}
+					} else {
+						data = []verifyObject{}
+					}
+				case strings.HasSuffix(r.URL.Path, "/decisions"):
+					trigger := "prompt"
+					if tc.wrongAnchor {
+						trigger = "other"
+					}
+					data = verifyObject{"snapshot_complete": true, "refs": []verifyObject{{"anchor": verifyObject{"run_id": id, "trigger_message_id": trigger}, "decision": verifyObject{"status": state, "source": verifyObject{"type": "run_approval", "id": id, "version": "v"}}}}}
+				case strings.HasSuffix(r.URL.Path, "/messages"):
+					data = verifyObject{"messages": []verifyObject{{"id": "prompt", "role": "user", "content": gatePrompt}}}
+				case strings.Contains(r.URL.Path, "/runs/"):
+					data = verifyObject{"id": id, "agent_id": "agent", "workspace_id": covWorkspaceIDCli1, "chat_id": chat, "kind": "agent"}
+				case strings.Contains(r.URL.Path, "/approvals/"):
+					data = verifyObject{"id": id, "kind": "tool_call", "agent_id": "agent", "crew_id": "crew", "workspace_id": covWorkspaceIDCli1, "status": approval, "created_at": created, "timeout_at": created.Add(tc.ttl)}
+				default:
+					t.Errorf("unknown %s", r.URL.Path)
+				}
+				json.NewEncoder(w).Encode(data)
+			}))
+			defer api.Close()
+			v := datasetVerifier{reader: cli.NewClient(api.URL, "", covWorkspaceIDCli1), ws: covWorkspaceIDCli1}
+			status, _, err := v.gateGeneration("crew", "agent", "open", now)
+			if err != nil || status != tc.want {
+				t.Fatalf("got %s, %v", status, err)
+			}
+		})
 	}
 }
