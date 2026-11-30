@@ -494,7 +494,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 				return result, err
 			}
 			for _, room := range page.Rooms {
-				if room.Title == "Team lounge · demo" {
+				if room.Title == "Team lounge" {
 					return result, fmt.Errorf("Team lounge demo already exists without this seed's owned state")
 				}
 			}
@@ -509,7 +509,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 		var room struct {
 			ID string `json:"id" yaml:"id"`
 		}
-		if err = teamSeedJSON(owner, http.MethodPost, "/api/v1/conversations", map[string]any{"title": "Team lounge · demo", "kind": "channel", "member_ids": []string{}}, &room); err != nil {
+		if err = teamSeedJSON(owner, http.MethodPost, "/api/v1/conversations", map[string]any{"title": "Team lounge", "kind": "channel", "member_ids": []string{}}, &room); err != nil {
 			var status *teamSeedStatusError
 			if errors.As(err, &status) {
 				switch status.status {
@@ -546,7 +546,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 	send := func(actor *cli.Client, room, id, content string) error {
 		return teamSeedJSON(actor, http.MethodPost, "/api/v1/conversations/"+url.PathEscape(room)+"/messages", map[string]any{"client_id": id, "content": content, "mentioned_agent_ids": []string{}}, nil)
 	}
-	if err = send(owner, state.ChannelID, "team-chat-demo-owner-v1", "DEMO: This channel contains fictional colleagues and example planning messages. No real tasks or agent work are created. Workspace roles are real; OWNER remains unchanged."); err != nil {
+	if err = send(owner, state.ChannelID, "team-chat-demo-owner-v1", "Welcome to the team lounge. This is where the Oakline Goods team shares news about orders, suppliers and deliveries."); err != nil {
 		return result, err
 	}
 	directRecipient := me.ID
@@ -566,7 +566,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 		if err = teamSeedSave(path, &state); err != nil {
 			return result, err
 		}
-		if err = send(actor, direct.ID, "team-chat-demo-greeting-v1", "Hi! I’m "+person.FullName+", a fictional "+person.JobTitle+" for this Chat demonstration. This is an example direct message, not a real work request."); err != nil {
+		if err = send(actor, direct.ID, "team-chat-demo-greeting-v1", "Hi! I’m "+person.FullName+" and I work as "+person.JobTitle+" at Oakline Goods. Message me here if you have a question about my area."); err != nil {
 			return result, err
 		}
 		if err = send(actor, state.ChannelID, "team-chat-demo-planning-v1", person.Message); err != nil {
@@ -585,7 +585,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 		if email == "" {
 			return result, fmt.Errorf("demo mention recipient is unavailable")
 		}
-		if err := send(actors[people[0].Key], state.ChannelID, "team-chat-demo-mention-"+recipient, "@"+email+" mohl bys prosím potvrdit převzetí ukázkové nabídky?"); err != nil {
+		if err := send(actors[people[0].Key], state.ChannelID, "team-chat-demo-mention-"+recipient, "@"+email+" could you please confirm that you will take over the Birchwood Timber quote? I need an answer before Friday."); err != nil {
 			return result, err
 		}
 	}

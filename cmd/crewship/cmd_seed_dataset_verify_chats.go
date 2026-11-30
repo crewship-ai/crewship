@@ -202,8 +202,8 @@ func verifyDispatchChat(ws, agent string) string {
 	return fmt.Sprintf("c%x", sum[:12])
 }
 
-const verifyDispatchPrompt = "Reply with exactly this sentence and nothing else: Dispatch receipt confirmed."
-const verifyDispatchSummary = "Summarize the demo dispatch receipt in one short sentence. Reply with exactly: Dispatch receipt confirmed. Return plain text without tools."
+const verifyDispatchPrompt = "Reply with exactly this sentence and nothing else: Order confirmed."
+const verifyDispatchSummary = "Summarize the order confirmation in one short sentence. Reply with exactly: Order confirmed. Return plain text without tools."
 
 // Only text parts are public. A flattened content field is authoritative
 // solely for a legacy message with no parts.
@@ -267,7 +267,7 @@ func verifyDispatchRunID(rows []verifyObject) string {
 			}
 		}
 		text := strings.TrimSpace(verifyPublicText(m))
-		if len(pending) > 0 || text != "" && text != "Dispatch receipt confirmed." {
+		if len(pending) > 0 || text != "" && text != "Order confirmed." {
 			return ""
 		}
 		if !paired && text == "" {

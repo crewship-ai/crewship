@@ -282,7 +282,7 @@ func TestSeedDatasetHireRequiresGuided(t *testing.T) {
 	defer srv.Close()
 	p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), crew: "crew", dir: t.TempDir()}
 	for _, copy := range []string{"open", "history"} {
-		r, err := p.hireExample(copy)
+		r, err := p.hireExample(copy, storyFor("hire", copy))
 		if err != nil || r.Status != "PREREQ" {
 			t.Fatal(r, err)
 		}
@@ -296,7 +296,7 @@ func TestSeedDatasetAgentWithoutReceiptFails(t *testing.T) {
 	hash := strings.Repeat("b", 64)
 	ws := covWorkspaceIDCli1
 	root := "/api/v1/workspaces/" + ws
-	slug := "demo-inbox-skill-proposal-open"
+	slug := storyFor("skill_proposal", "open").Slug()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/crews":
@@ -363,7 +363,7 @@ func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
 			definition = b.Definition
 			fmt.Fprint(w, "{}")
 		case "/api/v1/issues", "/api/v1/crews/crew/issues/ENG-1":
-			issue := map[string]any{"title": "Dispatch receipt sign-off · open", "description": "Confirm that the bound receipt routine returned true. That result is the only acceptance criterion. The dispatch operator reviews the outcome.", "crew_id": "crew", "routine_id": "routine", "id": "issue", "identifier": "ENG-1", "status": "BACKLOG", "client_review_required": true}
+			issue := map[string]any{"title": "demo", "description": "Reason. Confirm that the linked routine finished successfully. That result is the only acceptance criterion.", "crew_id": "crew", "routine_id": "routine", "id": "issue", "identifier": "ENG-1", "status": "BACKLOG", "client_review_required": true}
 			if started {
 				issue["status"] = "REVIEW"
 				issue["execution"] = map[string]string{"id": "execution", "routine_run_id": "B"}
@@ -395,7 +395,7 @@ func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("SEED_DEV_ISSUE_REVIEW_SERVER", srv.URL)
 	p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), ws: "ws", crew: "crew", root: "/ws", dir: t.TempDir()}
-	_, err := p.issueReview(context.Background(), "open", "demo")
+	_, err := p.issueReview(context.Background(), "open", inboxStory{Name: "demo", Reason: "Reason."})
 	if !started || err == nil || !strings.Contains(err.Error(), "replaced") {
 		t.Fatal(started, err)
 	}
@@ -440,7 +440,7 @@ func TestSeedDatasetRejectedCredentialMustBeRetired(t *testing.T) {
 			}))
 			defer srv.Close()
 			p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), crew: "crew"}
-			err := p.checkCredentialProposal(actionItem{State: "resolved", Source: "esc", Payload: map[string]any{"credential_id": "credential"}}, "demo-proposal")
+			err := p.checkCredentialProposal(actionItem{State: "resolved", Source: "esc", Payload: map[string]any{"credential_id": "credential"}}, inboxStory{Name: "demo-proposal", Reason: "demo-proposal"})
 			if (err == nil) != (status == "REJECTED" || status == "deleted") {
 				t.Fatal(status, err)
 			}
@@ -518,7 +518,7 @@ func TestSeedDatasetHirePreflight(t *testing.T) {
 			defer srv.Close()
 			p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
 			for i := 0; i < 2; i++ {
-				row, err := p.hireExample("open")
+				row, err := p.hireExample("open", storyFor("hire", "open"))
 				if row.Status != tc.status || (err != nil) != (tc.status == "FAILED") {
 					t.Fatal(row, err)
 				}
@@ -548,7 +548,7 @@ func TestSeedDatasetIssueReviewOptIn(t *testing.T) {
 			fmt.Fprint(w, "[]")
 		}))
 		p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
-		row, err := p.issueReview(context.Background(), "open", "demo")
+		row, err := p.issueReview(context.Background(), "open", inboxStory{Name: "demo", Reason: "Reason."})
 		srv.Close()
 		if err != nil || row.Status != "SKIP" || !strings.Contains(row.Detail, "SEED_DEV_ISSUE_REVIEW_SERVER") {
 			t.Fatal(row, err)
@@ -562,7 +562,7 @@ func TestSeedDatasetExistingHireBeforeTemplate(t *testing.T) {
 		{"history", "resolved", "IDLE"},
 	} {
 		t.Run(tc.copy, func(t *testing.T) {
-			reason := "Dispatch staffing review · demo-inbox-hire-" + tc.copy
+			reason := storyFor("hire", tc.copy).Reason
 			card := actionItem{ID: "card", Kind: "waitpoint", State: tc.state, Source: "agent", Workspace: covWorkspaceIDCli1, Body: "\n\n**Reason:** " + reason, Payload: map[string]any{"agent_id": "agent", "crew_id": "crew", "kind": "hire"}}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
@@ -582,7 +582,7 @@ func TestSeedDatasetExistingHireBeforeTemplate(t *testing.T) {
 			}))
 			defer srv.Close()
 			p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
-			row, err := p.hireExample(tc.copy)
+			row, err := p.hireExample(tc.copy, storyFor("hire", tc.copy))
 			if err != nil || row.Status != "EXISTING" || row.ID != "card" {
 				t.Fatal(row, err)
 			}
@@ -596,7 +596,7 @@ func TestSeedDatasetIssueReviewMissingRoutineWithoutOptIn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/v1/issues":
-			fmt.Fprint(w, `[{"id":"issue","title":"Dispatch receipt sign-off · open","crew_id":"crew"}]`)
+			fmt.Fprint(w, `[{"id":"issue","title":"demo","crew_id":"crew"}]`)
 		case r.Method == "GET" && r.URL.Path == "/ws/pipelines/demo":
 			lookups++
 			w.WriteHeader(404)
@@ -607,14 +607,14 @@ func TestSeedDatasetIssueReviewMissingRoutineWithoutOptIn(t *testing.T) {
 	}))
 	defer srv.Close()
 	p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", root: "/ws", dir: t.TempDir()}
-	_, err := p.issueReview(context.Background(), "open", "demo")
+	_, err := p.issueReview(context.Background(), "open", inboxStory{Name: "demo", Reason: "Reason."})
 	if err != opsHTTPError(404) || lookups != 1 {
 		t.Fatal(err, lookups)
 	}
 }
 
 func TestSeedDatasetRejectsUnverifiedHireReason(t *testing.T) {
-	const reason = "Dispatch staffing review · demo-inbox-hire-open"
+	reason := storyFor("hire", "open").Reason
 	const stamp = "[2026-05-21T11:00:00Z]"
 	for _, audit := range []string{
 		reason, "[not-a-date] hire: " + reason, stamp + " rehire: " + reason,

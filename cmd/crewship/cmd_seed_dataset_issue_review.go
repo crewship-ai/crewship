@@ -21,10 +21,11 @@ type inboxReviewIssue struct {
 
 // Issue start fences its binding by ID but does not forward a definition hash.
 // Permit that tradeoff only for an explicitly selected development server.
-func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (datasetStepResult, error) {
+func (p inboxProducer) issueReview(ctx context.Context, copy string, story inboxStory) (datasetStepResult, error) {
+	slug := story.Slug()
 	r := datasetStepResult{Step: "inbox.issue_ready." + copy, Status: "EXISTING"}
-	title := "Dispatch receipt sign-off · " + copy
-	const brief = "Confirm that the bound receipt routine returned true. That result is the only acceptance criterion. The dispatch operator reviews the outcome."
+	title := story.Name
+	brief := story.Reason + " Confirm that the linked routine finished successfully. That result is the only acceptance criterion."
 	base := "/api/v1/crews/" + url.PathEscape(p.crew) + "/issues"
 	rows, err := boardRows(p.c, "/api/v1/issues", url.Values{"crew_id": {p.crew}, "q": {title}})
 	if err != nil {

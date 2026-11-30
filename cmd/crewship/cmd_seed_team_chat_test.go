@@ -143,7 +143,7 @@ func newTeamSeedRig(t *testing.T) *teamSeedRig {
 		case r.URL.Path == "/api/v1/conversations" && r.Method == "GET":
 			rows := []map[string]string{}
 			for id := range rig.rooms {
-				rows = append(rows, map[string]string{"id": id, "title": "Team lounge · demo"})
+				rows = append(rows, map[string]string{"id": id, "title": "Team lounge"})
 			}
 			respond(200, map[string]any{"conversations": rows, "next_offset": nil})
 		case r.URL.Path == "/api/v1/conversations" && r.Method == "POST":

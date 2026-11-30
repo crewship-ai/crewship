@@ -21,8 +21,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
-const producerMarker = "Full demo dataset: inbox producer evidence."
-
 type producerCard struct {
 	ID, Kind, State string
 	Source          string `json:"source_id" yaml:"source_id"`
@@ -69,17 +67,18 @@ func (p inboxProducer) routine(slug, kind string, createIfMissing bool) (string,
 	if err := json.Unmarshal([]byte(seeddata.OpsReceiptDefinition), &def); err != nil {
 		return "", "", err
 	}
-	def["name"] = slug
-	body := map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
+	name := storyBySlug(slug).Name
+	def["name"] = name
+	body := map[string]any{"slug": slug, "name": name, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
 	switch kind {
 	case "run_needs_human":
 		delete(def, "agentless")
-		def["steps"] = []map[string]any{{"id": "review", "type": "agent_run", "agent_slug": "alex", "prompt": "A dispatch has two possible delivery windows. Ask the operator to choose. Do not call tools. End your answer with this handoff on separate lines:\n---HANDOFF---\noutcome: NEEDS_HUMAN\nsummary: Which delivery window should dispatch use?\nconfidence: high\n---END HANDOFF---"}}
+		def["steps"] = []map[string]any{{"id": "review", "type": "agent_run", "agent_slug": "alex", "prompt": "A customer ordered 40 oak storage boxes. The courier can pick them up on Tuesday morning or Thursday afternoon. Tuesday is faster, Thursday leaves time to pack the last 10 boxes. Ask the shop owner to choose. Do not call tools. End your answer with this handoff on separate lines:\n---HANDOFF---\noutcome: NEEDS_HUMAN\nsummary: Should the 40-box order ship Tuesday morning or Thursday afternoon?\nconfidence: high\n---END HANDOFF---"}}
 	case "escalation":
 		body["trigger"] = map[string]any{"kind": "schedule", "timezone": "UTC", "cron": "0 12 1 1 *"}
 		body["activation"] = "draft"
 	case "webhook_fire_failed":
-		def["inputs"] = []map[string]any{{"name": "receipt", "label": "Dispatch receipt", "type": "string", "widget": "select", "options": []string{"confirmed"}, "required": true}}
+		def["inputs"] = []map[string]any{{"name": "receipt", "label": "Order number", "type": "string", "widget": "select", "options": []string{"confirmed"}, "required": true}}
 	case "schedule_circuit_breaker_tripped", "schedule_missed":
 		def["steps"] = []map[string]any{{"id": "receipt", "type": "transform", "transform": map[string]string{"input": "{}", "expression": ".receipt"}}}
 		if kind == "schedule_circuit_breaker_tripped" {
@@ -132,7 +131,7 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 	}
 	var id string
 	for _, h := range rows {
-		if h.Name == slug {
+		if h.Name == storyBySlug(slug).Name {
 			if id != "" || h.Target != pipeline {
 				return "", errors.New("ambiguous inbox webhook")
 			}
@@ -167,7 +166,7 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 			return "", errors.New("webhook state mismatch")
 		}
 	} else {
-		if err := opsRequest(p.c, "POST", path, map[string]any{"name": slug, "target_pipeline_id": pipeline, "rate_limit_per_min": 10}, &h); err != nil {
+		if err := opsRequest(p.c, "POST", path, map[string]any{"name": storyBySlug(slug).Name, "target_pipeline_id": pipeline, "rate_limit_per_min": 10}, &h); err != nil {
 			return "", err
 		}
 		if h.ID == "" || h.Token == "" || h.Secret == "" {
@@ -335,10 +334,11 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash, copy 
 
 func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (datasetStepResult, error) {
 	result := datasetStepResult{Step: "inbox." + kind + "." + copy}
-	slug := "demo-inbox-" + strings.ReplaceAll(kind, "_", "-") + "-" + copy
+	story := storyFor(kind, copy)
 	if kind == "run_needs_human" {
-		slug = "demo-inbox-run-needs-human-history"
+		story = storyFor(kind, "history")
 	}
+	slug := story.Slug()
 	before, err := p.cards(kind)
 	if err != nil {
 		return result, err
