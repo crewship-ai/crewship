@@ -219,6 +219,9 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 	}
 	created := false
 	if !sent && complete == "" {
+		if err := datasetWaitAgentIdle(ctx, client, turn.agent, 2*time.Second); err != nil {
+			return result, err
+		}
 		if err := connect(); err != nil {
 			return result, err
 		}

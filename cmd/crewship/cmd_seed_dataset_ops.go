@@ -836,7 +836,7 @@ func (t dispatchTranscript) summaryState() (retry bool, complete bool, projectio
 }
 
 func (d opsDataset) awaitDispatch(ctx context.Context, chat, agent string, send func(string) error, interval time.Duration) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	c := d.c.WithContext(ctx)
 	first, summary := false, false
@@ -877,6 +877,12 @@ func (d opsDataset) awaitDispatch(ctx context.Context, chat, agent string, send 
 		}
 		if len(tr.Messages) == 0 && !first && !summary {
 			first = true
+			// The shared transcript must be exactly prompt and reply, so the
+			// prompt waits until the agent has no other run that would leave
+			// it saved but not run.
+			if err := datasetWaitAgentIdle(ctx, c, agent, 2*time.Second); err != nil {
+				return nil, err
+			}
 			if err := send(seeddata.DispatchPrompt); err != nil {
 				return nil, err
 			}
