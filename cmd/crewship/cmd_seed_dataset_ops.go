@@ -271,12 +271,12 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 	}
 	path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
 	var detail struct {
-		boardRecord
-		Revision int
-		Priority string
-		Via      string                    `json:"authored_via" yaml:"authored_via"`
-		Creator  struct{ Type, ID string } `json:"created_by" yaml:"created_by"`
-		Labels   []json.RawMessage
+		boardRecord `json:",inline" yaml:",inline"`
+		Revision    int
+		Priority    string
+		Via         string                    `json:"authored_via" yaml:"authored_via"`
+		Creator     struct{ Type, ID string } `json:"created_by" yaml:"created_by"`
+		Labels      []json.RawMessage
 	}
 	if err := opsRequest(c, "GET", path, nil, &detail); err != nil {
 		return err

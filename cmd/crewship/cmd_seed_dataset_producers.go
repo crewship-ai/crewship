@@ -443,7 +443,10 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 				}
 				results = append(results, r)
 			}
-		default:
+		case "automation_enqueue_failed", "memory_consolidation":
+			// A missing routine is skipped before enqueue, while disabling
+			// one fails at execution. Neither is a pending-store failure.
+			// Manual consolidation does not enable proposal mode.
 			results = append(results, datasetStepResult{Step: "inbox." + kind, Status: "PREREQ", Detail: "needs server scenario (PR #5707)"})
 		}
 		cards, e := p.cards(kind)
