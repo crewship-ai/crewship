@@ -250,7 +250,7 @@ run, so history across past days accrues as the schedules fire.
 
 ## crewship seed verify
 
-Runs the four local business stories end to end against the live workspace and
+By default, runs the four local business stories end to end against the live workspace and
 checks what they produced: delivered files, check routines, Page provenance,
 Issue assignment and Inbox notifications. No AI credential is needed — the
 verifier drives the same scripts and the same public API as the Pages. This is
@@ -263,12 +263,22 @@ crewship seed verify [flags]
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
+| `--dataset full` | unset | Read the selected workspace and report existing full dataset evidence. |
+| `--operator-attests-demo-scenarios` | `false` | With `--dataset full`, confirm that the installation and workspace have been configured for demo scenarios. |
 | `--complete-demo` | `false` | Also approve the local demo actions and verify completed Issues and outbox artifacts. **Changes demo state** — use a disposable demo workspace for this mode. |
 | `--pack <slug>` | (none) | Verify the legacy external packs instead of the business demo (repeatable): `ci-watch`, `docs-drift`. The packs are no longer installed by `crewship seed`; this explicit path is for workspaces that still carry them. |
 | `--timeout <duration>` | `30m` | Maximum wait per routine run. |
 | `--strict` | `false` | Treat a skipped check as a failure — for a scheduled run that must not quietly pass. |
 | `--skip-report` | `false` | (legacy packs only) Check files and probes only; do not run the agent report routines (no tokens spent). |
 | `--repo-dir <path>` | current directory if it is a git checkout | (legacy packs only) Local checkout used to fact-check the paths the docs-drift review cites, at the commit the scan read. |
+
+To inspect existing data without starting runs, use the full dataset verifier.
+
+```bash
+crewship seed verify --dataset full
+```
+
+Each row includes a surface, status, count and evidence IDs. Exit 1 means at least one check returned `MISSING` or `FAILED`. An inaccessible private surface is `POLICY`, an unmet prerequisite is `PREREQ`, and optional content can be `SKIP`. The inbox checks distinguish open cards from resolved history. When the operator attests the demo configuration, the verifier can identify an unavailable scenario endpoint using a read-only request.
 
 For each story the default mode reports one row per step:
 
