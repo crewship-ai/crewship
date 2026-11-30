@@ -131,12 +131,14 @@ func TestSeedDatasetOperations(t *testing.T) {
 			latest, patchStatus int
 			wantPatch, wantOK   bool
 		}{
-			{"pristine", "creator", 1, 200, true, true}, {"manual change", "creator", 2, 200, false, false}, {"unknown actor", "other", 1, 200, false, false}, {"concurrent change", "creator", 1, 409, true, false},
+			{"pristine", "creator", 1, 200, true, true}, {"manual change", "creator", 2, 200, false, false}, {"unknown actor", "other", 1, 200, false, false}, {"foreign creator", "foreign", 1, 200, false, false}, {"concurrent change", "creator", 1, 409, true, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				patched := false
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
+					case r.URL.Path == "/api/v1/workspaces/ws/members":
+						io.WriteString(w, `[{"user_id":"creator","email":"demo@crewship.ai","role":"OWNER"}]`)
 					case r.URL.Path == "/api/v1/projects/project":
 						fmt.Fprintf(w, `{"id":"project","name":%q,"description":%q}`, seeddata.BoardProject, seeddata.BoardDescription)
 					case r.URL.Path == "/api/v1/projects/project/milestones":
@@ -144,7 +146,11 @@ func TestSeedDatasetOperations(t *testing.T) {
 					case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/events"):
 						fmt.Fprintf(w, `{"latest_seq":%d,"events":[{"seq":1,"mission_id":"issue","actor_type":"user","actor_id":%q,"action":"created"}]}`, tc.latest, tc.actor)
 					case r.Method == "GET":
-						fmt.Fprintf(w, `{"id":"issue","identifier":"ENG-1","crew_id":"crew","project_id":"project","milestone_id":"milestone","project_name":%q,"title":%q,"description":%q,"status":"BACKLOG","priority":"none","revision":2,"authored_via":"user_api","created_by":{"id":"creator","type":"user"}}`, seeddata.BoardProject, seeddata.BoardIssue, seeddata.BoardDescription)
+						creator := "creator"
+						if tc.actor == "foreign" {
+							creator = tc.actor
+						}
+						fmt.Fprintf(w, `{"id":"issue","identifier":"ENG-1","crew_id":"crew","project_id":"project","milestone_id":"milestone","project_name":%q,"title":%q,"description":%q,"status":"BACKLOG","priority":"none","revision":2,"authored_via":"user_api","created_by":{"id":%q,"type":"user"}}`, seeddata.BoardProject, seeddata.BoardIssue, seeddata.BoardDescription, creator)
 					case r.Method == "PATCH":
 						var patch map[string]any
 						if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch["expected_revision"] != float64(2) || patch["status"] != "TODO" {
@@ -157,7 +163,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 					}
 				}))
 				defer srv.Close()
-				d := opsDataset{crew: "crew"}
+				d := opsDataset{crew: "crew", ws: "ws"}
 				err := d.transitionDispatch(cli.NewClient(srv.URL, "fixture", ""), boardRecord{ID: "issue", Identifier: "ENG-1", ProjectID: "project", MilestoneID: "milestone"})
 				if (err == nil) != tc.wantOK || patched != tc.wantPatch {
 					t.Fatal(err, patched)

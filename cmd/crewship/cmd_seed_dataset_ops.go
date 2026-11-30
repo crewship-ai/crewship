@@ -284,6 +284,21 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 	if detail.ID != issue.ID || detail.Identifier != issue.Identifier || detail.CrewID != d.crew || detail.Title != seeddata.BoardIssue || detail.Description != seeddata.BoardDescription || detail.ProjectID == "" || detail.MilestoneID == "" || detail.MilestoneID != issue.MilestoneID || detail.ProjectID != issue.ProjectID || detail.Status != "BACKLOG" || detail.Priority != "none" || detail.AssigneeID != "" || len(detail.Labels) != 0 || detail.Revision < 1 || detail.Revision > 2 || detail.Via != "user_api" || detail.Creator.ID == "" || detail.Creator.Type != "user" {
 		return errors.New("dispatch issue differs from its initial catalog state")
 	}
+	members, err := teamSeedMembers(c, d.ws)
+	if err != nil {
+		return errors.New("could not verify demo owner identity")
+	}
+	owner := teamSeedFindMember(members, "demo@crewship.ai")
+	if owner == nil || owner.Role != "OWNER" {
+		return errors.New("demo owner unavailable")
+	}
+	actor := owner.UserID
+	if owner.User != nil {
+		actor = owner.User.ID
+	}
+	if detail.Creator.ID != actor {
+		return errors.New("dispatch issue was not created by the demo owner")
+	}
 	var project boardRecord
 	projectPath := "/api/v1/projects/" + url.PathEscape(detail.ProjectID)
 	if err := opsRequest(c, "GET", projectPath, nil, &project); err != nil {
