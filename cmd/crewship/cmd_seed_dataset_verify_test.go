@@ -289,3 +289,36 @@ func TestSeedVerifyDatasetNeedsHumanSources(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedVerifyDatasetResolvedSkill(t *testing.T) {
+	for _, tc := range []struct {
+		action, file string
+		ok           bool
+	}{{"approved", "skill-demo.md", true}, {"rejected", "skill-demo.md", true}, {"approved", "skill-other.md", false}, {"rejected", "skill-other.md", false}} {
+		t.Run(tc.action+"/"+tc.file, func(t *testing.T) {
+			card := verifyObject{"id": "i", "kind": "escalation", "workspace_id": "ws", "source_id": "skillprop:crew:skill-demo.md", "state": "resolved", "resolved_action": tc.action, "resolved_by_user_id": "user", "payload": verifyObject{"kind": "skill_proposal", "crew_id": "crew", "file_name": "skill-demo.md", "slug": "demo"}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var data any
+				switch r.URL.Path {
+				case "/api/v1/inbox/i":
+					data = card
+				case "/api/v1/skills/proposed":
+					data = []any{}
+				case "/api/v1/journal":
+					data = verifyObject{"entries": []any{verifyObject{"entry_type": "memory.skill_" + tc.action, "crew_id": "crew", "actor_id": "user", "actor_type": "user", "payload": verifyObject{"skill_id": "skill", "slug": "demo", "file_name": tc.file, "skill_path": "/staging/" + tc.file}}}}
+				default:
+					t.Error(r.URL.Path)
+					w.WriteHeader(404)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(data)
+			}))
+			defer server.Close()
+			v := datasetVerifier{reader: cli.NewClient(server.URL, "", ""), ws: "ws"}
+			ok, e := v.inboxSource(verifyInboxKind{key: "skill_proposal"}, card)
+			if e != nil || ok != tc.ok {
+				t.Fatalf("%t %v", ok, e)
+			}
+		})
+	}
+}

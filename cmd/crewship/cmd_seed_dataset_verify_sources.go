@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/google/uuid"
@@ -110,8 +111,11 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 		return objectMatches("/api/v1/agents/"+url.PathEscape(agent), "id", agent)
 	case "skill_proposal":
 		crew, file := vfString(p, "crew_id"), vfString(p, "file_name")
-		if crew == "" || file == "" {
+		if crew == "" || file == "" || path.Base(file) != file || src != "skillprop:"+crew+":"+file {
 			return false, nil
+		}
+		if vfString(detail, "state") == "resolved" {
+			return v.skillDecision(detail, crew, file)
 		}
 		rows, e := v.list("/api/v1/skills/proposed?crew_id="+url.QueryEscape(crew), "proposals")
 		return vfFind(rows, "file_name", file) != nil, e
@@ -181,4 +185,48 @@ func (v *datasetVerifier) documentSource(pageID string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func (v *datasetVerifier) skillDecision(card verifyObject, crew, file string) (bool, error) {
+	action := vfString(card, "resolved_action")
+	actor := vfString(card, "resolved_by_user_id")
+	if actor == "" || (action != "approved" && action != "rejected") {
+		return false, nil
+	}
+	typ := "memory.skill_" + action
+	seen := map[string]bool{}
+	cursor := ""
+	for {
+		page, e := v.object("/api/v1/journal?entry_type=" + typ + "&crew_id=" + url.QueryEscape(crew) + "&limit=200&cursor=" + url.QueryEscape(cursor))
+		if e != nil {
+			return false, e
+		}
+		entries, ok := vfArray(page["entries"])
+		if !ok {
+			return false, errors.New("invalid skill decision journal")
+		}
+		for _, entry := range entries {
+			if vfString(entry, "entry_type") != typ || vfString(entry, "crew_id") != crew || vfString(entry, "actor_id") != actor || vfString(entry, "actor_type") != "user" {
+				continue
+			}
+			payload := vfObject(entry, "payload")
+			if path.Base(vfString(payload, "skill_path")) != file {
+				continue
+			}
+			if action == "rejected" && vfString(payload, "file_name") == file {
+				return true, nil
+			}
+			if action == "approved" && vfString(payload, "skill_id") != "" && vfString(payload, "slug") == vfString(vfObject(card, "payload"), "slug") {
+				return true, nil
+			}
+		}
+		cursor = vfString(page, "next_cursor")
+		if cursor == "" {
+			return false, nil
+		}
+		if seen[cursor] {
+			return false, errors.New("skill decision cursor repeated")
+		}
+		seen[cursor] = true
+	}
 }
