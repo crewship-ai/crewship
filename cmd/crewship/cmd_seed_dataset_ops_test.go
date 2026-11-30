@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -33,7 +34,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 			if err := json.Unmarshal([]byte(raw), &transcript); err != nil {
 				t.Fatal(err)
 			}
-			ok, text, err := transcript.check()
+			ok, text, _, err := transcript.check()
 			if ok != tc.complete || (err == errDispatchTurnFailed) != tc.failed || (ok && (len(text) != 1 || text[0] != "user\n"+seeddata.DispatchPrompt)) {
 				t.Fatal(ok, text, err)
 			}
@@ -47,7 +48,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"messages":[`+start+tail+`]}`), &tr); err != nil {
 				t.Fatal(err)
 			}
-			retry, done, projection, err := tr.summaryState()
+			retry, done, projection, _, err := tr.summaryState()
 			if retry != (i == 0) || done != (i == 2) || (err != nil) != (i == 3) || (done && len(projection) != 3) {
 				t.Fatal(i, retry, done, err)
 			}
@@ -92,6 +93,36 @@ func TestSeedDatasetOperations(t *testing.T) {
 		runStatus = "CANCELLED"
 		if _, err := d.awaitDispatch(context.Background(), "chat", "agent", send, time.Millisecond); err != errDispatchTurnFailed {
 			t.Fatal("canceled run accepted", err)
+		}
+	})
+	t.Run("run belongs to accepted reply", func(t *testing.T) {
+		var tr dispatchTranscript
+		raw := fmt.Sprintf(`{"messages":[{"role":"user","content":%q},{"role":"assistant","parts":[{"type":"tool_call","tool_id":"x"},{"type":"tool_result","tool_id":"x"}],"run_id":"cancelled"},{"role":"assistant","parts":[{"type":"thinking"}],"run_id":"unrelated"}]}`, seeddata.DispatchPrompt)
+		if err := json.Unmarshal([]byte(raw), &tr); err != nil {
+			t.Fatal(err)
+		}
+		_, ok, _, run, err := tr.summaryState()
+		if !ok || err != nil || run != "cancelled" {
+			t.Fatal(ok, run, err)
+		}
+	})
+	t.Run("summary reservation at submission", func(t *testing.T) {
+		d := opsDataset{dir: t.TempDir()}
+		attempts := 0
+		send := func(connected bool) error {
+			if !connected {
+				return errors.New("subscribe failed")
+			}
+			return d.submitDispatch("chat", dispatchSummaryPrompt, func() error { attempts++; return io.ErrUnexpectedEOF })
+		}
+		if err := send(false); err == nil {
+			t.Fatal("unexpected subscription")
+		}
+		if err := send(true); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatal(err)
+		}
+		if err := send(true); !errors.Is(err, os.ErrExist) || attempts != 1 {
+			t.Fatal(err, attempts)
 		}
 	})
 	t.Run("notification", testDatasetNotification)
