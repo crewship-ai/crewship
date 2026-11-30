@@ -263,23 +263,58 @@ func (d opsDataset) automation() (string, string, error) {
 	return d.automationReceipt("CREATED", created.ID, receiver, issue)
 }
 
+// A fresh dispatch issue may already have revision two after its default
+// work record is initialized. Check attribution and activity before CAS.
+func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
+	if issue.ID == "" || issue.Identifier == "" {
+		return errors.New("missing dispatch issue")
+	}
+	path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
+	var detail struct {
+		boardRecord
+		Revision    int
+		Priority    string
+		ProjectName string                    `json:"project_name"`
+		Via         string                    `json:"authored_via"`
+		Creator     struct{ Type, ID string } `json:"created_by"`
+		Labels      []json.RawMessage
+	}
+	if err := opsRequest(c, "GET", path, nil, &detail); err != nil {
+		return err
+	}
+	if detail.ID != issue.ID || detail.Identifier != issue.Identifier || detail.CrewID != d.crew || detail.Title != seeddata.BoardIssue || detail.Description != seeddata.BoardDescription || detail.ProjectName != seeddata.BoardProject || detail.MilestoneID == "" || detail.MilestoneID != issue.MilestoneID || detail.ProjectID != issue.ProjectID || detail.Status != "BACKLOG" || detail.Priority != "none" || detail.AssigneeID != "" || len(detail.Labels) != 0 || detail.Revision < 1 || detail.Revision > 2 || detail.Via != "user_api" || detail.Creator.ID == "" || detail.Creator.Type != "user" {
+		return errors.New("dispatch issue differs from its initial catalog state")
+	}
+	var history struct {
+		Latest int `json:"latest_seq"`
+		Events []struct {
+			Seq     int
+			Action  string
+			Mission string `json:"mission_id"`
+			Actor   string `json:"actor_id"`
+			Type    string `json:"actor_type"`
+		}
+	}
+	if err := opsRequest(c, "GET", path+"/events", nil, &history); err != nil {
+		return err
+	}
+	if history.Latest != 1 || len(history.Events) != 1 {
+		return errors.New("dispatch issue has subsequent activity")
+	}
+	event := history.Events[0]
+	if event.Seq != 1 || event.Action != "created" || event.Mission != issue.ID || event.Type != "user" || event.Actor != detail.Creator.ID {
+		return errors.New("dispatch issue creator could not be verified")
+	}
+	return opsRequest(c, "PATCH", path, map[string]any{"status": "TODO", "expected_revision": detail.Revision}, nil)
+}
+
 // Exercise one transition on the catalog issue. A subsequent seed only
 // observes its receipt and preserves the issue's current disposition.
 func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRecord) (string, string, error) {
 	ctx, cancel := context.WithTimeout(d.ctx, 90*time.Second)
 	defer cancel()
 	c := d.c.WithContext(ctx)
-	// A newly created rule gets one opportunity to move a pristine catalog
-	// issue. A conflict or a previously created rule must never move it.
-	if status == "CREATED" && issue.Status == "BACKLOG" && issue.Identifier != "" {
-		path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
-		if e := opsRequest(c, "PATCH", path, map[string]any{"status": "TODO", "expected_revision": 1}, nil); e != nil {
-			if e == opsHTTPError(409) {
-				return "MISSING", id, errors.New("dispatch issue changed before the automation proof")
-			}
-			return "", id, e
-		}
-	}
+	attempted := false
 	for {
 		cursor := ""
 		for {
@@ -319,8 +354,11 @@ func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRe
 			}
 			cursor = page.Next
 		}
-		if status == "EXISTING" {
-			return "MISSING", id, errors.New("no verified dispatch automation receipt in routine history")
+		if !attempted {
+			attempted = true
+			if err := d.transitionDispatch(c, issue); err != nil {
+				return "MISSING", id, err
+			}
 		}
 		select {
 		case <-ctx.Done():

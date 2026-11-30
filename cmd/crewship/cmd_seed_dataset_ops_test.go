@@ -125,6 +125,42 @@ func TestSeedDatasetOperations(t *testing.T) {
 			t.Fatal(err, attempts)
 		}
 	})
+	t.Run("automation only moves the original issue revision", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, actor         string
+			latest, patchStatus int
+			wantPatch, wantOK   bool
+		}{
+			{"pristine", "creator", 1, 200, true, true}, {"manual change", "creator", 2, 200, false, false}, {"unknown actor", "other", 1, 200, false, false}, {"concurrent change", "creator", 1, 409, true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				patched := false
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/events"):
+						fmt.Fprintf(w, `{"latest_seq":%d,"events":[{"seq":1,"mission_id":"issue","actor_type":"user","actor_id":%q,"action":"created"}]}`, tc.latest, tc.actor)
+					case r.Method == "GET":
+						fmt.Fprintf(w, `{"id":"issue","identifier":"ENG-1","crew_id":"crew","project_id":"project","milestone_id":"milestone","project_name":%q,"title":%q,"description":%q,"status":"BACKLOG","priority":"none","revision":2,"authored_via":"user_api","created_by":{"id":"creator","type":"user"}}`, seeddata.BoardProject, seeddata.BoardIssue, seeddata.BoardDescription)
+					case r.Method == "PATCH":
+						var patch map[string]any
+						if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch["expected_revision"] != float64(2) || patch["status"] != "TODO" {
+							t.Error(patch, err)
+						}
+						patched = true
+						w.WriteHeader(tc.patchStatus)
+					default:
+						t.Error(r.Method)
+					}
+				}))
+				defer srv.Close()
+				d := opsDataset{crew: "crew"}
+				err := d.transitionDispatch(cli.NewClient(srv.URL, "fixture", ""), boardRecord{ID: "issue", Identifier: "ENG-1", ProjectID: "project", MilestoneID: "milestone"})
+				if (err == nil) != tc.wantOK || patched != tc.wantPatch {
+					t.Fatal(err, patched)
+				}
+			})
+		}
+	})
 	t.Run("notification", testDatasetNotification)
 	dir := t.TempDir()
 	grants := map[string]string{}
