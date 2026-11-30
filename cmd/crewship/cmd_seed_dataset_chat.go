@@ -290,6 +290,25 @@ func seedDatasetAskConversation(ctx context.Context, client *cli.Client, agent, 
 	return run(datasetChatTurn{agent: agent, scenario: "form-delivery", turn: "investigate", prompt: prompt, expected: "FORM-103", metadata: map[string]any{askforms.EnvelopeMetadataKey: envelope}})
 }
 
+func datasetDocumentRun(rows []map[string]any, submission, actor string) string {
+	selected := false
+	for _, row := range rows {
+		switch row["role"] {
+		case "user":
+			intent, err := documents.CreationIntentFromMetadata(eventMeta(row["metadata"]))
+			selected = err == nil && intent != nil && intent.SubmissionID == submission && intent.Drafting && row["author_user_id"] == actor
+		case "assistant":
+			if selected {
+				id, _ := row["run_id"].(string)
+				if id != "" {
+					return id
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, out io.Writer, run func(datasetChatTurn) error) error {
 	var status struct {
 		Enabled *bool `json:"enabled"`
@@ -307,6 +326,14 @@ func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, ou
 	if err := run(datasetChatTurn{agent: agent, scenario: scenario, turn: "create", prompt: "V tomto soukromém chatu vytvoř nový dokument s názvem Expedice a napiš do něj krátký postup pro vzorovou zásilku. Po uložení potvrď název Expedice.", expected: "expedice", metadata: map[string]any{documents.ComposerCreationMetadataKey: map[string]any{"submission_id": submission, "drafting": true}}}); err != nil {
 		return err
 	}
+	messages, err := fetchChatMessages(client, chat)
+	if err != nil {
+		return errors.New("cannot read Document submission history")
+	}
+	expectedRun := datasetDocumentRun(messages, submission, actor)
+	if expectedRun == "" {
+		return errors.New("cannot verify the run for the Document submission")
+	}
 	var result struct {
 		Results []struct {
 			PageID   string `json:"page_id"`
@@ -322,7 +349,7 @@ func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, ou
 		return err
 	}
 	for _, r := range result.Results {
-		if r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run != "" && r.Revision > 0 {
+		if r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run == expectedRun && r.Revision > 0 {
 			var page struct {
 				ID       string `json:"id"`
 				Document bool   `json:"has_document"`

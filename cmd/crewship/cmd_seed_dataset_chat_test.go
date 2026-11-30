@@ -63,3 +63,16 @@ func TestSeedDatasetLiveChatSheetProof(t *testing.T) {
 		t.Fatal("unrelated search hit accepted")
 	}
 }
+
+func TestSeedDatasetLiveChatDocumentRun(t *testing.T) {
+	user := func(submission string) map[string]any {
+		return map[string]any{"role": "user", "author_user_id": "demo", "metadata": map[string]any{"document_creation": map[string]any{"submission_id": submission, "drafting": true}}}
+	}
+	rows := []map[string]any{user("other"), {"role": "assistant", "run_id": "created-older-doc"}, user("seed"), {"role": "assistant", "run_id": "current-run"}}
+	if id := datasetDocumentRun(rows, "seed", "demo"); id != "current-run" {
+		t.Fatal(id)
+	}
+	if id := datasetDocumentRun(rows[:3], "seed", "demo"); id != "" {
+		t.Fatal("unanswered request attributed to older document")
+	}
+}
