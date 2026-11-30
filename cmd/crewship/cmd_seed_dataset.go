@@ -75,7 +75,7 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 		return fmt.Errorf("could not identify the authenticated workspace owner")
 	}
 	var server struct {
-		Current string `json:"current"`
+		Current string `json:"current" yaml:"current"`
 	}
 	if err := verifyBusinessGet(client, "/api/v1/system/version", &server); err != nil || server.Current == "" {
 		return fmt.Errorf("could not verify server version")
@@ -225,7 +225,7 @@ func runDatasetPhases(out io.Writer, phases []datasetPhase) error {
 
 func checkDatasetEnvironment(client *cli.Client) error {
 	var posture struct {
-		Environment string `json:"environment"`
+		Environment string `json:"environment" yaml:"environment"`
 	}
 	if err := verifyBusinessGet(client, "/api/v1/admin/security-posture", &posture); err != nil ||
 		(posture.Environment != "dev" && posture.Environment != "development") {
@@ -274,8 +274,8 @@ func seedDatasetProducer(client *cli.Client, ws, slug string) (datasetStepResult
 		return result, fmt.Errorf("dataset producer %s refused start (HTTP %d)", slug, resp.StatusCode)
 	}
 	var receipt struct {
-		RunID  string `json:"run_id"`
-		Status string `json:"status"`
+		RunID  string `json:"run_id" yaml:"run_id"`
+		Status string `json:"status" yaml:"status"`
 	}
 	if err := cli.ReadJSON(resp, &receipt); err != nil || receipt.RunID == "" {
 		return result, fmt.Errorf("dataset producer %s returned no run receipt", slug)
