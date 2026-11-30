@@ -53,6 +53,9 @@ func datasetOwnerSession(ctx context.Context, admin *cli.Client, dir string) (*c
 	} else if !os.IsNotExist(readErr) {
 		return nil, "", errors.New("cannot inspect private owner setup receipt")
 	}
+	if (member == nil || pending != nil) && (os.Getenv("SEED_DEMO_PASSWORD") == "" || account.Password == devDefaultPassword) {
+		return nil, "", errors.New("new owner setup requires a private SEED_DEMO_PASSWORD distinct from the demo default")
+	}
 	if member == nil && pending == nil {
 		var provision struct {
 			UserID  string `json:"user_id"`
