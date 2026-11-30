@@ -109,6 +109,48 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 			t.Fatal(err, starts)
 		}
 	})
+	t.Run("missed occurrence uses a disabled pinned schedule", func(t *testing.T) {
+		enables, disables := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/ws/pipelines/example/versions/1":
+				fmt.Fprint(w, `{"definition_hash":"expected","version":1}`)
+			case "/ws/pipeline-schedules":
+				fmt.Fprint(w, `[{"id":"sched","name":"example","target_pipeline_id":"pipe","target_pipeline_version":1,"enabled":false,"timezone":"UTC","cron_expr":"* * * * *","catchup_policy":"skip","max_consecutive_failures":1,"next_run_at":"2020-01-01T00:00:00Z"}]`)
+			case "/ws/pipeline-schedules/sched":
+				var b struct{ Enabled bool }
+				if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+					t.Error(err)
+					return
+				}
+				if b.Enabled {
+					enables++
+				} else {
+					disables++
+				}
+			case "/api/v1/inbox":
+				fmt.Fprint(w, `{"rows":[{"id":"card","workspace_id":"ws","kind":"schedule_missed","source_id":"sched:2020-01-01T00:00:00Z","payload":{"schedule_id":"sched","missed_count":2,"catchup_policy":"skip"}}]}`)
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+				w.WriteHeader(404)
+			}
+		}))
+		defer srv.Close()
+		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), root: "/ws", ws: "ws"}
+		if _, err := p.missedSchedule(context.Background(), "example", "pipe", "expected", nil); err != nil {
+			t.Fatal(err)
+		}
+		cards, err := p.cards("schedule_missed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = p.missedSchedule(context.Background(), "example", "pipe", "expected", cards); err != nil {
+			t.Fatal(err)
+		}
+		if enables != 1 || disables != 1 {
+			t.Fatal(enables, disables)
+		}
+	})
 	t.Run("ambiguous paid submission cannot be repeated", func(t *testing.T) {
 		calls := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

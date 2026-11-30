@@ -9,14 +9,14 @@ import (
 
 type producerSchedule struct {
 	ID, Name, Timezone string
-	Target             string `json:"target_pipeline_id"`
-	Version            int    `json:"target_pipeline_version"`
+	Target             string `json:"target_pipeline_id" yaml:"target_pipeline_id"`
+	Version            int    `json:"target_pipeline_version" yaml:"target_pipeline_version"`
 	Enabled            bool
-	Cron               string    `json:"cron_expr"`
-	Policy             string    `json:"catchup_policy"`
-	MaxFailures        int       `json:"max_consecutive_failures"`
-	Reason             string    `json:"disabled_reason"`
-	Next               time.Time `json:"next_run_at"`
+	Cron               string    `json:"cron_expr" yaml:"cron_expr"`
+	Policy             string    `json:"catchup_policy" yaml:"catchup_policy"`
+	MaxFailures        int       `json:"max_consecutive_failures" yaml:"max_consecutive_failures"`
+	Reason             string    `json:"disabled_reason" yaml:"disabled_reason"`
+	Next               time.Time `json:"next_run_at" yaml:"next_run_at"`
 }
 
 func missedCardFor(card producerCard, ws, schedule string) bool {
@@ -37,7 +37,7 @@ func missedCardFor(card producerCard, ws, schedule string) bool {
 // at the next on-time occurrence.
 func (p inboxProducer) missedSchedule(ctx context.Context, slug, pipeline, hash string, before []producerCard) (string, error) {
 	var version struct {
-		Hash    string `json:"definition_hash"`
+		Hash    string `json:"definition_hash" yaml:"definition_hash"`
 		Version int
 	}
 	if err := opsRequest(p.c, "GET", p.root+"/pipelines/"+slug+"/versions/1", nil, &version); err != nil {

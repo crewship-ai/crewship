@@ -25,13 +25,13 @@ const producerMarker = "Full demo dataset: inbox producer evidence."
 
 type producerCard struct {
 	ID, Kind, State string
-	Source          string `json:"source_id"`
-	Workspace       string `json:"workspace_id"`
+	Source          string `json:"source_id" yaml:"source_id"`
+	Workspace       string `json:"workspace_id" yaml:"workspace_id"`
 	Payload         struct {
-		Pipeline string `json:"pipeline_id"`
-		Schedule string `json:"schedule_id"`
-		Policy   string `json:"catchup_policy"`
-		Missed   int    `json:"missed_count"`
+		Pipeline string `json:"pipeline_id" yaml:"pipeline_id"`
+		Schedule string `json:"schedule_id" yaml:"schedule_id"`
+		Policy   string `json:"catchup_policy" yaml:"catchup_policy"`
+		Missed   int    `json:"missed_count" yaml:"missed_count"`
 		Slug     string
 	}
 }
@@ -47,8 +47,8 @@ func (p inboxProducer) cards(kind string) ([]producerCard, error) {
 	for {
 		var page struct {
 			Rows []producerCard
-			Next string `json:"next_cursor"`
-			More bool   `json:"has_more"`
+			Next string `json:"next_cursor" yaml:"next_cursor"`
+			More bool   `json:"has_more" yaml:"has_more"`
 		}
 		if err := opsRequest(p.c, "GET", "/api/v1/inbox?limit=500&state=all&kind="+url.QueryEscape(kind)+"&cursor="+url.QueryEscape(cursor), nil, &page); err != nil {
 			return nil, err
@@ -97,8 +97,8 @@ func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 	path := p.root + "/pipelines/" + slug
 	var routine struct {
 		ID, Description, Status string
-		Hash                    string `json:"definition_hash"`
-		Crew                    string `json:"author_crew_id"`
+		Hash                    string `json:"definition_hash" yaml:"definition_hash"`
+		Crew                    string `json:"author_crew_id" yaml:"author_crew_id"`
 		Definition              any
 	}
 	if err = opsRequest(p.c, "GET", path, nil, &routine); err == opsHTTPError(404) {
@@ -137,7 +137,7 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 	filename := filepath.Join(p.dir, slug+".json")
 	var h struct {
 		ID, Token string
-		Secret    string `json:"signing_secret"`
+		Secret    string `json:"signing_secret" yaml:"signing_secret"`
 	}
 	if id != "" {
 		cards, err := p.cards("webhook_fire_failed")
@@ -209,8 +209,8 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string) (string, error) {
 	path := p.root + "/pipelines/" + slug
 	var history []struct {
-		Run      string `json:"run_id"`
-		Pipeline string `json:"pipeline_id"`
+		Run      string `json:"run_id" yaml:"run_id"`
+		Pipeline string `json:"pipeline_id" yaml:"pipeline_id"`
 	}
 	if err := opsRequest(p.c, "GET", path+"/runs", nil, &history); err != nil {
 		return "", err
@@ -237,7 +237,7 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string
 		}
 		client := p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", "full-demo-human-review-v1")
 		var receipt struct {
-			Run string `json:"run_id"`
+			Run string `json:"run_id" yaml:"run_id"`
 		}
 		if err = opsRequest(client, "POST", path+"/run", map[string]any{"inputs": map[string]any{}, "expected_definition_hash": hash}, &receipt); err != nil {
 			return "", err
@@ -250,9 +250,9 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string
 	for {
 		var r struct {
 			ID, Status, Outcome string
-			Pipeline            string `json:"pipeline_id"`
-			Hash                string `json:"definition_hash"`
-			Key                 string `json:"idempotency_key"`
+			Pipeline            string `json:"pipeline_id" yaml:"pipeline_id"`
+			Hash                string `json:"definition_hash" yaml:"definition_hash"`
+			Key                 string `json:"idempotency_key" yaml:"idempotency_key"`
 		}
 		if err := opsRequest(p.c, "GET", p.root+"/pipeline-runs/"+url.PathEscape(run), nil, &r); err != nil {
 			return "", err
@@ -343,8 +343,8 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 				}
 				var schedules []struct {
 					ID      string
-					Target  string `json:"target_pipeline_id"`
-					Reason  string `json:"disabled_reason"`
+					Target  string `json:"target_pipeline_id" yaml:"target_pipeline_id"`
+					Reason  string `json:"disabled_reason" yaml:"disabled_reason"`
 					Enabled bool
 				}
 				if err := opsRequest(p.c, "GET", p.root+"/pipeline-schedules", nil, &schedules); err != nil {
