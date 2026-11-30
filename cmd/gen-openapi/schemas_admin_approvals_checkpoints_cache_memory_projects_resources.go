@@ -300,7 +300,20 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 		}
 		return out
 	}
+	// Demo scenarios are registered only for an explicitly configured dev workspace.
+	demoKey := map[string]any{"type": "string", "enum": []string{"run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "digest", "automation_enqueue_failed", "backup_incident", "provider_login", "system_notice"}}
+	demoRequest := object(map[string]any{"key": demoKey, "version": map[string]any{"type": "integer", "enum": []int{1, 2}, "description": "Version 2 is available only for the custom approval history sample."}}, "key", "version")
+	demoRequest["additionalProperties"] = false
+	demoRequest["oneOf"] = []any{
+		object(map[string]any{"version": map[string]any{"enum": []int{1}}}),
+		object(map[string]any{"key": map[string]any{"enum": []string{"custom"}}, "version": map[string]any{"enum": []int{2}}}),
+	}
 	return map[string]DomainSchema{
+		"POST /api/v1/demo/scenarios": {
+			Request: demoRequest, RequestRequired: true,
+			Response:        object(map[string]any{"key": demoKey, "status": map[string]any{"type": "string", "enum": []string{"CREATED", "EXISTING", "MISSING", "FAILED", "PENDING"}}, "id": str(), "started": boolean()}, "key", "status"),
+			SuccessStatuses: []string{"200", "202"}, ErrorStatuses: []string{"400", "401", "403", "404", "500"},
+		},
 		"GET /api/v1/admin/stats":      {Response: stats},
 		"GET /api/v1/admin/users":      {Response: array(adminUser), SuccessHeaders: adminScopeHeader},
 		"GET /api/v1/admin/workspaces": {Response: array(adminWorkspace), SuccessHeaders: adminScopeHeader},
