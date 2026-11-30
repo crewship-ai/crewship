@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/spf13/cobra"
 	"golang.org/x/net/websocket"
 )
 
@@ -150,6 +152,40 @@ func TestSeedDatasetGateExpiryProof(t *testing.T) {
 		row := gateApproval{Created: start, Deadline: start.Add(tc.ttl), Status: tc.status}
 		if got := row.defaultExpiry(start.Add(tc.projection), start.Add(tc.elapsed)); got != tc.want {
 			t.Fatal(tc, got)
+		}
+	}
+}
+
+func TestSeedDatasetGateFlagRequiresFull(t *testing.T) {
+	flag := seedCmd.Flags().Lookup("refresh-expired-gate")
+	original, changed := flag.Value.String(), flag.Changed
+	defer func() { _ = flag.Value.Set(original); flag.Changed = changed }()
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests++; w.WriteHeader(500) }))
+	defer srv.Close()
+	for _, tc := range []struct {
+		args     []string
+		executed bool
+	}{{[]string{"--refresh-expired-gate"}, false}, {[]string{"--refresh-expired-gate", "--dataset", "other"}, false}, {[]string{"--refresh-expired-gate", "--dataset", "full"}, true}} {
+		ran := false
+		cmd := &cobra.Command{Use: "seed", PreRunE: seedCmd.PreRunE, RunE: func(*cobra.Command, []string) error {
+			ran = true
+			if !tc.executed {
+				resp, err := http.Post(srv.URL, "application/json", nil)
+				if err == nil {
+					resp.Body.Close()
+				}
+			}
+			return nil
+		}}
+		cmd.Flags().AddFlag(flag)
+		cmd.Flags().String("dataset", "", "")
+		cmd.SetArgs(tc.args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		err := cmd.Execute()
+		if (err == nil) != tc.executed || ran != tc.executed || requests != 0 {
+			t.Fatal(tc.args, err, ran, requests)
 		}
 	}
 }

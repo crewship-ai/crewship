@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
@@ -19,6 +21,16 @@ var refreshExpiredGate bool
 
 func init() {
 	seedCmd.Flags().BoolVar(&refreshExpiredGate, "refresh-expired-gate", false, "With the full dataset, request one new whole-run approval after the demo approval expires")
+	seedCmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if !refreshExpiredGate {
+			return nil
+		}
+		dataset, err := cmd.Flags().GetString("dataset")
+		if err != nil || dataset != "full" {
+			return errors.New("--refresh-expired-gate requires --dataset full")
+		}
+		return nil
+	}
 }
 
 func datasetGateChatID(workspace, agent, copy string) string {
