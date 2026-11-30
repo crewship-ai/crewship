@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/hooks"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 )
 
 func TestSeedDatasetOperations(t *testing.T) {
+	t.Run("notification", testDatasetNotification)
 	dir := t.TempDir()
 	grants := map[string]string{}
 	minted, reviews := 0, 0
@@ -146,5 +148,86 @@ func TestSeedDatasetOperations(t *testing.T) {
 	info, e := os.Stat(filepath.Join(dir, "dispatch-share.json"))
 	if e != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("share state must be private")
+	}
+}
+
+func testDatasetNotification(t *testing.T) {
+	for _, name := range []string{"SEED_NOTIFY_KIND", "SEED_NOTIFY_TARGET", "SEED_NOTIFY_SECRET"} {
+		t.Setenv(name, "")
+	}
+	if status, _, err := (opsDataset{}).notification(); status != "SKIP" || err == nil || err.Error() != "owner notification credential not provided" {
+		t.Fatal("missing owner credential must skip")
+	}
+	for _, kind := range []string{"email", "webhook", "ntfy", "telegram", "slack", "discord"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			identity, err := opsIdentity(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := "fixture-target"
+			t.Setenv("SEED_NOTIFY_KIND", kind)
+			t.Setenv("SEED_NOTIFY_TARGET", target)
+			t.Setenv("SEED_NOTIFY_SECRET", "fixture:secret")
+			var channels []map[string]any
+			tests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/hooks":
+					w.WriteHeader(503)
+					json.NewEncoder(w).Encode(map[string]string{"error": hooks.PausedMessage})
+				case r.Method == "GET":
+					json.NewEncoder(w).Encode(map[string]any{"channels": channels})
+				case r.URL.Path == "/api/v1/notification-channels":
+					var b map[string]any
+					if json.NewDecoder(r.Body).Decode(&b) != nil || b["personal"] != true {
+						t.Error("invalid channel request")
+					}
+					ch := map[string]any{"id": "channel", "scope": "user", "enabled": true, "type": b["type"], "provider": b["provider"], "to": b["to"], "url": b["url"]}
+					switch kind {
+					case "email":
+						if b["to"] != target {
+							t.Error("email target missing")
+						}
+					case "webhook":
+						if b["url"] != target || b["secret"] != "fixture:secret" {
+							t.Error("webhook settings missing")
+						}
+					default:
+						if b["type"] != "shoutrrr" || b["provider"] != kind || b["fields"] == nil {
+							t.Error("provider form missing")
+						}
+					}
+					channels = append(channels, ch)
+					json.NewEncoder(w).Encode(ch)
+				case r.URL.Path == "/api/v1/notification-channels/channel/test":
+					tests++
+					if tests == 1 {
+						http.Error(w, "fixture:secret", 502)
+						return
+					}
+					io.WriteString(w, `{"ok":true,"channel_id":"channel"}`)
+				default:
+					t.Errorf("unexpected notification route")
+					w.WriteHeader(404)
+				}
+			}))
+			defer srv.Close()
+			d := opsDataset{dir: dir, identity: identity, c: cli.NewClient(srv.URL, "fixture", "")}
+			if status, _, e := d.hook(); status != "POLICY" || e == nil {
+				t.Fatal("release pause must report policy")
+			}
+			if _, _, e := d.notification(); e == nil || strings.Contains(e.Error(), "fixture:secret") {
+				t.Fatal("delivery failure must be reported safely")
+			}
+			for range 2 {
+				if status, id, e := d.notification(); e != nil || id != "channel" || status != "EXISTING" {
+					t.Fatal(status, id, e)
+				}
+			}
+			if tests != 2 || len(channels) != 1 {
+				t.Fatal("repeated seed duplicated a channel or a successful test send")
+			}
+		})
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/automation"
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/hooks"
 )
 
 // Do not propagate response bodies, request URLs or transport errors. Some
@@ -133,9 +134,7 @@ func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]d
 		name string
 		run  func() (string, string, error)
 	}{
-		{"ops.notification-channel", func() (string, string, error) {
-			return "MISSING", "", errors.New("webhook notification transport blocks loopback delivery")
-		}},
+		{"ops.notification-channel", d.notification},
 		{"ops.hook", d.hook},
 		{"ops.receiver", d.receiver},
 		{"ops.workspace-webhook", d.webhook},
@@ -150,10 +149,14 @@ func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]d
 		status, id, e := s.run()
 		row := datasetStepResult{Step: s.name, Status: status, ID: id}
 		if e != nil {
+			row.Detail = e.Error()
+			if row.Status == "SKIP" || row.Status == "POLICY" {
+				rows = append(rows, row)
+				continue
+			}
 			if row.Status != "MISSING" {
 				row.Status = "FAILED"
 			}
-			row.Detail = e.Error()
 			failures = append(failures, fmt.Errorf("%s: %s", s.name, row.Detail))
 		}
 		rows = append(rows, row)
@@ -161,12 +164,19 @@ func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]d
 	return rows, errors.Join(failures...)
 }
 func (d opsDataset) hook() (string, string, error) {
-	e := opsRequest(d.c, "GET", "/api/v1/hooks", nil, nil)
-	if e == opsHTTPError(503) {
-		return "MISSING", "", errors.New("lifecycle hooks are unavailable on this installation")
-	}
+	r, e := d.c.Do("GET", "/api/v1/hooks", nil)
 	if e != nil {
-		return "", "", e
+		return "", "", errors.New("hook status request failed")
+	}
+	defer r.Body.Close()
+	if r.StatusCode == http.StatusServiceUnavailable {
+		var body struct{ Error string }
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body) == nil && body.Error == hooks.PausedMessage {
+			return "POLICY", "", errors.New("lifecycle hooks paused in this release")
+		}
+	}
+	if r.StatusCode != http.StatusOK {
+		return "", "", opsHTTPError(r.StatusCode)
 	}
 	return "MISSING", "", errors.New("no supported loopback receipt adapter configured")
 }
@@ -745,4 +755,159 @@ func (d opsDataset) share() (string, string, error) {
 		return "", "", errors.New("could not verify and retain private share")
 	}
 	return "CREATED", grant.Grant.ID, nil
+}
+
+// A personal channel receives a fixed test message through the product's
+// test-send endpoint. Provider destinations are redacted on list responses,
+// so keep the returned channel ID with the workspace's private seed state.
+func (d opsDataset) notification() (string, string, error) {
+	kind := strings.TrimSpace(os.Getenv("SEED_NOTIFY_KIND"))
+	target := strings.TrimSpace(os.Getenv("SEED_NOTIFY_TARGET"))
+	secret := os.Getenv("SEED_NOTIFY_SECRET")
+	if kind == "" && target == "" && secret == "" {
+		return "SKIP", "", errors.New("owner notification credential not provided")
+	}
+	if kind == "" || target == "" {
+		return "", "", errors.New("owner notification configuration is incomplete")
+	}
+	body := map[string]any{"personal": true, "type": kind}
+	switch kind {
+	case "email":
+		body["to"] = target
+	case "webhook":
+		body["url"], body["secret"] = target, secret
+	case "slack", "discord", "telegram", "ntfy":
+		fields := map[string]string{}
+		switch kind {
+		case "slack", "discord":
+			fields["webhook_url"] = target
+		case "telegram":
+			if secret == "" {
+				return "", "", errors.New("Telegram test channel requires a bot credential")
+			}
+			fields["chat_id"], fields["bot_token"] = target, secret
+		case "ntfy":
+			fields["topic"] = target
+			if strings.Contains(target, "://") {
+				u, err := url.Parse(target)
+				if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Count(u.Path, "/") != 1 || len(u.Path) < 2 {
+					return "", "", errors.New("invalid ntfy test topic URL")
+				}
+				fields["server"], fields["topic"] = u.Host, u.Path[1:]
+			}
+			if secret != "" {
+				user, pass, ok := strings.Cut(secret, ":")
+				if !ok || user == "" || pass == "" {
+					return "", "", errors.New("ntfy credential must contain username and password")
+				}
+				fields["username"], fields["password"] = user, pass
+			}
+		}
+		body["type"], body["provider"], body["fields"] = "shoutrrr", kind, fields
+	default:
+		return "", "", errors.New("unsupported owner notification kind")
+	}
+	const path = "/api/v1/notification-channels"
+	type channel struct {
+		ID, Type, Provider, Scope, To, URL string
+		Enabled                            bool
+	}
+	var list struct{ Channels []channel }
+	if e := opsRequest(d.c, "GET", path, nil, &list); e != nil {
+		return "", "", e
+	}
+	mac := hmac.New(sha256.New, []byte(d.identity.String()))
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return "", "", errors.New("invalid notification settings")
+	}
+	mac.Write(encoded)
+	binding := hex.EncodeToString(mac.Sum(nil))
+	filename := filepath.Join(d.dir, "dispatch-notification.json")
+	type record struct {
+		Binding, ID string
+		Verified    bool
+	}
+	var saved record
+	save := func() error {
+		f, err := os.CreateTemp(d.dir, ".notification-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		err = json.NewEncoder(f).Encode(saved)
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		return os.Rename(f.Name(), filename)
+	}
+	status := "EXISTING"
+	f, err := openNoFollow(filename)
+	switch {
+	case err == nil:
+		defer f.Close()
+		if json.NewDecoder(io.LimitReader(f, 4096)).Decode(&saved) != nil || saved.Binding != binding || saved.ID == "" {
+			return "", "", errors.New("notification state does not identify this owner configuration")
+		}
+		found := false
+		for _, ch := range list.Channels {
+			if ch.ID == saved.ID && ch.Scope == "user" && ch.Enabled && ch.Type == body["type"] && (ch.Type != "shoutrrr" || ch.Provider == kind) && (kind != "email" || ch.To == target) && (kind != "webhook" || ch.URL == target) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", "", errors.New("saved notification channel missing, disabled or changed")
+		}
+		if saved.Verified {
+			return status, saved.ID, nil
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// Reserve before POST: an interrupted create has an ambiguous remote
+		// outcome. A retry must not create a second external connection.
+		reserved, err := os.OpenFile(filename, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
+		if err != nil {
+			return "", "", errors.New("could not reserve notification channel")
+		}
+		if err := reserved.Close(); err != nil {
+			return "", "", err
+		}
+		var ch channel
+		if err = opsRequest(d.c, "POST", path, body, &ch); err != nil {
+			var statusCode opsHTTPError
+			if errors.As(err, &statusCode) && statusCode >= 400 && statusCode < 500 {
+				os.Remove(filename)
+			}
+			return "", "", err
+		}
+		if ch.ID == "" {
+			return "", "", errors.New("notification channel creation returned no ID")
+		}
+		saved = record{ID: ch.ID, Binding: binding}
+		if err := save(); err != nil {
+			return "", "", err
+		}
+		status = "CREATED"
+	default:
+		return "", "", errors.New("could not read notification state")
+	}
+	var receipt struct {
+		OK        bool
+		ChannelID string `json:"channel_id"`
+	}
+	if err := opsRequest(d.c, "POST", path+"/"+url.PathEscape(saved.ID)+"/test", nil, &receipt); err != nil {
+		return "", saved.ID, err
+	}
+	if !receipt.OK || receipt.ChannelID != saved.ID {
+		return "", saved.ID, errors.New("notification test delivery was not confirmed")
+	}
+	saved.Verified = true
+	if err := save(); err != nil {
+		return "", saved.ID, err
+	}
+	return status, saved.ID, nil
 }
