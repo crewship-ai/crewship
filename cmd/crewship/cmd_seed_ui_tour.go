@@ -249,24 +249,18 @@ func seedTourRoutines(ctx context.Context, client *cli.Client, wsID string, crew
 
 // seedTourTag files a routine in its folder unless it is already there.
 func seedTourTag(client *cli.Client, routinesPath, slug, tag string) (bool, error) {
-	// Routine details do not contain definition tags. The tag-filtered list
-	// is the API used by the library to show membership.
-	tagged, err := tourListBySlug(client, routinesPath+"?limit=500&tag="+url.QueryEscape(tag))
-	if err != nil {
-		return false, err
-	}
-	if tagged[slug] != "" {
-		return false, nil
-	}
+	// The membership is confirmed by the write route itself. Older servers
+	// return only the final tags and cannot attribute an insertion to this call.
 	var after struct {
-		Tags []string `json:"tags"`
+		Tags    []string `json:"tags"`
+		Created bool     `json:"created"`
 	}
 	if err := teamSeedJSON(client, "PUT", routinesPath+"/"+url.PathEscape(slug)+"/tags", map[string]any{"tags": []string{tag}}, &after); err != nil {
 		return false, err
 	}
 	for _, value := range after.Tags {
 		if value == tag {
-			return true, nil
+			return after.Created, nil
 		}
 	}
 	return false, fmt.Errorf("tag %s not confirmed", tag)

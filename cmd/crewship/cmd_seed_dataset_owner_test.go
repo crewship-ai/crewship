@@ -50,3 +50,22 @@ func TestSeedDatasetLiveChatNewOwnerNeedsPrivatePassword(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedDatasetFullTourTagReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{{`{"tags":["group"]}`, false}, {`{"tags":["group"],"created":false}`, false}, {`{"tags":["group"],"created":true}`, true}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "PUT" || r.URL.Path != "/pipelines/far-away/tags" {
+				t.Errorf("unexpected request %v", r.URL)
+			}
+			fmt.Fprint(w, tc.body)
+		}))
+		created, err := seedTourTag(cli.NewClient(srv.URL, "test", showcaseTestWS), "/pipelines", "far-away", "group")
+		srv.Close()
+		if err != nil || created != tc.want {
+			t.Fatalf("got %v, %v", created, err)
+		}
+	}
+}
