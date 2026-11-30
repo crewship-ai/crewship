@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -156,28 +157,33 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 }
 
 func (v *datasetVerifier) mentionSource(room string) (bool, error) {
+	id, err := v.mentionMessage(room, "")
+	return id != "", err
+}
+
+func (v *datasetVerifier) mentionMessage(room, author string) (string, error) {
 	if room == "" || v.owner == "" {
-		return false, nil
+		return "", nil
 	}
 	path := "/api/v1/conversations/" + url.PathEscape(room)
 	target, e := v.object(path)
 	if e != nil || vfString(target, "id") != room {
-		return false, e
+		return "", e
 	}
 	var after int64
 	for {
 		p, e := v.object(fmt.Sprintf("%s/messages?after_sequence=%d&limit=100", path, after))
 		if e != nil {
-			return false, e
+			return "", e
 		}
 		msgs, ok := vfArray(p["messages"])
 		if !ok {
-			return false, errors.New("invalid room messages")
+			return "", errors.New("invalid room messages")
 		}
 		before := after
 		for _, m := range msgs {
-			if vfString(m, "client_id") == "team-chat-demo-mention-"+v.owner && vfString(m, "conversation_id") == room && vfString(m, "author_user_id") != "" && vfString(m, "author_user_id") != v.owner && strings.HasPrefix(vfString(m, "content"), "@demo@crewship.ai ") {
-				return true, nil
+			if vfString(m, "client_id") == "team-chat-demo-mention-"+v.owner && vfString(m, "conversation_id") == room && vfString(m, "author_user_id") != "" && vfString(m, "author_user_id") != v.owner && (author == "" || vfString(m, "author_user_id") == author) && strings.HasPrefix(vfString(m, "content"), "@demo@crewship.ai ") {
+				return vfString(m, "id"), nil
 			}
 			seq, _ := m["sequence"].(float64)
 			if int64(seq) > after {
@@ -185,10 +191,10 @@ func (v *datasetVerifier) mentionSource(room string) (bool, error) {
 			}
 		}
 		if !vfBool(p, "has_more") {
-			return false, nil
+			return "", nil
 		}
 		if after <= before {
-			return false, errors.New("room history did not advance")
+			return "", errors.New("room history did not advance")
 		}
 	}
 }
@@ -253,4 +259,70 @@ func (v *datasetVerifier) skillDecision(card verifyObject, crew, file string) (b
 		}
 		seen[cursor] = true
 	}
+}
+
+// Find the seeded human message only in the target workspace's demo channel.
+func (v *datasetVerifier) missingMentionSource() string {
+	if v.owner == "" || v.actor != v.owner || v.mentionAuthor == "" {
+		return ""
+	}
+	for offset := 0; ; {
+		page, err := v.object(fmt.Sprintf("/api/v1/conversations?limit=100&offset=%d", offset))
+		if err != nil {
+			return ""
+		}
+		rooms, ok := vfArray(page["conversations"])
+		if !ok {
+			return ""
+		}
+		for _, room := range rooms {
+			if vfString(room, "workspace_id") == v.ws && vfString(room, "kind") == "channel" && vfString(room, "title") == "Team lounge · demo" {
+				if id, err := v.mentionMessage(vfString(room, "id"), v.mentionAuthor); err == nil && verifySafeID.MatchString(id) {
+					return id
+				}
+			}
+		}
+		next, ok := page["next_offset"].(float64)
+		if !ok || int(next) <= offset {
+			return ""
+		}
+		offset = int(next)
+	}
+}
+
+func (v *datasetVerifier) keeperDenials() []string {
+	if v.owner == "" {
+		return nil
+	}
+	root := "/api/v1/workspaces/" + url.PathEscape(v.ws)
+	var receipts []string
+	for _, specimen := range []string{"history", "open"} {
+		slug := "demo-inbox-credential-request-" + specimen
+		routine, err := v.object(root + "/pipelines/" + slug)
+		if err != nil || vfString(routine, "slug") != slug || vfString(routine, "description") != producerMarker || vfString(routine, "author_user_id") != v.owner {
+			return nil
+		}
+		id, hash, runID := vfString(routine, "id"), vfString(routine, "definition_hash"), vfString(routine, "last_recorded_run_id")
+		if id == "" || hash == "" || !verifySafeID.MatchString(runID) {
+			return nil
+		}
+		run, err := v.object(root + "/pipeline-runs/" + url.PathEscape(runID))
+		if err != nil || vfString(run, "id") != runID || vfString(run, "workspace_id") != v.ws || vfString(run, "pipeline_id") != id || vfString(run, "pipeline_slug") != slug || vfString(run, "definition_hash") != hash || vfString(run, "idempotency_key") != "full-inbox-v1-"+slug || vfString(run, "status") != "completed" {
+			return nil
+		}
+		steps, ok := vfArray(vfObject(run, "definition")["steps"])
+		if !ok || len(steps) != 1 || vfString(steps[0], "id") != "sample" || vfString(steps[0], "type") != "crewship" || vfString(steps[0], "action") != "escalation.create" || vfString(vfObject(steps[0], "args"), "type") != "CREDENTIAL" {
+			return nil
+		}
+		var result struct {
+			Decision, Status, Reason string
+			Name                     string `json:"credential_name" yaml:"credential_name"`
+			Judged                   bool   `json:"keeper_judged" yaml:"keeper_judged"`
+		}
+		if json.Unmarshal([]byte(vfString(vfObject(run, "step_outputs"), "sample")), &result) != nil || !result.Judged || result.Name != slug || result.Decision != "deny" || result.Status != "DENIED" || result.Reason != "Keeper not configured" {
+			return nil
+		}
+		receipts = append(receipts, runID)
+	}
+	return receipts
 }

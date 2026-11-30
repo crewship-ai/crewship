@@ -32,6 +32,7 @@ type datasetVerifyRow struct {
 }
 type datasetVerifier struct {
 	server                              string
+	mentionAuthor                       string
 	reader                              datasetVerifyReader
 	ws, actor, owner, crew, issue, lead string
 	rows                                []datasetVerifyRow
@@ -175,7 +176,11 @@ func (v *datasetVerifier) inspect() {
 	auth, authErr := v.object("/api/v1/workspaces/" + url.PathEscape(v.ws) + "/access/me")
 	membership := vfString(auth, "membership_id")
 	members, e := v.list("/api/v1/workspaces/"+url.PathEscape(v.ws)+"/members", "members")
+	team := teamSeedPeople(v.ws)
 	for _, m := range members {
+		if len(team) > 0 && strings.EqualFold(vfString(vfObject(m, "user"), "email"), team[0].Email) {
+			v.mentionAuthor = vfString(m, "user_id")
+		}
 		if membership != "" && vfString(m, "id") == membership {
 			v.actor = vfString(m, "user_id")
 		}

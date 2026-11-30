@@ -104,7 +104,9 @@ func (v *datasetVerifier) inbox() {
 			}
 			// A projection with a stale or malformed source still exists.
 			if (k.kind == "" || vfString(r, "kind") == k.kind) && (k.field == "" || vfString(vfObject(r, "payload"), k.field) == k.value) {
-				observed = true
+				if k.key != "credential_request" || !vfBool(vfObject(r, "payload"), "has_pending_credential") || vfBool(vfObject(r, "payload"), "needs_credential_value") {
+					observed = true
+				}
 			}
 			if !k.matches(r) {
 				continue
@@ -140,6 +142,12 @@ func (v *datasetVerifier) inbox() {
 			rowErr = nil
 		}
 		v.scenarioEvidence(key, rowErr, observed, ids...)
+		row := &v.rows[len(v.rows)-1]
+		if k.key == "credential_request" && rowErr == nil && !observed && row.status == "MISSING" {
+			if receipts := v.keeperDenials(); len(receipts) == 2 {
+				row.status, row.ids, row.detail = "PREREQ", receipts, "Keeper not configured; both credential requests denied"
+			}
+		}
 		if len(history) > 0 || k.key == "run_needs_input" || k.key == "routine_trigger_ready" || k.key == "missed_schedule" || k.key == "paused_schedule" || k.key == "webhook" {
 			v.scenarioEvidence(key+".history", rowErr, observed, history...)
 		}
@@ -206,6 +214,12 @@ func (v *datasetVerifier) checkScenarioPrerequisite() {
 	case errors.Is(err, datasetHTTPStatus(404)):
 		// Existing producer evidence wins even on a server without this route.
 		for i, r := range v.rows {
+			if r.scenarioAbsent && r.area == "inbox.mention" {
+				if id := v.missingMentionSource(); id != "" {
+					v.rows[i].status, v.rows[i].ids, v.rows[i].detail = "PREREQ", []string{id}, "human mention exists; projection unavailable on this release (operator attested)"
+				}
+				continue
+			}
 			if r.scenarioAbsent {
 				v.rows[i].status = "PREREQ"
 				v.rows[i].detail = "demo scenario route unavailable (HTTP 404, operator attested)"
@@ -218,7 +232,7 @@ func (v *datasetVerifier) checkScenarioPrerequisite() {
 
 func requiresScenarioRoute(area string) bool {
 	switch strings.TrimSuffix(area, ".history") {
-	case "inbox.keeper_access_request", "inbox.memory_proposal", "inbox.issue_task_review",
+	case "inbox.mention", "inbox.keeper_access_request", "inbox.memory_proposal", "inbox.issue_task_review",
 		"inbox.digest", "inbox.automation_enqueue_failed",
 		"inbox.backup_incident", "inbox.provider_login", "inbox.system_notice",
 		"inbox.gate.destructive_op", "inbox.gate.cost_threshold", "inbox.gate.target_environment", "inbox.gate.custom", "inbox.history.custom":

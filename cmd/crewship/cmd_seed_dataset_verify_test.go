@@ -414,3 +414,63 @@ func TestSeedVerifyDatasetAttestedCustomApprovals(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedVerifyDatasetDenialProof(t *testing.T) {
+	for _, reason := range []string{"Keeper not configured", "Policy rejected"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" {
+				t.Error("unexpected mutation")
+				return
+			}
+			slug := "demo-inbox-credential-request-open"
+			if strings.HasSuffix(r.URL.Path, "history") {
+				slug = "demo-inbox-credential-request-history"
+			}
+			if strings.Contains(r.URL.Path, "/pipelines/") {
+				json.NewEncoder(w).Encode(verifyObject{"id": "pipeline-" + slug, "slug": slug, "author_user_id": "owner", "description": producerMarker, "definition_hash": "pin", "last_recorded_run_id": "run-" + slug})
+				return
+			}
+			output, _ := json.Marshal(verifyObject{"decision": "deny", "status": "DENIED", "reason": reason, "credential_name": slug, "keeper_judged": true})
+			json.NewEncoder(w).Encode(verifyObject{"id": "run-" + slug, "pipeline_id": "pipeline-" + slug, "workspace_id": covWorkspaceIDCli1, "pipeline_slug": slug, "idempotency_key": "full-inbox-v1-" + slug, "definition_hash": "pin", "status": "completed", "step_outputs": verifyObject{"sample": string(output)}, "definition": verifyObject{"steps": []verifyObject{{"id": "sample", "type": "crewship", "action": "escalation.create", "args": verifyObject{"type": "CREDENTIAL"}}}}})
+		}))
+		v := datasetVerifier{reader: cli.NewClient(server.URL, "", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, owner: "owner"}
+		ids := v.keeperDenials()
+		server.Close()
+		if (len(ids) == 2) != (reason == "Keeper not configured") {
+			t.Fatalf("reason %q: %v", reason, ids)
+		}
+	}
+}
+
+func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
+	for _, tc := range []struct {
+		author   string
+		route    int
+		observed bool
+		want     string
+	}{
+		{"sender", 404, false, "PREREQ"}, {"another", 404, false, "MISSING"}, {"sender", 405, false, "MISSING"}, {"sender", 404, true, "MISSING"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/demo/scenarios":
+				w.WriteHeader(tc.route)
+			case "/api/v1/conversations":
+				json.NewEncoder(w).Encode(verifyObject{"conversations": []verifyObject{{"id": "room", "workspace_id": covWorkspaceIDCli1, "kind": "channel", "title": "Team lounge · demo"}}})
+			case "/api/v1/conversations/room":
+				fmt.Fprint(w, `{"id":"room"}`)
+			case "/api/v1/conversations/room/messages":
+				fmt.Fprintf(w, `{"messages":[{"id":"msg","client_id":"team-chat-demo-mention-owner","conversation_id":"room","author_user_id":%q,"content":"@demo@crewship.ai hello"}]}`, tc.author)
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+			}
+		}))
+		v := datasetVerifier{reader: cli.NewClient(server.URL, "", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, actor: "owner", owner: "owner", mentionAuthor: "sender"}
+		v.scenarioEvidence("inbox.mention", nil, tc.observed)
+		v.checkScenarioPrerequisite()
+		server.Close()
+		if v.rows[0].status != tc.want {
+			t.Fatalf("%+v: %+v", tc, v.rows[0])
+		}
+	}
+}
