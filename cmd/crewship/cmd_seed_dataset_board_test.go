@@ -3,12 +3,35 @@ package main
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 func TestSeedDatasetBoard(t *testing.T) {
+	t.Run("pending handoff", func(t *testing.T) {
+		n := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/api/v1/demo/scenarios" {
+				t.Error("unexpected scenario request")
+			}
+			n++
+			if n == 1 {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(202)
+				io.WriteString(w, `{"key":"issue_task_review","status":"PENDING"}`)
+				return
+			}
+			io.WriteString(w, `{"key":"issue_task_review","status":"CREATED"}`)
+		}))
+		defer srv.Close()
+		status, err := boardReviewScenario(context.Background(), cli.NewClient(srv.URL, "fixture", ""))
+		if err != nil || n != 2 || status != "CREATED" {
+			t.Fatal(n, status, err)
+		}
+	})
 	t.Setenv("CREWSHIP_RATELIMIT_DISABLED", "true")
 	cfgPath, db := startIssueWorkAcceptanceServer(t)
 	if _, err := db.Exec("UPDATE crews SET slug='engineering' WHERE id='iw-crew'"); err != nil {

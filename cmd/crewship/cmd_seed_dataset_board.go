@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -193,31 +194,15 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 	}
 	status := "EXISTING"
 	if !visible(review) {
-		r, e := c.Post("/api/v1/demo/scenarios", map[string]any{"key": "issue_task_review", "version": 1})
+		produced, e := boardReviewScenario(ctx, c)
 		if e != nil {
-			return results, e
-		}
-		if r.StatusCode == http.StatusNotFound {
-			r.Body.Close()
-			failureStatus = "MISSING"
-			detail = "issue_task_review scenario unavailable"
-			return results, fmt.Errorf("missing producer")
-		}
-		if e = cli.CheckError(r); e != nil {
-			return results, e
-		}
-		var scenario struct{ Key, Status string }
-		if e = cli.ReadJSON(r, &scenario); e != nil {
-			return results, e
-		}
-		if scenario.Key != "issue_task_review" || (scenario.Status != "CREATED" && scenario.Status != "EXISTING") {
-			if scenario.Key == "issue_task_review" && scenario.Status == "MISSING" {
+			if produced == "MISSING" {
 				failureStatus = "MISSING"
 			}
-			detail = "scenario did not produce the task review"
-			return results, fmt.Errorf("missing review")
+			detail = e.Error()
+			return results, e
 		}
-		status = scenario.Status
+		status = produced
 		if e = verifyBusinessGet(c, path, &mission); e != nil {
 			return results, e
 		}
@@ -230,4 +215,45 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 		}
 	}
 	return append(results, datasetStepResult{Step: step, Status: status, ID: review.ID}), nil
+}
+
+func boardReviewScenario(ctx context.Context, client *cli.Client) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	c := client.WithContext(ctx)
+	for {
+		r, err := c.Post("/api/v1/demo/scenarios", map[string]any{"key": "issue_task_review", "version": 1})
+		if err != nil {
+			return "", fmt.Errorf("task review request interrupted or unavailable")
+		}
+		if r.StatusCode == http.StatusNotFound {
+			r.Body.Close()
+			return "MISSING", fmt.Errorf("issue_task_review scenario unavailable")
+		}
+		if err := cli.CheckError(r); err != nil {
+			return "", fmt.Errorf("task review scenario returned HTTP %d", r.StatusCode)
+		}
+		var scenario struct{ Key, Status string }
+		if err := cli.ReadJSON(r, &scenario); err != nil || scenario.Key != "issue_task_review" {
+			return "", fmt.Errorf("invalid task review response")
+		}
+		switch {
+		case r.StatusCode == http.StatusOK && (scenario.Status == "CREATED" || scenario.Status == "EXISTING"):
+			return scenario.Status, nil
+		case r.StatusCode == http.StatusOK && scenario.Status == "MISSING":
+			return "MISSING", fmt.Errorf("scenario did not produce the task review")
+		case r.StatusCode == http.StatusAccepted && scenario.Status == "PENDING":
+			seconds, err := strconv.Atoi(r.Header.Get("Retry-After"))
+			if err != nil || seconds < 1 {
+				seconds = 5
+			}
+			select {
+			case <-ctx.Done():
+				return "MISSING", fmt.Errorf("agent handoff still pending when the review wait ended")
+			case <-time.After(time.Duration(min(seconds, 240)) * time.Second):
+			}
+		default:
+			return "", fmt.Errorf("unexpected task review scenario status")
+		}
+	}
 }
