@@ -18,13 +18,13 @@ import (
 // which are embedded in the mission detail.
 type boardRecord struct {
 	ID, Name, Title, Description, Status, Identifier string
-	CrewID                                           string `json:"crew_id"`
-	ProjectID                                        string `json:"project_id"`
-	MilestoneID                                      string `json:"milestone_id"`
-	Filters                                          string `json:"filters_json"`
-	DependsOn                                        string `json:"depends_on"`
-	AssigneeID                                       string `json:"assignee_id"`
-	NeedsReview                                      bool   `json:"needs_review"`
+	CrewID                                           string `json:"crew_id" yaml:"crew_id"`
+	ProjectID                                        string `json:"project_id" yaml:"project_id"`
+	MilestoneID                                      string `json:"milestone_id" yaml:"milestone_id"`
+	Filters                                          string `json:"filters_json" yaml:"filters_json"`
+	DependsOn                                        string `json:"depends_on" yaml:"depends_on"`
+	AssigneeID                                       string `json:"assignee_id" yaml:"assignee_id"`
+	NeedsReview                                      bool   `json:"needs_review" yaml:"needs_review"`
 	Tasks                                            []boardRecord
 }
 
