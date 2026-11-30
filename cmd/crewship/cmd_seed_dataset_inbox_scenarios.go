@@ -21,7 +21,12 @@ type datasetInboxSources struct {
 	// KeeperDenied records that Keeper refused both credential requests
 	// because it is not configured, so no access request can reach the inbox.
 	KeeperDenied bool
+	// InstanceAdminMissing records that the demo owner was not made an
+	// instance administrator, so instance scenarios have no recipient.
+	InstanceAdminMissing bool
 }
+
+const datasetInstanceScenarioPrerequisite = "demo owner is not an instance administrator; instance scenarios need a private demo password"
 
 const datasetKeeperPrerequisite = "Keeper not configured; credential requests denied"
 
@@ -60,6 +65,7 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 			results[i].Status, results[i].Detail = "PREREQ", datasetKeeperPrerequisite
 		}
 	}
+	applyDatasetInstancePrerequisite(results, sources.InstanceAdminMissing)
 	projections := seedDatasetInboxProjections(workspaceClient, sources)
 	if sources.ScenariosEnabled && datasetScenarioRouteUnavailable(results) {
 		for i := range results {
@@ -461,4 +467,17 @@ func datasetKeeperDenied(producers []datasetStepResult) bool {
 		}
 	}
 	return denied == 2
+}
+
+// applyDatasetInstancePrerequisite reports absent instance scenarios as a
+// prerequisite when the demo owner was not made an instance administrator.
+func applyDatasetInstancePrerequisite(results []datasetStepResult, missing bool) {
+	for i := range results {
+		switch results[i].Step {
+		case "backup_incident", "provider_login", "system_notice":
+			if missing && results[i].Status == "MISSING" && results[i].ID == "" {
+				results[i].Status, results[i].Detail = "PREREQ", datasetInstanceScenarioPrerequisite
+			}
+		}
+	}
 }

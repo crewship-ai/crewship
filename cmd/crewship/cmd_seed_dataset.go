@@ -232,6 +232,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		var row datasetStepResult
 		password := os.Getenv("SEED_DEMO_PASSWORD")
 		row, demoAdminErr = datasetEnsureDemoInstanceAdmin(client, actorID, password == "" || password == devDefaultPassword)
+		sources.InstanceAdminMissing = row.Status == "PREREQ"
 		printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{row})
 	}
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)

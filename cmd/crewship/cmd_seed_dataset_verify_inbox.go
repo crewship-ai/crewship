@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -178,6 +179,7 @@ func (v *datasetVerifier) inbox() {
 			v.scenarioEvidence(key+".history", rowErr, observed, history...)
 		}
 	}
+	v.instanceScenarioPrerequisite()
 	v.evidence("inbox.history.read", e, read...)
 	v.evidence("inbox.history.resolved", e, resolved...)
 	approvals, err := v.inboxPages(true)
@@ -302,4 +304,34 @@ func (v *datasetVerifier) scenarioEvidence(area string, err error, observed bool
 	v.evidence(area, err, ids...)
 	row := &v.rows[len(v.rows)-1]
 	row.scenarioAbsent = err == nil && !observed && requiresScenarioRoute(area) && row.status == "MISSING"
+}
+
+// instanceScenarioPrerequisite reports the instance-level demo scenarios as a
+// prerequisite when they are authoritatively absent and the server confirms
+// that the demo owner does not administer the instance, the only account
+// those scenarios deliver to.
+func (v *datasetVerifier) instanceScenarioPrerequisite() {
+	var absent []int
+	for i, row := range v.rows {
+		switch row.area {
+		case "inbox.backup_incident", "inbox.provider_login", "inbox.system_notice":
+			if row.status == "MISSING" && row.scenarioAbsent {
+				absent = append(absent, i)
+			}
+		}
+	}
+	if len(absent) == 0 {
+		return
+	}
+	resp, err := v.reader.Get("/api/v1/admin/instance/audit?limit=1")
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		return
+	}
+	for _, i := range absent {
+		v.rows[i].status, v.rows[i].detail, v.rows[i].scenarioAbsent = "PREREQ", datasetInstanceScenarioPrerequisite, false
+	}
 }
