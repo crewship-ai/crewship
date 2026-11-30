@@ -59,7 +59,7 @@ func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, r
 			content, _ := row["content"].(string)
 			matches := strings.Contains(strings.ToLower(content), strings.ToLower(turn.expected))
 			if turn.scenario == "sheet-quote" {
-				if turn.turn == "quantity" {
+				if turn.turn == "quantity" || turn.turn == "file-quantity" {
 					matches = sheetQuantity.MatchString(strings.TrimSpace(content))
 				} else {
 					matches = sheetPrice.MatchString(strings.TrimSpace(content))
@@ -233,7 +233,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	}
 	lead := agents["alex"]
 	memoryErr := seedDatasetMemoryConversation(client, lead, crews["engineering"], run)
-	sheetErr := seedDatasetSheetConversation(lead, run)
+	sheetErr := seedDatasetSheetConversation(ctx, client, lead, actorID, dir, run)
 	askErr := seedDatasetAskConversation(ctx, client, agents["casey"], actorID, run)
 	docErr := seedDatasetDocumentConversation(client, lead, actorID, out, run)
 	return errors.Join(memoryErr, sheetErr, askErr, docErr)
@@ -267,8 +267,21 @@ func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run fu
 	return nil
 }
 
-func seedDatasetSheetConversation(lead string, run func(datasetChatTurn) error) error {
-	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "quantity", prompt: "Přečti z přiloženého sešitu Cenová nabídka množství u položky Licence Crewship Team. Použij jediný řádek přesně ve formátu Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
+func seedDatasetSheetConversation(ctx context.Context, client *cli.Client, lead, actor, dir string, run func(datasetChatTurn) error) error {
+	chat := datasetChatID(client.GetWorkspaceID()+"/"+actor, lead, "sheet-quote")
+	path, err := datasetSheetAttachment(ctx, client, lead, chat)
+	if err != nil {
+		return err
+	}
+	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "file-quantity", prompt: "Otevři připojený soubor GridCraft JSON a přečti z přiloženého sešitu Cenová nabídka množství u položky Licence Crewship Team. Použij jediný řádek přesně ve formátu Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
+	sheet.prompt = composeMessageWithAttachments(sheet.prompt, []string{path})
+	if _, err := os.Stat(filepath.Join(dir, chat+"-quantity.submitted")); err == nil {
+		if err := os.WriteFile(filepath.Join(dir, chat+"-quantity.superseded"), []byte("file-quantity\n"), 0600); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if err := run(sheet); err != nil {
 		return err
 	}

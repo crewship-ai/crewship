@@ -79,3 +79,13 @@ func TestSeedDatasetLiveChatDocumentSubmission(t *testing.T) {
 		t.Fatal("rejected persisted receipt")
 	}
 }
+
+func TestSeedDatasetLiveChatSheetAttachmentPreservesEditedWorkbook(t *testing.T) {
+	fixture := []byte(`{"sheets":[{"cell":25}]}`)
+	if !datasetSheetMatches([]byte(`{ "sheets": [ { "cell": 25 } ] }`), fixture) {
+		t.Fatal("same workbook refused")
+	}
+	if datasetSheetMatches([]byte(`{"sheets":[{"cell":2500}]}`), fixture) {
+		t.Fatal("edited workbook allowed")
+	}
+}
