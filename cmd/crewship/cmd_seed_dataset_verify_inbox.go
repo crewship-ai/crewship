@@ -169,7 +169,7 @@ func (v *datasetVerifier) inbox() {
 		}
 		v.scenarioEvidence(key, rowErr, observed, ids...)
 		row := &v.rows[len(v.rows)-1]
-		if k.key == "credential_request" && rowErr == nil && !observed && row.status == "MISSING" {
+		if (k.key == "credential_request" || k.key == "keeper_access_request") && rowErr == nil && !observed && row.status == "MISSING" {
 			if receipts := v.keeperDenials(); len(receipts) == 2 {
 				row.status, row.ids, row.detail = "PREREQ", receipts, "Keeper not configured; both credential requests denied"
 			}

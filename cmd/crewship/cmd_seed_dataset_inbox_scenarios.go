@@ -18,7 +18,12 @@ type datasetInboxSources struct {
 	MentionAuthorID                                       string
 	ConversationID, RecipientID                           string
 	DocumentPageID, DocumentChatID, SubmissionID, AgentID string
+	// KeeperDenied records that Keeper refused both credential requests
+	// because it is not configured, so no access request can reach the inbox.
+	KeeperDenied bool
 }
+
+const datasetKeeperPrerequisite = "Keeper not configured; credential requests denied"
 
 var datasetInboxScenarioKeys = []string{"run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "custom_history", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "digest", "automation_enqueue_failed", "backup_incident", "provider_login", "system_notice"}
 
@@ -49,6 +54,11 @@ func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceCli
 	var sources datasetInboxSources
 	if len(evidence) == 1 {
 		sources = evidence[0]
+	}
+	for i := range results {
+		if sources.KeeperDenied && results[i].Step == "keeper_access_request" && results[i].Status == "MISSING" {
+			results[i].Status, results[i].Detail = "PREREQ", datasetKeeperPrerequisite
+		}
 	}
 	projections := seedDatasetInboxProjections(workspaceClient, sources)
 	if sources.ScenariosEnabled && datasetScenarioRouteUnavailable(results) {
@@ -440,3 +450,15 @@ func confirmInboxDocument(client *cli.Client, s datasetInboxSources) (bool, erro
 }
 
 var demoInboxSourceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// datasetKeeperDenied reports whether Keeper refused both seeded credential
+// requests because it is not configured on this installation.
+func datasetKeeperDenied(producers []datasetStepResult) bool {
+	denied := 0
+	for _, row := range producers {
+		if strings.HasPrefix(row.Step, "inbox.credential_request.") && row.Status == "PREREQ" && strings.HasPrefix(row.Detail, "Keeper not configured") {
+			denied++
+		}
+	}
+	return denied == 2
+}

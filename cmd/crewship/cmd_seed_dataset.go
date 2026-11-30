@@ -226,6 +226,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	printDatasetRows(cmd.OutOrStdout(), ops)
 	producers, producerInboxErr := seedDatasetInboxProducers(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), producers)
+	sources.KeeperDenied = datasetKeeperDenied(producers)
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
 	if sources.ScenariosEnabled && errors.Is(boardErr, errBoardScenarioUnavailable) && datasetScenarioRouteUnavailable(inbox) {
 		for i := range rows {
