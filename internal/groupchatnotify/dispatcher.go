@@ -97,12 +97,13 @@ func (d *Dispatcher) project(ctx context.Context, event groupchat.Event) ([]stri
 }
 
 func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, event groupchat.Event) ([]string, error) {
-	var workspaceID, authorID, content string
+	var workspaceID, authorID, content, authorName string
 	var sequence int64
-	err := conn.QueryRowContext(ctx, `SELECT c.workspace_id, COALESCE(m.author_user_id,''),m.sequence,m.content
+	err := conn.QueryRowContext(ctx, `SELECT c.workspace_id, COALESCE(m.author_user_id,''),m.sequence,m.content,COALESCE(NULLIF(u.full_name,''),'')
  FROM workspace_conversations c JOIN workspaces w ON w.id=c.workspace_id
  JOIN workspace_conversation_messages m ON m.conversation_id=c.id AND m.id=?
- WHERE c.id=? AND c.deleted_at IS NULL AND w.deleted_at IS NULL`, event.MessageID, event.ConversationID).Scan(&workspaceID, &authorID, &sequence, &content)
+ LEFT JOIN users u ON u.id=m.author_user_id
+ WHERE c.id=? AND c.deleted_at IS NULL AND w.deleted_at IS NULL`, event.MessageID, event.ConversationID).Scan(&workspaceID, &authorID, &sequence, &content, &authorName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -153,10 +154,19 @@ func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, e
 		}
 		mentioned := mentions[strings.ToLower(recipient.email)]
 		source := groupchat.InboxSource(event.ConversationID, recipient.id, mentioned)
-		title := "New conversation activity"
+		// Name the sender only: neither the conversation title nor the message
+		// text is copied into the inbox projection, both can be private.
+		title, body := "New conversation activity", "Open the conversation to read new messages."
+		if authorName != "" {
+			title = "New message from " + authorName
+			body = authorName + " wrote in a conversation you take part in. Open it to read the message."
+		}
 		payloadFields := map[string]any{"conversation_id": event.ConversationID, "chat_url": groupchat.URL(event.ConversationID), "last_sequence": sequence}
 		if mentioned {
 			title = "You were mentioned in a conversation"
+			if authorName != "" {
+				body = authorName + " mentioned you. Open the conversation to read it."
+			}
 			payloadFields["subkind"] = "mention"
 		}
 		payload, err := json.Marshal(payloadFields)
@@ -168,12 +178,12 @@ func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, e
 		id := "ibx_" + workspaceID + "_message_" + source
 		result, err := conn.ExecContext(ctx, `INSERT INTO inbox_items
    (id,workspace_id,kind,source_id,target_user_id,title,body_md,sender_type,state,priority,blocking,payload_json,created_at,updated_at)
-   VALUES (?,?,'message',?,?,?,'Open the conversation to read new messages.','system','unread','medium',0,?,?,?)
+   VALUES (?,?,'message',?,?,?,?,'system','unread','medium',0,?,?,?)
    ON CONFLICT(workspace_id,kind,source_id) DO UPDATE SET
-    payload_json=excluded.payload_json,state='unread',read_at=NULL,read_by_user_id=NULL,
+    title=excluded.title,body_md=excluded.body_md,payload_json=excluded.payload_json,state='unread',read_at=NULL,read_by_user_id=NULL,
     resolved_at=NULL,resolved_by_user_id=NULL,resolved_action=NULL,created_at=excluded.created_at,updated_at=excluded.updated_at
    WHERE COALESCE(CAST(json_extract(inbox_items.payload_json,'$.last_sequence') AS INTEGER),0) < ?`,
-			id, workspaceID, source, recipient.id, title, string(payload), now, now, sequence)
+			id, workspaceID, source, recipient.id, title, body, string(payload), now, now, sequence)
 		if err != nil {
 			return nil, fmt.Errorf("project conversation inbox: %w", err)
 		}

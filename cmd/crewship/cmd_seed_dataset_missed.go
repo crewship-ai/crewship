@@ -53,7 +53,7 @@ func (p inboxProducer) missedSchedule(ctx context.Context, slug, pipeline, hash 
 	}
 	var s producerSchedule
 	for _, row := range list {
-		if row.Name == slug {
+		if row.Name == storyBySlug(slug).Name {
 			if s.ID != "" {
 				return "", errors.New("ambiguous demo schedule")
 			}
@@ -61,11 +61,11 @@ func (p inboxProducer) missedSchedule(ctx context.Context, slug, pipeline, hash 
 		}
 	}
 	if s.ID == "" {
-		if err := opsRequest(p.c, "POST", path, map[string]any{"name": slug, "target_pipeline_id": pipeline, "target_pipeline_version": 1, "enabled": false, "cron_expr": "* * * * *", "timezone": "UTC", "catchup_policy": "skip", "max_consecutive_failures": 1}, &s); err != nil {
+		if err := opsRequest(p.c, "POST", path, map[string]any{"name": storyBySlug(slug).Name, "target_pipeline_id": pipeline, "target_pipeline_version": 1, "enabled": false, "cron_expr": "* * * * *", "timezone": "UTC", "catchup_policy": "skip", "max_consecutive_failures": 1}, &s); err != nil {
 			return "", err
 		}
 	}
-	if s.ID == "" || s.Target != pipeline || s.Version != 1 || s.Name != slug || s.Cron != "* * * * *" || s.Timezone != "UTC" || s.Policy != "skip" || s.MaxFailures != 1 {
+	if s.ID == "" || s.Target != pipeline || s.Version != 1 || s.Name != storyBySlug(slug).Name || s.Cron != "* * * * *" || s.Timezone != "UTC" || s.Policy != "skip" || s.MaxFailures != 1 {
 		return "", errors.New("demo catch-up schedule differs from catalog")
 	}
 	schedulePath := path + "/" + url.PathEscape(s.ID)

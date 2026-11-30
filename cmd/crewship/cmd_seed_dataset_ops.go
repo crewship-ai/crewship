@@ -207,7 +207,7 @@ func (d opsDataset) receiver() (string, string, error) {
 	if e != opsHTTPError(404) {
 		return "", "", e
 	}
-	body := map[string]any{"slug": seeddata.OpsReceiver, "name": seeddata.OpsWebhook, "description": "Record an in-instance dispatch receipt.", "author_crew_id": d.crew, "definition": json.RawMessage(seeddata.OpsReceiptDefinition), "skip_test_gate": true}
+	body := map[string]any{"slug": seeddata.OpsReceiver, "name": seeddata.OpsWebhook, "description": "Record that an order confirmation arrived.", "author_crew_id": d.crew, "definition": json.RawMessage(seeddata.OpsReceiptDefinition), "skip_test_gate": true}
 	if e = opsRequest(d.c, "POST", d.root+"/pipelines/save", body, nil); e != nil {
 		return "", "", e
 	}
@@ -567,7 +567,7 @@ func (d opsDataset) keeper() (string, string, error) {
 		var check struct {
 			ID string `json:"request_id" yaml:"request_id"`
 		}
-		r, err := d.c.Do("POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual demo review: dispatch requested before the evidence review was approved. No dispatch took place."})
+		r, err := d.c.Do("POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual review: the courier pickup was requested before the packing list was approved. No parcels left the shop."})
 		if err != nil {
 			return "", "", errors.New("Keeper behavior request failed")
 		}
@@ -666,7 +666,7 @@ func (d opsDataset) backup() (string, string, error) {
 	if !checked.Valid || checked.Size == 0 || len(m.Contents.Crews) != 1 || m.Contents.Crews[0].ID != d.crew || len(m.Contents.MissingContainerCrews) > 0 {
 		return "", "", errors.New("demo backup verification failed")
 	}
-	if e := opsRequest(d.c, "POST", path+"/restore", map[string]any{"path": file, "identity": d.identity.String(), "as_crew": "demo-dispatch-restore-check", "dry_run": true}, nil); e != nil {
+	if e := opsRequest(d.c, "POST", path+"/restore", map[string]any{"path": file, "identity": d.identity.String(), "as_crew": "order-archive-check", "dry_run": true}, nil); e != nil {
 		return "", "", e
 	}
 	return status, m.Checksums.PayloadSHA256, nil
@@ -760,7 +760,7 @@ func (t dispatchTranscript) check() (complete bool, publicText []string, runID s
 	return users == 1 && replies == 1, publicText, runID, nil
 }
 
-const dispatchSummaryPrompt = "Summarize the demo dispatch receipt in one short sentence. Reply with exactly: Dispatch receipt confirmed. Return plain text without tools."
+const dispatchSummaryPrompt = "Summarize the order confirmation in one short sentence. Reply with exactly: Order confirmed. Return plain text without tools."
 
 // Only the dedicated two-message failed exchange authorizes one summary.
 // Legacy share projections expose content when a message has no parts;

@@ -238,9 +238,9 @@ func (h *PipelineHandler) proposeTriggerActivationInbox(ctx context.Context, wor
 		Kind:        inbox.KindEscalation,
 		SourceID:    routineTriggerActivationInboxSource(workspaceID, sched.ID),
 		TargetRole:  "MANAGER",
-		Title:       "Routine trigger ready: " + saved.Slug,
+		Title:       "Routine trigger ready: " + routineDisplayName(saved),
 		BodyMD: fmt.Sprintf("Routine **%s** (version %d) is ready. First run would be %s. Activate the trigger?",
-			saved.Slug, headVersion, firstFire),
+			routineDisplayName(saved), headVersion, firstFire),
 		SenderType:        "pipeline",
 		SenderName:        senderName,
 		Priority:          "high",
@@ -255,4 +255,13 @@ func (h *PipelineHandler) proposeTriggerActivationInbox(ctx context.Context, wor
 		},
 	})
 	h.broadcastInboxUpdated(workspaceID, "routine_trigger_proposed")
+}
+
+// routineDisplayName is the name a person gave the routine, falling back to
+// its slug when it has none.
+func routineDisplayName(p *pipeline.Pipeline) string {
+	if n := strings.TrimSpace(p.Name); n != "" {
+		return n
+	}
+	return p.Slug
 }

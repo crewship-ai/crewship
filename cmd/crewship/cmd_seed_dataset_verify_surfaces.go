@@ -13,7 +13,7 @@ import (
 )
 
 func (v *datasetVerifier) board() {
-	const marker = "Full demo dataset: dispatch readiness and evidence."
+	const marker = "Keeps the spring orders on track from packing to courier pickup."
 	base := "/api/v1/crews/" + url.PathEscape(v.crew) + "/missions"
 	find := func(area, path, field, name string, attrs map[string]string) verifyObject {
 		rows, e := v.list(path)
@@ -38,32 +38,32 @@ func (v *datasetVerifier) board() {
 		v.evidence(area, e, ids...)
 		return result
 	}
-	project := find("board.project", "/api/v1/projects", "name", "Demo · Dispatch desk", map[string]string{"description": marker})
+	project := find("board.project", "/api/v1/projects", "name", "Order desk", map[string]string{"description": marker})
 	pid := vfString(project, "id")
 	var milestone verifyObject
 	if pid != "" {
-		milestone = find("board.milestone", "/api/v1/projects/"+url.PathEscape(pid)+"/milestones", "name", "Dispatch readiness checkpoint", map[string]string{"description": marker})
+		milestone = find("board.milestone", "/api/v1/projects/"+url.PathEscape(pid)+"/milestones", "name", "Spring orders checkpoint", map[string]string{"description": marker})
 	} else {
 		v.row("board.milestone", "MISSING")
 	}
 	attrs := map[string]string{"project_id": pid, "milestone_id": vfString(milestone, "id"), "crew_id": v.crew, "description": marker}
-	for _, item := range []struct{ area, title string }{{"board.issue", "Confirm dispatch evidence for the checkpoint"}, {"board.triage", "Triage a missing dispatch receipt"}} {
+	for _, item := range []struct{ area, title string }{{"board.issue", "Confirm the spring orders are ready to ship"}, {"board.triage", "Find the missing order confirmation"}} {
 		issue := find(item.area, "/api/v1/issues?q="+url.QueryEscape(item.title)+"&crew_id="+url.QueryEscape(v.crew), "title", item.title, attrs)
 		if item.area == "board.issue" {
 			v.issue = vfString(issue, "id")
 		}
 	}
-	find("board.recurrence", "/api/v1/recurring-issues", "title", "Weekly dispatch receipt reconciliation", attrs)
+	find("board.recurrence", "/api/v1/recurring-issues", "title", "Weekly order reconciliation", attrs)
 	views, e := v.list("/api/v1/saved-views")
 	var viewIDs []string
 	for _, r := range views {
 		var filter map[string]string
-		if vfString(r, "name") == "Demo · Dispatch checkpoint" && json.Unmarshal([]byte(vfString(r, "filters_json")), &filter) == nil && filter["project_id"] == pid && pid != "" && filter["crew_id"] == v.crew {
+		if vfString(r, "name") == "Orders to ship" && json.Unmarshal([]byte(vfString(r, "filters_json")), &filter) == nil && filter["project_id"] == pid && pid != "" && filter["crew_id"] == v.crew {
 			viewIDs = append(viewIDs, vfString(r, "id"))
 		}
 	}
 	v.evidence("board.view", e, viewIDs...)
-	mission := find("board.mission", base, "title", "Demo · Dispatch readiness", map[string]string{"description": marker})
+	mission := find("board.mission", base, "title", "Ship the spring orders", map[string]string{"description": marker})
 	var tasks []verifyObject
 	e = nil
 	if id := vfString(mission, "id"); id != "" {
@@ -71,7 +71,7 @@ func (v *datasetVerifier) board() {
 		obj, e = v.object(base + "/" + url.PathEscape(id))
 		tasks, _ = vfArray(obj["tasks"])
 	}
-	review := vfFind(tasks, "title", "Review dispatch evidence")
+	review := vfFind(tasks, "title", "Review the packing list")
 	var reviewID string
 	if vfString(review, "description") == marker {
 		reviewID = vfString(review, "id")
@@ -81,7 +81,7 @@ func (v *datasetVerifier) board() {
 	if vfBool(review, "needs_review") && vfString(review, "status") == "AWAITING_APPROVAL" {
 		visible = reviewID
 	}
-	dep := vfFind(tasks, "title", "Publish dispatch handoff")
+	dep := vfFind(tasks, "title", "Hand the parcels to the courier")
 	var deps []string
 	if reviewID != "" && json.Unmarshal([]byte(vfString(dep, "depends_on")), &deps) == nil && len(deps) == 1 && deps[0] == reviewID {
 		depID = vfString(dep, "id")
@@ -174,7 +174,7 @@ func (v *datasetVerifier) showcase() {
 
 func (v *datasetVerifier) operations() {
 	base := "/api/v1/workspaces/" + url.PathEscape(v.ws)
-	const slug = "demo-dispatch-receipt"
+	const slug = "order-confirmation"
 	receiver, e := v.object(base + "/pipelines/" + slug)
 	rid := ""
 	if vfString(receiver, "status") == "active" && vfString(receiver, "author_crew_id") == v.crew {
@@ -182,7 +182,7 @@ func (v *datasetVerifier) operations() {
 	}
 	v.evidence("ops.receiver", e, rid)
 	hooks, e := v.list(base + "/pipeline-webhooks")
-	hook := vfFind(hooks, "name", "Demo · Dispatch receipt")
+	hook := vfFind(hooks, "name", "Order confirmation webhook")
 	by := vfString(hook, "id")
 	runID := vfString(hook, "last_run_id")
 	var hookID string
@@ -195,7 +195,7 @@ func (v *datasetVerifier) operations() {
 	}
 	v.evidence("ops.workspace-webhook", e, hookID)
 	automations, e := v.list("/api/v1/automations", "automations")
-	rule := vfFind(automations, "name", "Demo · Record dispatch status changes")
+	rule := vfFind(automations, "name", "Log order status changes")
 	var autoID string
 	if rid != "" && verifyDispatchRule(rule, v.issue) {
 		autoID, e = v.automationReceipt(base, rid, vfString(rule, "id"))
@@ -272,7 +272,7 @@ func (v *datasetVerifier) operations() {
 	v.evidence("ops.backup", e, ids...)
 }
 func verifyDispatchRun(r verifyObject, via, by string) bool {
-	return by != "" && vfString(r, "pipeline_slug") == "demo-dispatch-receipt" && vfString(r, "triggered_via") == via && vfString(r, "triggered_by_id") == by && vfString(r, "status") == "completed" && vfString(r, "outcome") == "SUCCEEDED" && vfString(r, "output") == "true"
+	return by != "" && vfString(r, "pipeline_slug") == "order-confirmation" && vfString(r, "triggered_via") == via && vfString(r, "triggered_by_id") == by && vfString(r, "status") == "completed" && vfString(r, "outcome") == "SUCCEEDED" && vfString(r, "output") == "true"
 }
 
 func verifyKeeperDecision(r verifyObject) bool {
@@ -292,7 +292,7 @@ func verifyKeeperDecision(r verifyObject) bool {
 func verifyDispatchRule(rule verifyObject, issue string) bool {
 	matcher := vfObject(rule, "matcher")
 	ids, _ := matcher["mission_ids"].([]any)
-	return issue != "" && len(matcher) == 1 && len(ids) == 1 && ids[0] == issue && vfBool(rule, "enabled") && vfString(rule, "event_type") == "mission.status_change" && vfString(vfObject(rule, "action"), "routine_slug") == "demo-dispatch-receipt"
+	return issue != "" && len(matcher) == 1 && len(ids) == 1 && ids[0] == issue && vfBool(rule, "enabled") && vfString(rule, "event_type") == "mission.status_change" && vfString(vfObject(rule, "action"), "routine_slug") == "order-confirmation"
 }
 func (v *datasetVerifier) automationReceipt(base, receiver, rule string) (string, error) {
 	seen := map[string]bool{}

@@ -135,7 +135,7 @@ func TestSeedVerifyDatasetDispatchGrant(t *testing.T) {
 				case "/api/v1/agents/alex-id/chats":
 					data = []any{verifyObject{"id": tc.id, "agent_id": agent, "created_by_caller": true}}
 				case "/api/v1/chats/" + tc.id + "/messages":
-					data = verifyObject{"messages": []any{verifyObject{"role": "user", "content": "Reply with exactly this sentence and nothing else: Dispatch receipt confirmed."}, verifyObject{"role": "assistant", "parts": []any{verifyObject{"type": "tool_call", "tool_name": "search"}}}}}
+					data = verifyObject{"messages": []any{verifyObject{"role": "user", "content": "Reply with exactly this sentence and nothing else: Order confirmed."}, verifyObject{"role": "assistant", "parts": []any{verifyObject{"type": "tool_call", "tool_name": "search"}}}}}
 				case "/api/v1/agents/alex-id/chats/" + tc.id + "/shares":
 					grantsRead++
 					data = verifyObject{"shares": []any{verifyObject{"id": "g", "chat_id": tc.id, "workspace_id": ws, "agent_id": agent, "issued_by_user_id": actor, "expires_at": "2099-01-01T00:00:00Z"}}}
@@ -161,7 +161,7 @@ func TestSeedVerifyDatasetDispatchGrant(t *testing.T) {
 }
 
 func TestSeedVerifyDatasetAutomationHistory(t *testing.T) {
-	rule := verifyObject{"enabled": true, "event_type": "mission.status_change", "matcher": verifyObject{"mission_ids": []any{"issue"}}, "action": verifyObject{"routine_slug": "demo-dispatch-receipt"}}
+	rule := verifyObject{"enabled": true, "event_type": "mission.status_change", "matcher": verifyObject{"mission_ids": []any{"issue"}}, "action": verifyObject{"routine_slug": "order-confirmation"}}
 	if !verifyDispatchRule(rule, "issue") || verifyDispatchRule(rule, "other") {
 		t.Fatal("issue matcher scope")
 	}
@@ -177,7 +177,7 @@ func TestSeedVerifyDatasetAutomationHistory(t *testing.T) {
 		case r.URL.Path == "/api/v1/journal" && r.URL.Query().Get("cursor") == "older":
 			data = verifyObject{"entries": []any{verifyObject{"payload": verifyObject{"pipeline_id": "receiver", "run_id": "run"}}}}
 		case r.URL.Path == "/workspace/pipeline-runs/run":
-			data = verifyObject{"id": "run", "pipeline_slug": "demo-dispatch-receipt", "triggered_via": "automation", "triggered_by_id": "rule", "status": "completed", "outcome": "SUCCEEDED", "output": "true"}
+			data = verifyObject{"id": "run", "pipeline_slug": "order-confirmation", "triggered_via": "automation", "triggered_by_id": "rule", "status": "completed", "outcome": "SUCCEEDED", "output": "true"}
 		default:
 			t.Error(r.URL.Path)
 			w.WriteHeader(404)
@@ -197,7 +197,7 @@ func TestSeedVerifyDatasetDispatchOutcomes(t *testing.T) {
 	user := verifyObject{"role": "user", "content": verifyDispatchPrompt}
 	summary := verifyObject{"role": "user", "content": verifyDispatchSummary}
 	fail := verifyObject{"role": "assistant", "content": "flattened private diagnostic", "parts": []any{verifyObject{"type": "error", "content": "private"}}}
-	reply := verifyObject{"role": "assistant", "run_id": "r", "content": "private flattened tool trace", "parts": []any{verifyObject{"type": "text", "content": "Dispatch receipt confirmed."}}}
+	reply := verifyObject{"role": "assistant", "run_id": "r", "content": "private flattened tool trace", "parts": []any{verifyObject{"type": "text", "content": "Order confirmed."}}}
 	call := verifyObject{"type": "tool_call", "tool_id": "t"}
 	result := verifyObject{"type": "tool_result", "tool_id": "t"}
 	for _, tc := range []struct {
@@ -209,8 +209,8 @@ func TestSeedVerifyDatasetDispatchOutcomes(t *testing.T) {
 		{"completed-tools", []verifyObject{user, {"role": "assistant", "run_id": "r", "parts": []any{call, result}}}, "r"},
 		{"unmatched-tool", []verifyObject{user, {"role": "assistant", "run_id": "r", "parts": []any{result}}}, ""},
 		{"failed-tool", []verifyObject{user, {"role": "assistant", "run_id": "r", "parts": []any{call, verifyObject{"type": "tool_result", "tool_id": "t", "metadata": verifyObject{"is_error": true}}}}}, ""},
-		{"flattened-does-not-override-text", []verifyObject{user, {"role": "assistant", "run_id": "r", "content": "Dispatch receipt confirmed.", "parts": []any{verifyObject{"type": "text", "content": "different"}}}}, ""},
-		{"without-run", []verifyObject{user, {"role": "assistant", "content": "Dispatch receipt confirmed."}}, ""},
+		{"flattened-does-not-override-text", []verifyObject{user, {"role": "assistant", "run_id": "r", "content": "Order confirmed.", "parts": []any{verifyObject{"type": "text", "content": "different"}}}}, ""},
+		{"without-run", []verifyObject{user, {"role": "assistant", "content": "Order confirmed."}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := verifyDispatchRunID(tc.rows); got != tc.want {
@@ -425,15 +425,15 @@ func TestSeedVerifyDatasetDenialProof(t *testing.T) {
 				t.Error("unexpected mutation")
 				return
 			}
-			slug := "demo-inbox-credential-request-open"
-			if strings.HasSuffix(r.URL.Path, "history") {
-				slug = "demo-inbox-credential-request-history"
+			slug := storyFor("credential_request", "open").Slug()
+			if strings.Contains(r.URL.Path, storyFor("credential_request", "history").Slug()) || strings.Contains(r.URL.Path, "run-"+storyFor("credential_request", "history").Slug()) {
+				slug = storyFor("credential_request", "history").Slug()
 			}
 			if strings.Contains(r.URL.Path, "/pipelines/") {
 				json.NewEncoder(w).Encode(verifyObject{"id": "pipeline-" + slug, "slug": slug, "author_user_id": "owner", "description": producerMarker, "definition_hash": "pin", "last_recorded_run_id": "run-" + slug})
 				return
 			}
-			output, _ := json.Marshal(verifyObject{"decision": "deny", "status": "DENIED", "reason": reason, "credential_name": slug, "keeper_judged": true})
+			output, _ := json.Marshal(verifyObject{"decision": "deny", "status": "DENIED", "reason": reason, "credential_name": storyBySlug(slug).Name, "keeper_judged": true})
 			json.NewEncoder(w).Encode(verifyObject{"id": "run-" + slug, "pipeline_id": "pipeline-" + slug, "workspace_id": covWorkspaceIDCli1, "pipeline_slug": slug, "idempotency_key": "full-inbox-v1-" + slug, "definition_hash": "pin", "status": "completed", "step_outputs": verifyObject{"sample": string(output)}, "definition": verifyObject{"steps": []verifyObject{{"id": "sample", "type": "crewship", "action": "escalation.create", "args": verifyObject{"type": "CREDENTIAL"}}}}})
 		}))
 		v := datasetVerifier{reader: cli.NewClient(server.URL, "", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, owner: "owner"}
@@ -476,12 +476,12 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 				http.NotFound(w, r)
 			case "/api/v1/approvals":
 				fmt.Fprint(w, `{"rows":[]}`)
-			case "/api/v1/workspaces/" + covWorkspaceIDCli1 + "/pipelines/demo-inbox-credential-request-history":
+			case "/api/v1/workspaces/" + covWorkspaceIDCli1 + "/pipelines/"+storyFor("credential_request", "history").Slug():
 				http.NotFound(w, r)
 			case "/api/v1/demo/scenarios":
 				w.WriteHeader(tc.route)
 			case "/api/v1/conversations":
-				json.NewEncoder(w).Encode(verifyObject{"conversations": []verifyObject{{"id": "room", "workspace_id": covWorkspaceIDCli1, "kind": "channel", "title": "Team lounge · demo"}}})
+				json.NewEncoder(w).Encode(verifyObject{"conversations": []verifyObject{{"id": "room", "workspace_id": covWorkspaceIDCli1, "kind": "channel", "title": "Team lounge"}}})
 			case "/api/v1/conversations/room":
 				fmt.Fprint(w, `{"id":"room"}`)
 			case "/api/v1/conversations/room/messages":

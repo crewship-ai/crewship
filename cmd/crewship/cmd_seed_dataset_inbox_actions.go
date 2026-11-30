@@ -131,20 +131,21 @@ func (p inboxProducer) findAction(kind string, match func(actionItem) bool) (act
 
 func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (datasetStepResult, error) {
 	r := datasetStepResult{Step: "inbox." + kind + "." + copy}
-	slug := "demo-inbox-" + strings.ReplaceAll(kind, "_", "-") + "-" + copy
+	story := storyFor(kind, copy)
+	slug := story.Slug()
 	inboxKind := "escalation"
 	step := map[string]any{"id": "sample"}
-	def := map[string]any{"name": slug, "dsl_version": "1.0", "steps": []any{step}}
-	body := map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
+	def := map[string]any{"name": story.Name, "dsl_version": "1.0", "steps": []any{step}}
+	body := map[string]any{"slug": slug, "name": story.Name, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
 	switch kind {
 	case "skill_proposal", "artifact_creation_held", "autonomy_hold", "credential_approval":
-		return p.agentAction(ctx, kind, copy, slug)
+		return p.agentAction(ctx, kind, copy, story)
 	case "gate.tool_call":
 		return p.toolGate(ctx, copy)
 	case "issue_ready":
-		return p.issueReview(ctx, copy, slug)
+		return p.issueReview(ctx, copy, story)
 	case "hire":
-		return p.hireExample(copy)
+		return p.hireExample(copy, story)
 	case "routine_proposal":
 		def["agentless"] = true
 		step["type"] = "code"
@@ -153,7 +154,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 		inboxKind = "message"
 		def["agentless"] = true
 		step["type"] = "notify"
-		step["notify"] = map[string]string{"to": "role:OWNER", "title": "Dispatch update · " + copy, "body": "The demo dispatch receipt is ready for inspection."}
+		step["notify"] = map[string]string{"to": "role:OWNER", "title": story.Name, "body": story.Reason + " " + story.Context}
 	case "question", "link", "credential_request":
 		agent, err := resolveAgentID(p.c, "alex")
 		if err != nil {
@@ -165,14 +166,14 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 			return r, err
 		}
 		typ := "TEXT"
-		args := map[string]any{"chat_id": chat, "reason": "Dispatch review · " + slug, "from_slug": "alex"}
+		args := map[string]any{"chat_id": chat, "reason": story.Reason, "context": story.Context, "from_slug": "alex"}
 		if kind == "link" {
 			typ = "LINK"
 			args["metadata"] = strings.TrimRight(p.c.BaseURL, "/") + "/inbox/"
 		}
 		if kind == "credential_request" {
 			typ = "CREDENTIAL"
-			meta, err := json.Marshal(map[string]any{"name": slug, "type": "SECRET", "purpose": "Read the demo dispatch receipt", "hosts": []string{"dispatch.invalid"}})
+			meta, err := json.Marshal(map[string]any{"name": story.Name, "type": "SECRET", "purpose": story.Reason, "hosts": []string{"portal.invalid"}})
 			if err != nil {
 				return r, err
 			}
@@ -258,7 +259,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 		case "routine_update":
 			err = opsRequest(p.c, "PATCH", "/api/v1/inbox/"+url.PathEscape(item.ID), map[string]string{"state": "resolved"}, nil)
 		default:
-			decision := map[string]string{"action": "approve", "resolution": "Dispatch review completed."}
+			decision := map[string]string{"action": "approve", "resolution": "Approved."}
 			if kind == "credential_request" {
 				decision = map[string]string{"action": "reject"}
 			}
@@ -317,7 +318,7 @@ func (p inboxProducer) markTriggerRead(id string) (datasetStepResult, error) {
 		return r, err
 	}
 	matches := func() bool {
-		return item.ID == id && item.Workspace == p.ws && item.Payload["kind"] == "routine_trigger_activation" && item.Payload["slug"] == "demo-inbox-escalation-open" && item.Payload["schedule_id"] != "" && item.Source == fmt.Sprint("routinetrigger:", p.ws, ":", item.Payload["schedule_id"])
+		return item.ID == id && item.Workspace == p.ws && item.Payload["kind"] == "routine_trigger_activation" && item.Payload["slug"] == storyFor("escalation", "open").Slug() && item.Payload["schedule_id"] != "" && item.Source == fmt.Sprint("routinetrigger:", p.ws, ":", item.Payload["schedule_id"])
 	}
 	if !matches() {
 		return r, errors.New("unexpected activation card")
@@ -342,9 +343,9 @@ func (p inboxProducer) markTriggerRead(id string) (datasetStepResult, error) {
 	return r, nil
 }
 
-func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
+func (p inboxProducer) hireExample(copy string, story inboxStory) (datasetStepResult, error) {
 	r := datasetStepResult{Step: "inbox.hire." + copy, Status: "FAILED"}
-	reason := "Dispatch staffing review · demo-inbox-hire-" + copy
+	reason := story.Reason
 	match := func(item actionItem) bool {
 		return item.Source != "" && item.Payload["agent_id"] == item.Source && item.Payload["crew_id"] == p.crew && item.Payload["kind"] == "hire" && strings.HasSuffix(item.Body, "\n\n**Reason:** "+reason)
 	}

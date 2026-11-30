@@ -12,7 +12,7 @@ func TestTeamChatCatalogHasDistinctLocalPortraitsAndRealRoles(t *testing.T) {
 	keys, emails, portraits, roles := map[string]bool{}, map[string]bool{}, map[[32]byte]bool{}, map[string]bool{}
 	valid := map[string]bool{"ADMIN": true, "MANAGER": true, "MEMBER": true, "VIEWER": true}
 	for _, person := range TeamChatPeople {
-		if keys[person.Key] || emails[person.Email] || !strings.HasSuffix(person.Email, "@crewship.invalid") || !strings.Contains(person.FullName, "demo") || !valid[person.Role] || person.JobTitle == "" || person.Message == "" {
+		if keys[person.Key] || emails[person.Email] || !strings.HasSuffix(person.Email, "@crewship.invalid") || strings.TrimSpace(person.FullName) == "" || strings.Contains(person.FullName, "·") || !valid[person.Role] || person.JobTitle == "" || person.Message == "" {
 			t.Fatalf("invalid demo identity %s", person.Key)
 		}
 		keys[person.Key], emails[person.Email], roles[person.Role] = true, true, true

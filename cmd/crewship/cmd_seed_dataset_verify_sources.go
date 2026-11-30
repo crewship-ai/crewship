@@ -271,7 +271,7 @@ func (v *datasetVerifier) findMentionSource() (string, string) {
 			return "", ""
 		}
 		for _, room := range rooms {
-			if vfString(room, "workspace_id") == v.ws && vfString(room, "kind") == "channel" && vfString(room, "title") == "Team lounge · demo" {
+			if vfString(room, "workspace_id") == v.ws && vfString(room, "kind") == "channel" && vfString(room, "title") == "Team lounge" {
 				if id, err := v.mentionMessage(vfString(room, "id"), v.mentionAuthor); err == nil && verifySafeID.MatchString(id) {
 					return vfString(room, "id"), id
 				}
@@ -292,7 +292,8 @@ func (v *datasetVerifier) keeperDenials() []string {
 	root := "/api/v1/workspaces/" + url.PathEscape(v.ws)
 	var receipts []string
 	for _, specimen := range []string{"history", "open"} {
-		slug := "demo-inbox-credential-request-" + specimen
+		story := storyFor("credential_request", specimen)
+		slug := story.Slug()
 		routine, err := v.object(root + "/pipelines/" + slug)
 		if err != nil || vfString(routine, "slug") != slug || vfString(routine, "description") != producerMarker || vfString(routine, "author_user_id") != v.owner {
 			return nil
@@ -314,7 +315,7 @@ func (v *datasetVerifier) keeperDenials() []string {
 			Name                     string `json:"credential_name" yaml:"credential_name"`
 			Judged                   bool   `json:"keeper_judged" yaml:"keeper_judged"`
 		}
-		if json.Unmarshal([]byte(vfString(vfObject(run, "step_outputs"), "sample")), &result) != nil || !result.Judged || result.Name != slug || result.Decision != "deny" || result.Status != "DENIED" || result.Reason != "Keeper not configured" {
+		if json.Unmarshal([]byte(vfString(vfObject(run, "step_outputs"), "sample")), &result) != nil || !result.Judged || result.Name != story.Name || result.Decision != "deny" || result.Status != "DENIED" || result.Reason != "Keeper not configured" {
 			return nil
 		}
 		receipts = append(receipts, runID)

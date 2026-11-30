@@ -38,7 +38,7 @@ func datasetGateChatID(workspace, agent, copy string) string {
 	return "c" + hex.EncodeToString(sum[:12])
 }
 
-const gatePrompt = "Confirm the dispatch review receipt in one sentence."
+const gatePrompt = "Confirm the order review in one sentence."
 
 type toolGateCard struct {
 	Anchor struct {
@@ -54,9 +54,9 @@ type toolGateCard struct {
 
 func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepResult, error) {
 	r := datasetStepResult{Step: "inbox.gate.tool_call." + copy, Status: "EXISTING"}
-	const crewSlug = "demo-dispatch-approvals"
-	const agentSlug = "dispatch-review-clerk"
-	crew, created, err := createOrResolve(p.c, "/api/v1/crews", map[string]string{"name": "Dispatch approvals", "slug": crewSlug, "description": producerMarker}, "/api/v1/crews?limit=500", crewSlug)
+	const crewSlug = "order-approvals"
+	const agentSlug = "order-review-clerk"
+	crew, created, err := createOrResolve(p.c, "/api/v1/crews", map[string]string{"name": "Order approvals", "slug": crewSlug, "description": producerMarker}, "/api/v1/crews?limit=500", crewSlug)
 	if err != nil {
 		return r, err
 	}
@@ -84,7 +84,7 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 	if policy.Crew != crew || policy.Level != "guided" || !policy.Whole {
 		return r, errors.New("dedicated crew lacks whole-run approval")
 	}
-	agent, _, err := createOrResolve(p.c, "/api/v1/agents", map[string]any{"name": "Dispatch review clerk", "slug": agentSlug, "description": producerMarker, "crew_id": crew, "agent_role": "AGENT", "tool_profile": "CODING", "timeout_seconds": 120}, "/api/v1/agents?limit=500", agentSlug)
+	agent, _, err := createOrResolve(p.c, "/api/v1/agents", map[string]any{"name": "Order review clerk", "slug": agentSlug, "description": producerMarker, "crew_id": crew, "agent_role": "AGENT", "tool_profile": "CODING", "timeout_seconds": 120}, "/api/v1/agents?limit=500", agentSlug)
 	if err != nil {
 		return r, err
 	}

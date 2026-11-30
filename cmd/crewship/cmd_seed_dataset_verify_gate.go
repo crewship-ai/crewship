@@ -22,13 +22,13 @@ func (v *datasetVerifier) verifyToolGates(listErr error) {
 		v.evidence(key, err)
 		return
 	}
-	crew := vfFind(crews, "slug", "demo-dispatch-approvals")
+	crew := vfFind(crews, "slug", "order-approvals")
 	agents, err := v.list("/api/v1/agents?limit=500", "agents")
 	if err != nil {
 		v.evidence(key, err)
 		return
 	}
-	agent := vfFind(agents, "slug", "dispatch-review-clerk")
+	agent := vfFind(agents, "slug", "order-review-clerk")
 	crewID, agentID := vfString(crew, "id"), vfString(agent, "id")
 	if !verifySafeID.MatchString(crewID) || !verifySafeID.MatchString(agentID) || vfString(agent, "crew_id") != crewID || vfString(crew, "workspace_id") != v.ws || vfString(agent, "workspace_id") != v.ws || vfString(crew, "description") != producerMarker || vfString(agent, "description") != producerMarker {
 		v.row(key, "MISSING")
