@@ -98,7 +98,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		return err
 	}
 	defer lock.Unlock()
-	actor, actorID, err := datasetOwnerSession(ctx, client)
+	actor, actorID, err := datasetOwnerSession(ctx, client, dir)
 	if err != nil {
 		return err
 	}
