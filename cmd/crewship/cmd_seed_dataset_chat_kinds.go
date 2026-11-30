@@ -52,6 +52,32 @@ func (r datasetStopRun) cancelled(id, chat, agent string) bool {
 	return id != "" && r.ID == id && r.Chat == chat && r.Agent == agent && r.Kind == "agent" && r.Status == "CANCELLED"
 }
 
+// A signed server can persist cancellation before delivering the socket receipt.
+func confirmDatasetStop(ctx context.Context, c *cli.Client, run datasetStopRun) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c = c.WithContext(ctx)
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var terminal datasetStopRun
+		if err := teamSeedJSON(c, "GET", "/api/v1/runs/"+url.PathEscape(run.ID), nil, &terminal); err != nil {
+			return errors.New("cannot verify original stop demonstration")
+		}
+		if terminal.cancelled(run.ID, run.Chat, run.Agent) {
+			return nil
+		}
+		if terminal.ID != run.ID || terminal.Chat != run.Chat || terminal.Agent != run.Agent || terminal.Kind != "agent" || terminal.Status != "RUNNING" {
+			return errors.New("original demonstration did not finish cancelled")
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("cancelled run absent from history")
+		case <-tick.C:
+		}
+	}
+}
+
 func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent, channel string) (datasetStepResult, error) {
 	chat := datasetChatID(c.GetWorkspaceID()+"/"+actor, agent, "interrupted-dispatch")
 	row := datasetStepResult{Step: "chat.interrupted", Status: "MISSING", ID: chat}
@@ -169,13 +195,11 @@ func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent
 			return row, errors.New("demonstration finished before cancellation")
 		}
 		request := uuid.NewString()
-		if ws.CancelOwnMessageWithID(chat, request) != nil || waitForRunEnd(ws, chat, request, 30*time.Second) != nil {
-			return row, errors.New("server did not confirm the stop request")
+		if ws.CancelOwnMessageWithID(chat, request) != nil {
+			return row, errors.New("cannot submit stop request")
 		}
-		var terminal datasetStopRun
-		err = teamSeedJSON(c, "GET", "/api/v1/runs/"+url.PathEscape(run.ID), nil, &terminal)
-		if err != nil || !terminal.cancelled(run.ID, chat, agent) {
-			return row, errors.New("cancelled run absent from history")
+		if err := confirmDatasetStop(ctx, c, run); err != nil {
+			return row, err
 		}
 		row.Status = "CREATED"
 		return row, nil

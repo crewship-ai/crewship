@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -102,5 +103,31 @@ func TestSeedDatasetLiveChatRetryAfterClaimRefused(t *testing.T) {
 	}
 	if requests != 2 {
 		t.Fatalf("claim requests = %d", requests)
+	}
+}
+
+func TestSeedDatasetLiveChatConfirmsStoredStop(t *testing.T) {
+	run := datasetStopRun{ID: "run", Chat: "chat", Agent: "agent", Kind: "agent", Status: "RUNNING"}
+	for _, replacement := range []bool{false, true} {
+		calls := 0
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/runs/run" || r.Method != "GET" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			row := run
+			calls++
+			if calls > 1 {
+				row.Status = "CANCELLED"
+				if replacement {
+					row.ID = "later"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(row)
+		}))
+		err := confirmDatasetStop(context.Background(), cli.NewClient(api.URL, "token", "cmwxcrixl0002a6d89fec"), run)
+		api.Close()
+		if (err != nil) != replacement || calls != 2 {
+			t.Fatalf("replacement=%v calls=%d err=%v", replacement, calls, err)
+		}
 	}
 }
