@@ -412,3 +412,31 @@ func TestSeedDatasetGatePreservesOperatorTurn(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 }
+
+func TestSeedDatasetRejectedCredentialMustBeRetired(t *testing.T) {
+	for _, status := range []string{"PENDING_APPROVAL", "ACTIVE", "REJECTED", "deleted"} {
+		t.Run(status, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/credentials/credential":
+					if status == "deleted" {
+						w.WriteHeader(404)
+						return
+					}
+					json.NewEncoder(w).Encode(map[string]string{"id": "credential", "type": "SECRET", "provider": "NONE", "status": status, "name": "demo-proposal"})
+				case "/api/v1/crews/crew/escalations":
+					fmt.Fprint(w, `[{"id":"esc","action":"reject","credential_id":"credential","type":"CREDENTIAL","reason":"demo-proposal"}]`)
+				default:
+					t.Error(r.URL.Path)
+					w.WriteHeader(500)
+				}
+			}))
+			defer srv.Close()
+			p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), crew: "crew"}
+			err := p.checkCredentialProposal(actionItem{State: "resolved", Source: "esc", Payload: map[string]any{"credential_id": "credential"}}, "demo-proposal")
+			if (err == nil) != (status == "REJECTED" || status == "deleted") {
+				t.Fatal(status, err)
+			}
+		})
+	}
+}

@@ -132,6 +132,9 @@ func (p inboxProducer) checkCredentialProposal(item actionItem, slug string) err
 		if meta["id"] != id || meta["name"] != slug || meta["type"] != "SECRET" || meta["provider"] != "NONE" {
 			return errors.New("unexpected demo vault metadata")
 		}
+		if item.State == "resolved" && meta["status"] != "REJECTED" {
+			return errors.New("resolved proposal still has a live credential")
+		}
 		if item.State != "resolved" && meta["status"] == "PENDING_APPROVAL" {
 			return nil
 		}
