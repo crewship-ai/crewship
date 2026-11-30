@@ -309,13 +309,13 @@ type datasetDocumentResult struct {
 	Agent      string `json:"agent_id"`
 	Owner      string `json:"on_behalf_of_user_id"`
 	Run        string `json:"run_id"`
-	Revision   int    `json:"revision"`
+	Revision   *int   `json:"revision"`
 	Type       string `json:"type"`
 	Submission string `json:"submission_id"`
 }
 
 func (r datasetDocumentResult) matchesSubmission(submission, actor, agent string) bool {
-	return submission != "" && r.Submission == submission && r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run != "" && r.Revision > 0
+	return submission != "" && r.Submission == submission && r.Type == "document" && r.Agent == agent && r.Owner == actor && r.PageID != "" && r.Slug != "" && r.Run != "" && r.Revision != nil && *r.Revision == 0
 }
 
 func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, out io.Writer, run func(datasetChatTurn) error, sources *datasetInboxSources) error {
