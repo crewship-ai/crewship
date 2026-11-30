@@ -84,7 +84,7 @@ func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string)
 	if copy == "history" && item.State != "resolved" {
 		switch kind {
 		case "credential_approval":
-			err = opsRequest(p.c, "PATCH", "/api/v1/escalations/"+url.PathEscape(item.Source)+"/resolve", map[string]string{"action": "reject", "resolution": "Disposable demo proposal reviewed and declined."}, nil)
+			err = opsRequest(p.c, "PATCH", "/api/v1/escalations/"+url.PathEscape(item.Source)+"/resolve", map[string]string{"action": "reject"}, nil)
 		case "skill_proposal":
 			err = opsRequest(p.c, "POST", "/api/v1/skills/proposed/approve", map[string]string{"crew_id": p.crew, "file_name": file}, nil)
 		case "artifact_creation_held":
