@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -205,12 +204,12 @@ func (v *datasetVerifier) inspect() {
 // Read an existing receipt bound to the same server and workspace. A verify
 // invocation must never create the seed directory, a lock or a recovery key.
 func (v *datasetVerifier) receipt(name string, out any) error {
-	home, e := os.UserHomeDir()
+	configDir, e := cli.DefaultConfigDir()
 	if e != nil {
 		return e
 	}
 	key := sha256.Sum256([]byte(v.server + "\x00" + v.ws))
-	path := filepath.Join(home, ".crewship", "dataset", fmt.Sprintf("%x", key[:16]), name)
+	path := filepath.Join(configDir, "dataset", fmt.Sprintf("%x", key[:16]), name)
 	f, e := openNoFollow(path)
 	if e != nil {
 		return e
