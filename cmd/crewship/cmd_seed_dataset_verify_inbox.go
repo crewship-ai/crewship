@@ -156,11 +156,17 @@ func (v *datasetVerifier) inbox() {
 			if vfString(r, "kind") != kind {
 				continue
 			}
-			observed = true
-			if id == "" {
-				continue
+			if kind != "tool_call" {
+				correlation := vfObject(vfObject(r, "payload"), "correlation")
+				if _, marked := correlation["demo_sample"]; !marked {
+					continue
+				}
+				observed = true
+				if vfString(correlation, "demo_sample") != id {
+					continue
+				}
 			}
-			if kind != "tool_call" && vfString(vfObject(vfObject(r, "payload"), "correlation"), "demo_sample") != id {
+			if id == "" {
 				continue
 			}
 			detail, readErr := v.object("/api/v1/approvals/" + url.PathEscape(id))

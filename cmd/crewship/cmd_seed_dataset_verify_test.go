@@ -327,6 +327,10 @@ func TestSeedVerifyDatasetAttestedPrerequisite(t *testing.T) {
 	for _, code := range []int{404, 405, 500} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" && r.URL.Path == "/api/v1/workspaces" {
+					_, _ = w.Write([]byte("[]"))
+					return
+				}
 				if r.Method != "GET" || r.URL.Path != "/api/v1/demo/scenarios" {
 					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
 				}
@@ -373,5 +377,40 @@ func TestSeedVerifyDatasetReadBlockingIsStillOpen(t *testing.T) {
 	report := strings.Join(strings.Fields(out.String()), " ")
 	if !strings.Contains(report, "inbox.run_needs_input OK 1 item") || !strings.Contains(report, "inbox.run_needs_input.history MISSING 0") || !strings.Contains(report, "inbox.history.read OK 1 item") {
 		t.Fatal(report)
+	}
+}
+
+func TestSeedVerifyDatasetAttestedCustomApprovals(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		correlation verifyObject
+		want        string
+	}{
+		{"ordinary", verifyObject{}, "PREREQ"}, {"wrong source", verifyObject{"demo_sample": "other"}, "MISSING"}, {"missing detail", verifyObject{"demo_sample": "a"}, "MISSING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Errorf("unexpected %s", r.Method)
+				}
+				switch r.URL.Path {
+				case "/api/v1/approvals":
+					_ = json.NewEncoder(w).Encode(verifyObject{"rows": []any{verifyObject{"id": "a", "kind": "custom", "status": "pending", "payload": verifyObject{"correlation": tc.correlation}}}})
+				case "/api/v1/inbox":
+					_ = json.NewEncoder(w).Encode(verifyObject{"rows": []any{}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws"), ws: "ws"}
+			v.inbox()
+			v.checkScenarioPrerequisite()
+			for _, row := range v.rows {
+				if (row.area == "inbox.gate.custom" || row.area == "inbox.history.custom") && row.status != tc.want {
+					t.Fatal(row)
+				}
+			}
+		})
 	}
 }
