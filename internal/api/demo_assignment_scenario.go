@@ -74,25 +74,37 @@ func (r *Router) demoInputRun(req *http.Request, key string) (string, bool, erro
 	if _, err = tx.ExecContext(ctx, `UPDATE missions SET owner_user_id=? WHERE id=? AND workspace_id=?`, owner, mission, ws); err != nil {
 		return "", false, err
 	}
-	origin, err := captureHumanIssueOrigin(ctx, tx, req, mission)
-	if err != nil || origin == "" {
-		return "", false, err
-	}
-	body := fmt.Sprintf("[@Sam](crewship:agent/%s) %s", agent, prompt)
-	stamp := tsformat.Format(time.Now())
-	if _, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'user',?,?,?,?,?)`, comment, mission, owner, body, stamp, stamp, origin); err != nil {
-		return "", false, err
-	}
-	if _, err = persistIssueActivityTx(ctx, tx, issueEvent{MissionID: mission, ActorType: "user", ActorID: owner, Action: actionCommented, Details: "Comment added"}); err != nil {
-		return "", false, err
-	}
-	if err = persistCommentMentionsTx(ctx, tx, mentionContext{WorkspaceID: ws, MissionID: mission, Identifier: ident, IssueTitle: title, IssueCrewID: crew, CommentID: comment, CommentBody: body, AuthorType: "user", AuthorID: owner, AuthorName: UserFromContext(ctx).Name}); err != nil {
+	if err := writeDemoMention(req, tx, mission, ident, title, crew, comment, agent, "Sam", prompt); err != nil {
 		return "", false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return "", false, err
 	}
-	return "", false, errDemoRunPending
+	return "", true, errDemoRunPending
+}
+
+func writeDemoMention(req *http.Request, tx *sql.Tx, mission, ident, title, crew, comment, agent, name, prompt string) error {
+	ctx := req.Context()
+	ws, owner := WorkspaceIDFromContext(ctx), UserFromContext(ctx).ID
+	origin, err := captureHumanIssueOrigin(ctx, tx, req, mission)
+	if err == nil && origin == "" {
+		return errors.New("missing human execution authority")
+	}
+	if err != nil {
+		return err
+	}
+	body := fmt.Sprintf("[@%s](crewship:agent/%s) %s", name, agent, prompt)
+	stamp := tsformat.Format(time.Now())
+	if _, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'user',?,?,?,?,?)`, comment, mission, owner, body, stamp, stamp, origin); err != nil {
+		return err
+	}
+	if _, err = persistIssueActivityTx(ctx, tx, issueEvent{MissionID: mission, ActorType: "user", ActorID: owner, Action: actionCommented, Details: "Comment added"}); err != nil {
+		return err
+	}
+	if err = persistCommentMentionsTx(ctx, tx, mentionContext{WorkspaceID: ws, MissionID: mission, Identifier: ident, IssueTitle: title, IssueCrewID: crew, CommentID: comment, CommentBody: body, AuthorType: "user", AuthorID: owner, AuthorName: UserFromContext(ctx).Name}); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (r *Router) demoInputReceipt(ctx context.Context, ws, mission, comment, agent, owner, key string) (string, bool, error) {

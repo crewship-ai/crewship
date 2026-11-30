@@ -9,6 +9,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
@@ -306,5 +307,48 @@ func TestDemoInputRunAdmission(t *testing.T) {
 	var sources int
 	if err := f.db.QueryRow(`SELECT count(*) FROM mission_comments c JOIN mission_comment_mentions d ON d.comment_id=c.id JOIN missions m ON m.id=c.mission_id WHERE c.author_id='boss' AND c.chat_origin_id IS NOT NULL AND m.owner_user_id=c.author_id AND m.delegate_agent_id='demo-sam' AND d.agent_id=m.delegate_agent_id AND d.workspace_id=?`, ws).Scan(&sources); err != nil || sources != 2 {
 		t.Fatalf("sources=%d err=%v", sources, err)
+	}
+}
+
+func TestDemoTaskReviewRequiresOriginalHandoff(t *testing.T) {
+	f := newInstanceFixture(t)
+	const ws = "ws-old"
+	var err error
+	f.r, err = NewRouter(f.db, "this-is-a-32-char-test-secret-pad", newTestLogger(), func(r *Router) { r.demoWorkspace = ws })
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.r.missionCallback = orchestrator.NewMissionEngine(f.db, nil, nil, newTestLogger())
+	f.r.issueMutationHandler.SetMentionDispatcher(&stubMentionDispatcher{})
+	seedCrewRow(t, f.db, "engineering", ws, "Engineering", "engineering")
+	seedAgentRow(t, f.db, "lead", ws, "engineering", "Alex", "alex", "LEAD")
+	seedChatRow(t, f.db, "mission", "lead", ws)
+	mustExec(t, f.db, `INSERT INTO missions(id,workspace_id,crew_id,lead_agent_id,trace_id,title,description,status) VALUES('mission',?,'engineering','lead','trace',?,?,'PLANNING')`, ws, demoBoardMission, demoBoardMarker)
+	mustExec(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,description,status,assigned_agent_id) VALUES('review','mission','Review dispatch evidence',?,'PENDING','lead')`, demoBoardMarker)
+	check := func(code int, status string) {
+		t.Helper()
+		resp := f.do(f.boss, "POST", demoScenarioPath+"?workspace_id="+ws, `{"key":"issue_task_review","version":1}`)
+		var body struct{ Status, ID string }
+		if resp.Code != code || json.Unmarshal(resp.Body.Bytes(), &body) != nil || body.Status != status || ((status == "EXISTING" || status == "CREATED") && body.ID != "review") {
+			t.Fatalf("%d %s", resp.Code, resp.Body.String())
+		}
+	}
+	check(200, "MISSING")
+	mustExec(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,description,status,depends_on) VALUES('publish','mission','Publish dispatch handoff',?,'BLOCKED','["review"]')`, demoBoardMarker)
+	check(202, "PENDING")
+	check(202, "PENDING")
+	var delivery string
+	if err := f.db.QueryRow(`SELECT id FROM mission_comment_mentions WHERE agent_id='lead' AND mission_id='mission'`).Scan(&delivery); err != nil {
+		t.Fatal(err)
+	}
+	assignment := stableMentionAssignmentID(delivery)
+	mustExec(t, f.db, `INSERT INTO assignments(id,workspace_id,mission_id,chat_id,assigned_by_id,assigned_to_id,created_by_user_id,task,status,outcome,result_summary) VALUES(?,?,'mission','mission','lead','lead','boss','review','COMPLETED','NEEDS_HUMAN','no structured handoff')`, assignment, ws)
+	check(200, "MISSING")
+	mustExec(t, f.db, `UPDATE assignments SET result_summary=? WHERE id=?`, "---HANDOFF---\nsummary: Missing signed receipt.\nconfidence: low\nartifacts: none\noutcome: NEEDS_HUMAN\n---END HANDOFF---", assignment)
+	check(200, "CREATED")
+	check(200, "EXISTING")
+	var blocked bool
+	if err := f.db.QueryRow(`SELECT status='BLOCKED' FROM mission_tasks WHERE id='publish'`).Scan(&blocked); err != nil || !blocked {
+		t.Fatal("dependent task was released", err)
 	}
 }

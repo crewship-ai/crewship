@@ -86,6 +86,8 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	switch input.Key {
 	case "run_needs_input", "keeper_access_request":
 		id, created, scenarioErr = r.demoInputRun(req, input.Key)
+	case "issue_task_review":
+		id, created, scenarioErr = r.demoTaskReview(req)
 	case "automation_enqueue_failed":
 		id, created, scenarioErr = r.demoAutomationFailure(inbox.WithInternalDelivery(ctx), UserFromContext(ctx).ID)
 	case "provider_login":
