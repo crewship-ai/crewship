@@ -195,7 +195,9 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 	}
 	step = "board.inbox-review"
 	visible := func(task boardRecord) bool {
-		return task.ID == review.ID && task.NeedsReview && task.Status != "COMPLETED" && task.Status != "SKIPPED"
+		// A NEEDS_HUMAN handoff waits for approval; a low-confidence one is
+		// also flagged for review. Either is the review the owner sees.
+		return task.ID == review.ID && (task.NeedsReview || task.Status == "AWAITING_APPROVAL") && task.Status != "COMPLETED" && task.Status != "SKIPPED"
 	}
 	status := "EXISTING"
 	if !visible(review) {

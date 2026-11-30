@@ -19,10 +19,11 @@ const (
 )
 
 // The mention reaches Alex inside the product's issue-mention instructions,
-// which ask for a reply on the issue. This mission has no issue, so the
-// prompt keeps Alex on this record and states what the handoff must carry:
-// a long rubric let Alex rate its own completed work instead of the claim.
-const demoReviewPrompt = "Review the packing list task in this mission. This mission has no issue; do not look for one. The courier has not supplied a signed pickup receipt and nothing independently confirms the pickup, so courier pickup cannot be confirmed. Ask the owner for the signed receipt. Use no tools and change no records. End your response with the normal ---HANDOFF--- block with confidence: low and outcome: NEEDS_HUMAN, ending with ---END HANDOFF---."
+// which quote the comment as untrusted material: it describes the evidence
+// and asks for the owner's input, and does not try to set Alex's
+// confidence. The review is the real NEEDS_HUMAN handoff, whatever
+// confidence Alex reports.
+const demoReviewPrompt = "Review the packing list task in this mission. The courier has not supplied a signed pickup receipt and nothing independently confirms the pickup, so courier pickup cannot be confirmed yet. Ask the owner for the signed receipt before the parcels are handed over, and end with the normal ---HANDOFF--- block."
 
 // Use the durable human mention to obtain a real assignment. Only apply its
 // persisted low-confidence handoff to the exact review task in that mission.
@@ -39,13 +40,12 @@ func (r *Router) demoTaskReview(req *http.Request) (string, bool, error) {
 	defer tx.Rollback()
 	var count int
 	var task, mission, crew, agent, linked, state, completion string
-	var needsReview bool
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(t.id,''),COALESCE(m.id,''),COALESCE(c.id,''),COALESCE(a.id,''),COALESCE(t.assignment_id,''),COALESCE(t.status,''),COALESCE(t.completion_assignment_id,''),COALESCE(t.needs_review,0)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(t.id,''),COALESCE(m.id,''),COALESCE(c.id,''),COALESCE(a.id,''),COALESCE(t.assignment_id,''),COALESCE(t.status,''),COALESCE(t.completion_assignment_id,'')
         FROM mission_tasks t JOIN missions m ON m.id=t.mission_id JOIN crews c ON c.id=m.crew_id AND c.workspace_id=m.workspace_id JOIN agents a ON a.id=t.assigned_agent_id AND a.id=m.lead_agent_id AND a.crew_id=c.id AND a.workspace_id=m.workspace_id
         WHERE m.workspace_id=? AND c.slug='engineering' AND c.deleted_at IS NULL AND a.slug='alex' AND a.agent_role='LEAD' AND a.deleted_at IS NULL AND a.status<>'PENDING_REVIEW'
         AND m.status IN ('PLANNING','IN_PROGRESS') AND (SELECT COUNT(*) FROM mission_tasks mt WHERE mt.mission_id=m.id)=2
         AND m.title=? AND m.description=? AND t.title=? AND t.description=?
-        AND EXISTS(SELECT 1 FROM mission_tasks d WHERE d.mission_id=m.id AND d.title=? AND d.description=? AND d.depends_on=json_array(t.id))`, ws, demoBoardMission, demoBoardMarker, demoBoardReview, demoBoardMarker, demoBoardPublish, demoBoardMarker).Scan(&count, &task, &mission, &crew, &agent, &linked, &state, &completion, &needsReview)
+        AND EXISTS(SELECT 1 FROM mission_tasks d WHERE d.mission_id=m.id AND d.title=? AND d.description=? AND d.depends_on=json_array(t.id))`, ws, demoBoardMission, demoBoardMarker, demoBoardReview, demoBoardMarker, demoBoardPublish, demoBoardMarker).Scan(&count, &task, &mission, &crew, &agent, &linked, &state, &completion)
 	if err != nil || count != 1 {
 		return "", false, err
 	}
@@ -79,7 +79,7 @@ func (r *Router) demoTaskReview(req *http.Request) (string, bool, error) {
 	}
 	assignment := stableMentionAssignmentID(delivery)
 	if completion == assignment && linked == assignment {
-		if needsReview && state == "AWAITING_APPROVAL" {
+		if state == "AWAITING_APPROVAL" {
 			return task, false, nil
 		}
 		return "", false, nil
@@ -96,7 +96,7 @@ func (r *Router) demoTaskReview(req *http.Request) (string, bool, error) {
 		return "", false, err
 	}
 	h := orchestrator.ParseHandoff(summary)
-	if status != "COMPLETED" || outcome != orchestrator.OutcomeNeedsHuman || !h.Parsed || h.Confidence != "low" {
+	if status != "COMPLETED" || outcome != orchestrator.OutcomeNeedsHuman || !h.Parsed {
 		return "", false, nil
 	}
 	if linked == "" {
@@ -115,7 +115,7 @@ func (r *Router) demoTaskReview(req *http.Request) (string, bool, error) {
 	if err := r.missionCallback.OnAssignmentCompleted(ctx, assignment, status, summary, ""); err != nil {
 		return "", false, err
 	}
-	err = r.db.QueryRowContext(ctx, `SELECT id FROM mission_tasks WHERE id=? AND mission_id=? AND status='AWAITING_APPROVAL' AND needs_review=1 AND completion_assignment_id=?`, task, mission, assignment).Scan(&task)
+	err = r.db.QueryRowContext(ctx, `SELECT id FROM mission_tasks WHERE id=? AND mission_id=? AND status='AWAITING_APPROVAL' AND completion_assignment_id=?`, task, mission, assignment).Scan(&task)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

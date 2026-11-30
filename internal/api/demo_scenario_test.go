@@ -366,11 +366,17 @@ func TestDemoTaskReviewRequiresOriginalHandoff(t *testing.T) {
 	assignment := stableMentionAssignmentID(delivery)
 	mustExec(t, f.db, `INSERT INTO assignments(id,workspace_id,mission_id,chat_id,assigned_by_id,assigned_to_id,created_by_user_id,task,status,outcome,result_summary) VALUES(?,?,'mission','mission','lead','lead','boss','review','COMPLETED','NEEDS_HUMAN','no structured handoff')`, assignment, ws)
 	check(200, "MISSING")
-	mustExec(t, f.db, `UPDATE assignments SET result_summary=? WHERE id=?`, "---HANDOFF---\nsummary: Missing signed receipt.\nconfidence: low\nartifacts: none\noutcome: NEEDS_HUMAN\n---END HANDOFF---", assignment)
+	mustExec(t, f.db, `UPDATE assignments SET result_summary=? WHERE id=?`, "---HANDOFF---\nsummary: Missing signed receipt.\nconfidence: medium\nartifacts: none\noutcome: NEEDS_HUMAN\n---END HANDOFF---", assignment)
 	// The finished mention already posted its result comment on the mission.
 	mustExec(t, f.db, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES(?,'mission','agent','lead','**Lead needs your input.**','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z')`, "assignment-comment:"+assignment)
 	check(200, "CREATED")
 	check(200, "EXISTING")
+	// A medium-confidence NEEDS_HUMAN handoff waits for the owner's approval
+	// without the low-confidence review flag.
+	var waiting, flagged bool
+	if err := f.db.QueryRow(`SELECT status='AWAITING_APPROVAL',needs_review FROM mission_tasks WHERE completion_assignment_id=?`, assignment).Scan(&waiting, &flagged); err != nil || !waiting || flagged {
+		t.Fatal("review task state", waiting, flagged, err)
+	}
 	var blocked bool
 	if err := f.db.QueryRow(`SELECT status='BLOCKED' FROM mission_tasks WHERE id='publish'`).Scan(&blocked); err != nil || !blocked {
 		t.Fatal("dependent task was released", err)
