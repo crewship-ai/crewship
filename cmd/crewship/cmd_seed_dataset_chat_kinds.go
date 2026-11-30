@@ -18,18 +18,17 @@ const datasetStopPrompt = "Připrav pracovní přehled expedice ve třech krocí
 // The channel's normal message producer atomically returns 201 for the
 // first send and 200 for a replay of the same actor/client_id pair. Only
 // the creator may submit a paid turn, even from different machines.
-func claimDatasetStop(c *cli.Client, channel, actor, chat string) (bool, error) {
+func claimDatasetTurn(c *cli.Client, channel, actor, key, notice string) (bool, error) {
 	if channel == "" || actor == "" {
 		return false, errors.New("missing demo channel or actor")
 	}
-	key := "demo-stop-" + chat
-	resp, err := c.Post("/api/v1/conversations/"+url.PathEscape(channel)+"/messages", map[string]string{"client_id": key, "content": "Na ukázkové expedici předvedu zastavení rozpracované odpovědi agenta."})
+	resp, err := c.Post("/api/v1/conversations/"+url.PathEscape(channel)+"/messages", map[string]string{"client_id": key, "content": notice})
 	if err != nil {
-		return false, errors.New("stop demonstration claim unconfirmed")
+		return false, errors.New("demo turn claim unconfirmed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return false, errors.New("stop demonstration claim refused")
+		return false, errors.New("demo turn claim refused")
 	}
 	var msg struct {
 		ID     string
@@ -38,7 +37,7 @@ func claimDatasetStop(c *cli.Client, channel, actor, chat string) (bool, error) 
 		Author string `json:"author_user_id" yaml:"author_user_id"`
 	}
 	if cli.ReadJSON(resp, &msg) != nil || msg.ID == "" || msg.Client != key || msg.Room != channel || msg.Author != actor {
-		return false, errors.New("invalid stop demonstration claim")
+		return false, errors.New("invalid demo turn claim")
 	}
 	return resp.StatusCode == http.StatusCreated, nil
 }
@@ -129,7 +128,7 @@ func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent
 	if ws.Subscribe("session:"+chat) != nil {
 		return row, errors.New("cannot subscribe to stop demonstration")
 	}
-	first, err := claimDatasetStop(c, channel, actor, chat)
+	first, err := claimDatasetTurn(c, channel, actor, "demo-stop-"+chat, "Na ukázkové expedici předvedu zastavení rozpracované odpovědi agenta.")
 	if err != nil {
 		return row, err
 	}

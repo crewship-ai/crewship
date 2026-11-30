@@ -98,7 +98,7 @@ func reserveDatasetTurn(path string) (bool, error) {
 	return true, f.Close()
 }
 
-func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn datasetChatTurn) (datasetStepResult, error) {
+func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel string, turn datasetChatTurn) (datasetStepResult, error) {
 	id := datasetChatID(client.GetWorkspaceID()+"/"+turn.actor, turn.agent, turn.scenario)
 	result := datasetStepResult{Step: "chat/" + turn.scenario + "/" + turn.turn, Status: "FAILED", ID: id}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -143,6 +143,16 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 		claimed, err := reserveDatasetTurn(filepath.Join(dir, id+"-"+turn.turn+".submitted"))
 		if err != nil {
 			return result, errors.New("cannot persist scenario submission")
+		}
+		if claimed {
+			// The private marker also protects submissions made by older CLIs.
+			// The server claim handles independent hosts and state directories.
+			key := "demo-turn-" + id + "-" + turn.turn
+			notice := fmt.Sprintf("Zahajuji ukázku %s (%s).", turn.scenario, turn.turn)
+			claimed, err = claimDatasetTurn(client, channel, turn.actor, key, notice)
+			if err != nil {
+				return result, err
+			}
 		}
 		if claimed {
 			created = true
@@ -217,7 +227,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 	}
 	run := func(t datasetChatTurn) error {
 		t.actor = actorID
-		result, err := seedDatasetTurn(ctx, client, dir, t)
+		result, err := seedDatasetTurn(ctx, client, dir, sources.ConversationID, t)
 		fmt.Fprintf(out, "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
 	}

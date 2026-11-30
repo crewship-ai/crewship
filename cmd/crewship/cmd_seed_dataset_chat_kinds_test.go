@@ -36,7 +36,7 @@ func TestSeedDatasetLiveChatStopClaim(t *testing.T) {
 	results := make(chan bool, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			first, err := claimDatasetStop(cli.NewClient(api.URL, "token", "cmwxcrixl0002a6d89fec"), "room", "owner", "chat")
+			first, err := claimDatasetTurn(cli.NewClient(api.URL, "token", "cmwxcrixl0002a6d89fec"), "room", "owner", "demo-stop-chat", "test notice")
 			if err != nil {
 				t.Error(err)
 			}
