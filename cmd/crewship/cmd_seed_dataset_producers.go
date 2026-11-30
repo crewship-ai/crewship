@@ -62,10 +62,10 @@ func (p inboxProducer) cards(kind string) ([]producerCard, error) {
 	}
 }
 
-func (p inboxProducer) routine(slug, kind string) (string, error) {
+func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 	var def map[string]any
 	if err := json.Unmarshal([]byte(seeddata.OpsReceiptDefinition), &def); err != nil {
-		return "", err
+		return "", "", err
 	}
 	def["name"] = slug
 	body := map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
@@ -85,14 +85,15 @@ func (p inboxProducer) routine(slug, kind string) (string, error) {
 	var expected any
 	raw, err := json.Marshal(def)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err = json.Unmarshal(raw, &expected); err != nil {
-		return "", err
+		return "", "", err
 	}
 	path := p.root + "/pipelines/" + slug
 	var routine struct {
 		ID, Description, Status string
+		Hash                    string `json:"definition_hash"`
 		Crew                    string `json:"author_crew_id"`
 		Definition              any
 	}
@@ -102,12 +103,16 @@ func (p inboxProducer) routine(slug, kind string) (string, error) {
 		}
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if routine.ID == "" || routine.Crew != p.crew || routine.Status != "active" || routine.Description != producerMarker || !reflect.DeepEqual(expected, routine.Definition) {
-		return "", errors.New("inbox routine differs from catalog")
+		return "", "", errors.New("inbox routine differs from catalog")
 	}
-	return routine.ID, nil
+	digest, err := hex.DecodeString(routine.Hash)
+	if err != nil || len(digest) != sha256.Size {
+		return "", "", errors.New("invalid catalog definition hash")
+	}
+	return routine.ID, routine.Hash, nil
 }
 
 func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline string) (string, error) {
@@ -197,7 +202,7 @@ func (p inboxProducer) webhookFailures(ctx context.Context, slug, pipeline strin
 
 // The journal survives lost client state. Reserve the one paid attempt
 // locally before submission as well, to cover an ambiguous HTTP failure.
-func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline string) (string, error) {
+func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash string) (string, error) {
 	path := p.root + "/pipelines/" + slug
 	var history []struct {
 		Run      string `json:"run_id"`
@@ -230,7 +235,7 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline string) (str
 		var receipt struct {
 			Run string `json:"run_id"`
 		}
-		if err = opsRequest(client, "POST", path+"/run", map[string]any{"inputs": map[string]any{}}, &receipt); err != nil {
+		if err = opsRequest(client, "POST", path+"/run", map[string]any{"inputs": map[string]any{}, "expected_definition_hash": hash}, &receipt); err != nil {
 			return "", err
 		}
 		run = receipt.Run
@@ -242,6 +247,8 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline string) (str
 		var r struct {
 			ID, Status, Outcome string
 			Pipeline            string `json:"pipeline_id"`
+			Hash                string `json:"definition_hash"`
+			Key                 string `json:"idempotency_key"`
 		}
 		if err := opsRequest(p.c, "GET", p.root+"/pipeline-runs/"+url.PathEscape(run), nil, &r); err != nil {
 			return "", err
@@ -251,6 +258,9 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline string) (str
 		}
 		switch strings.ToLower(r.Status) {
 		case "completed":
+			if r.Hash != hash || r.Key != "full-demo-human-review-v1" {
+				return "", errors.New("human review run definition or submission key mismatch")
+			}
 			if r.Outcome != "NEEDS_HUMAN" {
 				return "", errors.New("review run did not request human input")
 			}
@@ -274,7 +284,7 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 	if err != nil {
 		return result, err
 	}
-	pipeline, err := p.routine(slug, kind)
+	pipeline, hash, err := p.routine(slug, kind)
 	if err != nil {
 		return result, err
 	}
@@ -286,7 +296,7 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 		}
 	}
 	if kind == "run_needs_human" {
-		source, err = p.humanRun(ctx, slug, pipeline)
+		source, err = p.humanRun(ctx, slug, pipeline, hash)
 		if err != nil {
 			return result, err
 		}

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -72,6 +74,41 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 			}
 		}
 	})
+	t.Run("changed routine cannot start or supply evidence", func(t *testing.T) {
+		expected := strings.Repeat("a", 64)
+		hasHistory := false
+		starts := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "POST":
+				var b struct {
+					Hash string `json:"expected_definition_hash"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Hash != expected {
+					starts++
+					t.Error("missing definition pin")
+				}
+				w.WriteHeader(409)
+			case strings.HasSuffix(r.URL.Path, "/runs"):
+				if hasHistory {
+					fmt.Fprint(w, `[{"run_id":"other","pipeline_id":"pipe"}]`)
+				} else {
+					fmt.Fprint(w, "[]")
+				}
+			default:
+				fmt.Fprint(w, `{"id":"other","pipeline_id":"pipe","status":"completed","outcome":"NEEDS_HUMAN","idempotency_key":"full-demo-human-review-v1","definition_hash":"other"}`)
+			}
+		}))
+		defer srv.Close()
+		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), dir: t.TempDir()}
+		if _, err := p.humanRun(context.Background(), "demo", "pipe", expected); err != opsHTTPError(409) {
+			t.Fatal(err)
+		}
+		hasHistory = true
+		if _, err := p.humanRun(context.Background(), "demo", "pipe", expected); err == nil || starts != 0 {
+			t.Fatal(err, starts)
+		}
+	})
 	t.Run("ambiguous paid submission cannot be repeated", func(t *testing.T) {
 		calls := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +122,7 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 		defer srv.Close()
 		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), dir: t.TempDir()}
 		for i := 0; i < 2; i++ {
-			if _, err := p.humanRun(context.Background(), "demo", "pipe"); err == nil {
+			if _, err := p.humanRun(context.Background(), "demo", "pipe", strings.Repeat("a", 64)); err == nil {
 				t.Fatal("expected failure")
 			}
 		}
