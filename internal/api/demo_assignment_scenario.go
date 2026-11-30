@@ -108,12 +108,12 @@ func writeDemoMention(req *http.Request, tx *sql.Tx, mission, ident, title, crew
 }
 
 func (r *Router) demoInputReceipt(ctx context.Context, ws, mission, comment, agent, owner, key string) (string, bool, error) {
-	var delivery, state string
-	err := r.db.QueryRowContext(ctx, `SELECT id,state FROM mission_comment_mentions WHERE workspace_id=? AND mission_id=? AND comment_id=? AND agent_id=?`, ws, mission, comment, agent).Scan(&delivery, &state)
+	var delivery, deliveryState string
+	err := r.db.QueryRowContext(ctx, `SELECT id,state FROM mission_comment_mentions WHERE workspace_id=? AND mission_id=? AND comment_id=? AND agent_id=?`, ws, mission, comment, agent).Scan(&delivery, &deliveryState)
 	if err != nil {
 		return "", false, err
 	}
-	if state == "failed" || state == "superseded" {
+	if deliveryState == "failed" || deliveryState == "superseded" {
 		return "", false, nil
 	}
 	assignment := stableMentionAssignmentID(delivery)
