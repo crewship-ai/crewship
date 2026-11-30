@@ -55,7 +55,7 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
-		p := inboxProducer{c: cli.NewClient(srv.URL, "test", "ws"), root: "/ws", ws: "ws", dir: t.TempDir()}
+		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), root: "/ws", ws: "ws", dir: t.TempDir()}
 		if _, err := p.webhookFailures(context.Background(), "example", "pipe"); err == nil || count != 1 {
 			t.Fatal(err, count)
 		}
@@ -83,7 +83,7 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 			w.WriteHeader(503)
 		}))
 		defer srv.Close()
-		p := inboxProducer{c: cli.NewClient(srv.URL, "test", "ws"), dir: t.TempDir()}
+		p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), dir: t.TempDir()}
 		for i := 0; i < 2; i++ {
 			if _, err := p.humanRun(context.Background(), "demo", "pipe"); err == nil {
 				t.Fatal("expected failure")
