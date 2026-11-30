@@ -555,6 +555,8 @@ func TestSeedVerifyDatasetGateExpiry(t *testing.T) {
 	}{
 		{"expired", "expired", "timeout", time.Hour, false, false, "POLICY"},
 		{"before sweep", "expired", "pending", time.Hour, false, false, "POLICY"},
+		{"wrong decision deadline", "expired", "timeout", time.Hour, false, false, "MISSING"},
+		{"missing decision deadline", "expired", "timeout", time.Hour, false, false, "MISSING"},
 		{"different deadline", "expired", "timeout", 30 * time.Minute, false, false, "MISSING"},
 		{"wrong anchor", "expired", "timeout", time.Hour, true, false, "MISSING"},
 		{"manual denial", "rejected", "denied", time.Hour, false, false, "MISSING"},
@@ -586,7 +588,14 @@ func TestSeedVerifyDatasetGateExpiry(t *testing.T) {
 					if tc.wrongAnchor {
 						trigger = "other"
 					}
-					data = verifyObject{"snapshot_complete": true, "refs": []verifyObject{{"anchor": verifyObject{"run_id": id, "trigger_message_id": trigger}, "decision": verifyObject{"status": state, "source": verifyObject{"type": "run_approval", "id": id, "version": "v"}}}}}
+					expiry := created.Add(tc.ttl).Format(time.RFC3339Nano)
+					if tc.name == "wrong decision deadline" {
+						expiry = created.Format(time.RFC3339Nano)
+					}
+					if tc.name == "missing decision deadline" {
+						expiry = ""
+					}
+					data = verifyObject{"snapshot_complete": true, "refs": []verifyObject{{"anchor": verifyObject{"run_id": id, "trigger_message_id": trigger}, "decision": verifyObject{"expires_at": expiry, "status": state, "source": verifyObject{"type": "run_approval", "id": id, "version": "v"}}}}}
 				case strings.HasSuffix(r.URL.Path, "/messages"):
 					data = verifyObject{"messages": []verifyObject{{"id": "prompt", "role": "user", "content": gatePrompt}}}
 				case strings.Contains(r.URL.Path, "/runs/"):

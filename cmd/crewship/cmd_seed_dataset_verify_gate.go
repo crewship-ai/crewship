@@ -141,10 +141,12 @@ func (v *datasetVerifier) gateDisposition(crew, agent, chat string, now time.Tim
 	status := vfString(approval, "status")
 	created, e1 := time.Parse(time.RFC3339Nano, vfString(approval, "created_at"))
 	deadline, e2 := time.Parse(time.RFC3339Nano, vfString(approval, "timeout_at"))
+	expires, e3 := time.Parse(time.RFC3339Nano, vfString(decision, "expires_at"))
+	defaultDeadline := e1 == nil && e2 == nil && e3 == nil && deadline.Equal(expires) && deadline.Sub(created) == time.Hour
 	switch {
-	case state == "pending" && status == "pending" && e2 == nil && now.Before(deadline):
+	case state == "pending" && status == "pending" && defaultDeadline && now.Before(deadline):
 	case state == "rejected" && status == "denied":
-	case state == "expired" && (status == "timeout" || status == "pending") && e1 == nil && e2 == nil && deadline.Sub(created) == time.Hour && !now.Before(deadline):
+	case state == "expired" && (status == "timeout" || status == "pending") && defaultDeadline && !now.Before(deadline):
 	default:
 		return "", "", nil
 	}
