@@ -135,6 +135,8 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	def := map[string]any{"name": slug, "dsl_version": "1.0", "steps": []any{step}}
 	body := map[string]any{"slug": slug, "name": slug, "description": producerMarker, "author_crew_id": p.crew, "skip_test_gate": true, "definition": def}
 	switch kind {
+	case "skill_proposal", "artifact_creation_held", "autonomy_hold":
+		return p.agentAction(ctx, kind, copy, slug)
 	case "hire":
 		return p.hireExample(copy)
 	case "routine_proposal":
@@ -273,7 +275,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datasetStepResult, error) {
 	var rows []datasetStepResult
 	var errs []error
-	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire"} {
+	for _, kind := range []string{"routine_proposal", "routine_update", "question", "link", "credential_request", "hire", "skill_proposal", "artifact_creation_held", "autonomy_hold"} {
 		for _, copy := range []string{"history", "open"} {
 			window, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			r, err := p.actionExample(window, kind, copy)
