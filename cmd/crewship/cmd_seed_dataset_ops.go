@@ -606,32 +606,76 @@ type opsShare struct {
 }
 
 type dispatchTranscript struct {
-	Messages []struct{ Role, Content string }
-}
-
-func (t dispatchTranscript) safeComplete() (bool, error) {
-	var user, assistant int
-	for _, m := range t.Messages {
-		switch m.Role {
-		case "user":
-			user++
-			if m.Content != seeddata.DispatchPrompt {
-				return false, errors.New("unexpected user text in dedicated chat")
-			}
-		case "assistant":
-			if strings.TrimSpace(m.Content) == "" {
-				continue
-			}
-			assistant++
-			if strings.TrimSpace(m.Content) != seeddata.DispatchReply {
-				return false, errors.New("reply differs from shareable demo text")
-			}
+	Messages []struct {
+		Role, Content string
+		Parts         []struct {
+			Type, Content string
+			ToolID        string `json:"tool_id"`
 		}
 	}
-	if user > 1 || assistant > 1 {
-		return false, errors.New("dedicated chat contains extra turns")
+}
+
+var errDispatchTurnFailed = errors.New("dedicated chat ended with an agent error")
+
+// Return the text visible through a share. The public endpoint omits tools
+// and omits assistant messages whose projected text is empty.
+func (t dispatchTranscript) check() (complete bool, publicText []string, err error) {
+	var users, replies int
+	for _, m := range t.Messages {
+		content := m.Content
+		pending := map[string]bool{}
+		finished := false
+		if len(m.Parts) > 0 {
+			var text strings.Builder
+			for _, part := range m.Parts {
+				switch part.Type {
+				case "error":
+					return false, nil, errDispatchTurnFailed
+				case "text":
+					text.WriteString(part.Content)
+				case "tool_call":
+					if part.ToolID == "" || pending[part.ToolID] {
+						return false, nil, errors.New("ambiguous tool call in dedicated chat")
+					}
+					pending[part.ToolID] = true
+				case "tool_result":
+					if !pending[part.ToolID] {
+						return false, nil, errors.New("unmatched tool result in dedicated chat")
+					}
+					delete(pending, part.ToolID)
+					finished = true
+				}
+			}
+			content = text.String()
+		}
+		switch m.Role {
+		case "user":
+			users++
+			if users != 1 || replies != 0 || content != seeddata.DispatchPrompt {
+				return false, nil, errors.New("unexpected user turn in dedicated chat")
+			}
+		case "assistant":
+			if len(pending) > 0 {
+				return false, nil, nil
+			}
+			if content == "" && !finished {
+				continue
+			}
+			if users != 1 || replies != 0 {
+				return false, nil, errors.New("unexpected assistant turn in dedicated chat")
+			}
+			replies++
+			if content != "" && strings.TrimSpace(content) != seeddata.DispatchReply {
+				return false, nil, errors.New("reply differs from shareable demo text")
+			}
+		default:
+			continue
+		}
+		if content != "" {
+			publicText = append(publicText, m.Role+"\n"+content)
+		}
 	}
-	return user == 1 && assistant == 1, nil
+	return users == 1 && replies == 1, publicText, nil
 }
 
 func (d opsDataset) share() (string, string, error) {
@@ -653,7 +697,10 @@ func (d opsDataset) share() (string, string, error) {
 	if e = read(); e != nil {
 		return "", "", e
 	}
-	complete, e := transcript.safeComplete()
+	complete, expectedText, e := transcript.check()
+	if errors.Is(e, errDispatchTurnFailed) {
+		return "MISSING", "", e
+	}
 	if e != nil {
 		return "", "", e
 	}
@@ -685,7 +732,10 @@ func (d opsDataset) share() (string, string, error) {
 			if e = read(); e != nil {
 				return "", "", e
 			}
-			complete, e = transcript.safeComplete()
+			complete, expectedText, e = transcript.check()
+			if errors.Is(e, errDispatchTurnFailed) {
+				return "MISSING", "", e
+			}
 			if e != nil {
 				return "", "", e
 			}
@@ -705,8 +755,14 @@ func (d opsDataset) share() (string, string, error) {
 		if e := opsRequest(public, "GET", "/api/v1/shared-chats/"+url.PathEscape(grant.Grant.ID)+"/messages", nil, &t); e != nil {
 			return e
 		}
-		ok, e := t.safeComplete()
-		if e != nil || !ok {
+		var visible []string
+		for _, m := range t.Messages {
+			if len(m.Parts) != 0 {
+				return errors.New("unexpected structured parts in public transcript")
+			}
+			visible = append(visible, m.Role+"\n"+m.Content)
+		}
+		if !reflect.DeepEqual(expectedText, visible) {
 			return errors.New("shared text verification failed")
 		}
 		return nil

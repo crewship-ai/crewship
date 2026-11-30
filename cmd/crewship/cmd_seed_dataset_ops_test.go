@@ -17,6 +17,26 @@ import (
 )
 
 func TestSeedDatasetOperations(t *testing.T) {
+	t.Run("tool-only response", func(t *testing.T) {
+		for _, tc := range []struct {
+			parts            string
+			complete, failed bool
+		}{
+			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a"}]`, true, false},
+			{`[{"type":"tool_call","tool_id":"a"}]`, false, false},
+			{`[{"type":"tool_call","tool_id":"a"},{"type":"tool_result","tool_id":"a"},{"type":"error"}]`, false, true},
+		} {
+			var transcript dispatchTranscript
+			raw := fmt.Sprintf(`{"messages":[{"role":"user","content":%q},{"role":"assistant","parts":%s}]}`, seeddata.DispatchPrompt, tc.parts)
+			if err := json.Unmarshal([]byte(raw), &transcript); err != nil {
+				t.Fatal(err)
+			}
+			ok, text, err := transcript.check()
+			if ok != tc.complete || (err == errDispatchTurnFailed) != tc.failed || (ok && (len(text) != 1 || text[0] != "user\n"+seeddata.DispatchPrompt)) {
+				t.Fatal(ok, text, err)
+			}
+		}
+	})
 	t.Run("notification", testDatasetNotification)
 	dir := t.TempDir()
 	grants := map[string]string{}
