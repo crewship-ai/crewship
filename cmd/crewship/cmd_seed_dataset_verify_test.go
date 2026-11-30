@@ -749,6 +749,27 @@ func TestVerifyInboxProducerPrerequisites(t *testing.T) {
 			if len(want) != 0 {
 				t.Fatalf("missing rows %v", want)
 			}
+			// Without a resolved history card the history copy is held to the
+			// seed's criterion: MISSING after a verified open card, otherwise
+			// the open card's own status.
+			for _, main := range []struct{ area, status string }{{"inbox.hire", tc.hire}, {"inbox.issue_ready", tc.issue}} {
+				wantHistory := main.status
+				if wantHistory == "OK" {
+					wantHistory = "MISSING"
+				}
+				found := false
+				for _, row := range v.rows {
+					if row.area == main.area+".history" {
+						found = true
+						if row.status != wantHistory {
+							t.Errorf("%s.history = %s, want %s", main.area, row.status, wantHistory)
+						}
+					}
+				}
+				if !found {
+					t.Errorf("%s.history row missing", main.area)
+				}
+			}
 		})
 	}
 }

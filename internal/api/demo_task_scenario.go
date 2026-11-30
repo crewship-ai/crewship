@@ -19,11 +19,12 @@ const (
 )
 
 // The mention reaches Alex inside the product's issue-mention instructions,
-// which quote the comment as untrusted material: it describes the evidence
-// and asks for the owner's input, and does not try to set Alex's
+// which quote the comment as untrusted material. It describes the evidence
+// and asks for the owner's decision with outcome NEEDS_HUMAN, the same form
+// as the dispatch receipt mention; it does not try to set Alex's
 // confidence. The review is the real NEEDS_HUMAN handoff, whatever
 // confidence Alex reports.
-const demoReviewPrompt = "Review the packing list task in this mission. The courier has not supplied a signed pickup receipt and nothing independently confirms the pickup, so courier pickup cannot be confirmed yet. Ask the owner for the signed receipt before the parcels are handed over, and end with the normal ---HANDOFF--- block."
+const demoReviewPrompt = "Review the packing list task in this mission. The courier has not supplied a signed pickup receipt and nothing independently confirms the pickup, so courier pickup cannot be confirmed yet. Ask the owner for the signed receipt before the parcels are handed over. End your response with the normal HANDOFF block and outcome NEEDS_HUMAN. Use no tools and change no records."
 
 // Use the durable human mention to obtain a real assignment. Only apply its
 // persisted low-confidence handoff to the exact review task in that mission.

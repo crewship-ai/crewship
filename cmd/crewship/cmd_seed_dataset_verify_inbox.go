@@ -160,8 +160,18 @@ func (v *datasetVerifier) inbox() {
 		}
 		if k.key == "hire" || k.key == "issue_ready" {
 			v.producerCardEvidence(key, rowErr, observed, ids)
-			if len(history) > 0 {
+			// The seed produces a resolved history copy next to the open one
+			// and reports each; verify holds both to the same criterion.
+			main := v.rows[len(v.rows)-1]
+			switch {
+			case len(history) > 0:
 				v.evidence(key+".history", nil, history...)
+			case main.status == "OK":
+				v.row(key+".history", "MISSING")
+				v.rows[len(v.rows)-1].detail = "no resolved history card"
+			default:
+				v.row(key+".history", main.status)
+				v.rows[len(v.rows)-1].detail = main.detail
 			}
 			continue
 		}
