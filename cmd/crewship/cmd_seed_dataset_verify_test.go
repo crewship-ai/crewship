@@ -34,24 +34,24 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 		case "/api/v1/memory/export":
 			data = verifyObject{"documents": []any{verifyObject{"path": "daily/2026-10-01.md", "body": "Jantar47"}, verifyObject{"path": "notes/2026-10-02.md", "body": "another record"}}}
 		case "/api/v1/inbox":
-			row := verifyObject{"id": "active", "workspace_id": "ws", "source_id": "s", "state": "unread", "kind": "schedule_missed", "payload": verifyObject{"schedule_id": "s"}}
+			row := verifyObject{"id": "ibx_s:2026-11-30T00:01:00Z", "workspace_id": "ws", "source_id": "s:2026-11-30T00:01:00Z", "state": "unread", "kind": "schedule_missed", "payload": verifyObject{"schedule_id": "s", "missed_count": 2, "catchup_policy": "skip"}}
 			if r.URL.Query().Get("state") != "all" {
 				t.Errorf("verify omitted history")
 			}
 			if r.URL.Query().Get("cursor") == "" {
 				data = verifyObject{"rows": []any{row}, "has_more": true, "next_cursor": "next"}
 			} else {
-				row["id"] = "archived"
+				row["id"] = "ibx_h:2026-11-29T00:01:00Z"
 				row["state"] = "resolved"
 				data = verifyObject{"rows": []any{row}}
 			}
-		case "/api/v1/inbox/active", "/api/v1/inbox/archived":
+		case "/api/v1/inbox/ibx_s:2026-11-30T00:01:00Z", "/api/v1/inbox/ibx_h:2026-11-29T00:01:00Z":
 			id := strings.TrimPrefix(r.URL.Path, "/api/v1/inbox/")
 			state := "unread"
-			if id == "archived" {
+			if id == "ibx_h:2026-11-29T00:01:00Z" {
 				state = "resolved"
 			}
-			data = verifyObject{"id": id, "workspace_id": "ws", "kind": "schedule_missed", "source_id": "s", "state": state, "payload": verifyObject{"schedule_id": "s"}}
+			data = verifyObject{"id": id, "workspace_id": "ws", "kind": "schedule_missed", "source_id": "s:2026-11-30T00:01:00Z", "state": state, "payload": verifyObject{"schedule_id": "s", "missed_count": 2, "catchup_policy": "skip"}}
 		case "/api/v1/workspaces/ws/pipeline-schedules":
 			data = []any{verifyObject{"id": "s"}}
 		case "/api/v1/approvals":
@@ -73,12 +73,12 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 	var previous string
 	for i := 0; i < 2; i++ {
 		var out bytes.Buffer
-		e := verifyFullDataset(cli.NewClient(server.URL, "x", "ws"), &out)
+		e := verifyFullDataset(cli.NewClient(server.URL, "x", "ws"), &out, false)
 		if e == nil {
 			t.Fatal("missing rows must fail")
 		}
 		text := out.String()
-		for _, want := range []string{"memory.record OK 1 " + verifyMemoryID("crew", "daily/2026-10-01.md"), "memory.entries OK 2", "users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 active", "inbox.history.resolved OK 1 archived", "chat.reply POLICY 0", "showcase.obchodni-nabidka PREREQ 0", "inbox.dm SKIP 0"} {
+		for _, want := range []string{"memory.record OK 1 " + verifyMemoryID("crew", "daily/2026-10-01.md"), "memory.entries OK 2", "users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 ibx_s:2026-11-30T00:01:00Z", "inbox.history.resolved OK 1 ibx_h:2026-11-29T00:01:00Z", "chat.reply POLICY 0", "showcase.obchodni-nabidka PREREQ 0", "inbox.dm SKIP 0"} {
 			if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
 				t.Errorf("missing %q", want)
 			}
@@ -318,6 +318,33 @@ func TestSeedVerifyDatasetResolvedSkill(t *testing.T) {
 			ok, e := v.inboxSource(verifyInboxKind{key: "skill_proposal"}, card)
 			if e != nil || ok != tc.ok {
 				t.Fatalf("%t %v", ok, e)
+			}
+		})
+	}
+}
+
+func TestSeedVerifyDatasetAttestedPrerequisite(t *testing.T) {
+	for _, code := range []int{404, 405, 500} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/api/v1/demo/scenarios" {
+					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(code)
+			}))
+			defer server.Close()
+			v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws")}
+			v.row("inbox.missed_schedule", "OK", "ibx_s:2026-11-30T00:01:00Z")
+			v.row("inbox.gate.custom", "MISSING")
+			v.row("inbox.question", "MISSING")
+			v.row("inbox.digest", "FAILED")
+			v.checkScenarioPrerequisite()
+			want := "MISSING"
+			if code == 404 {
+				want = "PREREQ"
+			}
+			if v.rows[0].status != "OK" || v.rows[1].status != want || v.rows[2].status != "MISSING" || v.rows[3].status != "FAILED" || (len(v.rows) == 5) != (code == 500) {
+				t.Fatal(v.rows)
 			}
 		})
 	}

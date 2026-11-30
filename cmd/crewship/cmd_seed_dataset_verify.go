@@ -115,7 +115,7 @@ func vfFind(rows []verifyObject, k, s string) verifyObject {
 	return nil
 }
 
-var verifySafeID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+var verifySafeID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
 
 func (v *datasetVerifier) row(area, status string, ids ...string) {
 	seen := map[string]bool{}
@@ -144,9 +144,12 @@ func (v *datasetVerifier) evidence(area string, err error, ids ...string) {
 	}
 	v.row(area, status, ids...)
 }
-func verifyFullDataset(client *cli.Client, out io.Writer) error {
+func verifyFullDataset(client *cli.Client, out io.Writer, attested bool) error {
 	v := datasetVerifier{reader: client, ws: client.GetWorkspaceID(), server: client.BaseURL}
 	v.inspect()
+	if attested && v.actor != "" {
+		v.checkScenarioPrerequisite()
+	}
 	return v.print(out)
 }
 func (v *datasetVerifier) print(out io.Writer) error {

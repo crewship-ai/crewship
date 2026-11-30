@@ -58,6 +58,7 @@ Legacy external packs may be selected explicitly with --pack.`,
 }
 
 func init() {
+	seedVerifyCmd.Flags().Bool("operator-attests-demo-scenarios", false, "Confirm the demo installation and selected workspace are configured for server scenarios")
 	seedVerifyCmd.Flags().String("dataset", "", "Read-only verification of a seeded dataset (full)")
 	seedVerifyCmd.Flags().Bool("complete-demo", false, "Also approve local demo actions and verify completed Issues (changes demo state)")
 	seedVerifyCmd.Flags().StringSlice("pack", nil, "Only verify these pack slugs (repeatable; default: every pack)")
@@ -102,7 +103,11 @@ type verifyOptions struct {
 }
 
 func runSeedVerify(cmd *cobra.Command, _ []string) error {
+	attested, _ := cmd.Flags().GetBool("operator-attests-demo-scenarios")
 	if !cmd.Flags().Changed("dataset") {
+		if attested {
+			return fmt.Errorf("--operator-attests-demo-scenarios requires --dataset full")
+		}
 		loadDotEnvLocal()
 	}
 	client, err := requireAuthAndWorkspace()
@@ -119,7 +124,7 @@ func runSeedVerify(cmd *cobra.Command, _ []string) error {
 				return fmt.Errorf("--%s cannot be combined with --dataset full", flag)
 			}
 		}
-		return verifyFullDataset(client.WithContext(cmd.Context()), cmd.OutOrStdout())
+		return verifyFullDataset(client.WithContext(cmd.Context()), cmd.OutOrStdout(), attested)
 	}
 	opts := verifyOptions{now: time.Now}
 	opts.packs, _ = cmd.Flags().GetStringSlice("pack")

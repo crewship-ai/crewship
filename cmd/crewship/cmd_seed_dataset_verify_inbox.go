@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 )
 
 type verifyInboxKind struct{ key, kind, field, value, sourceField string }
@@ -132,8 +133,8 @@ func (v *datasetVerifier) inbox() {
 			rowErr = nil
 		}
 		v.evidence(key, rowErr, ids...)
-		if len(history) > 0 {
-			v.evidence(key+".history", nil, history...)
+		if len(history) > 0 || k.key == "run_needs_input" || k.key == "routine_trigger_ready" || k.key == "missed_schedule" || k.key == "paused_schedule" || k.key == "webhook" {
+			v.evidence(key+".history", rowErr, history...)
 		}
 	}
 	v.evidence("inbox.history.read", e, read...)
@@ -175,4 +176,35 @@ func (v *datasetVerifier) inbox() {
 	for _, k := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
 		v.row("inbox."+k, "SKIP")
 	}
+}
+
+// The scenario endpoint accepts POST only. A GET cannot execute a scenario.
+// An absent endpoint returns 404; a registered POST endpoint returns 405.
+func (v *datasetVerifier) checkScenarioPrerequisite() {
+	_, err := v.read("/api/v1/demo/scenarios")
+	switch {
+	case errors.Is(err, datasetHTTPStatus(405)):
+		return
+	case errors.Is(err, datasetHTTPStatus(404)):
+		// Existing producer evidence wins even on a server without this route.
+		for i, r := range v.rows {
+			if r.status == "MISSING" && requiresScenarioRoute(r.area) {
+				v.rows[i].status = "PREREQ"
+				v.rows[i].detail = "demo scenario route unavailable (HTTP 404, operator attested)"
+			}
+		}
+	default:
+		v.row("inbox.scenario-route", "FAILED")
+	}
+}
+
+func requiresScenarioRoute(area string) bool {
+	switch strings.TrimSuffix(area, ".history") {
+	case "inbox.run_needs_input", "inbox.keeper_access_request", "inbox.memory_proposal", "inbox.issue_task_review",
+		"inbox.missed_schedule", "inbox.paused_schedule", "inbox.digest", "inbox.automation_enqueue_failed",
+		"inbox.backup_incident", "inbox.provider_login", "inbox.system_notice",
+		"inbox.gate.destructive_op", "inbox.gate.cost_threshold", "inbox.gate.target_environment", "inbox.gate.custom", "inbox.history.custom":
+		return true
+	}
+	return false
 }
