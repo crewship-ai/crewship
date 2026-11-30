@@ -366,7 +366,16 @@ func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
 			} else {
 				json.NewEncoder(w).Encode(issue)
 			}
+		case "/ws/pipelines/demo/runs":
+			fmt.Fprint(w, "[]")
 		case "/api/v1/crews/crew/issues/ENG-1/start":
+			var body struct {
+				Inputs  map[string]any `json:"routine_inputs"`
+				Routine string         `json:"expected_routine_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Inputs == nil || body.Routine != "routine" {
+				t.Fatal("invalid bound start")
+			}
 			started = true
 			fmt.Fprint(w, `{"run_id":"A"}`)
 		default:
@@ -380,5 +389,24 @@ func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
 	_, err := p.issueReview(context.Background(), "open", "demo")
 	if !started || err == nil || !strings.Contains(err.Error(), "replaced") {
 		t.Fatal(started, err)
+	}
+}
+
+func TestSeedDatasetGatePreservesOperatorTurn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/chats/ours/messages" {
+			t.Error("unexpected access", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+			return
+		}
+		fmt.Fprint(w, `{"messages":[{"id":"operator","role":"user","content":"Please investigate my invoice"}]}`)
+	}))
+	defer srv.Close()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "test", "")}
+	var card toolGateCard
+	card.Decision.Status = "pending"
+	card.Anchor.Trigger = "operator"
+	if changed, err := p.verifyAndDecideGate("ours", "agent", "crew", "history", card); changed || err == nil {
+		t.Fatal(changed, err)
 	}
 }

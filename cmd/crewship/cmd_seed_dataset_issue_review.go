@@ -67,6 +67,15 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 			r.Detail = "issue start lacks a server-side definition pin"
 			return r, nil
 		}
+		var prior []struct {
+			Run string `json:"run_id" yaml:"run_id"`
+		}
+		if err := opsRequest(p.c, "GET", p.root+"/pipelines/"+slug+"/runs", nil, &prior); err != nil {
+			return r, err
+		}
+		if len(prior) != 0 {
+			return r, errors.New("dedicated routine already ran without an issue receipt")
+		}
 		marker, err := os.OpenFile(filepath.Join(p.dir, "issue-review-"+issue.ID), os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
 			return r, errors.New("review submission reserved without receipt; inspect issue before retrying")
@@ -85,7 +94,7 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 		var launched struct {
 			Run string `json:"run_id" yaml:"run_id"`
 		}
-		if err := opsRequest(p.c, "POST", path+"/start", map[string]string{"expected_routine_id": routine}, &launched); err != nil {
+		if err := opsRequest(p.c, "POST", path+"/start", map[string]any{"expected_routine_id": routine, "routine_inputs": map[string]any{}}, &launched); err != nil {
 			return r, err
 		}
 		if launched.Run == "" {

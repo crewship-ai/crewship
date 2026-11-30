@@ -13,6 +13,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
+const gatePrompt = "Confirm the dispatch review receipt in one sentence."
+
 type toolGateCard struct {
 	Anchor struct {
 		Run     string `json:"run_id" yaml:"run_id"`
@@ -144,7 +146,7 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 		if err = marker.Close(); err != nil {
 			return r, err
 		}
-		if err = socket.SendMessage("agent:"+agent, chat, "Confirm the dispatch review receipt in one sentence.", 1); err != nil {
+		if err = socket.SendMessage("agent:"+agent, chat, gatePrompt, 1); err != nil {
 			return r, errors.New("gate submission uncertain")
 		}
 		r.Status = "CREATED"
@@ -162,10 +164,11 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 	}
 	src := card.Decision.Source
 	r.ID = src.ID
-	if copy == "history" && card.Decision.Status == "pending" {
-		if err := opsRequest(p.c.WithHeader("Idempotency-Key", "full-gate-reject-"+chat), "POST", chatDecisionSourcePath(chat, "run_approval", src.ID)+"/answer", map[string]any{"source_id": src.ID, "expected_version": src.Version, "action": "reject", "values": map[string]any{}}, nil); err != nil {
-			return r, err
-		}
+	changed, err := p.verifyAndDecideGate(chat, agent, crew, copy, card)
+	if err != nil {
+		return r, err
+	}
+	if changed {
 		r.Status = "CREATED"
 	}
 	actual, err := read()
@@ -193,4 +196,57 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 		return r, errors.New("approval does not match the chat decision")
 	}
 	return r, nil
+}
+
+func (p inboxProducer) verifyAndDecideGate(chat, agent, crew, copy string, card toolGateCard) (bool, error) {
+	var tr struct {
+		Messages []struct{ ID, Role, Content string }
+	}
+	if err := opsRequest(p.c, "GET", "/api/v1/chats/"+url.PathEscape(chat)+"/messages?limit=500", nil, &tr); err != nil {
+		return false, err
+	}
+	users := 0
+	for _, m := range tr.Messages {
+		if m.Role == "user" {
+			users++
+			if m.ID != card.Anchor.Trigger || m.Content != gatePrompt {
+				return false, errors.New("approval belongs to another chat turn")
+			}
+		}
+	}
+	if users != 1 {
+		return false, errors.New("missing unique gate trigger")
+	}
+	var run struct {
+		ID, Kind  string
+		Agent     string `json:"agent_id" yaml:"agent_id"`
+		Chat      string `json:"chat_id" yaml:"chat_id"`
+		Workspace string `json:"workspace_id" yaml:"workspace_id"`
+	}
+	if err := opsRequest(p.c, "GET", "/api/v1/runs/"+url.PathEscape(card.Anchor.Run), nil, &run); err != nil {
+		return false, err
+	}
+	if run.ID != card.Anchor.Run || run.Agent != agent || run.Chat != chat || run.Workspace != p.ws || run.Kind != "agent" {
+		return false, errors.New("gate run does not identify its demo chat")
+	}
+	src := card.Decision.Source
+	var approval struct {
+		ID, Kind, Status string
+		Crew             string `json:"crew_id" yaml:"crew_id"`
+		Agent            string `json:"agent_id" yaml:"agent_id"`
+	}
+	if err := opsRequest(p.c, "GET", "/api/v1/approvals/"+url.PathEscape(src.ID), nil, &approval); err != nil {
+		return false, err
+	}
+	if approval.ID != src.ID || approval.Kind != "tool_call" || approval.Agent != agent || approval.Crew != crew {
+		return false, errors.New("unexpected approval source")
+	}
+	if copy != "history" || card.Decision.Status != "pending" {
+		return false, nil
+	}
+	if approval.Status != "pending" {
+		return false, errors.New("approval has already been decided")
+	}
+	err := opsRequest(p.c.WithHeader("Idempotency-Key", "full-gate-reject-"+chat), "POST", chatDecisionSourcePath(chat, "run_approval", src.ID)+"/answer", map[string]any{"source_id": src.ID, "expected_version": src.Version, "action": "reject", "values": map[string]any{}}, nil)
+	return err == nil, err
 }
