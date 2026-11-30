@@ -490,7 +490,7 @@ func (d opsDataset) keeper() (string, string, error) {
 		}
 		e = opsRequest(d.c, "POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual demo review: dispatch requested before the evidence review was approved. No dispatch took place."}, &check)
 		if e == opsHTTPError(503) {
-			return "MISSING", "", errors.New("Keeper behavior evaluator unavailable: verify provider credentials at server startup")
+			return "MISSING", "", errors.New("keeper behavior needs a metered API key or local judge")
 		}
 		if e != nil {
 			return "", "", e
