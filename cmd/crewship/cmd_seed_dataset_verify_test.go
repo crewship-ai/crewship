@@ -480,6 +480,8 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 				http.NotFound(w, r)
 			case "/api/v1/demo/scenarios":
 				w.WriteHeader(tc.route)
+			case "/api/v1/admin/instance/audit":
+				fmt.Fprint(w, `{"rows":[]}`)
 			case "/api/v1/conversations":
 				json.NewEncoder(w).Encode(verifyObject{"conversations": []verifyObject{{"id": "room", "workspace_id": covWorkspaceIDCli1, "kind": "channel", "title": "Team lounge"}}})
 			case "/api/v1/conversations/room":
