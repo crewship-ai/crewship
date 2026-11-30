@@ -49,7 +49,9 @@ func (s *PipelineScheduler) EnsureDemoSchedule(ctx context.Context, ws, owner, k
 	if !paused && key != "missed_schedule" {
 		return "", false, fmt.Errorf("unknown schedule scenario")
 	}
-	sum := sha256.Sum256([]byte(ws + "\x00" + key))
+	// v2: the schedules carry their plain names; a workspace seeded with the
+	// earlier "Demo …" schedules gets new ones instead of the old cards.
+	sum := sha256.Sum256([]byte(ws + "\x00" + key + "\x00v2"))
 	id := fmt.Sprintf("sched_demo_%x", sum[:12])
 	thread := "schedule:" + id + ":missed"
 	if paused {

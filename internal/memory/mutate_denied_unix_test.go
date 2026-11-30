@@ -4,6 +4,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -107,5 +108,61 @@ func TestMutateRootedKeepsADeniedWriteAnErrorWithoutAContainerWriter(t *testing.
 	_, err := MutateRooted(context.Background(), f.db, req)
 	if err == nil || !HostAccessDenied(err) {
 		t.Fatalf("err = %v, want a host access denial", err)
+	}
+}
+
+func TestRecoverPendingLeavesADeniedIntentForInlineRecovery(t *testing.T) {
+	f := newMutateFixture(t)
+	parent := filepath.Join(f.dir, "agent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.path = filepath.Join(parent, "AGENT.md")
+	seed := f.req("seed", OpReplace, "inside\n")
+	seed.StorageRoot = f.dir
+	if _, err := MutateRooted(context.Background(), f.db, seed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.path + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	denyHostWrites(t, parent)
+
+	// The container publication is interrupted after the intent.
+	req := f.req("interrupted", OpAppend, "next\n")
+	req.StorageRoot = f.dir
+	req.DeniedWrite = func(context.Context, []byte) error { return errors.New("exec interrupted") }
+	if _, err := MutateRooted(context.Background(), f.db, req); err == nil {
+		t.Fatal("interrupted publication reported success")
+	}
+	var pending int
+	if err := f.db.QueryRow(`SELECT count(*) FROM memory_mutations WHERE state='intent'`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("pending intents = %d %v", pending, err)
+	}
+
+	// Boot recovery cannot write the tree and has no container: it must
+	// neither fail nor touch the intent.
+	if _, _, err := RecoverPendingUnderRoot(context.Background(), f.db, f.blobRoot, f.dir); err != nil {
+		t.Fatalf("boot recovery: %v", err)
+	}
+	if err := f.db.QueryRow(`SELECT count(*) FROM memory_mutations WHERE state='intent'`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("pending intents after boot = %d %v", pending, err)
+	}
+
+	// The next mutation completes it inline through the container.
+	var published []string
+	next := f.req("after-boot", OpAppend, "later\n")
+	next.StorageRoot = f.dir
+	next.DeniedWrite = func(_ context.Context, content []byte) error {
+		published = append(published, string(content))
+		_ = os.Chmod(parent, 0o755)
+		defer func() { _ = os.Chmod(parent, 0o555) }()
+		return os.WriteFile(f.path, content, 0o644)
+	}
+	if _, err := MutateRooted(context.Background(), f.db, next); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 2 || published[0] != "inside\nnext\n" || published[1] != "inside\nnext\nlater\n" {
+		t.Fatalf("publications = %q", published)
 	}
 }

@@ -18,7 +18,7 @@ import (
 // Its SQLite mode is immutable for its lifetime and independent of all live writers.
 func (r *Router) demoAutomationFailure(ctx context.Context, owner string) (string, bool, error) {
 	ws := r.demoWorkspace
-	id := "auto_demo_readonly_v1_" + ws
+	id := "auto_demo_readonly_v2_" + ws
 	const slug = "dispatch-count"
 	var card string
 	lookup := func() error {
