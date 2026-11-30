@@ -30,6 +30,8 @@ type producerCard struct {
 	Payload         struct {
 		Pipeline string `json:"pipeline_id"`
 		Schedule string `json:"schedule_id"`
+		Policy   string `json:"catchup_policy"`
+		Missed   int    `json:"missed_count"`
 		Slug     string
 	}
 }
@@ -78,9 +80,11 @@ func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 		body["activation"] = "draft"
 	case "webhook_fire_failed":
 		def["inputs"] = []map[string]any{{"name": "receipt", "label": "Dispatch receipt", "type": "string", "widget": "select", "options": []string{"confirmed"}, "required": true}}
-	case "schedule_circuit_breaker_tripped":
+	case "schedule_circuit_breaker_tripped", "schedule_missed":
 		def["steps"] = []map[string]any{{"id": "receipt", "type": "transform", "transform": map[string]string{"input": "{}", "expression": ".receipt"}}}
-		body["trigger"] = map[string]any{"kind": "schedule", "timezone": "UTC", "cron": "* * * * *", "max_consecutive_failures": 1}
+		if kind == "schedule_circuit_breaker_tripped" {
+			body["trigger"] = map[string]any{"kind": "schedule", "timezone": "UTC", "cron": "* * * * *", "max_consecutive_failures": 1}
+		}
 	}
 	var expected any
 	raw, err := json.Marshal(def)
@@ -289,6 +293,12 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 		return result, err
 	}
 	var source string
+	if kind == "schedule_missed" {
+		source, err = p.missedSchedule(ctx, slug, pipeline, hash, before)
+		if err != nil {
+			return result, err
+		}
+	}
 	if kind == "webhook_fire_failed" {
 		source, err = p.webhookFailures(ctx, slug, pipeline)
 		if err != nil {
@@ -311,6 +321,10 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 				continue
 			}
 			switch kind {
+			case "schedule_missed":
+				if !missedCardFor(card, p.ws, source) {
+					continue
+				}
 			case "run_needs_human":
 				if card.Source != source {
 					continue
@@ -413,13 +427,13 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 	var failures []error
 	for _, kind := range []string{"escalation", "run_needs_human", "webhook_fire_failed", "automation_enqueue_failed", "schedule_missed", "schedule_circuit_breaker_tripped", "memory_consolidation"} {
 		switch kind {
-		case "escalation", "webhook_fire_failed", "schedule_circuit_breaker_tripped", "run_needs_human":
+		case "escalation", "webhook_fire_failed", "schedule_circuit_breaker_tripped", "run_needs_human", "schedule_missed":
 			copies := []string{"open", "history"}
 			if kind == "run_needs_human" {
 				copies = []string{"history"}
 			}
 			for _, copy := range copies {
-				window, cancel := context.WithTimeout(ctx, 150*time.Second)
+				window, cancel := context.WithTimeout(ctx, 3*time.Minute)
 				r, e := p.exercise(window, kind, copy)
 				cancel()
 				if e != nil {
