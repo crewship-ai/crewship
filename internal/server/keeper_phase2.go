@@ -95,37 +95,35 @@ func buildPhase2Evaluators(
 ) phase2Evaluators {
 	out := phase2Evaluators{}
 
-	live := func(slot llm.Slot) gatekeeper.GovModelResolver {
-		return newAuxLiveResolver(string(slot), auxSettings, govModel, judge, creds, j, db, logger)
-	}
-	// The slot's configured per-call budget, read at call time for the same
-	// reason its model is (#1601): these evaluators are never rebuilt.
-	budget := func(slot llm.Slot) gatekeeper.CallTimeoutResolver {
-		return auxCallTimeout(auxSettings, string(slot))
+	build := func(slot llm.Slot) *gatekeeper.Gatekeeper {
+		live := newAuxLiveResolver(string(slot), auxSettings, govModel, judge, creds, j, db, logger)
+		vaultConfigured := creds != nil && auxSettings.CredentialFor(string(slot)) != ""
+		return buildAuxGatekeeper(aux, slot, live, auxCallTimeout(auxSettings, string(slot)), vaultConfigured,
+			dfltOllamaURL, dfltOllamaModel, j, db, logger)
 	}
 
-	if gk := buildAuxGatekeeper(aux, llm.SlotCurator, live(llm.SlotCurator), budget(llm.SlotCurator), dfltOllamaURL, dfltOllamaModel, j, db, logger); gk != nil {
+	if gk := build(llm.SlotCurator); gk != nil {
 		out.skillReview = gatekeeper.NewSkillReviewEvaluator(gk, logger)
 	} else {
 		logger.Warn("keeper: skill_review evaluator unavailable (curator aux slot not configured and no local default judge)",
 			"impact", "POST /api/v1/keeper/skill-review will return 503")
 	}
 
-	if gk := buildAuxGatekeeper(aux, llm.SlotBehavior, live(llm.SlotBehavior), budget(llm.SlotBehavior), dfltOllamaURL, dfltOllamaModel, j, db, logger); gk != nil {
+	if gk := build(llm.SlotBehavior); gk != nil {
 		out.behavior = gatekeeper.NewBehaviorEvaluator(gk, logger)
 	} else {
 		logger.Warn("keeper: behavior evaluator unavailable (behavior aux slot not configured and no local default judge)",
 			"impact", "POST /api/v1/keeper/behavior will return 503; F4.2 sampling hook will no-op")
 	}
 
-	if gk := buildAuxGatekeeper(aux, llm.SlotMemoryHealth, live(llm.SlotMemoryHealth), budget(llm.SlotMemoryHealth), dfltOllamaURL, dfltOllamaModel, j, db, logger); gk != nil {
+	if gk := build(llm.SlotMemoryHealth); gk != nil {
 		out.memoryHealth = gatekeeper.NewMemoryHealthEvaluator(gk, logger)
 	} else {
 		logger.Warn("keeper: memory_health evaluator unavailable (memory_health aux slot not configured and no local default judge)",
 			"impact", "POST /api/v1/keeper/memory-health will return 503")
 	}
 
-	if gk := buildAuxGatekeeper(aux, llm.SlotNegative, live(llm.SlotNegative), budget(llm.SlotNegative), dfltOllamaURL, dfltOllamaModel, j, db, logger); gk != nil {
+	if gk := build(llm.SlotNegative); gk != nil {
 		out.negative = gatekeeper.NewNegativeLearningEvaluator(gk, logger)
 	} else {
 		logger.Warn("keeper: negative_learning evaluator unavailable (negative aux slot not configured and no local default judge)",
@@ -162,6 +160,7 @@ func buildAuxGatekeeper(
 	slot llm.Slot,
 	govModel gatekeeper.GovModelResolver,
 	budget gatekeeper.CallTimeoutResolver,
+	vaultConfigured bool,
 	dfltOllamaURL, dfltOllamaModel string,
 	j journal.Emitter,
 	db *sql.DB,
@@ -183,16 +182,22 @@ func buildAuxGatekeeper(
 		// Configured provider can't be built at boot. Fall back to the local
 		// default judge so the evaluator runs fully-local (no API key) instead
 		// of going dark. A per-workspace gov-model setting still overrides this.
-		if dfltOllamaURL == "" || dfltOllamaModel == "" {
+		spec, known := llm.LookupProvider(model.Provider)
+		switch {
+		case dfltOllamaURL != "" && dfltOllamaModel != "":
+			logger.Info("keeper: aux slot falling back to the local default judge",
+				"slot", slot, "configured_provider", model.Provider, "fallback_model", dfltOllamaModel)
+			base = llm.NewOllama(dfltOllamaURL, dfltOllamaModel)
+			modelName = dfltOllamaModel
+		case vaultConfigured && known && spec.KeyEnv != "":
+			// Resolve the named credential on every evaluation. A nil base
+			// fails closed if the live resolver loses access after boot.
+			logger.Info("keeper: aux slot uses a vault credential at request time", "slot", slot)
+		default:
 			logger.Warn("keeper: aux slot provider build failed and no local default judge configured",
 				"slot", slot, "provider", model.Provider, "error", perr)
 			return nil
 		}
-		logger.Info("keeper: aux slot falling back to the local default judge",
-			"slot", slot, "configured_provider", model.Provider, "reason", perr.Error(),
-			"fallback_model", dfltOllamaModel)
-		base = llm.NewOllama(dfltOllamaURL, dfltOllamaModel)
-		modelName = dfltOllamaModel
 	}
 
 	wrapped := llm.Middleware(base, j, db)
