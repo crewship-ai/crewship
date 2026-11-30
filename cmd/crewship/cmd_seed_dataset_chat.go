@@ -55,6 +55,34 @@ func datasetFinalLine(text string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
+// datasetNotRunTurn returns the id of the turn's prompt when the server saved
+// it without running it (the agent was busy) and no answer followed, so the
+// seed may send it again; otherwise "".
+func datasetNotRunTurn(rows []map[string]any, turn datasetChatTurn) string {
+	prompt, notRun := "", false
+	for _, row := range rows {
+		id, _ := row["id"].(string)
+		switch row["role"] {
+		case "user":
+			if text, _ := retryContent(row); text == turn.prompt && prompt == "" {
+				prompt = id
+			}
+		case "assistant":
+			if prompt != "" {
+				return ""
+			}
+		default:
+			if prompt != "" && id == "notrun-"+prompt {
+				notRun = true
+			}
+		}
+	}
+	if notRun {
+		return prompt
+	}
+	return ""
+}
+
 func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID string) {
 	for _, row := range rows {
 		switch row["role"] {
@@ -134,7 +162,10 @@ func claimDatasetChatSubmission(client *cli.Client, path, channel, actor, key, n
 func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel string, turn datasetChatTurn) (datasetStepResult, error) {
 	id := datasetChatID(client.GetWorkspaceID()+"/"+turn.actor, turn.agent, turn.scenario)
 	result := datasetStepResult{Step: "chat/" + turn.scenario + "/" + turn.turn, Status: "FAILED", ID: id}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	// A turn whose agent is busy with another run (an issue execution the
+	// board started) is saved without running and sent again once the agent
+	// is free, so the turn allows for that wait.
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	client = client.WithContext(ctx)
 	r, err := client.Post("/api/v1/agents/"+url.PathEscape(turn.agent)+"/chats", map[string]string{"session_id": id, "origin": "CLI"})
@@ -147,13 +178,40 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 	if cli.CheckError(r) != nil || cli.ReadJSON(r, &chat) != nil || chat.ID != id {
 		return result, errors.New("server did not confirm scenario chat identity")
 	}
+	notRun := ""
 	read := func() (bool, string, error) {
 		rows, err := fetchChatMessages(client, id)
 		if err != nil {
 			return false, "", errors.New("cannot read scenario transcript")
 		}
 		sent, complete := datasetTurnState(rows, turn)
+		notRun = datasetNotRunTurn(rows, turn)
 		return sent, complete, nil
+	}
+	var socket *cli.WSClient
+	defer func() {
+		if socket != nil {
+			socket.Close()
+		}
+	}()
+	connect := func() error {
+		if socket != nil {
+			return nil
+		}
+		token, err := cli.WSTokenFromServer(client)
+		if err != nil {
+			return errors.New("cannot authenticate chat transport")
+		}
+		ws, err := cli.NewWSClient(client.BaseURL, token)
+		if err != nil {
+			return errors.New("cannot connect chat transport")
+		}
+		if err = ws.Subscribe("session:" + id); err != nil {
+			ws.Close()
+			return errors.New("cannot subscribe to chat")
+		}
+		socket = ws
+		return nil
 	}
 	sent, complete, err := read()
 	if err != nil {
@@ -161,17 +219,8 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 	}
 	created := false
 	if !sent && complete == "" {
-		token, err := cli.WSTokenFromServer(client)
-		if err != nil {
-			return result, errors.New("cannot authenticate chat transport")
-		}
-		socket, err := cli.NewWSClient(client.BaseURL, token)
-		if err != nil {
-			return result, errors.New("cannot connect chat transport")
-		}
-		defer socket.Close()
-		if err = socket.Subscribe("session:" + id); err != nil {
-			return result, errors.New("cannot subscribe to chat")
+		if err := connect(); err != nil {
+			return result, err
 		}
 		key := "demo-turn-" + id + "-" + turn.turn
 		notice := datasetTurnNotice(turn.scenario)
@@ -188,14 +237,31 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var resent time.Time
 	for complete == "" {
 		select {
 		case <-ctx.Done():
+			if notRun != "" {
+				return result, errors.New("agent stayed busy with another run; the saved turn was not answered")
+			}
 			return result, errors.New("no verified reply; submission retained for reconciliation")
 		case <-ticker.C:
 			_, complete, err = read()
 			if err != nil {
 				return result, err
+			}
+			if complete == "" && notRun != "" && time.Since(resent) > 30*time.Second {
+				// "Send again" replays the saved message; the server refuses
+				// it once the message has an answer, so it never runs twice.
+				if err := connect(); err != nil {
+					return result, err
+				}
+				resent = time.Now()
+				metadata := map[string]any{"resend_of": notRun}
+				for k, v := range turn.metadata {
+					metadata[k] = v
+				}
+				_ = sendRunMessage(socket, "agent:"+turn.agent, id, turn.prompt, 8, metadata)
 			}
 		}
 	}
@@ -256,14 +322,17 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 		fmt.Fprintf(out, "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
 	}
+	// One failed chat is reported and the rest of the phase still runs.
+	var handoffErr error
 	for _, a := range seeddata.ActiveAgents() {
 		id := agents[a.Slug]
 		if id == "" {
-			return fmt.Errorf("missing demo agent %s", a.Slug)
+			handoffErr = errors.Join(handoffErr, fmt.Errorf("missing demo agent %s", a.Slug))
+			continue
 		}
 		t := datasetChatTurn{agent: id, scenario: a.Slug + "-handoff", turn: "intro", expected: "handoff", prompt: "Write a short handoff for the next shift in your role at Harbor Goods. Name one concrete next step. Start with the word Handoff. Do not make any changes."}
 		if err := run(t); err != nil {
-			return err
+			handoffErr = errors.Join(handoffErr, fmt.Errorf("%s handoff: %w", a.Slug, err))
 		}
 	}
 	lead := agents["alex"]
@@ -278,7 +347,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 		stopped.Detail = stopErr.Error()
 	}
 	printDatasetRows(out, []datasetStepResult{stopped})
-	return errors.Join(memoryErr, sheetErr, askErr, docErr, kindsErr, stopErr)
+	return errors.Join(handoffErr, memoryErr, sheetErr, askErr, docErr, kindsErr, stopErr)
 }
 
 func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run func(datasetChatTurn) error) error {
