@@ -55,7 +55,7 @@ func checkDatasetFlags(cmd *cobra.Command, server *url.URL) error {
 	return nil
 }
 
-func runSeedDatasetFull(cmd *cobra.Command) error {
+func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err := requireAuth(); err != nil {
 		return err
 	}
@@ -98,6 +98,11 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 		return err
 	}
 	defer lock.Unlock()
+	actor, actorID, err := datasetOwnerSession(ctx, client)
+	if err != nil {
+		return err
+	}
+	defer func() { runErr = errors.Join(runErr, closeDatasetSession(actor)) }()
 	steps := []datasetPhase{
 		{"users", func() (bool, error) {
 			members, err := teamSeedMembers(client, ws)
@@ -174,7 +179,7 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 			return written > 0, err
 		}},
 		{"team-chat", func() (bool, error) {
-			r, err := seedTeamChatRoster(ctx, client, base, true)
+			r, err := seedTeamChatRoster(ctx, client, base, actorID)
 			return r.channelCreated, err
 		}},
 		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
@@ -198,7 +203,7 @@ func runSeedDatasetFull(cmd *cobra.Command) error {
 	}}})
 	// The human-chat and memory scenarios also run on installations where
 	// a separate document editor is unavailable.
-	if err := seedDatasetLiveChats(ctx, client, dir, cmd.OutOrStdout()); err != nil {
+	if err := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout()); err != nil {
 		return errors.Join(showcaseErr, err)
 	}
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {

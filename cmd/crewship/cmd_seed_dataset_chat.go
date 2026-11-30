@@ -21,6 +21,7 @@ import (
 
 type datasetChatTurn struct {
 	agent, scenario, turn, prompt, expected string
+	actor                                   string
 	metadata                                map[string]any
 }
 
@@ -96,7 +97,7 @@ func reserveDatasetTurn(path string) (bool, error) {
 }
 
 func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn datasetChatTurn) (datasetStepResult, error) {
-	id := datasetChatID(client.GetWorkspaceID(), turn.agent, turn.scenario)
+	id := datasetChatID(client.GetWorkspaceID()+"/"+turn.actor, turn.agent, turn.scenario)
 	result := datasetStepResult{Step: "chat/" + turn.scenario + "/" + turn.turn, Status: "FAILED", ID: id}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -186,7 +187,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir string, turn d
 	return result, errors.New("reply persisted but absent from conversation search")
 }
 
-func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir string, out io.Writer) error {
+func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID string, out io.Writer) error {
 	crews, _, err := verifyListCrews(client)
 	if err != nil {
 		return err
@@ -213,6 +214,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir string, o
 		return err
 	}
 	run := func(t datasetChatTurn) error {
+		t.actor = actorID
 		result, err := seedDatasetTurn(ctx, client, dir, t)
 		fmt.Fprintf(out, "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
@@ -263,7 +265,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir string, o
 		return err
 	}
 	agent := agents["casey"]
-	chat := datasetChatID(client.GetWorkspaceID(), agent, "form-delivery")
+	chat := datasetChatID(client.GetWorkspaceID()+"/"+actorID, agent, "form-delivery")
 	prompt, envelope, err := buildAskSubmission(ctx, client, agent, chat, "check-form", []string{"record=FORM-103", "destination=Demo sales inbox", "problem=The demo inquiry did not arrive."}, nil)
 	if err != nil {
 		return err

@@ -263,10 +263,10 @@ func teamSeedAvatar(ctx context.Context, client *cli.Client, key string) error {
 }
 
 func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSeedResult, error) {
-	return seedTeamChatRoster(ctx, caller, base, false)
+	return seedTeamChatRoster(ctx, caller, base, "")
 }
 
-func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, mention bool) (teamSeedResult, error) {
+func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, recipient string) (teamSeedResult, error) {
 	result := teamSeedResult{}
 	owner := caller.WithContext(ctx).WithTimeout(30 * time.Second)
 	owner.Verbose = false
@@ -549,13 +549,17 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, me
 	if err = send(owner, state.ChannelID, "team-chat-demo-owner-v1", "DEMO: This channel contains fictional colleagues and example planning messages. No real tasks or agent work are created. Workspace roles are real; OWNER remains unchanged."); err != nil {
 		return result, err
 	}
+	directRecipient := me.ID
+	if recipient != "" {
+		directRecipient = recipient
+	}
 	for _, person := range people {
 		account := state.Accounts[person.Key]
 		actor := actors[person.Key]
 		var direct struct {
 			ID string `json:"id" yaml:"id"`
 		}
-		if err = teamSeedJSON(actor, http.MethodPost, "/api/v1/conversations/direct", map[string]string{"user_id": me.ID}, &direct); err != nil {
+		if err = teamSeedJSON(actor, http.MethodPost, "/api/v1/conversations/direct", map[string]string{"user_id": directRecipient}, &direct); err != nil {
 			return result, err
 		}
 		account.DirectID = direct.ID
@@ -570,8 +574,18 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, me
 		}
 		result.People = append(result.People, teamSeedPersonResult{Key: person.Key, Email: person.Email, UserID: account.UserID, Role: person.Role, DirectID: direct.ID})
 	}
-	if mention && len(people) > 0 {
-		if err := send(actors[people[0].Key], state.ChannelID, "team-chat-demo-mention-v1", "@"+me.Email+" mohl bys prosím potvrdit převzetí ukázkové nabídky?"); err != nil {
+	if recipient != "" && len(people) > 0 {
+		email := ""
+		for _, member := range members {
+			if member.UserID == recipient && member.Role == "OWNER" {
+				email = member.email()
+				break
+			}
+		}
+		if email == "" {
+			return result, fmt.Errorf("demo mention recipient is unavailable")
+		}
+		if err := send(actors[people[0].Key], state.ChannelID, "team-chat-demo-mention-"+recipient, "@"+email+" mohl bys prosím potvrdit převzetí ukázkové nabídky?"); err != nil {
 			return result, err
 		}
 	}
