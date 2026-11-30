@@ -34,8 +34,8 @@ func datasetChatID(workspace, agent, scenario string) string {
 
 // Match the response following this exact user turn. A later conversation,
 // including a person's subsequent edits and replies, belongs to the user.
-var sheetQuantity = regexp.MustCompile(`(?i)^Licence Crewship Team: 25 kusů$`)
-var sheetPrice = regexp.MustCompile(`(?i)^Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč$`)
+var sheetQuantity = regexp.MustCompile(`(?i)^Licence Crewship Team: 25 kusů\.?$`)
+var sheetPrice = regexp.MustCompile(`(?i)^Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč\.?$`)
 
 func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID string) {
 	for _, row := range rows {
