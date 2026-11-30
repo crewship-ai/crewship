@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -223,4 +224,219 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 			t.Fatal(calls)
 		}
 	})
+}
+
+func TestSeedDatasetInboxActions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/crews" {
+			fmt.Fprint(w, `[{"id":"crew","slug":"engineering"}]`)
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	rows, err := seedDatasetInboxProducers(context.Background(), cli.NewClient(srv.URL, "test", covWorkspaceIDCli1), io.Discard)
+	if err == nil {
+		t.Fatal("missing producer failures")
+	}
+	for _, kind := range []string{"question", "link", "routine_update", "routine_proposal", "credential_request", "hire"} {
+		for _, copy := range []string{"history", "open"} {
+			key := "inbox." + kind + "." + copy
+			found := false
+			for _, r := range rows {
+				if r.Step == key && r.Status == "MISSING" && r.Detail != "" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("missing failure for %s: %v", key, err)
+			}
+		}
+	}
+}
+
+func TestSeedDatasetHireRequiresGuided(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			switch r.URL.Path {
+			case "/api/v1/inbox":
+				fmt.Fprint(w, `{"rows":[]}`)
+				return
+			case "/api/v1/crews/crew/policy":
+				fmt.Fprint(w, `{"crew_id":"crew","autonomy_level":"trusted"}`)
+				return
+			}
+		}
+		t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), crew: "crew", dir: t.TempDir()}
+	for _, copy := range []string{"open", "history"} {
+		r, err := p.hireExample(copy)
+		if err != nil || r.Status != "PREREQ" {
+			t.Fatal(r, err)
+		}
+	}
+}
+
+func TestSeedDatasetAgentWithoutReceiptFails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var definition any
+	hash := strings.Repeat("b", 64)
+	ws := covWorkspaceIDCli1
+	root := "/api/v1/workspaces/" + ws
+	slug := "demo-inbox-skill-proposal-open"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/crews":
+			fmt.Fprint(w, `[{"id":"demo","slug":"engineering"}]`)
+		case "/api/v1/crews/demo/policy":
+			fmt.Fprint(w, `{"crew_id":"demo","autonomy_level":"guided"}`)
+		case "/api/v1/inbox":
+			fmt.Fprint(w, `{"rows":[]}`)
+		case root + "/pipelines/" + slug:
+			if definition == nil {
+				w.WriteHeader(404)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"id": "pipe", "description": producerMarker, "author_crew_id": "demo", "status": "active", "definition": definition, "definition_hash": hash})
+		case root + "/pipelines/save":
+			var b struct {
+				Definition any
+				Slug       string
+			}
+			if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+				t.Error(err)
+			}
+			if b.Slug != slug {
+				w.WriteHeader(503)
+				return
+			}
+			definition = b.Definition
+			fmt.Fprint(w, "{}")
+		case root + "/pipelines/" + slug + "/runs":
+			fmt.Fprint(w, `[{"pipeline_id":"pipe","run_id":"already-ran"}]`)
+		case root + "/pipeline-runs/already-ran":
+			json.NewEncoder(w).Encode(map[string]any{"id": "already-ran", "pipeline_id": "pipe", "idempotency_key": "full-inbox-v1-" + slug, "definition_hash": hash, "status": "completed", "output": "looks good"})
+		default:
+			w.WriteHeader(503)
+		}
+	}))
+	defer srv.Close()
+	rows, err := seedDatasetInboxProducers(context.Background(), cli.NewClient(srv.URL, "test", ws), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "completed agent run has no matching inbox card") {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Step == "inbox.skill_proposal.open" && row.Status == "MISSING" {
+			return
+		}
+	}
+	t.Fatal("missing skill proposal reported as success")
+}
+
+func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
+	started := false
+	var definition any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws/pipelines/demo":
+			if definition == nil {
+				w.WriteHeader(404)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"id": "routine", "definition": definition, "author_crew_id": "crew", "status": "active", "description": producerMarker, "definition_hash": strings.Repeat("b", 64)})
+		case "/ws/pipelines/save":
+			var b struct{ Definition any }
+			json.NewDecoder(r.Body).Decode(&b)
+			definition = b.Definition
+			fmt.Fprint(w, "{}")
+		case "/api/v1/issues", "/api/v1/crews/crew/issues/ENG-1":
+			issue := map[string]any{"title": "Dispatch receipt sign-off · open", "description": "Confirm that the bound receipt routine returned true. That result is the only acceptance criterion. The dispatch operator reviews the outcome.", "crew_id": "crew", "routine_id": "routine", "id": "issue", "identifier": "ENG-1", "status": "BACKLOG", "client_review_required": true}
+			if started {
+				issue["status"] = "REVIEW"
+				issue["execution"] = map[string]string{"id": "execution", "routine_run_id": "B"}
+			}
+			if r.URL.Path == "/api/v1/issues" {
+				json.NewEncoder(w).Encode([]any{issue})
+			} else {
+				json.NewEncoder(w).Encode(issue)
+			}
+		case "/ws/pipelines/demo/runs":
+			fmt.Fprint(w, "[]")
+		case "/api/v1/crews/crew/issues/ENG-1/start":
+			var body struct {
+				Inputs  map[string]any `json:"routine_inputs"`
+				Routine string         `json:"expected_routine_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Inputs == nil || body.Routine != "routine" {
+				t.Error("invalid bound start")
+				w.WriteHeader(400)
+				return
+			}
+			started = true
+			fmt.Fprint(w, `{"run_id":"A"}`)
+		default:
+			t.Error("unexpected request after receipt changed", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SEED_DEV_ISSUE_REVIEW_SERVER", srv.URL)
+	p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), ws: "ws", crew: "crew", root: "/ws", dir: t.TempDir()}
+	_, err := p.issueReview(context.Background(), "open", "demo")
+	if !started || err == nil || !strings.Contains(err.Error(), "replaced") {
+		t.Fatal(started, err)
+	}
+}
+
+func TestSeedDatasetGatePreservesOperatorTurn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/chats/ours/messages" {
+			t.Error("unexpected access", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+			return
+		}
+		fmt.Fprint(w, `{"messages":[{"id":"operator","role":"user","content":"Please investigate my invoice"}]}`)
+	}))
+	defer srv.Close()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "test", "")}
+	var card toolGateCard
+	card.Decision.Status = "pending"
+	card.Anchor.Trigger = "operator"
+	if changed, err := p.verifyAndDecideGate("ours", "agent", "crew", "history", card); changed || err == nil {
+		t.Fatal(changed, err)
+	}
+}
+
+func TestSeedDatasetRejectedCredentialMustBeRetired(t *testing.T) {
+	for _, status := range []string{"PENDING_APPROVAL", "ACTIVE", "REJECTED", "deleted"} {
+		t.Run(status, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/credentials/credential":
+					if status == "deleted" {
+						w.WriteHeader(404)
+						return
+					}
+					json.NewEncoder(w).Encode(map[string]string{"id": "credential", "type": "SECRET", "provider": "NONE", "status": status, "name": "demo-proposal"})
+				case "/api/v1/crews/crew/escalations":
+					fmt.Fprint(w, `[{"id":"esc","action":"reject","credential_id":"credential","type":"CREDENTIAL","reason":"demo-proposal"}]`)
+				default:
+					t.Error(r.URL.Path)
+					w.WriteHeader(500)
+				}
+			}))
+			defer srv.Close()
+			p := inboxProducer{c: cli.NewClient(srv.URL, "test", ""), crew: "crew"}
+			err := p.checkCredentialProposal(actionItem{State: "resolved", Source: "esc", Payload: map[string]any{"credential_id": "credential"}}, "demo-proposal")
+			if (err == nil) != (status == "REJECTED" || status == "deleted") {
+				t.Fatal(status, err)
+			}
+		})
+	}
 }

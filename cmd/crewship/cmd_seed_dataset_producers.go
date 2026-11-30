@@ -86,6 +86,11 @@ func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 			body["trigger"] = map[string]any{"kind": "schedule", "timezone": "UTC", "cron": "* * * * *", "max_consecutive_failures": 1}
 		}
 	}
+	return p.ensureInboxRoutine(slug, body, false)
+}
+
+func (p inboxProducer) ensureInboxRoutine(slug string, body map[string]any, proposal bool) (string, string, error) {
+	def := body["definition"]
 	var expected any
 	raw, err := json.Marshal(def)
 	if err != nil {
@@ -109,7 +114,7 @@ func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if routine.ID == "" || routine.Crew != p.crew || routine.Status != "active" || routine.Description != producerMarker || !reflect.DeepEqual(expected, routine.Definition) {
+	if routine.ID == "" || routine.Crew != p.crew || (routine.Status != "active" && !(proposal && routine.Status == "proposed")) || routine.Description != producerMarker || !reflect.DeepEqual(expected, routine.Definition) {
 		return "", "", errors.New("inbox routine differs from catalog")
 	}
 	digest, err := hex.DecodeString(routine.Hash)
@@ -492,6 +497,20 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 					failures = append(failures, fmt.Errorf("%s: %w", r.Step, e))
 				}
 				results = append(results, r)
+				if kind == "escalation" {
+					trigger := r
+					trigger.Step = "inbox.routine_trigger_ready." + copy
+					results = append(results, trigger)
+					if copy == "open" && e == nil {
+						read, readErr := p.markTriggerRead(r.ID)
+						if readErr != nil {
+							read.Status = "MISSING"
+							read.Detail = readErr.Error()
+							failures = append(failures, readErr)
+						}
+						results = append(results, read)
+					}
+				}
 			}
 		case "automation_enqueue_failed", "memory_consolidation":
 			// A missing routine is skipped before enqueue, while disabling
@@ -512,5 +531,8 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 		}
 		fmt.Fprintf(out, "%s active=%d resolved=%d\n", kind, len(cards)-history, history)
 	}
+	actions, err := p.moreActions(ctx, out)
+	results = append(results, actions...)
+	failures = append(failures, err)
 	return results, errors.Join(failures...)
 }
