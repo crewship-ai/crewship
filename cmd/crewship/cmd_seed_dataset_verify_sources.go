@@ -43,7 +43,7 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 	}
 	switch k.key {
 	case "mention":
-		return v.mentionSource(vfString(p, "conversation_id"))
+		return v.mentionID != "" && vfString(detail, "target_user_id") == v.owner && vfString(p, "conversation_id") == v.mentionRoom && vfString(p, "subkind") == "mention" && vfString(detail, "target_role") == "" && !vfBool(detail, "source_missing"), nil
 	case "agent_request_result":
 		return v.documentSource(vfString(p, "page_id"))
 	case "question", "link", "credential_request", "credential_approval":
@@ -156,11 +156,6 @@ func (v *datasetVerifier) inboxSource(k verifyInboxKind, listed verifyObject) (b
 	return true, nil
 }
 
-func (v *datasetVerifier) mentionSource(room string) (bool, error) {
-	id, err := v.mentionMessage(room, "")
-	return id != "", err
-}
-
 func (v *datasetVerifier) mentionMessage(room, author string) (string, error) {
 	if room == "" || v.owner == "" {
 		return "", nil
@@ -262,29 +257,29 @@ func (v *datasetVerifier) skillDecision(card verifyObject, crew, file string) (b
 }
 
 // Find the seeded human message only in the target workspace's demo channel.
-func (v *datasetVerifier) missingMentionSource() string {
+func (v *datasetVerifier) findMentionSource() (string, string) {
 	if v.owner == "" || v.actor != v.owner || v.mentionAuthor == "" {
-		return ""
+		return "", ""
 	}
 	for offset := 0; ; {
 		page, err := v.object(fmt.Sprintf("/api/v1/conversations?limit=100&offset=%d", offset))
 		if err != nil {
-			return ""
+			return "", ""
 		}
 		rooms, ok := vfArray(page["conversations"])
 		if !ok {
-			return ""
+			return "", ""
 		}
 		for _, room := range rooms {
 			if vfString(room, "workspace_id") == v.ws && vfString(room, "kind") == "channel" && vfString(room, "title") == "Team lounge · demo" {
 				if id, err := v.mentionMessage(vfString(room, "id"), v.mentionAuthor); err == nil && verifySafeID.MatchString(id) {
-					return id
+					return vfString(room, "id"), id
 				}
 			}
 		}
 		next, ok := page["next_offset"].(float64)
 		if !ok || int(next) <= offset {
-			return ""
+			return "", ""
 		}
 		offset = int(next)
 	}

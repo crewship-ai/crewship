@@ -77,6 +77,7 @@ func (v *datasetVerifier) inboxPages(approvals bool) ([]verifyObject, error) {
 }
 
 func (v *datasetVerifier) inbox() {
+	v.mentionRoom, v.mentionID = v.findMentionSource()
 	items, e := v.inboxPages(false)
 	docs, docsErr := v.object("/api/v1/documents/status")
 	var read, resolved []string
@@ -101,6 +102,12 @@ func (v *datasetVerifier) inbox() {
 		for _, r := range items {
 			if vfString(r, "workspace_id") != v.ws {
 				continue
+			}
+			if k.key == "mention" {
+				targetSource := "mention_" + v.mentionRoom + "_" + v.owner
+				if v.mentionRoom == "" || vfString(r, "target_user_id") != v.owner || (vfString(vfObject(r, "payload"), "conversation_id") != v.mentionRoom && vfString(r, "source_id") != targetSource) {
+					continue
+				}
 			}
 			// A projection with a stale or malformed source still exists.
 			if (k.kind == "" || vfString(r, "kind") == k.kind) && (k.field == "" || vfString(vfObject(r, "payload"), k.field) == k.value) {
@@ -137,6 +144,9 @@ func (v *datasetVerifier) inbox() {
 			case "unread":
 				ids = append(ids, id)
 			}
+		}
+		if k.key == "mention" && observed && len(ids) == 0 && len(history) == 0 && rowErr == nil {
+			rowErr = errors.New("matching mention card has no verifiable source")
 		}
 		if len(ids) > 0 {
 			rowErr = nil
@@ -215,7 +225,7 @@ func (v *datasetVerifier) checkScenarioPrerequisite() {
 		// Existing producer evidence wins even on a server without this route.
 		for i, r := range v.rows {
 			if r.scenarioAbsent && r.area == "inbox.mention" {
-				if id := v.missingMentionSource(); id != "" {
+				if id := v.mentionID; id != "" {
 					v.rows[i].status, v.rows[i].ids, v.rows[i].detail = "PREREQ", []string{id}, "human mention exists; projection unavailable on this release (operator attested)"
 				}
 				continue

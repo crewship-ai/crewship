@@ -449,10 +449,24 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 		observed bool
 		want     string
 	}{
-		{"sender", 404, false, "PREREQ"}, {"another", 404, false, "MISSING"}, {"sender", 405, false, "MISSING"}, {"sender", 404, true, "MISSING"},
+		{"sender", 404, false, "PREREQ"}, {"another", 404, false, "MISSING"}, {"sender", 405, false, "MISSING"}, {"sender", 404, true, "FAILED"},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
+			case "/api/v1/inbox":
+				room := "unrelated"
+				if tc.observed {
+					room = "room"
+				}
+				json.NewEncoder(w).Encode(verifyObject{"rows": []verifyObject{{"id": "card", "state": "unread", "workspace_id": covWorkspaceIDCli1, "target_user_id": "owner", "kind": "message", "source_id": "mention_" + room + "_owner", "payload": verifyObject{"subkind": "mention", "conversation_id": room}}}})
+			case "/api/v1/inbox/card":
+				http.NotFound(w, r)
+			case "/api/v1/documents/status":
+				fmt.Fprint(w, `{"enabled":false}`)
+			case "/api/v1/approvals":
+				fmt.Fprint(w, `{"rows":[]}`)
+			case "/api/v1/workspaces/" + covWorkspaceIDCli1 + "/pipelines/demo-inbox-credential-request-history":
+				http.NotFound(w, r)
 			case "/api/v1/demo/scenarios":
 				w.WriteHeader(tc.route)
 			case "/api/v1/conversations":
@@ -466,11 +480,17 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 			}
 		}))
 		v := datasetVerifier{reader: cli.NewClient(server.URL, "", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, actor: "owner", owner: "owner", mentionAuthor: "sender"}
-		v.scenarioEvidence("inbox.mention", nil, tc.observed)
+		v.inbox()
 		v.checkScenarioPrerequisite()
 		server.Close()
-		if v.rows[0].status != tc.want {
-			t.Fatalf("%+v: %+v", tc, v.rows[0])
+		got := ""
+		for _, row := range v.rows {
+			if row.area == "inbox.mention" {
+				got = row.status
+			}
+		}
+		if got != tc.want {
+			t.Fatalf("%+v: %s", tc, got)
 		}
 	}
 }

@@ -31,11 +31,11 @@ type datasetVerifyRow struct {
 	detail         string
 }
 type datasetVerifier struct {
-	server                              string
-	mentionAuthor                       string
-	reader                              datasetVerifyReader
-	ws, actor, owner, crew, issue, lead string
-	rows                                []datasetVerifyRow
+	server                                string
+	mentionAuthor, mentionRoom, mentionID string
+	reader                                datasetVerifyReader
+	ws, actor, owner, crew, issue, lead   string
+	rows                                  []datasetVerifyRow
 }
 
 func vfString(o verifyObject, k string) string       { s, _ := o[k].(string); return s }
