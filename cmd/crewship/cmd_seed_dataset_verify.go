@@ -26,6 +26,7 @@ type datasetVerifyReader interface {
 type verifyObject = map[string]any
 type datasetVerifyRow struct {
 	area, status string
+ scenarioAbsent bool
 	ids          []string
 	detail       string
 }
@@ -117,7 +118,8 @@ func vfFind(rows []verifyObject, k, s string) verifyObject {
 
 var verifySafeID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
 
-func (v *datasetVerifier) row(area, status string, ids ...string) {
+func (v *datasetVerifier) row(area, status string
+ scenarioAbsent bool, ids ...string) {
 	seen := map[string]bool{}
 	var safe []string
 	for _, id := range ids {

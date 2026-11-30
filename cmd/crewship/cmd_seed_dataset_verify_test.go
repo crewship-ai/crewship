@@ -335,17 +335,43 @@ func TestSeedVerifyDatasetAttestedPrerequisite(t *testing.T) {
 			defer server.Close()
 			v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws")}
 			v.row("inbox.missed_schedule", "OK", "ibx_s:2026-11-30T00:01:00Z")
-			v.row("inbox.gate.custom", "MISSING")
+			v.scenarioEvidence("inbox.gate.custom", nil, false)
 			v.row("inbox.question", "MISSING")
 			v.row("inbox.digest", "FAILED")
+			v.scenarioEvidence("inbox.paused_schedule", nil, false)
+			v.scenarioEvidence("inbox.memory_proposal", nil, true)
+			v.scenarioEvidence("inbox.system_notice", datasetHTTPStatus(404), false)
 			v.checkScenarioPrerequisite()
 			want := "MISSING"
 			if code == 404 {
 				want = "PREREQ"
 			}
-			if v.rows[0].status != "OK" || v.rows[1].status != want || v.rows[2].status != "MISSING" || v.rows[3].status != "FAILED" || (len(v.rows) == 5) != (code == 500) {
+			if v.rows[0].status != "OK" || v.rows[1].status != want || v.rows[2].status != "MISSING" || v.rows[3].status != "FAILED" || v.rows[4].status != "MISSING" || v.rows[5].status != "MISSING" || v.rows[6].status != "MISSING" || (len(v.rows) == 8) != (code == 500) {
 				t.Fatal(v.rows)
 			}
 		})
+	}
+}
+
+func TestSeedVerifyDatasetReadBlockingIsStillOpen(t *testing.T) {
+	card := verifyObject{"id": "item", "kind": "run_needs_human", "workspace_id": "ws", "source_id": "run", "state": "read", "blocking": true, "payload": verifyObject{"context": verifyObject{"run": "run", "mission_id": "mission", "issue": "D-1"}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/inbox":
+			_ = json.NewEncoder(w).Encode(verifyObject{"rows": []any{card}})
+		case "/api/v1/inbox/item":
+			_ = json.NewEncoder(w).Encode(card)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws"), ws: "ws"}
+	v.inbox()
+	var out bytes.Buffer
+	_ = v.print(&out)
+	report := strings.Join(strings.Fields(out.String()), " ")
+	if !strings.Contains(report, "inbox.run_needs_input OK 1 item") || !strings.Contains(report, "inbox.run_needs_input.history MISSING 0") || !strings.Contains(report, "inbox.history.read OK 1 item") {
+		t.Fatal(report)
 	}
 }
