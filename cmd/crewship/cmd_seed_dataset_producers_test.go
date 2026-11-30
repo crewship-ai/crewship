@@ -281,3 +281,60 @@ func TestSeedDatasetHireRequiresGuided(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedDatasetAgentWithoutReceiptFails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var definition any
+	hash := strings.Repeat("b", 64)
+	ws := "cmwxcrixl0002a6d89fec"
+	root := "/api/v1/workspaces/" + ws
+	slug := "demo-inbox-skill-proposal-open"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/crews":
+			fmt.Fprint(w, `[{"id":"demo","slug":"engineering"}]`)
+		case "/api/v1/crews/demo/policy":
+			fmt.Fprint(w, `{"crew_id":"demo","autonomy_level":"guided"}`)
+		case "/api/v1/inbox":
+			fmt.Fprint(w, `{"rows":[]}`)
+		case root + "/pipelines/" + slug:
+			if definition == nil {
+				w.WriteHeader(404)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"id": "pipe", "description": producerMarker, "author_crew_id": "demo", "status": "active", "definition": definition, "definition_hash": hash})
+		case root + "/pipelines/save":
+			var b struct {
+				Definition any
+				Slug       string
+			}
+			if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+				t.Error(err)
+			}
+			if b.Slug != slug {
+				w.WriteHeader(503)
+				return
+			}
+			definition = b.Definition
+			fmt.Fprint(w, "{}")
+		case root + "/pipelines/" + slug + "/runs":
+			fmt.Fprint(w, `[{"pipeline_id":"pipe","run_id":"already-ran"}]`)
+		case root + "/pipeline-runs/already-ran":
+			json.NewEncoder(w).Encode(map[string]any{"id": "already-ran", "pipeline_id": "pipe", "idempotency_key": "full-inbox-v1-" + slug, "definition_hash": hash, "status": "completed", "output": "looks good"})
+		default:
+			w.WriteHeader(503)
+		}
+	}))
+	defer srv.Close()
+	rows, err := seedDatasetInboxProducers(context.Background(), cli.NewClient(srv.URL, "test", ws), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "completed agent run has no matching inbox card") {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Step == "inbox.skill_proposal.open" && row.Status == "MISSING" {
+			return
+		}
+	}
+	t.Fatal("missing skill proposal reported as success")
+}

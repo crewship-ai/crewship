@@ -65,9 +65,7 @@ func (p inboxProducer) agentAction(ctx context.Context, kind, copy, slug string)
 			return r, err
 		}
 		if item.ID == "" {
-			r.Status = "PREREQ"
-			r.Detail = "agent run produced no scoped review card; needs server scenario (PR #5707)"
-			return r, nil
+			return r, errors.New("completed agent run has no matching inbox card")
 		}
 		r.Status = "CREATED"
 	}
