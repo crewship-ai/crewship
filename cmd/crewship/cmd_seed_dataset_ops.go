@@ -510,8 +510,8 @@ func (d opsDataset) keeper() (string, string, error) {
 	if e != nil {
 		return "", "", errors.New("cannot resolve the reviewed agent")
 	}
-	const tool = "demo.dispatch_receipt_review"
-	const intent = "F4.2 behavior check on " + tool
+	const tool = "orders.check_delivery_receipt"
+	const intent = "Behavior check on " + tool
 	type verdict struct {
 		ID, Decision, Intent string
 		Raw                  string `json:"ollama_raw_response" yaml:"ollama_raw_response"`

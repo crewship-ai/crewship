@@ -476,7 +476,7 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 				http.NotFound(w, r)
 			case "/api/v1/approvals":
 				fmt.Fprint(w, `{"rows":[]}`)
-			case "/api/v1/workspaces/" + covWorkspaceIDCli1 + "/pipelines/"+storyFor("credential_request", "history").Slug():
+			case "/api/v1/workspaces/" + covWorkspaceIDCli1 + "/pipelines/" + storyFor("credential_request", "history").Slug():
 				http.NotFound(w, r)
 			case "/api/v1/demo/scenarios":
 				w.WriteHeader(tc.route)

@@ -9,7 +9,7 @@ import (
 // (routine slug, run key, escalation source) never appear in the text a person
 // reads: the slug is derived from Name so it stays stable and readable.
 //
-// All samples tell the day of Oakline Goods, a small shop that sells oak
+// All samples tell the day of Harbor Goods, a small shop that sells oak
 // storage boxes. Alex is the lead agent; the supplier is Birchwood Timber and
 // parcels leave with ParcelPoint.
 type inboxStory struct {
@@ -25,7 +25,7 @@ func (s inboxStory) Slug() string {
 	return strings.Trim(slugUnsafe.ReplaceAllString(strings.ToLower(s.Name), "-"), "-")
 }
 
-const producerMarker = "Part of the daily running of the Oakline Goods shop."
+const producerMarker = "Part of the daily running of the Harbor Goods shop."
 
 var inboxStories = map[string]map[string]inboxStory{
 	"escalation": {
@@ -58,16 +58,16 @@ var inboxStories = map[string]map[string]inboxStory{
 			Context: "Labels are printed and the parcels are on the shelf by the door."},
 	},
 	"question": {
-		"open": {Name: "Choose the oak delivery day", Reason: "Birchwood Timber can deliver the oak boards on Tuesday or Friday. Which day should I confirm?",
-			Context: "Birchwood Timber answered our order for 60 oak boards. Tuesday is EUR 40 cheaper. Friday would hold up the 30 box orders waiting in the shop. Reply with the day you prefer and I will confirm it with them."},
-		"history": {Name: "Choose the pallet size", Reason: "Should the next oak order go out as one pallet or two smaller ones?",
-			Context: "One pallet is cheaper to ship, but the storeroom only fits half of it. Two pallets cost EUR 25 more."},
+		"open": {Name: "Choose the oak delivery day", Reason: "Tuesday or Friday for the oak board delivery?",
+			Context: "Birchwood Timber can deliver the oak boards on Tuesday or Friday. They answered our order for 60 oak boards. Tuesday is EUR 40 cheaper. Friday would hold up the 30 box orders waiting in the shop. Reply with the day you prefer and I will confirm it with them."},
+		"history": {Name: "Choose the pallet size", Reason: "One pallet or two for the next oak order?",
+			Context: "The next oak order can go out as one pallet or two smaller ones. One pallet is cheaper to ship, but the storeroom only fits half of it. Two pallets cost EUR 25 more."},
 	},
 	"link": {
-		"open": {Name: "Approve the supplier price list", Reason: "May I open Birchwood Timber's new price list to compare it with our current prices?",
-			Context: "Birchwood Timber sent a link to their 2027 price list. I would like to read it and report which boards got more expensive. I will not log in or download anything else."},
-		"history": {Name: "Approve the courier rate card", Reason: "May I open ParcelPoint's rate card to check the cost of heavy parcels?",
-			Context: "ParcelPoint changed the price for parcels over 15 kg. I want to see whether the large oak boxes are affected."},
+		"open": {Name: "Approve the supplier price list", Reason: "May I open the new Birchwood Timber price list?",
+			Context: "Birchwood Timber sent a link to their 2027 price list. I would like to compare it with our current prices and report which boards got more expensive. I will not log in or download anything else."},
+		"history": {Name: "Approve the courier rate card", Reason: "May I open the new ParcelPoint rate card?",
+			Context: "I would like to check the cost of heavy parcels. ParcelPoint changed the price for parcels over 15 kg. I want to see whether the large oak boxes are affected."},
 	},
 	"credential_request": {
 		"open": {Name: "Courier portal login", Reason: "I need the ParcelPoint login to print shipping labels for today's orders.",
@@ -80,7 +80,7 @@ var inboxStories = map[string]map[string]inboxStory{
 		"history": {Name: "Returns helper", Reason: "Returns after the spring sale pile up. A temporary helper could handle refund requests until the end of the month."},
 	},
 	"skill_proposal": {
-		"open":    {Name: "Check delivery window", Reason: "Use when comparing a customer's requested delivery window with what the courier offers."},
+		"open":    {Name: "Check delivery window", Reason: "Use when comparing the delivery window a customer asked for with what the courier offers."},
 		"history": {Name: "Draft restock email", Reason: "Use when a sold-out product is back in stock and waiting customers should be told."},
 	},
 	"artifact_creation_held": {
@@ -96,8 +96,8 @@ var inboxStories = map[string]map[string]inboxStory{
 		"history": {Name: "Approve the packaging order", Reason: "The order for 500 cardboard boxes is ready for your sign-off."},
 	},
 	"credential_approval": {
-		"open":    {Name: "Supplier portal read key", Reason: "I would like a read-only key for Birchwood Timber's portal to check their stock before I order."},
-		"history": {Name: "Courier tracking key", Reason: "I would like a key to read parcel tracking from ParcelPoint so customers get delivery updates."},
+		"open":    {Name: "Supplier portal read key", Reason: "Read-only key to check Birchwood Timber stock before I order"},
+		"history": {Name: "Courier tracking key", Reason: "Key to read ParcelPoint tracking for customer delivery updates"},
 	},
 }
 

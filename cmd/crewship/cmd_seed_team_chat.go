@@ -546,7 +546,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 	send := func(actor *cli.Client, room, id, content string) error {
 		return teamSeedJSON(actor, http.MethodPost, "/api/v1/conversations/"+url.PathEscape(room)+"/messages", map[string]any{"client_id": id, "content": content, "mentioned_agent_ids": []string{}}, nil)
 	}
-	if err = send(owner, state.ChannelID, "team-chat-demo-owner-v1", "Welcome to the team lounge. This is where the Oakline Goods team shares news about orders, suppliers and deliveries."); err != nil {
+	if err = send(owner, state.ChannelID, "team-chat-demo-owner-v1", "Welcome to the team lounge. This is where the Harbor Goods team shares news about orders, suppliers and deliveries."); err != nil {
 		return result, err
 	}
 	directRecipient := me.ID
@@ -566,7 +566,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 		if err = teamSeedSave(path, &state); err != nil {
 			return result, err
 		}
-		if err = send(actor, direct.ID, "team-chat-demo-greeting-v1", "Hi! I’m "+person.FullName+" and I work as "+person.JobTitle+" at Oakline Goods. Message me here if you have a question about my area."); err != nil {
+		if err = send(actor, direct.ID, "team-chat-demo-greeting-v1", "Hi! I’m "+person.FullName+" and I work as "+person.JobTitle+" at Harbor Goods. Message me here if you have a question about my area."); err != nil {
 			return result, err
 		}
 		if err = send(actor, state.ChannelID, "team-chat-demo-planning-v1", person.Message); err != nil {

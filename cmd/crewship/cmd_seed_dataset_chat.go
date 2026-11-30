@@ -156,7 +156,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 			return result, errors.New("cannot subscribe to chat")
 		}
 		key := "demo-turn-" + id + "-" + turn.turn
-		notice := fmt.Sprintf("Zahajuji ukázku %s (%s).", turn.scenario, turn.turn)
+		notice := datasetTurnNotice(turn.scenario)
 		claimed, err := claimDatasetChatSubmission(client, filepath.Join(dir, id+"-"+turn.turn+".submitted"), channel, turn.actor, key, notice)
 		if err != nil {
 			return result, err
@@ -243,7 +243,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 		if id == "" {
 			return fmt.Errorf("missing demo agent %s", a.Slug)
 		}
-		t := datasetChatTurn{agent: id, scenario: a.Slug + "-handoff", turn: "intro", expected: "předání", prompt: "Připrav krátké předání práce pro příští směnu ve své roli v ukázkové firmě Harbor Goods. Uveď jeden konkrétní krok. Začni slovem Předání. Neprováděj změny."}
+		t := datasetChatTurn{agent: id, scenario: a.Slug + "-handoff", turn: "intro", expected: "handoff", prompt: "Write a short handoff for the next shift in your role at Harbor Goods. Name one concrete next step. Start with the word Handoff. Do not make any changes."}
 		if err := run(t); err != nil {
 			return err
 		}
@@ -265,7 +265,7 @@ func seedDatasetLiveChats(ctx context.Context, client *cli.Client, dir, actorID 
 
 func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run func(datasetChatTurn) error) error {
 	const fact = "Jantar47"
-	write := datasetChatTurn{agent: lead, scenario: "memory-write", turn: "record", prompt: "Přidej běžnou operací memory.write do své trvalé paměti nový ukázkový fakt: interní označení vzorové zásilky je Jantar47. Zachovej všechny ostatní záznamy. Po úspěchu potvrď označení.", expected: fact}
+	write := datasetChatTurn{agent: lead, scenario: "memory-write", turn: "record", prompt: "Use a normal memory.write to add one fact to your long-term memory: the internal reference for the sample shipment is Jantar47. Keep all other entries. Confirm the reference once it is saved.", expected: fact}
 	if err := run(write); err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func seedDatasetMemoryConversation(client *cli.Client, lead, crew string, run fu
 	if !durable {
 		return errors.New("agent memory lacks the recorded demonstration fact")
 	}
-	if err := run(datasetChatTurn{agent: lead, scenario: "memory-recall", turn: "recall", prompt: "Jaké interní označení vzorové zásilky jsme si ponechali v trvalé paměti? Načti ho a odpověz označením.", expected: fact}); err != nil {
+	if err := run(datasetChatTurn{agent: lead, scenario: "memory-recall", turn: "recall", prompt: "Which internal reference for the sample shipment did we keep in long-term memory? Look it up and reply with the reference.", expected: fact}); err != nil {
 		return err
 	}
 	return nil
@@ -320,7 +320,7 @@ func seedDatasetSheetConversation(ctx context.Context, client *cli.Client, lead,
 
 func seedDatasetAskConversation(ctx context.Context, client *cli.Client, agent, actorID string, run func(datasetChatTurn) error) error {
 	chat := datasetChatID(client.GetWorkspaceID()+"/"+actorID, agent, "form-delivery")
-	prompt, envelope, err := buildAskSubmission(ctx, client, agent, chat, "check-form", []string{"record=FORM-103", "destination=Demo sales inbox", "problem=The demo inquiry did not arrive."}, nil)
+	prompt, envelope, err := buildAskSubmission(ctx, client, agent, chat, "check-form", []string{"record=FORM-103", "destination=Sales inbox", "problem=A customer sent the contact form, but the inquiry never reached the sales inbox."}, nil)
 	if err != nil {
 		return err
 	}
@@ -383,4 +383,24 @@ func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, ou
 	}
 	fmt.Fprintln(out, "MISSING document/chat-result")
 	return errors.New("created Document absent from the source conversation or inaccessible")
+}
+
+// datasetTurnNotice is the team-chat line that claims a scenario turn. It is
+// visible to people, so it explains the conversation instead of naming the
+// scenario key; the client_id keeps the claim idempotent.
+func datasetTurnNotice(scenario string) string {
+	switch {
+	case strings.HasSuffix(scenario, "-handoff"):
+		return "I asked a colleague for a short handoff for the next shift."
+	case scenario == "memory-write":
+		return "I asked the shipping lead to remember the reference for the sample shipment."
+	case scenario == "memory-recall":
+		return "I asked the shipping lead to look up the sample shipment reference from memory."
+	case scenario == "sheet-quote":
+		return "I asked the shipping lead to read the quantity and price from the price quote workbook."
+	case scenario == "form-delivery":
+		return "I asked Casey to find out why a website inquiry never reached the sales inbox."
+	default:
+		return "I started a conversation with an agent about today's work."
+	}
 }

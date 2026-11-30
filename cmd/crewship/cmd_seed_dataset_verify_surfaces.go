@@ -229,7 +229,7 @@ func (v *datasetVerifier) operations() {
 	reqs, e := v.list("/api/v1/admin/keeper/requests?limit=200", "rows")
 	ids = nil
 	for _, r := range reqs {
-		if vfString(r, "crew_id") == v.crew && vfString(r, "intent") == "F4.2 behavior check on demo.dispatch_receipt_review" && vfString(r, "request_type") == "behavior" && verifyKeeperDecision(r) {
+		if vfString(r, "crew_id") == v.crew && vfString(r, "intent") == "Behavior check on orders.check_delivery_receipt" && vfString(r, "request_type") == "behavior" && verifyKeeperDecision(r) {
 			ids = append(ids, vfString(r, "id"))
 		}
 	}

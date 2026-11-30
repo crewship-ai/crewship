@@ -2,7 +2,7 @@ package seeddata
 
 import "embed"
 
-// TeamChatPerson is a colleague at Oakline Goods; Role is an actual workspace RBAC role, not a new permission model.
+// TeamChatPerson is a colleague at Harbor Goods; Role is an actual workspace RBAC role, not a new permission model.
 type TeamChatPerson struct {
 	Key, Email, FullName, Role, JobTitle, Message string
 }

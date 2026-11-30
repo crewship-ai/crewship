@@ -1,18 +1,18 @@
 integrations:
 - name: harbor-goods
-  display_name: "Harbor Goods \xB7 local demo records"
+  display_name: "Harbor Goods \xB7 shop records"
   transport: stdio
   command: python3
   args_json: '["/crew/shared/demo/business/connector.py"]'
   crew_slug: engineering
 - name: harbor-goods
-  display_name: "Harbor Goods \xB7 local demo records"
+  display_name: "Harbor Goods \xB7 shop records"
   transport: stdio
   command: python3
   args_json: '["/crew/shared/demo/business/connector.py"]'
   crew_slug: quality
 - name: harbor-goods
-  display_name: "Harbor Goods \xB7 local demo records"
+  display_name: "Harbor Goods \xB7 shop records"
   transport: stdio
   command: python3
   args_json: '["/crew/shared/demo/business/connector.py"]'

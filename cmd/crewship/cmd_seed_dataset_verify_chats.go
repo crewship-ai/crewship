@@ -91,7 +91,7 @@ func (v *datasetVerifier) chats() {
 				}
 				kinds := verifyTranscriptKinds(messages, sheetID)
 				if id == verifyScenarioChat(v.ws, v.owner, agent, "interrupted-dispatch") {
-					stopped, e := v.stoppedChat(messages, agent, id, "Připrav pracovní přehled expedice ve třech krocích. Jde o ukázku přerušení práce. Neměň žádné soubory ani údaje.")
+					stopped, e := v.stoppedChat(messages, agent, id, datasetStopPrompt)
 					if e != nil {
 						errs["chat.interrupted"] = e
 					}
@@ -169,7 +169,7 @@ func verifyTranscriptKinds(rows []verifyObject, sheetID string) map[string]bool 
 			asked = vfString(vfObject(meta, "ask_submission"), "form_id") == "check-form" && vfString(vfObject(meta, "ask_submission"), "submission_id") != "" && vfString(vfObject(vfObject(meta, "ask_submission"), "values"), "record") == "FORM-103"
 			page := vfObject(meta, "page_context")
 			sheet = vfString(page, "slug") == "cenova-nabidka" && sheetID != "" && vfString(page, "page_id") == sheetID && vfString(page, "snapshot_at") != ""
-			recall = strings.Contains(text, "interní označení") && !strings.Contains(text, "Jantar47")
+			recall = strings.Contains(text, "internal reference for the sample shipment") && !strings.Contains(text, "Jantar47")
 		case "assistant":
 			if user && text != "" {
 				found["chat.reply"] = true

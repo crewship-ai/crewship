@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const datasetStopPrompt = "Připrav pracovní přehled expedice ve třech krocích. Jde o ukázku přerušení práce. Neměň žádné soubory ani údaje."
+const datasetStopPrompt = "Prepare a three-step overview of today's shipping work. Do not change any files or records."
 
 // The channel's normal message producer atomically returns 201 for the
 // first send and 200 for a replay of the same actor/client_id pair. Only
@@ -154,7 +154,7 @@ func seedDatasetInterruptedChat(ctx context.Context, c *cli.Client, actor, agent
 	if ws.Subscribe("session:"+chat) != nil {
 		return row, errors.New("cannot subscribe to stop demonstration")
 	}
-	first, err := claimDatasetTurn(c, channel, actor, "demo-stop-"+chat, "Na ukázkové expedici předvedu zastavení rozpracované odpovědi agenta.")
+	first, err := claimDatasetTurn(c, channel, actor, "demo-stop-"+chat, "I asked for today's shipping overview and stopped the answer halfway, so you can see how an interrupted reply looks.")
 	if err != nil {
 		return row, err
 	}

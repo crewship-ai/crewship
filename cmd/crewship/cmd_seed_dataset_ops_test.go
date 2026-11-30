@@ -268,7 +268,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 			if reviews == 0 {
 				io.WriteString(w, "[]")
 			} else {
-				fmt.Fprintf(w, `[{"ollama_raw_response":%q,"id":"kpr_test","crew_id":"crew","agent_id":"agent","intent":"F4.2 behavior check on demo.dispatch_receipt_review","request_type":"behavior","decision":"WARN"}]`, rawKeeper)
+				fmt.Fprintf(w, `[{"ollama_raw_response":%q,"id":"kpr_test","crew_id":"crew","agent_id":"agent","intent":"Behavior check on orders.check_delivery_receipt","request_type":"behavior","decision":"WARN"}]`, rawKeeper)
 			}
 		default:
 			t.Errorf("unexpected route %s", path)
