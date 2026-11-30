@@ -36,6 +36,10 @@ func TestMutateRootedPublishesThroughDeniedWriteWhenHostIsRefused(t *testing.T) 
 	if _, err := MutateRooted(context.Background(), f.db, seed); err != nil {
 		t.Fatal(err)
 	}
+	// A fresh tree has no in-tree sentinel the host could still open.
+	if err := os.Remove(f.path + ".lock"); err != nil {
+		t.Fatal(err)
+	}
 	denyHostWrites(t, parent)
 
 	var published []string
