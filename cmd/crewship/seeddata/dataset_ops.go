@@ -11,4 +11,4 @@ const (
 const OpsReceiptDefinition = `{"dsl_version":"1.0","name":"order-confirmation","agentless":true,"steps":[{"id":"receipt","type":"transform","transform":{"input":"{\"received\":true}","expression":".received"}}]}`
 
 const DispatchReply = "Order confirmed."
-const DispatchPrompt = "Reply with exactly this sentence and nothing else: Order confirmed."
+const DispatchPrompt = "Please confirm the spring order. Reply with exactly this sentence and nothing else: Order confirmed."

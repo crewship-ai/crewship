@@ -19,7 +19,7 @@ import (
 func (r *Router) demoAutomationFailure(ctx context.Context, owner string) (string, bool, error) {
 	ws := r.demoWorkspace
 	id := "auto_demo_readonly_v1_" + ws
-	const slug = "demo-dispatch-count-v1"
+	const slug = "dispatch-count"
 	var card string
 	lookup := func() error {
 		return r.db.QueryRowContext(ctx, `SELECT i.id FROM inbox_items i JOIN automations a ON a.id=i.source_id AND a.workspace_id=i.workspace_id WHERE i.workspace_id=? AND a.id=? AND a.deleted_at IS NULL AND i.kind='automation_enqueue_failed'`, ws, id).Scan(&card)
@@ -61,7 +61,7 @@ func (r *Router) demoAutomationFailure(ctx context.Context, owner string) (strin
 	store := automation.NewStore(r.db)
 	rule, err := store.GetIncludingDeleted(ctx, ws, id)
 	if errors.Is(err, automation.ErrNotFound) {
-		rule, err = store.Create(ctx, automation.Automation{ID: id, WorkspaceID: ws, Name: "Demo read-only queue check", CreatedBy: owner, EventType: string(journal.EntryMissionStatus), Matcher: automation.Matcher{CrewIDs: []string{crew}}, ActionKind: automation.ActionKindRoutine, Action: automation.Action{RoutineSlug: slug}})
+		rule, err = store.Create(ctx, automation.Automation{ID: id, WorkspaceID: ws, Name: "Dispatch queue check", CreatedBy: owner, EventType: string(journal.EntryMissionStatus), Matcher: automation.Matcher{CrewIDs: []string{crew}}, ActionKind: automation.ActionKindRoutine, Action: automation.Action{RoutineSlug: slug}})
 	}
 	if err != nil {
 		return "", false, err

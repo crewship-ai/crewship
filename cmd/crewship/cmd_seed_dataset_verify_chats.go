@@ -202,7 +202,7 @@ func verifyDispatchChat(ws, agent string) string {
 	return fmt.Sprintf("c%x", sum[:12])
 }
 
-const verifyDispatchPrompt = "Reply with exactly this sentence and nothing else: Order confirmed."
+const verifyDispatchPrompt = "Please confirm the spring order. Reply with exactly this sentence and nothing else: Order confirmed."
 const verifyDispatchSummary = "Summarize the order confirmation in one short sentence. Reply with exactly: Order confirmed. Return plain text without tools."
 
 // Only text parts are public. A flattened content field is authoritative

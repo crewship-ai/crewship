@@ -135,7 +135,7 @@ func TestSeedVerifyDatasetDispatchGrant(t *testing.T) {
 				case "/api/v1/agents/alex-id/chats":
 					data = []any{verifyObject{"id": tc.id, "agent_id": agent, "created_by_caller": true}}
 				case "/api/v1/chats/" + tc.id + "/messages":
-					data = verifyObject{"messages": []any{verifyObject{"role": "user", "content": "Reply with exactly this sentence and nothing else: Order confirmed."}, verifyObject{"role": "assistant", "parts": []any{verifyObject{"type": "tool_call", "tool_name": "search"}}}}}
+					data = verifyObject{"messages": []any{verifyObject{"role": "user", "content": verifyDispatchPrompt}, verifyObject{"role": "assistant", "parts": []any{verifyObject{"type": "tool_call", "tool_name": "search"}}}}}
 				case "/api/v1/agents/alex-id/chats/" + tc.id + "/shares":
 					grantsRead++
 					data = verifyObject{"shares": []any{verifyObject{"id": "g", "chat_id": tc.id, "workspace_id": ws, "agent_id": agent, "issued_by_user_id": actor, "expires_at": "2099-01-01T00:00:00Z"}}}

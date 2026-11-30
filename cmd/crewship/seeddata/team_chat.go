@@ -23,3 +23,6 @@ var teamChatAvatars embed.FS
 func TeamChatAvatar(key string) ([]byte, error) {
 	return teamChatAvatars.ReadFile("team-avatars/" + key + ".png")
 }
+
+// DemoOwnerName is the shop owner the demo account represents.
+const DemoOwnerName = "Clara Weiss"

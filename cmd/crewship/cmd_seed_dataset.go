@@ -111,6 +111,12 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, closeDatasetSession(actor)) }()
+	ownerEmail := os.Getenv("SEED_DEMO_EMAIL")
+	if ownerEmail == "" {
+		ownerEmail = "demo@crewship.ai"
+	}
+	nameRow, nameErr := datasetOwnerName(client, actor, ownerEmail)
+	printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{nameRow})
 	var sources datasetInboxSources
 	sources.ScenariosEnabled, _ = cmd.Flags().GetBool("operator-attests-demo-scenarios")
 	steps := []datasetPhase{
@@ -284,7 +290,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
-	}, teamErr, tourErr, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
+	}, nameErr, teamErr, tourErr, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
 }
 
 func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {

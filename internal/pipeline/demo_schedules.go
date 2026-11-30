@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-const demoScheduleDefinition = `{"dsl_version":"1.0","name":"Demo dispatch count","steps":[{"id":"count","type":"transform","transform":{"input":"{{ inputs.batch }}","expression":".count"}}],"inputs":[{"name":"batch","type":"string","default":"{}"}]}`
-const demoScheduleSlug = "demo-dispatch-count-v1"
+const demoScheduleDefinition = `{"dsl_version":"1.0","name":"Dispatch count","steps":[{"id":"count","type":"transform","transform":{"input":"{{ inputs.batch }}","expression":".count"}}],"inputs":[{"name":"batch","type":"string","default":"{}"}]}`
+const demoScheduleSlug = "dispatch-count"
 
 func (s *PipelineScheduler) demoTarget(ctx context.Context, ws, owner string) (*Pipeline, int, error) {
 	p, err := s.pipelines.GetBySlug(ctx, ws, demoScheduleSlug)
@@ -29,7 +29,7 @@ func (s *PipelineScheduler) demoTarget(ctx context.Context, ws, owner string) (*
 			return nil, 0, fmt.Errorf("local count routine failed validation")
 		}
 		now := time.Now()
-		p, err = s.pipelines.Save(ctx, SaveInput{WorkspaceID: ws, Slug: demoScheduleSlug, Name: "Demo dispatch count", DefinitionJSON: demoScheduleDefinition, Author: AuthorMeta{UserID: owner, Via: AuthoredViaUser}, LastTestRunPassed: true, LastTestRunAt: &now})
+		p, err = s.pipelines.Save(ctx, SaveInput{WorkspaceID: ws, Slug: demoScheduleSlug, Name: "Dispatch count", DefinitionJSON: demoScheduleDefinition, Author: AuthorMeta{UserID: owner, Via: AuthoredViaUser}, LastTestRunPassed: true, LastTestRunAt: &now})
 	}
 	if err != nil {
 		return nil, 0, err
@@ -68,10 +68,10 @@ func (s *PipelineScheduler) EnsureDemoSchedule(ctx context.Context, ws, owner, k
 		return "", false, err
 	}
 	const annual = "0 0 1 1 *"
-	input := SaveScheduleInput{WorkspaceID: ws, Name: "Demo missed dispatch count", CronExpr: annual, Timezone: "UTC", TargetPipelineID: p.ID, TargetPipelineVersion: &version, Inputs: map[string]any{"batch": `{"count":3}`}, Enabled: paused, CatchupPolicy: CatchupSkip, CreatorKind: ScheduleCreatorHuman, CreatorUserID: owner}
+	input := SaveScheduleInput{WorkspaceID: ws, Name: "Yearly dispatch count", CronExpr: annual, Timezone: "UTC", TargetPipelineID: p.ID, TargetPipelineVersion: &version, Inputs: map[string]any{"batch": `{"count":3}`}, Enabled: paused, CatchupPolicy: CatchupSkip, CreatorKind: ScheduleCreatorHuman, CreatorUserID: owner}
 	now := time.Now().UTC()
 	if paused {
-		input.Name = "Demo paused dispatch count"
+		input.Name = "Daily dispatch count"
 		input.Inputs = map[string]any{"batch": "1"}
 		input.MaxConsecutiveFailures = 2
 	}
