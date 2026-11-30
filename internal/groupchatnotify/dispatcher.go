@@ -97,13 +97,13 @@ func (d *Dispatcher) project(ctx context.Context, event groupchat.Event) ([]stri
 }
 
 func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, event groupchat.Event) ([]string, error) {
-	var workspaceID, authorID, content, roomTitle, authorName string
+	var workspaceID, authorID, content, authorName string
 	var sequence int64
-	err := conn.QueryRowContext(ctx, `SELECT c.workspace_id, COALESCE(m.author_user_id,''),m.sequence,m.content,COALESCE(c.title,''),COALESCE(NULLIF(u.full_name,''),'')
+	err := conn.QueryRowContext(ctx, `SELECT c.workspace_id, COALESCE(m.author_user_id,''),m.sequence,m.content,COALESCE(NULLIF(u.full_name,''),'')
  FROM workspace_conversations c JOIN workspaces w ON w.id=c.workspace_id
  JOIN workspace_conversation_messages m ON m.conversation_id=c.id AND m.id=?
  LEFT JOIN users u ON u.id=m.author_user_id
- WHERE c.id=? AND c.deleted_at IS NULL AND w.deleted_at IS NULL`, event.MessageID, event.ConversationID).Scan(&workspaceID, &authorID, &sequence, &content, &roomTitle, &authorName)
+ WHERE c.id=? AND c.deleted_at IS NULL AND w.deleted_at IS NULL`, event.MessageID, event.ConversationID).Scan(&workspaceID, &authorID, &sequence, &content, &authorName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -154,16 +154,12 @@ func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, e
 		}
 		mentioned := mentions[strings.ToLower(recipient.email)]
 		source := groupchat.InboxSource(event.ConversationID, recipient.id, mentioned)
-		// Name the conversation and the sender, never the message text: the
-		// inbox projection stays free of message content.
+		// Name the sender only: neither the conversation title nor the message
+		// text is copied into the inbox projection, both can be private.
 		title, body := "New conversation activity", "Open the conversation to read new messages."
-		if roomTitle != "" {
-			title = "New messages in " + roomTitle
-		}
-		if authorName != "" && roomTitle != "" {
-			body = authorName + " wrote in " + roomTitle + ". Open the conversation to read it."
-		} else if authorName != "" {
-			body = authorName + " sent a message. Open the conversation to read it."
+		if authorName != "" {
+			title = "New message from " + authorName
+			body = authorName + " wrote in a conversation you take part in. Open it to read the message."
 		}
 		payloadFields := map[string]any{"conversation_id": event.ConversationID, "chat_url": groupchat.URL(event.ConversationID), "last_sequence": sequence}
 		if mentioned {
