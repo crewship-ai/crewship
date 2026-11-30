@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,15 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 func datasetSheetMatches(snapshot, fixture []byte) bool {
-	var a, b map[string]any
-	return json.Unmarshal(snapshot, &a) == nil && json.Unmarshal(fixture, &b) == nil && a["sheets"] != nil && reflect.DeepEqual(a, b)
+	var a, b bytes.Buffer
+	return json.Compact(&a, snapshot) == nil && json.Compact(&b, fixture) == nil && bytes.Equal(a.Bytes(), b.Bytes())
 }
 
 // Read the current workbook through the human native session. Only publish
@@ -51,7 +51,7 @@ func datasetSheetAttachment(ctx context.Context, c *cli.Client, agent, chat stri
 		}
 	}
 	if !granted {
-		if err := teamSeedJSON(c, "PUT", base+"/grants", pageGrantWriteBody{SubjectType: "agent", Subject: "alex", Level: "read"}, nil); err != nil {
+		if err := teamSeedJSON(c, "PUT", base+"/grants", pageGrantWriteBody{SubjectType: "agent", Subject: agent, Level: "read"}, nil); err != nil {
 			return "", err
 		}
 	}

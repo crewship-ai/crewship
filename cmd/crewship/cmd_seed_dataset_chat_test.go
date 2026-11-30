@@ -88,4 +88,7 @@ func TestSeedDatasetLiveChatSheetAttachmentPreservesEditedWorkbook(t *testing.T)
 	if datasetSheetMatches([]byte(`{"sheets":[{"cell":2500}]}`), fixture) {
 		t.Fatal("edited workbook allowed")
 	}
+	if datasetSheetMatches([]byte(`{"sheets":["private"],"sheets":[{"cell":25}]}`), fixture) {
+		t.Fatal("accepted workbook with a duplicate key")
+	}
 }
