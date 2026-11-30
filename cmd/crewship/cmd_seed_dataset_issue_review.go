@@ -25,7 +25,10 @@ func (p inboxProducer) issueReview(ctx context.Context, copy string, story inbox
 	slug := story.Slug()
 	r := datasetStepResult{Step: "inbox.issue_ready." + copy, Status: "EXISTING"}
 	title := story.Name
-	brief := story.Reason + " Confirm that the linked routine finished successfully. That result is the only acceptance criterion."
+	// The reviewing agent decides from this brief alone. State the single
+	// acceptance criterion plainly so a completed routine is accepted and the
+	// owner's sign-off stays in the inbox, not in a request to the owner.
+	brief := "Context: " + story.Reason + " Acceptance criterion: the linked routine run completed successfully. Check only that run. If it completed, the criterion is met; the shop owner signs off in the inbox, so do not ask for a human decision."
 	base := "/api/v1/crews/" + url.PathEscape(p.crew) + "/issues"
 	rows, err := boardRows(p.c, "/api/v1/issues", url.Values{"crew_id": {p.crew}, "q": {title}})
 	if err != nil {

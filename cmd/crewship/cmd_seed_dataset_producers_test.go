@@ -363,7 +363,7 @@ func TestSeedDatasetIssueReviewReplacedRun(t *testing.T) {
 			definition = b.Definition
 			fmt.Fprint(w, "{}")
 		case "/api/v1/issues", "/api/v1/crews/crew/issues/ENG-1":
-			issue := map[string]any{"title": "demo", "description": "Reason. Confirm that the linked routine finished successfully. That result is the only acceptance criterion.", "crew_id": "crew", "routine_id": "routine", "id": "issue", "identifier": "ENG-1", "status": "BACKLOG", "client_review_required": true}
+			issue := map[string]any{"title": "demo", "description": "Context: Reason. Acceptance criterion: the linked routine run completed successfully. Check only that run. If it completed, the criterion is met; the shop owner signs off in the inbox, so do not ask for a human decision.", "crew_id": "crew", "routine_id": "routine", "id": "issue", "identifier": "ENG-1", "status": "BACKLOG", "client_review_required": true}
 			if started {
 				issue["status"] = "REVIEW"
 				issue["execution"] = map[string]string{"id": "execution", "routine_run_id": "B"}
