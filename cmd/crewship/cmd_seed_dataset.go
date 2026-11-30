@@ -193,6 +193,8 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
 	}
+	vaultRows, vaultErr := seedDatasetVault(actor, actorID, dir)
+	printDatasetRows(cmd.OutOrStdout(), vaultRows)
 	showcaseErr := runDatasetPhases(cmd.OutOrStdout(), []datasetPhase{{"showcase", func() (bool, error) {
 		stats, err := seedShowcase(ctx, client, cmd.ErrOrStderr())
 		if stats.ClosedWord > 0 {
@@ -230,7 +232,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 			producerErr = errors.Join(producerErr, err)
 		}
 	}
-	return errors.Join(showcaseErr, boardErr, liveErr, opsErr, inboxErr, producerErr)
+	return errors.Join(vaultErr, showcaseErr, boardErr, liveErr, opsErr, inboxErr, producerErr)
 }
 
 type datasetPhase struct {
