@@ -11,8 +11,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
-func seedDatasetInboxScenarios(ctx context.Context, client *cli.Client, out io.Writer) ([]datasetStepResult, error) {
-	client = client.WithContext(ctx)
+func seedDatasetInboxScenarios(ctx context.Context, workspaceClient, instanceClient *cli.Client, out io.Writer) ([]datasetStepResult, error) {
+	workspaceClient = workspaceClient.WithContext(ctx)
+	if instanceClient != nil {
+		instanceClient = instanceClient.WithContext(ctx)
+	}
 	keys := []string{"run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "digest", "automation_enqueue_failed", "backup_incident", "provider_login", "system_notice"}
 	var results []datasetStepResult
 
@@ -20,10 +23,19 @@ func seedDatasetInboxScenarios(ctx context.Context, client *cli.Client, out io.W
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
+		client := workspaceClient
+		switch key {
+		case "provider_login", "backup_incident", "system_notice":
+			client = instanceClient
+		}
+		if client == nil || client.GetWorkspaceID() != workspaceClient.GetWorkspaceID() {
+			results = append(results, datasetStepResult{Step: key, Status: "MISSING", Detail: "Instance administrator client for the demo workspace is required"})
+			continue
+		}
 		result := seedDatasetInboxScenario(client, key)
 		results = append(results, result)
 	}
-	results = append(results, seedDatasetInboxProjections(client)...)
+	results = append(results, seedDatasetInboxProjections(workspaceClient)...)
 	for _, key := range []string{"dm", "email", "security_notice", "ownership_transfer"} {
 		results = append(results, datasetStepResult{Step: key, Status: "PLANNED"})
 	}

@@ -35,6 +35,14 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 				http.Error(w, "bad request", 400)
 				return
 			}
+			token := "test"
+			switch input.Key {
+			case "provider_login", "backup_incident", "system_notice":
+				token = "admin-test"
+			}
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				t.Errorf("wrong client for %s", input.Key)
+			}
 			status, id := "CREATED", "id-1"
 			switch input.Key {
 			case "custom":
@@ -48,7 +56,7 @@ func TestSeedDatasetInboxScenarios(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]string{"key": input.Key, "status": status, "id": id})
 		}))
 		var out bytes.Buffer
-		rows, err := seedDatasetInboxScenarios(t.Context(), cli.NewClient(s.URL, "test", covWorkspaceIDCli1), &out)
+		rows, err := seedDatasetInboxScenarios(t.Context(), cli.NewClient(s.URL, "test", covWorkspaceIDCli1), cli.NewClient(s.URL, "admin-test", covWorkspaceIDCli1), &out)
 		s.Close()
 		if len(rows) != 21 || err == nil {
 			t.Fatalf("got %d rows, err %v", len(rows), err)
