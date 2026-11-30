@@ -30,6 +30,9 @@ func (r *Router) requestDemoRelease(ctx context.Context, key, owner string, vers
 		if string(existing.Kind) != key {
 			return "", false, fmt.Errorf("unexpected approval kind")
 		}
+		if version == 1 && state != "draft" {
+			return "", false, nil
+		}
 		if state == "draft" && (existing.Status != harbormaster.StatusPending || existing.TimeoutAt == nil || !existing.TimeoutAt.After(time.Now())) {
 			return "", false, nil
 		}

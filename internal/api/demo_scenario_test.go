@@ -446,4 +446,20 @@ func TestDemoApprovalHistoryHasSeparateSource(t *testing.T) {
 	if err := f.db.QueryRow(`SELECT a.state,h.state FROM demo_release_samples a JOIN demo_release_samples h ON h.workspace_id=a.workspace_id WHERE a.approval_id=? AND h.approval_id=?`, active, history).Scan(&a, &h); err != nil || a != "draft" || h != "published" {
 		t.Fatalf("samples %q %q %v", a, h, err)
 	}
+	wantCode(t, f.do(f.boss, "POST", "/api/v1/approvals/"+active+"/decide?workspace_id=ws-old", `{"status":"denied"}`), 200, "owner decided active sample")
+	response := f.do(f.boss, "POST", path, `{"key":"custom","version":1}`)
+	var missing struct{ Status, ID string }
+	if json.Unmarshal(response.Body.Bytes(), &missing) != nil || response.Code != 200 || missing.Status != "MISSING" || missing.ID != "" {
+		t.Fatal(response.Body.String())
+	}
+	response = f.do(f.boss, "POST", path, `{"key":"custom","version":2}`)
+	var existing struct{ Status, ID string }
+	if json.Unmarshal(response.Body.Bytes(), &existing) != nil || response.Code != 200 || existing.Status != "EXISTING" || existing.ID != history {
+		t.Fatal(response.Body.String())
+	}
+	var n int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM demo_release_samples WHERE workspace_id='ws-old' AND ((approval_id=? AND state='rejected') OR (approval_id=? AND state='published'))`, active, history).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("historical dispositions changed: %d %v", n, err)
+	}
+
 }
