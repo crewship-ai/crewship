@@ -2,10 +2,11 @@ package main
 
 import (
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/cli"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 func TestSeedDatasetLiveChatTemporarySession(t *testing.T) {
@@ -22,7 +23,7 @@ func TestSeedDatasetLiveChatTemporarySession(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	if err := closeDatasetSession(cli.NewClient(srv.URL, "test", "workspace")); err != nil || !revoked {
+	if err := closeDatasetSession(cli.NewClient(srv.URL, "test", showcaseTestWS)); err != nil || !revoked {
 		t.Fatalf("revoked=%v err=%v", revoked, err)
 	}
 }
