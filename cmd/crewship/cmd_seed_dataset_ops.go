@@ -440,6 +440,7 @@ func (d opsDataset) keeper() (string, string, error) {
 	const intent = "F4.2 behavior check on " + tool
 	type verdict struct {
 		ID, Decision, Intent string
+		Raw                  string `json:"ollama_raw_response"`
 		Type                 string `json:"request_type"`
 		Crew                 string `json:"crew_id"`
 		Agent                string `json:"agent_id"`
@@ -502,6 +503,14 @@ func (d opsDataset) keeper() (string, string, error) {
 			return "", "", errors.New("could not verify the recorded Keeper verdict")
 		}
 		status = "CREATED"
+	}
+	// An unavailable provider also creates an ESCALATE audit row. Only a
+	// decision actually returned by the model verifies this scenario.
+	start, end := strings.IndexByte(row.Raw, '{'), strings.LastIndexByte(row.Raw, '}')
+	var model struct{ Decision string }
+	if start < 0 || end < start || json.Unmarshal([]byte(row.Raw[start:end+1]), &model) != nil ||
+		!strings.EqualFold(strings.TrimSpace(model.Decision), row.Decision) {
+		return "MISSING", row.ID, errors.New("Keeper audit has no matching model verdict")
 	}
 	switch row.Decision {
 	case "WARN", "DENY", "ESCALATE":

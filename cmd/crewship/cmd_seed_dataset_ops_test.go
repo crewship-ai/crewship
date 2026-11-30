@@ -26,6 +26,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	rawKeeper := `{"decision":"WARN"}`
 	verifiedBackup := false
 	queued := true
 	transcript := map[string]any{"messages": []any{map[string]string{"role": "user", "content": seeddata.DispatchPrompt}, map[string]string{"role": "assistant", "content": seeddata.DispatchReply}}}
@@ -105,7 +106,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 			if reviews == 0 {
 				io.WriteString(w, "[]")
 			} else {
-				io.WriteString(w, `[{"id":"kpr_test","crew_id":"crew","agent_id":"agent","intent":"F4.2 behavior check on demo.dispatch_receipt_review","request_type":"behavior","decision":"WARN"}]`)
+				fmt.Fprintf(w, `[{"ollama_raw_response":%q,"id":"kpr_test","crew_id":"crew","agent_id":"agent","intent":"F4.2 behavior check on demo.dispatch_receipt_review","request_type":"behavior","decision":"WARN"}]`, rawKeeper)
 			}
 		default:
 			t.Errorf("unexpected route %s", path)
@@ -141,6 +142,10 @@ func TestSeedDatasetOperations(t *testing.T) {
 	receiptOutput = "false"
 	if _, _, e := d.webhook(); e == nil {
 		t.Fatal("unverified receipt")
+	}
+	rawKeeper = ""
+	if status, _, err := d.keeper(); status != "MISSING" || err == nil {
+		t.Fatal("audit without provider evidence")
 	}
 	if len(grants) != 1 || reviews != 1 || minted != 2 {
 		t.Fatal("seed duplicated a grant or paid check")
