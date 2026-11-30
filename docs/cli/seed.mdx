@@ -278,7 +278,7 @@ To inspect existing data without starting runs, use the full dataset verifier.
 crewship seed verify --dataset full
 ```
 
-Each row includes a surface, status, count and evidence IDs. Exit 1 means at least one check returned `MISSING` or `FAILED`. An inaccessible private surface is `POLICY`, an unmet prerequisite is `PREREQ`, and optional content can be `SKIP`. The inbox checks distinguish open cards from resolved history. When the operator attests the demo configuration, the verifier can identify an unavailable scenario endpoint using a read-only request.
+Each row includes a surface, status, count and evidence IDs. A completed report exits with status 1 if any check returned `MISSING` or `FAILED`. An inaccessible private surface is `POLICY`, an unmet prerequisite is `PREREQ`, and optional content can be `SKIP`. The inbox checks distinguish open cards from resolved history. When the operator attests the demo configuration, the verifier can identify an unavailable scenario endpoint using a read-only request.
 
 For each story the default mode reports one row per step:
 
