@@ -192,10 +192,16 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err != nil {
 		return err
 	}
-	generation, err := datasetCheckGeneration(dir, crews[seeddata.BoardCrew], time.Now())
-	printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{generation})
+	stateDirs, err := datasetPrivateStateDirs(client.BaseURL, ws, dir)
 	if err != nil {
 		return fmt.Errorf("local seed state: %w", err)
+	}
+	for _, stateDir := range stateDirs {
+		generation, err := datasetCheckGeneration(stateDir, crews[seeddata.BoardCrew], time.Now())
+		printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{generation})
+		if err != nil {
+			return fmt.Errorf("local seed state: %w", err)
+		}
 	}
 	// The team conversation and the tour are independent of the rest of the
 	// dataset: a failure is reported and joined into the result, and the

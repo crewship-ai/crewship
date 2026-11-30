@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +26,10 @@ func datasetCheckGeneration(dir, crewID string, now time.Time) (datasetStepResul
 	r := datasetStepResult{Step: "local-state", Status: "EXISTING", ID: crewID}
 	if crewID == "" {
 		return r, errors.New("board crew ID unknown")
+	}
+	r.Step = "local-state." + filepath.Base(filepath.Dir(dir))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return r, err
 	}
 	path := filepath.Join(dir, datasetGenerationFile)
 	raw, err := os.ReadFile(path)
@@ -59,4 +65,26 @@ func datasetCheckGeneration(dir, crewID string, now time.Time) (datasetStepResul
 		r.Detail = fmt.Sprintf("private state of other server data moved to %s", archive)
 	}
 	return r, os.WriteFile(path, []byte(crewID+"\n"), 0o600)
+}
+
+// datasetPrivateStateDirs lists every directory where the full seed keeps
+// private state for one server and workspace: the team accounts and chat
+// reservations (teamDir), the inbox producers' reservations, and the
+// operations recovery data.
+func datasetPrivateStateDirs(server, ws, teamDir string) ([]string, error) {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	producers, err := teamSeedPrivateState(filepath.Join(config, "crewship", "inbox-producers"), server, ws)
+	if err != nil {
+		return nil, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	key := sha256.Sum256([]byte(server + "\x00" + ws))
+	ops := filepath.Join(home, ".crewship", "dataset", hex.EncodeToString(key[:16]))
+	return []string{teamDir, filepath.Dir(producers), ops}, nil
 }

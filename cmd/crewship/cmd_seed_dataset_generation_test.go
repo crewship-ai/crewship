@@ -8,7 +8,10 @@ import (
 )
 
 func TestDatasetCheckGenerationSetsAsideStateOfOtherServerData(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "team-chat", "abc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
 	write := func(name, body string) {
 		t.Helper()
@@ -19,7 +22,7 @@ func TestDatasetCheckGenerationSetsAsideStateOfOtherServerData(t *testing.T) {
 	write("full.lock", "")
 	write("hire-open", "")
 	r, err := datasetCheckGeneration(dir, "crew-1", now)
-	if err != nil || r.Status != "CREATED" {
+	if err != nil || r.Status != "CREATED" || r.Step != "local-state.team-chat" {
 		t.Fatalf("first run: %+v %v", r, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "stale-20261130T150000Z", "hire-open")); err != nil {
@@ -48,5 +51,17 @@ func TestDatasetCheckGenerationSetsAsideStateOfOtherServerData(t *testing.T) {
 	}
 	if _, err := datasetCheckGeneration(dir, "", now); err == nil {
 		t.Fatal("accepted an unknown crew")
+	}
+}
+
+func TestDatasetPrivateStateDirsCoverEveryStore(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dirs, err := datasetPrivateStateDirs("https://dev.example.test", "ws", "/team")
+	if err != nil || len(dirs) != 3 || dirs[0] != "/team" {
+		t.Fatalf("dirs = %v, %v", dirs, err)
+	}
+	if filepath.Base(filepath.Dir(dirs[1])) != "inbox-producers" || filepath.Base(filepath.Dir(dirs[2])) != "dataset" {
+		t.Fatalf("dirs = %v", dirs)
 	}
 }
