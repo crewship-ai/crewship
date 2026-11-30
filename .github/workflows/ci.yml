@@ -3004,7 +3004,7 @@ jobs:
         timeout-minutes: 4
         run: command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
       - name: Install cosign for historical WordCraft verification
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3
       - name: Fetch the retained WordCraft release for the two-profile gate

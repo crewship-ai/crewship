@@ -81,7 +81,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3
       # The nightly publishes the pair from one earlier immutable release
@@ -147,7 +147,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3
       - name: Read the pinned catalog
@@ -182,7 +182,7 @@ jobs:
           bash scripts/check-release-artifacts.sh --strict \
             --image "ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}"
       - name: Scan the built image
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
         with:
           image: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
           fail-build: true
@@ -243,11 +243,11 @@ jobs:
       - name: Generate distribution license bundle
         run: make licenses
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3
       - name: Install syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
         with:
           syft-version: v1.38.0
       - name: Require package signing key
@@ -328,7 +328,7 @@ jobs:
           test -s dist/checksums.txt.pem
           (cd dist && sha256sum -c checksums.txt)
       - name: Scan final nightly artifacts
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
         with:
           path: dist
           fail-build: true
