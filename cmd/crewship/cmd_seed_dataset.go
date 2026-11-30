@@ -192,6 +192,8 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
 	}
+	vaultRows, vaultErr := seedDatasetVault(actor, actorID, dir)
+	printDatasetRows(cmd.OutOrStdout(), vaultRows)
 	showcaseErr := runDatasetPhases(cmd.OutOrStdout(), []datasetPhase{{"showcase", func() (bool, error) {
 		stats, err := seedShowcase(ctx, client, cmd.ErrOrStderr())
 		if stats.ClosedWord > 0 {
@@ -209,7 +211,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	// The human-chat and memory scenarios also run on installations where
 	// a separate document editor is unavailable.
 	if err := seedDatasetLiveChats(ctx, actor, dir, actorID, cmd.OutOrStdout(), channel); err != nil {
-		return errors.Join(showcaseErr, err)
+		return errors.Join(vaultErr, showcaseErr, err)
 	}
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {
@@ -221,10 +223,10 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		if err != nil {
-			return err
+			return errors.Join(vaultErr, showcaseErr, err)
 		}
 	}
-	return showcaseErr
+	return errors.Join(vaultErr, showcaseErr)
 }
 
 type datasetPhase struct {

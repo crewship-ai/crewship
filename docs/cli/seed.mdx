@@ -47,6 +47,19 @@ the next invocation. Each phase reports CREATED, EXISTING, FAILED or SKIP.
 Full requires an existing authenticated workspace and refuses
 `--nuke` and `--offline-demo`.
 
+### Optional accounts in the full dataset
+
+Supply development account credentials through the process environment. Store the source values in a secret manager or in an owner-managed file with mode `0600` outside the checkout. Keep the private seed state directory between runs so the CLI can recognize credentials it created and refresh a rotated token.
+
+| Account | Environment variables | Crew and verification |
+| --- | --- | --- |
+| Google account | `SEED_GOOGLE_EMAIL` and `SEED_GOOGLE_PASSWORD` | Stores a crew-scoped secret for Operations. Google Drive consent is a separate step. |
+| GitHub | `SEED_GITHUB_TOKEN` | Binds `GH_TOKEN` to Engineering and reads the authenticated account. |
+| Google Drive | `SEED_GOOGLE_OAUTH_ACCESS_TOKEN`, or `SEED_GOOGLE_OAUTH_CLIENT_ID` and `SEED_GOOGLE_OAUTH_CLIENT_SECRET` | Operations reads file-list metadata after authorization. |
+| Linear | `SEED_LINEAR_OAUTH_ACCESS_TOKEN`, or `SEED_LINEAR_OAUTH_CLIENT_ID` and `SEED_LINEAR_OAUTH_CLIENT_SECRET` | Engineering reads the authorized viewer identity. |
+
+A missing optional group reports `SKIP`. A registered OAuth client awaiting consent reports `PREREQ`. After granting consent, rerun the same command to verify the stored authorization. A rejected provider read reports `FAILED`. The summary includes the step and its status and omits credential values.
+
 ## Flags
 
 | Flag | Default | Purpose |

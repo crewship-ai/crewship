@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/spf13/cobra"
 )
@@ -364,7 +365,7 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !offlineDemo {
+	if !offlineDemo && !full {
 		if err := seedCredentials(ctx, client, agentIDs); err != nil {
 			return err
 		}
@@ -380,7 +381,11 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := seedIntegrations(ctx, client, crewIDs, agentIDs); err != nil {
+	var oauth []seeddata.OAuthCredentialDef
+	if !full {
+		oauth = seeddata.ResolveOAuthCredentials()
+	}
+	if err := seedIntegrationsWithOAuth(ctx, client, crewIDs, agentIDs, oauth); err != nil {
 		return err
 	}
 
