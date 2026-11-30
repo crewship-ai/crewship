@@ -246,7 +246,11 @@ func TestSeedDatasetInboxActions(t *testing.T) {
 			key := "inbox." + kind + "." + copy
 			found := false
 			for _, r := range rows {
-				if r.Step == key && r.Status == "MISSING" && r.Detail != "" {
+				expected := "MISSING"
+				if kind == "hire" {
+					expected = "FAILED"
+				}
+				if r.Step == key && r.Status == expected && r.Detail != "" {
 					found = true
 				}
 			}
@@ -263,6 +267,9 @@ func TestSeedDatasetHireRequiresGuided(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/v1/inbox":
 				fmt.Fprint(w, `{"rows":[]}`)
+				return
+			case "/api/v1/crews/crew":
+				fmt.Fprint(w, `{"id":"crew","slug":"engineering"}`)
 				return
 			case "/api/v1/crews/crew/policy":
 				fmt.Fprint(w, `{"crew_id":"crew","autonomy_level":"trusted"}`)
@@ -471,5 +478,130 @@ func TestSeedDatasetGateStopsDependentSubmission(t *testing.T) {
 	}
 	if !blocked || !following {
 		t.Fatal("gate dependency or following independent producer missing")
+	}
+}
+
+func TestSeedDatasetHirePreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		template, post int
+		status, detail string
+	}{
+		{"missing", 404, 0, "PREREQ", "crew template api-integrations not installed"},
+		{"template read failure", 503, 0, "FAILED", "HTTP 503"},
+		{"confirmed rejection", 200, 404, "FAILED", "rejected"},
+		{"unknown outcome", 200, 500, "FAILED", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/inbox":
+					fmt.Fprint(w, `{"rows":[]}`)
+				case "/api/v1/crews/crew":
+					fmt.Fprintf(w, `{"id":"crew","slug":"engineering","workspace_id":%q}`, covWorkspaceIDCli1)
+				case "/api/v1/crews/crew/policy":
+					fmt.Fprint(w, `{"crew_id":"crew","autonomy_level":"guided"}`)
+				case "/api/v1/crew-templates/api-integrations":
+					w.WriteHeader(tc.template)
+					fmt.Fprint(w, `{"id":"t","slug":"api-integrations"}`)
+				case "/api/v1/agents":
+					fmt.Fprint(w, `[{"slug":"alex","id":"lead"}]`)
+				case "/api/v1/agents/hire":
+					posts++
+					w.WriteHeader(tc.post)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(500)
+				}
+			}))
+			defer srv.Close()
+			p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
+			for i := 0; i < 2; i++ {
+				row, err := p.hireExample("open")
+				if row.Status != tc.status || (err != nil) != (tc.status == "FAILED") {
+					t.Fatal(row, err)
+				}
+				detail := row.Detail
+				if err != nil {
+					detail = err.Error()
+				}
+				if (i == 1 || tc.post == 0) && !strings.Contains(detail, tc.detail) {
+					t.Fatal(detail)
+				}
+			}
+			files, err := os.ReadDir(p.dir)
+			if err != nil || (tc.post == 0 && (posts != 0 || len(files) != 0)) || (tc.post != 0 && (posts != 1 || len(files) != 1)) {
+				t.Fatal(posts, files, err)
+			}
+		})
+	}
+}
+
+func TestSeedDatasetIssueReviewOptIn(t *testing.T) {
+	for _, value := range []string{"", "https://other.invalid"} {
+		t.Setenv("SEED_DEV_ISSUE_REVIEW_SERVER", value)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != "/api/v1/issues" {
+				t.Error(r.Method, r.URL.Path)
+			}
+			fmt.Fprint(w, "[]")
+		}))
+		p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
+		row, err := p.issueReview(context.Background(), "open", "demo")
+		srv.Close()
+		if err != nil || row.Status != "SKIP" || !strings.Contains(row.Detail, "SEED_DEV_ISSUE_REVIEW_SERVER") {
+			t.Fatal(row, err)
+		}
+	}
+}
+
+func TestSeedDatasetExistingHireBeforeTemplate(t *testing.T) {
+	const reason = "Dispatch staffing review · demo-inbox-hire-open"
+	card := actionItem{ID: "card", Kind: "waitpoint", State: "unread", Source: "agent", Workspace: covWorkspaceIDCli1, Body: "\n\n**Reason:** " + reason, Payload: map[string]any{"agent_id": "agent", "crew_id": "crew", "kind": "hire"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error(r.Method)
+		}
+		switch r.URL.Path {
+		case "/api/v1/inbox":
+			json.NewEncoder(w).Encode(map[string]any{"rows": []actionItem{card}})
+		case "/api/v1/inbox/card":
+			json.NewEncoder(w).Encode(card)
+		case "/api/v1/agents/agent":
+			json.NewEncoder(w).Encode(map[string]any{"id": "agent", "crew_id": "crew", "ephemeral": true, "status": "PENDING_REVIEW", "hire_reason": reason})
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", dir: t.TempDir()}
+	row, err := p.hireExample("open")
+	if err != nil || row.Status != "EXISTING" || row.ID != "card" {
+		t.Fatal(row, err)
+	}
+}
+
+func TestSeedDatasetIssueReviewMissingRoutineWithoutOptIn(t *testing.T) {
+	t.Setenv("SEED_DEV_ISSUE_REVIEW_SERVER", "")
+	lookups := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/issues":
+			fmt.Fprint(w, `[{"id":"issue","title":"Dispatch receipt sign-off · open","crew_id":"crew"}]`)
+		case r.Method == "GET" && r.URL.Path == "/ws/pipelines/demo":
+			lookups++
+			w.WriteHeader(404)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	p := inboxProducer{c: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, crew: "crew", root: "/ws", dir: t.TempDir()}
+	_, err := p.issueReview(context.Background(), "open", "demo")
+	if err != opsHTTPError(404) || lookups != 1 {
+		t.Fatal(err, lookups)
 	}
 }

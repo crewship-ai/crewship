@@ -64,7 +64,7 @@ func (p inboxProducer) cards(kind string) ([]producerCard, error) {
 	}
 }
 
-func (p inboxProducer) routine(slug, kind string) (string, string, error) {
+func (p inboxProducer) routine(slug, kind string, createIfMissing bool) (string, string, error) {
 	var def map[string]any
 	if err := json.Unmarshal([]byte(seeddata.OpsReceiptDefinition), &def); err != nil {
 		return "", "", err
@@ -86,10 +86,10 @@ func (p inboxProducer) routine(slug, kind string) (string, string, error) {
 			body["trigger"] = map[string]any{"kind": "schedule", "timezone": "UTC", "cron": "* * * * *", "max_consecutive_failures": 1}
 		}
 	}
-	return p.ensureInboxRoutine(slug, body, false)
+	return p.ensureInboxRoutine(slug, body, false, createIfMissing)
 }
 
-func (p inboxProducer) ensureInboxRoutine(slug string, body map[string]any, proposal bool) (string, string, error) {
+func (p inboxProducer) ensureInboxRoutine(slug string, body map[string]any, proposal, createIfMissing bool) (string, string, error) {
 	def := body["definition"]
 	var expected any
 	raw, err := json.Marshal(def)
@@ -106,7 +106,7 @@ func (p inboxProducer) ensureInboxRoutine(slug string, body map[string]any, prop
 		Crew                    string `json:"author_crew_id" yaml:"author_crew_id"`
 		Definition              any
 	}
-	if err = opsRequest(p.c, "GET", path, nil, &routine); err == opsHTTPError(404) {
+	if err = opsRequest(p.c, "GET", path, nil, &routine); err == opsHTTPError(404) && createIfMissing {
 		if err = opsRequest(p.c, "POST", p.root+"/pipelines/save", body, nil); err == nil {
 			err = opsRequest(p.c, "GET", path, nil, &routine)
 		}
@@ -343,7 +343,7 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 	if err != nil {
 		return result, err
 	}
-	pipeline, hash, err := p.routine(slug, kind)
+	pipeline, hash, err := p.routine(slug, kind, true)
 	if err != nil {
 		return result, err
 	}

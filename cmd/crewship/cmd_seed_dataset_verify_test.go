@@ -472,6 +472,8 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 				}
 			case "/api/v1/documents/status":
 				fmt.Fprint(w, `{"enabled":false}`)
+			case "/api/v1/crew-templates/api-integrations":
+				http.NotFound(w, r)
 			case "/api/v1/approvals":
 				fmt.Fprint(w, `{"rows":[]}`)
 			case "/api/v1/workspaces/" + covWorkspaceIDCli1 + "/pipelines/demo-inbox-credential-request-history":

@@ -23,14 +23,32 @@ type inboxReviewIssue struct {
 // Permit that tradeoff only for an explicitly selected development server.
 func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (datasetStepResult, error) {
 	r := datasetStepResult{Step: "inbox.issue_ready." + copy, Status: "EXISTING"}
-	routine, hash, err := p.routine(slug, "issue_ready")
-	if err != nil {
-		return r, err
-	}
 	title := "Dispatch receipt sign-off · " + copy
 	const brief = "Confirm that the bound receipt routine returned true. That result is the only acceptance criterion. The dispatch operator reviews the outcome."
 	base := "/api/v1/crews/" + url.PathEscape(p.crew) + "/issues"
 	rows, err := boardRows(p.c, "/api/v1/issues", url.Values{"crew_id": {p.crew}, "q": {title}})
+	if err != nil {
+		return r, err
+	}
+	optedIn := os.Getenv("SEED_DEV_ISSUE_REVIEW_SERVER") == p.c.BaseURL
+	skip := func() (datasetStepResult, error) {
+		r.Status = "SKIP"
+		r.Detail = "issue start lacks a server-side definition pin; SEED_DEV_ISSUE_REVIEW_SERVER must match the selected server"
+		return r, nil
+	}
+	if !optedIn {
+		found := false
+		for _, row := range rows {
+			if row.Title == title {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return skip()
+		}
+	}
+	routine, hash, err := p.routine(slug, "issue_ready", optedIn)
 	if err != nil {
 		return r, err
 	}
@@ -62,10 +80,8 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 		if detail.Status != "BACKLOG" || detail.AssigneeID != "" {
 			return r, errors.New("unstarted review issue was edited")
 		}
-		if os.Getenv("SEED_DEV_ISSUE_REVIEW_SERVER") != p.c.BaseURL {
-			r.Status = "PREREQ"
-			r.Detail = "issue start lacks a server-side definition pin"
-			return r, nil
+		if !optedIn {
+			return skip()
 		}
 		var prior []struct {
 			Run string `json:"run_id" yaml:"run_id"`
@@ -84,7 +100,7 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 			return r, err
 		}
 		// Confirm the catalog definition and hash immediately before start.
-		id, current, err := p.routine(slug, "issue_ready")
+		id, current, err := p.routine(slug, "issue_ready", false)
 		if err != nil {
 			return r, err
 		}
@@ -137,10 +153,16 @@ func (p inboxProducer) issueReview(ctx context.Context, copy, slug string) (data
 		return r, err
 	}
 	if item.ID == "" {
+		if !optedIn {
+			return skip()
+		}
 		return r, errors.New("mission review notice missing")
 	}
 	r.ID = item.ID
 	if copy == "history" && item.State != "resolved" {
+		if !optedIn {
+			return skip()
+		}
 		if err = opsRequest(p.c, "PATCH", "/api/v1/inbox/"+url.PathEscape(item.ID), map[string]string{"state": "resolved"}, nil); err != nil {
 			return r, err
 		}

@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 )
 
 type actionRun struct {
@@ -187,7 +189,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 	if err != nil {
 		return r, err
 	}
-	id, hash, err := p.ensureInboxRoutine(slug, body, kind == "routine_proposal")
+	id, hash, err := p.ensureInboxRoutine(slug, body, kind == "routine_proposal", true)
 	if err != nil {
 		return r, err
 	}
@@ -293,7 +295,9 @@ func (p inboxProducer) moreActions(ctx context.Context, out io.Writer) ([]datase
 			r, err := p.actionExample(window, kind, copy)
 			cancel()
 			if err != nil {
-				r.Status = "MISSING"
+				if r.Status != "FAILED" {
+					r.Status = "MISSING"
+				}
 				r.Detail = err.Error()
 				gateHistoryFailed = kind == "gate.tool_call" && copy == "history"
 				errs = append(errs, fmt.Errorf("%s: %w", r.Step, err))
@@ -339,7 +343,7 @@ func (p inboxProducer) markTriggerRead(id string) (datasetStepResult, error) {
 }
 
 func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
-	r := datasetStepResult{Step: "inbox.hire." + copy, Status: "EXISTING"}
+	r := datasetStepResult{Step: "inbox.hire." + copy, Status: "FAILED"}
 	reason := "Dispatch staffing review · demo-inbox-hire-" + copy
 	match := func(item actionItem) bool {
 		return item.Source != "" && item.Payload["agent_id"] == item.Source && item.Payload["crew_id"] == p.crew && item.Payload["kind"] == "hire" && strings.HasSuffix(item.Body, "\n\n**Reason:** "+reason)
@@ -349,6 +353,16 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 		return r, err
 	}
 	if item.ID == "" {
+		var crew struct {
+			ID, Slug  string
+			Workspace string `json:"workspace_id" yaml:"workspace_id"`
+		}
+		if err := opsRequest(p.c, "GET", "/api/v1/crews/"+url.PathEscape(p.crew), nil, &crew); err != nil {
+			return r, err
+		}
+		if crew.ID != p.crew || crew.Slug != seeddata.BoardCrew || crew.Workspace != p.ws {
+			return r, errors.New("hire crew identity differs")
+		}
 		guided, err := p.guidedCrew()
 		if err != nil {
 			return r, err
@@ -358,23 +372,49 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 			r.Detail = "hire approval requires a guided crew"
 			return r, nil
 		}
+		const template = "api-integrations"
+		var installed struct{ ID, Slug string }
+		err = opsRequest(p.c, "GET", "/api/v1/crew-templates/"+template, nil, &installed)
+		if errors.Is(err, opsHTTPError(404)) {
+			r.Status = "PREREQ"
+			r.Detail = "crew template " + template + " not installed"
+			return r, nil
+		}
+		if err != nil {
+			return r, err
+		}
+		if installed.ID == "" || installed.Slug != template {
+			return r, errors.New("hire template identity differs")
+		}
 		lead, err := resolveAgentID(p.c, "alex")
 		if err != nil {
 			return r, err
 		}
-		marker, err := os.OpenFile(filepath.Join(p.dir, "hire-"+copy), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return r, errors.New("hire submission already reserved or unavailable")
+		path := filepath.Join(p.dir, "hire-"+copy)
+		marker, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if errors.Is(err, os.ErrExist) {
+			return r, hireReservationError(path)
 		}
-		if err = marker.Close(); err != nil {
+		if err != nil {
 			return r, err
 		}
+		defer marker.Close()
 		var receipt struct {
 			ID      string
 			Card    string `json:"inbox_item_id" yaml:"inbox_item_id"`
 			Pending bool   `json:"pending_review" yaml:"pending_review"`
 		}
-		if err = opsRequest(p.c, "POST", "/api/v1/agents/hire", map[string]any{"crew_id": p.crew, "template_slug": "api-integrations", "ttl_minutes": 1440, "parent_lead_id": lead, "reason": reason}, &receipt); err != nil {
+		if err = opsRequest(p.c, "POST", "/api/v1/agents/hire", map[string]any{"crew_id": p.crew, "template_slug": template, "ttl_minutes": 1440, "parent_lead_id": lead, "reason": reason}, &receipt); err != nil {
+			var status opsHTTPError
+			if errors.As(err, &status) && confirmedHireRejection(status) {
+				if _, writeErr := fmt.Fprintf(marker, "rejected %d\n", int(status)); writeErr != nil {
+					return r, writeErr
+				}
+				if syncErr := marker.Sync(); syncErr != nil {
+					return r, syncErr
+				}
+				return r, fmt.Errorf("hire submission rejected: %w; reservation retained", err)
+			}
 			return r, err
 		}
 		if !receipt.Pending || receipt.ID == "" || receipt.Card == "" {
@@ -388,8 +428,25 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 			return r, errors.New("hire receipt does not match inbox")
 		}
 		r.Status = "CREATED"
+	} else {
+		r.Status = "EXISTING"
 	}
 	r.ID = item.ID
+	var agent struct {
+		ID, Status string
+		Crew       string `json:"crew_id" yaml:"crew_id"`
+		Reason     string `json:"hire_reason" yaml:"hire_reason"`
+		Ephemeral  bool
+	}
+	if err := opsRequest(p.c, "GET", "/api/v1/agents/"+url.PathEscape(item.Source), nil, &agent); err != nil {
+		r.Status = "FAILED"
+		return r, err
+	}
+	if agent.ID != item.Source || agent.Crew != p.crew || agent.Reason != reason || !agent.Ephemeral ||
+		(item.State != "resolved" && (agent.Status != "PENDING_REVIEW" || (item.State != "read" && item.State != "unread"))) ||
+		(item.State == "resolved" && agent.Status == "PENDING_REVIEW") {
+		return r, errors.New("hire approval does not match the source agent")
+	}
 	if copy == "history" && item.State != "resolved" {
 		if err := opsRequest(p.c, "POST", "/api/v1/agents/"+url.PathEscape(item.Source)+"/approve-hire", map[string]string{}, nil); err != nil {
 			return r, err
@@ -398,12 +455,45 @@ func (p inboxProducer) hireExample(copy string) (datasetStepResult, error) {
 	}
 	var detail actionItem
 	if err := opsRequest(p.c, "GET", "/api/v1/inbox/"+url.PathEscape(item.ID), nil, &detail); err != nil {
+		r.Status = "FAILED"
 		return r, err
 	}
 	if detail.ID != item.ID || detail.Workspace != p.ws || !match(detail) || (detail.State == "resolved") != (copy == "history") {
 		return r, errors.New("hire approval state differs from catalog")
 	}
 	return r, nil
+}
+
+// These responses reject the hire before insertion. Transport and server
+// failures may follow a committed hire, so their reservations stay ambiguous.
+func confirmedHireRejection(status opsHTTPError) bool {
+	switch status {
+	case 400, 403, 404, 429:
+		return true
+	}
+	return false
+}
+
+func hireReservationError(path string) error {
+	f, err := openNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !authFilePermOK(f, info) {
+		return errors.New("invalid private hire reservation")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 32))
+	if err != nil {
+		return err
+	}
+	var status int
+	if _, err := fmt.Sscanf(string(data), "rejected %d", &status); err == nil &&
+		string(data) == fmt.Sprintf("rejected %d\n", status) && confirmedHireRejection(opsHTTPError(status)) {
+		return fmt.Errorf("previous hire rejected: server returned HTTP %d; reservation retained", status)
+	}
+	return errors.New("previous hire outcome unknown; inspect the reserved submission")
 }
 
 func (p inboxProducer) guidedCrew() (bool, error) {
