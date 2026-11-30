@@ -207,7 +207,11 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 					Application string `json:"application_id"`
 					Bytes       []byte `json:"bytes"`
 				}
-				if err := json.Unmarshal(raw, &body); err != nil || len(body.Bytes) == 0 || !json.Valid(body.Bytes) {
+				if err := json.Unmarshal(raw, &body); err != nil || len(body.Bytes) == 0 {
+					t.Errorf("initialize %s: missing document bytes", slug)
+				} else if body.Application == "gridcraft" && !bytes.HasPrefix(body.Bytes, []byte("PK\x03\x04")) {
+					t.Errorf("initialize %s: a Sheet must start from an xlsx workbook", slug)
+				} else if body.Application != "gridcraft" && !json.Valid(body.Bytes) {
 					t.Errorf("initialize %s: bytes are not the native JSON document", slug)
 				}
 				p.native = body.Application
