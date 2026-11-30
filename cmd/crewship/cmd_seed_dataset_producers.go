@@ -217,8 +217,11 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline string) (str
 	}
 	if run == "" {
 		marker, err := os.OpenFile(filepath.Join(p.dir, "human-"+pipeline), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
+		if errors.Is(err, os.ErrExist) {
 			return "", errors.New("human review run was already reserved")
+		}
+		if err != nil {
+			return "", fmt.Errorf("reserve human review run: %w", err)
 		}
 		if err = marker.Close(); err != nil {
 			return "", err
@@ -267,6 +270,10 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline string) (str
 func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (datasetStepResult, error) {
 	result := datasetStepResult{Step: "inbox." + kind + "." + copy}
 	slug := "demo-inbox-" + strings.ReplaceAll(kind, "_", "-") + "-" + copy
+	before, err := p.cards(kind)
+	if err != nil {
+		return result, err
+	}
 	pipeline, err := p.routine(slug, kind)
 	if err != nil {
 		return result, err
@@ -331,7 +338,13 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 				}
 			}
 			result.ID = card.ID
-			result.Status = "EXISTING"
+			result.Status = "CREATED"
+			for _, prior := range before {
+				if prior.ID == card.ID {
+					result.Status = "EXISTING"
+					break
+				}
+			}
 			if copy == "open" && card.State == "resolved" {
 				return result, errors.New("demo inbox example was already resolved")
 			}
@@ -381,11 +394,11 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 	if err != nil {
 		return nil, err
 	}
-	dir, err := teamSeedPrivateState(filepath.Join(home, "crewship", "inbox-producers"), c.BaseURL, ws)
+	privatePath, err := teamSeedPrivateState(filepath.Join(home, "crewship", "inbox-producers"), c.BaseURL, ws)
 	if err != nil {
 		return nil, err
 	}
-	p := inboxProducer{c, ws, crew, "/api/v1/workspaces/" + url.PathEscape(ws), dir}
+	p := inboxProducer{c, ws, crew, "/api/v1/workspaces/" + url.PathEscape(ws), filepath.Dir(privatePath)}
 	var results []datasetStepResult
 	var failures []error
 	for _, kind := range []string{"escalation", "run_needs_human", "webhook_fire_failed", "automation_enqueue_failed", "schedule_missed", "schedule_circuit_breaker_tripped", "memory_consolidation"} {
