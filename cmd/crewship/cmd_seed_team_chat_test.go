@@ -393,3 +393,32 @@ func personIndex(key string) int {
 	}
 	return 0
 }
+
+func TestSeedTeamChatReprovisionsAccountsAForgottenServerNoLongerKnows(t *testing.T) {
+	rig := newTeamSeedRig(t)
+	client := cli.NewClient(rig.server.URL, "owner", covWS)
+	dir := teamSeedTempDir(t)
+	if _, err := seedTeamChat(t.Context(), client, dir); err != nil {
+		t.Fatal(err)
+	}
+	// A restored database no longer has the account the private state saved.
+	delete(rig.users, "thomas")
+	delete(rig.member, "thomas")
+	if _, err := seedTeamChat(t.Context(), client, dir); err != nil {
+		t.Fatalf("forgotten account was not provisioned again: %v", err)
+	}
+	if rig.provisions != 7 || rig.resets != 7 || !rig.member["thomas"] {
+		t.Fatalf("provisions=%d resets=%d", rig.provisions, rig.resets)
+	}
+
+	// An account that still exists but no longer accepts the saved password
+	// is never taken over: create-only provisioning refuses it.
+	rig.users["thomas"].Password = "changed by account owner"
+	delete(rig.member, "thomas")
+	if _, err := seedTeamChat(t.Context(), client, dir); err == nil {
+		t.Fatal("took over an existing account")
+	}
+	if rig.provisions != 7 || rig.resets != 7 || rig.member["thomas"] {
+		t.Fatal("existing account was reset or re-added")
+	}
+}

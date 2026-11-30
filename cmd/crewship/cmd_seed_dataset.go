@@ -184,22 +184,28 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 			return written > 0, err
 		}},
 		{"model-access", func() (bool, error) { return seedDatasetModel(client, owner) }},
-		{"team-chat", func() (bool, error) {
-			r, err := seedTeamChatRoster(ctx, client, base, actorID)
-			if err == nil {
-				sources.ConversationID = r.ChannelID
-				sources.RecipientID = actorID
-				if len(r.People) > 0 {
-					sources.MentionAuthorID = r.People[0].UserID
-				}
-			}
-			return r.channelCreated, err
-		}},
-		{"ui-tour", func() (bool, error) { stats, err := seedUITour(ctx, client); return stats != (uiTourStats{}), err }},
 	}
 	if err := runDatasetPhases(cmd.OutOrStdout(), steps); err != nil {
 		return err
 	}
+	// The team conversation and the tour are independent of the rest of the
+	// dataset: a failure is reported and joined into the result, and the
+	// remaining steps still run.
+	teamErr := runDatasetPhases(cmd.OutOrStdout(), []datasetPhase{{"team-chat", func() (bool, error) {
+		r, err := seedTeamChatRoster(ctx, client, base, actorID)
+		if err == nil {
+			sources.ConversationID = r.ChannelID
+			sources.RecipientID = actorID
+			if len(r.People) > 0 {
+				sources.MentionAuthorID = r.People[0].UserID
+			}
+		}
+		return r.channelCreated, err
+	}}})
+	tourErr := runDatasetPhases(cmd.OutOrStdout(), []datasetPhase{{"ui-tour", func() (bool, error) {
+		stats, err := seedUITour(ctx, client)
+		return stats != (uiTourStats{}), err
+	}}})
 	craftRows, craftErr := seedDatasetCraftApps(ctx, client, 5*time.Minute, os.Getenv("SEED_CRAFT_PACKAGES_DIR"))
 	printDatasetRows(cmd.OutOrStdout(), craftRows)
 	vaultRows, vaultErr := seedDatasetVault(actor, actorID, dir)
@@ -258,7 +264,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
-	}, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
+	}, teamErr, tourErr, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
 }
 
 func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {

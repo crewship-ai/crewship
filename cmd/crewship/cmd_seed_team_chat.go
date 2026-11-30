@@ -363,6 +363,19 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 			}
 		}
 		restoreMembership := account.UserID != "" && teamSeedFindMember(members, person.Email) == nil
+		if restoreMembership {
+			if _, loginErr := teamSeedLogin(ctx, owner, account); loginErr != nil {
+				// The server no longer knows the saved account (a restored or
+				// rebuilt instance). Provisioning below is create-only and
+				// refuses any existing user, so this never takes over an
+				// account the seed does not own.
+				account.UserID, account.SetupToken, account.SetupComplete = "", "", false
+				restoreMembership = false
+				if err = teamSeedSave(path, &state); err != nil {
+					return result, err
+				}
+			}
+		}
 		justProvisioned := false
 		if account.UserID == "" {
 			var provision struct {
