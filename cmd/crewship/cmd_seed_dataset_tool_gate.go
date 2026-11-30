@@ -195,6 +195,12 @@ func (p inboxProducer) toolGate(ctx context.Context, copy string) (datasetStepRe
 	if approval.ID != src.ID || approval.Kind != "tool_call" || approval.Status != status || approval.Crew != crew || approval.Agent != agent {
 		return r, errors.New("approval does not match the chat decision")
 	}
+
+	if copy == "history" {
+		if err := p.waitRejectedGate(ctx, card.Anchor.Run, agent, chat); err != nil {
+			return r, err
+		}
+	}
 	return r, nil
 }
 
@@ -249,4 +255,32 @@ func (p inboxProducer) verifyAndDecideGate(chat, agent, crew, copy string, card 
 	}
 	err := opsRequest(p.c.WithHeader("Idempotency-Key", "full-gate-reject-"+chat), "POST", chatDecisionSourcePath(chat, "run_approval", src.ID)+"/answer", map[string]any{"source_id": src.ID, "expected_version": src.Version, "action": "reject", "values": map[string]any{}}, nil)
 	return err == nil, err
+}
+
+func (p inboxProducer) waitRejectedGate(ctx context.Context, id, agent, chat string) error {
+	for {
+		var run struct {
+			ID, Status string
+			Agent      string `json:"agent_id" yaml:"agent_id"`
+			Chat       string `json:"chat_id" yaml:"chat_id"`
+		}
+		if err := opsRequest(p.c.WithContext(ctx), "GET", "/api/v1/runs/"+url.PathEscape(id), nil, &run); err != nil {
+			return err
+		}
+		if run.ID != id || run.Agent != agent || run.Chat != chat {
+			return errors.New("rejected gate run identity changed")
+		}
+		switch run.Status {
+		case "FAILED", "CANCELLED":
+			return nil
+		case "QUEUED", "PENDING", "RUNNING", "WAITING":
+		default:
+			return errors.New("unexpected terminal status after rejecting gate")
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("rejected gate run has not stopped")
+		case <-time.After(time.Second):
+		}
+	}
 }
