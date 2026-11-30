@@ -32,8 +32,11 @@ func TestDatasetEnsureDemoInstanceAdminGrantsOnlyTheDemoOwnerOnce(t *testing.T) 
 	}))
 	defer srv.Close()
 	c := cli.NewClient(srv.URL, "owner", "")
+	if row, err := datasetEnsureDemoInstanceAdmin(c, "demo", true); err != nil || row.Status != "PREREQ" || grants != 0 {
+		t.Fatalf("published password must not be granted: %+v %v", row, err)
+	}
 	for _, want := range []string{"CREATED", "EXISTING"} {
-		row, err := datasetEnsureDemoInstanceAdmin(c, "demo")
+		row, err := datasetEnsureDemoInstanceAdmin(c, "demo", false)
 		if err != nil || row.Status != want {
 			t.Fatalf("want %s, got %+v %v", want, row, err)
 		}
@@ -41,10 +44,10 @@ func TestDatasetEnsureDemoInstanceAdminGrantsOnlyTheDemoOwnerOnce(t *testing.T) 
 	if grants != 1 {
 		t.Fatalf("granted %d times", grants)
 	}
-	if row, err := datasetEnsureDemoInstanceAdmin(c, "other"); err != nil || row.Status != "PREREQ" {
+	if row, err := datasetEnsureDemoInstanceAdmin(c, "other", false); err != nil || row.Status != "PREREQ" {
 		t.Fatalf("another account must not be granted: %+v %v", row, err)
 	}
-	if row, err := datasetEnsureDemoInstanceAdmin(c, "missing"); err == nil || row.Status != "FAILED" {
+	if row, err := datasetEnsureDemoInstanceAdmin(c, "missing", false); err == nil || row.Status != "FAILED" {
 		t.Fatalf("unknown owner: %+v %v", row, err)
 	}
 }

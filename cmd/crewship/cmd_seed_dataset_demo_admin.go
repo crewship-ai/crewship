@@ -12,9 +12,15 @@ import (
 // administrator through the instance owner's API, so the instance-level demo
 // scenarios (backup incident, provider login, audit notice) have their one
 // recipient. It only ever names demo@crewship.ai and leaves an existing grant
-// alone, so a repeated seed writes no new audit entry.
-func datasetEnsureDemoInstanceAdmin(instance *cli.Client, demoID string) (datasetStepResult, error) {
+// alone, so a repeated seed writes no new audit entry. An account that still
+// signs in with the published development password is never made an
+// instance administrator.
+func datasetEnsureDemoInstanceAdmin(instance *cli.Client, demoID string, defaultPassword bool) (datasetStepResult, error) {
 	r := datasetStepResult{Step: "inbox.demo-instance-admin", Status: "FAILED", ID: demoID}
+	if defaultPassword {
+		r.Status, r.Detail = "PREREQ", "set SEED_DEMO_PASSWORD before granting instance administration"
+		return r, nil
+	}
 	var users []struct {
 		ID            string  `json:"id"`
 		Email         string  `json:"email"`
