@@ -26,7 +26,7 @@ Preferred channel: open a private vulnerability report via
 [GitHub Security Advisories](https://github.com/crewship-ai/crewship/security/advisories/new).
 This gives both sides a private discussion thread tied to the repo.
 
-Alternative: email **security@unify.cz**. For sensitive reports you may
+Alternative: email **info@unify.cz**. For sensitive reports you may
 encrypt the message with our PGP key:
 
 ```
