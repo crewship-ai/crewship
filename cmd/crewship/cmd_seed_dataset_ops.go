@@ -219,7 +219,7 @@ func (d opsDataset) automation() (string, string, error) {
 	if e != nil {
 		return "", "", errors.New("could not read dispatch issue")
 	}
-	var issue boardRecord
+	var issue BoardRecord
 	for _, r := range rows {
 		if r.Title == seeddata.BoardIssue && r.CrewID == d.crew && r.Description == seeddata.BoardDescription {
 			if issue.ID != "" {
@@ -260,19 +260,12 @@ func (d opsDataset) automation() (string, string, error) {
 
 // A fresh dispatch issue may already have revision two after its default
 // work record is initialized. Check attribution and activity before CAS.
-func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
+func (d opsDataset) transitionDispatch(c *cli.Client, issue BoardRecord) error {
 	if issue.ID == "" || issue.Identifier == "" {
 		return errors.New("missing dispatch issue")
 	}
 	path := "/api/v1/crews/" + url.PathEscape(d.crew) + "/issues/" + url.PathEscape(issue.Identifier)
-	var detail struct {
-		boardRecord `json:",inline" yaml:",inline"`
-		Revision    int
-		Priority    string
-		Via         string                    `json:"authored_via" yaml:"authored_via"`
-		Creator     struct{ Type, ID string } `json:"created_by" yaml:"created_by"`
-		Labels      []json.RawMessage
-	}
+	var detail datasetDispatchIssue
 	if err := opsRequest(c, "GET", path, nil, &detail); err != nil {
 		return err
 	}
@@ -294,7 +287,7 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 	if detail.Creator.ID != actor {
 		return errors.New("dispatch issue was not created by the demo owner")
 	}
-	var project boardRecord
+	var project BoardRecord
 	projectPath := "/api/v1/projects/" + url.PathEscape(detail.ProjectID)
 	if err := opsRequest(c, "GET", projectPath, nil, &project); err != nil {
 		return err
@@ -348,7 +341,7 @@ func (d opsDataset) transitionDispatch(c *cli.Client, issue boardRecord) error {
 
 // Exercise one transition on the catalog issue. A subsequent seed only
 // observes its receipt and preserves the issue's current disposition.
-func (d opsDataset) automationReceipt(status, id, receiver string, issue boardRecord) (string, string, error) {
+func (d opsDataset) automationReceipt(status, id, receiver string, issue BoardRecord) (string, string, error) {
 	ctx, cancel := context.WithTimeout(d.ctx, 90*time.Second)
 	defer cancel()
 	c := d.c.WithContext(ctx)
@@ -1169,4 +1162,15 @@ func (d opsDataset) notification() (string, string, error) {
 		return "", saved.ID, err
 	}
 	return status, saved.ID, nil
+}
+
+// datasetDispatchIssue is the issue record the dispatch step verifies; it is
+// named so the YAML key-parity guard can cover the machine contract it embeds.
+type datasetDispatchIssue struct {
+	BoardRecord `json:",inline" yaml:",inline"`
+	Revision    int
+	Priority    string
+	Via         string                    `json:"authored_via" yaml:"authored_via"`
+	Creator     struct{ Type, ID string } `json:"created_by" yaml:"created_by"`
+	Labels      []json.RawMessage
 }

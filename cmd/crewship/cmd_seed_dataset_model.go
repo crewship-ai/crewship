@@ -89,11 +89,7 @@ func seedDatasetModel(client *cli.Client, owner string) (bool, error) {
 		}
 		agentID := agents[fixture.Slug]
 		path := "/api/v1/agents/" + url.PathEscape(agentID)
-		var a struct {
-			agentDetailResponse `json:",inline" yaml:",inline"`
-			Workspace           string `json:"workspace_id" yaml:"workspace_id"`
-			Creator             string `json:"created_by_user_id" yaml:"created_by_user_id"`
-		}
+		var a datasetAgentDetail
 		if err := teamSeedJSON(client, "GET", path, nil, &a); err != nil {
 			return changed, err
 		}
@@ -109,11 +105,19 @@ func seedDatasetModel(client *cli.Client, owner string) (bool, error) {
 		if err := teamSeedJSON(client, "POST", path+"/credentials", map[string]string{"credential_id": id, "env_var_name": def.EnvVarName}, nil); err != nil {
 			return changed, fmt.Errorf("cannot grant model login to %s", fixture.Slug)
 		}
-		var verify agentDetailResponse
+		var verify AgentDetailResponse
 		if err := teamSeedJSON(client, "GET", path, nil, &verify); err != nil || verify.PaysWith == nil || verify.PaysWith.CredentialID != id {
 			return changed, fmt.Errorf("model delivery unconfirmed for %s", fixture.Slug)
 		}
 		changed = true
 	}
 	return changed, nil
+}
+
+// datasetAgentDetail is the agent record the team seed verifies; it is named so
+// the YAML key-parity guard can cover the machine contract it embeds.
+type datasetAgentDetail struct {
+	AgentDetailResponse `json:",inline" yaml:",inline"`
+	Workspace           string `json:"workspace_id" yaml:"workspace_id"`
+	Creator             string `json:"created_by_user_id" yaml:"created_by_user_id"`
 }

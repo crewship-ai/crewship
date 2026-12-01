@@ -170,7 +170,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 				}))
 				defer srv.Close()
 				d := opsDataset{crew: "crew", ws: "ws"}
-				err := d.transitionDispatch(cli.NewClient(srv.URL, "fixture", ""), boardRecord{ID: "issue", Identifier: "ENG-1", ProjectID: "project", MilestoneID: "milestone"})
+				err := d.transitionDispatch(cli.NewClient(srv.URL, "fixture", ""), BoardRecord{ID: "issue", Identifier: "ENG-1", ProjectID: "project", MilestoneID: "milestone"})
 				if (err == nil) != tc.wantOK || patched != tc.wantPatch {
 					t.Fatal(err, patched)
 				}
@@ -292,10 +292,10 @@ func TestSeedDatasetOperations(t *testing.T) {
 		}
 	}
 	unavailable = false
-	if status, id, e := d.automationReceipt("EXISTING", "rule", "pipeline", boardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e != nil || status != "EXISTING" || id != "rule" {
+	if status, id, e := d.automationReceipt("EXISTING", "rule", "pipeline", BoardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e != nil || status != "EXISTING" || id != "rule" {
 		t.Fatal(status, id, e)
 	}
-	if status, _, e := d.automationReceipt("EXISTING", "other-rule", "pipeline", boardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e == nil || status != "MISSING" {
+	if status, _, e := d.automationReceipt("EXISTING", "other-rule", "pipeline", BoardRecord{Status: "BACKLOG", Identifier: "ENG-1"}); e == nil || status != "MISSING" {
 		t.Fatal("missing proof must preserve existing issue")
 	}
 

@@ -20,5 +20,6 @@ func reserveDatasetFile(path string, content []byte) error {
 	if !created {
 		return os.ErrExist
 	}
-	return nil
+	// InitializeFile publishes 0664 files; these reservations are private.
+	return os.Chmod(path, 0o600)
 }

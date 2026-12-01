@@ -10,7 +10,7 @@ import (
 )
 
 type inboxReviewIssue struct {
-	boardRecord `json:",inline" yaml:",inline"`
+	BoardRecord `json:",inline" yaml:",inline"`
 	Routine     string `json:"routine_id" yaml:"routine_id"`
 	NeedsClient bool   `json:"client_review_required" yaml:"client_review_required"`
 	Execution   *struct {
@@ -57,7 +57,7 @@ func (p inboxProducer) issueReview(ctx context.Context, copy string, story inbox
 		return r, err
 	}
 	var steps []datasetStepResult
-	issue, err := boardEnsure(p.c, &steps, r.Step, base, title, rows, map[string]any{"title": title, "description": brief, "routine_id": routine}, func(x boardRecord) bool { return x.Description == brief && x.CrewID == p.crew })
+	issue, err := boardEnsure(p.c, &steps, r.Step, base, title, rows, map[string]any{"title": title, "description": brief, "routine_id": routine}, func(x BoardRecord) bool { return x.Description == brief && x.CrewID == p.crew })
 	if err != nil {
 		return r, err
 	}

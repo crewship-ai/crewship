@@ -384,7 +384,7 @@ func (p inboxProducer) hireExample(copy string, story inboxStory) (datasetStepRe
 		if installed.ID == "" || installed.Slug != template {
 			return r, errors.New("hire template identity differs")
 		}
-		lead, err := resolveAgentID(p.c, "alex")
+		lead, err := resolveAgentID(p.c, inboxActionAgentSlug())
 		if err != nil {
 			return r, err
 		}

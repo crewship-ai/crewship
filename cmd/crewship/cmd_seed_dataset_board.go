@@ -15,10 +15,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
-// boardRecord contains the fields needed to identify a catalog entry and its
+// BoardRecord contains the fields needed to identify a catalog entry and its
 // relationships. The collection routes return flat arrays except for tasks,
 // which are embedded in the mission detail.
-type boardRecord struct {
+type BoardRecord struct {
 	ID, Name, Title, Description, Status, Identifier string
 	CrewID                                           string `json:"crew_id" yaml:"crew_id"`
 	ProjectID                                        string `json:"project_id" yaml:"project_id"`
@@ -27,15 +27,15 @@ type boardRecord struct {
 	DependsOn                                        string `json:"depends_on" yaml:"depends_on"`
 	AssigneeID                                       string `json:"assignee_id" yaml:"assignee_id"`
 	NeedsReview                                      bool   `json:"needs_review" yaml:"needs_review"`
-	Tasks                                            []boardRecord
+	Tasks                                            []BoardRecord
 }
 
-func boardRows(c *cli.Client, path string, query url.Values) ([]boardRecord, error) {
+func boardRows(c *cli.Client, path string, query url.Values) ([]BoardRecord, error) {
 	if query == nil {
 		query = url.Values{}
 	}
 	query.Set("limit", "100")
-	var all []boardRecord
+	var all []BoardRecord
 	for {
 		query.Set("offset", strconv.Itoa(len(all)))
 		r, err := c.Get(path + "?" + query.Encode())
@@ -45,7 +45,7 @@ func boardRows(c *cli.Client, path string, query url.Values) ([]boardRecord, err
 		if err = cli.CheckError(r); err != nil {
 			return nil, err
 		}
-		var rows []boardRecord
+		var rows []BoardRecord
 		if err = cli.ReadJSON(r, &rows); err != nil {
 			return nil, err
 		}
@@ -67,14 +67,14 @@ func boardRows(c *cli.Client, path string, query url.Values) ([]boardRecord, err
 	}
 }
 
-func boardEnsure(c *cli.Client, results *[]datasetStepResult, step, path, name string, rows []boardRecord, body map[string]any, matches func(boardRecord) bool) (boardRecord, error) {
-	var found boardRecord
+func boardEnsure(c *cli.Client, results *[]datasetStepResult, step, path, name string, rows []BoardRecord, body map[string]any, matches func(BoardRecord) bool) (BoardRecord, error) {
+	var found BoardRecord
 	for _, row := range rows {
 		if row.Name != name && row.Title != name {
 			continue
 		}
 		if found.ID != "" || row.ID == "" || !matches(row) {
-			return boardRecord{}, fmt.Errorf("%s: ambiguous or incompatible existing record", step)
+			return BoardRecord{}, fmt.Errorf("%s: ambiguous or incompatible existing record", step)
 		}
 		found = row
 	}
@@ -127,12 +127,12 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 	}
 	base := "/api/v1/crews/" + url.PathEscape(crew)
 	const marker = seeddata.BoardDescription
-	marked := func(r boardRecord) bool { return r.Description == marker }
-	ensure := func(key, endpoint, name string, body map[string]any, match func(boardRecord) bool) (boardRecord, error) {
+	marked := func(r BoardRecord) bool { return r.Description == marker }
+	ensure := func(key, endpoint, name string, body map[string]any, match func(BoardRecord) bool) (BoardRecord, error) {
 		step = key
 		rows, e := boardRows(c, endpoint, nil)
 		if e != nil {
-			return boardRecord{}, e
+			return BoardRecord{}, e
 		}
 		return boardEnsure(c, &results, key, endpoint, name, rows, body, match)
 	}
@@ -150,7 +150,7 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 		if e != nil {
 			return results, e
 		}
-		_, e = boardEnsure(c, &results, step, base+"/issues", fixture.title, rows, map[string]any{"title": fixture.title, "project_id": p.ID, "milestone_id": m.ID, "description": marker}, func(r boardRecord) bool {
+		_, e = boardEnsure(c, &results, step, base+"/issues", fixture.title, rows, map[string]any{"title": fixture.title, "project_id": p.ID, "milestone_id": m.ID, "description": marker}, func(r BoardRecord) bool {
 			return marked(r) && r.CrewID == crew && r.ProjectID == p.ID && r.MilestoneID == m.ID
 		})
 		if e != nil {
@@ -158,11 +158,11 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 		}
 	}
 	filters, _ := json.Marshal(map[string]string{"project_id": p.ID, "crew_id": crew})
-	_, err = ensure("board.view", "/api/v1/saved-views", seeddata.BoardView, map[string]any{"name": seeddata.BoardView, "filters_json": string(filters), "view_type": "board", "shared": true}, func(r boardRecord) bool { return r.Filters == string(filters) })
+	_, err = ensure("board.view", "/api/v1/saved-views", seeddata.BoardView, map[string]any{"name": seeddata.BoardView, "filters_json": string(filters), "view_type": "board", "shared": true}, func(r BoardRecord) bool { return r.Filters == string(filters) })
 	if err != nil {
 		return results, err
 	}
-	_, err = ensure("board.recurrence", "/api/v1/recurring-issues", seeddata.BoardRecurrence, map[string]any{"title": seeddata.BoardRecurrence, "description": marker, "crew_id": crew, "project_id": p.ID, "milestone_id": m.ID, "cron_expression": "0 9 * * 1"}, func(r boardRecord) bool { return marked(r) && r.CrewID == crew && r.MilestoneID == m.ID })
+	_, err = ensure("board.recurrence", "/api/v1/recurring-issues", seeddata.BoardRecurrence, map[string]any{"title": seeddata.BoardRecurrence, "description": marker, "crew_id": crew, "project_id": p.ID, "milestone_id": m.ID, "cron_expression": "0 9 * * 1"}, func(r BoardRecord) bool { return marked(r) && r.CrewID == crew && r.MilestoneID == m.ID })
 	if err != nil {
 		return results, err
 	}
@@ -186,7 +186,7 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 	}
 	deps := []string{review.ID}
 	step = "board.dependency"
-	_, err = boardEnsure(c, &results, step, path+"/tasks", seeddata.BoardPublish, mission.Tasks, map[string]any{"title": seeddata.BoardPublish, "description": marker, "task_order": 1, "depends_on": deps}, func(r boardRecord) bool {
+	_, err = boardEnsure(c, &results, step, path+"/tasks", seeddata.BoardPublish, mission.Tasks, map[string]any{"title": seeddata.BoardPublish, "description": marker, "task_order": 1, "depends_on": deps}, func(r BoardRecord) bool {
 		var ids []string
 		return marked(r) && json.Unmarshal([]byte(r.DependsOn), &ids) == nil && len(ids) == 1 && ids[0] == review.ID
 	})
@@ -194,7 +194,7 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 		return results, err
 	}
 	step = "board.inbox-review"
-	visible := func(task boardRecord) bool {
+	visible := func(task BoardRecord) bool {
 		// A NEEDS_HUMAN handoff waits for approval; a low-confidence one is
 		// also flagged for review. Either is the review the owner sees.
 		return task.ID == review.ID && (task.NeedsReview || task.Status == "AWAITING_APPROVAL") && task.Status != "COMPLETED" && task.Status != "SKIPPED"
