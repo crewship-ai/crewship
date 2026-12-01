@@ -16,7 +16,7 @@ import (
 )
 
 func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", seedStateTempDir(t))
 	t.Setenv("SEED_NOTIFY_KIND", "")
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

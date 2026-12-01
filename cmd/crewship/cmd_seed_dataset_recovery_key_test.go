@@ -11,7 +11,7 @@ import (
 )
 
 func TestDatasetEnsureRecoveryRecipientRegistersThePublicKeyOnce(t *testing.T) {
-	home := t.TempDir()
+	home := seedStateTempDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	type rec struct {

@@ -227,8 +227,8 @@ func TestSeedDatasetInboxProducers(t *testing.T) {
 }
 
 func TestSeedDatasetInboxActions(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", seedStateTempDir(t))
+	t.Setenv("XDG_CONFIG_HOME", seedStateTempDir(t))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/crews" {
 			fmt.Fprint(w, `[{"id":"crew","slug":"engineering"}]`)
@@ -290,8 +290,8 @@ func TestSeedDatasetHireRequiresGuided(t *testing.T) {
 }
 
 func TestSeedDatasetAgentWithoutReceiptFails(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", seedStateTempDir(t))
+	t.Setenv("XDG_CONFIG_HOME", seedStateTempDir(t))
 	var definition any
 	hash := strings.Repeat("b", 64)
 	ws := covWorkspaceIDCli1

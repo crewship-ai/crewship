@@ -55,8 +55,8 @@ func TestDatasetCheckGenerationSetsAsideStateOfOtherServerData(t *testing.T) {
 }
 
 func TestDatasetPrivateStateDirsCoverEveryStore(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", seedStateTempDir(t))
+	t.Setenv("XDG_CONFIG_HOME", seedStateTempDir(t))
 	dirs, err := datasetPrivateStateDirs("https://dev.example.test", "ws", "/team")
 	if err != nil || len(dirs) != 3 || dirs[0] != "/team" {
 		t.Fatalf("dirs = %v, %v", dirs, err)
