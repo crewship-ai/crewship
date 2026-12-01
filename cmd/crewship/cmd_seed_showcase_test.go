@@ -24,6 +24,7 @@ const showcaseTestWS = "cshowcasewsabcdefghi"
 // showcaseKnobs turn one capability off the way a real server refuses it.
 type showcaseKnobs struct {
 	wordNative, gridNative bool
+	gridMode               string
 	statusCode             int            // documents/status; 0 = 200
 	initializeStatus       int            // 0 = 201
 	flagStatus             int            // override PUT; 0 = 200
@@ -117,7 +118,7 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				refuse(k.statusCode)
 				return
 			}
-			reply(200, map[string]bool{"enabled": k.docs, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative})
+			reply(200, map[string]any{"enabled": k.docs, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative, "applications": map[string]string{"gridcraft": k.gridMode}})
 		case r.Method == "GET" && path == "/api/v1/feature-flags":
 			var list []map[string]any
 			for key, f := range s.flags {
@@ -206,7 +207,11 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 					Application string `json:"application_id"`
 					Bytes       []byte `json:"bytes"`
 				}
-				if err := json.Unmarshal(raw, &body); err != nil || len(body.Bytes) == 0 || !json.Valid(body.Bytes) {
+				if err := json.Unmarshal(raw, &body); err != nil || len(body.Bytes) == 0 {
+					t.Errorf("initialize %s: missing document bytes", slug)
+				} else if body.Application == "gridcraft" && !bytes.HasPrefix(body.Bytes, []byte("PK\x03\x04")) {
+					t.Errorf("initialize %s: a Sheet must start from an xlsx workbook", slug)
+				} else if body.Application != "gridcraft" && !json.Valid(body.Bytes) {
 					t.Errorf("initialize %s: bytes are not the native JSON document", slug)
 				}
 				p.native = body.Application
@@ -301,6 +306,9 @@ func runShowcaseOnce(t *testing.T, s *showcaseServer, url string, want showcaseW
 	var out bytes.Buffer
 	// Docs is off on this fake, so every mirrored Docs item counts as unavailable.
 	want.stats.Unavailable += showcaseMirrorDocs
+	if s.knobs.statusCode == 0 || s.knobs.statusCode == 200 {
+		want.stats.DocsDisabled = showcaseMirrorDocs
+	}
 	stats, err := seedShowcase(context.Background(), cli.NewClient(url, "tok", showcaseTestWS), &out)
 	if err != nil {
 		t.Fatalf("seedShowcase returned %v; the phase is fail-soft\n%s", err, out.String())
@@ -413,6 +421,8 @@ func TestSeedShowcase_Phase(t *testing.T) {
 		runs  []showcaseKnobs
 		want  []showcaseWant
 	}{
+		{name: "administrator closed GridCraft", runs: []showcaseKnobs{{wordNative: true, gridMode: "closed"}}, want: []showcaseWant{{stats: showcaseStats{Created: 9, Unavailable: 3, ClosedGrid: 3}, pageCreates: 4, initializes: 4, releases: 4, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7}}},
+		{name: "administrator opened GridCraft", runs: []showcaseKnobs{{wordNative: true, gridNative: true, gridMode: "open"}}, want: []showcaseWant{full}},
 		{name: "everything available", runs: []showcaseKnobs{allOn}, want: []showcaseWant{full}},
 		{
 			name: "native craft unavailable skips documents only", runs: []showcaseKnobs{{}},
@@ -549,8 +559,17 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 		if c.Application != "wordcraft" && c.Application != "gridcraft" {
 			t.Errorf("%s: application %q", c.Slug, c.Application)
 		}
-		if raw := seeddata.ShowcaseFile(c.File); !json.Valid(raw) || len(raw) > craftNativeBytesLimit {
-			t.Errorf("%s: %s is not a native JSON document within the limit", c.Slug, c.File)
+		raw := seeddata.ShowcaseFile(c.File)
+		switch c.Application {
+		case "gridcraft":
+			// The server keeps Sheets as workbook files and refuses native JSON.
+			if !bytes.HasPrefix(raw, []byte("PK\x03\x04")) || !strings.HasSuffix(c.File, ".xlsx") || len(raw) > craftNativeBytesLimit {
+				t.Errorf("%s: %s is not an xlsx workbook within the limit", c.Slug, c.File)
+			}
+		default:
+			if !json.Valid(raw) || len(raw) > craftNativeBytesLimit {
+				t.Errorf("%s: %s is not a native JSON document within the limit", c.Slug, c.File)
+			}
 		}
 	}
 	for _, a := range seeddata.ShowcaseArtifacts {

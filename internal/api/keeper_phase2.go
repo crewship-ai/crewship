@@ -689,7 +689,7 @@ func (h *KeeperPhase2Handler) persistBehaviorVerdict(
 		RequestType: string(keeper.RequestTypeBehavior),
 		AgentID:     agentID,
 		CrewID:      crewID,
-		Intent:      "F4.2 behavior check on " + toolName,
+		Intent:      "Behavior check on " + toolName,
 		Reason:      res.Reason,
 		RiskScore:   &res.RiskScore,
 		ActorType:   keeperActorKeeper,

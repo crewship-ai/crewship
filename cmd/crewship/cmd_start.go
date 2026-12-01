@@ -352,6 +352,7 @@ var startCmd = &cobra.Command{
 		if err := database.SeedBundledSkills(context.Background(), db.DB, logger); err != nil {
 			logger.Warn("failed to seed bundled skills", "error", err)
 		}
+		seedBuiltinCrewTemplatesAtStart(context.Background(), db.DB, logger)
 		if err := bundledSkills.Install(context.Background(), db.DB, logger); err != nil {
 			logger.Warn("failed to install bundled anthropic skills", "error", err)
 		}

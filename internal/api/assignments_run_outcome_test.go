@@ -401,3 +401,22 @@ func TestFinishAssignment_CancelledRun_OutcomeIsCancelledRegardlessOfHandoff(t *
 		t.Errorf("outcome = %q, want %q (Tier 1 stop wins over any self-reported outcome)", outcome, orchestrator.OutcomeCancelled)
 	}
 }
+
+func TestCreateOutcomeInboxItem_MissionWithoutIdentifierIsNamedByTitle(t *testing.T) {
+	f := setupMentionFixture(t)
+	sessionID := "sess_needs_human_title"
+	assignmentID := "asg_needs_human_title"
+	seedSession(t, f, sessionID, "active")
+	seedSessionAssignment(t, f, assignmentID, sessionID, "COMPLETED")
+	execOrFatal(t, f.db, `UPDATE missions SET identifier = NULL, title = 'Ship the spring orders' WHERE id = ?`, f.missionID)
+
+	f.assign.createOutcomeInboxItem(context.Background(), assignmentID, f.wsID, "target-agent", "blocked, need a decision")
+
+	var title string
+	if err := f.db.QueryRow(`SELECT title FROM inbox_items WHERE kind = ? AND source_id = ?`, inbox.KindRunNeedsHuman, assignmentID).Scan(&title); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if !strings.HasSuffix(title, "needs your input on Ship the spring orders") {
+		t.Errorf("title = %q", title)
+	}
+}

@@ -103,8 +103,10 @@ func provisionSeedUser(ctx context.Context, client *cli.Client, wsID string, u d
 	if resp.StatusCode == http.StatusConflict {
 		resp.Body.Close()
 		// Even existing members must prove the fixture login still works.
-		// Member-add is idempotent and never resets passwords or roles.
-		return false, placeExistingSeedUser(ctx, client, wsID, u)
+		// Member-add is idempotent and never resets passwords or roles. An
+		// existing account that joins this workspace now has no edited grants
+		// here yet, so it receives the named profile like a new account.
+		return placeExistingSeedUser(ctx, client, wsID, u)
 	}
 	if err := cli.CheckError(resp); err != nil {
 		return false, fmt.Errorf("provision failed: %w", err)
@@ -140,45 +142,50 @@ func provisionSeedUser(ctx context.Context, client *cli.Client, wsID string, u d
 // placeExistingSeedUser obtains an ID only through authenticated self identity,
 // never a global email lookup. Login does not save CLI configuration or mint a
 // persistent CLI token, and the original account/password remain unchanged.
-func placeExistingSeedUser(ctx context.Context, owner *cli.Client, wsID string, user demoUser) error {
+//
+// It reports true only when this call added the account to the workspace.
+func placeExistingSeedUser(ctx context.Context, owner *cli.Client, wsID string, user demoUser) (bool, error) {
 	login := cli.NewClient(owner.BaseURL, "", "").WithContext(ctx)
 	login.HTTPClient = owner.HTTPClient
 	session, err := exchangeCredentialsForSession(login, owner.BaseURL, user.Email, user.Password)
 	if err != nil {
-		return fmt.Errorf("authenticate documented fixture credentials: %w", err)
+		return false, fmt.Errorf("authenticate documented fixture credentials: %w", err)
 	}
 	self := cli.NewClient(owner.BaseURL, session, "").WithContext(ctx)
 	self.HTTPClient = owner.HTTPClient
 	defer closeTransientSeedSession(ctx, self, session)
 	resp, err := self.Get("/api/v1/auth/cli-token/validate")
 	if err != nil {
-		return fmt.Errorf("read authenticated account identity: %w", err)
+		return false, fmt.Errorf("read authenticated account identity: %w", err)
 	}
 	if err := cli.CheckError(resp); err != nil {
-		return fmt.Errorf("read authenticated account identity: %w", err)
+		return false, fmt.Errorf("read authenticated account identity: %w", err)
 	}
 	var identity struct {
 		UserID string `json:"user_id" yaml:"user_id"`
 		Email  string `json:"user_email" yaml:"user_email"`
 	}
 	if err := cli.ReadJSON(resp, &identity); err != nil {
-		return fmt.Errorf("read authenticated account identity: %w", err)
+		return false, fmt.Errorf("read authenticated account identity: %w", err)
 	}
 	if identity.UserID == "" || !strings.EqualFold(identity.Email, user.Email) {
-		return fmt.Errorf("authenticated account identity does not match fixture email")
+		return false, fmt.Errorf("authenticated account identity does not match fixture email")
 	}
 	resp, err = owner.Post(fmt.Sprintf("/api/v1/workspaces/%s/members", wsID), map[string]string{"user_id": identity.UserID, "role": user.Role})
 	if err != nil {
-		return fmt.Errorf("place authenticated fixture account: %w", err)
+		return false, fmt.Errorf("place authenticated fixture account: %w", err)
 	}
 	// A concurrent seed may have already placed it. The caller always reads
 	// back the actual workspace roster rather than trusting this status.
 	if resp.StatusCode == http.StatusConflict {
 		resp.Body.Close()
-		return nil
+		return false, nil
 	}
 	defer resp.Body.Close()
-	return cli.CheckError(resp)
+	if err := cli.CheckError(resp); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func closeTransientSeedSession(ctx context.Context, self *cli.Client, session string) {

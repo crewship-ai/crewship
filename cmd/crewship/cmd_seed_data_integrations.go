@@ -15,6 +15,10 @@ import (
 )
 
 func seedIntegrations(ctx context.Context, client *cli.Client, crewIDs, agentIDs map[string]string) error {
+	return seedIntegrationsWithOAuth(ctx, client, crewIDs, agentIDs, seeddata.ResolveOAuthCredentials())
+}
+
+func seedIntegrationsWithOAuth(ctx context.Context, client *cli.Client, crewIDs, agentIDs map[string]string, oauthCreds []seeddata.OAuthCredentialDef) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -106,7 +110,6 @@ func seedIntegrations(ctx context.Context, client *cli.Client, crewIDs, agentIDs
 	}
 
 	// Create OAuth credentials for integrations (if env vars present)
-	oauthCreds := seeddata.ResolveOAuthCredentials()
 	oauthCredIDs := map[string]string{} // cred name → id
 	for _, oc := range oauthCreds {
 		if err := ctx.Err(); err != nil {

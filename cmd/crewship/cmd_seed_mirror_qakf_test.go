@@ -537,7 +537,7 @@ func TestSeedShowcaseMirrorQakf(t *testing.T) {
 		runs  []run
 	}{
 		{name: "fresh server: created, then left alone", runs: []run{ok(showcaseCreated, 1, 1, ""), ok(showcaseExists, 0, 0, "")}},
-		{name: "Docs disabled: nothing created", runs: []run{{want: showcaseUnavailable, line: "skipped (Docs are not enabled on this server)"}}},
+		{name: "Docs disabled: nothing created", runs: []run{{want: showcaseDocsDisabled, line: "skipped (Docs are not enabled on this server)"}}},
 		{name: "status check failure", runs: []run{{docs: true, statusCode: 500, want: showcaseUnavailable, line: "skipped (Docs status check failed"}}},
 		{name: "page create refused", runs: []run{{docs: true, createStatus: 403, want: showcaseUnavailable, creates: 1, line: "skipped (page create"}}},
 		{name: "slug taken between lookup and create", runs: []run{{docs: true, createStatus: 409, want: showcaseExists, creates: 1}}},

@@ -1,12 +1,15 @@
 package memory
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // mutationFile pins the canonical file's parent for the whole operation.
@@ -17,6 +20,13 @@ type mutationFile struct {
 	root    *os.Root
 	name    string
 	missing bool
+
+	// deniedWrite publishes the content when the host is refused write
+	// access to the memory tree, and deniedLock is the host-owned sentinel
+	// that serialises writers in that case. Both are set only when the
+	// caller supplied MutateRequest.DeniedWrite.
+	deniedWrite func([]byte) error
+	deniedLock  string
 }
 
 func openMutationFile(storageRoot, path string, create bool) (*mutationFile, error) {
@@ -155,20 +165,42 @@ func readRegularRootNoFollow(root *os.Root, name string) ([]byte, error) {
 }
 
 func (f *mutationFile) write(content []byte) error {
-	if f.root == nil {
-		return writeFileDurable(f.path, content, 0o644)
+	if f.missing && f.deniedWrite != nil {
+		// The parent directory could not be created from the host.
+		return f.deniedWrite(content)
 	}
-	return WriteFileDurableRoot(f.root, f.name, content, 0o644)
+	var err error
+	if f.root == nil {
+		err = writeFileDurable(f.path, content, 0o644)
+	} else {
+		err = WriteFileDurableRoot(f.root, f.name, content, 0o644)
+	}
+	if err != nil && f.deniedWrite != nil && HostAccessDenied(err) {
+		return f.deniedWrite(content)
+	}
+	return err
 }
 
 func (f *mutationFile) lock() interface {
 	Lock() error
 	Unlock() error
 } {
-	if f.root == nil {
-		return NewFileLock(f.path + ".lock")
+	var primary interface {
+		Lock() error
+		Unlock() error
 	}
-	return NewRootFileLock(f.root, f.name+".lock")
+	if f.root == nil {
+		primary = NewFileLock(f.path + ".lock")
+	} else {
+		primary = NewRootFileLock(f.root, f.name+".lock")
+	}
+	if f.deniedLock == "" {
+		return primary
+	}
+	if f.missing {
+		return &deniedFallbackLock{fallback: f.deniedLock}
+	}
+	return &deniedFallbackLock{primary: primary, fallback: f.deniedLock}
 }
 
 // shareRootedChild updates only a directory already verified and pinned by
@@ -182,4 +214,67 @@ func shareRootedChild(parent, child *os.Root, info os.FileInfo) error {
 		return child.Chmod(".", mode)
 	}
 	return nil
+}
+
+// HostAccessDenied reports whether a host-side write failed because this
+// process lacks permission on the memory tree, the normal state of a
+// rootless Podman installation where the tree belongs to the crew
+// container's mapped uid. The explicit refusals of this package (symlinks,
+// non-regular entries) return the bare os.ErrPermission sentinel and are
+// not access denials.
+func HostAccessDenied(err error) bool {
+	var errno syscall.Errno
+	return errors.As(err, &errno) && (errno == syscall.EACCES || errno == syscall.EPERM)
+}
+
+// deniedLockPath is the host-owned sentinel used when the in-tree ".lock"
+// cannot be opened. It is derived from the canonical path, so every server
+// writer of one file contends on the same sentinel.
+func deniedLockPath(storageRoot, path string) string {
+	sum := sha256.Sum256([]byte(filepath.Clean(path)))
+	return filepath.Join(storageRoot, ".memory-locks", hex.EncodeToString(sum[:16])+".lock")
+}
+
+// deniedFallbackLock takes the in-tree lock and, only when the host is
+// refused access to it, the host-owned sentinel instead.
+type deniedFallbackLock struct {
+	primary interface {
+		Lock() error
+		Unlock() error
+	}
+	fallback string
+	active   interface {
+		Unlock() error
+	}
+}
+
+func (l *deniedFallbackLock) Lock() error {
+	if l.primary != nil {
+		err := l.primary.Lock()
+		if err == nil {
+			l.active = l.primary
+			return nil
+		}
+		if !HostAccessDenied(err) {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(l.fallback), 0o700); err != nil {
+		return fmt.Errorf("create host lock directory: %w", err)
+	}
+	lk := NewFileLock(l.fallback)
+	if err := lk.Lock(); err != nil {
+		return err
+	}
+	l.active = lk
+	return nil
+}
+
+func (l *deniedFallbackLock) Unlock() error {
+	if l.active == nil {
+		return nil
+	}
+	err := l.active.Unlock()
+	l.active = nil
+	return err
 }
