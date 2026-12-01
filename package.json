@@ -34,7 +34,7 @@
   "dependencies": {
     "@casl/ability": "^7.1.3",
     "@codemirror/autocomplete": "^6.20.4",
-    "@codemirror/commands": "^6.11.1",
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.12",
     "@codemirror/lang-javascript": "^6.2.5",
@@ -141,7 +141,7 @@
     "react-virtuoso": "^4.18.24",
     "read-excel-file": "9.3.20",
     "recharts": "^3.11.0",
-    "saxen": "12.0.0",
+    "saxen": "12.0.1",
     "shiki": "^4.6.0",
     "sonner": "^2.0.8",
     "streamdown": "^2.8.0",
