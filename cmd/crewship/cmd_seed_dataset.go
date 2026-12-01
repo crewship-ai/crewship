@@ -261,14 +261,11 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	producers, producerInboxErr := seedDatasetInboxProducers(ctx, actor, cmd.OutOrStdout())
 	printDatasetRows(cmd.OutOrStdout(), producers)
 	sources.KeeperDenied = datasetKeeperDenied(producers)
-	var demoAdminErr error
-	if sources.ScenariosEnabled {
-		var row datasetStepResult
-		password := os.Getenv("SEED_DEMO_PASSWORD")
-		row, demoAdminErr = datasetEnsureDemoInstanceAdmin(client, actorID, password == "" || password == devDefaultPassword)
-		sources.InstanceAdminMissing = row.Status == "PREREQ"
-		printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{row})
-	}
+	// The demo owner administers the development instance on every full
+	// run, whether or not the server enables the demo scenarios.
+	demoAdminRow, demoAdminErr := datasetEnsureDemoInstanceAdmin(client, actorID)
+	sources.InstanceAdminMissing = demoAdminRow.Status == "PREREQ"
+	printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{demoAdminRow})
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
 	if sources.ScenariosEnabled && errors.Is(boardErr, errBoardScenarioUnavailable) && datasetScenarioRouteUnavailable(inbox) {
 		for i := range rows {

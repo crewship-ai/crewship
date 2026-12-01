@@ -26,7 +26,7 @@ type datasetInboxSources struct {
 	InstanceAdminMissing bool
 }
 
-const datasetInstanceScenarioPrerequisite = "demo owner is not an instance administrator; instance scenarios need a private demo password"
+const datasetInstanceScenarioPrerequisite = "demo owner is not an instance administrator; instance scenarios deliver only to an instance administrator"
 
 const datasetKeeperPrerequisite = "Keeper not configured; credential requests denied"
 
