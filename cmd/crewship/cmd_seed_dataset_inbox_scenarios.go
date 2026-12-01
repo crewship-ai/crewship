@@ -385,7 +385,7 @@ func seedDatasetInboxProjections(client *cli.Client, sources datasetInboxSources
 				if source != sources.DocumentPageID || item.Source != "document-result:"+source {
 					continue
 				}
-				path = "/api/v1/pages/@" + source
+				path = "/api/v1/pages/" + url.PathEscape("@"+source)
 			default:
 				continue
 			}

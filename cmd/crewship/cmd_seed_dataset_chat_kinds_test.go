@@ -38,7 +38,7 @@ func TestSeedDatasetLiveChatStopClaim(t *testing.T) {
 	results := make(chan bool, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			first, err := claimDatasetTurn(cli.NewClient(api.URL, "token", covWorkspaceIDCli1), "room", "owner", "demo-stop-chat", "test notice")
+			first, err := claimDatasetTurn(cli.NewClient(api.URL, "test-session", covWorkspaceIDCli1), "room", "owner", "demo-stop-chat", "test notice")
 			if err != nil {
 				t.Error(err)
 			}
@@ -93,7 +93,7 @@ func TestSeedDatasetLiveChatRetryAfterClaimRefused(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": "receipt", "author_user_id": "owner", "conversation_id": "room", "client_id": "turn"})
 	}))
 	defer api.Close()
-	c := cli.NewClient(api.URL, "token", covWorkspaceIDCli1)
+	c := cli.NewClient(api.URL, "test-session", covWorkspaceIDCli1)
 	path := filepath.Join(t.TempDir(), "turn.submitted")
 	for i, want := range []bool{false, true, false} {
 		send, err := claimDatasetChatSubmission(c, path, "room", "owner", "turn", "notice")
@@ -124,7 +124,7 @@ func TestSeedDatasetLiveChatConfirmsStoredStop(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(row)
 		}))
-		err := confirmDatasetStop(context.Background(), cli.NewClient(api.URL, "token", covWorkspaceIDCli1), run)
+		err := confirmDatasetStop(context.Background(), cli.NewClient(api.URL, "test-session", covWorkspaceIDCli1), run)
 		api.Close()
 		if (err != nil) != replacement || calls != 2 {
 			t.Fatalf("replacement=%v calls=%d err=%v", replacement, calls, err)

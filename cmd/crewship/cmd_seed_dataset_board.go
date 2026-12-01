@@ -128,13 +128,13 @@ func seedDatasetBoard(ctx context.Context, client *cli.Client, out io.Writer) (r
 	base := "/api/v1/crews/" + url.PathEscape(crew)
 	const marker = seeddata.BoardDescription
 	marked := func(r boardRecord) bool { return r.Description == marker }
-	ensure := func(key, path, name string, body map[string]any, match func(boardRecord) bool) (boardRecord, error) {
+	ensure := func(key, endpoint, name string, body map[string]any, match func(boardRecord) bool) (boardRecord, error) {
 		step = key
-		rows, e := boardRows(c, path, nil)
+		rows, e := boardRows(c, endpoint, nil)
 		if e != nil {
 			return boardRecord{}, e
 		}
-		return boardEnsure(c, &results, key, path, name, rows, body, match)
+		return boardEnsure(c, &results, key, endpoint, name, rows, body, match)
 	}
 	p, err := ensure("board.project", "/api/v1/projects", seeddata.BoardProject, map[string]any{"name": seeddata.BoardProject, "description": marker}, marked)
 	if err != nil {

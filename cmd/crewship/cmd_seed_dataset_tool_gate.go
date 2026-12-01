@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/url"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -207,12 +206,8 @@ func (p inboxProducer) gateGeneration(ctx context.Context, agent, crew, copy, ch
 		if err = socket.Subscribe("session:" + chat); err != nil {
 			return r, errors.New("cannot subscribe to gate chat")
 		}
-		marker, err := os.OpenFile(filepath.Join(p.dir, "gate-"+chat), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
+		if err = reserveDatasetFile(filepath.Join(p.dir, "gate-"+chat), nil); err != nil {
 			return r, errors.New("gate submission reserved without receipt")
-		}
-		if err = marker.Close(); err != nil {
-			return r, err
 		}
 		if err = socket.SendMessage("agent:"+agent, chat, gatePrompt, 1); err != nil {
 			return r, errors.New("gate submission uncertain")

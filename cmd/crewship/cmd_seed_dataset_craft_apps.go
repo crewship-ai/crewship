@@ -15,21 +15,21 @@ import (
 const datasetCraftAppsPath = "/api/v1/admin/instance/artifacts/applications"
 
 type datasetCraftApp struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Desired   string `json:"desired"`
-	State     string `json:"state"`
-	Reason    string `json:"reason"`
-	Locked    bool   `json:"locked"`
+	ID        string `json:"id" yaml:"id"`
+	Label     string `json:"label" yaml:"label"`
+	Desired   string `json:"desired" yaml:"desired"`
+	State     string `json:"state" yaml:"state"`
+	Reason    string `json:"reason" yaml:"reason"`
+	Locked    bool   `json:"locked" yaml:"locked"`
 	Component struct {
-		Available bool   `json:"available"`
-		Reason    string `json:"reason"`
-	} `json:"component"`
+		Available bool   `json:"available" yaml:"available"`
+		Reason    string `json:"reason" yaml:"reason"`
+	} `json:"component" yaml:"component"`
 }
 
 func datasetCraftApps(c *cli.Client) (map[string]datasetCraftApp, error) {
 	var list struct {
-		Applications []datasetCraftApp `json:"applications"`
+		Applications []datasetCraftApp `json:"applications" yaml:"applications"`
 	}
 	if err := opsRequest(c, "GET", datasetCraftAppsPath, nil, &list); err != nil {
 		return nil, err

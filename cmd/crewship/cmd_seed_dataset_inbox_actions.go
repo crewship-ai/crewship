@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 type actionRun struct {
@@ -49,17 +50,13 @@ func (p inboxProducer) actionRun(ctx context.Context, slug, id, hash string) (ac
 		rid = e.Run
 	}
 	if rid == "" {
-		marker, err := os.OpenFile(filepath.Join(p.dir, "inbox-action-"+id), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
+		if err := reserveDatasetFile(filepath.Join(p.dir, "inbox-action-"+id), nil); err != nil {
 			return run, errors.New("inbox sample submission already reserved or unavailable")
-		}
-		if err = marker.Close(); err != nil {
-			return run, err
 		}
 		var receipt struct {
 			Run string `json:"run_id" yaml:"run_id"`
 		}
-		if err = opsRequest(p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", key), "POST", path+"/run", map[string]string{"expected_definition_hash": hash}, &receipt); err != nil {
+		if err := opsRequest(p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", key), "POST", path+"/run", map[string]string{"expected_definition_hash": hash}, &receipt); err != nil {
 			return run, err
 		}
 		rid = receipt.Run
@@ -156,7 +153,7 @@ func (p inboxProducer) actionExample(ctx context.Context, kind, copy string) (da
 		step["type"] = "notify"
 		step["notify"] = map[string]string{"to": "role:OWNER", "title": story.Name, "body": story.Reason + " " + story.Context}
 	case "question", "link", "credential_request":
-		agent, err := resolveAgentID(p.c, "alex")
+		agent, err := resolveAgentID(p.c, inboxActionAgentSlug())
 		if err != nil {
 			return r, err
 		}
@@ -392,14 +389,11 @@ func (p inboxProducer) hireExample(copy string, story inboxStory) (datasetStepRe
 			return r, err
 		}
 		path := filepath.Join(p.dir, "hire-"+copy)
-		marker, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if errors.Is(err, os.ErrExist) {
+		if err := reserveDatasetFile(path, nil); errors.Is(err, os.ErrExist) {
 			return r, hireReservationError(path)
-		}
-		if err != nil {
+		} else if err != nil {
 			return r, err
 		}
-		defer marker.Close()
 		var receipt struct {
 			ID      string
 			Card    string `json:"inbox_item_id" yaml:"inbox_item_id"`
@@ -408,11 +402,8 @@ func (p inboxProducer) hireExample(copy string, story inboxStory) (datasetStepRe
 		if err = opsRequest(p.c, "POST", "/api/v1/agents/hire", map[string]any{"crew_id": p.crew, "template_slug": template, "ttl_minutes": 1440, "parent_lead_id": lead, "reason": reason}, &receipt); err != nil {
 			var status opsHTTPError
 			if errors.As(err, &status) && confirmedHireRejection(status) {
-				if _, writeErr := fmt.Fprintf(marker, "rejected %d\n", int(status)); writeErr != nil {
+				if writeErr := memory.WriteFileDurable(path, []byte(fmt.Sprintf("rejected %d\n", int(status))), 0600); writeErr != nil {
 					return r, writeErr
-				}
-				if syncErr := marker.Sync(); syncErr != nil {
-					return r, syncErr
 				}
 				return r, fmt.Errorf("hire submission rejected: %w; reservation retained", err)
 			}
@@ -525,3 +516,8 @@ func (p inboxProducer) guidedCrew() (bool, error) {
 	}
 	return policy.Level == "guided", nil
 }
+
+// inboxActionAgentSlug names the demo agent that raises question, link and
+// credential-request cards. It is a function, not a literal, so the CLI route
+// contract reads the agent segment as a runtime value instead of a path.
+func inboxActionAgentSlug() string { return "alex" }

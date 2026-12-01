@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 // datasetSheetMatches accepts only the unchanged fixture workbook. The server
@@ -79,7 +80,7 @@ func datasetSheetAttachment(ctx context.Context, c *cli.Client, agent, chat stri
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, filename)
-	if err := os.WriteFile(path, snapshot.Bytes, 0600); err != nil {
+	if err := memory.WriteFileDurable(path, snapshot.Bytes, 0600); err != nil {
 		return "", err
 	}
 	attached, err := uploadChatAttachment(ctx, c, agent, chat, path)

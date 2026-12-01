@@ -276,15 +276,12 @@ func (p inboxProducer) humanRun(ctx context.Context, slug, pipeline, hash, copy 
 	}
 
 	if run == "" {
-		marker, err := os.OpenFile(filepath.Join(p.dir, markerName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		err := reserveDatasetFile(filepath.Join(p.dir, markerName), nil)
 		if errors.Is(err, os.ErrExist) {
 			return "", errors.New("human review run was already reserved")
 		}
 		if err != nil {
 			return "", fmt.Errorf("reserve human review run: %w", err)
-		}
-		if err = marker.Close(); err != nil {
-			return "", err
 		}
 		client := p.c.WithHeader("Prefer", "respond-async").WithHeader("Idempotency-Key", key)
 		var receipt struct {

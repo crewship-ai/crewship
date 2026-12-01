@@ -18,6 +18,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/askforms"
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/documents"
+	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/google/uuid"
 )
 
@@ -134,14 +135,11 @@ func (hit datasetSearchHit) matches(chat, reply string) bool {
 // Reserve the turn before the WebSocket send. A process that loses its
 // acknowledgement may observe the transcript but cannot submit it again.
 func reserveDatasetTurn(path string) (bool, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	err := reserveDatasetFile(path, nil)
 	if errors.Is(err, os.ErrExist) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	return true, f.Close()
+	return err == nil, err
 }
 
 // Older clients recorded submissions locally before sending. Honor those receipts,
@@ -393,7 +391,7 @@ func seedDatasetSheetConversation(ctx context.Context, client *cli.Client, lead,
 	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "workbook-quantity", prompt: "Přečti z připojeného sešitu cenova-nabidka.xlsx list Nabídka a najdi množství u položky Licence Crewship Team. Sešit načti v python3: s openpyxl přes load_workbook(cesta, data_only=True), jinak přes zipfile. Uvnitř zipu je list Nabídka v souboru xl/worksheets/sheet1.xml (cesta bez úvodního lomítka) a texty jsou přímo v buňkách jako inlineStr. Odpověz až po přečtení hodnoty a jako poslední řádek odpovědi uveď přesně: Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
 	sheet.prompt = composeMessageWithAttachments(sheet.prompt, []string{path})
 	if _, err := os.Stat(filepath.Join(dir, chat+"-quantity.submitted")); err == nil {
-		if err := os.WriteFile(filepath.Join(dir, chat+"-quantity.superseded"), []byte("file-quantity\n"), 0600); err != nil {
+		if err := memory.WriteFileDurable(filepath.Join(dir, chat+"-quantity.superseded"), []byte("file-quantity\n"), 0600); err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {

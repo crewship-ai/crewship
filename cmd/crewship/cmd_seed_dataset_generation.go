@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 // datasetGenerationFile records which server data the private seed state in
@@ -64,7 +66,7 @@ func datasetCheckGeneration(dir, crewID string, now time.Time) (datasetStepResul
 		}
 		r.Detail = fmt.Sprintf("private state of other server data moved to %s", archive)
 	}
-	return r, os.WriteFile(path, []byte(crewID+"\n"), 0o600)
+	return r, memory.WriteFileDurable(path, []byte(crewID+"\n"), 0o600)
 }
 
 // datasetPrivateStateDirs lists every directory where the full seed keeps
@@ -80,11 +82,7 @@ func datasetPrivateStateDirs(server, ws, teamDir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
 	key := sha256.Sum256([]byte(server + "\x00" + ws))
-	ops := filepath.Join(home, ".crewship", "dataset", hex.EncodeToString(key[:16]))
+	ops := filepath.Join(config, "crewship", "dataset", hex.EncodeToString(key[:16]))
 	return []string{teamDir, filepath.Dir(producers), ops}, nil
 }

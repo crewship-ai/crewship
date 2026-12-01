@@ -22,10 +22,10 @@ func datasetEnsureDemoInstanceAdmin(instance *cli.Client, demoID string, default
 		return r, nil
 	}
 	var users []struct {
-		ID            string  `json:"id"`
-		Email         string  `json:"email"`
-		InstanceAdmin bool    `json:"instance_admin"`
-		SuspendedAt   *string `json:"suspended_at"`
+		ID            string  `json:"id" yaml:"id"`
+		Email         string  `json:"email" yaml:"email"`
+		InstanceAdmin bool    `json:"instance_admin" yaml:"instance_admin"`
+		SuspendedAt   *string `json:"suspended_at" yaml:"suspended_at"`
 	}
 	if err := opsRequest(instance, "GET", "/api/v1/admin/users", nil, &users); err != nil {
 		r.Detail = "instance people list unavailable"

@@ -96,12 +96,8 @@ func (p inboxProducer) issueReview(ctx context.Context, copy string, story inbox
 		if len(prior) != 0 {
 			return r, errors.New("dedicated routine already ran without an issue receipt")
 		}
-		marker, err := os.OpenFile(filepath.Join(p.dir, "issue-review-"+issue.ID), os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
-		if err != nil {
+		if err = reserveDatasetFile(filepath.Join(p.dir, "issue-review-"+issue.ID), nil); err != nil {
 			return r, errors.New("review submission reserved without receipt; inspect issue before retrying")
-		}
-		if err = marker.Close(); err != nil {
-			return r, err
 		}
 		// Confirm the catalog definition and hash immediately before start.
 		id, current, err := p.routine(slug, "issue_ready", false)

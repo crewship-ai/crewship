@@ -24,6 +24,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/hooks"
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 // Do not propagate response bodies, request URLs or transport errors. Some
@@ -60,13 +61,7 @@ func opsIdentity(dir string) (*age.X25519Identity, error) {
 		if e != nil {
 			return nil, e
 		}
-		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			return nil, e
-		}
-		_, e = io.WriteString(f, id.String()+"\n")
-		ce := f.Close()
-		if e != nil || ce != nil {
+		if e = memory.WriteFileDurable(path, []byte(id.String()+"\n"), 0600); e != nil {
 			return nil, errors.New("could not save recovery key")
 		}
 		return id, nil
@@ -117,12 +112,12 @@ func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]d
 	if !own {
 		return nil, errors.New("crew does not match demo catalog")
 	}
-	home, e := os.UserHomeDir()
+	config, e := os.UserConfigDir()
 	if e != nil {
 		return nil, e
 	}
 	key := sha256.Sum256([]byte(c.BaseURL + "\x00" + ws))
-	dir := filepath.Join(home, ".crewship", "dataset", hex.EncodeToString(key[:16]))
+	dir := filepath.Join(config, "crewship", "dataset", hex.EncodeToString(key[:16]))
 	identity, e := opsIdentity(dir)
 	if e != nil {
 		return nil, errors.New("could not load private dataset recovery key")
@@ -574,7 +569,7 @@ func (d opsDataset) keeper() (string, string, error) {
 		var check struct {
 			ID string `json:"request_id" yaml:"request_id"`
 		}
-		r, err := d.c.Do("POST", "/api/v1/admin/keeper/review/behavior/run", map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual review: the courier pickup was requested before the packing list was approved. No parcels left the shop."})
+		r, err := d.c.Do("POST", fmt.Sprintf("/api/v1/admin/keeper/review/%s/run", "behavior"), map[string]string{"crew_id": d.crew, "agent_id": agent, "tool_name": tool, "tool_args_snippet": "Manual review: the courier pickup was requested before the packing list was approved. No parcels left the shop."})
 		if err != nil {
 			return "", "", errors.New("Keeper behavior request failed")
 		}
@@ -906,12 +901,8 @@ func (d opsDataset) awaitDispatch(ctx context.Context, chat, agent string, send 
 func (d opsDataset) submitDispatch(chat, prompt string, submit func() error) error {
 	if prompt == dispatchSummaryPrompt {
 		path := filepath.Join(d.dir, "summary-"+chat)
-		marker, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
+		if err := reserveDatasetFile(path, nil); err != nil {
 			return err
-		}
-		if err := marker.Close(); err != nil {
-			return errors.Join(err, os.Remove(path))
 		}
 	}
 	return submit()
@@ -1024,18 +1015,9 @@ func (d opsDataset) share() (string, string, error) {
 		return "", "", e
 	}
 	if e = verify(grant); e == nil {
-		var tmp *os.File
-		tmp, e = os.CreateTemp(d.dir, ".dispatch-share-*")
-		if e == nil {
-			defer os.Remove(tmp.Name())
-			e = json.NewEncoder(tmp).Encode(grant)
-			closed := tmp.Close()
-			if e == nil {
-				e = closed
-			}
-			if e == nil {
-				e = os.Rename(tmp.Name(), statePath)
-			}
+		var encoded []byte
+		if encoded, e = json.Marshal(grant); e == nil {
+			e = memory.WriteFileDurable(statePath, append(encoded, '\n'), 0600)
 		}
 	}
 	if e != nil {
@@ -1120,20 +1102,11 @@ func (d opsDataset) notification() (string, string, error) {
 	}
 	var saved record
 	save := func() error {
-		f, err := os.CreateTemp(d.dir, ".notification-*")
+		encoded, err := json.Marshal(saved)
 		if err != nil {
 			return err
 		}
-		defer os.Remove(f.Name())
-		err = json.NewEncoder(f).Encode(saved)
-		closeErr := f.Close()
-		if err != nil {
-			return err
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		return os.Rename(f.Name(), filename)
+		return memory.WriteFileDurable(filename, append(encoded, '\n'), 0600)
 	}
 	status := "EXISTING"
 	f, err := openNoFollow(filename)
@@ -1159,12 +1132,8 @@ func (d opsDataset) notification() (string, string, error) {
 	case errors.Is(err, os.ErrNotExist):
 		// Reserve before POST: an interrupted create has an ambiguous remote
 		// outcome. A retry must not create a second external connection.
-		reserved, err := os.OpenFile(filename, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
-		if err != nil {
+		if err := reserveDatasetFile(filename, nil); err != nil {
 			return "", "", errors.New("could not reserve notification channel")
-		}
-		if err := reserved.Close(); err != nil {
-			return "", "", err
 		}
 		var ch channel
 		if err = opsRequest(d.c, "POST", path, body, &ch); err != nil {
