@@ -31,6 +31,7 @@ Auth: every subcommand requires `crewship login` plus an active workspace. The i
 | `inbox archive <id>` | Resolve with `resolved_action=archived` (Gmail-style clear without a decision). |
 | `inbox bulk read` | Bulk-mark items as read. |
 | `inbox bulk resolve` | Bulk-mark items as resolved. |
+| `inbox scenario <key>` | Run one versioned demo scenario in an explicitly enabled development installation. See [`inbox scenario`](#inbox-scenario). |
 
 ## Flags
 
@@ -123,6 +124,23 @@ crewship inbox act <id> dismiss
 | `--action <enum>` | (unset) | `approved|denied|retried|cancelled|acknowledged|dismissed`. |
 
 `--ids` and `--all-unread` are mutually exclusive on both bulk subcommands.
+
+### `inbox scenario`
+
+Run one versioned demo scenario through `POST /api/v1/demo/scenarios`. The server chooses the affected actors and resources; the command sends only the scenario key and version. The route exists only when the server starts with `CREWSHIP_ENV` set to `dev` or `development`, `CREWSHIP_DEMO_SCENARIOS=1` and `CREWSHIP_DEMO_WORKSPACE_ID` set to the active workspace. Elsewhere the command fails with HTTP 404.
+
+Workspace owners with workspace administration scope can run it. `backup_incident`, `provider_login` and `system_notice` also require instance administration. The [scenario API](/api-reference/inbox) lists the supported keys.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--version <n>` | `1` | Scenario version. `custom` also accepts `2`. |
+
+The command prints the key, the status (`CREATED`, `EXISTING` or `MISSING`) and the resource ID. A model-backed scenario can print `PENDING` while its assignment runs. Repeat the same command to read its result.
+
+```bash
+crewship inbox scenario missed_schedule
+crewship inbox scenario custom --version 2
+```
 
 ## Examples
 
