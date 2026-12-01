@@ -373,13 +373,21 @@ func TestSeedVerifyDatasetReadBlockingIsStillOpen(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws"), ws: "ws"}
-	v.inbox()
-	var out bytes.Buffer
-	_ = v.print(&out)
-	report := strings.Join(strings.Fields(out.String()), " ")
-	if !strings.Contains(report, "inbox.run_needs_input OK 1 item") || !strings.Contains(report, "inbox.run_needs_input.history MISSING 0") || !strings.Contains(report, "inbox.history.read OK 1 item") {
-		t.Fatal(report)
+	for _, tc := range []struct {
+		name, actor, want string
+	}{
+		{"demo owner reads", "owner", "inbox.history.read OK 1 item"},
+		// Read markers are per person; the seed sets this one as the owner.
+		{"another owner reads", "operator", "inbox.history.read POLICY"},
+	} {
+		v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "ws"), ws: "ws", actor: tc.actor, owner: "owner"}
+		v.inbox()
+		var out bytes.Buffer
+		_ = v.print(&out)
+		report := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(report, "inbox.run_needs_input OK 1 item") || !strings.Contains(report, "inbox.run_needs_input.history MISSING 0") || !strings.Contains(report, tc.want) {
+			t.Fatalf("%s: %s", tc.name, report)
+		}
 	}
 }
 
@@ -482,6 +490,8 @@ func TestSeedVerifyDatasetMissingMentionPrerequisite(t *testing.T) {
 				w.WriteHeader(tc.route)
 			case "/api/v1/admin/instance/audit":
 				fmt.Fprint(w, `{"rows":[]}`)
+			case "/api/v1/admin/users":
+				http.NotFound(w, r)
 			case "/api/v1/conversations":
 				json.NewEncoder(w).Encode(verifyObject{"conversations": []verifyObject{{"id": "room", "workspace_id": covWorkspaceIDCli1, "kind": "channel", "title": "Team lounge"}}})
 			case "/api/v1/conversations/room":

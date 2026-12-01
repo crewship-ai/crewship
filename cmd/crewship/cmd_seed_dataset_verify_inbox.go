@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -190,7 +192,14 @@ func (v *datasetVerifier) inbox() {
 		}
 	}
 	v.instanceScenarioPrerequisite()
-	v.evidence("inbox.history.read", e, read...)
+	// Read state is per person. The seed marks the sample card read in the
+	// demo owner's session, so another reader cannot observe that marker.
+	if v.owner == "" || v.owner != v.actor {
+		v.row("inbox.history.read", "POLICY")
+		v.rows[len(v.rows)-1].detail = "read state is per person; verify as the demo owner"
+	} else {
+		v.evidence("inbox.history.read", e, read...)
+	}
 	v.evidence("inbox.history.resolved", e, resolved...)
 	approvals, err := v.inboxPages(true)
 	v.verifyToolGates(err)
@@ -338,10 +347,46 @@ func (v *datasetVerifier) instanceScenarioPrerequisite() {
 		return
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
+	switch resp.StatusCode {
+	case http.StatusForbidden:
+	case http.StatusOK:
+		// The reader administers the instance, which says nothing about the
+		// demo owner the scenarios deliver to. Ask the instance people list.
+		if !v.demoOwnerLacksInstanceAdministration() {
+			return
+		}
+	default:
 		return
 	}
 	for _, i := range absent {
 		v.rows[i].status, v.rows[i].detail, v.rows[i].scenarioAbsent = "PREREQ", datasetInstanceScenarioPrerequisite, false
 	}
+}
+
+// demoOwnerLacksInstanceAdministration reports whether the instance people
+// list authoritatively shows an active demo@crewship.ai account without
+// instance administration. Any doubt leaves the rows MISSING.
+func (v *datasetVerifier) demoOwnerLacksInstanceAdministration() bool {
+	resp, err := v.reader.Get("/api/v1/admin/users")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var users []struct {
+		Email         string  `json:"email" yaml:"email"`
+		InstanceAdmin bool    `json:"instance_admin" yaml:"instance_admin"`
+		SuspendedAt   *string `json:"suspended_at" yaml:"suspended_at"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&users) != nil {
+		return false
+	}
+	for _, u := range users {
+		if strings.EqualFold(u.Email, "demo@crewship.ai") && u.SuspendedAt == nil {
+			return !u.InstanceAdmin
+		}
+	}
+	return false
 }

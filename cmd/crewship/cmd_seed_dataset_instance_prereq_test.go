@@ -10,28 +10,47 @@ import (
 
 func TestVerifyInstanceScenariosArePrerequisiteOnlyForANonAdministratingDemoOwner(t *testing.T) {
 	for _, tc := range []struct {
-		code int
-		want string
-	}{{http.StatusForbidden, "PREREQ"}, {http.StatusOK, "MISSING"}, {http.StatusInternalServerError, "MISSING"}} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/v1/admin/instance/audit" {
-				t.Errorf("unexpected probe %s", r.URL.Path)
+		name  string
+		code  int
+		users string
+		want  string
+	}{
+		{"reader is no instance administrator", http.StatusForbidden, "", "PREREQ"},
+		{"demo owner without instance administration", http.StatusOK, `[{"email":"owner@example.test","instance_admin":true},{"email":"demo@crewship.ai","instance_admin":false}]`, "PREREQ"},
+		{"demo owner administers the instance", http.StatusOK, `[{"email":"demo@crewship.ai","instance_admin":true}]`, "MISSING"},
+		{"suspended demo owner", http.StatusOK, `[{"email":"demo@crewship.ai","instance_admin":false,"suspended_at":"2026-12-01T00:00:00Z"}]`, "MISSING"},
+		{"people list unavailable", http.StatusOK, "", "MISSING"},
+		{"audit unavailable", http.StatusInternalServerError, "", "MISSING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/admin/instance/audit":
+					w.WriteHeader(tc.code)
+				case "/api/v1/admin/users":
+					if tc.users == "" {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					w.Write([]byte(tc.users))
+				default:
+					t.Errorf("unexpected probe %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "")}
+			v.scenarioEvidence("inbox.backup_incident", nil, false)
+			v.scenarioEvidence("inbox.provider_login", nil, true)
+			v.scenarioEvidence("inbox.system_notice", nil, false)
+			v.scenarioEvidence("inbox.digest", nil, false)
+			v.instanceScenarioPrerequisite()
+			if v.rows[0].status != tc.want || v.rows[2].status != tc.want {
+				t.Fatalf("%+v", v.rows)
 			}
-			w.WriteHeader(tc.code)
-		}))
-		v := datasetVerifier{reader: cli.NewClient(server.URL, "x", "")}
-		v.scenarioEvidence("inbox.backup_incident", nil, false)
-		v.scenarioEvidence("inbox.provider_login", nil, true)
-		v.scenarioEvidence("inbox.system_notice", nil, false)
-		v.scenarioEvidence("inbox.digest", nil, false)
-		v.instanceScenarioPrerequisite()
-		server.Close()
-		if v.rows[0].status != tc.want || v.rows[2].status != tc.want {
-			t.Fatalf("HTTP %d: %+v", tc.code, v.rows)
-		}
-		if v.rows[1].status != "MISSING" || v.rows[3].status != "MISSING" {
-			t.Fatalf("HTTP %d: observed or unrelated rows changed: %+v", tc.code, v.rows)
-		}
+			if v.rows[1].status != "MISSING" || v.rows[3].status != "MISSING" {
+				t.Fatalf("observed or unrelated rows changed: %+v", v.rows)
+			}
+		})
 	}
 }
 
