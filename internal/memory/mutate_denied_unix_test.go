@@ -21,7 +21,7 @@ func denyHostWrites(t *testing.T, dir string) {
 	if f, err := os.Create(filepath.Join(dir, ".probe")); err == nil {
 		_ = f.Close()
 		_ = os.Remove(filepath.Join(dir, ".probe"))
-		t.Skip("this process bypasses directory permissions")
+		t.Fatal("run as an unprivileged user: this process bypasses directory permissions")
 	}
 }
 

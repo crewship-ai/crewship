@@ -1,3 +1,5 @@
+//go:build unix
+
 package api
 
 import (
@@ -11,7 +13,7 @@ import (
 func TestMutationContainerScriptReplacesAtomically(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
-		t.Skip("no sh")
+		t.Fatalf("sh is required: %v", err)
 	}
 	root := t.TempDir()
 	run := func(rel, body string) int {

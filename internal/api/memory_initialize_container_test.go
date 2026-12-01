@@ -1,3 +1,5 @@
+//go:build unix
+
 package api
 
 import (
@@ -34,7 +36,7 @@ func (o *recordingInitOps) ExecAs(_ context.Context, _ string, user string, cmd 
 func lockHostMemory(t *testing.T, base, crew string) {
 	t.Helper()
 	if os.Geteuid() == 0 {
-		t.Skip("root bypasses directory permissions")
+		t.Fatal("run as an unprivileged user: root bypasses the directory permissions this test relies on")
 	}
 	dir := filepath.Join(base, "crews", crew, "shared", ".memory")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -168,7 +170,7 @@ func TestExecInitializeDocumentRefusesUnsafeInput(t *testing.T) {
 func TestInitializeContainerScriptSemantics(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
-		t.Skip("no sh")
+		t.Fatalf("sh is required: %v", err)
 	}
 	run := func(root, rel, body string) int {
 		cmd := exec.Command(sh, "-c", initializeContainerScript, "crewship-memory-init", root, rel, body)
