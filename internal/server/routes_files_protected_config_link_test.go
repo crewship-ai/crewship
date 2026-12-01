@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -16,7 +17,7 @@ func TestHandleFileDownload_RefusesProtectedConfigReachedThroughALink(t *testing
 	for _, rel := range protectedConfigRelPaths {
 		t.Run(rel, func(t *testing.T) {
 			seedCrewOutputFile(t, dir, crewID, slug, rel, "PLACEHOLDER-CONTENT")
-			link := filepath.Join(dir, crewID, slug, "notes-"+filepath.Base(rel)+".txt")
+			link := filepath.Join(dir, crewID, slug, "notes-"+strings.NewReplacer("/", "-", ".", "_").Replace(rel)+".txt")
 			if err := os.Symlink(filepath.Join(filepath.Dir(link), rel), link); err != nil {
 				t.Fatal(err)
 			}
