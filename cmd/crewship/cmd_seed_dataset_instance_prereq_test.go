@@ -61,3 +61,17 @@ func TestSeedInstanceScenariosArePrerequisiteWithoutTheDemoAdministrator(t *test
 		t.Fatal(results)
 	}
 }
+
+func TestVerifyInstanceScenariosArePolicyForAnotherReader(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected probe %s", r.URL.Path)
+	}))
+	defer server.Close()
+	v := datasetVerifier{reader: cli.NewClient(server.URL, "x", ""), actor: "operator", owner: "demo"}
+	v.scenarioEvidence("inbox.backup_incident", nil, false)
+	v.scenarioEvidence("inbox.system_notice", nil, false)
+	v.instanceScenarioPrerequisite()
+	if v.rows[0].status != "POLICY" || v.rows[1].status != "POLICY" {
+		t.Fatalf("%+v", v.rows)
+	}
+}

@@ -266,6 +266,13 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	demoAdminRow, demoAdminErr := datasetEnsureDemoInstanceAdmin(client, actorID)
 	sources.InstanceAdminMissing = demoAdminRow.Status == "PREREQ"
 	printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{demoAdminRow})
+	// The backup incident scenario encrypts to a key its caller registered.
+	var recoveryErr error
+	if sources.ScenariosEnabled {
+		var recoveryRow datasetStepResult
+		recoveryRow, recoveryErr = datasetEnsureRecoveryRecipient(client, client.GetWorkspaceID())
+		printDatasetRows(cmd.OutOrStdout(), []datasetStepResult{recoveryRow})
+	}
 	inbox, inboxErr := seedDatasetInboxScenarios(ctx, actor, client, io.Discard, sources)
 	if sources.ScenariosEnabled && errors.Is(boardErr, errBoardScenarioUnavailable) && datasetScenarioRouteUnavailable(inbox) {
 		for i := range rows {
@@ -287,7 +294,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
-	}, nameErr, teamErr, tourErr, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, inboxErr)
+	}, nameErr, teamErr, tourErr, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, recoveryErr, inboxErr)
 }
 
 func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {

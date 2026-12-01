@@ -342,6 +342,14 @@ func (v *datasetVerifier) instanceScenarioPrerequisite() {
 	if len(absent) == 0 {
 		return
 	}
+	// The instance scenarios notify the demo owner personally, so another
+	// reader cannot see the cards even when they exist.
+	if v.owner != "" && v.actor != "" && v.owner != v.actor {
+		for _, i := range absent {
+			v.rows[i].status, v.rows[i].detail, v.rows[i].scenarioAbsent = "POLICY", "delivered to the demo owner; verify as the demo owner", false
+		}
+		return
+	}
 	resp, err := v.reader.Get("/api/v1/admin/instance/audit?limit=1")
 	if err != nil {
 		return
