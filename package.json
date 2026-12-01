@@ -182,7 +182,8 @@
       "prisma>mysql2": "^3.23.1",
       "ajv>fast-uri": "^4.2.3",
       "source-map-js": "1.2.2",
-      "glob": "14.0.2",
+      "cross-spawn": "^7.1.0",
+      "glob": "14.0.6",
       "minimatch": "11.0.1",
       "katex": "0.19.1"
     }
