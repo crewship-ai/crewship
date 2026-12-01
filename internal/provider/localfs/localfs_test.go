@@ -155,3 +155,43 @@ func TestExists(t *testing.T) {
 		t.Fatal("expected true for existing file")
 	}
 }
+
+func TestReadResolvedReportsTheFileALinkNames(t *testing.T) {
+	p := tempProvider(t)
+	ctx := context.Background()
+	if err := p.Write(ctx, "crew1/agent/real.txt", bytes.NewReader([]byte("data"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.txt", filepath.Join(p.basePath, "crew1", "agent", "alias.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r, resolved, err := p.ReadResolved(ctx, "crew1/agent/alias.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if resolved != "crew1/agent/real.txt" {
+		t.Fatalf("resolved = %q, want the target", resolved)
+	}
+	if b, _ := io.ReadAll(r); string(b) != "data" {
+		t.Fatalf("content = %q", b)
+	}
+}
+
+func TestReadResolvedRefusesALinkOutOfTheCrew(t *testing.T) {
+	p := tempProvider(t)
+	ctx := context.Background()
+	if err := p.Write(ctx, "crew2/agent/secret.txt", bytes.NewReader([]byte("x"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p.basePath, "crew1", "agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../crew2/agent/secret.txt", filepath.Join(p.basePath, "crew1", "agent", "out.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, err := p.ReadResolved(ctx, "crew1/agent/out.txt"); err == nil {
+		r.Close()
+		t.Fatal("a link into another crew must be refused")
+	}
+}

@@ -146,6 +146,34 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"crew_id": crewID, "files": files})
 }
 
+var errProtectedConfig = errors.New("protected agent configuration")
+
+// resolvedReader is implemented by storage that can report which file a path
+// really names after links inside the crew are followed.
+type resolvedReader interface {
+	ReadResolved(ctx context.Context, path string) (io.ReadCloser, string, error)
+}
+
+// readDownload opens a file for download. The protected-configuration check on
+// the requested name is not enough on its own, because a link inside the crew
+// can name a protected file under another name, so it is repeated on the file
+// that was actually opened.
+func (s *Server) readDownload(ctx context.Context, crewID, storageKey string) (io.ReadCloser, error) {
+	rr, ok := s.storage.(resolvedReader)
+	if !ok {
+		return s.storage.Read(ctx, storageKey)
+	}
+	reader, resolved, err := rr.ReadResolved(ctx, storageKey)
+	if err != nil {
+		return nil, err
+	}
+	if api.IsProtectedCrewConfigPath(crewID, resolved) {
+		_ = reader.Close()
+		return nil, errProtectedConfig
+	}
+	return reader, nil
+}
+
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("id")
 	filePath := r.URL.Query().Get("path")
@@ -190,7 +218,11 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
-	reader, err := s.storage.Read(r.Context(), storageKey)
+	reader, err := s.readDownload(r.Context(), crewID, storageKey)
+	if errors.Is(err, errProtectedConfig) {
+		http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
+		return
+	}
 	if err == nil {
 		defer reader.Close()
 		setDownloadHeaders()
@@ -234,6 +266,10 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "file not found", http.StatusNotFound)
 			return
 		}
+		if errors.Is(rerr, errProtectedConfig) {
+			http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
+			return
+		}
 		// Do NOT collapse this into 404. The bytes exist and we could not get
 		// at them; saying "not found" is what made the original defect take a
 		// day to see.
@@ -265,6 +301,8 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
  */
 const crewFileReadScript = `set -eu; f=$(realpath "$FENCE"); rp=$(realpath "$SRC") || exit 4; ` +
 	`case "$rp" in "$f"|"$f"/*) ;; *) exit 3 ;; esac; ` +
+	`if [ -n "${PROTECTED:-}" ]; then rel=${rp#"$f"/}; name=${rel#*/}; ` +
+	`if [ "$name" != "$rel" ] && printf '%s\n' "$PROTECTED" | grep -qxF -- "$name"; then exit 5; fi; fi; ` +
 	`[ -f "$rp" ] || exit 4; exec cat "$rp"`
 
 // maxCrewFileReadBytes caps the replay. An /output write is uncapped by design
@@ -300,6 +338,13 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	// The output tree holds each agent's generated configuration; the script
+	// refuses those files once links are resolved, the same as the host read.
+	env := []string{"SRC=" + containerPath, "FENCE=" + fence}
+	if fence == containerOutputRoot {
+		env = append(env, "PROTECTED="+strings.Join(api.ProtectedAgentConfigRelPaths(), "\n"))
+	}
+
 	// Wait for a slot, or give up if the client goes away — the same shape
 	// handleContainerGitDiff uses.
 	select {
@@ -312,7 +357,7 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	result, err := s.container.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerName,
 		Cmd:         []string{"sh", "-c", crewFileReadScript},
-		Env:         []string{"SRC=" + containerPath, "FENCE=" + fence},
+		Env:         env,
 		User:        "1001:1001",
 	})
 	if err != nil {
@@ -337,6 +382,8 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 		return content, nil
 	case 4:
 		return nil, errCrewFileNotFound
+	case 5:
+		return nil, errProtectedConfig
 	default:
 		return nil, fmt.Errorf("container read exited %d", code)
 	}

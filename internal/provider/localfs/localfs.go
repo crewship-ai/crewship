@@ -206,6 +206,51 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 	return f, nil
 }
 
+// ReadResolved opens the file like Read and also reports the storage-relative
+// path the open file really is once links inside its crew are followed. A
+// caller that guards particular files by name uses it to guard the file that
+// is actually read, not the name it was asked for.
+//
+// The answer is tied to the descriptor: the resolved path is accepted only if
+// it names the very file that was opened, so a link swapped in after the open
+// cannot make the two disagree.
+func (p *Provider) ReadResolved(_ context.Context, path string) (io.ReadCloser, string, error) {
+	root, rel, err := p.openRoot(path, false)
+	if err != nil {
+		return nil, "", err
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, "", fmt.Errorf("open %s: %w", path, err)
+	}
+	fail := func(err error) (io.ReadCloser, string, error) {
+		_ = f.Close()
+		return nil, "", err
+	}
+	realBase, err := filepath.EvalSymlinks(p.basePath)
+	if err != nil {
+		return fail(fmt.Errorf("resolve base path: %w", err))
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(p.basePath, rel))
+	if err != nil {
+		return fail(fmt.Errorf("resolve %s: %w", path, err))
+	}
+	resolved, err := filepath.Rel(realBase, real)
+	if err != nil || resolved == ".." || strings.HasPrefix(resolved, ".."+string(os.PathSeparator)) {
+		return fail(fmt.Errorf("path traversal detected (symlink): %s", path))
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		return fail(err)
+	}
+	named, err := os.Stat(real)
+	if err != nil || !os.SameFile(opened, named) {
+		return fail(fmt.Errorf("file changed while it was opened: %s", path))
+	}
+	return f, filepath.ToSlash(resolved), nil
+}
+
 // Write creates or overwrites the file at path with content from r.
 //
 // On a shared bind-mount where files may have been created by another

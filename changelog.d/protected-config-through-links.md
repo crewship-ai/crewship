@@ -1,0 +1,1 @@
+- **Protected agent configuration can no longer be downloaded through a link.** The refusal for generated MCP configuration and Codex/Gemini login files now applies to the file that is actually read, so a link inside a crew that names one of them is refused on both the host read and the container read.
