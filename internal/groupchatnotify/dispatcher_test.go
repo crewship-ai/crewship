@@ -346,3 +346,32 @@ func TestHumanInboxCanonicalChatLinkAndLegacyUpgrade(t *testing.T) {
 		t.Fatalf("private metadata/audience leaked: %d", n)
 	}
 }
+
+func TestHumanMentionIsSeparateFromConversationActivity(t *testing.T) {
+	db, store, room := fixture(t, "group")
+	ctx := t.Context()
+	send(t, store, room, "activity")
+	_, _, err := store.Send(ctx, "w", "one", room.ID, groupchat.SendInput{ClientID: "mention", Content: "@two@example.test, please review. @three@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := New(db, nil, nil)
+	if err = d.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM inbox_items WHERE target_user_id='two' AND json_extract(payload_json,'$.subkind')='mention' AND title='You were mentioned in a conversation'`); n != 1 {
+		t.Fatalf("mentions %d", n)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM inbox_items WHERE target_user_id='two' AND json_extract(payload_json,'$.subkind') IS NULL`); n != 1 {
+		t.Fatalf("ordinary activity %d", n)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM inbox_items WHERE target_user_id='three' OR payload_json LIKE '%example.test%'`); n != 0 {
+		t.Fatalf("leaked recipients or content %d", n)
+	}
+	if err := store.MarkRead(ctx, "w", "two", room.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM inbox_items WHERE state='unread'`); n != 0 {
+		t.Fatalf("unread %d", n)
+	}
+}

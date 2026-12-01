@@ -302,7 +302,8 @@ var TableCategory = map[string]string{
 	// Work items: full bundles only.
 	"missions": categoryWorkOnly, "issue_work": categoryWorkOnly, "issue_executions": categoryWorkOnly,
 	"issue_counters": categoryWorkOnly, "issue_agent_sessions": categoryWorkOnly, "assignments": categoryWorkOnly,
-	"approvals_queue": categoryWorkOnly, "mission_tasks": categoryWorkOnly, "mission_activity": categoryWorkOnly,
+	"demo_release_samples": categoryWorkOnly,
+	"approvals_queue":      categoryWorkOnly, "mission_tasks": categoryWorkOnly, "mission_activity": categoryWorkOnly,
 	"mission_comments": categoryWorkOnly, "mission_comment_mentions": categoryWorkOnly,
 	"issue_mutation_outbox": categoryWorkOnly,
 	"mission_labels":        categoryWorkOnly, "mission_proposals": categoryWorkOnly, "mission_relations": categoryWorkOnly,

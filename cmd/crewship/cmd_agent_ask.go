@@ -57,7 +57,7 @@ var agentAskPreviewCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		var agent agentDetailResponse
+		var agent AgentDetailResponse
 		if err := cli.ReadJSON(resp, &agent); err != nil {
 			return err
 		}

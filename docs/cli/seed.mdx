@@ -28,6 +28,58 @@ automatic model runs, rather than disabling the server's image build queue.
 Bootstrap credentials are stored in a profile for the target server; unrelated
 default selections are preserved.
 
+## Full dataset
+
+Run the full dataset explicitly as the OWNER of a development workspace. Supply
+its workspace ID and a model credential. For a remote development installation,
+set `SEED_DEV_SERVER` to its HTTPS origin before running the command.
+The server must report `dev` or `development` through its security posture
+API. The CLI checks the operator's OWNER role before writing any data.
+
+```bash
+crewship seed --server "$SEED_DEV_SERVER" --workspace "$WORKSPACE_ID" --dataset full
+```
+
+The CLI provisions the role accounts, runs the base seed with agent memory,
+adds the human team chat and then runs the UI tour. The CLI reads workspace resources on each invocation and preserves existing
+role grants and demo content. Keep the private team-chat state directory for
+the next invocation. Each phase reports CREATED, EXISTING, FAILED or SKIP.
+Full requires an existing authenticated workspace and refuses
+`--nuke` and `--offline-demo`.
+
+When an operator has verified that the running development server enables demo scenarios for the selected workspace, add `--operator-attests-demo-scenarios`. If every fixed scenario returns HTTP 404, the report identifies a server release prerequisite. Without this attestation, those missing scenarios count as failures.
+
+The sample chat approval expires after one hour. The seed and read-only verifier report `POLICY` when the original decision and approval confirm this expiry. To request a new sample approval, run the full seed with `--refresh-expired-gate`. The CLI checks the previous approval and its dedicated chat before submitting another run.
+
+### Optional accounts in the full dataset
+
+Supply development account credentials through the process environment. Store the source values in a secret manager or in an owner-managed file with mode `0600` outside the checkout. Keep the private seed state directory between runs so the CLI can recognize credentials it created and refresh a rotated token.
+
+| Account | Environment variables | Crew and verification |
+| --- | --- | --- |
+| Google account | `SEED_GOOGLE_EMAIL` and `SEED_GOOGLE_PASSWORD` | Stores a crew-scoped secret for Operations. Google Drive consent is a separate step. |
+| GitHub | `SEED_GITHUB_TOKEN` | Binds `GH_TOKEN` to Engineering and reads the authenticated account. |
+| Google Drive | `SEED_GOOGLE_OAUTH_ACCESS_TOKEN`, or `SEED_GOOGLE_OAUTH_CLIENT_ID` and `SEED_GOOGLE_OAUTH_CLIENT_SECRET` | Operations reads file-list metadata after authorization. |
+| Linear | `SEED_LINEAR_OAUTH_ACCESS_TOKEN`, or `SEED_LINEAR_OAUTH_CLIENT_ID` and `SEED_LINEAR_OAUTH_CLIENT_SECRET` | Engineering reads the authorized viewer identity. |
+
+A missing optional group reports `SKIP`. A registered OAuth client awaiting consent reports `PREREQ`. After granting consent, rerun the same command to verify the stored authorization. A rejected provider read reports `FAILED`. The summary includes the step and its status and omits credential values.
+
+## Development inbox scenarios
+
+The server registers `POST /api/v1/demo/scenarios` when its process starts with all three settings below. Restart the development service after changing them.
+
+| Setting | Required value |
+| --- | --- |
+| `CREWSHIP_ENV` | `dev` or `development` |
+| `CREWSHIP_DEMO_SCENARIOS` | `1` |
+| `CREWSHIP_DEMO_WORKSPACE_ID` | The ID of the selected demo workspace |
+
+An unset switch, an unrecognized environment or a request in another workspace returns HTTP 404. A workspace owner with administrative workspace scope can submit a versioned scenario, for example `{"key":"missed_schedule","version":1}`. The server chooses the affected resources. Provider login, backup incident and system notice also require instance administration. Their personal notifications require the demo owner to hold instance administration on the isolated development installation.
+
+A completed request returns its scenario key, status and resource ID. `CREATED` and `EXISTING` identify a domain object or its inbox projection. `MISSING` means a prerequisite or a verifiable result is absent. A model-backed scenario can return HTTP 202 while its original assignment runs. Repeat the same request to obtain its result.
+
+The backup incident checks the first recovery point of a dedicated, manually run local plan. The calling instance administrator must have registered the recovery operator’s public age key under the name `Demo dispatch recovery`. The recovery operator retains the private identity. Retrying the incident runs the normal encrypted backup.
+
 ## Flags
 
 | Flag | Default | Purpose |
@@ -250,7 +302,7 @@ run, so history across past days accrues as the schedules fire.
 
 ## crewship seed verify
 
-Runs the four local business stories end to end against the live workspace and
+By default, runs the four local business stories end to end against the live workspace and
 checks what they produced: delivered files, check routines, Page provenance,
 Issue assignment and Inbox notifications. No AI credential is needed — the
 verifier drives the same scripts and the same public API as the Pages. This is
@@ -263,12 +315,22 @@ crewship seed verify [flags]
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
+| `--dataset full` | unset | Read the selected workspace and report existing full dataset evidence. |
+| `--operator-attests-demo-scenarios` | `false` | With `--dataset full`, confirm that the installation and workspace have been configured for demo scenarios. |
 | `--complete-demo` | `false` | Also approve the local demo actions and verify completed Issues and outbox artifacts. **Changes demo state** — use a disposable demo workspace for this mode. |
 | `--pack <slug>` | (none) | Verify the legacy external packs instead of the business demo (repeatable): `ci-watch`, `docs-drift`. The packs are no longer installed by `crewship seed`; this explicit path is for workspaces that still carry them. |
 | `--timeout <duration>` | `30m` | Maximum wait per routine run. |
 | `--strict` | `false` | Treat a skipped check as a failure — for a scheduled run that must not quietly pass. |
 | `--skip-report` | `false` | (legacy packs only) Check files and probes only; do not run the agent report routines (no tokens spent). |
 | `--repo-dir <path>` | current directory if it is a git checkout | (legacy packs only) Local checkout used to fact-check the paths the docs-drift review cites, at the commit the scan read. |
+
+To inspect existing data without starting runs, use the full dataset verifier.
+
+```bash
+crewship seed verify --dataset full
+```
+
+Each row includes a surface, status, count and evidence IDs. A completed report exits with status 1 if any check returned `MISSING` or `FAILED`. An inaccessible private surface is `POLICY`, an unmet prerequisite is `PREREQ`, and optional content can be `SKIP`. The inbox checks distinguish open cards from resolved history. When the operator attests the demo configuration, the verifier can identify an unavailable scenario endpoint using a read-only request.
 
 For each story the default mode reports one row per step:
 

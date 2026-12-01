@@ -354,6 +354,14 @@ type MutateRequest struct {
 	// intent and the rename can still be completed. Required when db != nil.
 	BlobRoot string
 
+	// DeniedWrite publishes the target content atomically when the host is
+	// refused write access to the memory tree (EACCES/EPERM), as on a
+	// rootless Podman installation where the tree belongs to the crew
+	// container's mapped uid. The mutation lock then moves to a host-owned
+	// sentinel under StorageRoot; ledger, intent and confirmation are
+	// unchanged. Nil keeps a denied write an error. Requires StorageRoot.
+	DeniedWrite func(ctx context.Context, content []byte) error
+
 	// StorageRoot confines canonical reads, locks, writes and inline recovery
 	// beneath the host storage directory. HTTP callers must set this; empty is
 	// reserved for trusted in-process/legacy callers.
@@ -509,6 +517,10 @@ func MutateRooted(ctx context.Context, db *sql.DB, req MutateRequest) (MutateRes
 		return MutateResult{}, err
 	}
 	file, err := openRootedMutationFile(req.StorageRoot, req.Path, true)
+	if err != nil && req.DeniedWrite != nil && HostAccessDenied(err) {
+		// A parent the host may not create is created by DeniedWrite.
+		file, err = openRootedMutationFile(req.StorageRoot, req.Path, false)
+	}
 	if err != nil {
 		return MutateResult{}, fmt.Errorf("open canonical parent: %w", err)
 	}
@@ -548,6 +560,10 @@ func prepareMutation(ctx context.Context, db *sql.DB, req MutateRequest) (contex
 
 func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normContent []byte, file *mutationFile) (MutateResult, error) {
 	defer file.close()
+	if req.DeniedWrite != nil && req.StorageRoot != "" {
+		file.deniedWrite = func(content []byte) error { return req.DeniedWrite(ctx, content) }
+		file.deniedLock = deniedLockPath(req.StorageRoot, req.Path)
+	}
 
 	// One lock for the whole supported write contract, not for one handler.
 	lk := file.lock()

@@ -58,7 +58,7 @@ func seedShowcaseMirrorQakf(client *cli.Client, out io.Writer) showcaseOutcome {
 	item := seeddata.MirrorQakfDoc
 	raw, err := seedShowcaseGet(client, "/api/v1/documents/status")
 	var status struct {
-		Enabled bool `json:"enabled" yaml:"enabled"`
+		Enabled *bool `json:"enabled" yaml:"enabled"`
 	}
 	if err == nil {
 		err = json.Unmarshal(raw, &status)
@@ -67,9 +67,13 @@ func seedShowcaseMirrorQakf(client *cli.Client, out io.Writer) showcaseOutcome {
 		fmt.Fprintf(out, "  = %s: skipped (Docs status check failed: %v)\n", item.Slug, err)
 		return showcaseUnavailable
 	}
-	if !status.Enabled {
-		fmt.Fprintf(out, "  = %s: skipped (Docs are not enabled on this server)\n", item.Slug)
+	if status.Enabled == nil {
+		fmt.Fprintf(out, "  = %s: skipped (Docs status lacks enabled)\n", item.Slug)
 		return showcaseUnavailable
+	}
+	if !*status.Enabled {
+		fmt.Fprintf(out, "  = %s: skipped (Docs are not enabled on this server)\n", item.Slug)
+		return showcaseDocsDisabled
 	}
 
 	page, err := seedShowcaseLookup(client, out, item.Slug)

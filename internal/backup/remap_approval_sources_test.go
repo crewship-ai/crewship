@@ -121,3 +121,43 @@ func TestApprovalForkKeepsPrivateReferencesWithoutReanchoring(t *testing.T) {
 		t.Fatalf("canonical fork reanchored original proof %v", err)
 	}
 }
+
+func TestDemoReleaseSampleFork(t *testing.T) {
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO approvals_queue(id,workspace_id,requested_by,kind,reason,status) VALUES('sample-review','ws_e2e_1','u_admin','custom','Review','pending')`,
+		`INSERT INTO demo_release_samples(workspace_id,scenario,version,approval_id) VALUES('ws_e2e_1','custom',1,'sample-review'),('ws_e2e_1','custom',2,'sample-reservation')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dump, err := backup.DumpWorkspace(t.Context(), db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.RemapIDs(t.Context(), db, dump); err != nil {
+		t.Fatal(err)
+	}
+	fork := dump.Tables["workspaces"][0]["id"].(string)
+	dump.Tables["workspaces"][0]["slug"] = "demo-release-fork"
+	if err := backup.RestoreDump(t.Context(), db, dump); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE approvals_queue SET status='approved' WHERE workspace_id=? AND kind='custom'`, fork); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		workspace string
+		version   int
+		state     string
+	}{
+		{ws, 1, "draft"}, {fork, 1, "published"}, {fork, 2, "draft"},
+	} {
+		var state string
+		if err := db.QueryRow(`SELECT state FROM demo_release_samples WHERE workspace_id=? AND scenario='custom' AND version=?`, tc.workspace, tc.version).Scan(&state); err != nil || state != tc.state {
+			t.Fatalf("workspace %s version %d: state %q, error %v", tc.workspace, tc.version, state, err)
+		}
+	}
+}

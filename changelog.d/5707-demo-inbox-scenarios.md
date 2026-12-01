@@ -1,0 +1,1 @@
+- **The inbox now distinguishes personal mentions and requested documents.** A conversation mention opens the source chat, and a document created with a person's consent opens from their inbox. Owners of explicitly enabled development workspaces can exercise approvals and other inbox workflows through versioned demo scenarios.

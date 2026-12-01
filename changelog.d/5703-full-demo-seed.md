@@ -1,0 +1,1 @@
+- **Development workspaces can be populated on demand with `crewship seed --dataset full`.** The command checks the target, owner role and model configuration before seeding, then reports which steps created data and which already existed.

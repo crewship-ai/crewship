@@ -222,6 +222,7 @@ var BackupTables = []string{
 	"agent_session_checkpoints",
 	"assignments",
 	"approvals_queue",
+	"demo_release_samples",
 	"routine_folders", // pipelines.folder_id → routine_folders, so folders land first (ODCH-RT-01)
 	"pipelines",
 	"routine_folder_members",        // FK pipeline_id → pipelines, folder_id → routine_folders: after both (ODCH-RT-01)

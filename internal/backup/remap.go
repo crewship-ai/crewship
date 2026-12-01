@@ -484,6 +484,18 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 		}
 	}
 
+	// A demo sample reserves a unique approval ID before the gate persists
+	// an approval. A fork needs a fresh reservation even in that interval.
+	for _, row := range dump.Tables["demo_release_samples"] {
+		if old, ok := row["approval_id"].(string); ok && old != "" {
+			replacement := idMap["approvals_queue"][old]
+			if replacement == "" {
+				replacement = "ap_demo_" + newRemapCUID()
+			}
+			row["approval_id"] = replacement
+		}
+	}
+
 	// Pass 2: rewrite FK columns via idMap. An FK that points at a
 	// table we did not remap (e.g. users) keeps its old value.
 	for _, table := range BackupTables {

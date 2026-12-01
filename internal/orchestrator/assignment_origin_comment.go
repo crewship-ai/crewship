@@ -65,9 +65,16 @@ func WriteAssignmentResultCommentTx(ctx context.Context, tx *sql.Tx, assignmentI
 			return false, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'agent',?,?,?,?,NULLIF(?,''))`, commentID, missionID, agentID, body, stamp, stamp, originID)
+	// The comment ID is derived from the assignment, so a settlement that
+	// runs again (a mission task linked after the work finished, an outbox
+	// replay) finds the comment already written and leaves it as it is.
+	res, err := tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'agent',?,?,?,?,NULLIF(?,'')) ON CONFLICT(id) DO NOTHING`, commentID, missionID, agentID, body, stamp, stamp, originID)
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }

@@ -278,5 +278,29 @@ func TestAcceptance_DemoRBACMatrix(t *testing.T) {
 	if err := json.Unmarshal(raw, &state); err != nil || !slices.Equal(state.Capabilities, []string{"chat"}) {
 		t.Fatalf("seed overwrote manual grants: %s %v", raw, err)
 	}
-
+	// An existing account that joins another workspace has no edited grants
+	// there yet, so it receives its named profile, and a repeat keeps it.
+	execSQL(`INSERT INTO workspaces(id,name,slug,credential_reveal_enabled) VALUES('matrix-second','Second demo','matrix-second',1)`)
+	execSQL(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('matrix-owner-second','matrix-second','matrix-owner','OWNER')`)
+	second := cli.NewClient(srv.URL, token, "matrix-second")
+	for _, phase := range []string{"join", "repeat"} {
+		if err := seedUserRoster(t.Context(), second, []demoUser{variant}); err != nil {
+			t.Fatalf("%s existing account in a new workspace: %v", phase, err)
+		}
+	}
+	secondID, _, err := findWorkspaceMemberByEmail(second, "matrix-second", variant.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = request(t, second, "GET", "/api/v1/workspaces/matrix-second/members/"+secondID+"/capabilities", nil, 200)
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	expected := slices.Clone(variant.Capabilities)
+	slices.Sort(expected)
+	slices.Sort(state.Capabilities)
+	if !slices.Equal(expected, state.Capabilities) {
+		t.Fatalf("new workspace profile: %v, want %v", state.Capabilities, expected)
+	}
+	assertFixtureHashesPreserved("new workspace")
 }

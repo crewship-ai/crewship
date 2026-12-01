@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/safepath"
 )
@@ -18,6 +22,11 @@ func safePathSegment(s string) (string, error) {
 	return s, nil
 }
 
+type memorySeedAgent struct {
+	Slug   string `json:"slug" yaml:"slug"`
+	CrewID string `json:"crew_id" yaml:"crew_id"`
+}
+
 type seedMemoryDocument struct {
 	Path string `json:"path" yaml:"path"`
 	Body string `json:"body" yaml:"body"`
@@ -27,6 +36,10 @@ type seedMemoryDocument struct {
 // durable, create-if-absent API. No server directories are inferred on the CLI
 // host, even when the selected server happens to be localhost.
 func seedAgentMemory(ctx context.Context, client *cli.Client, crewIDs map[string]string) error {
+	return seedAgentMemoryCount(ctx, client, crewIDs, false, time.Now(), nil)
+}
+
+func seedAgentMemoryCount(ctx context.Context, client *cli.Client, crewIDs map[string]string, full bool, now time.Time, written *int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -49,12 +62,18 @@ func seedAgentMemory(ctx context.Context, client *cli.Client, crewIDs map[string
 	if err := cli.CheckError(resp); err != nil {
 		return fmt.Errorf("seedAgentMemory: list agents: %w", err)
 	}
-	var agents []struct {
-		Slug   string `json:"slug" yaml:"slug"`
-		CrewID string `json:"crew_id" yaml:"crew_id"`
-	}
+	var agents []memorySeedAgent
 	if err := cli.ReadJSON(resp, &agents); err != nil {
 		return fmt.Errorf("seedAgentMemory: parse agents: %w", err)
+	}
+	if full {
+		expected := map[string]string{}
+		for _, a := range seeddata.ActiveAgents() {
+			expected[a.Slug] = crewIDs[a.CrewSlug]
+		}
+		agents = slices.DeleteFunc(agents, func(a memorySeedAgent) bool {
+			return a.CrewID == "" || expected[a.Slug] != a.CrewID
+		})
 	}
 	sort.Slice(agents, func(i, j int) bool { return agents[i].Slug < agents[j].Slug })
 	for _, a := range agents {
@@ -93,21 +112,66 @@ func seedAgentMemory(ctx context.Context, client *cli.Client, crewIDs map[string
 		}
 		wrote += count
 	}
-	month := time.Now().AddDate(0, -1, 0).Format("2006-01-02")
+	month := now.AddDate(0, -1, 0).Format("2006-01-02")
 	for _, a := range agents {
 		crewSlug := crewSlugByID[a.CrewID]
 		if crewSlug == "" {
 			continue
+		}
+		if full {
+			month, err = datasetMemoryDay(client, a, "")
+			if err != nil {
+				return fmt.Errorf("inspect agent %s daily memory: %w", a.Slug, err)
+			}
 		}
 		docs := []seedMemoryDocument{{"AGENT.md", demoAgentMD(a.Slug, crewSlug)}, {"PERSONA.md", demoPersonaMD(a.Slug)}, {"pins.md", demoPinsMD()}, {"daily/" + month + ".md", demoDailyMD(month, a.Slug)}}
 		count, err := initialize(a.CrewID, a.Slug, docs)
 		if err != nil {
 			return fmt.Errorf("initialize agent %s memory: %w", a.Slug, err)
 		}
+		if full {
+			// Create-if-absent preserves a racing writer's content as well.
+			if _, err := datasetMemoryDay(client, a, month); err != nil {
+				return fmt.Errorf("verify agent %s daily memory: %w", a.Slug, err)
+			}
+		}
 		wrote += count
+	}
+	if written != nil {
+		*written = wrote
 	}
 	fmt.Fprintf(os.Stderr, "  ✓ Initialized %d memory files on the target server; existing files preserved\n", wrote)
 	return nil
+}
+
+// Adopt the original dated fixture when upgrading an existing dataset.
+func datasetMemoryDay(client *cli.Client, a memorySeedAgent, required string) (string, error) {
+	var export struct {
+		Documents []seedMemoryDocument `json:"documents" yaml:"documents"`
+	}
+	path := "/api/v1/memory/export?agent_slug=" + url.QueryEscape(a.Slug) + "&crew_id=" + url.QueryEscape(a.CrewID)
+	if err := verifyBusinessGet(client, path, &export); err != nil {
+		return "", err
+	}
+	if export.Documents == nil {
+		return "", fmt.Errorf("missing memory documents")
+	}
+	occupied := map[string]bool{}
+	for _, d := range export.Documents {
+		occupied[d.Path] = true
+		day := strings.TrimSuffix(strings.TrimPrefix(d.Path, "daily/"), ".md")
+		if _, err := time.Parse(time.DateOnly, day); err == nil && (required == "" || day == required) && d.Path == "daily/"+day+".md" && d.Body == demoDailyMD(day, a.Slug) {
+			return day, nil
+		}
+	}
+	if required != "" {
+		return "", fmt.Errorf("daily fixture missing or changed")
+	}
+	day := time.Date(2026, time.October, 30, 0, 0, 0, 0, time.UTC)
+	for occupied["daily/"+day.Format(time.DateOnly)+".md"] {
+		day = day.AddDate(0, 0, -1)
+	}
+	return day.Format(time.DateOnly), nil
 }
 
 func demoAgentMD(agentSlug, crewSlug string) string {

@@ -78,6 +78,10 @@ func scanIncident(s scanner) (*Incident, error) {
 // persists (bump=false, e.g. stale on every tick) only refreshes the
 // message. opened reports whether the incident is new.
 func RaiseIncident(ctx context.Context, db *sql.DB, planID, kind, message, runID string, now time.Time, bump bool) (*Incident, bool, error) {
+	return raiseIncident(ctx, db, planID, kind, message, runID, now, bump)
+}
+
+func raiseIncident(ctx context.Context, db queryExecer, planID, kind, message, runID string, now time.Time, bump bool) (*Incident, bool, error) {
 	cur, err := scanIncident(db.QueryRowContext(ctx, `SELECT `+incidentColumns+` FROM backup_incidents
 		WHERE plan_id = ? AND kind = ? AND state = 'open'`, planID, kind))
 	switch {
@@ -94,7 +98,7 @@ func RaiseIncident(ctx context.Context, db *sql.DB, planID, kind, message, runID
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			// Another writer opened it between the read and the insert.
-			return RaiseIncident(ctx, db, planID, kind, message, runID, now, bump)
+			return raiseIncident(ctx, db, planID, kind, message, runID, now, bump)
 		}
 		return in, true, nil
 	case err != nil:

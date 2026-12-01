@@ -31,6 +31,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -52,23 +53,28 @@ func (h *AssignmentHandler) createOutcomeInboxItem(ctx context.Context, assignme
 	var (
 		missionID   sql.NullString
 		identifier  sql.NullString
+		title       sql.NullString
 		ownerUserID sql.NullString
 		agentName   sql.NullString
 	)
 	err := h.db.QueryRowContext(ctx, `
-		SELECT COALESCE(NULLIF(a.mission_id,''),NULLIF(a.group_id,''),a.chat_id), m.identifier, m.owner_user_id, ag.name
+		SELECT COALESCE(NULLIF(a.mission_id,''),NULLIF(a.group_id,''),a.chat_id), m.identifier, m.title, m.owner_user_id, ag.name
 		  FROM assignments a
 		  LEFT JOIN missions m ON m.id = COALESCE(NULLIF(a.mission_id,''),NULLIF(a.group_id,''),a.chat_id)
 		  LEFT JOIN agents ag ON ag.id = a.assigned_to_id
-		 WHERE a.id = ?`, assignmentID).Scan(&missionID, &identifier, &ownerUserID, &agentName)
+		 WHERE a.id = ?`, assignmentID).Scan(&missionID, &identifier, &title, &ownerUserID, &agentName)
 	if err != nil {
 		h.logger.Warn("create outcome inbox item: load assignment", "error", err, "assignment_id", assignmentID)
 		return err
 	}
 
+	// A mission without an issue identifier is named by its title; the
+	// agent slug is the last resort, not a label a person recognises.
 	issueLabel := targetSlug
 	if identifier.Valid && identifier.String != "" {
 		issueLabel = identifier.String
+	} else if title.Valid && strings.TrimSpace(title.String) != "" {
+		issueLabel = strings.TrimSpace(title.String)
 	}
 	agentLabel := agentName.String
 	if agentLabel == "" {
