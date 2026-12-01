@@ -53,3 +53,4 @@ GET /api/v1/chats/{chatId}/runs/{runId}/audit     sensitive run diagnostics addr
 # --- In flight on another branch: the line goes when that branch lands.
 POST /api/v1/memory/initialize                     CLI in flight on feat/cli-fidelity-oct
 GET /api/v1/agents/{agentId}/peers/{userId}        CLI in flight on feat/cli-fidelity-oct
+POST /api/v1/demo/scenarios  dev-only route, used by crewship seed
