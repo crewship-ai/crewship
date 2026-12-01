@@ -49,7 +49,7 @@ func TestDatasetEnsureRecoveryRecipientRegistersThePublicKeyOnce(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := cli.NewClient(srv.URL, "admin", "ws")
+	c := cli.NewClient(srv.URL, "admin", "")
 
 	for _, want := range []string{"CREATED", "EXISTING"} {
 		row, err := datasetEnsureRecoveryRecipient(c, "ws")
