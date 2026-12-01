@@ -24,6 +24,12 @@ package api
 //     same reason as the agent query: a bound-and-linked credential must not
 //     arrive twice under two names.
 //
+// A handle-only or SEALED credential is never part of this set. The value of
+// either is not revealable to the people who configure a crew, and a service's
+// image and command are theirs to choose, so putting the value in its
+// environment would be a reveal without the reveal ceremony (policy, reason,
+// audit). Such a credential stays usable through the keeper and the proxy.
+//
 // The filters that arrived late to every OTHER loader (status = 'ACTIVE', the
 // soft-delete check, the workspace match on both derived arms) are here from the
 // start. The #1373 lease gate is not: it applies to the explicit agent arm only,
@@ -77,6 +83,7 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	JOIN credentials c ON c.id = rb.credential_id
 	WHERE c.deleted_at IS NULL AND c.status = 'ACTIVE'
 	  AND c.workspace_id = rb.workspace_id
+	  AND c.handle_only = 0 AND c.sensitivity <> 'SEALED'
 
 	UNION ALL
 
@@ -89,6 +96,7 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	JOIN credentials c ON c.id = cc.credential_id
 	WHERE c.deleted_at IS NULL AND c.status = 'ACTIVE'
 	  AND c.workspace_id = s.workspace_id
+	  AND c.handle_only = 0 AND c.sensitivity <> 'SEALED'
 	  AND NOT EXISTS (
 	      SELECT 1 FROM resolved_bindings rb WHERE rb.credential_id = c.id
 	  )

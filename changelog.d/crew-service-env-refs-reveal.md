@@ -1,0 +1,1 @@
+- **Services no longer receive handle-only or SEALED credentials through `env_refs`.** The credentials a crew hands to its services skip any credential whose value nobody may reveal; they stay usable through the keeper and the proxy. STANDARD and RESTRICTED credentials are delivered as before.
