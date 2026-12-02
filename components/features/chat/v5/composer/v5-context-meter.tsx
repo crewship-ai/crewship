@@ -1,7 +1,7 @@
 "use client"
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
-import type { ContextReport } from "@/lib/chat-v5-api"
+import { contextTokensOf, type ContextReport } from "@/lib/chat-v5-api"
 
 /** "9.2k" / "200k" / "640". */
 export function formatTokens(n: number): string {
@@ -12,11 +12,12 @@ export function formatTokens(n: number): string {
 
 /** The tooltip of the meter: the estimate, its share of the window, and whether older messages are summarised. */
 export function contextMeterText(report: ContextReport): string {
+  const { tokens, measured } = contextTokensOf(report)
   const size = report.window_tokens > 0
-    ? `About ${formatTokens(report.prompt_tokens)} of ${formatTokens(report.window_tokens)} tokens of context (${Math.min(100, Math.round((report.prompt_tokens / report.window_tokens) * 100))}%).`
-    : `About ${formatTokens(report.prompt_tokens)} tokens of context. The model's window is not known.`
+    ? `About ${formatTokens(tokens)} of ${formatTokens(report.window_tokens)} tokens of context (${Math.min(100, Math.round((tokens / report.window_tokens) * 100))}%).`
+    : `About ${formatTokens(tokens)} tokens of context. The model's window is not known.`
   const older = report.summarized ? " Older messages are summarised for the agent." : report.dropped_messages > 0 ? " The oldest messages no longer reach the agent." : ""
-  return `${size}${older} Estimated from the last run.`
+  return `${size}${older} ${measured ? "As reported for the last run." : "Estimated from the last run."}`
 }
 
 const R = 6
@@ -28,8 +29,10 @@ const CIRC = 2 * Math.PI * R
  * the tooltip spells it out.
  */
 export function V5ContextMeter({ report }: { report: ContextReport | null | undefined }) {
-  if (!report || report.prompt_tokens <= 0) return null
-  const share = report.window_tokens > 0 ? Math.min(1, report.prompt_tokens / report.window_tokens) : null
+  if (!report) return null
+  const { tokens } = contextTokensOf(report)
+  if (tokens <= 0) return null
+  const share = report.window_tokens > 0 ? Math.min(1, tokens / report.window_tokens) : null
   const text = contextMeterText(report)
   const tone = share !== null && share >= 0.9 ? "text-destructive" : share !== null && share >= 0.7 ? "text-warn" : "text-muted-foreground"
   return (
@@ -45,7 +48,7 @@ export function V5ContextMeter({ report }: { report: ContextReport | null | unde
                   strokeDasharray={`${CIRC * share} ${CIRC}`} transform="rotate(-90 8 8)" />
               )}
             </svg>
-            <span>{share !== null ? `${Math.round(share * 100)}%` : formatTokens(report.prompt_tokens)}</span>
+            <span>{share !== null ? `${Math.round(share * 100)}%` : formatTokens(tokens)}</span>
           </button>
         </TooltipTrigger>
         <TooltipContent className="max-w-64">{text}</TooltipContent>

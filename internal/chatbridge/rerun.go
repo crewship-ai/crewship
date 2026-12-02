@@ -238,6 +238,22 @@ const (
 	InterruptedMetadataKey = "interrupted"
 )
 
+// withMeasuredContext returns the report with the runtime-reported context
+// size (measured_tokens, measured_scope), and whether it changed. The map is
+// copied so a report already handed to the stream is never mutated.
+func withMeasuredContext(meta map[string]any, tokens int, scope string) (map[string]any, bool) {
+	if prev, _ := meta["measured_tokens"].(int); prev == tokens && meta["measured_scope"] == scope {
+		return meta, false
+	}
+	next := make(map[string]any, len(meta)+2)
+	for k, v := range meta {
+		next[k] = v
+	}
+	next["measured_tokens"] = tokens
+	next["measured_scope"] = scope
+	return next, true
+}
+
 // contextReportMetadata is the event and history form of a context report.
 func contextReportMetadata(r orchestrator.ContextReport) map[string]any {
 	return map[string]any{

@@ -1,0 +1,67 @@
+package orchestrator
+
+import "testing"
+
+func contextUsages(t *testing.T, adapter string, lines ...string) (out [][2]any, types []string) {
+	t.Helper()
+	a := getAdapter(adapter)
+	if a.Name() != adapter {
+		t.Fatalf("no adapter %q", adapter)
+	}
+	parse := a.ParseStreamLine
+	if f, ok := a.(streamLineParserFactory); ok {
+		parse = f.NewStreamLineParser()
+	}
+	for _, line := range lines {
+		parse([]byte(line), func(e AgentEvent) {
+			types = append(types, e.Type)
+			if tokens, scope, ok := ContextUsageFromEvent(e); ok {
+				out = append(out, [2]any{tokens, scope})
+			}
+		})
+	}
+	return out, types
+}
+
+// B5/V14: Claude Code reports each API call's context; subagent calls and
+// lines without usage report nothing.
+func TestContextUsage_Claude(t *testing.T) {
+	got, _ := contextUsages(t, "CLAUDE_CODE",
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":9000,"output_tokens":5}}}`,
+		`{"type":"assistant","parent_tool_use_id":"tu_1","message":{"content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":50000}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"no usage"}]}}`,
+	)
+	if len(got) != 1 || got[0][0] != 9312 || got[0][1] != ContextUsageScopeCall {
+		t.Fatalf("claude usage %v", got)
+	}
+}
+
+// Codex reports the turn's summed input before its terminal result, which
+// stays the last event.
+func TestContextUsage_Codex(t *testing.T) {
+	got, types := contextUsages(t, "CODEX_CLI",
+		`{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}`,
+	)
+	if len(got) != 1 || got[0][0] != 24763 || got[0][1] != ContextUsageScopeTurn {
+		t.Fatalf("codex usage %v", got)
+	}
+	if types[len(types)-1] != "result" {
+		t.Fatalf("result must stay last: %v", types)
+	}
+	if got, _ := contextUsages(t, "CODEX_CLI", `{"type":"turn.completed"}`); len(got) != 0 {
+		t.Fatalf("no usage reported %v", got)
+	}
+}
+
+// OpenCode reports each step: input plus cache reads and writes.
+func TestContextUsage_OpenCode(t *testing.T) {
+	got, types := contextUsages(t, "OPENCODE",
+		`{"type":"step_finish","sessionID":"s1","part":{"type":"step-finish","reason":"stop","cost":0.01,"tokens":{"input":200,"output":40,"reasoning":0,"cache":{"read":15000,"write":800}}}}`,
+	)
+	if len(got) != 1 || got[0][0] != 16000 || got[0][1] != ContextUsageScopeCall {
+		t.Fatalf("opencode usage %v (events %v)", got, types)
+	}
+	if types[len(types)-1] != "result" {
+		t.Fatalf("result must stay last: %v", types)
+	}
+}

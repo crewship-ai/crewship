@@ -582,6 +582,30 @@ export function privateChannelBody(title: string, memberIds: string[]): { kind: 
   return { kind: "channel", visibility: "private", title: title.trim(), member_ids: memberIds }
 }
 
+// ---- P6 · who can open the Artifacts panel's items ----
+
+export type ArtifactsAudienceReason =
+  | "no_crew" | "agent_files_workspace_readable" | "page_shared_beyond_chat" | "page_unknown" | "too_many_members" | (string & {})
+
+export interface ChatArtifactsAudience {
+  /** true only when "Only people in this chat and <crew_name> can open these." is true. */
+  audience_confirmed: boolean
+  crew_name: string
+  /** Workspace members outside the chat and the crew who can open the agent's files; null when not counted. */
+  outside_readers: number | null
+  reasons: ArtifactsAudienceReason[]
+}
+
+/** Pass the page ids the panel lists under "Made in this chat" (at most 10). */
+export async function fetchChatArtifactsAudience(chatId: string, workspaceId: string, pageIds: readonly string[] = []): Promise<ChatArtifactsAudience> {
+  const id = requireApiPathSegment(chatId)
+  const query = new URLSearchParams({ workspace_id: workspaceId })
+  for (const page of pageIds.slice(0, 10)) query.append("page_id", page)
+  const response = await apiFetch(`/api/v1/chats/${id}/artifacts-audience?${query.toString()}`)
+  if (!response.ok) throw new Error(`artifacts audience: ${response.status}`)
+  return await response.json() as ChatArtifactsAudience
+}
+
 // ============================================================================
 // end BACKEND-2
 // ============================================================================
@@ -755,9 +779,20 @@ export interface ContextReport {
   prompt_tokens: number
   window_tokens: number
   model: string
+  /** What the runtime reported the model read on its last call (0 when not reported yet). */
+  measured_tokens: number
+  /** "call": one model call (Claude Code, OpenCode). "turn": summed over the turn's calls (Codex), an over-count when tools ran. */
+  measured_scope: "call" | "turn" | ""
 }
 
 export const CONTEXT_REPORT_EVENT = "context_report"
+
+/** The context size to show: the runtime's per-call figure when it reported one, else the estimate. */
+export function contextTokensOf(report: ContextReport): { tokens: number; measured: boolean } {
+  return report.measured_scope === "call" && report.measured_tokens > 0
+    ? { tokens: report.measured_tokens, measured: true }
+    : { tokens: report.prompt_tokens, measured: false }
+}
 
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0)
 
@@ -778,6 +813,8 @@ export function parseContextReport(value: unknown): ContextReport | null {
     prompt_tokens: count(v.prompt_tokens),
     window_tokens: count(v.window_tokens),
     model: typeof v.model === "string" ? v.model : "",
+    measured_tokens: count(v.measured_tokens),
+    measured_scope: v.measured_scope === "call" || v.measured_scope === "turn" ? v.measured_scope : "",
   }
 }
 

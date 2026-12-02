@@ -1727,6 +1727,17 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		originalStream(event)
 	}
 	handler := func(event orchestrator.AgentEvent) {
+		// B5/V14: what the runtime reports the model read replaces nothing in
+		// the estimate; it rides beside it on the context report.
+		if tokens, scope, ok := orchestrator.ContextUsageFromEvent(event); ok {
+			if contextMeta != nil {
+				if next, changed := withMeasuredContext(contextMeta, tokens, scope); changed {
+					contextMeta = next
+					streamFn(ws.ChatEvent{Type: ContextReportEventType, Metadata: contextMeta})
+				}
+			}
+			return
+		}
 		// Stamp the RESOLVED model onto the terminal result event.
 		//
 		// The result event carries `model_usage`, a map keyed by every model

@@ -254,3 +254,22 @@ func TestContextReportMetadata(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// B5/V14: the runtime-reported context rides beside the estimate; a repeat
+// of the same figure is not streamed again, and the streamed map is not mutated.
+func TestWithMeasuredContext(t *testing.T) {
+	first := map[string]any{"prompt_tokens": 5000}
+	next, changed := withMeasuredContext(first, 9312, "call")
+	if !changed || next["measured_tokens"] != 9312 || next["measured_scope"] != "call" || next["prompt_tokens"] != 5000 {
+		t.Fatalf("merged %v", next)
+	}
+	if _, ok := first["measured_tokens"]; ok {
+		t.Fatalf("original report mutated: %v", first)
+	}
+	if _, changed = withMeasuredContext(next, 9312, "call"); changed {
+		t.Fatal("same figure reported as a change")
+	}
+	if again, changed := withMeasuredContext(next, 12000, "call"); !changed || again["measured_tokens"] != 12000 {
+		t.Fatalf("new figure %v", again)
+	}
+}
