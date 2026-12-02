@@ -596,6 +596,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		if rerun.kind == ws.RerunAnswerAgain {
 			content = rerun.question
+		} else {
+			// An edit replaces the person's words; the files the message was
+			// sent with stay with it unless the edit names files itself.
+			content = keepAttachmentBlock(content, rerun.question)
+		}
+		// A message sent with the Chat v5 attachment opt-in (it recorded its
+		// files, V15) is replayed with them natively, whatever the rerun
+		// request said.
+		if messageRecordedAttachments(rerun.user.Metadata) {
+			msgOpt.NativeAttachments = true
 		}
 		if rerun.pageSlug != "" {
 			// Resolved again below with a new send's access checks.
@@ -1653,7 +1663,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	req := info.ToAgentRunRequest(AgentRunOverrides{
 		ChatID:      chatID,
 		ContainerID: containerID,
-		UserMessage: content,
+		UserMessage: agentTurnContent(content, originalContent, info.AgentSlug),
 		LLMModel:    info.LLMModel,
 		TimeoutSecs: info.TimeoutSecs,
 		MemoryMB:    memoryMB,

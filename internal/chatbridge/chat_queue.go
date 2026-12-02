@@ -910,6 +910,69 @@ func (b *Bridge) messageAttachments(ctx context.Context, info *ChatInfo, chatID,
 	return out
 }
 
+// keepAttachmentBlock returns edited with the attachment block of original
+// appended, when edited names no files of its own and original did.
+func keepAttachmentBlock(edited, original string) string {
+	if _, files := splitAttachmentBlock(edited); len(files) > 0 {
+		return edited
+	}
+	text, files := splitAttachmentBlock(original)
+	if len(files) == 0 {
+		return edited
+	}
+	block := strings.TrimPrefix(original[len(text):], "\n\n")
+	if body := strings.TrimSpace(edited); body != "" {
+		return body + "\n\n" + block
+	}
+	return block
+}
+
+// messageRecordedAttachments reports whether a saved user message recorded
+// the files it carried (V15, only with the Chat v5 opt-in).
+func messageRecordedAttachments(metadata any) bool {
+	meta, ok := metadata.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch refs := meta["attachments"].(type) {
+	case []any:
+		return len(refs) > 0
+	case []MessageAttachment:
+		return len(refs) > 0
+	}
+	return false
+}
+
+// agentTurnContent is the turn as the agent receives it. The saved message
+// names its files relative to the agent's output tree (attachments/...), but
+// a run's working directory is its own subdirectory of that tree
+// (/output/<slug>/runs/<runID>), where such a path does not exist. The agent
+// is given the absolute paths instead; the saved message is unchanged.
+// content is original plus whatever the send appended after it (a Page block).
+func agentTurnContent(content, original, agentSlug string) string {
+	rest, ok := strings.CutPrefix(content, original)
+	if !ok || agentSlug == "" || strings.ContainsAny(agentSlug, "/\\") || agentSlug == "." || agentSlug == ".." {
+		return content
+	}
+	text, files := splitAttachmentBlock(original)
+	if len(files) == 0 {
+		return content
+	}
+	lead := "I've attached a file to this message. Its full path:"
+	if len(files) > 1 {
+		lead = fmt.Sprintf("I've attached %d files to this message. Their full paths:", len(files))
+	}
+	lines := make([]string, 0, len(files))
+	for _, f := range files {
+		lines = append(lines, "- /output/"+agentSlug+"/"+f)
+	}
+	block := lead + "\n\n" + strings.Join(lines, "\n")
+	if text != "" {
+		block = text + "\n\n" + block
+	}
+	return block + rest
+}
+
 // Lead-ins written by lib/attachment-message.ts (composeMessageWithAttachments).
 const (
 	attachmentOneLead     = "I've attached a file to this message. The path is relative to your working directory:"
