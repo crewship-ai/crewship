@@ -129,7 +129,7 @@ describe("RoomSend (N3, N4)", () => {
     expect(ids[0]).toBe(ids[1])
   })
 
-  it("makes a public channel with agents, and a private one as a group without agents", async () => {
+  it("makes a public channel with agents, and a private channel with its members and no agents (N4)", async () => {
     const request = vi.fn(async (_w: string, path: string, _body?: unknown) => (path === "conversations" ? { id: "c" } : {}))
     await new RoomSend(request as never).send("w", { kind: "channel", name: "launch", visibility: "public", agentIds: ["a1"] }, "")
     expect(request.mock.calls[0][2]).toEqual({ title: "launch", kind: "channel", member_ids: [] })
@@ -137,8 +137,8 @@ describe("RoomSend (N3, N4)", () => {
     expect(request).toHaveBeenCalledTimes(2)
 
     request.mockClear()
-    await new RoomSend(request as never).send("w", { kind: "channel", name: "board", visibility: "private", agentIds: ["a1"] }, "hello")
-    expect(request.mock.calls[0][2]).toEqual({ title: "board", kind: "group", member_ids: [] })
+    await new RoomSend(request as never).send("w", { kind: "channel", name: " board ", visibility: "private", agentIds: ["a1"], memberIds: ["u2", "u3"] }, "hello")
+    expect(request.mock.calls[0][2]).toEqual({ title: "board", kind: "channel", visibility: "private", member_ids: ["u2", "u3"] })
     expect(request.mock.calls.some((c) => String(c[1]).endsWith("/agents"))).toBe(false)
   })
 })

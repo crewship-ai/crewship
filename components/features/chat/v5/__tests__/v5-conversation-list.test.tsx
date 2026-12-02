@@ -85,6 +85,19 @@ describe("V5ConversationList · spaces (L1)", () => {
     expect(select).toHaveBeenCalledWith("r-launch")
     expect(onUnifiedSelect).toHaveBeenCalled()
   })
+
+  it("marks a private channel with a lock and says so; a public one has none (N4)", () => {
+    const board = { id: "r-board", title: "board", created_by: "u1", kind: "channel", visibility: "private", is_direct: false, access_scope: "participants", last_sequence: 1, unread_count: 0 }
+    ;(chatContext as { list: { data: { pages: { conversations: unknown[] }[] } } }).list.data.pages[0].conversations = [...rooms, board]
+    renderList()
+    fireEvent.click(screen.getByRole("tab", { name: /Channels/ }))
+    const priv = screen.getByRole("button", { name: /^board/ })
+    expect(within(priv).getByTestId("private-channel-lock")).toBeInTheDocument()
+    expect(priv).toHaveTextContent("Private channel")
+    const pub = screen.getByRole("button", { name: /^launch/ })
+    expect(within(pub).queryByTestId("private-channel-lock")).toBeNull()
+    expect(pub).toHaveTextContent("Workspace channel")
+  })
 })
 
 describe("V5ConversationList · focused agent (L2–L5)", () => {

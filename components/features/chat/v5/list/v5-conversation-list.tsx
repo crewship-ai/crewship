@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Bot, ChevronLeft, Hash, MailOpen, Plus, Radio, Search, User } from "lucide-react"
+import { Bot, ChevronLeft, Hash, Lock, MailOpen, Plus, Radio, Search, User } from "lucide-react"
 
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import {
@@ -192,13 +192,17 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
 
   function roomRow(room: WorkspaceConversation) {
     const current = chat?.selectedId === room.id
-    const subtitle = room.is_direct ? "Direct message" : room.kind === "channel" ? "Workspace channel" : "Group"
+    const isPrivateChannel = room.kind === "channel" && room.visibility === "private"
+    const subtitle = room.is_direct ? "Direct message" : isPrivateChannel ? "Private channel" : room.kind === "channel" ? "Workspace channel" : "Group"
     return <div key={room.id} className="flex min-w-0 items-center px-1">
       <button type="button" aria-current={current ? "page" : undefined} onClick={() => { chat?.select(room.id); props.onUnifiedSelect?.() }}
         className={cn("kit-tap relative flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-foreground/[0.04]", rowTap, current && "bg-primary/10 before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:rounded-full before:bg-primary")}>
         <ConversationIcon conversation={room} className="size-6 rounded-md" />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className={cn("truncate type-nav", room.unread_count > 0 ? "font-semibold text-foreground" : "text-foreground")}>{conversationTitle(room)}</span>
+          <span className="flex min-w-0 items-center gap-1">
+            <span className={cn("truncate type-nav", room.unread_count > 0 ? "font-semibold text-foreground" : "text-foreground")}>{conversationTitle(room)}</span>
+            {isPrivateChannel && <Lock data-testid="private-channel-lock" aria-hidden className="size-3 shrink-0 text-muted-foreground" />}
+          </span>
           <span className="truncate text-micro text-muted-foreground">{subtitle}</span>
         </span>
         {room.unread_count > 0 && <span className="text-micro tabular-nums text-primary-hover">{room.unread_count}<span className="sr-only"> unread</span></span>}

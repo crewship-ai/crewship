@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowRight, Bot, Check, ChevronDown, FileSpreadsheet, Hash, Loader2, Lock, Paperclip, User, Users, X } from "lucide-react"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -76,14 +76,16 @@ function Token({ label, onRemove }: { label: string; onRemove: () => void }) {
   </span>
 }
 
-function Picker({ label, placeholder, options, onPick }: { label: string; placeholder: string; options: { id: string; name: string }[]; onPick: (id: string) => void }) {
+function Picker({ label, placeholder, options, onPick, disabledReason }: { label: string; placeholder: string; options: { id: string; name: string }[]; onPick: (id: string) => void; disabledReason?: string }) {
+  const reasonId = useId()
   return <label className="flex min-w-0 flex-1 flex-col gap-1">
     <span className="sr-only">{label}</span>
-    <select value="" onChange={(e) => { if (e.target.value) onPick(e.target.value) }} aria-label={label}
-      className="kit-tap h-9 coarse:h-[44px] min-w-0 rounded-md border border-control-border bg-card px-2 text-body text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <select value="" onChange={(e) => { if (e.target.value) onPick(e.target.value) }} aria-label={label} disabled={!!disabledReason} aria-describedby={disabledReason ? reasonId : undefined}
+      className="kit-tap h-9 coarse:h-[44px] min-w-0 rounded-md border border-control-border bg-card px-2 text-body text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60">
       <option value="">{placeholder}</option>
       {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
     </select>
+    {disabledReason && <span id={reasonId} className="text-micro text-muted-foreground">{disabledReason}</span>}
   </label>
 }
 
@@ -145,6 +147,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const [channelName, setChannelName] = useState("")
   const [visibility, setVisibility] = useState<"public" | "private">("public")
   const [channelAgents, setChannelAgents] = useState<string[]>([])
+  const [channelMembers, setChannelMembers] = useState<string[]>([])
 
   const [text, setText] = useState("")
   const [files, setFiles] = useState<File[]>([])
@@ -167,7 +170,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
 
   const target: RoomTarget | null = recipient === "person" ? { kind: "person", userId: personId }
     : recipient === "group" ? { kind: "group", title: members.map(nameOf).join(", ").slice(0, 120), memberIds: members }
-    : recipient === "channel" ? { kind: "channel", name: channelName, visibility, agentIds: visibility === "public" ? channelAgents : [] }
+    : recipient === "channel" ? { kind: "channel", name: channelName, visibility, agentIds: visibility === "public" ? channelAgents : [], ...(visibility === "private" ? { memberIds: channelMembers } : {}) }
     : null
   const ready = recipient === "agent" ? !!agent && !!text.trim() : !!target && roomTargetValid(target) && (recipient === "channel" || !!text.trim())
 
@@ -243,6 +246,8 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
             {members.map((id) => <span role="listitem" key={id}><Token label={nameOf(id)} onRemove={() => { setMembers((m) => m.filter((x) => x !== id)); roomSend.current.reset() }} /></span>)}
           </div>}
           <Picker label="Add a member" placeholder="Add a member…" options={people.filter((p) => !members.includes(p.id))} onPick={(id) => { setMembers((m) => [...m, id]); roomSend.current.reset() }} />
+          {/* N3: an agent's reply would be readable across the workspace, so groups hold people only for now. */}
+          <p data-testid="group-people-only" className="text-micro text-muted-foreground">Groups are for people only. To work with an agent, start a chat with it or add it to a public channel.</p>
         </div>}
 
         {recipient === "channel" && <fieldset className="flex flex-col gap-2 rounded-lg border border-border p-3" data-testid="channel-form">
@@ -252,13 +257,18 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
             <Input value={channelName} maxLength={120} onChange={(e) => setChannelName(e.target.value)} placeholder="e.g. launch-planning" />
           </label>
           <Segmented ariaLabel="Visibility" value={visibility} onChange={setVisibility} options={[{ value: "public", label: "Public", icon: Hash }, { value: "private", label: "Private", icon: Lock }]} />
-          <p className="text-micro text-muted-foreground">{visibility === "public" ? "Everyone in the workspace can find and read it." : "Only the people you add can see it. Agents join public channels only."}</p>
-          {visibility === "public" && <>
-            {channelAgents.length > 0 && <div className="flex flex-wrap gap-1.5" role="list" aria-label="Channel agents">
-              {channelAgents.map((id) => <span role="listitem" key={id}><Token label={agentName(id)} onRemove={() => setChannelAgents((a) => a.filter((x) => x !== id))} /></span>)}
+          <p className="text-micro text-muted-foreground">{visibility === "public" ? "Everyone in the workspace can find and read it." : "Only the people you add can see it."}</p>
+          {visibility === "private" && <>
+            {channelMembers.length > 0 && <div className="flex flex-wrap gap-1.5" role="list" aria-label="Channel members">
+              {channelMembers.map((id) => <span role="listitem" key={id}><Token label={nameOf(id)} onRemove={() => { setChannelMembers((m) => m.filter((x) => x !== id)); roomSend.current.reset() }} /></span>)}
             </div>}
-            <Picker label="Add an agent" placeholder="Add an agent…" options={roster.filter((a) => !channelAgents.includes(a.id))} onPick={(id) => setChannelAgents((a) => [...a, id])} />
+            <Picker label="Add a member" placeholder="Add a member…" options={people.filter((p) => !channelMembers.includes(p.id))} onPick={(id) => { setChannelMembers((m) => [...m, id]); roomSend.current.reset() }} />
           </>}
+          {visibility === "public" && channelAgents.length > 0 && <div className="flex flex-wrap gap-1.5" role="list" aria-label="Channel agents">
+            {channelAgents.map((id) => <span role="listitem" key={id}><Token label={agentName(id)} onRemove={() => setChannelAgents((a) => a.filter((x) => x !== id))} /></span>)}
+          </div>}
+          <Picker label="Add an agent" placeholder="Add an agent…" options={roster.filter((a) => !channelAgents.includes(a.id))} onPick={(id) => setChannelAgents((a) => [...a, id])}
+            disabledReason={visibility === "private" ? "Agents can't join a private channel yet. Use a public channel to work with an agent." : undefined} />
         </fieldset>}
       </div>
 

@@ -117,7 +117,15 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     expect(within(screen.getByRole("combobox", { name: "Add a member" })).getByRole("option", { name: "Dana Novak" })).toBeInTheDocument()
   })
 
-  it("shows the channel form with name, Public/Private and agents only for public", () => {
+  it("a group says plainly that it holds people only (N3)", () => {
+    renderPage()
+    fireEvent.click(screen.getByRole("radio", { name: "Group" }))
+    expect(screen.getByTestId("group-people-only")).toHaveTextContent("Groups are for people only.")
+    const options = within(screen.getByRole("combobox", { name: "Add a member" })).getAllByRole("option").map((o) => o.textContent)
+    expect(options).not.toContain("Atlas")
+  })
+
+  it("shows the channel form with name, Public/Private, members for private and agents only for public", () => {
     renderPage()
     fireEvent.click(screen.getByRole("radio", { name: "Channel" }))
     const form = screen.getByTestId("channel-form")
@@ -125,8 +133,13 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     fireEvent.change(within(form).getByRole("combobox", { name: "Add an agent" }), { target: { value: "a-atlas" } })
     expect(within(form).getByRole("list", { name: "Channel agents" })).toHaveTextContent("Atlas")
     fireEvent.click(within(form).getByRole("radio", { name: "Private" }))
-    expect(within(form).queryByRole("combobox", { name: "Add an agent" })).not.toBeInTheDocument()
-    expect(form).toHaveTextContent("Agents join public channels only.")
+    // Agents can't be picked for a private channel, and the reason is said next to the disabled picker.
+    const agents = within(form).getByRole("combobox", { name: "Add an agent" })
+    expect(agents).toBeDisabled()
+    expect(agents).toHaveAccessibleDescription("Agents can't join a private channel yet. Use a public channel to work with an agent.")
+    expect(within(form).queryByRole("list", { name: "Channel agents" })).not.toBeInTheDocument()
+    fireEvent.change(within(form).getByRole("combobox", { name: "Add a member" }), { target: { value: "u2" } })
+    expect(within(form).getByRole("list", { name: "Channel members" })).toHaveTextContent("Dana Novak")
     expect(sendButton()).toBeDisabled()
     fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "board" } })
     expect(sendButton()).toHaveAccessibleName("Create channel")

@@ -9,13 +9,17 @@
  */
 
 import { conversationRequest, type WorkspaceConversation } from "@/hooks/use-workspace-conversations"
-import { newChatStartKey } from "@/lib/chat-v5-api"
+import { newChatStartKey, privateChannelBody } from "@/lib/chat-v5-api"
 
 export type RoomTarget =
   | { kind: "person"; userId: string }
   | { kind: "group"; title: string; memberIds: string[] }
-  /** `visibility: "private"` makes a members-only group: the server has no private channel, and groups hold no agents. */
-  | { kind: "channel"; name: string; visibility: "public" | "private"; agentIds: string[] }
+  /**
+   * A public channel is open to the workspace and may hold agents. A private
+   * channel (`privateChannelBody`) is listed, read and notified for its
+   * members only; the server refuses agents there (400), so none are sent.
+   */
+  | { kind: "channel"; name: string; visibility: "public" | "private"; agentIds: string[]; memberIds?: string[] }
 
 export interface RoomSendResult { roomId: string; sentMessage: boolean }
 
@@ -69,7 +73,8 @@ export class RoomSend {
       let room: WorkspaceConversation
       if (target.kind === "person") room = await this.request<WorkspaceConversation>(workspaceId, "conversations/direct", { user_id: target.userId })
       else if (target.kind === "group") room = await this.request<WorkspaceConversation>(workspaceId, "conversations", { title: target.title.trim(), kind: "group", member_ids: target.memberIds })
-      else room = await this.request<WorkspaceConversation>(workspaceId, "conversations", { title: target.name.trim(), kind: target.visibility === "public" ? "channel" : "group", member_ids: [] })
+      else if (target.visibility === "private") room = await this.request<WorkspaceConversation>(workspaceId, "conversations", privateChannelBody(target.name, target.memberIds ?? []))
+      else room = await this.request<WorkspaceConversation>(workspaceId, "conversations", { title: target.name.trim(), kind: "channel", member_ids: [] })
       this.roomId = room.id
     }
     const roomId = this.roomId
