@@ -462,6 +462,11 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 		}
 
 	case "assistant":
+		if parentID == "" {
+			if tokens := claudeCallContextTokens(msg.Message); tokens > 0 {
+				handler(contextUsageEvent(tokens, ContextUsageScopeCall))
+			}
+		}
 		var streamed string
 		if p := pending[parentID]; p != nil {
 			streamed = p.String()

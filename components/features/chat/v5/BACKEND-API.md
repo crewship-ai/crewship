@@ -193,6 +193,14 @@ Every chat run emits a `context_report` event before the agent starts:
 ```
 
 - The token figures are estimates: characters divided by 4.
+- During the run the same event comes again with what the runtime reported
+  the model read: `measured_tokens` and `measured_scope`. `"call"` is one
+  model call: Claude Code's assistant message usage (input + cache creation +
+  cache read), OpenCode's `step_finish` tokens (input + cache read + cache
+  write). `"turn"` is Codex's `turn.completed` input, summed over the turn's
+  calls, so an over-count when tools ran. The meter shows a `"call"` figure
+  instead of the estimate (`contextTokensOf`). Both fields are absent until
+  the runtime reports usage.
 - `window_tokens` is 0 when the model's window is unknown.
 - The same object is saved as `metadata.context` on the answer, including a
   stopped one. The newest one is the history response's top-level `context`.

@@ -779,9 +779,20 @@ export interface ContextReport {
   prompt_tokens: number
   window_tokens: number
   model: string
+  /** What the runtime reported the model read on its last call (0 when not reported yet). */
+  measured_tokens: number
+  /** "call": one model call (Claude Code, OpenCode). "turn": summed over the turn's calls (Codex), an over-count when tools ran. */
+  measured_scope: "call" | "turn" | ""
 }
 
 export const CONTEXT_REPORT_EVENT = "context_report"
+
+/** The context size to show: the runtime's per-call figure when it reported one, else the estimate. */
+export function contextTokensOf(report: ContextReport): { tokens: number; measured: boolean } {
+  return report.measured_scope === "call" && report.measured_tokens > 0
+    ? { tokens: report.measured_tokens, measured: true }
+    : { tokens: report.prompt_tokens, measured: false }
+}
 
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0)
 
@@ -802,6 +813,8 @@ export function parseContextReport(value: unknown): ContextReport | null {
     prompt_tokens: count(v.prompt_tokens),
     window_tokens: count(v.window_tokens),
     model: typeof v.model === "string" ? v.model : "",
+    measured_tokens: count(v.measured_tokens),
+    measured_scope: v.measured_scope === "call" || v.measured_scope === "turn" ? v.measured_scope : "",
   }
 }
 

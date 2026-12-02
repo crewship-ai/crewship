@@ -353,6 +353,9 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 		if v, ok := tokens["output"]; ok {
 			usage["output_tokens"] = v
 		}
+		if n := opencodeStepContextTokens(tokens); n > 0 {
+			handler(contextUsageEvent(n, ContextUsageScopeCall))
+		}
 		handler(AgentEvent{
 			Type: "result",
 			Metadata: map[string]interface{}{
