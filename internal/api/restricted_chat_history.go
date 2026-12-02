@@ -1,13 +1,16 @@
 package api
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 
 	"github.com/crewship-ai/crewship/internal/access"
+	"github.com/crewship-ai/crewship/internal/chatrunstate"
 )
 
-func restrictedChatHistory(db *sql.DB, w http.ResponseWriter, r *http.Request) bool {
+func restrictedChatHistory(db *sql.DB, runs *restrictedRunRegistry, w http.ResponseWriter, r *http.Request) bool {
 	user := UserFromContext(r.Context())
 	if user == nil {
 		return false
@@ -15,7 +18,7 @@ func restrictedChatHistory(db *sql.DB, w http.ResponseWriter, r *http.Request) b
 	store := access.Store{DB: db}
 	restricted, err := store.HasRestrictedMembership(r.Context(), user.ID)
 	if err != nil {
-		replyError(w, http.StatusServiceUnavailable, "history unavailable")
+		replyHistoryUnavailable(w, nil, http.StatusServiceUnavailable, r.PathValue("chatId"), err)
 		return true
 	}
 	if !restricted {
@@ -34,11 +37,63 @@ func restrictedChatHistory(db *sql.DB, w http.ResponseWriter, r *http.Request) b
 		return true
 	}
 	result := []map[string]string{}
+	lastRole := ""
 	for _, entry := range entries {
 		if entry.Kind == access.ContextHistory {
 			result = append(result, map[string]string{"id": entry.ID, "role": entry.Role, "content": entry.Content, "ts": entry.CreatedAt})
+			lastRole = entry.Role
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": result})
+	state := chatrunstate.State{Status: chatrunstate.Idle, Revision: int64(len(result))}
+	if n := len(result); n > 0 {
+		state.LastMessageID = result[n-1]["id"]
+	}
+	state.Status = restrictedRunStatus(r.Context(), db, runs, workspace, chat, user.ID, lastRole)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages":        result,
+		"revision":        state.Revision,
+		"last_message_id": state.LastMessageID,
+		"run_state":       state,
+	})
 	return true
+}
+
+// restrictedRunStatus derives a restricted chat's run status (chat recovery,
+// PRD 6.0 O5). A restricted run saves the user's message before it starts and
+// the reply only when it completes; it never saves a partial reply, so
+// partial_saved is always false here.
+func restrictedRunStatus(ctx context.Context, db *sql.DB, runs *restrictedRunRegistry, workspace, chat, user, lastRole string) chatrunstate.Status {
+	running, stopped := false, false
+	if runs != nil {
+		running, stopped = runs.chatState(workspace, chat, user)
+	}
+	switch {
+	case running:
+		return chatrunstate.Running
+	case lastRole == "":
+		return chatrunstate.Idle
+	case lastRole != "user":
+		return chatrunstate.Completed
+	case stopped:
+		return chatrunstate.Stopped
+	}
+	// The newest message is a question with no saved reply and nothing runs
+	// here: the latest attempt's recorded outcome tells why.
+	var outcome string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(o.state,'') FROM access_attempts a
+		LEFT JOIN access_attempt_outcomes o ON o.attempt_id = a.id
+		WHERE a.chat_id = ? AND a.workspace_id = ?
+		ORDER BY a.generation DESC LIMIT 1`, chat, workspace).Scan(&outcome)
+	switch {
+	case errors.Is(err, sql.ErrNoRows), err != nil:
+		return chatrunstate.Idle
+	case outcome == "canceled":
+		return chatrunstate.Stopped
+	case outcome == "completed", outcome == "denied":
+		return chatrunstate.Completed
+	default:
+		// No outcome (the server stopped mid-run) or a failed run that saved
+		// no reply: the reply was interrupted before the agent finished.
+		return chatrunstate.Interrupted
+	}
 }

@@ -64,6 +64,8 @@ func restrictedContextSchemaCatalog() (map[string]DomainSchema, map[string]any) 
 	add("GET", c+"/restricted-context", "", "RestrictedContextList", "200")
 	add("POST", c+"/restricted-memory", "RestrictedMemoryRequest", "RestrictedContextEntry", "201")
 	add("DELETE", c+"/restricted-memory/{entryId}", "", "", "204")
+	// Explicit Stop of the caller's own detached restricted chat run.
+	routes["POST "+c+"/restricted-run/stop"] = DomainSchema{NoRequest: true, SuccessStatuses: []string{"204"}}
 	add("GET", c+"/restricted-files", "", "RestrictedOutputFiles", "200")
 	routes["GET "+c+"/restricted-attempts"] = DomainSchema{Response: array(ref("RestrictedAttemptOutcome")), SuccessStatuses: []string{"200"}}
 	routes["GET "+c+"/restricted-files/{fileId}/download"] = DomainSchema{Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"application/octet-stream"}, SuccessStatuses: []string{"200"}}

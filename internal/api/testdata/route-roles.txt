@@ -241,6 +241,7 @@ POST /api/v1/chats/{chatId}/proposals/{sourceId}/discard roleInline
 POST /api/v1/chats/{chatId}/restricted-cli-run roleSelf
 POST /api/v1/chats/{chatId}/restricted-memory roleSelf
 POST /api/v1/chats/{chatId}/restricted-run roleSelf
+POST /api/v1/chats/{chatId}/restricted-run/stop roleSelf
 POST /api/v1/chats/{chatId}/steer roleSelf
 POST /api/v1/checkpoints/{id}/fork roleCreate
 POST /api/v1/checkpoints/{id}/restore roleCreate

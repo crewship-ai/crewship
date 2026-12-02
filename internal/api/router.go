@@ -98,6 +98,9 @@ type Router struct {
 	transcriptSnapshotLock func(context.Context) (func(), error)
 	restrictedWorkflow     *restrictedworkflow.Service
 	restrictedText         RestrictedTextExecutor
+	// restrictedRuns tracks restricted runs that outlive their viewer, for the
+	// explicit Stop and the restricted history's run state.
+	restrictedRuns restrictedRunRegistry
 	// mux is a recording wrapper around http.ServeMux (router_mux.go).
 	// Same Handle/HandleFunc surface, plus the registered route table —
 	// which the method guards and the spec-drift test both need.

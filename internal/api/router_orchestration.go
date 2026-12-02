@@ -66,6 +66,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/run-profile", authed(wsCtx(http.HandlerFunc(r.restrictedRunProfile))))
 	r.authedMut("POST", "/api/v1/agents/{agentId}/restricted-cli-chats", roleSelf, r.createRestrictedCLIContext)
 	r.authedMut("POST", "/api/v1/chats/{chatId}/restricted-run", roleSelf, r.restrictedTextRun)
+	r.authedMut("POST", "/api/v1/chats/{chatId}/restricted-run/stop", roleSelf, r.restrictedRunStop)
 	r.mux.Handle("GET /api/v1/chats/{chatId}/restricted-attempts", authed(wsCtx(http.HandlerFunc(r.restrictedOutcomes))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/restricted-files", authed(wsCtx(http.HandlerFunc(r.restrictedFiles))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/restricted-context", authed(wsCtx(http.HandlerFunc(r.restrictedContext))))
@@ -843,6 +844,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 		socketPath = config.DefaultSocketPath()
 	}
 	proxy := NewProxyHandler(r.db, r.logger, socketPath)
+	proxy.restrictedRuns = &r.restrictedRuns
 	chatShares := NewChatSharesHandler(r.db, proxy, r.logger)
 	// A share bearer only reaches the read-only transcript handler. This route
 	// intentionally bypasses session authentication and workspace selection;

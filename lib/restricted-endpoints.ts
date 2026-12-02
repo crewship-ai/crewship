@@ -98,6 +98,7 @@ export const RESTRICTED_FE_ENDPOINTS = [
   "POST /api/v1/agents/{agentId}/restricted-cli-chats",
   "GET /api/v1/chats/{chatId}/execution-profile",
   "POST /api/v1/chats/{chatId}/restricted-run",
+  "POST /api/v1/chats/{chatId}/restricted-run/stop",
   "POST /api/v1/chats/{chatId}/restricted-cli-run",
   "GET /api/v1/chats/{chatId}/restricted-attempts",
   "POST /api/v1/agents/{agentId}/chats",

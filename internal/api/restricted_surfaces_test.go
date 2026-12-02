@@ -35,6 +35,7 @@ var restrictedSharedPatterns = map[string]bool{
 	"GET /api/v1/chats/{chatId}/restricted-files":                                          true,
 	"GET /api/v1/chats/{chatId}/restricted-files/{fileId}/download":                        true,
 	"POST /api/v1/chats/{chatId}/restricted-run":                                           true,
+	"POST /api/v1/chats/{chatId}/restricted-run/stop":                                      true,
 	"POST /api/v1/chats/{chatId}/restricted-cli-run":                                       true,
 	"GET /api/v1/chats/{chatId}/restricted-attempts":                                       true,
 	"GET /api/v1/workspaces/{workspaceId}/projects/{projectId}/files":                      true,
