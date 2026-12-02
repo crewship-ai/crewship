@@ -41,6 +41,22 @@ the New chat page through `v5-new-chat-host.tsx` (with `useWorkbookImporter`).
   control; the old Chat/Artifacts/Work/Memory tab row and the old New chat
   dropdown are not rendered under v5.
 
+### CARDS: wired in ChatPanel and V5Turn
+
+ChatPanel builds one `V5CardContext` per chat under v5 (decisions from
+`useChatDecisions`, saved documents from `useDocumentChatResults`, the
+composer's send, the panel's document opener, role, crew and agent name) and
+passes it through the surface to `V5Turn`:
+
+- each part goes through `renderV5Card`; a part a card takes over leaves the
+  activity row; artifact and sheet tools keep today's lifted cards;
+- `V5TurnCards` mounts after the assistant turn that ends an exchange;
+- the old in-thread decision cards and the old saved-document cards are not
+  rendered under v5 (the Work tab keeps "Waiting for you");
+- the newest K1 plan heads the Work tab (P7);
+- `sessionAttention` of the open chat reaches the list as `threadStates`
+  (`onSessionAttention`).
+
 ### PANEL: the right panel
 
 ChatPanel computes PANEL's `V5ChatPanelRegion` (`v5/panel/`, see its README)

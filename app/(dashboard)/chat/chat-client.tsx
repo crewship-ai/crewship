@@ -15,6 +15,7 @@ import { useChatV5 } from "@/components/features/chat/v5/use-chat-v5"
 import { V5ConversationList } from "@/components/features/chat/v5/list/v5-conversation-list"
 import type { V5ThreadState } from "@/components/features/chat/v5/list/thread-status"
 import { V5NewChatHost, newChatHref, readNewChatRoute } from "@/components/features/chat/v5/v5-new-chat-host"
+import { SESSION_APPROVAL, type SessionAttention } from "@/components/features/chat/v5/cards"
 import {
   useChatCompactLayout,
   useChatTreeData,
@@ -104,9 +105,6 @@ function useAgentSlugFromUrl(): string | null {
   }, [])
   return slug
 }
-
-/** No server source for per-session asks / approval / interrupted yet (LIST README); the prop stays plumbed. */
-const V5_NO_THREAD_STATES: Record<string, V5ThreadState> | undefined = undefined
 
 /** Which full-screen panel the phone is showing. ChatPanel has had these
  *  branches since it was written. */
@@ -252,6 +250,20 @@ function ChatClientBody() {
   useEffect(() => { if (sessionId || humanConversationId) setV5Step("thread") }, [sessionId, humanConversationId])
   // The New chat page (`?new=1`, `?new=1&agent=<slug>`): nothing is created until its Send.
   const [v5NewChat, setV5NewChat] = useState<{ agent: string | null } | null>(null)
+  // Asks / approval per session, from the open chat's authorized decision
+  // snapshot (v5/cards sessionAttention). Sessions not opened yet show their day.
+  const [v5ThreadStates, setV5ThreadStates] = useState<Record<string, V5ThreadState>>({})
+  useEffect(() => { setV5ThreadStates({}) }, [workspaceId])
+  const onSessionAttention = useCallback((id: string, attention: SessionAttention | null) => {
+    setV5ThreadStates((states) => {
+      const next: V5ThreadState | undefined = attention === null ? undefined : attention === SESSION_APPROVAL ? { kind: "approval" } : { kind: "asks" }
+      if (states[id]?.kind === next?.kind) return states
+      const copy = { ...states }
+      if (next) copy[id] = next
+      else delete copy[id]
+      return copy
+    })
+  }, [])
   useEffect(() => {
     if (!v5) return
     const route = readNewChatRoute(window.location.search, pathAgentSlug)
@@ -896,6 +908,7 @@ function ChatClientBody() {
           mobilePanel={isMobile && !v5 ? mobilePanel : undefined}
           onMobilePanelChange={setMobilePanel}
           design={v5 ? "v5" : undefined}
+          onSessionAttention={v5 ? onSessionAttention : undefined}
           sessionTitle={activeThread?.title ?? null}
           onSessionRenamed={() => tree.retryThreads()}
           onNewConversation={() => startConversation(agent)}
@@ -997,8 +1010,8 @@ function ChatClientBody() {
         onStartConversation={(a) => { setV5NewChat(null); startConversation(a); setV5Step("thread") }}
         // N8: the focused agent's "New session" opens New chat with that agent chosen.
         onNewSession={(a) => openNewChat(a.slug)}
-        // Server-backed asks / approval / interrupted per session. No source is wired yet; rows show their day.
-        threadStates={V5_NO_THREAD_STATES}
+        // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
+        threadStates={v5ThreadStates}
         collapsed={!isMobile && leftCollapsed}
         onToggleCollapse={() => setLeftCollapsed((c) => !c)}
         layout={isPhone ? "phone" : "desktop"}

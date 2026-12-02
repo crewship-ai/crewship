@@ -23,6 +23,7 @@ import { V5Turn } from "./thread/v5-turn"
 import { V5Working } from "./thread/v5-working"
 import { isStoppedTurn } from "./thread/v5-turn-model"
 import type { V5AgentCardAgent } from "./thread/v5-agent-card"
+import type { V5CardContext } from "./cards"
 
 export interface V5ChatPanelSurfaceProps {
   agentId: string
@@ -59,6 +60,8 @@ export interface V5ChatPanelSurfaceProps {
   /** ChatPanel's openFilePreview, for files the agent produced. */
   onFileClick: (path: string) => void
   renderEntityCards: (turn: ChatTurn) => ReactNode
+  /** The chat's v5 card context (v5/cards/README.md). */
+  cards?: V5CardContext
   resolveAuthorName: (userId: string) => string | null
   resolveAskProvenance?: (content: string) => string | null
   sendAgain?: { turnId: string; label?: string; run: () => void }
@@ -99,7 +102,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
     connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onContinue, partialSaved, onOpenAttachment, onFileClick,
-    renderEntityCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
+    renderEntityCards, cards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, credentialWillAnswerAfter, verifiedChatReadScope,
     incompleteRecord, historyLoadError, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
@@ -120,8 +123,18 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
 
   const lastTurn = turns[turns.length - 1]
   const stopped = !!lastTurn && lastTurn.role === "assistant" && isStoppedTurn(lastTurn)
+  // The person's message that opened each exchange, for the cards anchored to it.
+  const triggers: (string | undefined)[] = []
+  let trigger: string | undefined
+  for (const turn of turns) {
+    if (turn.role === "user") trigger = turn.originalMessageId ?? turn.id
+    triggers.push(trigger)
+  }
   const renderTurn = (turn: ChatTurn, idx: number) => (
     <V5Turn
+      cards={cards}
+      exchangeEnd={turn.role === "assistant" && (idx === turns.length - 1 || turns[idx + 1]?.role === "user")}
+      triggerMessageId={triggers[idx]}
       turn={turn}
       isLast={idx === turns.length - 1}
       agentId={agentId}
