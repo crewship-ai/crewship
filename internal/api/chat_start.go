@@ -209,7 +209,14 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.wait)
 	defer cancel()
-	res, err := h.submit.SubmitChatMessage(ctx, user.ID, chatID, in.content, ws.ChatMessageOption{Metadata: in.metadata})
+	res, err := h.submit.SubmitChatMessage(ctx, user.ID, chatID, in.content, ws.ChatMessageOption{
+		Metadata: in.metadata,
+		// Only the Chat v5 new-chat page calls this route; it opts into the
+		// v5 run behaviour a socket client asks for per send_message.
+		DeferOnMissingCredential: true,
+		NativeAttachments:        true,
+		StreamReasoning:          true,
+	})
 	switch {
 	case err == nil && res.MessageID != "":
 		if rerr := h.recordMessage(r.Context(), workspaceID, user.ID, in.key, res.MessageID); rerr != nil {

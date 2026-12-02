@@ -40,6 +40,12 @@ export const DecisionCardSchema = z.strictObject({
     values: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/), z.union([text(0, 10000), z.boolean(), z.number()])) }).nullable(),
   /** True only when the source also has an Inbox item this viewer can see. */
   in_inbox: z.boolean().optional(),
+  /** K3: a standing approval this viewer may record (only a routine gate today). */
+  can_always_allow: z.boolean().optional(),
+  always_allow: z.strictObject({
+    kind: z.literal("routine_gate"), scope_label: text(1, 240), pipeline_slug: text(1, 200),
+    step_id: text(1, 200), definition_hash: text(1, 200), prior_approvals: z.number().int().min(0),
+  }).optional(),
 }).superRefine((d, ctx) => {
   const approval = d.decision_type === "whole_run_approval"
   const pending = d.status === "pending"

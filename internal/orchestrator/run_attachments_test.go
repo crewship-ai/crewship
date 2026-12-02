@@ -51,9 +51,10 @@ func TestB8_Codex_NoAttachmentsNoFlag(t *testing.T) {
 }
 
 // OpenCode gets every type within its 10 MiB limit, as --file, plus
-// --thinking so reasoning reaches the stream.
+// --thinking (when the client opted into reasoning) so reasoning reaches the
+// stream.
 func TestB8_OpenCode_FilesWithinLimit(t *testing.T) {
-	cmd := opencodeAdapter{}.BuildCommand(AgentRunRequest{CLIAdapter: "OPENCODE", UserMessage: "look", Attachments: b8Attachments})
+	cmd := opencodeAdapter{}.BuildCommand(AgentRunRequest{CLIAdapter: "OPENCODE", UserMessage: "look", Attachments: b8Attachments, StreamReasoning: true})
 	got := flagValues(t, cmd, "--file")
 	want := []string{
 		"/output/scout/attachments/c1/a1/screen.png",
@@ -92,5 +93,13 @@ func TestB8_Claude_KeepsReadToolPath(t *testing.T) {
 		if slices.Contains(cmd, flag) {
 			t.Fatalf("claude argv gained %s: %v", flag, cmd)
 		}
+	}
+}
+
+// Without the client opt-in the OpenCode command line is the pre-v5 one.
+func TestB8_OpenCode_NoThinkingWithoutOptIn(t *testing.T) {
+	cmd := opencodeAdapter{}.BuildCommand(AgentRunRequest{CLIAdapter: "OPENCODE", UserMessage: "look"})
+	if slices.Contains(cmd, "--thinking") || slices.Contains(cmd, "--file") {
+		t.Fatalf("flag-off argv changed: %v", cmd)
 	}
 }

@@ -45,6 +45,17 @@ type ChatMessageOption struct {
 	// refusing it. QueuedItemID marks a server-started run of a queued message.
 	QueueIfBusy  bool   `json:"-"`
 	QueuedItemID string `json:"-"`
+	// Chat v5 client opt-ins. A client that omits them gets today's
+	// behaviour exactly.
+	//   - DeferOnMissingCredential (B9): a message whose agent has no model
+	//     credential is kept as waiting and runs once a credential is added.
+	//   - NativeAttachments (B8): attachments named in the message also go to
+	//     the runtime as native file arguments where it supports them.
+	//   - StreamReasoning: runtimes that need a flag to stream reasoning
+	//     (OpenCode --thinking) get it.
+	DeferOnMissingCredential bool `json:"-"`
+	NativeAttachments        bool `json:"-"`
+	StreamReasoning          bool `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int

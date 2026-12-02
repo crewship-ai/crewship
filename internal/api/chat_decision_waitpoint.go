@@ -209,5 +209,10 @@ func (r *Router) waitpointDecision(ctx context.Context, a chataudience.Receipt, 
 	if err != nil {
 		return ChatCardProjection{}, err
 	}
-	return waitpointDecisionProjection(ctx, r.db, a, s)
+	p, err := waitpointDecisionProjection(ctx, r.db, a, s)
+	if err != nil {
+		return p, err
+	}
+	// K3: a standing approval the viewer may record (chat_decision_always_allow.go).
+	return r.withAlwaysAllow(ctx, a, s, p), nil
 }

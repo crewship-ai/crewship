@@ -5,6 +5,7 @@
  * additions inside your own section so merges stay mechanical.
  */
 
+import { chatV5 } from "@/lib/feature-flags"
 import { apiFetch } from "@/lib/api-fetch"
 import { randomUUIDv4 } from "@/lib/random-id"
 
@@ -381,12 +382,27 @@ export type ChatV5Frame = {
   payload: string
 }
 
+/** Per-send opt-ins of a Chat v5 client. A send without them gets the pre-v5 server behaviour exactly. */
+export const CHAT_V5_SEND_OPT_INS = {
+  /** B9: keep a message whose agent has no model credential and run it once a credential is added. */
+  defer_on_missing_credential: true,
+  /** B8: pass attachments to runtimes that take files natively. */
+  native_attachments: true,
+  /** OpenCode --thinking, so reasoning streams. */
+  stream_reasoning: true,
+} as const
+
+/** The opt-ins when Chat v5 is on in this browser, else nothing. */
+export function chatV5SendOptIns(): Partial<typeof CHAT_V5_SEND_OPT_INS> {
+  return chatV5() ? CHAT_V5_SEND_OPT_INS : {}
+}
+
 /** send_message that is queued instead of refused when the chat has a live run. */
 export function queuedSendFrame(sessionId: string, content: string, receiptId?: string): ChatV5Frame {
   return {
     type: "send_message",
     channel: `session:${sessionId}`,
-    payload: JSON.stringify({ session_id: sessionId, content, queue_if_busy: true, ...(receiptId ? { receipt_id: receiptId } : {}) }),
+    payload: JSON.stringify({ session_id: sessionId, content, queue_if_busy: true, ...CHAT_V5_SEND_OPT_INS, ...(receiptId ? { receipt_id: receiptId } : {}) }),
   }
 }
 
@@ -412,6 +428,45 @@ export const MODEL_CREDENTIAL_MISSING = "model_credential_missing"
  */
 export function waitsForCredential(metadata: Record<string, unknown> | undefined): boolean {
   return metadata?.waiting_for_credential === true
+}
+
+/** K3: the standing approval a decision card offers (decision.always_allow). */
+export interface DecisionAlwaysAllow {
+  kind: "routine_gate"
+  /** "Always allow in <scope_label>". */
+  scope_label: string
+  pipeline_slug: string
+  step_id: string
+  definition_hash: string
+  prior_approvals: number
+}
+
+export type AlwaysAllowResult =
+  | { ok: true; grantId: string }
+  | { ok: false; reason: "changed" | "exists" | "forbidden" | "failed"; message: string }
+
+/**
+ * Records "Always allow in <place>" through the routine trust endpoint. A
+ * routine edited since the card was shown answers "changed" (the hash no
+ * longer matches); the gate then still asks.
+ */
+export async function recordAlwaysAllow(workspaceId: string, allow: DecisionAlwaysAllow): Promise<AlwaysAllowResult> {
+  let res: Response
+  try {
+    res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(allow.pipeline_slug)}/trust`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ step_id: allow.step_id, definition_hash: allow.definition_hash, prior_approvals: allow.prior_approvals, reason: "Always allow, from the chat" }),
+    })
+  } catch {
+    return { ok: false, reason: "failed", message: "Couldn't reach the server. Try again." }
+  }
+  const body = (await res.json().catch(() => ({}))) as { id?: unknown; error?: unknown }
+  const message = typeof body.error === "string" ? body.error : "Couldn't save the rule. Try again."
+  if (res.ok) return { ok: true, grantId: typeof body.id === "string" ? body.id : "" }
+  if (res.status === 409) return { ok: false, reason: message.includes("already trusted") ? "exists" : "changed", message }
+  if (res.status === 403) return { ok: false, reason: "forbidden", message }
+  return { ok: false, reason: "failed", message }
 }
 
 // ============================================================================
