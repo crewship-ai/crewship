@@ -37,11 +37,17 @@ type chatDecisionWire struct {
 	Decision         chatentities.DecisionCard `json:"decision"`
 }
 
-type textDecisionSource struct{ ID, Workspace, Chat, Agent, Run, Reason, Created, Deadline, Status, Action, Resolution, Actor, Resolved string }
+type textDecisionSource struct {
+	ID, Workspace, Chat, Agent, Run, Reason, Created, Deadline, Status, Action, Resolution, Actor, Resolved string
+	// Metadata is written once at creation and never changes, so it stays out
+	// of the version fingerprint: adding it must not invalidate versions that
+	// clients already hold for rows written before it was read.
+	Metadata string `json:"-"`
+}
 
 func readTextDecision(ctx context.Context, q issueOperationQueryer, id, workspace string) (textDecisionSource, error) {
 	var s textDecisionSource
-	err := q.QueryRowContext(ctx, `SELECT id,workspace_id,chat_id,from_agent_id,COALESCE(source_run_id,''),reason,created_at,COALESCE(answer_deadline_at,''),status,COALESCE(action,''),COALESCE(resolution,''),COALESCE(resolved_by_user_id,''),COALESCE(resolved_at,'') FROM escalations WHERE id=? AND workspace_id=? AND type='TEXT' AND deleted_at IS NULL`, id, workspace).Scan(&s.ID, &s.Workspace, &s.Chat, &s.Agent, &s.Run, &s.Reason, &s.Created, &s.Deadline, &s.Status, &s.Action, &s.Resolution, &s.Actor, &s.Resolved)
+	err := q.QueryRowContext(ctx, `SELECT id,workspace_id,chat_id,from_agent_id,COALESCE(source_run_id,''),reason,created_at,COALESCE(answer_deadline_at,''),status,COALESCE(action,''),COALESCE(resolution,''),COALESCE(resolved_by_user_id,''),COALESCE(resolved_at,''),COALESCE(metadata,'') FROM escalations WHERE id=? AND workspace_id=? AND type='TEXT' AND deleted_at IS NULL`, id, workspace).Scan(&s.ID, &s.Workspace, &s.Chat, &s.Agent, &s.Run, &s.Reason, &s.Created, &s.Deadline, &s.Status, &s.Action, &s.Resolution, &s.Actor, &s.Resolved, &s.Metadata)
 	return s, err
 }
 func (s textDecisionSource) version() string {
@@ -81,8 +87,20 @@ func (r *Router) escalationDecision(ctx context.Context, a chataudience.Receipt,
 		return ChatCardProjection{}, err
 	}
 	d := chatentities.DecisionCard{SchemaVersion: 1, Source: chatentities.DecisionSource{Type: "escalation", ID: s.ID, Version: s.version()}, DecisionType: "information", Status: "pending", Title: truncate(inbox.RedactSecrets(s.Reason), 240), Fields: []chatentities.DecisionField{{ID: "answer", Type: "textarea", Label: "Answer", Required: true}}, AllowedActions: []string{"view"}}
+	if spec, ok := parseAskPersonMetadata(s.Metadata); ok {
+		d.Fields = []chatentities.DecisionField{spec.field()}
+	}
 	if s.Deadline != "" {
 		d.ExpiresAt = &s.Deadline
+	}
+	// The Inbox item is addressed to MANAGER+ (CreateEscalation). Only claim it
+	// when it exists and this viewer's role can see it.
+	if canRole(role, "create") {
+		var inInbox int
+		if err = r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE workspace_id=? AND kind=? AND source_id=?`, s.Workspace, inbox.KindEscalation, s.ID).Scan(&inInbox); err != nil {
+			return ChatCardProjection{}, err
+		}
+		d.InInbox = inInbox > 0
 	}
 	switch s.Status {
 	case "PENDING":
@@ -109,6 +127,12 @@ func (r *Router) escalationDecision(ctx context.Context, a chataudience.Receipt,
 			d.Status = "rejected"
 		}
 		d.Resolution = &chatentities.DecisionResolution{AnsweredBy: s.Actor, AnsweredAt: s.Resolved, Values: map[string]json.RawMessage{"answer": decisionString(inbox.RedactSecrets(s.Resolution))}}
+		// An answer given elsewhere (the Inbox takes free text) may not be one
+		// of the offered options. Show it as the text it is rather than
+		// projecting a choice the contract would reject.
+		if spec, ok := parseAskPersonMetadata(s.Metadata); ok && !spec.accepts(inbox.RedactSecrets(s.Resolution)) {
+			d.Fields = []chatentities.DecisionField{{ID: "answer", Type: "textarea", Label: "Answer", Required: true}}
+		}
 	default:
 		return ChatCardProjection{}, sql.ErrNoRows
 	}
@@ -297,6 +321,12 @@ func (r *Router) chatEscalationDecisionAnswer(w http.ResponseWriter, req *http.R
 	if inbox.RedactSecrets(answer) != answer {
 		replyError(w, 400, "Credential values require the protected credential flow")
 		return
+	}
+	if source, readErr := readTextDecision(req.Context(), r.db, body.SourceID, a.WorkspaceID); readErr == nil {
+		if spec, ok := parseAskPersonMetadata(source.Metadata); ok && !spec.accepts(answer) {
+			replyError(w, 400, "Choose one of the offered answers")
+			return
+		}
 	}
 	intent, _ := json.Marshal(struct {
 		User   string
