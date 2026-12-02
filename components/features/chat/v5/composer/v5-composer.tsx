@@ -17,6 +17,8 @@ export interface V5ComposerProps {
   children: React.ReactNode
   /** Above the box: the connection bar, the attachment-failed chips, a state block. */
   above?: React.ReactNode
+  /** V14: the context meter, beside the model on the footer's right. */
+  contextMeter?: React.ReactNode
 }
 
 /**
@@ -29,7 +31,7 @@ export interface V5ComposerProps {
  * text). Before, that refusal was silent; here Enter during a run with text
  * in the box shows one sentence until the run ends.
  */
-export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above }: V5ComposerProps) {
+export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, contextMeter }: V5ComposerProps) {
   const [busyNote, setBusyNote] = useState(false)
   useEffect(() => { if (!isStreaming) setBusyNote(false) }, [isStreaming])
 
@@ -54,7 +56,9 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
       <div onKeyDownCapture={onKeyDownCapture} className="min-w-0">{children}</div>
       <p className="-mt-1.5 flex items-center justify-between gap-3 px-4 pb-1 text-micro text-muted-foreground md:px-7" data-testid="v5-composer-footer">
         <span className="min-w-0 truncate">{who} is AI and can make mistakes</span>
-        {modelLabel && <span className="shrink-0">{modelLabel}</span>}
+        {(modelLabel || contextMeter) && (
+          <span className="flex shrink-0 items-center gap-2">{contextMeter}{modelLabel && <span>{modelLabel}</span>}</span>
+        )}
       </p>
     </div>
   )

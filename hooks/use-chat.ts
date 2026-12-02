@@ -17,7 +17,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
-import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, chatV5SendOptIns, type ChatQueueState, type ModelRetry, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
+import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, chatV5SendOptIns, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -555,6 +555,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
   // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
   const [modelRetry, setModelRetry] = useState<ModelRetry | null>(null)
+  // B5: the newest context report of this chat (history context, then each run's context_report).
+  const [contextReport, setContextReport] = useState<ContextReport | null>(null)
   const pendingRef = useRef<Map<number, { eventType?: StreamEventType; content: string; metadata?: Record<string, unknown>; canonical?: boolean }>>(new Map())
   // Live/replayed events are held until the session's history has loaded, so a
   // late-resolving history fetch can't clobber an already-rendered in-flight
@@ -628,6 +630,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     runStateRef.current = null
     setRunStateValue(null)
     setModelRetry(null)
+    setContextReport(null)
   }, [clearStopRequest])
 
   /** Adopt a server-confirmed run state unless one at a newer revision is already known. */
@@ -1676,6 +1679,10 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           return
         }
         if (event.type !== "system") setModelRetry((current) => (current ? null : current))
+        if (event.type === CONTEXT_REPORT_EVENT) {
+          const report = parseContextReport(metadata)
+          if (report) setContextReport(report)
+        }
         if (event.type === "error" && metadata.reason === SHEET_CONSENT_STALE && metadata.message_id === undefined && envSeq === 0) {
           const pending = pendingSheetSendRef.current
           if (pending) {
@@ -2418,7 +2425,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision],
   )
 
-  const loadHistory = useCallback((history: ChatMessage[], options: { reset?: boolean; revision?: number; runState?: ChatRunState | null } = {}) => {
+  const loadHistory = useCallback((history: ChatMessage[], options: { reset?: boolean; revision?: number; runState?: ChatRunState | null; context?: ContextReport | null } = {}) => {
     if (!isCurrentAuthority() || sessionIdRef.current !== sessionId) return
     if (options.reset) { clearStreamState(); setTurns([]) }
     else if (isStaleRevision(options.revision, renderedRevisionRef.current)) {
@@ -2430,6 +2437,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     }
     if (options.revision !== undefined) renderedRevisionRef.current = options.revision
     if (options.runState) adoptRunState(options.runState)
+    if (options.context !== undefined) setContextReport(options.context)
     const loaded = messagesToTurns(history).map(turn => {
       const controls = turn.runId ? pendingControlsRef.current.get(turn.runId) : undefined
       if (!turn.runId || controls?.turnId !== turn.id || turn.role !== "assistant") return turn
@@ -2604,6 +2612,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     runState,
     /** Chat v5 (B3): the live model_retry of the current run, or null. */
     modelRetry,
+    /** Chat v5 (B5): the newest context report (history, then live context_report), or null. */
+    contextReport,
     resubscribeSession,
     isStreaming,
     connectionStatus: (executionProfile === "restricted" ? "connected" : realtimeEnabled ? status : "unavailable") as WSStatus,

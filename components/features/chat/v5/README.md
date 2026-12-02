@@ -121,10 +121,28 @@ One source of truth for open/closed and the tab: `useDrawerStore`.
 | `onOpenAttachment?: (path) => void` | — | trusted attachment click; defaults to opening the right panel on `"files"` |
 | `sessionTitle`, `onSessionRenamed` | chat-client | header title; More → Rename PATCHes and calls back |
 
+### BACKEND-1: versions, summary, context size
+
+- V8 versions: `thread/use-answer-versions.ts` reads `…/messages?versions=1`
+  when the chat opens and after its newest answer was replaced without a new
+  question, never during a stream. Answers replaced by Answer again chain back
+  by `superseded.by_run_id`; answers an edit replaced are not offered (their
+  question is gone). `V5VersionSwitch` (‹ 2 / 2 ›) sits in the reply actions;
+  the version on screen is the `turn` the actions get, so feedback goes to
+  that version's message id. Answer again shows on the newest version only.
+- V13: `thread/v5-summary-divider.tsx` draws "Older messages are summarised
+  for the agent" before the first message the agent reads in full, from
+  `useChat().contextReport`; it opens `GET …/context-summary` when a summary
+  was kept.
+- V14: `composer/v5-context-meter.tsx` beside the model label: the share of
+  the model window the last run's prompt used, with the figures in its tooltip.
+- `useChat().contextReport` is the history `context`, then each run's live
+  `context_report` event.
+
 Stopped is `metadata.interrupted === true` (B2) or `turnState === "cancelled"`.
 Interrupted (V11) is `turnState === "interrupted"` without that flag.
-Answer again calls ChatPanel's `regenerateWithPin` (the one function). When B1
-lands, change that one function.
+Answer again calls ChatPanel's `regenerateWithPin` (the one function), which
+goes through B1's answer-again route in direct chats.
 
 ## Files
 

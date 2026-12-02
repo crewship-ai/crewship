@@ -99,3 +99,14 @@ describe("chat v5 answer again and edit", () => {
     expect(toastError).toHaveBeenCalledWith(expect.stringContaining("Only your last message"), expect.anything())
   })
 })
+
+describe("chat v5 context report", () => {
+  it("takes the history context and drops it when a later history has none", () => {
+    const { result } = setup()
+    const context = { history_messages: 18, summarized_messages: 40, dropped_messages: 0, summarized: true, summary_available: true, history_tokens: 4100, history_budget_tokens: 18000, prompt_tokens: 9200, window_tokens: 200000, model: "m" }
+    act(() => result.current.loadHistory(history, { revision: 9, context }))
+    expect(result.current.contextReport).toEqual(context)
+    act(() => result.current.loadHistory(history, { revision: 10, context: null }))
+    expect(result.current.contextReport).toBeNull()
+  })
+})

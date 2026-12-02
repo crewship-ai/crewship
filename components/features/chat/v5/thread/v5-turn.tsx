@@ -22,6 +22,7 @@ import { turnContentKey } from "../../turn-renderer"
 import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
 import { V5TurnActions } from "./v5-turn-actions"
+import type { V5VersionSwitchProps } from "./v5-version-switch"
 import { V5Working } from "./v5-working"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
@@ -92,6 +93,8 @@ export interface V5TurnProps {
    * user turn): the run the exchange's cards belong to, when known.
    */
   cardsRunId?: string
+  /** V8: this answer has earlier versions; `turn` is the one on screen. */
+  versions?: V5VersionSwitchProps
 }
 
 /** Artifact and sheet tools keep today's cards (lifted by liftArtifactToolNodes), so the v5 card map leaves them alone. */
@@ -252,6 +255,7 @@ function AssistantTurn(props: V5TurnProps) {
           meta={endOfTurnMeta({ parts })}
           chatId={chatId}
           workspaceId={workspaceId}
+          versions={props.versions}
         />
       )}
     </div>

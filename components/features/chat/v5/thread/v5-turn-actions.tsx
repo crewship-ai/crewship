@@ -8,6 +8,7 @@ import { useSession } from "@/hooks/use-auth"
 import { useCurrentWorkspaceId } from "@/hooks/use-workspace"
 import type { ChatTurn } from "@/hooks/use-chat"
 import { cn } from "@/lib/utils"
+import { V5VersionSwitch, type V5VersionSwitchProps } from "./v5-version-switch"
 
 /** The tooltip PRD V7 fixes word for word: it says what Answer again does, and not that the agent forgets. */
 export const ANSWER_AGAIN_TOOLTIP = "Runs your last message again. Files or actions from the previous answer stay as they are."
@@ -37,6 +38,8 @@ export interface V5TurnActionsProps {
   meta?: string | null
   chatId?: string
   workspaceId?: string
+  /** ‹ 2 / 2 › (V8). `turn` is the version on screen, so feedback goes to that version's message. */
+  versions?: V5VersionSwitchProps
 }
 
 /**
@@ -45,7 +48,7 @@ export interface V5TurnActionsProps {
  * last finished turn only. Always visible, quiet: muted icons that a pointer,
  * a keyboard and a finger reach the same way.
  */
-export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId, workspaceId: chatWorkspaceId }: V5TurnActionsProps) {
+export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId, workspaceId: chatWorkspaceId, versions }: V5TurnActionsProps) {
   // Bind votes to the signed-in person (the store clears on a user switch).
   const session = useSession()
   const setUser = useFeedbackStore((s) => s.setUser)
@@ -80,6 +83,7 @@ export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId,
   return (
     <TooltipProvider delayDuration={300}>
     <div role="toolbar" aria-label="Reply actions" className="-ml-2 flex flex-wrap items-center gap-0.5" data-testid="v5-turn-actions">
+      {versions && <V5VersionSwitch {...versions} />}
       {text && (
         <ActionButton label={copy === "copied" ? "Copied" : "Copy"} onClick={() => void copyReply()}>
           {copy === "copied" ? <Check className="size-4 text-success" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}

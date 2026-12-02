@@ -638,6 +638,39 @@ export interface ContextReport {
   model: string
 }
 
+export const CONTEXT_REPORT_EVENT = "context_report"
+
+const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0)
+
+/** A context report from the event metadata, metadata.context or history
+ *  context; null when the value is not one. */
+export function parseContextReport(value: unknown): ContextReport | null {
+  if (!value || typeof value !== "object") return null
+  const v = value as Record<string, unknown>
+  if (typeof v.prompt_tokens !== "number" && typeof v.history_messages !== "number") return null
+  return {
+    history_messages: count(v.history_messages),
+    summarized_messages: count(v.summarized_messages),
+    dropped_messages: count(v.dropped_messages),
+    summarized: v.summarized === true,
+    summary_available: v.summary_available === true,
+    history_tokens: count(v.history_tokens),
+    history_budget_tokens: count(v.history_budget_tokens),
+    prompt_tokens: count(v.prompt_tokens),
+    window_tokens: count(v.window_tokens),
+    model: typeof v.model === "string" ? v.model : "",
+  }
+}
+
+/** A message of `?versions=1` history that an answer again or edit replaced. */
+export interface SupersededInfo {
+  at?: string
+  reason?: "answer_again" | "edit" | string
+  record_id?: string
+  by_run_id?: string
+  by_message_id?: string
+}
+
 // ============================================================================
 // end BACKEND-1
 // ============================================================================
