@@ -27,7 +27,11 @@ func credentialMutationRoute(pattern string) bool {
 		strings.HasPrefix(pattern, "/api/v1/oauth/")
 }
 
-// statusRecorder captures the status a handler wrote.
+// statusRecorder captures the status a handler set. It overrides only
+// WriteHeader: the body goes straight to the embedded ResponseWriter, never
+// through code here. A handler that writes a body without WriteHeader, or
+// writes nothing, answers 200 — net/http's own default — which is what a
+// status still 0 after the handler returns means.
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
@@ -40,11 +44,12 @@ func (s *statusRecorder) WriteHeader(code int) {
 	s.ResponseWriter.WriteHeader(code)
 }
 
-func (s *statusRecorder) Write(b []byte) (int, error) {
+// statusOrDefault is the status the client received.
+func (s *statusRecorder) statusOrDefault() int {
 	if s.status == 0 {
-		s.status = http.StatusOK
+		return http.StatusOK
 	}
-	return s.ResponseWriter.Write(b)
+	return s.status
 }
 
 // Unwrap keeps http.ResponseController working through the recorder.
@@ -56,7 +61,7 @@ func (r *Router) pokeCredentialWaitsAfter(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w}
 		h(rec, req)
-		if rec.status < 200 || rec.status >= 300 {
+		if st := rec.statusOrDefault(); st < 200 || st >= 300 {
 			return
 		}
 		if poke := r.credentialWaitPoker.Load(); poke != nil {

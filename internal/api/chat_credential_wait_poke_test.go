@@ -22,6 +22,19 @@ func TestCredentialWaitPokeOnlyOnSuccess(t *testing.T) {
 	if pokes != 2 {
 		t.Fatalf("%d pokes, want 2 (only the successful mutations)", pokes)
 	}
+	// A handler that writes nothing answers 200 too.
+	silent := r.pokeCredentialWaitsAfter(func(http.ResponseWriter, *http.Request) {})
+	silent(httptest.NewRecorder(), req)
+	if pokes != 3 {
+		t.Fatalf("%d pokes after a silent 200, want 3", pokes)
+	}
+	// The body reaches the client unchanged through the recorder.
+	rr := httptest.NewRecorder()
+	implicit(rr, req)
+	if rr.Body.String() != "{}" || rr.Code != http.StatusOK {
+		t.Fatalf("body %q code %d", rr.Body.String(), rr.Code)
+	}
+	pokes = 2
 	r.SetCredentialWaitPoker(nil)
 	ok(httptest.NewRecorder(), req)
 	if pokes != 2 {
