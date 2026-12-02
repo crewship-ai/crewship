@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/logcollector"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -309,7 +310,9 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The API proxy applies the chat audience before this IPC read.
-	messages, err := s.convStore.ReadTranscript(r.Context(), id)
+	// Chat v5: versions=1 adds replaced messages flagged "superseded"; the
+	// default hides them so older clients see only the live conversation.
+	view, err := s.convStore.ReadTranscriptView(r.Context(), id, r.URL.Query().Get("versions") == "1")
 	if err != nil {
 		writeEmptyOK(w, s.logger, "read chat messages failed", err,
 			map[string]interface{}{"chat_id": id, "messages": []interface{}{}},
@@ -317,6 +320,10 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	messages = s.projectResolvedNotRun(r.Context(), id, messages)
-	writeJSON(w, http.StatusOK, map[string]interface{}{"chat_id": id, "messages": messages})
+	messages := s.projectResolvedNotRun(r.Context(), id, view.Messages)
+	body := map[string]interface{}{"chat_id": id, "messages": messages, "revision": view.Revision}
+	if report := conversation.LatestContextReport(view.Messages); report != nil {
+		body["context"] = report
+	}
+	writeJSON(w, http.StatusOK, body)
 }

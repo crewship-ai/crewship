@@ -851,6 +851,19 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/shares", authed(wsCtx(http.HandlerFunc(chatShares.List))))
 	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/shares", roleSelf, chatShares.Create)
 	r.authedMut("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/shares/{shareId}", roleSelf, chatShares.Revoke)
+	// Chat v5: answer the last turn again or edit the person's last message
+	// (contract: components/features/chat/v5/BACKEND-API.md). The handlers
+	// apply the send-message audience themselves.
+	var rerunStarter ChatRerunStarter
+	if r.hub != nil {
+		rerunStarter = r.hub
+	}
+	chatRerun := NewChatRerunHandler(r.db, rerunStarter, r.logger)
+	// openapi: responses 202,400,401,403,404,409,422,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/answer-again", roleSelf, chatRerun.AnswerAgain)
+	// openapi: responses 202,400,401,403,404,409,422,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/edit-last", roleSelf, chatRerun.EditLast)
+	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary", authed(wsCtx(http.HandlerFunc(chatRerun.ContextSummary))))
 	r.mux.Handle("GET /api/v1/crewshipd", authed(wsCtx(http.HandlerFunc(proxy.CrewshipdHealth))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/debug", authed(wsCtx(http.HandlerFunc(proxy.AgentDebug))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/files", authed(wsCtx(http.HandlerFunc(proxy.AgentFiles))))

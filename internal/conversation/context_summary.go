@@ -67,3 +67,23 @@ func ReadContextSummary(ctx context.Context, db *sql.DB, chatID string) (Context
 	}
 	return out, nil
 }
+
+// LatestContextReport returns the context report ("context" metadata) of the
+// newest live message that carries one, for the history response (chat v5,
+// B5). Replaced messages are skipped.
+func LatestContextReport(messages []Message) map[string]any {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Superseded != nil {
+			continue
+		}
+		meta, ok := m.Metadata.(map[string]any)
+		if !ok {
+			continue
+		}
+		if report, ok := meta["context"].(map[string]any); ok {
+			return report
+		}
+	}
+	return nil
+}

@@ -782,6 +782,76 @@ an in-flight read can finish, and previously downloaded copies remain.
 **Statuses:** 401 missing login; 403 insufficient token scope; 404 missing,
 mis-nested or unauthorized share/chat; 500 storage failure.
 
+### Answer again
+
+```http
+POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again?workspace_id={workspaceId}
+Idempotency-Key: <1-128 visible ASCII characters>
+```
+
+**Auth:** Normal session or unscoped CLI bearer of a person who can read the
+chat in the selected workspace (the same audience as sending a message).
+Scoped CLI tokens are refused with 403; restricted members are not served (404).
+Only the author of the chat's last message can answer it again.
+
+**Request:** `agentId` and `chatId` identify the chat. JSON body
+`{"turn_id":"…","expected_revision":"…"}`: `turn_id` is the last answer's
+message id or run id (or the person's last message id when it has no answer);
+`expected_revision` is the `revision` of the history the client shows. Unknown
+fields are rejected. The `Idempotency-Key` header is required: a retry with the
+same key and body returns the first outcome and starts no second run (24 hours);
+the same key with a different body answers 422.
+
+**Response:** `202 Accepted` with `{"status":"accepted","kind":"answer_again",
+"run_id":"…","trigger_message_id":"…","superseded_message_ids":["…"],
+"revision":"…"}`. The new answer streams on the chat's live channel like any
+reply. The previous answer stays in the transcript flagged as superseded; files
+and actions of the previous run are not reverted.
+
+**Statuses:** 400 invalid input or missing key; 401 missing login; 403 scoped
+token; 404 missing or unauthorized chat; 409 refused with `reason`
+`not_last_turn`, `conversation_changed`, `run_active`, `agent_busy`,
+`unsupported_chat`, `unsupported_turn` or `environment_not_ready` (nothing
+changed); 422 key reused with another body; 503 no chat runtime, or the run is
+still starting (retry with the same key).
+
+### Edit the last message
+
+```http
+POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last?workspace_id={workspaceId}
+Idempotency-Key: <1-128 visible ASCII characters>
+```
+
+**Auth:** As for answer again; only the caller's own last message can be edited.
+
+**Request:** JSON body `{"message_id":"…","content":"…","expected_revision":"…"}`.
+`message_id` must be the chat's last person message; `content` is the new text.
+Idempotency rules as above.
+
+**Response:** `202 Accepted` with the answer-again body and `"kind":"edit_last"`.
+The edited message and its answer become superseded; the new message carries
+`metadata.edit_of` with the replaced message id.
+
+**Statuses:** As for answer again.
+
+### Read the context summary
+
+```http
+GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary?workspace_id={workspaceId}
+```
+
+**Auth:** Normal session or unscoped CLI bearer that can read the chat.
+
+**Request:** `agentId` and `chatId` path parameters. No body.
+
+**Response:** `200 OK` with `{"available":true,"run_id":"…",
+"summarized_messages":12,"summary":"…","created_at":"…"}`, or
+`{"available":false}` when the last run summarised nothing or the summary is
+withheld under strict content privacy.
+
+**Statuses:** 401 missing login; 403 scoped token; 404 missing or unauthorized
+chat; 500 storage failure.
+
 ### Read a shared transcript
 
 ```http
