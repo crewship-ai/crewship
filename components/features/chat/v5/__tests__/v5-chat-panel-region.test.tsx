@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 
 vi.mock("../../virtual-conversation", () => ({ virtualChatEnabled: () => false, VirtualConversation: () => null }))
@@ -76,6 +76,47 @@ describe("ChatPanel right side under design v5", () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(screen.queryByTestId("v5-rail-artifacts")).toBeNull()
     expect(screen.queryByTestId("old-rail")).toBeNull()
+  })
+
+  describe("entering a chat over the thread (phone, tablet)", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, value: width })
+    afterEach(() => setWidth(1024))
+
+    it("shows the thread first on a phone even though the panel was left open on a desktop, and opens it only on request", async () => {
+      setWidth(390)
+      useDrawerStore.setState({ open: true, activeTab: "artifacts" })
+      render(<ChatPanel {...props} design="v5" />)
+      await screen.findByRole("button", { name: "Preview generated PDF" })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(useDrawerStore.getState().open).toBe(false)
+      expect(screen.getByTestId("v5-right-panel").hidden).toBe(true)
+      expect(screen.queryByTestId("v5-panel-scrim")).toBeNull()
+      expect(document.activeElement?.getAttribute("aria-label")).not.toBe("Close side panel")
+      act(() => { useDrawerStore.getState().setOpen(true) })
+      expect(screen.getByTestId("v5-right-panel").hidden).toBe(false)
+      expect(screen.getByTestId("v5-panel-scrim")).toBeTruthy()
+    })
+
+    it("does not open the overlay on load on a tablet either; the rail opens it", async () => {
+      setWidth(1024)
+      useDrawerStore.setState({ open: true, activeTab: "work" })
+      render(<ChatPanel {...props} design="v5" />)
+      await screen.findByTestId("v5-rail-artifacts")
+      expect(useDrawerStore.getState().open).toBe(false)
+      expect(screen.getByTestId("v5-right-panel").hidden).toBe(true)
+      fireEvent.click(screen.getByTestId("v5-rail-memory"))
+      expect(useDrawerStore.getState()).toMatchObject({ open: true, activeTab: "memory" })
+      expect(screen.getByTestId("v5-right-panel").hidden).toBe(false)
+    })
+
+    it("keeps the panel open on entry on a desktop", async () => {
+      setWidth(1440)
+      useDrawerStore.setState({ open: true, activeTab: "artifacts" })
+      render(<ChatPanel {...props} design="v5" />)
+      await screen.findByTestId("v5-rail-artifacts")
+      expect(useDrawerStore.getState().open).toBe(true)
+      expect(screen.getByTestId("v5-right-panel").hidden).toBe(false)
+    })
   })
 
   it("keeps today's drawer and rail without the design prop", async () => {

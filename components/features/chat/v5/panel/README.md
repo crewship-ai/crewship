@@ -24,9 +24,9 @@ old `RightRail`, `RightDrawer`, `PanelResizer` split and `#chat-right-panel` vie
 | `sessionId` | `string \| null \| undefined` | The chat. |
 | `agentId` | `string` | |
 | `agentName` | `string` | Used in "Shared with <agent>". |
-| `crewName?` | `string` | Used in the audience footer, only with `artifactAudienceConfirmed`. |
+| `crewName?` | `string` | Used in the access line, only with `artifactAudienceConfirmed`. |
 | `executionProfile` | `"trusted" \| "restricted" \| "pending"` | Anything but `trusted` renders nothing (P13). |
-| `open` | `boolean` | Panel open. The rail shows either way on desktop. |
+| `open` | `boolean` | Panel open. The rail shows either way on desktop and tablet. |
 | `onOpenChange(open)` | | Rail click on the active tab, Close, scrim, Escape, ⌥0, drag below 260 px. |
 | `activeTab` | `"artifacts" \| "work" \| "memory" \| "files"` | |
 | `onTabChange(tab)` | | |
@@ -56,11 +56,16 @@ Optional, additive: `workspaceId`, `viewerId`, `workHeader` (decisions waiting f
 | Width | Layout |
 |---|---|
 | ≥ 1100 px | desktop: rail 48 px, panel beside the thread, one resize handle |
-| 768–1099 px | tablet: no rail, panel over the thread with a scrim, tabs as chips, outside click and Escape close |
+| 768–1099 px | tablet: rail 48 px, panel over the thread beside the rail with a scrim, outside click and Escape close |
 | < 768 px | phone: bottom sheet, fixed height `min(85dvh, 100dvh − 3rem)`, grab handle (marker only, no drag; owner decision), tabs as chips |
 
 The element tree is the same in every layout; only classes change, so an open editor survives desktop → tablet →
-desktop. Tablet and phone have no rail: the panel opens from the thread header's switch (SHELL) or ⌥0.
+desktop. The rail stays visible with the panel closed on desktop and tablet (PRD P1). A phone has no rail: the
+sheet opens from the thread header's switch (SHELL) or ⌥0.
+
+Entering a chat on a tablet or phone never opens the panel by itself: the drawer store's open state (from the
+desktop, default open) is closed on entry, and a remembered document is reopened without opening the panel. The
+thread shows first; the rail, the header switch or a card opens it (`useV5OverlayEntry` in `chat-panel-region.tsx`).
 
 ## Shortcuts (P10) and the collision check
 

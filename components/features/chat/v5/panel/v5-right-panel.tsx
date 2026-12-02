@@ -26,8 +26,8 @@ const DOCUMENT_TABS: readonly V5PanelTab[] = ["artifacts", "files"]
 
 /**
  * Chat v5 right panel, variant C: a 48 px icon rail on the right, one panel for the tabs and the opened document,
- * one resize handle. On a tablet the panel lies over the thread with a scrim, on a phone it is a bottom sheet with
- * the tabs as chips. Only trusted chats have it (P13).
+ * one resize handle. On a tablet the panel lies over the thread with a scrim, beside the rail; on a phone it is a
+ * bottom sheet with the tabs as chips and no rail. Only trusted chats have it (P13).
  */
 export function V5RightPanel(props: V5RightPanelProps) {
   if (!v5PanelAvailable(props.executionProfile)) return null
@@ -98,6 +98,9 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
 
   // Over the thread (tablet, phone), Escape anywhere closes it, and opening it takes the keyboard.
   const overlay = layout !== "desktop"
+  // P1: the rail stays on screen with the panel closed, on a desktop and on a tablet (where the panel lies over the
+  // thread beside it). A phone has no rail: the thread header's panel button opens the bottom sheet.
+  const railShown = layout !== "phone" && !maximized
   useEffect(() => {
     if (!overlay || !open) return
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented && !shortcutBelongsElsewhere(event.target)) onOpenChange(false) }
@@ -128,7 +131,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
 
   const closePanel = () => {
     onOpenChange(false)
-    if (layout === "desktop") requestAnimationFrame(() => railRefs.current[activeTab]?.focus({ preventScroll: true }))
+    if (railShown) requestAnimationFrame(() => railRefs.current[activeTab]?.focus({ preventScroll: true }))
   }
 
   const onPanelKeyDown = (event: ReactKeyboardEvent) => {
@@ -176,7 +179,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
 
   return <>
     {overlay && open && <div data-v5-panel-part="" data-testid="v5-panel-scrim" aria-hidden onClick={() => onOpenChange(false)}
-      className={cn("z-40 bg-background/40 backdrop-blur-[2px] motion-safe:animate-in motion-safe:fade-in", layout === "phone" ? "fixed inset-0" : "absolute inset-0")} />}
+      className={cn("z-40 bg-background/40 backdrop-blur-[2px] motion-safe:animate-in motion-safe:fade-in", layout === "phone" ? "fixed inset-0" : "absolute inset-y-0 left-0 right-12")} />}
     <div data-v5-panel-part="" role="separator" aria-orientation="vertical" aria-label="Resize side panel" aria-controls={V5_PANEL_ID}
       aria-valuemin={V5_PANEL_MIN} aria-valuemax={v5PanelMax(rowWidth())} aria-valuenow={Math.round(width)} aria-valuetext={`Side panel ${Math.round(width)} pixels wide`}
       tabIndex={0} title="Drag to resize · double-click for preset widths" hidden={layout !== "desktop" || !open || maximized}
@@ -204,7 +207,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
         </section>}
       </div>
     </aside>
-    <nav data-v5-panel-part="" aria-label="Side panel" hidden={layout !== "desktop" || maximized}
+    <nav data-v5-panel-part="" data-testid="v5-rail" aria-label="Side panel" hidden={!railShown}
       className="flex w-12 shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2">
       {V5_PANEL_TABS.map(tab => {
         const Icon = ICONS[tab]
@@ -229,7 +232,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
 
 function panelPlacement(layout: V5PanelLayout, maximized: boolean, docShown: boolean): string {
   if (layout === "phone") return "fixed inset-x-0 bottom-0 z-50 h-[min(85dvh,calc(100dvh-3rem))] rounded-t-xl border-t shadow-xl motion-safe:animate-in motion-safe:slide-in-from-bottom-4"
-  if (layout === "tablet") return cn("absolute inset-y-0 right-0 z-50 border-l shadow-xl motion-safe:animate-in motion-safe:slide-in-from-right-4", docShown ? "w-[min(640px,92%)]" : "w-[min(440px,88%)]")
+  if (layout === "tablet") return cn("absolute inset-y-0 right-12 z-50 border-l shadow-xl motion-safe:animate-in motion-safe:slide-in-from-right-4", docShown ? "w-[min(640px,92%)]" : "w-[min(440px,88%)]")
   if (maximized) return "absolute inset-0 z-30 w-auto border-l"
   return "relative shrink-0 border-l min-w-[300px] max-w-[calc(100%-380px)]"
 }
@@ -240,11 +243,11 @@ function PanelHeader({ layout, title, activeTab, runActive, onSelect, onClose, c
 }) {
   const close = <Button ref={closeRef} type="button" variant="ghost" size="icon" aria-label="Close side panel" onClick={onClose}
     className={cn("size-8 shrink-0", layout !== "desktop" && "size-[44px]")}><X className="size-4" aria-hidden /></Button>
-  // Desktop: the rail names the tabs, the header only says which one is open (P3).
-  if (layout === "desktop") return <header className="flex h-11 shrink-0 items-center gap-2 border-b pl-3.5 pr-2">
+  // Desktop and tablet: the rail names the tabs, the header only says which one is open (P3).
+  if (layout !== "phone") return <header className="flex h-11 shrink-0 items-center gap-2 border-b pl-3.5 pr-2">
     <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>{close}
   </header>
-  // Tablet and phone have no rail: the tabs are chips (variant E). The phone sheet has a fixed height; the grab handle only marks it.
+  // A phone has no rail: the tabs are chips (variant E). The phone sheet has a fixed height; the grab handle only marks it.
   return <header className="shrink-0 border-b">
     {layout === "phone" && <div aria-hidden data-testid="v5-panel-grab" className="flex justify-center pt-1.5"><i className="block h-1 w-9 rounded-full bg-border" /></div>}
     <div className="flex items-center gap-1 px-2 py-1.5">

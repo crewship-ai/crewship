@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ChevronRight, LayoutGrid, Lock, Info } from "lucide-react"
+import { ChevronRight, Lock } from "lucide-react"
 
 import { apiFetch } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
@@ -19,8 +19,8 @@ import { useConversationSheets } from "../../../artifact-context/sheet/use-conve
 import { ChatDocumentAccess } from "../../../right-panel-tabs/chat-document-access"
 import { formatFileSize } from "./format"
 
-export const ARTIFACTS_EMPTY_TITLE = "Nothing here yet"
-export const ARTIFACTS_EMPTY_TEXT = "Documents, sheets and pages made in this chat show up here."
+export const ARTIFACTS_EMPTY_MADE = "Documents, sheets and pages made in this chat show up here."
+export const artifactsEmptyShared = (agentName: string) => `Files ${agentName} makes or is given show up here.`
 export const ARTIFACTS_NEUTRAL_FOOTER = "Each item keeps its own sharing. Open it to see who can open it."
 export const artifactsAudienceFooter = (crewName: string) => `Only people in this chat and ${crewName} can open these.`
 
@@ -75,7 +75,7 @@ function useAgentOutputs(agentId: string, workspaceId: string | null) {
   return { loading: Boolean(workspaceId) && !current, failed: current?.files === null, files: [...new Map(files.map(f => [f.path, f] as const)).values()] }
 }
 
-/** P6: Made in this chat, Shared with <agent>, Drafting…, an empty state and the audience footer. */
+/** P6: Made in this chat, Shared with <agent>, Drafting…, what shows up while empty, and the access line. */
 export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chatId, viewerId, runActive, drafts = [], audienceConfirmed = false }: {
   agentId: string; agentName: string; crewName?: string; workspaceId: string | null; chatId: string | null; viewerId: string | null
   runActive: boolean; drafts?: string[]; audienceConfirmed?: boolean
@@ -85,37 +85,43 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
   const openArtifact = useArtifactStore(s => s.openFile)
   const shownDrafts = runActive ? drafts : []
   const made = sheetIds.length + shownDrafts.length
-  const empty = made === 0 && outputs.files.length === 0 && !outputs.loading && !outputs.failed
+  // Nothing at all yet: each section explains what will show up in it (P6 empty state).
+  const nothingYet = made === 0 && outputs.files.length === 0 && !outputs.loading
 
-  return <div className="group/art flex flex-col gap-1 p-3 text-sm">
-    {made > 0 && <section aria-labelledby="v5-art-made">
-      <h3 id="v5-art-made" className="mx-1 mb-2 mt-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground">Made in this chat</h3>
-      <ul className="flex flex-col gap-2">
+  const shared = outputs.files.length > 0 || outputs.loading || outputs.failed
+  const heading = "mx-1 mb-2 mt-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground"
+  const hint = "mx-1 mb-1 text-xs text-muted-foreground"
+
+  // As in the reference (Harbor 4 · 01): both sections are always there, each says what shows up in it while it is
+  // empty, and the access line closes the list. Who can open what (the authorised document listing) unfolds from it.
+  return <div className="flex flex-col gap-1 p-3 text-sm">
+    <section aria-labelledby="v5-art-made">
+      <h3 id="v5-art-made" className={heading}>Made in this chat</h3>
+      {made > 0 ? <ul className="flex flex-col gap-2">
         {shownDrafts.map(title => <Row key={`draft:${title}`} kind="sheet" title={title} meta={<span className="motion-safe:animate-pulse">Drafting…</span>} busy />)}
         {workspaceId && sheetIds.map(id => <SheetRow key={id} workspaceId={workspaceId} pageId={id} />)}
-      </ul>
-    </section>}
-    {(outputs.files.length > 0 || outputs.loading || outputs.failed) && <section aria-labelledby="v5-art-shared">
-      <h3 id="v5-art-shared" className="mx-1 mb-2 mt-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground">Shared with {agentName}</h3>
-      {outputs.loading ? <p role="status" className="mx-1 text-xs text-muted-foreground">Loading…</p>
-        : outputs.failed ? <p role="alert" className="mx-1 text-xs text-muted-foreground">These files could not be loaded.</p>
-        : <ul className="flex flex-col gap-2">{outputs.files.map(file => {
+      </ul> : nothingYet && <p data-testid="v5-artifacts-empty-made" className={hint}>{ARTIFACTS_EMPTY_MADE}</p>}
+    </section>
+    <section aria-labelledby="v5-art-shared">
+      <h3 id="v5-art-shared" className={heading}>Shared with {agentName}</h3>
+      {outputs.loading ? <p role="status" className={hint}>Loading…</p>
+        : outputs.failed ? <p role="alert" className={hint}>These files could not be loaded.</p>
+        : shared ? <ul className="flex flex-col gap-2">{outputs.files.map(file => {
           const ext = file.name.split(".").pop()?.toUpperCase() ?? ""
           return <Row key={file.path} kind={/^(XLSX|XLS|CSV|TSV)$/.test(ext) ? "sheet" : "file"} title={file.name}
             meta={[ext, formatFileSize(file.size)].filter(Boolean).join(" · ")}
             onOpen={() => openArtifact({ id: `${agentId}:${file.path}`, agentId, path: file.path, title: file.name })} />
-        })}</ul>}
-    </section>}
-    {/* Agent document edits and grants, from their own authorised listing; folded so the list stays short. */}
-    {workspaceId && chatId && viewerId && <details className="mx-1 mt-2 text-xs text-muted-foreground">
-      <summary className="cursor-pointer select-none py-1 coarse:min-h-[44px]">Document access</summary>
-      <div className="pt-2"><ChatDocumentAccess workspaceId={workspaceId} chatId={chatId} viewerId={viewerId} /></div>
-    </details>}
-    {empty && <div data-testid="v5-artifacts-empty" className="flex flex-col items-center gap-1.5 px-5 py-12 text-center text-body text-muted-foreground group-has-[[data-v5-artifact-item]]/art:hidden">
-      <LayoutGrid className="mb-1 size-[22px]" aria-hidden /><b className="text-foreground">{ARTIFACTS_EMPTY_TITLE}</b><span>{ARTIFACTS_EMPTY_TEXT}</span>
-    </div>}
-    {!empty && <p data-testid="v5-artifacts-footer" className="mx-1 mt-2.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-      {audienceConfirmed && crewName ? <><Lock className="size-3 shrink-0" aria-hidden />{artifactsAudienceFooter(crewName)}</> : <><Info className="size-3 shrink-0" aria-hidden />{ARTIFACTS_NEUTRAL_FOOTER}</>}
-    </p>}
+        })}</ul>
+        : <p data-testid="v5-artifacts-empty-shared" className={hint}>{artifactsEmptyShared(agentName)}</p>}
+    </section>
+    <div className="mx-1 mt-2.5 text-xs text-muted-foreground">
+      <p data-testid="v5-artifacts-footer" className="flex items-center gap-1.5">
+        <Lock className="size-3 shrink-0" aria-hidden />{audienceConfirmed && crewName ? artifactsAudienceFooter(crewName) : ARTIFACTS_NEUTRAL_FOOTER}
+      </p>
+      {workspaceId && chatId && viewerId && <details className="mt-1 pl-[18px]">
+        <summary className="inline-flex min-h-6 cursor-pointer select-none items-center text-primary hover:underline coarse:min-h-[44px]">Who can open what</summary>
+        <div className="pt-2"><ChatDocumentAccess workspaceId={workspaceId} chatId={chatId} viewerId={viewerId} /></div>
+      </details>}
+    </div>
   </div>
 }
