@@ -1071,6 +1071,7 @@ function ChatClientBody() {
         onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
         collapsed={leftCollapsed}
         threadTitle={newChatPage ? "New chat" : agent?.name}
+        phone={isPhone}
       />
     )
   }

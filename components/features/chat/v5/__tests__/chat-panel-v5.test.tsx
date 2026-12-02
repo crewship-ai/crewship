@@ -173,6 +173,9 @@ describe("ChatPanel design", () => {
     const view = setup("v5")
     expect(await screen.findByText("Working on it…")).toBeInTheDocument()
     expect(screen.getByTestId("composer-streaming")).toHaveTextContent("true")
+    // The working row counts from the person's message, and the header says Working.
+    expect(screen.getByTestId("v5-working")).toHaveTextContent(/Working on it….*\d/)
+    expect(screen.getByTestId("v5-header-status")).toHaveTextContent("Working")
     chat.runState = { status: "completed" }
     view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" /></QueryClientProvider>)
     await waitFor(() => expect(screen.queryByText("Working on it…")).toBeNull())

@@ -21,6 +21,7 @@ import { V5RunAnnouncer } from "../thread/v5-run-announcer"
 import { V5AgentCard } from "../thread/v5-agent-card"
 import { V5ThreadHeader } from "../thread/v5-thread-header"
 import { needsPendingMark } from "../thread/v5-thread"
+import { liveMeta, reportedTokens } from "../thread/v5-turn-model"
 
 const at = new Date("2026-12-02T10:00:00Z")
 const turn = (extra: Partial<ChatTurn> = {}): ChatTurn => ({ id: "t1", role: "assistant", parts: [], timestamp: at, ...extra } as ChatTurn)
@@ -149,6 +150,14 @@ describe("V12 and announcements", () => {
     expect(region).toHaveTextContent("Ledger finished the reply.")
   })
 
+  it("counts tokens from usage a part or a runtime message reports, none when unknown", () => {
+    expect(reportedTokens({ parts: [{ type: "text", content: "", metadata: { message: { usage: { input_tokens: 200, output_tokens: 108 } } } }] as never })).toBe(308)
+    expect(reportedTokens({ parts: [{ type: "text", content: "", metadata: { usage: { total_tokens: 41 } } }] as never })).toBe(41)
+    expect(reportedTokens({ parts: [{ type: "text", content: "" }] as never })).toBeUndefined()
+    expect(liveMeta(8_000, 308)).toBe(`${liveMeta(8_000)} · 308 tokens`)
+    expect(liveMeta(8_000)).not.toMatch(/tokens/)
+  })
+
   it("draws a pending mark only until the reply has its own row", () => {
     expect(needsPendingMark([turn({ role: "user" })], true)).toBe(true)
     expect(needsPendingMark([turn({ isStreaming: true })], true)).toBe(false)
@@ -161,11 +170,27 @@ describe("V2 header and V3 agent card", () => {
     render(<V5ThreadHeader agent={{ ...agent, llm_model: "claude-sonnet-4-5", _count: { skills: 2 } } as never} sessionTitle="Q3 review" isPrivate onNewSession={() => {}} />)
     expect(screen.getByTestId("v5-session-title")).toHaveTextContent("Q3 review")
     expect(screen.getByText("Private session")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Copy link to this session" })).toBeInTheDocument()
+    // Copy link is an icon button (01): its name lives in aria-label and the tooltip, no visible text.
+    expect(screen.getByRole("button", { name: "Copy link" })).toHaveAttribute("title", "Copy link")
+    expect(screen.getByRole("button", { name: "Copy link" })).not.toHaveTextContent("Copy link")
     expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /side panel/ })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "About Ledger" }))
     expect(screen.getByTestId("v5-agent-card")).toBeInTheDocument()
+  })
+
+  it("says Working under the name while the agent answers, otherwise the crew", () => {
+    const { rerender } = render(<V5ThreadHeader agent={{ ...agent, crew: { name: "Research crew", slug: "research" } } as never} sessionTitle="Q3 review" />)
+    expect(screen.getByTestId("v5-header-status")).toHaveTextContent("Research crew")
+    rerender(<V5ThreadHeader agent={{ ...agent, crew: { name: "Research crew", slug: "research" } } as never} sessionTitle="Q3 review" running />)
+    expect(screen.getByTestId("v5-header-status")).toHaveTextContent("Working")
+  })
+
+  it("the session title is a button that renames when renaming is offered", () => {
+    const onRename = vi.fn()
+    render(<V5ThreadHeader agent={agent as never} sessionTitle="Q3 review" onRename={onRename} />)
+    fireEvent.click(screen.getByTestId("v5-session-title"))
+    expect(onRename).toHaveBeenCalledOnce()
   })
 
   it("the card leaves out what the roster does not carry", () => {

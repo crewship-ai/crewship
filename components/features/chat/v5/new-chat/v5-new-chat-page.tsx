@@ -1,7 +1,10 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { ArrowUp, Bot, FileSpreadsheet, Hash, Loader2, Lock, Paperclip, User, Users, X } from "lucide-react"
+import { ArrowRight, Bot, Check, ChevronDown, FileSpreadsheet, Hash, Loader2, Lock, Paperclip, User, Users, X } from "lucide-react"
+import { AgentAvatar } from "@/components/ui/agent-avatar"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { getModelLabel } from "@/lib/cli-adapters"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,7 +25,7 @@ import { SailsMark } from "./sails-mark"
 export type V5Recipient = "agent" | "person" | "group" | "channel"
 
 /** The roster row the page needs: the list's row plus the agent's own suggestions and crew. */
-export type V5NewChatAgent = ChatTreeAgent & { suggested_prompts?: string | null; crew?: { name: string } | null }
+export type V5NewChatAgent = ChatTreeAgent & { suggested_prompts?: string | null; crew?: { name: string } | null; llm_model?: string | null }
 
 export interface V5Person { id: string; name: string }
 
@@ -51,6 +54,11 @@ export interface V5NewChatPageProps {
    * says why it cannot start.
    */
   onRestrictedMember?: (draft: { agentId: string; text: string }) => void
+  /**
+   * The composer's left-hand tools (F5: + / mode / mic). Without them the
+   * page offers its own Attach files button there.
+   */
+  composerTools?: React.ReactNode
   /** Injected by tests so the greeting is not at the mercy of the clock. */
   now?: Date
   className?: string
@@ -81,6 +89,32 @@ function Picker({ label, placeholder, options, onPick }: { label: string; placeh
       {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
     </select>
   </label>
+}
+
+/**
+ * The agent chip under the composer, on the right (08): avatar, name, model
+ * and a menu of the agents this person can chat with.
+ */
+function AgentChip({ agent, roster, onPick }: { agent: V5NewChatAgent | null; roster: V5NewChatAgent[]; onPick: (id: string) => void }) {
+  const model = agent?.llm_model ? getModelLabel(agent.llm_model) : null
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <button type="button" data-testid="agent-chip" aria-label={agent ? `Agent: ${agent.name}${model ? `, ${model}` : ""}. Change agent` : "Choose an agent"}
+        className="kit-tap inline-flex min-w-0 max-w-[60%] items-center gap-1.5 rounded-md px-2 py-1 text-label text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
+        {agent && <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-5 shrink-0 rounded" />}
+        <span className="truncate font-medium">{agent ? agent.name : "Choose an agent"}</span>
+        {model && <span className="shrink-0 text-muted-foreground">{model}</span>}
+        <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      </button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="end" className="max-h-80 min-w-56 overflow-y-auto">
+      {roster.map((a) => <DropdownMenuItem key={a.id} onSelect={() => onPick(a.id)}>
+        <AgentAvatar seed={a.avatar_seed || a.slug} style={a.avatar_style} avatarUrl={a.avatar_url} alt="" className="size-5 rounded" />
+        <span className="min-w-0 flex-1 truncate">{a.name}{a.crew?.name ? <span className="text-muted-foreground"> · {a.crew.name}</span> : null}</span>
+        {a.id === agent?.id && <Check aria-hidden className="size-3.5" />}
+      </DropdownMenuItem>)}
+    </DropdownMenuContent>
+  </DropdownMenu>
 }
 
 /**
@@ -192,15 +226,14 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   return <main className={cn("flex min-h-full flex-col items-center px-4 py-10 coarse:py-6", props.className)} aria-labelledby="v5-new-chat-greeting">
     <div className="flex w-full max-w-[680px] flex-col gap-5">
       <header className="flex flex-col items-center gap-3 text-center">
-        <SailsMark className="h-12 w-auto" />
-        <h1 id="v5-new-chat-greeting" className="text-title font-semibold text-foreground">{greetingFor(hour, userName)}</h1>
+        <SailsMark className="h-14 w-auto" />
+        <h1 id="v5-new-chat-greeting" className="text-display font-semibold text-foreground">{greetingFor(hour, userName)}</h1>
         <p className="text-body text-muted-foreground" data-testid="help-line">{recipient === "agent" ? helpLine(agent?.name) : recipient === "person" ? "Who do you want to write to?" : recipient === "group" ? "Who should be in the group?" : "Set up a channel for your team."}</p>
       </header>
 
       <div className="flex flex-col gap-2">
-        <Segmented ariaLabel="Recipient" value={recipient} onChange={changeRecipient} options={RECIPIENTS} fill />
+        <div className="flex justify-center"><Segmented ariaLabel="Recipient" value={recipient} onChange={changeRecipient} options={RECIPIENTS} /></div>
 
-        {recipient === "agent" && <Picker label="Agent" placeholder={agent ? `${agent.name}${agent.crew?.name ? ` · ${agent.crew.name}` : ""}` : "Choose an agent"} options={roster.filter((a) => a.id !== agentId).map((a) => ({ id: a.id, name: a.crew?.name ? `${a.name} · ${a.crew.name}` : a.name }))} onPick={(id) => { pickedAgent.current = true; setAgentId(id); firstSend.current.reset() }} />}
         {recipient === "agent" && roster.length === 0 && <p className="text-label text-muted-foreground">No agents you can chat with yet.</p>}
 
         {recipient === "person" && <Picker label="Person" placeholder={personId ? nameOf(personId) : "Choose a person"} options={people.filter((p) => p.id !== personId)} onPick={(id) => { setPersonId(id); roomSend.current.reset() }} />}
@@ -229,11 +262,20 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         </fieldset>}
       </div>
 
-      <form className="flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring" onSubmit={(e) => { e.preventDefault(); void send() }}>
+      <form className="flex flex-col gap-1" onSubmit={(e) => { e.preventDefault(); void send() }}>
+       <div className="relative flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring"
+         onDragOver={recipient === "agent" ? (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault() } : undefined}
+         onDrop={recipient === "agent" ? (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } } : undefined}>
         <label className="sr-only" htmlFor="v5-new-chat-composer">Message</label>
-        <textarea id="v5-new-chat-composer" ref={composer} value={text} rows={3} onChange={(e) => setText(e.target.value)} placeholder={recipient === "agent" && agent ? `Message ${agent.name}…` : "Write a message…"}
+        <textarea id="v5-new-chat-composer" ref={composer} value={text} rows={3} onChange={(e) => setText(e.target.value)}
+          placeholder={recipient === "agent" && agent ? `Ask ${agent.name} anything · drop files or paste a screenshot` : "Write a message…"}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
-          className="min-h-[72px] w-full resize-none bg-transparent px-2 py-1 text-body text-foreground placeholder:text-muted-foreground focus:outline-none" />
+          onPaste={recipient === "agent" ? (e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files) } } : undefined}
+          className="min-h-[72px] w-full resize-none bg-transparent py-1 pl-2 pr-11 text-body text-foreground placeholder:text-muted-foreground focus:outline-none" />
+        <button type="submit" disabled={!ready || sending} aria-busy={sending} aria-label={sending ? "Sending…" : sendLabel} title={sendLabel}
+          className="kit-tap absolute right-2 top-2 inline-flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-transparent disabled:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
+          {sending ? <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" /> : <ArrowRight aria-hidden className="size-4" />}
+        </button>
         {files.length > 0 && <ul className="flex flex-wrap gap-1.5 px-1" aria-label="Attached files">
           {files.map((f) => <li key={`${f.name}-${f.size}-${f.lastModified}`} className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pl-2 pr-0.5 text-label">
             {isWorkbookName(f.name) ? <FileSpreadsheet aria-hidden className="size-3.5 text-sheet" /> : <Paperclip aria-hidden className="size-3.5 text-muted-foreground" />}
@@ -242,16 +284,15 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
             <button type="button" disabled={sending} onClick={() => setFiles((old) => old.filter((x) => x !== f))} aria-label={`Remove ${f.name}`} className="kit-tap inline-flex size-6 coarse:size-[44px] items-center justify-center rounded text-muted-foreground hover:bg-accent"><X aria-hidden className="size-3" /></button>
           </li>)}
         </ul>}
-        <div className="flex items-center gap-1">
+       </div>
+        {/* Under the box: the composer tools on the left (F5's slot), the agent chip on the right. */}
+        <div className="flex min-w-0 items-center gap-1 px-1" data-testid="composer-row">
           {recipient === "agent" && <>
             <input ref={fileInput} type="file" multiple hidden data-testid="file-input" onChange={(e) => { addFiles(e.target.files); e.target.value = "" }} />
-            <button type="button" onClick={() => fileInput.current?.click()} disabled={sending} aria-label="Attach files" title="Attach files" className="kit-tap inline-flex size-8 coarse:size-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Paperclip aria-hidden className="size-4" /></button>
+            {props.composerTools ?? <button type="button" onClick={() => fileInput.current?.click()} disabled={sending} aria-label="Attach files" title="Attach files" className="kit-tap inline-flex size-8 coarse:size-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Paperclip aria-hidden className="size-4" /></button>}
           </>}
           <span className="flex-1" />
-          <Button type="submit" size="sm" disabled={!ready || sending} aria-busy={sending} className="coarse:min-h-[44px]">
-            {sending ? <Loader2 aria-hidden className="size-3.5 animate-spin motion-reduce:animate-none" /> : <ArrowUp aria-hidden className="size-3.5" />}
-            {sending ? "Sending…" : sendLabel}
-          </Button>
+          {recipient === "agent" && roster.length > 0 && <AgentChip agent={agent} roster={roster} onPick={(id) => { pickedAgent.current = true; setAgentId(id); firstSend.current.reset() }} />}
         </div>
       </form>
       {error && <p role="alert" className="-mt-2 px-1 text-label text-destructive">{error}</p>}
@@ -264,7 +305,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
           </Button>
         </div>
       )}
-      {recipient === "agent" && <p className="-mt-2 px-1 text-micro text-muted-foreground" data-testid="private-note">New private session · you and workspace admins can see it</p>}
+      {recipient === "agent" && <p className="-mt-2 flex items-center justify-center gap-1.5 px-1 text-micro text-muted-foreground" data-testid="private-note"><Lock aria-hidden className="size-3" />New private session · you and workspace admins can see it</p>}
 
       {chips.length > 0 && <div className="flex flex-wrap justify-center gap-2" aria-label="Suggestions">
         {chips.map((c) => <button key={c} type="button" onClick={() => { setText(c); composer.current?.focus() }} className="kit-tap min-h-8 coarse:min-h-[44px] max-w-full truncate rounded-full border border-border bg-card px-3 text-label text-foreground hover:bg-accent">{c}</button>)}
