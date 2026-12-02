@@ -533,13 +533,13 @@ func TestGDPRErasure_PageTableCountsInAuditScope(t *testing.T) {
 
 	// Anonymising is not deleting: rows_deleted counts rows that went away,
 	// and a version whose author was cleared did not. 4 from the Pages
-	// tables, plus the ten rows seedIdentityShapes plants that the
+	// tables, plus the fourteen rows seedIdentityShapes plants that the
 	// identity step DELETES (their own five records, an invitation, a trust
 	// grant, the operator-model evidence row of #1693, a workbook editor
-	// session and a first-send key); the thirty-odd anonymised and the
-	// re-attributed credential are not in it.
-	if got, _ := body["rows_deleted"].(float64); got != 14 {
-		t.Errorf("rows_deleted = %v, want 14 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key; anonymised rows are not deletions)", got)
+	// session, a first-send key and four rows of pending chat work); the
+	// thirty-odd anonymised and the re-attributed credential are not in it.
+	if got, _ := body["rows_deleted"].(float64); got != 18 {
+		t.Errorf("rows_deleted = %v, want 18 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work; anonymised rows are not deletions)", got)
 	}
 }
 
