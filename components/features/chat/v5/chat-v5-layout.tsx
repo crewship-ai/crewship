@@ -1,7 +1,7 @@
 "use client"
 
-import { ChevronLeft, MessageSquare, Plus } from "lucide-react"
-import { SubBar } from "@/components/layout/sub-bar"
+import { ChevronLeft, MessageSquare, Plus, SquarePen } from "lucide-react"
+import { SubBar, SubBarBack } from "@/components/layout/sub-bar"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useNewChatHotkey } from "./new-chat/v5-new-chat-page"
@@ -24,6 +24,12 @@ export interface ChatV5LayoutProps {
   collapsed: boolean
   /** Who the thread is with, for the phone's back row. */
   threadTitle?: string
+  /**
+   * A phone (09): one top row, "‹ <agent>" with New chat as an icon, in the
+   * app's top bar (which keeps search and Activity, and drops its breadcrumb);
+   * the thread's own header is the agent row under it. No second back row.
+   */
+  phone?: boolean
 }
 
 /**
@@ -32,10 +38,16 @@ export interface ChatV5LayoutProps {
  * list and the thread are two steps of one navigation: list → thread, with a
  * back control to the list.
  */
-export function ChatV5Layout({ list, conversation, onNewChat, description, compact, step, onStepChange, collapsed, threadTitle }: ChatV5LayoutProps) {
+export function ChatV5Layout({ list, conversation, onNewChat, description, compact, step, onStepChange, collapsed, threadTitle, phone = false }: ChatV5LayoutProps) {
   useNewChatHotkey(onNewChat)
 
-  const newChatButton = (
+  const phoneThread = phone && compact && step === "thread"
+  const newChatButton = phone ? (
+    <button type="button" onClick={onNewChat} data-testid="v5-new-chat" aria-label="New chat" title="New chat"
+      className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:size-[44px]">
+      <SquarePen className="size-4" aria-hidden="true" />
+    </button>
+  ) : (
     <Button size="sm" onClick={onNewChat} className="gap-1.5 coarse:min-h-[44px]" data-testid="v5-new-chat" title="New chat (⇧⌘O)" aria-keyshortcuts="Shift+Meta+O">
       <Plus className="size-4" aria-hidden="true" />
       New chat
@@ -45,14 +57,21 @@ export function ChatV5Layout({ list, conversation, onNewChat, description, compa
 
   return (
     <div data-testid="chat-v5-layout" data-step={compact ? step : undefined} className="flex h-full min-h-0 flex-col overflow-hidden bg-card">
-      <SubBar icon={MessageSquare} title="Chat" description={description} ariaLabel="Chat" actions={newChatButton} />
+      <SubBar
+        icon={MessageSquare}
+        title={phoneThread ? threadTitle || "Chat" : "Chat"}
+        description={description}
+        ariaLabel="Chat"
+        leading={phoneThread ? <SubBarBack label="Back to conversations" onClick={() => onStepChange("list")} /> : undefined}
+        actions={newChatButton}
+      />
       {compact ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           {step === "list" ? (
             <div className="h-full overflow-hidden" data-testid="v5-step-list">{list}</div>
           ) : (
             <div className="surface-pane flex h-full min-h-0 flex-col overflow-hidden" data-testid="v5-step-thread">
-              <div className="flex shrink-0 items-center gap-1 border-b px-1 py-0.5">
+              {!phone && <div className="flex shrink-0 items-center gap-1 border-b px-1 py-0.5">
                 <button
                   type="button"
                   onClick={() => onStepChange("list")}
@@ -63,7 +82,7 @@ export function ChatV5Layout({ list, conversation, onNewChat, description, compa
                   <span>Chats</span>
                 </button>
                 {threadTitle && <span className="min-w-0 truncate text-label text-muted-foreground">{threadTitle}</span>}
-              </div>
+              </div>}
               <div className="min-h-0 flex-1 overflow-hidden">{conversation}</div>
             </div>
           )}

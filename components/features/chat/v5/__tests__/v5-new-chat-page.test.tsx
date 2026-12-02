@@ -32,6 +32,32 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     expect(screen.getByTestId("private-note")).toHaveTextContent("New private session · you and workspace admins can see it")
   })
 
+  it("puts the agent chip with its model under the composer, not a picker above it (08)", async () => {
+    renderPage({ agents: [{ ...atlas, llm_model: "claude-haiku-4-5" } as V5NewChatAgent, nova] })
+    expect(screen.queryByRole("combobox", { name: "Agent" })).not.toBeInTheDocument()
+    expect(composer()).toHaveAttribute("placeholder", "Ask Atlas anything · drop files or paste a screenshot")
+    const chip = screen.getByTestId("agent-chip")
+    expect(chip).toHaveTextContent("Atlas")
+    expect(chip).toHaveTextContent(/Haiku/)
+    // Under the box, on the right of the composer row; the box comes first.
+    const row = screen.getByTestId("composer-row")
+    expect(row).toContainElement(chip)
+    expect(composer().compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // The private line carries a lock and the send control is an icon button.
+    expect(screen.getByTestId("private-note").querySelector("svg")).not.toBeNull()
+    expect(sendButton()).toHaveAccessibleName("Send")
+    fireEvent.pointerDown(chip, { button: 0, ctrlKey: false, pointerType: "mouse" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Nova/ }))
+    expect(screen.getByTestId("help-line")).toHaveTextContent("How can Nova help?")
+    expect(screen.getByTestId("agent-chip")).toHaveTextContent("Nova")
+  })
+
+  it("leaves the composer row's left side to the composer tools when given", () => {
+    renderPage({ composerTools: <span data-testid="f5-tools">tools</span> })
+    expect(within(screen.getByTestId("composer-row")).getByTestId("f5-tools")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument()
+  })
+
   it("starts with the agent from ?agent= and offers its first three suggestions", () => {
     renderPage({ initialAgentId: "nova" })
     expect(screen.getByTestId("help-line")).toHaveTextContent("How can Nova help?")
@@ -76,7 +102,7 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     expect(form).toHaveTextContent("Agents join public channels only.")
     expect(sendButton()).toBeDisabled()
     fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "board" } })
-    expect(sendButton()).toHaveTextContent("Create channel")
+    expect(sendButton()).toHaveAccessibleName("Create channel")
     expect(sendButton()).toBeEnabled()
   })
 })

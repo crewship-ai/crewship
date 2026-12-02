@@ -56,7 +56,7 @@ export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, 
         {turns.map((turn, idx) => (
           <div key={turnKeys[idx] ?? turn.id} className="min-w-0">{renderTurn(turn, idx)}</div>
         ))}
-        {needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" stopping={stopping} />}
+        {needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={turns.findLast((turn) => turn.role === "user")?.timestamp} stopping={stopping} />}
         {footer}
         <PinToTopSpacer pinNonce={pinNonce} pinTurnId={pinTurnId} sessionId={sessionId} />
       </ConversationContent>

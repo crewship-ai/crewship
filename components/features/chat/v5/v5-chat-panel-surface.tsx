@@ -134,6 +134,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const attachmentHandler = executionProfile === "trusted" && (onOpenAttachment || panelAvailable) ? openAttachment : undefined
 
   const lastTurn = turns[turns.length - 1]
+  // The working row before the reply has its own turn counts from the person's message.
+  const pendingSince = turns.findLast((turn) => turn.role === "user")?.timestamp
   const stopped = !!lastTurn && lastTurn.role === "assistant" && (isStoppedTurn(lastTurn) || runView.kind === "stopped")
   // A run that ended before any reply: its state goes under the person's message.
   const orphanRunState = !!lastTurn && lastTurn.role === "user" && !isStreaming
@@ -222,7 +224,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       rowClassName={`${V5_COLUMN} pb-6`}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" stopping={stopping} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={pendingSince} stopping={stopping} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -251,6 +253,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           agent={agentMeta as V5AgentCardAgent}
           sessionTitle={title}
           isPrivate={isPrivate}
+          running={isStreaming}
           onNewSession={canChat ? onNewConversation : undefined}
           onRename={canChat && sessionKind === "direct" && turns.length > 0 ? () => setRenameOpen(true) : undefined}
           onCommands={onCommands}

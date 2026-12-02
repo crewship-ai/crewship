@@ -87,16 +87,30 @@ export function liveStatusLabel(turn: Pick<ChatTurn, "parts" | "isStreaming"> | 
 }
 
 /** Tokens the run has reported so far, when it reported any. */
-export function reportedTokens(turn: Pick<ChatTurn, "parts">): number | undefined {
+function usageTokens(usage: unknown): number | undefined {
+  if (!usage || typeof usage !== "object") return undefined
+  const u = usage as Record<string, unknown>
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0)
+  const total = num(u.total_tokens) || num(u.totalTokens)
+  if (total) return total
+  const n = ["input_tokens", "output_tokens", "inputTokens", "outputTokens"].reduce((sum, k) => sum + num(u[k]), 0)
+  return n > 0 ? n : undefined
+}
+
+/**
+ * Tokens the stream has reported so far, from the newest usage a part (or
+ * the turn) carries: `metadata.usage`, or a runtime message's
+ * `metadata.message.usage`. Undefined when nothing was reported, and the
+ * working row then shows time only.
+ */
+export function reportedTokens(turn: Pick<ChatTurn, "parts"> & { metadata?: Record<string, unknown> }): number | undefined {
   for (let i = turn.parts.length - 1; i >= 0; i--) {
-    const usage = turn.parts[i].metadata?.usage as Record<string, unknown> | undefined
-    if (!usage || typeof usage !== "object") continue
-    const n = ["input_tokens", "output_tokens", "inputTokens", "outputTokens"]
-      .map((k) => usage[k])
-      .reduce<number>((sum, v) => sum + (typeof v === "number" && Number.isFinite(v) ? v : 0), 0)
-    if (n > 0) return n
+    const meta = turn.parts[i].metadata
+    const message = meta?.message as Record<string, unknown> | undefined
+    const n = usageTokens(meta?.usage) ?? usageTokens(message?.usage)
+    if (n) return n
   }
-  return undefined
+  return usageTokens(turn.metadata?.usage)
 }
 
 function formatTokenCount(n: number): string {

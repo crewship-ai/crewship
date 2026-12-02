@@ -1,7 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
-vi.mock("@/components/layout/sub-bar", () => ({ SubBar: ({ title, actions }: { title: string; actions?: React.ReactNode }) => <div data-testid="sub-bar"><span>{title}</span>{actions}</div> }))
+vi.mock("@/components/layout/sub-bar", () => ({
+  SubBar: ({ title, actions, leading }: { title: string; actions?: React.ReactNode; leading?: React.ReactNode }) => <div data-testid="sub-bar">{leading}<span data-testid="sub-bar-title">{title}</span>{actions}</div>,
+  SubBarBack: ({ label, onClick }: { label: string; onClick: () => void }) => <button type="button" aria-label={label} onClick={onClick} />,
+}))
 
 import { ChatV5Layout } from "../chat-v5-layout"
 import { V5Composer } from "../composer/v5-composer"
@@ -37,6 +40,26 @@ describe("ChatV5Layout", () => {
     rerender(<ChatV5Layout {...base} compact step="list" onStepChange={onStepChange} />)
     expect(screen.getByText("List")).toBeInTheDocument()
     expect(screen.queryByText("Thread")).toBeNull()
+  })
+
+  it("a phone has one top row: back, the agent's name and New chat as an icon (09)", () => {
+    const onStepChange = vi.fn()
+    const onNewChat = vi.fn()
+    const { rerender } = render(<ChatV5Layout {...base} compact phone step="thread" onStepChange={onStepChange} onNewChat={onNewChat} threadTitle="Scout" />)
+    // The back control and the name live in the top bar; no second back row under it.
+    expect(screen.getAllByRole("button", { name: "Back to conversations" })).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Back to conversations" }).closest("[data-testid=sub-bar]")).not.toBeNull()
+    expect(screen.getByTestId("sub-bar-title")).toHaveTextContent("Scout")
+    // New chat is an icon with a name, not a labelled button that clips at the edge.
+    expect(screen.getByTestId("v5-new-chat")).toHaveAccessibleName("New chat")
+    expect(screen.getByTestId("v5-new-chat")).not.toHaveTextContent("New chat")
+    fireEvent.click(screen.getByTestId("v5-new-chat"))
+    expect(onNewChat).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole("button", { name: "Back to conversations" }))
+    expect(onStepChange).toHaveBeenCalledWith("list")
+    rerender(<ChatV5Layout {...base} compact phone step="list" onStepChange={onStepChange} />)
+    expect(screen.getByTestId("sub-bar-title")).toHaveTextContent("Chat")
+    expect(screen.queryByRole("button", { name: "Back to conversations" })).toBeNull()
   })
 })
 
