@@ -25,9 +25,9 @@ func workspaceConversationSchemaCatalog() (map[string]DomainSchema, map[string]a
 	schemas := map[string]any{
 		"WorkspaceConversationActivity": request(map[string]any{"issues": boolean(), "routines": boolean()}, "issues", "routines"),
 		"WorkspaceConversation": object(map[string]any{
-			"id": str(), "workspace_id": str(), "kind": enum("channel", "group"), "title": str(), "created_by": str(), "created_at": str(), "updated_at": str(),
+			"id": str(), "workspace_id": str(), "kind": enum("channel", "group"), "visibility": enum("public", "private"), "title": str(), "created_by": str(), "created_at": str(), "updated_at": str(),
 			"last_sequence": integer(), "last_read_sequence": integer(), "access_scope": enum("workspace", "participants"), "unread_count": integer(), "muted": boolean(), "is_direct": boolean(), "direct_user_id": str(), "direct_user_name": str(), "direct_avatar_url": str(),
-		}, "id", "workspace_id", "kind", "title", "created_by", "created_at", "updated_at", "last_sequence", "last_read_sequence", "access_scope", "unread_count", "muted", "is_direct"),
+		}, "id", "workspace_id", "kind", "visibility", "title", "created_by", "created_at", "updated_at", "last_sequence", "last_read_sequence", "access_scope", "unread_count", "muted", "is_direct"),
 		"WorkspaceConversationMessage": object(map[string]any{
 			"source_kind": enum("activity"),
 			"id":          str(), "conversation_id": str(), "sequence": integer(), "author_user_id": str(), "author_agent_id": str(), "author_name": str(), "author_avatar_url": str(), "author_avatar_style": str(), "author_avatar_seed": str(), "author_slug": str(), "client_id": str(), "content": str(), "created_at": str(),
@@ -43,7 +43,7 @@ func workspaceConversationSchemaCatalog() (map[string]DomainSchema, map[string]a
 		"WorkspaceConversationAgentJobs":       object(map[string]any{"jobs": array(ref("WorkspaceConversationAgentJob"))}, "jobs"),
 		"WorkspaceConversationContinueRequest": request(map[string]any{"kind": enum("group", "channel"), "title": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "member_ids": map[string]any{"type": "array", "items": str(), "maxItems": 498}, "agent_id": str(), "client_id": map[string]any{"type": "string", "minLength": 1, "description": "Stable retry identity, at most128 UTF-8 bytes. New room has fresh history; channel is workspace-visible."}}, "kind", "title", "client_id"),
 		"WorkspaceConversationDirectRequest":   request(map[string]any{"user_id": str()}, "user_id"),
-		"WorkspaceConversationCreateRequest":   request(map[string]any{"title": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "kind": enum("channel", "group"), "member_ids": map[string]any{"type": "array", "items": str(), "maxItems": 500}}, "title", "kind"),
+		"WorkspaceConversationCreateRequest":   request(map[string]any{"title": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "kind": enum("channel", "group"), "member_ids": map[string]any{"type": "array", "items": str(), "maxItems": 500}, "visibility": map[string]any{"type": "string", "enum": []string{"public", "private"}, "description": "Channels only; default public. A private channel is read by its members only, who are added by the creator, and takes no agents. Fixed at creation."}}, "title", "kind"),
 		"WorkspaceConversationSendRequest":     request(map[string]any{"client_id": map[string]any{"type": "string", "minLength": 1, "description": "Retry identity, at most 128 UTF-8 bytes; reuse only with identical content and mentions."}, "content": map[string]any{"type": "string", "minLength": 1, "description": "Nonblank text, at most 32768 UTF-8 bytes."}, "mentioned_agent_ids": map[string]any{"type": "array", "items": str(), "maxItems": 10, "description": "Explicit channel agent mentions; agents must already be members. Private groups reject agent mentions."}}, "client_id", "content"),
 		// Missing last_read_sequence decodes to zero and is accepted by the handler.
 		"WorkspaceConversationReadRequest":           request(map[string]any{"last_read_sequence": integer()}),

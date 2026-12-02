@@ -9,6 +9,8 @@ import (
 
 // StoredAttachment is a chat attachment row that finished uploading.
 type StoredAttachment struct {
+	ID          string
+	Filename    string
 	RelPath     string
 	ContentType string
 	Size        int64
@@ -45,9 +47,9 @@ func (l *AttachmentLookup) StoredChatAttachments(ctx context.Context, workspaceI
 		}
 		var a StoredAttachment
 		var contentType sql.NullString
-		err := l.db.QueryRowContext(ctx, `SELECT COALESCE(content_type, ''), size_bytes FROM attachments
+		err := l.db.QueryRowContext(ctx, `SELECT id, filename, COALESCE(content_type, ''), size_bytes FROM attachments
 			WHERE chat_id = ? AND storage_key = ? AND state = 'stored' AND (? = '' OR workspace_id = ?)
-			LIMIT 1`, chatID, crewID+"/"+agentSlug+"/"+rel, workspaceID, workspaceID).Scan(&contentType, &a.Size)
+			LIMIT 1`, chatID, crewID+"/"+agentSlug+"/"+rel, workspaceID, workspaceID).Scan(&a.ID, &a.Filename, &contentType, &a.Size)
 		if err == sql.ErrNoRows {
 			continue
 		}

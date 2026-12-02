@@ -4,6 +4,7 @@ package orchestrator
 // All public function signatures are unchanged; this is a pure file move.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -629,6 +630,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	}
 
+	o.loadClaudeAttachmentBlocks(ctx, &req)
 	cmd := BuildCLICommand(req)
 
 	// Post-run secret cleanup (secret lifecycle hardening): every run rewrites
@@ -2371,7 +2373,7 @@ func (o *Orchestrator) buildExecCommand(ctx context.Context, req AgentRunRequest
 		}
 		cfg := provider.ExecConfig{ContainerID: req.ContainerID, Cmd: directRunCommand(req.RunID, cmd), Env: env, WorkingDir: workDir, User: "1001:1001"}
 		if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
-			cfg.Stdin = strings.NewReader(req.UserMessage)
+			cfg.Stdin = bytes.NewReader(promptStdin(req))
 		} else if tooLarge, _ := firstOversizedArg(cmd); tooLarge {
 			return provider.ExecConfig{}, ErrPrivateRunUnqualified
 		}
@@ -2383,7 +2385,7 @@ func (o *Orchestrator) buildExecCommand(ctx context.Context, req AgentRunRequest
 		}
 		cfg := provider.ExecConfig{ContainerID: req.ContainerID, Cmd: cmd, Env: env, WorkingDir: workDir, User: "1001:1001"}
 		if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
-			cfg.Stdin = strings.NewReader(req.UserMessage)
+			cfg.Stdin = bytes.NewReader(promptStdin(req))
 		} else if tooLarge, _ := firstOversizedArg(cmd); tooLarge {
 			return provider.ExecConfig{}, fmt.Errorf("agent argument exceeds execve limit")
 		}
@@ -2418,7 +2420,7 @@ func (o *Orchestrator) buildExecCommand(ctx context.Context, req AgentRunRequest
 	var execStdin io.Reader
 	if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
 		execCmd = directRunCommand(req.RunID, cmd)
-		execStdin = strings.NewReader(req.UserMessage)
+		execStdin = bytes.NewReader(promptStdin(req))
 		o.loggerForRun(req).Info("delivering oversized agent prompt via stdin (tmux bypassed)",
 			"agent_id", req.AgentID, "prompt_bytes", len(req.UserMessage))
 	} else {

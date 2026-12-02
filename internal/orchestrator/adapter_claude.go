@@ -59,7 +59,7 @@ func resolveMaxTurns(req AgentRunRequest) int {
 // claudePromptViaStdin is the shared predicate behind PromptViaStdin and the
 // arg-omission branch in BuildCommand so the two never disagree.
 func claudePromptViaStdin(req AgentRunRequest) bool {
-	return (req.mooringDocumentTools || req.nativeCraftTools) || len(req.UserMessage) > promptArgMaxBytes
+	return (req.mooringDocumentTools || req.nativeCraftTools) || len(req.UserMessage) > promptArgMaxBytes || len(req.claudeBlocks) > 0
 }
 
 // PromptViaStdin routes oversized prompts through stdin to dodge E2BIG. Normal
@@ -152,6 +152,10 @@ func (claudeCodeAdapter) BuildCommand(req AgentRunRequest) []string {
 	// it is omitted here and delivered over stdin by the orchestrator (see
 	// PromptViaStdin). `claude --print` reads the prompt from stdin when no
 	// positional prompt is given.
+	// Native attachments (B8) make the stdin a stream-json user message.
+	if len(req.claudeBlocks) > 0 {
+		cmd = append(cmd, "--input-format", "stream-json")
+	}
 	if !claudePromptViaStdin(req) {
 		cmd = append(cmd, "--", req.UserMessage)
 	}

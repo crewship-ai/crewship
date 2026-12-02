@@ -113,7 +113,7 @@ func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, e
 	rows, err := conn.QueryContext(ctx, `SELECT wm.user_id,u.email, COALESCE(cm.last_read_sequence,0),COALESCE(cm.muted,0)
  FROM workspace_members wm JOIN users u ON u.id=wm.user_id JOIN workspace_conversations c ON c.workspace_id=wm.workspace_id
  LEFT JOIN workspace_conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=wm.user_id
- WHERE c.id=? AND (c.kind='channel' OR cm.user_id IS NOT NULL)`, event.ConversationID)
+ WHERE c.id=? AND ((c.kind='channel' AND c.visibility='public') OR (cm.user_id IS NOT NULL AND (c.kind<>'channel' OR cm.is_member=1)))`, event.ConversationID)
 	if err != nil {
 		return nil, err
 	}

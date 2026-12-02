@@ -156,6 +156,47 @@ func TestChannelAudienceIncludesWorkspaceMembers(t *testing.T) {
 		t.Fatal("channel omitted workspace participant")
 	}
 }
+// N4: a private channel notifies its members only, and a removed member no
+// longer.
+func TestPrivateChannelAudienceIsMembersOnly(t *testing.T) {
+	db := testutil.MigratedSQLDB(t)
+	if _, err := db.Exec(`INSERT INTO workspaces(id,name,slug) VALUES('w','Workspace','workspace')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"one", "two", "three"} {
+		if _, err := db.Exec(`INSERT INTO users(id,email,full_name) VALUES(?,?,?)`, u, u+"@example.test", u); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES(?,'w',?,'MEMBER')`, "wm-"+u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := groupchat.New(db)
+	c, err := store.Create(context.Background(), "w", "one", groupchat.CreateInput{Title: "SECRET PROJECT", Kind: "channel", Visibility: "private", MemberIDs: []string{"two"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(t, store, c, "first")
+	if err := New(db, &fakeHub{}, nil).Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM inbox_items WHERE source_id LIKE ?`, "%_three"); n != 0 {
+		t.Fatalf("a non-member of the private channel was notified (%d)", n)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM inbox_items`); n != 1 {
+		t.Fatalf("private channel notified %d, want the one other member", n)
+	}
+	if err := store.RemoveMember(context.Background(), "w", "one", c.ID, "two"); err != nil {
+		t.Fatal(err)
+	}
+	send(t, store, c, "second")
+	if err := New(db, &fakeHub{}, nil).Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM inbox_items WHERE source_id LIKE ? AND CAST(json_extract(payload_json,'$.last_sequence') AS INTEGER) >= 2`, "%_two"); n != 0 {
+		t.Fatalf("a removed member was notified of a later message (%d)", n)
+	}
+}
 func TestFailedBroadcastRetainsOutboxAndRetryIsIdempotent(t *testing.T) {
 	db, store, c := fixture(t, "group")
 	send(t, store, c, "first")

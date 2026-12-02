@@ -15,7 +15,7 @@ Every server behaviour below that would change an old client's experience is gat
 |---|---|
 | `queue_if_busy` | B4 queueing instead of the busy refusal |
 | `defer_on_missing_credential` | B9 wait instead of starting a run that fails |
-| `native_attachments` | B8 `--image` / `--file` |
+| `native_attachments` | B8 `--image` / `--file` / Claude Code content blocks |
 | `stream_reasoning` | OpenCode `--thinking` |
 
 Without them a send behaves exactly as before. The v5 new-chat route (`POST /agents/{id}/chats/start`) sets all of them, and so do runs the server starts for a queued message, a credential wait or an ask_person answer, since those exist only because a v5 client opted in.
@@ -137,7 +137,7 @@ The verbs need the same access as subscribing to `session:<chatId>`. Without it 
 With `native_attachments: true` on the send: when a turn's text ends with the attachment block from `lib/attachment-message.ts`, and each path matches a stored upload of this chat (`attachments` table, state `stored`), the adapter also gets the file natively:
 - **Codex:** `--image /output/<agent>/<path>` for png, jpeg, gif and webp, up to 20 images.
 - **OpenCode:** `--file /output/<agent>/<path>` for files of 10 MiB or less, up to 100. OpenCode gets `--thinking` when the send carries `stream_reasoning: true`.
-- **Claude:** no change. It still reads the paths with its Read tool.
+- **Claude Code:** images (png, jpeg, gif, webp) and PDFs of up to 3.7 MB each, at most 20 and 4 MiB in total, go as image and document content blocks in one stream-json user message on stdin (`--input-format stream-json`). The run reads them from the agent's container as the agent's user. Other types, larger files, and any file that can't be read stay on the Read tool. A run with blocks takes the stdin path, so the web terminal can't attach to that run.
 
 The paths stay in the message text either way.
 
@@ -207,3 +207,59 @@ A pending **waitpoint** card carries the two optional fields below when all of t
 Record it with `recordAlwaysAllow(workspaceId, decision.always_allow)` (`lib/chat-v5-api.ts`). That calls `POST /api/v1/workspaces/{ws}/pipelines/{slug}/trust`. A 409 means the routine changed (`changed`) or the gate is already trusted (`exists`).
 
 Run approvals (`whole_run_approval`) and escalations have no standing-allow rule and never carry the fields.
+
+## V3 · agent card
+
+`GET /api/v1/agents/{agentId}/card` returns everything the agent card shows in one read. Any workspace member can read it, as with each of its parts; another workspace's agent returns 404. It carries no memory text, tool configuration or credential names. Client: `fetchAgentCard(agentId)` → `AgentCard`.
+
+| Field | Meaning |
+| --- | --- |
+| `adapter`, `provider`, `model` | the agent's runtime settings |
+| `runtime_version`, `runtime_version_at` | the CLI version the agent's last finished run reported, and when; `null` before any run reported one |
+| `tool_profile` | `MINIMAL` / `CODING` / `FULL`, or `null` |
+| `tools[]` | `{name, display_name, scope}`: the MCP servers this agent resolves to (workspace → crew → agent bindings) |
+| `memory` | `{state, count, last_updated_at}`: how many memory documents the agent has and when the newest changed. `state` is `available`, `empty` or `unavailable` |
+| `skills[]` | `{name, display_name, slug, enabled}` |
+
+## V15 · attachments on the saved message
+
+With `native_attachments: true`, the saved user message records each file it carries under `metadata.attachments`. A history reload gets them back:
+
+```json
+{"id":"att_…","filename":"screen.png","content_type":"image/png","size_bytes":1234,
+ "path":"attachments/<chat>/att_…/screen.png",
+ "preview_url":"/api/v1/agents/<agent>/chats/<chat>/attachments/att_…"}
+```
+
+Only files in the message's attachment block that are stored uploads of this chat are recorded. A classic send is saved without the field.
+
+`GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}` (the `preview_url`) serves the bytes:
+- **Who can read it:** it runs the same audience check as list and delete. A reader who can't see the chat, another chat, or an unknown id gets 404.
+- **How it's served:** PNG, JPEG, GIF, WebP and PDF are served inline. Everything else is served as `application/octet-stream`, as a download.
+- **Headers:** every response sets `nosniff`, a sandbox CSP, and `no-store`.
+
+## K5 · routine cost per run
+
+`GET /api/v1/workspaces/{ws}/pipelines/{slug}/cost-estimate` needs the create role, like the draft read. Client: `fetchRoutineCostEstimate(workspaceId, slug)` → `RoutineCostEstimate`. Take `workspace` and `draft` from the card's `editorUrl`.
+
+| `method` | How `estimate_usd` is computed |
+| --- | --- |
+| `recent_runs` | average `cost_usd` of the routine's last 5 completed runs (real and test runs) that recorded a cost |
+| `agent_history` | the routine has no such runs. Sum over its `agent_run` steps of each step agent's average CLI-reported cost (`total_cost_usd`) over its last 10 completed runs. Steps that call no model add nothing |
+| `no_model_steps` | no step calls a model, so `0` |
+| `unknown` | a step agent has no recorded run, or there is a `foreach` or `call_pipeline` step. `estimate_usd` is `null` and `unknown_steps` lists the step ids |
+
+The estimate is never a token guess. `basis` says in one sentence how it was computed, and `sample_runs` counts the runs it used.
+
+`estimate_usd` is a cost field. Owners and admins get it. Every other role gets the response without the key, so show nothing rather than "free". The amount is never placed in the `save_routine_draft` tool result, because that result is transcript text that cost redaction can't reach.
+
+## N4 · private channel / N3 · agents in groups
+
+`POST /api/v1/conversations` now takes `visibility` for channels: `public` (default) or `private`. Build the body with `privateChannelBody(title, memberIds)`. A private channel:
+- **Reads:** is listed, read, sent to and notified only for its members.
+- **Members:** the creator adds them (`POST …/participants`). A removed member loses access.
+- **Agents:** joining an agent returns `400`.
+
+Conversation objects carry `visibility` and `access_scope` (`workspace` only for a public channel). Visibility can't change after creation. `new-chat/room-send.ts` still creates "private channel" as a `group`. Switching it to `privateChannelBody` gives a real channel with the same no-agents rule.
+
+N3 (agents in a group or a private channel) is still refused. An agent's reply runs as an assignment whose task carries the conversation, and assignments are readable across the workspace. Allowing agents there would leak the room to every workspace member, until assignments get an audience of their own.

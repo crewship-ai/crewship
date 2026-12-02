@@ -143,9 +143,13 @@ type AgentRunRequest struct {
 	// against the chat's stored attachment rows by the caller. Their paths
 	// are already named in UserMessage (lib/attachment-message.ts); adapters
 	// whose CLI takes files natively also pass them as arguments (B8): Codex
-	// `--image` for images, OpenCode `--file` within its size limit. Claude
-	// Code keeps reading them through its Read tool.
+	// `--image` for images, OpenCode `--file` within its size limit, Claude
+	// Code image and PDF content blocks over stdin (claude_attachments.go).
+	// Whatever a CLI cannot take natively it reads through its own tools.
 	Attachments []RunAttachment
+	// claudeBlocks are the attachments read for Claude Code's stdin message
+	// (loadClaudeAttachmentBlocks); host-only, never from JSON.
+	claudeBlocks []claudeContentBlock
 	// StreamReasoning asks runtimes that stream reasoning only behind a flag
 	// (OpenCode --thinking) to do so. Off keeps the pre-v5 command line.
 	StreamReasoning bool

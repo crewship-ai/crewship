@@ -796,6 +796,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		userMsgMetadata.(map[string]any)["edit_of"] = editOf
 	}
+	// V15: the files this message carries, so a reload shows them again.
+	// Only with the Chat v5 opt-in; a classic send is saved as before.
+	if msgOpt.NativeAttachments {
+		if refs := b.messageAttachments(ctx, info, chatID, originalContent); len(refs) > 0 {
+			if userMsgMetadata == nil {
+				userMsgMetadata = map[string]any{}
+			}
+			userMsgMetadata.(map[string]any)["attachments"] = refs
+		}
+	}
 	// Reject a retained submission before container provisioning. A successful
 	// check grants nothing; the append rechecks live authority under its writer
 	// transaction, including races with another connection or revocation.

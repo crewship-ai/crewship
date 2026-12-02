@@ -10,6 +10,8 @@ export interface WorkspaceConversation {
   title: string
   created_by: string
   kind: "group" | "channel"
+  /** Channels: "private" = members only, no agents (N4). Absent from older servers. */
+  visibility?: "public" | "private"
   is_direct: boolean
   access_scope: "participants" | "workspace"
   last_sequence: number
