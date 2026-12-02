@@ -99,7 +99,16 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const [recipient, setRecipient] = useState<V5Recipient>(props.initialRecipient ?? "agent")
   const initial = roster.find((a) => a.id === props.initialAgentId || a.slug === props.initialAgentId)
   const [agentId, setAgentId] = useState<string | null>(initial?.id ?? roster[0]?.id ?? null)
-  useEffect(() => { if (!agentId && roster[0]) setAgentId(roster[0].id) }, [agentId, roster])
+  // The roster often arrives after the page opens. Until the person picks an
+  // agent, the one the URL names wins as soon as it is in the roster (and the
+  // viewer may chat with it); otherwise the first allowed agent, quietly.
+  const pickedAgent = useRef(false)
+  useEffect(() => {
+    if (pickedAgent.current) return
+    const named = roster.find((a) => a.id === props.initialAgentId || a.slug === props.initialAgentId)
+    const next = named?.id ?? (roster.some((a) => a.id === agentId) ? agentId : roster[0]?.id ?? null)
+    if (next !== agentId) setAgentId(next)
+  }, [roster, props.initialAgentId, agentId])
   const agent = roster.find((a) => a.id === agentId) ?? null
   const [personId, setPersonId] = useState<string>("")
   const [members, setMembers] = useState<string[]>([])
@@ -191,7 +200,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       <div className="flex flex-col gap-2">
         <Segmented ariaLabel="Recipient" value={recipient} onChange={changeRecipient} options={RECIPIENTS} fill />
 
-        {recipient === "agent" && <Picker label="Agent" placeholder={agent ? `${agent.name}${agent.crew?.name ? ` · ${agent.crew.name}` : ""}` : "Choose an agent"} options={roster.filter((a) => a.id !== agentId).map((a) => ({ id: a.id, name: a.crew?.name ? `${a.name} · ${a.crew.name}` : a.name }))} onPick={(id) => { setAgentId(id); firstSend.current.reset() }} />}
+        {recipient === "agent" && <Picker label="Agent" placeholder={agent ? `${agent.name}${agent.crew?.name ? ` · ${agent.crew.name}` : ""}` : "Choose an agent"} options={roster.filter((a) => a.id !== agentId).map((a) => ({ id: a.id, name: a.crew?.name ? `${a.name} · ${a.crew.name}` : a.name }))} onPick={(id) => { pickedAgent.current = true; setAgentId(id); firstSend.current.reset() }} />}
         {recipient === "agent" && roster.length === 0 && <p className="text-label text-muted-foreground">No agents you can chat with yet.</p>}
 
         {recipient === "person" && <Picker label="Person" placeholder={personId ? nameOf(personId) : "Choose a person"} options={people.filter((p) => p.id !== personId)} onPick={(id) => { setPersonId(id); roomSend.current.reset() }} />}

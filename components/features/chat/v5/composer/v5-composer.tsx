@@ -1,7 +1,13 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { Info } from "lucide-react"
+import type { RejectedFile } from "@/lib/chat-attachment-queue"
+import { AttachmentRefusalContext } from "../../composer/attachment-zone"
+import { V5ComposerHostContext, type V5ComposerHost } from "./composer-host"
+import { V5ComposerTools } from "./v5-composer-tools"
+import { V5AttachmentRefusals, type RefusedFile } from "./v5-attachment-refusals"
+import { useComposerModes } from "./v5-modes"
 
 /** What a second message during a run does today (C9): it is not sent, and the box says so. */
 export const BUSY_EXPLANATION = "is still answering. Your message stays here — send it when the reply finishes, or press Stop first."
@@ -17,21 +23,43 @@ export interface V5ComposerProps {
   children: React.ReactNode
   /** Above the box: the connection bar, the attachment-failed chips, a state block. */
   above?: React.ReactNode
+  /** The open conversation; a new one clears refused-file chips. */
+  sessionId?: string
+  /** Trusted chats with a side panel: "+" offers Artifacts and crew files (P13: restricted chats have none). */
+  panelAvailable?: boolean
+  /** Opens the chat commands (⌘/); "/" in an empty box does the same. */
+  onOpenCommands?: () => void
+  /** The footer row's right end, before the model (the New chat page's agent picker). */
+  trailing?: React.ReactNode
 }
 
+let refusalSeq = 0
+
 /**
- * The v5 composer chrome (PRD C1, C9, C10) around the existing ChatComposer:
- * it shares the reading column's centre and width, says plainly why a second
- * message is not sent during a run, and carries the footer
- * "<agent> is AI and can make mistakes" with the model on the right.
+ * The v5 composer (PRD C1–C10) around the existing ChatComposer. It shares the
+ * reading column's centre and width, says plainly why a second message is not
+ * sent during a run, and carries one footer row: the tools ("+", mode,
+ * dictation) on the left, "<agent> is AI and can make mistakes", the model on
+ * the right. On a phone the sentence gives way and the row keeps the tools and
+ * the model (screenshot 09).
  *
- * ChatComposer already refuses a send while the agent answers (it keeps the
- * text). Before, that refusal was silent; here Enter during a run with text
- * in the box shows one sentence until the run ends.
+ * The tools are drawn by ChatComposer through V5ComposerHostContext so they
+ * run inside its upload provider and can write into its text; they portal
+ * into the footer slot here. Files refused before upload come back through
+ * AttachmentRefusalContext and show as chips over the box, not as toasts.
  */
-export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above }: V5ComposerProps) {
+export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, sessionId, panelAvailable = false, onOpenCommands, trailing }: V5ComposerProps) {
   const [busyNote, setBusyNote] = useState(false)
   useEffect(() => { if (!isStreaming) setBusyNote(false) }, [isStreaming])
+  const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null)
+  const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null)
+  const [refused, setRefused] = useState<RefusedFile[]>([])
+  useEffect(() => { setRefused([]) }, [sessionId])
+  const modesEnabled = useComposerModes()
+
+  const onRefused = useCallback((rejected: RejectedFile[]) => {
+    setRefused((current) => [...current, ...rejected.map(({ file, reason }) => ({ id: `refused-${++refusalSeq}`, name: file.name || "File", reason }))])
+  }, [])
 
   const onKeyDownCapture = (e: React.KeyboardEvent) => {
     if (!isStreaming || queueing || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return
@@ -39,23 +67,44 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
     if (target instanceof HTMLTextAreaElement && target.value.trim()) setBusyNote(true)
   }
   const who = agentName?.trim() || "The agent"
+  const host = useMemo<V5ComposerHost>(() => ({
+    placeholder: isStreaming ? `Reply while ${who} works…` : `Reply to ${who}`,
+    renderTools: (api) => (
+      <V5ComposerTools api={api} config={{ agentName: who, footerSlot, statusSlot, panelAvailable, onOpenCommands, modesEnabled }} />
+    ),
+  }), [isStreaming, who, footerSlot, statusSlot, panelAvailable, onOpenCommands, modesEnabled])
+
   return (
     // ChatComposer centres itself at max-w-3xl (48rem, = --thread-max-width)
     // with p-3 md:px-6; the lines around it use the same inset so the box,
     // the footer and the reading column share one edge.
     <div data-testid="v5-composer" className="mx-auto flex w-full max-w-[var(--thread-max-width)] shrink-0 flex-col pb-[max(0.25rem,env(safe-area-inset-bottom))]">
       {above && <div className="flex flex-col gap-2 px-3 pt-2 md:px-6">{above}</div>}
+      {refused.length > 0 && (
+        <div className="px-3 pt-2 md:px-6">
+          <V5AttachmentRefusals refused={refused} onRemove={(id) => setRefused((current) => current.filter((f) => f.id !== id))} />
+        </div>
+      )}
       {busyNote && (
         <p role="status" data-testid="v5-busy-note" className="flex items-start gap-2 px-3 pt-2 text-label text-muted-foreground md:px-6">
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
           <span>{who} {BUSY_EXPLANATION}</span>
         </p>
       )}
-      <div onKeyDownCapture={onKeyDownCapture} className="min-w-0">{children}</div>
-      <p className="-mt-1.5 flex items-center justify-between gap-3 px-4 pb-1 text-micro text-muted-foreground md:px-7" data-testid="v5-composer-footer">
-        <span className="min-w-0 truncate">{who} is AI and can make mistakes</span>
-        {modelLabel && <span className="shrink-0">{modelLabel}</span>}
-      </p>
+      <div ref={setStatusSlot} data-testid="v5-composer-status" className="px-3 pt-2 empty:hidden md:px-6" />
+      <AttachmentRefusalContext.Provider value={onRefused}>
+        <V5ComposerHostContext.Provider value={host}>
+          <div onKeyDownCapture={onKeyDownCapture} className="min-w-0">{children}</div>
+        </V5ComposerHostContext.Provider>
+      </AttachmentRefusalContext.Provider>
+      <div className="-mt-1.5 flex min-h-8 items-center gap-2 px-3 pb-1 text-micro text-muted-foreground md:px-6" data-testid="v5-composer-footer">
+        <div ref={setFooterSlot} className="flex shrink-0 items-center empty:hidden" />
+        <span className="min-w-0 flex-1 truncate text-center max-sm:sr-only">{who} is AI and can make mistakes</span>
+        <span className="ml-auto flex shrink-0 items-center gap-2 pr-1 empty:hidden">
+          {trailing}
+          {modelLabel && <span>{modelLabel}</span>}
+        </span>
+      </div>
     </div>
   )
 }

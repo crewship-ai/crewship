@@ -1026,7 +1026,8 @@ function ChatClientBody() {
         layout={isPhone ? "phone" : "desktop"}
       />
     )
-    const newChatPage = v5NewChat && workspaceId ? (
+    // Wait for the roster: the page preselects the agent the URL names from it.
+    const newChatPage = v5NewChat && workspaceId && agents ? (
       <V5NewChatHost
         key={v5NewChat.agent ?? ""}
         workspaceId={workspaceId}

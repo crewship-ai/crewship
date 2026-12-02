@@ -1,8 +1,8 @@
 "use client"
 
 import { ARTIFACT_CREW_NOT_ALLOWED, ARTIFACT_CREW_NOT_ALLOWED_MESSAGE, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, SHEET_SEND_UNCONFIRMED_MESSAGE } from "@/lib/artifact-refusal"
-import { useCallback, useEffect, useId, useRef, useState } from "react"
-import { AlertTriangle, X } from "lucide-react"
+import { useCallback, useContext, useEffect, useId, useRef, useState } from "react"
+import { AlertTriangle, ArrowUp, Square, X } from "lucide-react"
 import { NewArtifactMenu } from "../artifact-context/new-artifact/new-artifact-menu"
 import { availableArtifactKinds } from "../artifact-context/new-artifact/new-artifact-kinds"
 import { isWorkbookName } from "../artifact-context/sheet/workbook-file"
@@ -39,6 +39,7 @@ import { AskFormSheet } from "../asks/ask-form-sheet"
 import { ASK_SUBMISSION_METADATA_KEY, type AskSubmissionEnvelope } from "../asks/ask-envelope"
 import { recordAskProvenance } from "../asks/ask-provenance"
 import { isAttachmentField, type AskForm, type RenderAskTemplate } from "../asks/types"
+import { V5ComposerHostContext } from "../v5/composer/composer-host"
 
 interface ChatComposerProps {
   agentId: string
@@ -184,6 +185,8 @@ export function ChatComposer({
   renderAskTemplate,
 }: ChatComposerProps) {
   const session = useSessionSafe()
+  // Chat v5 only: V5Composer supplies the "+" menu, dictation and the rest.
+  const v5Host = useContext(V5ComposerHostContext)
   const userId = session.data?.user?.id
   // Never adopt legacy session-only drafts: another person may have written
   // them in this browser. Anonymous/embedded composers keep text in memory.
@@ -540,7 +543,7 @@ export function ChatComposer({
     !!renderAskTemplate && !!askForm && askForm.fields.some(isAttachmentField)
 
   const chatStatus = isStreaming ? ("streaming" as const) : ("ready" as const)
-  const placeholder = agentName ? `Message ${agentName}...` : "Send a message..."
+  const placeholder = v5Host?.placeholder ?? (agentName ? `Message ${agentName}...` : "Send a message...")
   // An attachment is content: a photo with no caption is a message, and
   // leaving Send disabled for it is how one used to be silently dropped.
   //
@@ -620,7 +623,26 @@ export function ChatComposer({
     </span>
   ) : null
   const withdrawnNotice = projectWithdrawn ? <span role="status" className="text-xs text-muted-foreground">A workbook opens as a Sheet, so no artifact project is started.</span> : null
-  const creationControls = newArtifactKinds.length > 0 ? <>{newArtifactMenu}{pickedKindChip}{withdrawnNotice}</> : withdrawnNotice
+  const creationControls = newArtifactKinds.length > 0 ? <>{v5Host ? null : newArtifactMenu}{pickedKindChip}{withdrawnNotice}</> : withdrawnNotice
+  // v5: an arrow sends, a filled square stops (the spinner while stopping stays).
+  const v5SubmitIcon = !v5Host ? undefined : isStreaming
+    ? (stopping ? undefined : <Square aria-hidden className="size-3.5 fill-current" />)
+    : <ArrowUp aria-hidden className="size-4" />
+  const v5Tools = v5Host?.renderTools({
+    agentId,
+    sessionId,
+    input,
+    setInput: updateInput,
+    textareaRef: mentionTextareaRef,
+    disabled: isStreaming ? false : !canSend,
+    isStreaming,
+    artifactKinds: newArtifactKinds,
+    pickArtifactKind: (kind, prompt) => {
+      if (kind === "word") { setCreationSelection(creationScope); creationPacket.current = null }
+      if (kind === "project") { setCreationSelection(artifactScope); creationPacket.current = null }
+      updateInput(input.trim() ? `${prompt}\n\n${input}` : prompt)
+    },
+  })
 
   if (variant === "mobile") {
     // The mobile branch used to be a bare input: no attachments at all, so a
@@ -690,12 +712,13 @@ export function ChatComposer({
           />
           <PromptInputFooter className="justify-between p-2 gap-2">
             <div className="flex min-w-0 items-center gap-1">
-              <AttachmentButton agentId={agentId} sessionId={sessionId} />
+              {v5Host ? null : <AttachmentButton agentId={agentId} sessionId={sessionId} />}
               {creationControls}
             </div>
-            <PromptInputSubmit disabled={submitDisabled} {...submitBlockProps} status={chatStatus} stopping={stopping} onStop={stopGeneration} />
+            <PromptInputSubmit disabled={submitDisabled} {...submitBlockProps} status={chatStatus} stopping={stopping} onStop={stopGeneration}>{v5SubmitIcon}</PromptInputSubmit>
           </PromptInputFooter>
         </PromptInput>
+        {v5Tools}
       </AttachmentZone>
       {blockReason}
 {refusalAlert}
