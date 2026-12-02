@@ -31,12 +31,14 @@ func TestCredentialWaitPokeOnlyOnSuccess(t *testing.T) {
 
 func TestCredentialMutationRoute(t *testing.T) {
 	for pattern, want := range map[string]bool{
-		"/api/v1/crews/{crewId}/credentials":          true,
-		"/api/v1/credentials/{id}":                    true,
-		"/api/v1/provider-logins/{provider}/complete": true,
-		"/api/v1/oauth/{provider}/start":              true,
-		"/api/v1/chats/{chatId}/steer":                false,
-		"/api/v1/agents/{agentId}/skills":             false,
+		"/api/v1/crews/{crewId}/credentials":                  true,
+		"/api/v1/agents/{agentId}/credentials":                true,
+		"/api/v1/agents/{agentId}/credentials/{assignmentId}": true,
+		"/api/v1/credentials/{id}":                            true,
+		"/api/v1/provider-logins/{provider}/complete":         true,
+		"/api/v1/oauth/{provider}/start":                      true,
+		"/api/v1/chats/{chatId}/steer":                        false,
+		"/api/v1/agents/{agentId}/skills":                     false,
 	} {
 		if got := credentialMutationRoute(pattern); got != want {
 			t.Errorf("%s: %v, want %v", pattern, got, want)

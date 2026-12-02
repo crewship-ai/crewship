@@ -51,8 +51,8 @@ type chatTurn struct {
 // used only when the wait was recorded, so the automatic run really exists.
 const (
 	notRunCredentialCode        = "model_credential_missing"
-	credentialWaitAnsweredText  = "This agent can't run yet: its crew has no model credential. Your message is kept and will be answered after that."
-	credentialWaitResendText    = "This agent can't run yet: its crew has no model credential. Your message is kept. Send it again after the credential is added."
+	credentialWaitAnsweredText  = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that."
+	credentialWaitResendText    = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept. Send it again after the credential is added."
 	credentialWaitSweepInterval = 30 * time.Second
 	serverRunRegisterAttempts   = 40
 	serverRunRegisterBackoff    = 50 * time.Millisecond
