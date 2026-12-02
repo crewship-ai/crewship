@@ -59,7 +59,12 @@ export function ChatV5Layout({ list, conversation, onNewChat, description, compa
     <div data-testid="chat-v5-layout" data-step={compact ? step : undefined} className="flex h-full min-h-0 flex-col overflow-hidden bg-card">
       <SubBar
         icon={MessageSquare}
-        title={phoneThread ? threadTitle || "Chat" : "Chat"}
+        title="Chat"
+        // Phone: the open thread is the section, drawn once in the top bar
+        // after the back control; a title that differs from the area would
+        // also draw a second row with the same name under the bar.
+        section={phoneThread && threadTitle ? threadTitle : undefined}
+        sectionText={phoneThread && threadTitle ? threadTitle : undefined}
         description={description}
         ariaLabel="Chat"
         leading={phoneThread ? <SubBarBack label="Back to conversations" onClick={() => onStepChange("list")} /> : undefined}

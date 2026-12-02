@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 vi.mock("@/components/layout/sub-bar", () => ({
-  SubBar: ({ title, actions, leading }: { title: string; actions?: React.ReactNode; leading?: React.ReactNode }) => <div data-testid="sub-bar">{leading}<span data-testid="sub-bar-title">{title}</span>{actions}</div>,
+  SubBar: ({ title, section, actions, leading }: { title: string; section?: React.ReactNode; actions?: React.ReactNode; leading?: React.ReactNode }) => <div data-testid="sub-bar" data-title={title}>{leading}<span data-testid="sub-bar-title">{section ?? title}</span>{actions}</div>,
   SubBarBack: ({ label, onClick }: { label: string; onClick: () => void }) => <button type="button" aria-label={label} onClick={onClick} />,
 }))
 
@@ -50,6 +50,9 @@ describe("ChatV5Layout", () => {
     expect(screen.getAllByRole("button", { name: "Back to conversations" })).toHaveLength(1)
     expect(screen.getByRole("button", { name: "Back to conversations" }).closest("[data-testid=sub-bar]")).not.toBeNull()
     expect(screen.getByTestId("sub-bar-title")).toHaveTextContent("Scout")
+    // The agent is the bar's section under the area title "Chat": a title that
+    // differs from the area would make SubBar draw a second row with the name.
+    expect(screen.getByTestId("sub-bar")).toHaveAttribute("data-title", "Chat")
     // New chat is an icon with a name, not a labelled button that clips at the edge.
     expect(screen.getByTestId("v5-new-chat")).toHaveAccessibleName("New chat")
     expect(screen.getByTestId("v5-new-chat")).not.toHaveTextContent("New chat")

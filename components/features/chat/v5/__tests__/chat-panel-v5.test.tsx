@@ -167,6 +167,21 @@ describe("ChatPanel design", () => {
     expect(screen.getByTestId("v5-session-title").closest("h1")!.className).toMatch(/\bbasis-0\b/)
   })
 
+  it("design=v5 tells the list when this chat's run starts and ends, never false first", async () => {
+    const onSessionRunning = vi.fn()
+    const view = render(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" onSessionRunning={onSessionRunning} /></QueryClientProvider>)
+    await screen.findByTestId("v5-thread-header")
+    expect(onSessionRunning).not.toHaveBeenCalled()
+    chat.turns = [{ id: "u1", originalMessageId: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
+    chat.runState = { status: "running" }
+    view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" onSessionRunning={onSessionRunning} /></QueryClientProvider>)
+    await waitFor(() => expect(onSessionRunning).toHaveBeenLastCalledWith("chat1", true))
+    chat.runState = { status: "completed" }
+    view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" onSessionRunning={onSessionRunning} /></QueryClientProvider>)
+    await waitFor(() => expect(onSessionRunning).toHaveBeenLastCalledWith("chat1", false))
+    expect(onSessionRunning).toHaveBeenCalledTimes(2)
+  })
+
   it("design=v5 after a reload into a running turn: working row and Stop until the run ends", async () => {
     chat.turns = [{ id: "u1", originalMessageId: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
     chat.runState = { status: "running" }
