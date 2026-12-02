@@ -99,6 +99,13 @@ func (codexAdapter) BuildCommand(req AgentRunRequest) []string {
 		prompt = "[SYSTEM]\n" + sys + "\n\n[USER]\n" + req.UserMessage
 	}
 
+	// B8: images the person attached to this turn go in natively. Codex
+	// `exec -i/--image` accepts only images; other files stay named in the
+	// message for the agent to open.
+	for _, path := range codexImageArgs(req.Attachments) {
+		cmd = append(cmd, "--image", path)
+	}
+
 	// `--` separator stops Codex from re-parsing user message tokens that
 	// happen to start with `-` (e.g. "--help") as flags. Without this a
 	// user prompt of "describe --force option" would crash with "unknown
