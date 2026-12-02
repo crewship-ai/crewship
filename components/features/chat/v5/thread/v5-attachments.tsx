@@ -1,6 +1,7 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
+import { apiFetch } from "@/lib/api-fetch"
 import { FileSpreadsheet, FileText, Image as ImageIcon, Lock } from "lucide-react"
 import { isSheetFileName } from "../../artifact-context/sheet/sheet-icon"
 import { cn } from "@/lib/utils"
@@ -13,19 +14,76 @@ export interface V5Attachment {
   size?: number
   /** An object or data URL the browser already holds, for an image preview. */
   previewUrl?: string
+  /** The saved message's record (V15): its MIME type, and the permission-checked preview route for an image. */
+  contentType?: string
+  previewSrc?: string
+}
+
+/**
+ * The bytes behind a saved attachment's preview route, as an object URL. The
+ * route needs the session (cookie or bearer), so it is read through apiFetch,
+ * never put in an <img> as is; only an image answer becomes a preview.
+ */
+export function useAttachmentPreview(src: string | undefined): string | undefined {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    if (!src) return
+    let objectUrl: string | undefined
+    const abort = new AbortController()
+    void (async () => {
+      try {
+        const response = await apiFetch(src, { signal: abort.signal })
+        if (!response.ok) return
+        const blob = await response.blob()
+        if (abort.signal.aborted || !/^image\/(png|jpeg|gif|webp)$/.test(blob.type)) return
+        objectUrl = URL.createObjectURL(blob)
+        setUrl(objectUrl)
+      } catch {
+        // No preview: the tile with name, type and size stays.
+      }
+    })()
+    return () => {
+      abort.abort()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      setUrl(undefined)
+    }
+  }, [src])
+  return url
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|heic|avif)$/i
 
 /** "XLSX", "PDF", "PNG": the type a person reads, from the name. */
-export function attachmentType(name: string): string {
+export function attachmentType(name: string, contentType?: string): string {
   const ext = name.includes(".") ? name.split(".").pop() ?? "" : ""
-  return ext ? ext.slice(0, 5).toUpperCase() : "File"
+  if (ext) return ext.slice(0, 5).toUpperCase()
+  const sub = contentType?.split("/")[1]?.split(/[;+]/)[0]
+  return sub && sub !== "octet-stream" ? sub.slice(0, 5).toUpperCase() : "File"
 }
 
 export function formatBytes(n: number): string {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`
   return `${Math.max(1, Math.round(n / 1e3))} KB`
+}
+
+/** One file's tile: a preview when there is one, else name, type and size. */
+function Tile({ file }: { file: V5Attachment }) {
+  const fetched = useAttachmentPreview(!file.previewUrl && file.previewSrc && file.contentType?.startsWith("image/") ? file.previewSrc : undefined)
+  const preview = file.previewUrl ?? fetched
+  const image = IMAGE.test(file.name) || !!file.contentType?.startsWith("image/")
+  const type = attachmentType(file.name, file.contentType)
+  const meta = [type, file.size !== undefined ? formatBytes(file.size) : ""].filter(Boolean).join(" · ")
+  const Icon = image ? ImageIcon : isSheetFileName(file.name) ? FileSpreadsheet : FileText
+  if (image && preview) return <span className="block overflow-hidden rounded-[var(--bubble-radius)] border"><img src={preview} alt={file.name} data-testid="v5-attachment-preview" className="block max-h-48 max-w-64 object-cover" /></span>
+  return (
+    <span className="flex h-28 w-30 flex-col justify-between gap-3 rounded-xl border bg-background p-3 text-left">
+      <span className="line-clamp-2 break-all text-label font-medium text-foreground">{file.name}</span>
+      <span className="inline-flex items-center gap-1.5 text-micro text-muted-foreground">
+        <Icon className={cn("size-3.5 shrink-0", isSheetFileName(file.name) && "text-sheet")} aria-hidden="true" />
+        <span className="rounded border px-1 font-medium">{meta}</span>
+      </span>
+    </span>
+  )
 }
 
 /** Why a file does not open here, said once and plainly (V15, P13). */
@@ -57,27 +115,13 @@ export function V5Attachments({ files, executionProfile, onOpenAttachment }: V5A
     <div className="flex flex-col items-end gap-1.5" data-testid="v5-attachments">
       <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-2">
         {files.map((file) => {
-          const image = IMAGE.test(file.name)
-          const type = attachmentType(file.name)
-          const meta = [type, file.size !== undefined ? formatBytes(file.size) : ""].filter(Boolean).join(" · ")
-          const Icon = image ? ImageIcon : isSheetFileName(file.name) ? FileSpreadsheet : FileText
-          const body = image && file.previewUrl ? (
-            <img src={file.previewUrl} alt={file.name} className="block max-h-48 max-w-64 rounded-[var(--bubble-radius)] object-cover" />
-          ) : (
-            <span className="flex h-full w-full flex-col justify-between gap-3 text-left">
-              <span className="line-clamp-2 break-all text-label font-medium text-foreground">{file.name}</span>
-              <span className="inline-flex items-center gap-1.5 text-micro text-muted-foreground">
-                <Icon className={cn("size-3.5 shrink-0", isSheetFileName(file.name) && "text-sheet")} aria-hidden="true" />
-                <span className="rounded border px-1 font-medium">{meta}</span>
-              </span>
-            </span>
-          )
-          const frame = image && file.previewUrl ? "overflow-hidden rounded-[var(--bubble-radius)] border" : "h-28 w-30 rounded-xl border bg-background p-3"
+          const body = <Tile file={file} />
+          const frame = "block rounded-xl"
           return (
             <li key={file.path} title={file.path}>
               {opens ? (
                 <button type="button" onClick={() => onOpenAttachment(file.path)} aria-label={`Open ${file.name}`}
-                  className={cn(frame, "transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50")}>
+                  className={cn(frame, "transition-colors [&:hover>span]:border-line-strong focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50")}>
                   {body}
                 </button>
               ) : restricted ? (

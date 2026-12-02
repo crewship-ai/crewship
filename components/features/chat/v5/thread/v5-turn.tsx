@@ -7,6 +7,7 @@ import { MessageResponse } from "@/components/ai-elements/message"
 import { useSmoothText } from "@/hooks/use-smooth-text"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
+import { parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
 import { cn } from "@/lib/utils"
 import { groupTurnParts } from "../../turn-grouping"
@@ -140,7 +141,7 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
         </span>
       )}
       <V5Attachments
-        files={files.map((f) => ({ ...f, ...attachmentDetails?.(f.path) }))}
+        files={savedAttachments(files, parseMessageAttachments(turn.metadata)).map((f) => ({ ...f, ...attachmentDetails?.(f.path) }))}
         executionProfile={executionProfile}
         onOpenAttachment={onOpenAttachment}
       />
@@ -158,6 +159,28 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
       <MessageSheets workspaceId={workspaceId} chatId={chatId} messageId={turn.originalMessageId} sentRefs={turn.metadata?.artifact_refs} />
     </div>
   )
+}
+
+/**
+ * The message's files (V15): those its attachment block names, with what the
+ * saved message recorded about each (size, type, preview route), so a reload
+ * shows the same tiles as the send did. A recorded file the block does not
+ * name (the text was edited) still shows.
+ */
+function savedAttachments(files: { path: string; name: string }[], saved: MessageAttachment[]): V5Attachment[] {
+  const byPath = new Map(saved.map((a) => [a.path, a]))
+  const tile = (a: MessageAttachment): Partial<V5Attachment> => ({
+    ...(a.size_bytes > 0 ? { size: a.size_bytes } : {}),
+    ...(a.content_type ? { contentType: a.content_type } : {}),
+    previewSrc: a.preview_url,
+  })
+  const named = files.map((f) => {
+    const a = byPath.get(f.path)
+    return a ? { ...f, ...tile(a) } : f
+  })
+  const listed = new Set(files.map((f) => f.path))
+  const extra = saved.filter((a) => a.path && !listed.has(a.path)).map((a) => ({ path: a.path, name: a.filename || a.path.split("/").at(-1) || "File", ...tile(a) }))
+  return [...named, ...extra]
 }
 
 function ErrorLine({ part }: { part: TurnPart }) {
