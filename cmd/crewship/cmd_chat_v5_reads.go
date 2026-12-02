@@ -184,9 +184,25 @@ Examples:
 		if closeErr != nil {
 			return closeErr
 		}
-		cli.PrintSuccess(fmt.Sprintf("Saved %s (%d bytes).", out, n))
-		return nil
+		saved := chatAttachmentSaved{
+			AttachmentID: attachmentID,
+			Path:         out,
+			Bytes:        n,
+			ContentType:  resp.Header.Get("Content-Type"),
+		}
+		return resolvedFormatter(cmd).AutoHuman(saved, func() {
+			cli.PrintSuccess(fmt.Sprintf("Saved %s (%d bytes).", out, n))
+		})
 	},
+}
+
+// chatAttachmentSaved is the machine form of a download written to a file;
+// `--out -` streams the raw bytes instead and prints nothing else.
+type chatAttachmentSaved struct {
+	AttachmentID string `json:"attachment_id" yaml:"attachment_id"`
+	Path         string `json:"path" yaml:"path"`
+	Bytes        int64  `json:"bytes" yaml:"bytes"`
+	ContentType  string `json:"content_type,omitempty" yaml:"content_type,omitempty"`
 }
 
 // attachmentFileName is the server's file name, reduced to a base name so a

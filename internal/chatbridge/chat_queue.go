@@ -713,11 +713,17 @@ func (b *Bridge) messageAttachments(ctx context.Context, info *ChatInfo, chatID,
 		b.logger.Warn("cannot record message attachments", "chat_id", chatID, "error", err)
 		return nil
 	}
+	// The download route is workspace-scoped like every agent chat route, and
+	// an <img src> cannot send X-Workspace-ID, so the URL carries the query.
+	query := ""
+	if info.WorkspaceID != "" {
+		query = "?workspace_id=" + url.QueryEscape(info.WorkspaceID)
+	}
 	out := make([]MessageAttachment, 0, len(stored))
 	for _, a := range stored {
 		out = append(out, MessageAttachment{
 			ID: a.ID, Filename: a.Filename, ContentType: a.ContentType, SizeBytes: a.Size, Path: a.RelPath,
-			PreviewURL: "/api/v1/agents/" + url.PathEscape(info.AgentID) + "/chats/" + url.PathEscape(chatID) + "/attachments/" + url.PathEscape(a.ID),
+			PreviewURL: "/api/v1/agents/" + url.PathEscape(info.AgentID) + "/chats/" + url.PathEscape(chatID) + "/attachments/" + url.PathEscape(a.ID) + query,
 		})
 	}
 	return out
