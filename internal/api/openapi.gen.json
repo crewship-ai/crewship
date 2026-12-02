@@ -59707,6 +59707,14 @@
             }
           },
           {
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",

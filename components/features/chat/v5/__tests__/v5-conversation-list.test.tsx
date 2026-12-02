@@ -144,6 +144,41 @@ describe("V5ConversationList · focused agent (L2–L5)", () => {
   })
 })
 
+describe("V5ConversationList · server states (L3, ?states=1)", () => {
+  it("subtitles from the server's per-session states without a host prop", () => {
+    const fromServer: Record<string, ChatTreeThread[]> = {
+      "a-atlas": [
+        t("s-run", "Quarterly numbers", "2026-12-02T17:50:00", { running: true }),
+        t("s-ask", "Vendor contract", "2026-12-02T09:00:00", { running: false, pending_ask: true }),
+        t("s-approve", "Refund request", "2026-12-01T12:00:00", { running: false, pending_approval: true, pending_ask: true }),
+        t("s-int", "Migration plan", "2026-11-30T10:00:00", { running: false, interrupted_at: "2026-11-30T10:05:00" }),
+        t("s-plain", "Old notes", "2026-11-12T06:00:00", { running: false }),
+      ],
+    }
+    renderList({ agents: [{ ...atlas, status: "IDLE" } as ChatTreeAgent], threadsByAgent: fromServer })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getAllByTestId("session-subtitle").map((el) => el.textContent)).toEqual(["Working…", "Asks you a question", "Waiting for your approval", "Interrupted · Mon", "Nov 12"])
+  })
+
+  it("trusts the server's running over the agent's status", () => {
+    const fromServer: Record<string, ChatTreeThread[]> = {
+      "a-atlas": [
+        t("s-new", "Newest", "2026-12-02T17:50:00", { running: false }),
+        t("s-older", "Older but working", "2026-12-02T10:00:00", { running: true }),
+      ],
+    }
+    renderList({ threadsByAgent: fromServer })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getAllByTestId("session-subtitle").map((el) => el.textContent)).toEqual(["Today", "Working…"])
+  })
+
+  it("lets a host prop override the server", () => {
+    renderList({ threadsByAgent: { "a-atlas": [t("s-x", "Thing", "2026-12-02T09:00:00", { running: false, pending_ask: true })] }, threadStates: { "s-x": { kind: "approval" } } })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getByTestId("session-subtitle")).toHaveTextContent("Waiting for your approval")
+  })
+})
+
 describe("V5ConversationList · fold and phone (L7)", () => {
   it("collapses to a rail with an expand button", () => {
     const onToggleCollapse = vi.fn()
