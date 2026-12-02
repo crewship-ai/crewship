@@ -549,6 +549,28 @@ export function parseMessageAttachments(metadata: Record<string, unknown> | unde
   return out
 }
 
+// ---- K5 · routine cost per run (GET .../pipelines/{slug}/cost-estimate) ----
+
+export type RoutineCostMethod = "recent_runs" | "agent_history" | "no_model_steps" | "unknown" | (string & {})
+
+export interface RoutineCostEstimate {
+  /** USD per run. null = unknown; absent = the viewer may not see costs. */
+  estimate_usd?: number | null
+  method: RoutineCostMethod
+  sample_runs: number
+  /** One sentence on how the estimate was computed. */
+  basis: string
+  unknown_steps?: string[]
+}
+
+export async function fetchRoutineCostEstimate(workspaceId: string, slug: string): Promise<RoutineCostEstimate> {
+  const ws = requireApiPathSegment(workspaceId)
+  const s = requireApiPathSegment(slug)
+  const response = await apiFetch(`/api/v1/workspaces/${ws}/pipelines/${s}/cost-estimate`)
+  if (!response.ok) throw new Error(`routine cost estimate: ${response.status}`)
+  return await response.json() as RoutineCostEstimate
+}
+
 // ============================================================================
 // end BACKEND-2
 // ============================================================================

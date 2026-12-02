@@ -237,3 +237,18 @@ Only files in the message's attachment block that are stored uploads of this cha
 - **Who can read it:** it runs the same audience check as list and delete. A reader who can't see the chat, another chat, or an unknown id gets 404.
 - **How it's served:** PNG, JPEG, GIF, WebP and PDF are served inline. Everything else is served as `application/octet-stream`, as a download.
 - **Headers:** every response sets `nosniff`, a sandbox CSP, and `no-store`.
+
+## K5 · routine cost per run
+
+`GET /api/v1/workspaces/{ws}/pipelines/{slug}/cost-estimate` needs the create role, like the draft read. Client: `fetchRoutineCostEstimate(workspaceId, slug)` → `RoutineCostEstimate`. Take `workspace` and `draft` from the card's `editorUrl`.
+
+| `method` | How `estimate_usd` is computed |
+| --- | --- |
+| `recent_runs` | average `cost_usd` of the routine's last 5 completed runs (real and test runs) that recorded a cost |
+| `agent_history` | the routine has no such runs. Sum over its `agent_run` steps of each step agent's average CLI-reported cost (`total_cost_usd`) over its last 10 completed runs. Steps that call no model add nothing |
+| `no_model_steps` | no step calls a model, so `0` |
+| `unknown` | a step agent has no recorded run, or there is a `foreach` or `call_pipeline` step. `estimate_usd` is `null` and `unknown_steps` lists the step ids |
+
+The estimate is never a token guess. `basis` says in one sentence how it was computed, and `sample_runs` counts the runs it used.
+
+`estimate_usd` is a cost field. Owners and admins get it. Every other role gets the response without the key, so show nothing rather than "free". The amount is never placed in the `save_routine_draft` tool result, because that result is transcript text that cost redaction can't reach.
