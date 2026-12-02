@@ -69,6 +69,9 @@ export class FakeChat {
   /** Bodies of POST …/answer-again and …/edit-last. */
   readonly answerAgainPosts: Record<string, unknown>[] = []
   readonly editLastPosts: Record<string, unknown>[] = []
+  /** Files recorded on seeded messages, and the preview reads the page made. */
+  private attachments: { id: string; content_type: string }[] = []
+  readonly previewReads: string[] = []
   /** Resume frames answered (each sends the run state at the revision of that moment). */
   resumes = 0
   /** POST /api/v1/chats/start calls (new chat page). */
@@ -92,6 +95,28 @@ export class FakeChat {
   exchange(question: string, answer: string): this {
     const run = this.nextId("run")
     this.push({ id: this.nextId("u"), role: "user", content: question, ts: at(), author_user_id: this.scope.humanId })
+    this.push({ id: this.nextId("a"), role: "assistant", content: answer, ts: at(), run_id: run })
+    this.lastStatus = "completed"
+    return this
+  }
+
+  /**
+   * Seed a finished exchange whose question carried files (V15): the text ends
+   * with the attachment block and the saved row records each file under
+   * metadata.attachments, the way a native-attachments send is saved.
+   */
+  exchangeWithFiles(question: string, files: { name: string; type: string; size: number }[], answer: string): this {
+    const run = this.nextId("run")
+    const records = files.map((file, i) => {
+      const id = `att_${this.seq + i + 1}`
+      return { id, filename: file.name, content_type: file.type, size_bytes: file.size, path: `attachments/${this.chatId}/${id}/${file.name}`, preview_url: `/api/v1/agents/${this.scope.agent.id}/chats/${this.chatId}/attachments/${id}` }
+    })
+    const lead = records.length === 1
+      ? "I've attached a file to this message. The path is relative to your working directory:"
+      : `I've attached ${records.length} files to this message. The paths are relative to your working directory:`
+    const content = `${question}\n\n${lead}\n\n${records.map(r => `- ${r.path}`).join("\n")}`
+    this.attachments.push(...records)
+    this.push({ id: this.nextId("u"), role: "user", content, ts: at(), author_user_id: this.scope.humanId, metadata: { attachments: records } })
     this.push({ id: this.nextId("a"), role: "assistant", content: answer, ts: at(), run_id: run })
     this.lastStatus = "completed"
     return this
@@ -205,6 +230,13 @@ export class FakeChat {
       const refusal = this.rerunRefusal(body, edit)
       if (refusal) return json(409, { error: refusal, reason: refusal, revision: this.revision })
       return json(202, this.acceptRerun(body, edit))
+    }
+    const attachment = path.startsWith(`${agentChat}/attachments/`) ? this.attachments.find(a => path === `${agentChat}/attachments/${a.id}`) : undefined
+    if (attachment && method === "GET") {
+      this.previewReads.push(attachment.id)
+      // A 1×1 PNG for images; other types are not previewed by the page.
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")
+      return route.fulfill({ status: 200, contentType: attachment.content_type, body: attachment.content_type === "image/png" ? png : Buffer.from("%PDF-1.4\n") })
     }
     // Anything else about the fixture chat is not part of these scenarios.
     if (path.startsWith(`${chat}/`) || path === chat || path.startsWith(`${agentChat}/`)) {

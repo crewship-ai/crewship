@@ -227,6 +227,29 @@ test.describe("Chat v5 browser contract", () => {
     await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
   })
 
+  test("V15: a message's files come back after a reload with size, type and an authorised image preview", async ({ page }) => {
+    const chat = new FakeChat(scope).exchangeWithFiles("Check these", [
+      { name: "screen.png", type: "image/png", size: 1_234 },
+      { name: "Loan book.pdf", type: "application/pdf", size: 2_400_000 },
+    ], "Both received.")
+    await openChat(page, chat)
+    await expect(replies(page, "Both received.")).toHaveCount(1, { timeout: 20_000 })
+    await page.reload()
+    await expect(replies(page, "Both received.")).toHaveCount(1, { timeout: 20_000 })
+
+    const files = questions(page, "Check these").getByRole("list", { name: "Attached files" })
+    await expect(files.getByText("Loan book.pdf")).toBeVisible()
+    await expect(files.getByText("PDF · 2.4 MB")).toBeVisible()
+    const preview = files.getByTestId("v5-attachment-preview")
+    await expect(preview).toBeVisible({ timeout: 20_000 })
+    await expect(preview).toHaveAttribute("alt", "screen.png")
+    // Read through the session-carrying fetch into an object URL, never the raw API path in <img>.
+    expect(await preview.getAttribute("src")).toMatch(/^blob:/)
+    await expect(thread(page).locator('img[src^="/api/"]')).toHaveCount(0)
+    expect(chat.previewReads).toContain("att_1")
+    expect(chat.previewReads).not.toContain("att_2")
+  })
+
   test("queue: a send during a run waits, starts after the run, and Stop pauses the rest", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
