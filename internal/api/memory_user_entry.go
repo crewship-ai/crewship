@@ -26,12 +26,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/scrubber"
-	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 const (
@@ -225,15 +223,12 @@ func (h *MemoryMutationHandler) AddUserEntry(w http.ResponseWriter, r *http.Requ
 	if !res.Idempotent {
 		// The entry is written; a missing audit row must not turn that into an
 		// error the client would retry. The ledger row carries actor and source.
-		meta, _ := json.Marshal(map[string]any{
+		// A memory entry changes no access, so it takes the best-effort audit
+		// writer (audit_logs_writer_guard_test.go), not the chained journal.
+		WriteAuditLog(r.Context(), h.db, nil, "memory.entry_added", "agent", target.agentID, user.ID, wsID, map[string]interface{}{
 			"scope": scope, "file": file, "mutation_id": res.MutationID, "revision": res.Revision,
 			"characters": utf8.RuneCountInString(entry), "source": memoryEntrySource,
 		})
-		if _, aerr := h.db.ExecContext(r.Context(),
-			`INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-			generateCUID(), wsID, user.ID, auditActionMemoryEntryAdded, "agent", target.agentID, string(meta), tsformat.Format(time.Now().UTC())); aerr != nil {
-			h.logger.Warn("memory entry audit insert failed", "workspace_id", wsID, "agent_id", target.agentID, "error", aerr)
-		}
 	}
 
 	writeJSON(w, http.StatusCreated, MemoryEntryResponse{

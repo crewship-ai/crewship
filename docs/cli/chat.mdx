@@ -46,7 +46,11 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat export <chat-id>` | Write the transcript as Markdown — the chat's Export dialog. `-o file.md` writes it atomically. |
 | `chat retry <chat-id>` | Resend the last message for a fresh answer — Regenerate. Alias: `regenerate`. |
 | `chat edit <chat-id> -m <text>` | Send a corrected version of your message and stream the answer — Edit and resend. |
-| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. `--wait` stays connected until the run confirms. |
+| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. |
+| `chat answer-again <chat-id>` | Answer the last message again; the earlier answer stays as a version (Chat v5 Answer again). |
+| `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
+| `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
+| `chat start <agent-slug-or-id> --text <text>` | Create a chat, attach files and send the first message as one idempotent step (the New chat page's Send). |
 | `chat steer <chat-id>` | Queue a mid-turn steering message for a chat (applied on the next turn if a run is in flight). |
 | `chat stream <chat-id>` | Watch the session's agent run live over HTTP — no WebSocket client needed. See [Watching agent runs](/guides/watching-agent-runs). |
 | `chat participants list <chat-id>` | List the humans in a group chat (columns `USER ID` / `EMAIL` / `NAME` / `ROLE`). Prints `No participants (private chat).` when empty. Alias: `members`. |
@@ -280,12 +284,96 @@ crewship chat retry c_abc123
 crewship chat edit c_abc123 -m "use the staging database, not prod"
 ```
 
+### `chat answer-again <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
+| `--idempotency-key <key>` | new per call | Repeat an earlier attempt without running it twice. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again`. Unlike
+`chat retry`, which sends a new turn, the server replaces the last answer and
+keeps it readable as an earlier version (`GET …/messages?versions=1`). Files
+or actions from the earlier answer stay as they are. The command reads the
+chat's `revision` first and sends it as `expected_revision`: a chat that
+changed in between answers `409 conversation_changed` and nothing is rerun.
+Other refusals are `409` too, with `reason` `not_last_turn`, `run_active`,
+`unsupported_turn` or `unsupported_chat`. The new answer streams to the chat;
+follow it with `crewship chat stream <chat-id>`.
+
+| Outcome | Exit | `--format json` |
+| --- | --- | --- |
+| Accepted | `0` | `{"status":"accepted","kind":"answer_again","run_id":…,"superseded_message_ids":[…],"revision":…}` |
+| Refused | `1` | error envelope with the reason |
+
+### `chat edit-last <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-t`, `--text <text>` | (required) | The replacement text. |
+| `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
+| `--idempotency-key <key>` | new per call | Repeat an earlier attempt without running it twice. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last` for your last
+message. The old message and its answer stay readable as an earlier version.
+A Page the message was sent with is attached again and resolved fresh; a
+message with Sheet references cannot be edited (send a new message instead).
+Refusals and output are those of `chat answer-again`, with `kind` `edit_last`.
+
+```bash
+crewship chat answer-again c_abc123
+crewship chat edit-last c_abc123 --text "use the staging database"
+```
+
+### `chat context <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
+
+Prints the chat's newest context report — the history response's `context`:
+the estimated prompt size against the model's window, and how many older
+messages the agent read in full, as a summary or not at all — and, when one
+was kept, the summary itself from
+`GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary`. A summary
+withheld by strict content privacy is reported as not available. With
+`--format json` it prints `{"chat_id":…,"context":{…},"summary":{…}}`.
+
+```bash
+crewship chat context c_abc123
+```
+
+### `chat start <agent-slug-or-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-t`, `--text <text>` | — | The first message. Without it the chat is only prepared. |
+| `--file <path>` | — | Attach a file (repeatable; 25 MB per start). |
+| `--request-id <id>` | new per call | Retry an earlier start: the same id returns the same chat. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/start` (JSON, or multipart with
+files): the chat is created, the files attached and the first message sent as
+one step. The request id is printed on stderr; a retry with it returns the
+same chat (`replayed: true`) instead of creating another. Restricted members
+get `403 restricted_member` and start chats with `crewship run`. With
+`--format json` it prints the start result (`chat_id`, `state`,
+`message_id`, `attachments`).
+
+```bash
+crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
+```
+
 ### `chat stop <chat-id>`
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--wait` | `false` | Stay connected until the server privately confirms cancellation of this request. |
 | `--timeout <duration>` | `30s` | With `--wait`: exit non-zero if no confirmation arrives within this long. |
+
+In a restricted member's chat, which has no WebSocket, the command sends
+`POST /api/v1/chats/{chatId}/restricted-run/stop` instead. The server answers
+once your run has ended, so the stop is always confirmed; with no run of yours
+in progress it exits `1`.
 
 Targets an ordinary human chat send registered on this session. Native Craft
 and Mooring tasks have separate work lifecycles and cancellation controls;
