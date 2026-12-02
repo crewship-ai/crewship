@@ -1,0 +1,235 @@
+"use client"
+
+import React, { memo } from "react"
+import { ErrorBoundary } from "react-error-boundary"
+import { AlertCircle, ClipboardList, RefreshCw } from "lucide-react"
+import { MessageResponse } from "@/components/ai-elements/message"
+import { useSmoothText } from "@/hooks/use-smooth-text"
+import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
+import { splitAttachmentBlock } from "@/lib/attachment-message"
+import { visibleAgentText } from "@/lib/chat-text"
+import { cn } from "@/lib/utils"
+import { groupTurnParts } from "../../turn-grouping"
+import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "../../artifact-context/projects/artifact-tool-card"
+import { useArtifactToolCardsEnabled } from "../../artifact-context/projects/artifact-viewer-context"
+import { useSheetCardsWorkspace } from "../../artifact-context/sheet/sheet-panel-context"
+import { useSheetRunAudit } from "../../artifact-context/sheet/sheet-run-audit"
+import { SheetChatCard } from "../../artifact-context/sheet/sheet-chat-card"
+import { InlineRunImages } from "../../artifact/inline-run-images"
+import { MessageSheets } from "../../messages/message-sheets"
+import { askProvenanceForTurn } from "../../asks/ask-provenance"
+import { turnContentKey } from "../../turn-renderer"
+import { V5Activity } from "./v5-activity"
+import { V5Attachments, type V5Attachment } from "./v5-attachments"
+import { V5TurnActions } from "./v5-turn-actions"
+import { V5Working } from "./v5-working"
+import { activityRows, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
+import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
+
+/** The thread's prose: 15 px Inter on ~21 px lines (predani.md), on the page ground. */
+export const V5_PROSE = "text-[length:var(--thread-text)] leading-[var(--thread-leading)] text-foreground"
+
+function V5Prose({ content, streaming }: { content: string; streaming: boolean }) {
+  const text = useSmoothText(content, streaming)
+  return (
+    <div className={cn(V5_PROSE, "min-w-0 break-words [&_table]:text-body [&_pre]:text-label")}>
+      <MessageResponse>{streaming ? text + " " : text}</MessageResponse>
+    </div>
+  )
+}
+
+export interface V5TurnProps {
+  turn: ChatTurn
+  /** This is the last turn of the thread (Answer again and the working mark live there). */
+  isLast: boolean
+  agentId: string
+  agentName?: string
+  chatId: string
+  workspaceId?: string
+  executionProfile: "trusted" | "restricted" | "pending"
+  onCopy: (text: string) => Promise<boolean>
+  /** The one answer-again function (V7): ChatPanel's regenerate, later the server endpoint (B1). */
+  onAnswerAgain?: () => void
+  /** V11 Continue. */
+  onContinue?: () => void
+  /** The server confirmed the partial reply was saved (O5); unlocks "Everything above is saved." */
+  partialSaved?: boolean
+  /** Stop was pressed and the server has not confirmed it yet. */
+  stopping?: boolean
+  onOpenAttachment?: (path: string) => void
+  /** Files the browser still holds for a just-sent message, by attachment path. */
+  attachmentDetails?: (path: string) => Pick<V5Attachment, "size" | "previewUrl"> | undefined
+  /** Group-chat author, or null for the local person. */
+  resolveAuthorName?: (userId: string) => string | null
+  resolveAskProvenance?: (content: string) => string | null
+  /** Cards ChatPanel anchors under a turn (issues, proposals, decisions). */
+  entityCards?: React.ReactNode
+  /** The not-run note's action ("Send again"), on that note's turn only. */
+  sendAgain?: { label?: string; run: () => void }
+}
+
+function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance }: V5TurnProps) {
+  const raw = turn.parts.find((p) => p.type === "text")?.content ?? ""
+  const { text, files } = splitAttachmentBlock(raw)
+  const shown = files.length ? text : raw
+  const author = turn.authorUserId ? resolveAuthorName?.(turn.authorUserId) ?? null : null
+  const provenance = turn.authorUserId ? null : askProvenanceForTurn(chatId, turn) ?? resolveAskProvenance?.(raw) ?? null
+  return (
+    <div data-turn-id={turn.id} data-role="user" className="flex flex-col items-end gap-1.5">
+      {author && <span className="text-label text-muted-foreground">{author}</span>}
+      {provenance && (
+        <span data-testid="ask-provenance" className="inline-flex items-center gap-1 text-micro text-muted-foreground">
+          <ClipboardList className="size-3" aria-hidden="true" />via {provenance}
+        </span>
+      )}
+      <V5Attachments
+        files={files.map((f) => ({ ...f, ...attachmentDetails?.(f.path) }))}
+        executionProfile={executionProfile}
+        onOpenAttachment={onOpenAttachment}
+      />
+      {shown.trim() && (
+        <div
+          data-testid="v5-user-bubble"
+          className={cn(V5_PROSE, "max-w-[85%] whitespace-pre-wrap break-words rounded-[var(--bubble-radius)] bg-bubble-user px-4 py-2.5 text-bubble-user-foreground [overflow-wrap:anywhere]")}
+        >
+          {shown}
+        </div>
+      )}
+      <MessageSheets workspaceId={workspaceId} chatId={chatId} messageId={turn.originalMessageId} sentRefs={turn.metadata?.artifact_refs} />
+    </div>
+  )
+}
+
+function ErrorLine({ part }: { part: TurnPart }) {
+  return (
+    <p className="flex items-start gap-2 text-body text-destructive">
+      <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span>{part.content}</span>
+    </p>
+  )
+}
+
+function AssistantTurn(props: V5TurnProps) {
+  const { turn, isLast, agentId, agentName, chatId, workspaceId, onCopy, onAnswerAgain, onContinue, partialSaved = false, stopping = false } = props
+  const streaming = !!turn.isStreaming
+  const artifactCards = useArtifactToolCardsEnabled()
+  const sheetCards = useSheetCardsWorkspace() !== null
+  const audit = useSheetRunAudit(sheetCards && !streaming ? workspaceId : undefined, chatId, turn.runId)
+  const auditByRequest = new Map(audit.map((item) => [item.requestKey, item]))
+  const shownAudits = new Set<string>()
+
+  const parts = turn.parts
+    .map((part) => (part.type === "text" ? { ...part, content: visibleAgentText(part.content) } : part))
+    .filter((part) => part.type !== "text" || part.content !== "")
+  const rows = activityRows({ parts, isStreaming: streaming }).filter((row) => !(streaming && row.state === "running"))
+  const nodes = liftArtifactToolNodes(groupTurnParts(parts), { projects: artifactCards, sheets: sheetCards || artifactCards })
+
+  const body = nodes.map((node) => {
+    if (node.kind === "artifact") {
+      const shown = sheetActivityOfTool(node.tool)
+      const key = audit.length > 0 ? sheetRequestKey(node.tool.call) : undefined
+      const durable = key ? auditByRequest.get(key) : undefined
+      if (durable && (shown?.state === "running" || shown?.reason === "engine_failed")) {
+        shownAudits.add(durable.auditId)
+        return <SheetChatCard key={`audit-${durable.auditId}`} activity={durable} turnStreaming={false} />
+      }
+      if (shown?.auditId) shownAudits.add(shown.auditId)
+      return <ArtifactToolCard key={`art-${node.tool.call.id}`} call={node.tool.call} result={node.tool.result} turnStreaming={streaming} />
+    }
+    if (node.kind === "activity") return null
+    const part = node.part
+    switch (part.type) {
+      case "text":
+        return <V5Prose key={part.id} content={part.content} streaming={!!part.isStreaming} />
+      case "error":
+        return <ErrorLine key={part.id} part={part} />
+      case "output":
+        return <p key={part.id} role="status" className="text-label text-muted-foreground">{part.output?.label ?? `Output ${part.output?.state ?? "unavailable"}`}</p>
+      case "image": {
+        const allowed = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
+        const media = typeof part.metadata?.media_type === "string" && allowed.has(part.metadata.media_type) ? part.metadata.media_type : "image/png"
+        return (
+          <div key={part.id} className="max-w-md overflow-hidden rounded-lg border">
+            <img src={`data:${media};base64,${part.content}`} alt="Agent screenshot" className="h-auto w-full" loading="lazy" decoding="async" />
+          </div>
+        )
+      }
+      default:
+        // thinking and tools live in the activity row; status is the working
+        // line; the run result is the end-of-turn line.
+        return null
+    }
+  })
+
+  const stopped = isStoppedTurn(turn)
+  const interrupted = isInterruptedTurn(turn)
+  const text = replyText({ parts })
+  const finished = !streaming && (text.length > 0 || stopped || interrupted || parts.some((p) => p.type === "result"))
+  const working = streaming && isLast
+
+  return (
+    <div data-turn-id={turn.id} data-role="assistant" className="flex min-w-0 flex-col gap-2">
+      <V5Activity rows={rows} />
+      {body}
+      {audit.filter((item) => !shownAudits.has(item.auditId)).map((item) => <SheetChatCard key={`audit-${item.auditId}`} activity={item} turnStreaming={false} />)}
+      {agentId && workspaceId && turn.runId && !streaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} />}
+      {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts })} stopping={stopping || !!turn.cancelRequested} />}
+      {stopped && <V5StoppedLabel />}
+      {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} />}
+      {finished && !interrupted && (
+        <V5TurnActions
+          turn={turn}
+          text={text}
+          onCopy={onCopy}
+          onAnswerAgain={isLast ? onAnswerAgain : undefined}
+          meta={endOfTurnMeta({ parts })}
+          chatId={chatId}
+          workspaceId={workspaceId}
+        />
+      )}
+    </div>
+  )
+}
+
+function SystemTurn({ turn, sendAgain }: { turn: ChatTurn; sendAgain?: V5TurnProps["sendAgain"] }) {
+  const part = turn.parts[0]
+  if (!part || part.type === "system_init" || !part.content) return null
+  return (
+    <div data-turn-id={turn.id} data-role="system" className="flex flex-col items-start gap-1">
+      <p role={part.type === "error" ? "alert" : undefined}
+        className={cn("flex items-start gap-2 text-body", part.type === "error" ? "text-destructive" : "text-muted-foreground")}>
+        <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <span>{part.content}</span>
+      </p>
+      {sendAgain && (
+        <button type="button" onClick={sendAgain.run} className="inline-flex items-center gap-1 rounded-md text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px]">
+          <RefreshCw className="size-3" aria-hidden="true" />{sendAgain.label ?? "Send again"}
+        </button>
+      )}
+    </div>
+  )
+}
+
+function TurnBody(props: V5TurnProps) {
+  if (props.turn.role === "user") return <UserTurn {...props} />
+  if (props.turn.role === "system") return <SystemTurn turn={props.turn} sendAgain={props.sendAgain} />
+  return <AssistantTurn {...props} />
+}
+
+/**
+ * One turn of the v5 thread (PRD V1): the person's message right-aligned in a
+ * bubble, the agent's reply flowing on the page ground with its activity row,
+ * working mark, end-of-turn line and actions. Each turn sits in its own error
+ * boundary, as TurnRenderer does: one unreadable payload costs one message.
+ */
+export const V5Turn = memo(function V5Turn(props: V5TurnProps) {
+  return (
+    <ErrorBoundary
+      resetKeys={[props.turn.id, turnContentKey(props.turn)]}
+      fallbackRender={() => <p role="alert" data-turn-id={props.turn.id} className="text-body text-destructive">This message could not be shown. The rest of the conversation is unaffected.</p>}
+    >
+      <TurnBody {...props} />
+      {props.entityCards && <div className="min-w-0">{props.entityCards}</div>}
+    </ErrorBoundary>
+  )
+})
