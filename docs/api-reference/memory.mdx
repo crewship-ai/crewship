@@ -117,7 +117,9 @@ blocks text that looks like a credential, and the file keeps its size cap
 revision and length; the text itself is not copied into the audit log.
 
 Requires `MANAGER` or above, or a `MEMBER` holding the `memory.write`
-capability. `agentId` must belong to the current workspace; any other id,
+capability. `scope: "crew"` also needs membership of the agent's crew, or the
+`OWNER` / `ADMIN` role, because `CREW.md` reaches every agent of the crew;
+otherwise it is `403`. `agentId` must belong to the current workspace; any other id,
 including a deleted agent or one in another workspace, is `404` regardless of
 the caller's role.
 

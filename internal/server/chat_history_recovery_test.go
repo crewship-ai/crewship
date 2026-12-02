@@ -227,3 +227,24 @@ func TestChatRunState_ActiveStreamIsRunning(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, chatrunstate.Running, frame.(chatRunStateFrame).Status)
 }
+
+// Review of #5732, finding 3: an empty chat never searches the run journal
+// without a bound. Its live run is still reported as running.
+func TestChatRunState_EmptyChatSkipsUnboundedJournalSearch(t *testing.T) {
+	s, db, _ := recoveryServer(t)
+	journalRun(t, db, "run-old", "", "")
+	frame, err := s.ChatRunState(context.Background(), "chat", true)
+	require.NoError(t, err)
+	st := frame.(chatRunStateFrame)
+	require.Equal(t, chatrunstate.Running, st.Status)
+	require.Empty(t, st.RunID, "an empty chat has no bounded search, so no run id from the journal")
+
+	runID, out := latestChatRun(context.Background(), db, "chat", time.Time{})
+	require.Empty(t, runID)
+	require.False(t, out.Known)
+
+	require.NoError(t, s.convStore.Append(context.Background(), "chat", conversation.Message{ID: "u1", Role: conversation.RoleUser, Content: "q"}))
+	frame, err = s.ChatRunState(context.Background(), "chat", true)
+	require.NoError(t, err)
+	require.Equal(t, "run-old", frame.(chatRunStateFrame).RunID, "with a message the bounded search still finds the run")
+}

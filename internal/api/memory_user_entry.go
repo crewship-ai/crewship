@@ -155,6 +155,24 @@ func (h *MemoryMutationHandler) AddUserEntry(w http.ResponseWriter, r *http.Requ
 		replyError(w, http.StatusConflict, "this agent is in no crew, so it has no memory to add to")
 		return
 	}
+	// CREW.md is read by every agent of the crew. Writing it takes, besides
+	// memory.write, membership of that crew (the rule crew-shared memory
+	// reads follow, #1049) or the workspace manage role.
+	if scope == "crew" && !canRole(RoleFromContext(r.Context()), "manage") {
+		var one int
+		err := h.db.QueryRowContext(r.Context(),
+			`SELECT 1 FROM crew_members cm JOIN crews c ON c.id = cm.crew_id
+			  WHERE cm.crew_id = ? AND cm.user_id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL`,
+			t.crewID, user.ID, wsID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			replyForbidden(w, h.logger, user.ID, RoleFromContext(r.Context()), "memory.write", "crew:"+t.crewID)
+			return
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "check crew membership for memory entry", err)
+			return
+		}
+	}
 	if h.blobRoot == "" {
 		replyError(w, http.StatusServiceUnavailable, "memory versions blob root is not configured")
 		return
