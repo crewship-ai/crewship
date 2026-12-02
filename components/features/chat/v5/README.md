@@ -144,6 +144,10 @@ lands, change that one function.
   without it), "/" in an empty box opens the chat commands. Files refused before upload come
   back through `AttachmentRefusalContext` (composer/attachment-zone.tsx) as inline chips.
   Modes (C6) sit behind `NEXT_PUBLIC_CHAT_V5_MODES=true` or `?chat_v5_modes=1`, UI only.
+- `new-chat/v5-new-chat-tools.tsx`: the New chat page's row uses the same "+" menu, mode
+  switch and dictation (left), with the agent chip on the right. Nothing exists before Send,
+  so files join the page's draft instead of the chat's upload path; drop (anywhere on the
+  page) and paste (in the box) are the page's single handlers.
 
 ## Tokens (`app/globals.css`)
 

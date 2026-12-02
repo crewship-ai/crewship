@@ -21,6 +21,7 @@ import { ChatStartError } from "@/lib/chat-v5-api"
 import { greetingFor, helpLine } from "./greeting"
 import { RoomSend, roomTargetValid, type RoomTarget } from "./room-send"
 import { SailsMark } from "./sails-mark"
+import { useNewChatTools } from "./v5-new-chat-tools"
 
 export type V5Recipient = "agent" | "person" | "group" | "channel"
 
@@ -54,11 +55,6 @@ export interface V5NewChatPageProps {
    * says why it cannot start.
    */
   onRestrictedMember?: (draft: { agentId: string; text: string }) => void
-  /**
-   * The composer's left-hand tools (F5: + / mode / mic). Without them the
-   * page offers its own Attach files button there.
-   */
-  composerTools?: React.ReactNode
   /** Injected by tests so the greeting is not at the mercy of the clock. */
   now?: Date
   className?: string
@@ -161,7 +157,6 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const busy = useRef(false)
   const firstSend = useRef(new FirstSend())
   const roomSend = useRef(new RoomSend())
-  const fileInput = useRef<HTMLInputElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { composer.current?.focus() }, [])
 
@@ -184,8 +179,8 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
     roomSend.current.reset()
   }
 
-  const addFiles = (list: FileList | null) => {
-    if (!list) return
+  const addFiles = (list: FileList | File[] | null) => {
+    if (!list || list.length === 0) return
     setFiles((old) => {
       const next = [...old]
       for (const f of Array.from(list)) if (!next.some((o) => o.name === f.name && o.size === f.size && o.lastModified === f.lastModified)) next.push(f)
@@ -193,6 +188,9 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       return next.slice(0, MAX_FILES)
     })
   }
+
+  // The thread composer's "+", mode (flagged) and dictation, feeding this page's draft.
+  const composerTools = useNewChatTools({ text, setText, onFiles: addFiles, disabled: sending, resetKey: agentId ?? "" })
 
   async function send() {
     if (!ready || busy.current) return
@@ -223,7 +221,9 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   }
 
   const sendLabel = recipient === "channel" && !text.trim() ? "Create channel" : "Send"
-  return <main className={cn("flex min-h-full flex-col items-center px-4 py-10 coarse:py-6", props.className)} aria-labelledby="v5-new-chat-greeting">
+  return <main className={cn("flex min-h-full flex-col items-center px-4 py-10 coarse:py-6", props.className)} aria-labelledby="v5-new-chat-greeting"
+    onDragOver={recipient === "agent" ? (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault() } : undefined}
+    onDrop={recipient === "agent" ? (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } } : undefined}>
     <div className="flex w-full max-w-[680px] flex-col gap-5">
       <header className="flex flex-col items-center gap-3 text-center">
         <SailsMark className="h-14 w-auto" />
@@ -263,9 +263,8 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       </div>
 
       <form className="flex flex-col gap-1" onSubmit={(e) => { e.preventDefault(); void send() }}>
-       <div className="relative flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring"
-         onDragOver={recipient === "agent" ? (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault() } : undefined}
-         onDrop={recipient === "agent" ? (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } } : undefined}>
+       {recipient === "agent" && composerTools.status}
+       <div className="relative flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring">
         <label className="sr-only" htmlFor="v5-new-chat-composer">Message</label>
         <textarea id="v5-new-chat-composer" ref={composer} value={text} rows={3} onChange={(e) => setText(e.target.value)}
           placeholder={recipient === "agent" && agent ? `Ask ${agent.name} anything · drop files or paste a screenshot` : "Write a message…"}
@@ -287,10 +286,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
        </div>
         {/* Under the box: the composer tools on the left (F5's slot), the agent chip on the right. */}
         <div className="flex min-w-0 items-center gap-1 px-1" data-testid="composer-row">
-          {recipient === "agent" && <>
-            <input ref={fileInput} type="file" multiple hidden data-testid="file-input" onChange={(e) => { addFiles(e.target.files); e.target.value = "" }} />
-            {props.composerTools ?? <button type="button" onClick={() => fileInput.current?.click()} disabled={sending} aria-label="Attach files" title="Attach files" className="kit-tap inline-flex size-8 coarse:size-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Paperclip aria-hidden className="size-4" /></button>}
-          </>}
+          {recipient === "agent" && composerTools.tools}
           <span className="flex-1" />
           {recipient === "agent" && roster.length > 0 && <AgentChip agent={agent} roster={roster} onPick={(id) => { pickedAgent.current = true; setAgentId(id); firstSend.current.reset() }} />}
         </div>
