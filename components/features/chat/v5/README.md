@@ -157,7 +157,8 @@ goes through B1's answer-again route in direct chats.
 - `composer/v5-composer-tools.tsx` (F5, C2–C8): ChatComposer reads `V5ComposerHostContext`
   (`composer/composer-host.ts`) and renders these tools inside its upload provider; they
   portal into V5Composer's footer row. "+" (files ⌘U, photo on touch, screenshot where the
-  Screen Capture API exists, New artifact… when allowed, Artifacts and crew files in trusted
+  Screen Capture API exists, Paste a link… (one validated http/https address, added to the
+  message on its own line with a removable chip), New artifact… when allowed, Artifacts and crew files in trusted
   chats), drop anywhere on `#chat-conversation-column`, dictation (Web Speech API, hidden
   without it), "/" in an empty box opens the chat commands. Files refused before upload come
   back through `AttachmentRefusalContext` (composer/attachment-zone.tsx) as inline chips.

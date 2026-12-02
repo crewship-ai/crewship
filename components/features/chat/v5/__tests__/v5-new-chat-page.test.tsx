@@ -62,6 +62,18 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     expect(within(screen.getByLabelText("Attached files")).getByText("notes.txt")).toBeInTheDocument()
   })
 
+  it("Paste a link adds a validated link to the first message with a chip", async () => {
+    renderPage()
+    fireEvent.change(composer(), { target: { value: "Read this" } })
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Add files and more" }), { button: 0, ctrlKey: false, pointerType: "mouse" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Paste a link/ }))
+    const field = await screen.findByLabelText("Paste a link", { selector: "input" })
+    fireEvent.change(field, { target: { value: "https://acme.cz/q3" } })
+    fireEvent.click(screen.getByRole("button", { name: "Add link" }))
+    await waitFor(() => expect(composer()).toHaveValue("Read this\nhttps://acme.cz/q3"))
+    expect(screen.getByTestId("v5-link-chip")).toHaveTextContent("acme.cz/q3")
+  })
+
   it("takes a dropped file and a pasted file once each", () => {
     renderPage()
     const dropped = new File(["d"], "dropped.txt")

@@ -1,6 +1,6 @@
 "use client"
 
-import { Camera, FileCode, FolderOpen, Monitor, Paperclip, Plus, Sparkles } from "lucide-react"
+import { Camera, FileCode, FolderOpen, Link2, Monitor, Paperclip, Plus, Sparkles } from "lucide-react"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,10 +31,10 @@ const ICON = "size-4 shrink-0 text-muted-foreground"
  * The composer's "+" (PRD C2). Every entry leads to an existing capability:
  * files and photos go through the chat's one upload path, a screenshot is a
  * single captured frame, Artifacts and crew files open the side panel's tab.
- * "Paste a link" is not offered: a link is typed or pasted into the box, and
- * nothing else would happen behind a menu entry.
+ * "Paste a link…" (with `onLink`) asks for one validated web address and adds
+ * it to the message, shown as a chip over the box.
  */
-export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtifact, onArtifacts, onCrewFiles }: {
+export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtifact, onArtifacts, onCrewFiles, onLink }: {
   entries: V5PlusMenuEntries
   onFiles: () => void
   onPhoto: () => void
@@ -42,6 +42,7 @@ export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtif
   onNewArtifact: () => void
   onArtifacts: () => void
   onCrewFiles: () => void
+  onLink?: () => void
 }) {
   return (
     <DropdownMenu>
@@ -55,6 +56,11 @@ export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtif
         <DropdownMenuItem className={ITEM} onSelect={onFiles}>
           <Paperclip className={ICON} aria-hidden="true" />Add files or photos<DropdownMenuShortcut>⌘U</DropdownMenuShortcut>
         </DropdownMenuItem>
+        {onLink && (
+          <DropdownMenuItem className={ITEM} onSelect={onLink}>
+            <Link2 className={ICON} aria-hidden="true" />Paste a link…
+          </DropdownMenuItem>
+        )}
         {entries.photo && (
           <DropdownMenuItem className={ITEM} onSelect={onPhoto}>
             <Camera className={ICON} aria-hidden="true" />Take a photo

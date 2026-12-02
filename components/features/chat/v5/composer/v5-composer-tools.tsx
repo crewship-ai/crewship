@@ -14,6 +14,7 @@ import { SCREEN_CAPTURE_REFUSED, captureScreenshot, coarsePointer, screenCapture
 import { useColumnDrop, V5DropOverlay } from "./v5-drop-overlay"
 import { V5ModeChip, V5ModeMenu, type ComposerMode } from "./v5-modes"
 import { V5PlusMenu } from "./v5-plus-menu"
+import { V5LinkChip, V5LinkForm, withLink, withoutLink } from "./v5-link"
 import { formatElapsed, useDictation } from "./use-dictation"
 
 export interface V5ComposerToolsConfig {
@@ -60,10 +61,15 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
   const cameraInput = useRef<HTMLInputElement>(null)
   const anchor = useRef<HTMLDivElement>(null)
   const [artifactOpen, setArtifactOpen] = useState(false)
+  // What the popover over "+" shows: a New artifact pick or the link form.
+  const [popover, setPopover] = useState<"artifact" | "link">("artifact")
+  // Links added with "Paste a link"; a chip shows while its line is in the message.
+  const [links, setLinks] = useState<string[]>([])
+  const shownLinks = links.filter((link) => input.split("\n").some((line) => line.trim() === link))
   const [mode, setMode] = useState<ComposerMode>("chat")
   const [caps, setCaps] = useState({ photo: false, screenshot: false })
   useEffect(() => { setCaps({ photo: coarsePointer(), screenshot: screenCaptureSupported() }) }, [])
-  useEffect(() => { setMode("chat"); setArtifactOpen(false) }, [sessionId])
+  useEffect(() => { setMode("chat"); setArtifactOpen(false); setLinks([]) }, [sessionId])
 
   const pickFiles = useCallback(() => fileInput.current?.click(), [])
   const focusBox = useCallback(() => requestAnimationFrame(() => textareaRef.current?.focus()), [textareaRef])
@@ -127,15 +133,21 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
               onFiles={pickFiles}
               onPhoto={() => cameraInput.current?.click()}
               onScreenshot={() => void takeScreenshot()}
-              onNewArtifact={() => setArtifactOpen(true)}
+              onNewArtifact={() => { setPopover("artifact"); setArtifactOpen(true) }}
+              onLink={() => { setPopover("link"); setArtifactOpen(true) }}
               onArtifacts={() => openPanel("artifacts")}
               onCrewFiles={() => openPanel("files")}
             />
           </span>
         </PopoverAnchor>
-        <PopoverContent aria-label="New artifact" align="start" side="top" className="max-h-[min(70vh,520px)] w-[min(28rem,calc(100vw-2rem))] overflow-auto rounded-xl p-3">
-          <NewArtifactPanel dialog={false} kinds={api.artifactKinds} onClose={() => setArtifactOpen(false)}
-            onPick={(id, prompt) => { api.pickArtifactKind(id, prompt); setArtifactOpen(false); focusBox() }} />
+        {/* The + menu hands focus back to "+" as it closes, after this opens:
+            that focus move must not dismiss it (a click outside still does). */}
+        <PopoverContent onFocusOutside={(e) => e.preventDefault()} aria-label={popover === "link" ? "Paste a link" : "New artifact"} align="start" side="top" className="max-h-[min(70vh,520px)] w-[min(28rem,calc(100vw-2rem))] overflow-auto rounded-xl p-3">
+          {popover === "link"
+            ? <V5LinkForm onCancel={() => { setArtifactOpen(false); focusBox() }}
+                onAdd={(link) => { setInput(withLink(input, link)); setLinks((old) => old.includes(link) ? old : [...old, link]); setArtifactOpen(false); focusBox() }} />
+            : <NewArtifactPanel dialog={false} kinds={api.artifactKinds} onClose={() => setArtifactOpen(false)}
+                onPick={(id, prompt) => { api.pickArtifactKind(id, prompt); setArtifactOpen(false); focusBox() }} />}
         </PopoverContent>
       </Popover>
       {config.modesEnabled && <V5ModeMenu mode={mode} onChange={(m) => { setMode(m); focusBox() }} />}
@@ -162,9 +174,10 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
     </div>
   )
 
-  const status = (dictation.listening || dictation.error || mode !== "chat") ? (
+  const status = (dictation.listening || dictation.error || mode !== "chat" || shownLinks.length > 0) ? (
     <div className="flex flex-wrap items-center gap-2">
       <V5ModeChip mode={mode} onClear={() => { setMode("chat"); focusBox() }} />
+      {shownLinks.map((link) => <V5LinkChip key={link} link={link} onRemove={() => { setInput(withoutLink(input, link)); setLinks((old) => old.filter((l) => l !== link)); focusBox() }} />)}
       {dictation.listening && (
         <span data-testid="v5-listening" className="inline-flex items-center gap-2 text-label text-muted-foreground">
           <span className="size-2 rounded-full bg-destructive motion-safe:animate-pulse" aria-hidden="true" />

@@ -7,6 +7,8 @@ import { cn } from "@/lib/utils"
 import { SCREEN_CAPTURE_REFUSED, captureScreenshot, coarsePointer, screenCaptureSupported } from "../composer/v5-capture"
 import { V5ModeChip, V5ModeMenu, useComposerModes, type ComposerMode } from "../composer/v5-modes"
 import { V5PlusMenu } from "../composer/v5-plus-menu"
+import { V5LinkChip, V5LinkForm, withLink, withoutLink } from "../composer/v5-link"
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { formatElapsed, useDictation } from "../composer/use-dictation"
 
 // The thread composer's tool look (composer/v5-composer-tools.tsx), so both rows match.
@@ -44,6 +46,9 @@ export function useNewChatTools({ text, setText, onFiles, disabled, resetKey }: 
   const modesEnabled = useComposerModes()
   const [mode, setMode] = useState<ComposerMode>("chat")
   const [caps, setCaps] = useState({ photo: false, screenshot: false })
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [links, setLinks] = useState<string[]>([])
+  const shownLinks = links.filter((link) => text.split("\n").some((line) => line.trim() === link))
   useEffect(() => { setCaps({ photo: coarsePointer(), screenshot: screenCaptureSupported() }) }, [])
 
   const textRef = useRef(text)
@@ -67,15 +72,26 @@ export function useNewChatTools({ text, setText, onFiles, disabled, resetKey }: 
 
   const tools = (
     <div className="flex shrink-0 items-center gap-0.5" data-testid="v5-new-chat-tools">
-      <V5PlusMenu
-        entries={{ photo: caps.photo, screenshot: caps.screenshot, newArtifact: false, panel: false }}
-        onFiles={() => fileInput.current?.click()}
-        onPhoto={() => cameraInput.current?.click()}
-        onScreenshot={() => void takeScreenshot()}
-        onNewArtifact={() => {}}
-        onArtifacts={() => {}}
-        onCrewFiles={() => {}}
-      />
+      <Popover open={linkOpen} onOpenChange={setLinkOpen}>
+        <PopoverAnchor asChild>
+          <span className="inline-flex">
+            <V5PlusMenu
+              entries={{ photo: caps.photo, screenshot: caps.screenshot, newArtifact: false, panel: false }}
+              onFiles={() => fileInput.current?.click()}
+              onPhoto={() => cameraInput.current?.click()}
+              onScreenshot={() => void takeScreenshot()}
+              onNewArtifact={() => {}}
+              onArtifacts={() => {}}
+              onCrewFiles={() => {}}
+              onLink={() => setLinkOpen(true)}
+            />
+          </span>
+        </PopoverAnchor>
+        <PopoverContent onFocusOutside={(e) => e.preventDefault()} aria-label="Paste a link" align="start" side="top" className="w-[min(24rem,calc(100vw-2rem))] rounded-xl p-3">
+          <V5LinkForm onCancel={() => setLinkOpen(false)}
+            onAdd={(link) => { setText(withLink(text, link)); setLinks((old) => old.includes(link) ? old : [...old, link]); setLinkOpen(false) }} />
+        </PopoverContent>
+      </Popover>
       {modesEnabled && <V5ModeMenu mode={mode} onChange={setMode} disabled={disabled} />}
       {dictation.supported && (
         <button type="button" onClick={dictation.toggle} aria-pressed={dictation.listening}
@@ -90,9 +106,10 @@ export function useNewChatTools({ text, setText, onFiles, disabled, resetKey }: 
     </div>
   )
 
-  const status = (dictation.listening || dictation.error || mode !== "chat") ? (
+  const status = (dictation.listening || dictation.error || mode !== "chat" || shownLinks.length > 0) ? (
     <div className="flex flex-wrap items-center gap-2 px-1" data-testid="v5-new-chat-status">
       <V5ModeChip mode={mode} onClear={() => setMode("chat")} />
+      {shownLinks.map((link) => <V5LinkChip key={link} link={link} onRemove={() => { setText(withoutLink(text, link)); setLinks((old) => old.filter((l) => l !== link)) }} />)}
       {dictation.listening && (
         <span data-testid="v5-listening" className="inline-flex items-center gap-2 text-label text-muted-foreground">
           <span className="size-2 rounded-full bg-destructive motion-safe:animate-pulse" aria-hidden="true" />

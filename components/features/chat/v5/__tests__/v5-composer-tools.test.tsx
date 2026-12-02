@@ -99,7 +99,7 @@ describe("V5Composer tools (C2)", () => {
     // A fine pointer has no camera entry; this browser has no Screen Capture API.
     expect(within(menu).queryByRole("menuitem", { name: "Take a photo" })).toBeNull()
     expect(within(menu).queryByRole("menuitem", { name: "Take a screenshot" })).toBeNull()
-    expect(within(menu).queryByRole("menuitem", { name: /Paste a link/ })).toBeNull()
+    expect(within(menu).getByRole("menuitem", { name: /Paste a link/ })).toBeInTheDocument()
     expect(within(menu).queryByRole("menuitem", { name: /New artifact/ })).toBeNull()
     expect(menu).toHaveTextContent(PLUS_MENU_HINT)
   })
@@ -122,6 +122,28 @@ describe("V5Composer tools (C2)", () => {
     mount({ artifacts: true })
     fireEvent.click(within(openPlus()).getByRole("menuitem", { name: /New artifact/ }))
     expect(screen.getByRole("dialog", { name: "New artifact" })).toBeInTheDocument()
+  })
+
+  it("Paste a link validates the address, adds it to the message with a chip, and the chip's remove takes it out", async () => {
+    mount()
+    const message = box()
+    const msg = () => message
+    fireEvent.change(message, { target: { value: "Summarize this" } })
+    fireEvent.click(within(openPlus()).getByRole("menuitem", { name: /Paste a link/ }))
+    const form = await screen.findByTestId("v5-link-form")
+    const field = within(form).getByLabelText("Paste a link", { selector: "input" })
+    fireEvent.change(field, { target: { value: "javascript:alert(1)" } })
+    fireEvent.click(within(form).getByRole("button", { name: "Add link" }))
+    expect(within(form).getByRole("alert")).toHaveTextContent("Enter a web address")
+    expect(msg().value).toBe("Summarize this")
+    fireEvent.change(field, { target: { value: "example.com/report?q=1" } })
+    fireEvent.click(within(form).getByRole("button", { name: "Add link" }))
+    await waitFor(() => expect(msg().value).toBe("Summarize this\nhttps://example.com/report?q=1"))
+    const chip = await screen.findByTestId("v5-link-chip")
+    expect(chip).toHaveTextContent("example.com/report")
+    fireEvent.click(within(chip).getByRole("button", { name: /Remove link/ }))
+    await waitFor(() => expect(msg().value).toBe("Summarize this"))
+    expect(screen.queryByTestId("v5-link-chip")).toBeNull()
   })
 
   it("Take a photo is offered on a touch device and opens the camera input", () => {
