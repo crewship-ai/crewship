@@ -8,7 +8,7 @@ const chat = vi.hoisted(() => ({
   queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
 }))
 const chatOptions = vi.hoisted(() => [] as { agentId?: string | null }[])
-vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { agentId?: string | null }) => (chatOptions.push(options), { sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), connectionStatus: "connected", ...chat }) }))
+vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { agentId?: string | null }) => (chatOptions.push(options), { sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), connectionStatus: "connected", ...chat }) }))
 vi.mock("@/hooks/use-auth", () => ({ useSession: () => ({ data: { user: { id: "h1" } } }), useSessionSafe: () => ({ data: { user: { id: "h1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "w1", loading: false, workspaces: [], role: state.role }), useCurrentWorkspaceId: () => "w1" }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: state.fetch }))
