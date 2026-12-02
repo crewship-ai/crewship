@@ -90,6 +90,10 @@ export interface V5ChatPanelRegionProps {
   ensureSessionForUpload?: EnsureChatSession
   workHeader?: ReactNode
   workTakeover?: ReactNode
+  /** Artifacts the running agent is creating (`artifactDraftsOf`): Drafting… in Artifacts. */
+  artifactDrafts?: string[]
+  /** The server confirmed who can open this chat's artifacts (the crew footer); absent, the footer stays neutral. */
+  artifactAudienceConfirmed?: boolean
 }
 
 /** The right side of ChatPanel under `design === "v5"`: state, memory and the "+" of Files around V5RightPanel. */
@@ -117,7 +121,7 @@ export function useV5OverlayEntry(sessionId: string | null | undefined, overlay:
   return entering
 }
 
-function Region({ sessionId, agentId, agentName, crewName, executionProfile, workspaceId, viewerId, runActive, openDocument, onCloseDocument, restoreDocument, canRestoreDocument, workHeader, workTakeover }: V5ChatPanelRegionProps) {
+function Region({ sessionId, agentId, agentName, crewName, executionProfile, workspaceId, viewerId, runActive, openDocument, onCloseDocument, restoreDocument, canRestoreDocument, workHeader, workTakeover, artifactDrafts, artifactAudienceConfirmed }: V5ChatPanelRegionProps) {
   const { open, activeTab, onOpenChange, setTab } = useV5PanelState()
   const overlay = useV5PanelLayout() !== "desktop"
   const entering = useV5OverlayEntry(sessionId, overlay)
@@ -156,5 +160,5 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
   return <V5RightPanel sessionId={sessionId} agentId={agentId} agentName={agentName} crewName={crewName} executionProfile={executionProfile}
     open={open && !entering} onOpenChange={onOpenChange} activeTab={activeTab} onTabChange={onTabChange} openDocument={openDocument} onCloseDocument={onCloseDocument}
     onAddFileToMessage={file => void onAddFileToMessage(file)} runActive={runActive} workspaceId={workspaceId} viewerId={viewerId}
-    workHeader={workHeader} workTakeover={workTakeover} />
+    workHeader={workHeader} workTakeover={workTakeover} artifactDrafts={artifactDrafts} artifactAudienceConfirmed={artifactAudienceConfirmed} />
 }

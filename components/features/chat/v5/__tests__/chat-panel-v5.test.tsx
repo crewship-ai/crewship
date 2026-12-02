@@ -25,10 +25,10 @@ vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming }:
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("../panel/chat-panel-region", async () => {
   const { useDrawerStore } = await import("@/stores/drawer-store")
-  return { V5ChatPanelRegion: ({ executionProfile }: { executionProfile: string }) => {
+  return { V5ChatPanelRegion: ({ executionProfile, artifactDrafts, runActive }: { executionProfile: string; artifactDrafts?: string[]; runActive: boolean }) => {
     const open = useDrawerStore((s) => s.open)
     const tab = useDrawerStore((s) => s.activeTab)
-    return <div data-testid="panel-region" data-profile={executionProfile} data-open={String(open)} data-tab={tab} />
+    return <div data-testid="panel-region" data-profile={executionProfile} data-open={String(open)} data-tab={tab} data-drafts={(artifactDrafts ?? []).join("|")} data-run={String(runActive)} />
   } }
 })
 
@@ -192,6 +192,22 @@ describe("ChatPanel design", () => {
     view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" onSessionRunning={onSessionRunning} /></QueryClientProvider>)
     await waitFor(() => expect(onSessionRunning).toHaveBeenLastCalledWith("chat1", false))
     expect(onSessionRunning).toHaveBeenCalledTimes(2)
+  })
+
+  it("design=v5 hands the panel what the running reply is creating, and nothing once the run ends (P6)", async () => {
+    const t = new Date()
+    chat.turns = [
+      { id: "u1", originalMessageId: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Make the Q3 report", timestamp: t }], isStreaming: false, timestamp: t },
+      { id: "a1", role: "assistant", parts: [{ id: "c1", type: "tool_call", content: "artifact_create", metadata: { tool_name: "artifact_create", tool_use_id: "c1", input: { name: "Q3 report" } }, timestamp: t }], isStreaming: true, timestamp: t },
+    ]
+    chat.isStreaming = true
+    const view = setup("v5")
+    await waitFor(() => expect(screen.getByTestId("panel-region")).toHaveAttribute("data-drafts", "Q3 report"))
+    expect(screen.getByTestId("panel-region")).toHaveAttribute("data-run", "true")
+    chat.isStreaming = false
+    chat.turns = [chat.turns[0], { ...(chat.turns[1] as object), isStreaming: false }]
+    view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" /></QueryClientProvider>)
+    await waitFor(() => expect(screen.getByTestId("panel-region")).toHaveAttribute("data-drafts", ""))
   })
 
   it("design=v5 after a reload into a running turn: working row and Stop until the run ends", async () => {

@@ -129,6 +129,7 @@ import { ConversationSearch } from "./search/conversation-search"
 import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
 import { v5PaletteShortcuts } from "./v5/v5-slots"
 import { skillDraftHref } from "@/components/features/skills/skill-draft-handoff"
+import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
 import { MODEL_CREDENTIAL_MISSING, waitsForCredential } from "@/lib/chat-v5-api"
@@ -1939,6 +1940,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // when this page did not start it (reload, coming back): working row and Stop
   // until done / message_saved moves the run state on.
   const v5RunActive = isStreaming || v5RunView.kind === "working"
+  // P6: what the running agent is creating shows as Drafting… in Artifacts.
+  const v5ArtifactDrafts = useMemo(() => (design === "v5" ? artifactDraftsOf(turns, v5RunActive) : []), [design, turns, v5RunActive])
   // The list row's "Working…" follows this chat's run while it is open.
   const reportedRunning = useRef<{ sessionId: string; running: boolean } | null>(null)
   useEffect(() => {
@@ -1993,7 +1996,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Escape in the panel closes the document through the viewer's own Close, so its unsaved-changes check runs.
   const closeV5Document = () => window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label^="Close"])')?.click()
   const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}
-    executionProfile={executionProfile} workspaceId={workspaceId ?? null} viewerId={currentUserId ?? null} runActive={isStreaming}
+    executionProfile={executionProfile} workspaceId={workspaceId ?? null} viewerId={currentUserId ?? null} runActive={v5RunActive}
+    artifactDrafts={v5ArtifactDrafts}
     openDocument={v5Document} onCloseDocument={closeV5Document} restoreDocument={doc => openSheet(doc.pageId, false)} canRestoreDocument={sheetSession}
     ensureSessionForUpload={ensureSessionForUpload} workHeader={v5WorkHeader} workTakeover={decisionPanel ?? proposalPanel ?? issuePanel ?? undefined} /> : null
   // Chat v5 (PRD V1–V16): one surface for every width; the right panel takes
