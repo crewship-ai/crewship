@@ -22,23 +22,63 @@ on, and passes `design="v5"` to `ChatPanel`. `ChatPanel` returns
 
 ## Slots for the other workstreams
 
-### LIST: the left list
+### LIST and NEW: wired in chat-client
 
-`ChatV5Layout.list` (a `ReactNode`). Today chat-client passes
-`ConversationsSidebar`. Replace the `list={sidebar}` argument in chat-client's
-`if (v5)` branch with `<V5ConversationList …/>`. The layout handles width, fold
-(`collapsed` / `onCollapsedChange`) and, on a phone, the list → thread step
-(`step` / `onStepChange`). When the list selects a thread, call
-`setV5Step("thread")` as the sidebar handlers already do.
+Under the flag chat-client renders `V5ConversationList` (same data as the old
+sidebar; `threadStates` is plumbed and empty until a server source exists) and
+the New chat page through `v5-new-chat-host.tsx` (with `useWorkbookImporter`).
 
-### NEW: the New chat surface
+- `/chat?new=1` or `/chat?new=1&agent=<slug>` (also `/chat/<slug>?new=1`)
+  shows the page; nothing is created or read for a chat until Send.
+- The sub-bar's New chat, ⇧⌘O (`useNewChatHotkey`) and the focused agent's
+  "New session" (N8) open it, the last two preselecting the agent.
+- `onStarted` opens the saved chat like any thread (URL `/chat/<slug>?session=`,
+  ChatPanel loads its history). `onOpenRoom` selects the room.
+- A restricted member's 403 `restricted_member` goes to `onRestrictedMember`:
+  a draft session whose ChatPanel sends the text (today's path). Files picked
+  on the page are not carried over in that case.
+- Phone: list and thread (or the New chat page) are two steps with a back
+  control; the old Chat/Artifacts/Work/Memory tab row and the old New chat
+  dropdown are not rendered under v5.
 
-`ChatV5Layout.newChat` (a `ReactNode`, rendered at the end of the layout) and
-`ChatV5Layout.onNewChat` (the sub-bar's primary button and ⇧⌘O). In
-chat-client, keep a `newChatOpen` state, pass `onNewChat={() =>
-setNewChatOpen(true)}` and `newChat={<V5NewChat open={newChatOpen} …/>}`.
-Until then `onNewChat` starts a draft with the agent on screen, or opens the
-sidebar's agent picker.
+### CARDS: wired in ChatPanel and V5Turn
+
+ChatPanel builds one `V5CardContext` per chat under v5 (decisions from
+`useChatDecisions`, saved documents from `useDocumentChatResults`, the
+composer's send, the panel's document opener, role, crew and agent name) and
+passes it through the surface to `V5Turn`:
+
+- each part goes through `renderV5Card`; a part a card takes over leaves the
+  activity row; artifact and sheet tools keep today's lifted cards;
+- `V5TurnCards` mounts after the assistant turn that ends an exchange;
+- the old in-thread decision cards and the old saved-document cards are not
+  rendered under v5 (the Work tab keeps "Waiting for you");
+- the newest K1 plan heads the Work tab (P7);
+- `sessionAttention` of the open chat reaches the list as `threadStates`
+  (`onSessionAttention`).
+
+### F0 and BACKEND-2: wired
+
+- Recovery (F0): chat-client passes `recoveryStates` and `onBackToChats` under
+  v5; the v5 surface shows `HistoryLoadError` / `ConversationUnavailable` in
+  place of the empty session.
+- Run state (F0): `useRunState` over `useChat().runState` drives Stopped, the
+  interrupted block, Continue (only when the person may send) and "Everything
+  above is saved." on the last turn, or under the person's message when the
+  run ended before any reply. The old `partialSaved` prop is gone.
+- Queue (B4): in a trusted chat a plain send during a run goes to
+  `queue.enqueue` (ChatComposer `queueWhileStreaming`; Stop stays). Queued
+  items show above the box (`composer/v5-queue.tsx`) with Remove and, when
+  paused, Send now for their author. `queue.refresh()` runs on open and after
+  every reconnect. Restricted chats and sends carrying metadata keep the busy
+  refusal.
+- Model retry (B3): `useChat().modelRetry` (live `model_retry` event, cleared
+  by the run's next event or its end) renders `V5ModelRetryLive`, counting
+  down to the retry.
+- Credential wait (B9): "will be answered after that" only when a not-run note
+  says `waiting_for_credential` or the queue lists a credential wait for the
+  chat. The opt-in send flag (`defer_on_missing_credential`) is not in
+  BACKEND-API-2.md yet, so v5 does not send it.
 
 ### PANEL: the right panel
 

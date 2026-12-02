@@ -49,7 +49,9 @@ export interface ModelRetryInfo {
 export function modelRetryText({ runtime, reason, retryInSeconds, attempt, maxAttempts }: ModelRetryInfo): string {
   const why = reason ? ` (${reason})` : ""
   const when = retryInSeconds !== undefined && retryInSeconds > 0 ? `Retrying in ${Math.ceil(retryInSeconds)} s` : "Retrying now"
-  return `${runtime} can’t reach the model API${why}. ${when} · attempt ${attempt} of ${maxAttempts}`
+  // OpenCode publishes no limit and some runtimes no attempt number: say only what is known.
+  const which = attempt > 0 ? (maxAttempts > 0 ? ` · attempt ${attempt} of ${maxAttempts}` : ` · attempt ${attempt}`) : ""
+  return `${runtime} can’t reach the model API${why}. ${when}${which}`
 }
 
 /** The model is unavailable and the run retries (state "Model nedostupný"). One quiet line, no action. */

@@ -12,6 +12,10 @@ import { SubBar } from "@/components/layout/sub-bar"
 import { ChatPanel } from "@/components/features/chat/chat-panel"
 import { ChatV5Layout } from "@/components/features/chat/v5/chat-v5-layout"
 import { useChatV5 } from "@/components/features/chat/v5/use-chat-v5"
+import { V5ConversationList } from "@/components/features/chat/v5/list/v5-conversation-list"
+import type { V5ThreadState } from "@/components/features/chat/v5/list/thread-status"
+import { V5NewChatHost, newChatHref, readNewChatRoute } from "@/components/features/chat/v5/v5-new-chat-host"
+import { SESSION_APPROVAL, type SessionAttention } from "@/components/features/chat/v5/cards"
 import {
   useChatCompactLayout,
   useChatTreeData,
@@ -244,6 +248,27 @@ function ChatClientBody() {
   const v5 = useChatV5()
   const [v5Step, setV5Step] = useState<"list" | "thread">("thread")
   useEffect(() => { if (sessionId || humanConversationId) setV5Step("thread") }, [sessionId, humanConversationId])
+  // The New chat page (`?new=1`, `?new=1&agent=<slug>`): nothing is created until its Send.
+  const [v5NewChat, setV5NewChat] = useState<{ agent: string | null } | null>(null)
+  // Asks / approval per session, from the open chat's authorized decision
+  // snapshot (v5/cards sessionAttention). Sessions not opened yet show their day.
+  const [v5ThreadStates, setV5ThreadStates] = useState<Record<string, V5ThreadState>>({})
+  useEffect(() => { setV5ThreadStates({}) }, [workspaceId])
+  const onSessionAttention = useCallback((id: string, attention: SessionAttention | null) => {
+    setV5ThreadStates((states) => {
+      const next: V5ThreadState | undefined = attention === null ? undefined : attention === SESSION_APPROVAL ? { kind: "approval" } : { kind: "asks" }
+      if (states[id]?.kind === next?.kind) return states
+      const copy = { ...states }
+      if (next) copy[id] = next
+      else delete copy[id]
+      return copy
+    })
+  }, [])
+  useEffect(() => {
+    if (!v5) return
+    const route = readNewChatRoute(window.location.search, pathAgentSlug)
+    setV5NewChat((open) => (route ? (open?.agent === route.agent ? open : route) : null))
+  }, [v5, searchParams, urlRevision, pathAgentSlug])
   useMessageAnchor(sessionId)
   const [draftConversation, setDraftConversation] = useState<{ agent: ChatTreeAgent; id: string } | null>(null)
 
@@ -628,6 +653,7 @@ function ChatClientBody() {
    */
   useEffect(() => {
     if (humanConversationId || sessionId || !tree.threadsLoaded || !agents) return
+    if (v5 && new URLSearchParams(window.location.search).get("new") === "1") return
 
     const freshestOf = (list: ChatTreeThread[]) =>
       list.reduce<ChatTreeThread | null>((best, t) => {
@@ -684,6 +710,7 @@ function ChatClientBody() {
     scope,
     selectThread,
     startConversation,
+    v5,
   ])
 
   /**
@@ -881,6 +908,17 @@ function ChatClientBody() {
           mobilePanel={isMobile && !v5 ? mobilePanel : undefined}
           onMobilePanelChange={setMobilePanel}
           design={v5 ? "v5" : undefined}
+          onSessionAttention={v5 ? onSessionAttention : undefined}
+          // F0 recovery screens under v5: "Couldn't load this conversation" / "This conversation isn't available".
+          recoveryStates={v5}
+          onBackToChats={v5 ? () => {
+            clearRoom?.()
+            setSessionId(null)
+            setAgentSlug(null)
+            setV5Step("list")
+            const workspaceParam = new URLSearchParams(window.location.search).get("workspace_id")
+            window.history.pushState(null, "", workspaceParam ? `/chat?${new URLSearchParams({ workspace_id: workspaceParam })}` : "/chat")
+          } : undefined}
           sessionTitle={activeThread?.title ?? null}
           onSessionRenamed={() => tree.retryThreads()}
           onNewConversation={() => startConversation(agent)}
@@ -952,25 +990,87 @@ function ChatClientBody() {
    * the strip would be a duplicate there.
    */
   if (v5) {
-    // The LIST work replaces `sidebar` with v5/list; the NEW work passes its
-    // surface as `newChat` and opens it from onNewChat. Until then New chat
-    // starts a draft with the agent on screen, or asks which agent.
-    const newChatV5 = () => {
-      if (agent && !unified?.selectedId) startConversation(agent)
-      else { setPickerSignal((value) => value + 1); setLeftCollapsed(false); setV5Step("list") }
+    const openNewChat = (agentRef?: string | null) => {
+      const open = () => {
+        clearRoom?.()
+        setV5NewChat({ agent: agentRef ?? null })
+        setV5Step("thread")
+        window.history.pushState(null, "", newChatHref(agentRef, window.location.search))
+      }
+      if (navigationAllowed(open)) open()
     }
+    const roster = agents ?? []
+    const list = (
+      <V5ConversationList
+        agents={agents}
+        threadsByAgent={threadsByAgent}
+        loadError={tree.error}
+        threadErrors={tree.threadErrors}
+        onRetryRoster={tree.retryRoster}
+        onRetryThreads={tree.retryThreads}
+        threadsLoaded={tree.threadsLoaded}
+        scope={scope}
+        onScopeChange={chooseScope}
+        totalsByAgent={tree.totalsByAgent}
+        onShowAll={tree.loadAllFor}
+        activeThreadId={humanConversationId || v5NewChat ? null : sessionId}
+        draftConversation={humanConversationId || v5NewChat ? null : activeDraft}
+        onUnifiedSelect={() => { setV5NewChat(null); setV5Step("thread") }}
+        onSelectThread={(a, t) => { setV5NewChat(null); selectThread(a, t); setV5Step("thread") }}
+        onStartConversation={(a) => { setV5NewChat(null); startConversation(a); setV5Step("thread") }}
+        // N8: the focused agent's "New session" opens New chat with that agent chosen.
+        onNewSession={(a) => openNewChat(a.slug)}
+        // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
+        threadStates={v5ThreadStates}
+        collapsed={!isMobile && leftCollapsed}
+        onToggleCollapse={() => setLeftCollapsed((c) => !c)}
+        layout={isPhone ? "phone" : "desktop"}
+      />
+    )
+    const newChatPage = v5NewChat && workspaceId ? (
+      <V5NewChatHost
+        key={v5NewChat.agent ?? ""}
+        workspaceId={workspaceId}
+        agents={roster}
+        initialAgentId={v5NewChat.agent}
+        onStarted={({ chatId, agentId }) => {
+          const a = roster.find((r) => r.id === agentId)
+          setV5NewChat(null)
+          if (!a) return
+          // The chat exists and its first message is saved: open it as any
+          // other thread, so ChatPanel loads its history (no draft, no resend).
+          setAgentSlug(a.slug)
+          setSessionId(chatId)
+          setV5Step("thread")
+          writeUrl(a.slug, chatId, false)
+          tree.retryThreads()
+        }}
+        onOpenRoom={(roomId) => { setV5NewChat(null); unified?.select(roomId); setV5Step("thread") }}
+        onRestrictedMember={({ agentId, text }) => {
+          // Restricted members cannot use the one-step start: today's path, a
+          // draft session whose panel sends the message once it is connected.
+          const a = roster.find((r) => r.id === agentId)
+          if (!a) return
+          setV5NewChat(null)
+          handoffConsumedRef.current = true
+          handoffSessionRef.current = null
+          setHandoff({ prompt: text, draft: false })
+          startConversation(a, false)
+          setV5Step("thread")
+        }}
+      />
+    ) : null
     return (
       <ChatV5Layout
-        list={sidebar}
-        conversation={conversation}
-        onNewChat={newChatV5}
+        list={list}
+        conversation={newChatPage ?? conversation}
+        onNewChat={() => openNewChat(agent?.slug ?? null)}
         description={`${agents?.length ?? 0} agents · ${sharedConversations} conversations · ${allSessions} sessions`}
         compact={isMobile}
-        step={!agent && !unified?.selectedId ? "list" : v5Step}
-        onStepChange={setV5Step}
+        step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
+        onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
         collapsed={leftCollapsed}
-        onCollapsedChange={setLeftCollapsed}
-        threadTitle={agent?.name}
+        threadTitle={newChatPage ? "New chat" : agent?.name}
       />
     )
   }

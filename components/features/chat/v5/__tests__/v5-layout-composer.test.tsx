@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from "vitest"
 
 vi.mock("@/components/layout/sub-bar", () => ({ SubBar: ({ title, actions }: { title: string; actions?: React.ReactNode }) => <div data-testid="sub-bar"><span>{title}</span>{actions}</div> }))
 
-import { ChatV5Layout, isNewChatShortcut } from "../chat-v5-layout"
+import { ChatV5Layout } from "../chat-v5-layout"
 import { V5Composer } from "../composer/v5-composer"
 
-const base = { list: <nav>List</nav>, conversation: <main>Thread</main>, onNewChat: vi.fn(), collapsed: false, onCollapsedChange: vi.fn(), onStepChange: vi.fn(), step: "thread" as const }
+const base = { list: <nav>List</nav>, conversation: <main>Thread</main>, onNewChat: vi.fn(), collapsed: false, onStepChange: vi.fn(), step: "thread" as const }
 
 describe("ChatV5Layout", () => {
   it("has a primary New chat button and ⇧⌘O", () => {
@@ -15,16 +15,16 @@ describe("ChatV5Layout", () => {
     fireEvent.click(screen.getByTestId("v5-new-chat"))
     fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true, metaKey: true })
     fireEvent.keyDown(window, { key: "o", code: "KeyO", metaKey: true })
-    expect(onNewChat).toHaveBeenCalledTimes(2)
-    expect(isNewChatShortcut({ key: "O", code: "KeyO", shiftKey: true, metaKey: false, ctrlKey: true, altKey: false })).toBe(true)
+    fireEvent.keyDown(window, { key: "o", shiftKey: true, ctrlKey: true })
+    expect(onNewChat).toHaveBeenCalledTimes(3)
   })
 
-  it("shows the list beside the thread on desktop and folds it to a rail", () => {
+  it("shows the list beside the thread on desktop; folded, the list draws its own rail", () => {
     const { rerender } = render(<ChatV5Layout {...base} compact={false} />)
     expect(screen.getByText("List")).toBeInTheDocument()
     expect(screen.getByText("Thread")).toBeInTheDocument()
     rerender(<ChatV5Layout {...base} compact={false} collapsed />)
-    expect(screen.queryByText("List")).toBeNull()
+    expect(screen.getByText("List").closest("aside")).toHaveAttribute("data-collapsed", "true")
   })
 
   it("on a phone the list and the thread are two steps with a back control", () => {

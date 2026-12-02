@@ -127,7 +127,10 @@ import { lookupAskProvenance } from "./asks/ask-provenance"
 import { askFormsFromColumn, type AskForm } from "./asks/types"
 import { ConversationSearch } from "./search/conversation-search"
 import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
-import { V5_PALETTE_SHORTCUTS, type ModelRetryInfo } from "./v5/v5-slots"
+import { V5_PALETTE_SHORTCUTS } from "./v5/v5-slots"
+import { V5Queue } from "./v5/composer/v5-queue"
+import { useRunState } from "@/hooks/use-run-state"
+import { MODEL_CREDENTIAL_MISSING, waitsForCredential } from "@/lib/chat-v5-api"
 import { ExportDialog } from "./export/export-dialog"
 import { ReconnectBanner } from "./messages/reconnect-banner"
 import { AgentStrip, withRunStatus, type AgentStripAgent } from "./agent-strip"
@@ -147,6 +150,9 @@ import { copyToClipboard } from "@/lib/clipboard"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { proposalIntent, proposalRequestParam, type ProposalRequestTarget } from "@/lib/documents/proposal-request"
 import { V5ChatPanelRegion } from "./v5/panel/chat-panel-region"
+import { V5PlanCard, sessionAttention, SESSION_APPROVAL, type SessionAttention, type V5CardContext } from "./v5/cards"
+import { isPlanPart, planFromPart } from "./v5/cards/plan-model"
+import { useDocumentChatResults } from "@/hooks/use-document-chat-results"
 import type { V5PanelDocument } from "./v5/panel/types"
 
 function getWsUrl(): string {
@@ -232,18 +238,14 @@ interface ChatPanelProps {
   sessionTitle?: string | null
   /** v5: the session was renamed from the header's More menu. */
   onSessionRenamed?: (sessionId: string, title: string) => void
-  /** v5: the server confirmed the interrupted reply was saved (unlocks "Everything above is saved."). */
-  partialSaved?: boolean
   /** v5: a trusted chat's attachment click. Defaults to opening the right panel on that file. */
   onOpenAttachment?: (path: string) => void
-  /** v5: the run is retrying the model API (from B3 `model_retry`). */
-  modelRetry?: ModelRetryInfo | null
-  /** v5: a kept message will be answered once the credential exists (B9). */
-  credentialWillAnswerAfter?: boolean
-  /** v5: F0's history-load error state, drawn above the first turn. */
-  historyLoadError?: ReactNode
-  /** v5: F0's conversation-unavailable state; replaces the built-in notice. */
-  conversationUnavailableState?: ReactNode
+  /**
+   * Chat v5: what this chat waits on from the viewer ("Asks you a question",
+   * "Waiting for your approval"), from the authorized decision snapshot, so
+   * the list can show it on the session's row. Called with null when nothing.
+   */
+  onSessionAttention?: (sessionId: string, attention: SessionAttention | null) => void
   /**
    * Chat recovery screens (PRD 6.0 O1): a failed history read shows
    * "Couldn't load this conversation" and a 404 "This conversation isn't
@@ -283,7 +285,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, partialSaved = false, onOpenAttachment, modelRetry, credentialWillAnswerAfter = false, historyLoadError, conversationUnavailableState, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -557,7 +559,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft])
 
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
-  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection } = useChat({
+  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, queue } = useChat({
     canSend: canChat,
     realtimeEnabled: sessionRealtime,
     executionProfile,
@@ -1600,6 +1602,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     previousDecisionConnection.current = connectionStatus
     if (connectionStatus === "connected" && previous !== "connected") reconcileDecisions()
   }, [connectionStatus, reconcileDecisions])
+  // Chat v5 · B4: read the queue when the chat opens and again after every reconnect.
+  const queueRefresh = queue?.refresh
+  const queueTrusted = design === "v5" && executionProfile === "trusted"
+  useEffect(() => {
+    if (queueTrusted && connectionStatus === "connected") queueRefresh?.()
+  }, [queueTrusted, connectionStatus, sessionId, queueRefresh])
   const pickerEnabled = proposals.state === "ready" && proposalRefs.length > 0
   const proposalPeople = useIssuePeople(workspaceId ?? "", pickerEnabled)
   const proposalAgents = useWorkspaceAgentDirectory(pickerEnabled ? workspaceId ?? undefined : undefined)
@@ -1702,7 +1710,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const renderEntityCards = (turn: ChatTurn) => {
     const group = anchors.get(turn.id)
     const proposalGroup = proposalAnchors.get(turn.id)
-    const decisionGroup = decisionAnchors.get(turn.id)
+    // Chat v5 shows decisions as its own question and approval cards (v5/cards), never both.
+    const decisionGroup = design === "v5" ? undefined : decisionAnchors.get(turn.id)
     if (!group && !proposalGroup && !decisionGroup) return null
     return <div className="min-w-0">
       {group?.withoutReply && entities.state === "ready" && <p className="mt-2 text-xs text-muted-foreground" role="status">{group.refs[0]?.anchor.run_status === "running" ? "Run in progress" : group.refs[0]?.anchor.run_status ? `Run ended without a reply · ${group.refs[0].anchor.run_status}` : "Run without a reply · status unknown"}</p>}
@@ -1723,6 +1732,54 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const actionableDecisions = decisionRefs.filter(ref => ref.decision.status === "pending" && ref.decision.allowed_actions.some(action => action !== "view"))
   const waitingForYou = actionableDecisions.length
     ? <DecisionWaitingSection references={actionableDecisions} rechecking={decisions.rechecking} onOpen={openDecision} /> : null
+  // Chat v5 cards (v5/cards/README.md): one context per chat, from what the panel already loads.
+  const v5Cards = design === "v5" && sessionId && workspaceId && currentUserId && verifiedChatReadScope && canChat
+  const v5Documents = useDocumentChatResults(workspaceId ?? "", sessionId ?? "", currentUserId, isStreaming,
+    !!v5Cards && !historyDenied && documentsAvailability.data === true)
+  const workspaceRole = useWorkspace().role
+  const v5CardContext = useMemo<V5CardContext | undefined>(() => v5Cards ? {
+    workspaceId: workspaceId!,
+    chatId: sessionId,
+    userId: currentUserId!,
+    agentName: chatAgent?.name || agentName || "the agent",
+    crewId: chatAgent?.crewId ?? undefined,
+    crewName: agentMeta?.crew?.name ?? undefined,
+    viewerRole: workspaceRole ?? undefined,
+    decisions: decisionRefs,
+    decisionsRechecking: decisions.rechecking,
+    reconcileDecisions: decisions.reconcile,
+    evictDecision: decisions.evictSource,
+    documents: v5Documents.data?.results,
+    sendMessage: async (text: string) => {
+      if (isStreaming || !canChat) return false
+      const sent = await sendMessageWithPage(text)
+      if (sent === false) return false
+      onSend?.(sessionId, text)
+      return true
+    },
+    onOpenDocument: documentPreviewEnabled ? (target, opener) => {
+      openSavedDocument(target, opener as HTMLAnchorElement)
+      useDrawerStore.getState().setOpen(true)
+    } : undefined,
+    onOpenRoutineDraft: (url: string) => { window.location.assign(url) },
+    messageText: (id: string) => turns.find((turn) => turn.originalMessageId === id || turn.id === id)?.parts.find((part) => part.type === "text")?.content,
+    userName: (id: string) => resolveAuthorName(id) ?? undefined,
+  } : undefined, [v5Cards, workspaceId, sessionId, currentUserId, chatAgent?.name, chatAgent?.crewId, agentName, agentMeta?.crew?.name, workspaceRole,
+    decisionRefs, decisions.rechecking, decisions.reconcile, decisions.evictSource, v5Documents.data?.results, isStreaming, canChat,
+    sendMessageWithPage, onSend, documentPreviewEnabled, openSavedDocument, turns, resolveAuthorName])
+  // The list's row subtitle for this chat (LIST): approval wins over a question.
+  const v5Attention = v5Cards && !decisions.rechecking ? sessionAttention(decisionRefs) : null
+  useEffect(() => {
+    if (design !== "v5" || !sessionId || !onSessionAttention || decisions.rechecking) return
+    onSessionAttention(sessionId, v5Attention)
+  }, [design, sessionId, onSessionAttention, v5Attention, decisions.rechecking])
+  // P7: the run's live steps (K1) head the panel's Work tab, above what waits for you.
+  const v5PlanPart = design === "v5" ? turns.findLast((turn) => turn.role === "assistant" && turn.parts.some(isPlanPart)) : undefined
+  const v5Plan = v5PlanPart ? planFromPart(v5PlanPart.parts.findLast(isPlanPart)!, {
+    waitingForYou: !!v5PlanPart.runId && decisionRefs.some((ref) => ref.anchor.run_id === v5PlanPart.runId && ref.decision.status === "pending"),
+    streaming: v5PlanPart.isStreaming,
+  }) : null
+  const v5WorkHeader = v5Plan || waitingForYou ? <>{v5Plan && <section aria-label="Plan" className="px-3 pt-3"><V5PlanCard plan={v5Plan} /></section>}{waitingForYou}</> : null
   const mobileDecisionPanel = isMobile ? <Sheet open={!!decisionTarget && !decisions.unavailable} onOpenChange={open => { if (!open) closeDecision() }}>
     <SheetContent side="right" onCloseAutoFocus={event => { event.preventDefault(); if (decisionOpener.current?.isConnected) decisionOpener.current.focus() }} className="w-full max-w-full gap-0 overflow-y-auto p-0 sm:max-w-full">
       <SheetTitle className="sr-only">Decision detail</SheetTitle>{decisionPanel}
@@ -1861,6 +1918,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }
 
   const conversationUnavailable = refusedScopes.has(chatReadScope)
+  // Chat v5 · F0: Stopped / interrupted / Continue / saved partial from the server's run state.
+  const v5RunView = useRunState({ runState, isStreaming, agentName: chatAgent?.name || agentName, canSend: canChat })
   const unavailableNotice = conversationUnavailable ? (
     <div role="alert" className="mx-4 mb-2 rounded-md border p-3 text-sm">
       <p>This conversation isn&apos;t available to you. It may be private to someone else, or it no longer exists. Your draft is still in the box below.</p>
@@ -1908,9 +1967,30 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}
     executionProfile={executionProfile} workspaceId={workspaceId ?? null} viewerId={currentUserId ?? null} runActive={isStreaming}
     openDocument={v5Document} onCloseDocument={closeV5Document} restoreDocument={doc => openSheet(doc.pageId, false)} canRestoreDocument={sheetSession}
-    ensureSessionForUpload={ensureSessionForUpload} workHeader={waitingForYou} workTakeover={decisionPanel ?? proposalPanel ?? issuePanel ?? undefined} /> : null
+    ensureSessionForUpload={ensureSessionForUpload} workHeader={v5WorkHeader} workTakeover={decisionPanel ?? proposalPanel ?? issuePanel ?? undefined} /> : null
   // Chat v5 (PRD V1–V16): one surface for every width; the right panel takes
   // the place of the mobile panels. The flag-off render below is unchanged.
+  // Chat v5 · F0 recovery: the history read failed or the chat is gone (recoveryStates only).
+  const v5Recovery = design === "v5" && recoveryStates && !isDraft && turns.length === 0 && !historyLoading && historyProblem?.sessionId === sessionId
+    ? historyProblem.result.kind === "error"
+      ? <HistoryLoadError onRetry={() => { setHistoryLoading(true); requestHistoryReload() }} requestId={historyProblem.result.requestId} at={historyProblem.result.at} />
+      : <ConversationUnavailable onBack={onBackToChats} />
+    : null
+  // Chat v5 · B4 queue: a trusted chat queues a plain send while the agent answers.
+  // Restricted chats send over REST and keep the clear busy refusal (409).
+  const v5Queueing = design === "v5" && executionProfile === "trusted" && canChat
+  const v5Send = (text: string, metadata?: Record<string, unknown>): boolean | Promise<boolean> => {
+    if (v5Queueing && isStreaming && (!metadata || Object.keys(metadata).length === 0)) {
+      return !!queue?.enqueue(text)
+    }
+    return sendFromComposer(text, metadata)
+  }
+  const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName}
+    onRemove={(id) => { queue.remove(id) }} onSendNow={(id) => { queue.sendNow(id) }} /> : null
+  // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.
+  const v5LastNotRun = design === "v5" ? turns.findLast((turn) => turn.parts.some((part) => part.metadata?.not_run_reason === MODEL_CREDENTIAL_MISSING || part.metadata?.reason === MODEL_CREDENTIAL_MISSING)) : undefined
+  const v5CredentialWait = !!v5LastNotRun?.parts.some((part) => waitsForCredential(part.metadata))
+    || !!queue?.state.credentialWaits?.some((wait) => wait.chatId === sessionId)
   if (design === "v5") {
     return withProjects(
       <V5ChatPanelSurface
@@ -1942,10 +2022,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onCopy={handleCopy}
         onAnswerAgain={canChat && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
         onContinue={canChat && !isStreaming ? () => { void (async () => { if (await ensureSessionForSend() && await sendFromComposer("Continue")) setPinNonce((n) => n + 1) })() } : undefined}
-        partialSaved={partialSaved}
+        runView={v5RunView}
         onOpenAttachment={onOpenAttachment}
         onFileClick={openFilePreview}
         renderEntityCards={renderEntityCards}
+        cards={v5CardContext}
         resolveAuthorName={resolveAuthorName}
         resolveAskProvenance={resolveAskProvenance}
         sendAgain={sendAgain}
@@ -1957,13 +2038,16 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onExport={() => setExportOpen(true)}
         rightPanel={v5Region}
         modelRetry={modelRetry}
-        credentialWillAnswerAfter={credentialWillAnswerAfter}
+        queueing={v5Queueing}
+        queue={v5QueueList}
+        credentialWillAnswerAfter={v5CredentialWait}
+        credentialMessageKept={!!v5LastNotRun || v5CredentialWait}
         verifiedChatReadScope={verifiedChatReadScope}
         incompleteRecord={incompleteAuditScope === chatReadScope && !historyDenied && !isStreaming}
-        historyLoadError={historyLoadError}
-        unavailable={conversationUnavailable ? (conversationUnavailableState ?? unavailableNotice) : null}
+        recovery={v5Recovery}
+        unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
-        threadFooter={<>{entityStatus}{documentResultCards}{artifactContextCards}</>}
+        threadFooter={<>{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}
         aboveComposer={<>
           {prepareProjectInputs}
           {executionProfile === "restricted" && currentUserId && sessionId && workspaceId && <ProjectInputPicker key={projectInputScope} userId={currentUserId} chatId={sessionId} workspaceId={workspaceId} selected={selectedProjectInputs} onChange={changeProjectInputs} disabled={isStreaming} refreshKey={turns.length * 2 + Number(isStreaming)} />}
@@ -1986,7 +2070,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           stopping={stopping}
           ensureSession={ensureSessionForSend}
           ensureSessionForUpload={ensureSessionForUpload}
-          sendMessage={sendFromComposer}
+          sendMessage={v5Send}
+          queueWhileStreaming={v5Queueing}
           onSend={onSend}
           onSent={handleSent}
           initialInput={composerInitialInput}

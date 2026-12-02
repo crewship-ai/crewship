@@ -1,6 +1,6 @@
 "use client"
 
-import React, { memo } from "react"
+import React, { memo, useMemo } from "react"
 import { ErrorBoundary } from "react-error-boundary"
 import { AlertCircle, ClipboardList, FileText, RefreshCw } from "lucide-react"
 import { MessageResponse } from "@/components/ai-elements/message"
@@ -25,6 +25,11 @@ import { V5TurnActions } from "./v5-turn-actions"
 import { V5Working } from "./v5-working"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
+import type { RunStateView } from "@/hooks/use-run-state"
+import { latestPlanPartId, renderV5Card, V5TurnCards, type V5CardContext } from "../cards"
+import { toolNameOf } from "../cards/tool-part"
+import { isArtifactToolName } from "../../artifact-context/projects/tool-result"
+import { isGridCraftWriteToolName, isSheetApplyToolName } from "../../artifact-context/sheet/sheet-tool-result"
 
 /** The thread's prose: 15 px Inter on ~21 px lines (predani.md), on the page ground. */
 export const V5_PROSE = "text-[length:var(--thread-text)] leading-[var(--thread-leading)] text-foreground"
@@ -52,8 +57,12 @@ export interface V5TurnProps {
   onAnswerAgain?: () => void
   /** V11 Continue. */
   onContinue?: () => void
-  /** The server confirmed the partial reply was saved (O5); unlocks "Everything above is saved." */
-  partialSaved?: boolean
+  /**
+   * The chat's server-confirmed run state (useRunState, O5), given to the last
+   * turn only: Stopped, the interrupted block, Continue and "Everything above
+   * is saved." follow it.
+   */
+  runView?: RunStateView
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
   onOpenAttachment?: (path: string) => void
@@ -68,6 +77,22 @@ export interface V5TurnProps {
   entityCards?: React.ReactNode
   /** The not-run note's action ("Send again"), on that note's turn only. */
   sendAgain?: { label?: string; run: () => void }
+  /** The chat's card context (v5/cards): plans, proposals, questions, approvals and saved documents. */
+  cards?: V5CardContext
+  /**
+   * This assistant turn closes its exchange (the next turn is the person's,
+   * or there is none): the exchange's questions, approvals and saved
+   * documents (V5TurnCards) mount after it.
+   */
+  exchangeEnd?: boolean
+  /** The persisted id of the person's message that started this exchange. */
+  triggerMessageId?: string
+}
+
+/** Artifact and sheet tools keep today's cards (lifted by liftArtifactToolNodes), so the v5 card map leaves them alone. */
+function isArtifactCardTool(part: TurnPart): boolean {
+  const name = toolNameOf(part)
+  return isSheetApplyToolName(name) || isGridCraftWriteToolName(name) || isArtifactToolName(name)
 }
 
 function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance }: V5TurnProps) {
@@ -112,7 +137,10 @@ function ErrorLine({ part }: { part: TurnPart }) {
 }
 
 function AssistantTurn(props: V5TurnProps) {
-  const { turn, isLast, agentId, agentName, chatId, workspaceId, onCopy, onAnswerAgain, onContinue, partialSaved = false, stopping = false } = props
+  const { turn, isLast, agentId, agentName, chatId, workspaceId, onCopy, onAnswerAgain, stopping = false } = props
+  const runView = isLast ? props.runView : undefined
+  const partialSaved = runView?.kind === "interrupted" && !!runView.savedNote
+  const onContinue = runView?.kind === "interrupted" && !runView.canContinue ? undefined : props.onContinue
   const streaming = !!turn.isStreaming
   const artifactCards = useArtifactToolCardsEnabled()
   const sheetCards = useSheetCardsWorkspace() !== null
@@ -123,8 +151,29 @@ function AssistantTurn(props: V5TurnProps) {
   const parts = turn.parts
     .map((part) => (part.type === "text" ? { ...part, content: visibleAgentText(part.content) } : part))
     .filter((part) => part.type !== "text" || part.content !== "")
-  const rows = activityRows({ parts, isStreaming: streaming }).filter((row) => !(streaming && row.state === "running"))
-  const nodes = liftArtifactToolNodes(groupTurnParts(parts), { projects: artifactCards, sheets: sheetCards || artifactCards })
+  const grouped = liftArtifactToolNodes(groupTurnParts(parts), { projects: artifactCards, sheets: sheetCards || artifactCards })
+
+  // v5 cards (K1, K4–K6): a part a card takes over leaves the activity row; an
+  // activity group renders its cards in its place.
+  const cardCtx = useMemo(() => (props.cards ? { ...props.cards, turnStreaming: streaming } : undefined), [props.cards, streaming])
+  const latestPlanId = cardCtx ? latestPlanPartId(parts) : undefined
+  const taken = new Set<TurnPart>()
+  const cardFor = (part: TurnPart, result?: TurnPart) => {
+    if (!cardCtx || isArtifactCardTool(part)) return undefined
+    const card = renderV5Card(part, cardCtx, { result, latestPlanId, runId: turn.runId })
+    if (card !== undefined) { taken.add(part); if (result) taken.add(result) }
+    return card
+  }
+  const nodes = grouped.map((node) => {
+    if (node.kind === "part") {
+      const card = cardFor(node.part)
+      return card === undefined ? node : { kind: "card" as const, key: node.part.id, cards: card === null ? [] : [card] }
+    }
+    if (node.kind !== "activity") return node
+    const cards = node.tools.map((tool) => cardFor(tool.call, tool.result)).filter((card): card is NonNullable<typeof card> => card != null)
+    return cards.length ? { kind: "card" as const, key: node.tools[0]?.call.id ?? "cards", cards } : node
+  })
+  const rows = activityRows({ parts: taken.size ? parts.filter((part) => !taken.has(part)) : parts, isStreaming: streaming }).filter((row) => !(streaming && row.state === "running"))
 
   const body = nodes.map((node) => {
     if (node.kind === "artifact") {
@@ -139,6 +188,7 @@ function AssistantTurn(props: V5TurnProps) {
       return <ArtifactToolCard key={`art-${node.tool.call.id}`} call={node.tool.call} result={node.tool.result} turnStreaming={streaming} />
     }
     if (node.kind === "activity") return null
+    if (node.kind === "card") return node.cards.length ? <React.Fragment key={`cards-${node.key}`}>{node.cards}</React.Fragment> : null
     const part = node.part
     switch (part.type) {
       case "text":
@@ -163,8 +213,8 @@ function AssistantTurn(props: V5TurnProps) {
     }
   })
 
-  const stopped = isStoppedTurn(turn)
-  const interrupted = isInterruptedTurn(turn)
+  const interrupted = isInterruptedTurn(turn) || runView?.kind === "interrupted"
+  const stopped = !interrupted && (isStoppedTurn(turn) || runView?.kind === "stopped")
   const text = replyText({ parts })
   const finished = !streaming && (text.length > 0 || stopped || interrupted || parts.some((p) => p.type === "result"))
   const working = streaming && isLast
@@ -184,6 +234,7 @@ function AssistantTurn(props: V5TurnProps) {
           <span className="ml-auto shrink-0 text-muted-foreground">Preview</span>
         </button>
       )}
+      {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
       {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts })} stopping={stopping || !!turn.cancelRequested} />}
       {stopped && <V5StoppedLabel />}
       {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} />}

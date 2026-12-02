@@ -17,7 +17,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
-import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, type ChatQueueState } from "@/lib/chat-v5-api"
+import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, type ChatQueueState, type ModelRetry } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -543,6 +543,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   const pendingOwnTurnIdRef = useRef<string | null>(null)
   const runStateRef = useRef<ChatRunState | null>(null)
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
+  // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
+  const [modelRetry, setModelRetry] = useState<ModelRetry | null>(null)
   const pendingRef = useRef<Map<number, { eventType?: StreamEventType; content: string; metadata?: Record<string, unknown>; canonical?: boolean }>>(new Map())
   // Live/replayed events are held until the session's history has loaded, so a
   // late-resolving history fetch can't clobber an already-rendered in-flight
@@ -615,6 +617,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     reloadAfterRunRef.current = false
     runStateRef.current = null
     setRunStateValue(null)
+    setModelRetry(null)
   }, [clearStopRequest])
 
   /** Adopt a server-confirmed run state unless one at a newer revision is already known. */
@@ -626,6 +629,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   }, [])
   /** A live server signal (run_begin, done, cancel_result) moved the run on. */
   const patchRunStatus = useCallback((status: ChatRunStatus) => {
+    if (status !== "running") setModelRetry(null)
     const known = runStateRef.current
     if (known?.status === status) return
     const next: ChatRunState = { ...(known ?? {}), status, partialSaved: false }
@@ -1656,6 +1660,12 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (msg.type === "chat_event" && channelSessionId === sessionId) {
         const event = msg.payload && typeof msg.payload === "object" ? msg.payload as Record<string, unknown> : {}
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata as Record<string, unknown> : {}
+        if (event.type === MODEL_RETRY_EVENT) {
+          const retry = parseModelRetry(event)
+          if (retry) setModelRetry(retry)
+          return
+        }
+        if (event.type !== "system") setModelRetry((current) => (current ? null : current))
         if (event.type === "error" && metadata.reason === SHEET_CONSENT_STALE && metadata.message_id === undefined && envSeq === 0) {
           const pending = pendingSheetSendRef.current
           if (pending) {
@@ -2489,6 +2499,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     historyDenied,
     /** The chat's run state as the server last confirmed it (O5); null until known. */
     runState,
+    /** Chat v5 (B3): the live model_retry of the current run, or null. */
+    modelRetry,
     resubscribeSession,
     isStreaming,
     connectionStatus: (executionProfile === "restricted" ? "connected" : realtimeEnabled ? status : "unavailable") as WSStatus,

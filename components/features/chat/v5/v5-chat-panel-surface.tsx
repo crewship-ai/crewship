@@ -12,7 +12,10 @@ import { useDrawerStore } from "@/stores/drawer-store"
 import { V5Composer } from "./composer/v5-composer"
 import { V5ConnectionLost } from "./states/v5-connection-lost"
 import { V5EmptySession } from "./states/v5-empty-session"
-import { V5ModelRetry, type ModelRetryInfo } from "./states/v5-run-states"
+import { V5InterruptedBlock, V5StoppedLabel } from "./states/v5-run-states"
+import { V5ModelRetryLive } from "./states/v5-model-retry-live"
+import type { ModelRetry } from "@/lib/chat-v5-api"
+import type { RunStateView } from "@/hooks/use-run-state"
 import { V5RunPreflight } from "./states/v5-run-preflight"
 import { V5JumpToLatest, useNewSinceAway } from "./thread/v5-jump-to-latest"
 import { V5RenameDialog } from "./thread/v5-rename-dialog"
@@ -23,6 +26,7 @@ import { V5Turn } from "./thread/v5-turn"
 import { V5Working } from "./thread/v5-working"
 import { isStoppedTurn } from "./thread/v5-turn-model"
 import type { V5AgentCardAgent } from "./thread/v5-agent-card"
+import type { V5CardContext } from "./cards"
 
 export interface V5ChatPanelSurfaceProps {
   agentId: string
@@ -54,11 +58,14 @@ export interface V5ChatPanelSurfaceProps {
   onCopy: (text: string) => Promise<boolean>
   onAnswerAgain?: () => void
   onContinue?: () => void
-  partialSaved: boolean
+  /** useRunState over the server's run state (F0): Stopped, interrupted, Continue, "Everything above is saved." */
+  runView: RunStateView
   onOpenAttachment?: (path: string) => void
   /** ChatPanel's openFilePreview, for files the agent produced. */
   onFileClick: (path: string) => void
   renderEntityCards: (turn: ChatTurn) => ReactNode
+  /** The chat's v5 card context (v5/cards/README.md). */
+  cards?: V5CardContext
   resolveAuthorName: (userId: string) => string | null
   resolveAskProvenance?: (content: string) => string | null
   sendAgain?: { turnId: string; label?: string; run: () => void }
@@ -70,11 +77,19 @@ export interface V5ChatPanelSurfaceProps {
   onExport: () => void
   /** PANEL's region (V5ChatPanelRegion): rail, panel and the hosted document. Its state lives in useDrawerStore. */
   rightPanel?: ReactNode
-  modelRetry?: ModelRetryInfo | null
+  /** The live model_retry of this run (B3). */
+  modelRetry?: ModelRetry | null
+  /** Queued messages (B4), shown above the box. */
+  queue?: ReactNode
+  /** A send during a run is queued, not refused. */
+  queueing?: boolean
   credentialWillAnswerAfter: boolean
+  /** A message of this chat was kept, not run, for a missing model credential (B9). */
+  credentialMessageKept?: boolean
   verifiedChatReadScope: boolean
   incompleteRecord: boolean
-  historyLoadError?: ReactNode
+  /** F0's recovery screen (history load error, conversation unavailable): replaces the empty session. */
+  recovery?: ReactNode
   unavailable: ReactNode
   sharedRestrictedChat: boolean
   threadFooter: ReactNode
@@ -98,10 +113,10 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
-    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onContinue, partialSaved, onOpenAttachment, onFileClick,
-    renderEntityCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
-    onNewConversation, onCommands, onExport, rightPanel, modelRetry, credentialWillAnswerAfter, verifiedChatReadScope,
-    incompleteRecord, historyLoadError, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
+    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onContinue, runView, onOpenAttachment, onFileClick,
+    renderEntityCards, cards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
+    onNewConversation, onCommands, onExport, rightPanel, modelRetry, queue, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
+    incompleteRecord, recovery, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
   // One source of truth for the panel: the drawer store PANEL's region reads.
   const rightOpen = useDrawerStore((s) => s.open)
@@ -119,9 +134,25 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const attachmentHandler = executionProfile === "trusted" && (onOpenAttachment || panelAvailable) ? openAttachment : undefined
 
   const lastTurn = turns[turns.length - 1]
-  const stopped = !!lastTurn && lastTurn.role === "assistant" && isStoppedTurn(lastTurn)
+  const stopped = !!lastTurn && lastTurn.role === "assistant" && (isStoppedTurn(lastTurn) || runView.kind === "stopped")
+  // A run that ended before any reply: its state goes under the person's message.
+  const orphanRunState = !!lastTurn && lastTurn.role === "user" && !isStreaming
+    ? runView.kind === "stopped" ? <V5StoppedLabel />
+      : runView.kind === "interrupted" ? <V5InterruptedBlock agentName={name} partialSaved={!!runView.savedNote} onContinue={runView.canContinue ? onContinue : undefined} />
+      : null
+    : null
+  // The person's message that opened each exchange, for the cards anchored to it.
+  const triggers: (string | undefined)[] = []
+  let trigger: string | undefined
+  for (const turn of turns) {
+    if (turn.role === "user") trigger = turn.originalMessageId ?? turn.id
+    triggers.push(trigger)
+  }
   const renderTurn = (turn: ChatTurn, idx: number) => (
     <V5Turn
+      cards={cards}
+      exchangeEnd={turn.role === "assistant" && (idx === turns.length - 1 || turns[idx + 1]?.role === "user")}
+      triggerMessageId={triggers[idx]}
       turn={turn}
       isLast={idx === turns.length - 1}
       agentId={agentId}
@@ -132,7 +163,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       onCopy={onCopy}
       onAnswerAgain={turn.role === "assistant" && idx === turns.length - 1 ? onAnswerAgain : undefined}
       onContinue={onContinue}
-      partialSaved={partialSaved}
+      runView={runView}
       stopping={stopping}
       onOpenAttachment={attachmentHandler}
       onFileClick={onFileClick}
@@ -143,11 +174,10 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     />
   )
 
-  const empty = agentMeta && canChat && sessionKind === "direct"
+  const empty = recovery ? recovery : agentMeta && canChat && sessionKind === "direct"
     ? <V5EmptySession agent={agentMeta as V5AgentCardAgent} suggestions={suggestions} disabled={suggestionsDisabled} onPick={onPickSuggestion} />
     : <p className="py-12 text-center text-body text-muted-foreground">{canChat ? "Nothing has been written here yet." : "Chat has not been shared with you."}</p>
   const header = <>
-    {historyLoadError}
     {incompleteRecord && <p role="status" className="text-label text-muted-foreground">A run in this conversation has an incomplete record.</p>}
   </>
 
@@ -168,7 +198,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       rowClassName={`${V5_COLUMN} pb-6`}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" stopping={stopping} />}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" stopping={stopping} />}{orphanRunState}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -180,7 +210,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       stopping={stopping}
       empty={empty}
       header={header}
-      footer={threadFooter}
+      footer={<>{orphanRunState}{threadFooter}</>}
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
       historyLoading={historyLoading}
@@ -215,10 +245,12 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           agentName={name}
           modelLabel={modelLabel}
           isStreaming={isStreaming}
+          queueing={queueing}
           above={<>
             <V5ConnectionLost status={connectionStatus} reason={connectionReason ?? null} onRetry={retryConnection} />
-            {modelRetry && <V5ModelRetry retry={modelRetry} />}
+            {modelRetry && isStreaming && <V5ModelRetryLive retry={modelRetry} />}
             {unavailable}
+            {queue}
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && (
               <V5RunPreflight
                 key={`${workspaceId}:${sessionId}`}
@@ -229,6 +261,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
                 agentSlug={agentSlug}
                 crewName={agentMeta?.crew?.name}
                 crewSlug={agentMeta?.crew?.slug}
+                messageKept={credentialMessageKept}
                 willAnswerAfter={credentialWillAnswerAfter}
               />
             )}
