@@ -20,9 +20,20 @@ type attachmentFileContainer struct {
 	provider.ContainerProvider
 	files map[string][]byte
 	reads []string
+	// noStreamJSON makes the CLI probe answer like a claude without --input-format.
+	noStreamJSON bool
+	probes       int
 }
 
 func (c *attachmentFileContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	if cfg.Cmd[3] == "probe_input_format" {
+		c.probes++
+		out := "stream-json\n"
+		if c.noStreamJSON {
+			out = ""
+		}
+		return &provider.ExecResult{Reader: io.NopCloser(strings.NewReader(out))}, nil
+	}
 	path := cfg.Cmd[4]
 	c.reads = append(c.reads, path)
 	out := ""
@@ -140,5 +151,34 @@ func TestB8_Claude_OtherAdaptersNoRead(t *testing.T) {
 		if len(ctr.reads) != 0 || len(req.claudeBlocks) != 0 || string(promptStdin(req)) != "look" {
 			t.Fatalf("%s read attachments for Claude blocks: %v", adapter, ctr.reads)
 		}
+	}
+}
+
+// B8 guard: a claude CLI that does not take --input-format stream-json gets
+// its attachments on the Read-tool path, and the run keeps its plain prompt.
+func TestB8_Claude_GuardWithoutStreamJSONInput(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n-pixels")
+	ctr := &attachmentFileContainer{noStreamJSON: true, files: map[string][]byte{"/output/scout/attachments/c1/a1/screen.png": png}}
+	o := New(ctr, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	req := AgentRunRequest{CLIAdapter: "CLAUDE_CODE", AgentSlug: "scout", ContainerID: "guard-old-cli", UserMessage: "look", Attachments: b8Attachments}
+	o.loadClaudeAttachmentBlocks(context.Background(), &req)
+	if len(req.claudeBlocks) != 0 {
+		t.Fatalf("blocks kept for a CLI without stream-json input: %d", len(req.claudeBlocks))
+	}
+	if cmd := strings.Join(BuildCLICommand(req), " "); strings.Contains(cmd, "--input-format") {
+		t.Fatalf("command still asks for stream-json input: %s", cmd)
+	}
+	// Cached per container: the next turn does not probe again.
+	o.loadClaudeAttachmentBlocks(context.Background(), &req)
+	if ctr.probes != 1 {
+		t.Fatalf("probes %d, want 1", ctr.probes)
+	}
+
+	ok := &attachmentFileContainer{files: map[string][]byte{"/output/scout/attachments/c1/a1/screen.png": png}}
+	o = New(ok, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	req = AgentRunRequest{CLIAdapter: "CLAUDE_CODE", AgentSlug: "scout", ContainerID: "guard-new-cli", UserMessage: "look", Attachments: b8Attachments}
+	o.loadClaudeAttachmentBlocks(context.Background(), &req)
+	if len(req.claudeBlocks) != 1 || !strings.Contains(strings.Join(BuildCLICommand(req), " "), "--input-format stream-json") {
+		t.Fatalf("supported CLI lost its blocks: %d", len(req.claudeBlocks))
 	}
 }

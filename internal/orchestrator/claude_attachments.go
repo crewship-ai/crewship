@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -99,6 +101,49 @@ func (o *Orchestrator) loadClaudeAttachmentBlocks(ctx context.Context, req *Agen
 		remaining -= base64.StdEncoding.DecodedLen(len(data))
 		req.claudeBlocks = append(req.claudeBlocks, claudeContentBlock{Kind: kind, MediaType: mediaType, Data: data})
 	}
+	if len(req.claudeBlocks) > 0 && !o.claudeAcceptsStreamJSONInput(ctx, req.ContainerID) {
+		o.loggerForRun(*req).Warn("claude CLI in this container does not take stream-json input; attachments stay on the Read-tool path",
+			"agent_id", req.AgentID, "blocks", len(req.claudeBlocks))
+		req.claudeBlocks = nil
+	}
+}
+
+// claudeInputFormatProbe prints "stream-json" only when the installed CLI
+// lists --input-format in its help. Offline and free: no model call.
+const claudeInputFormatProbe = `claude --help 2>/dev/null | grep -q -- '--input-format' && echo stream-json`
+
+const claudeInputFormatProbeTimeout = 10 * time.Second
+
+// claudeStreamJSONInput caches the probe per container. A CLI upgrade comes
+// with a rebuilt container, so a new ID; exec failures are not cached.
+var claudeStreamJSONInput sync.Map // containerID -> bool
+
+// claudeAcceptsStreamJSONInput is the B8 guard: a CLI that would reject
+// --input-format stream-json (an older build, a stripped image) would fail the
+// whole turn, so such a run sends its attachments on the Read-tool path
+// instead. Anything other than a clear yes counts as no.
+func (o *Orchestrator) claudeAcceptsStreamJSONInput(ctx context.Context, containerID string) bool {
+	if v, ok := claudeStreamJSONInput.Load(containerID); ok {
+		return v.(bool)
+	}
+	ctx, cancel := context.WithTimeout(ctx, claudeInputFormatProbeTimeout)
+	defer cancel()
+	res, err := o.container.Exec(ctx, provider.ExecConfig{
+		ContainerID: containerID,
+		Cmd:         []string{"sh", "-c", claudeInputFormatProbe, "probe_input_format"},
+		User:        "1001:1001",
+	})
+	if err != nil {
+		return false
+	}
+	out, readErr := io.ReadAll(io.LimitReader(res.Reader, 64))
+	res.Reader.Close()
+	if readErr != nil || ctx.Err() != nil {
+		return false
+	}
+	ok := strings.TrimSpace(string(out)) == "stream-json"
+	claudeStreamJSONInput.Store(containerID, ok)
+	return ok
 }
 
 func (o *Orchestrator) readContainerFileBase64(ctx context.Context, containerID, path string, limit int) (string, error) {
