@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-const insertRunStarted = `INSERT INTO journal_entries (id,workspace_id,agent_id,trace_id,entry_type,actor_type,summary,payload)
-	VALUES (?, 'ws','agent',?,'run.started','sidecar','start', ?)`
+const insertRunStarted = `INSERT INTO journal_entries (id,workspace_id,trace_id,entry_type,actor_type,summary,payload)
+	VALUES (?, 'ws',?,'run.started','sidecar','start', ?)`
 
 // A run.started entry whose payload is not JSON must still be written. The
 // first text of idx_journal_run_started_chat indexed json_extract(payload)
@@ -31,6 +31,7 @@ func TestJournalRunStartedChatIndex_MalformedPayloadIsWritten(t *testing.T) {
 
 	// The earlier, unguarded index, as a database that applied it has it.
 	for _, stmt := range []string{
+		`INSERT INTO workspaces(id,name,slug) VALUES ('ws','Test','test')`,
 		`DROP INDEX IF EXISTS idx_journal_run_started_chat`,
 		`CREATE INDEX idx_journal_run_started_chat ON journal_entries(json_extract(payload, '$.chat_id'), ts) WHERE entry_type = 'run.started'`,
 	} {
@@ -38,8 +39,8 @@ func TestJournalRunStartedChatIndex_MalformedPayloadIsWritten(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(insertRunStarted, "bad-before", "bad-before", `{broken`); err == nil {
-		t.Fatal("the unguarded index accepted a malformed payload; the fixture no longer reproduces the failure")
+	if _, err := db.Exec(insertRunStarted, "bad-before", "bad-before", `{broken`); err == nil || !strings.Contains(err.Error(), "malformed JSON") {
+		t.Fatalf("the unguarded index should refuse a malformed payload with malformed JSON, got %v", err)
 	}
 
 	if err := Migrate(ctx, db.DB, logger); err != nil {
