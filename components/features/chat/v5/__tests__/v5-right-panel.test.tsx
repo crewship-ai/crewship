@@ -153,14 +153,37 @@ describe("V5RightPanel resize handle (P4)", () => {
 })
 
 describe("V5RightPanel on a tablet and a phone (P11, P12)", () => {
-  it("lies over the thread on a tablet with a scrim that closes it", () => {
-    setWidth(900)
+  it("lies over the thread on a tablet beside the rail, with a scrim that closes it", () => {
+    setWidth(1024)
     const onOpenChange = vi.fn()
-    const { container } = render(<V5RightPanel {...props({ onOpenChange })} />)
-    expect(screen.getByTestId("v5-right-panel").getAttribute("data-layout")).toBe("tablet")
-    expect(container.querySelector("nav")!.hidden).toBe(true)
+    render(<V5RightPanel {...props({ onOpenChange })} />)
+    const panel = screen.getByTestId("v5-right-panel")
+    expect(panel.getAttribute("data-layout")).toBe("tablet")
+    expect(panel.className).toContain("right-12")
+    expect(screen.getByTestId("v5-rail").hidden).toBe(false)
+    expect(screen.queryAllByRole("tab")).toHaveLength(0)
+    expect(screen.getByTestId("v5-panel-scrim").className).toContain("right-12")
     fireEvent.click(screen.getByTestId("v5-panel-scrim"))
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it.each([1024, 1440])("keeps the rail of four tabs with the panel closed at %i px (P1)", (width) => {
+    setWidth(width)
+    const onOpenChange = vi.fn()
+    const onTabChange = vi.fn()
+    render(<V5RightPanel {...props({ open: false, onOpenChange, onTabChange })} />)
+    expect(screen.getByTestId("v5-right-panel").hidden).toBe(true)
+    expect(screen.getByTestId("v5-rail").hidden).toBe(false)
+    expect(["artifacts", "work", "memory", "files"].map(tab => Boolean(screen.getByTestId(`v5-rail-${tab}`)))).toEqual([true, true, true, true])
+    fireEvent.click(screen.getByTestId("v5-rail-memory"))
+    expect(onTabChange).toHaveBeenCalledWith("memory")
+    expect(onOpenChange).toHaveBeenCalledWith(true)
+  })
+
+  it("has no rail on a phone, open or closed", () => {
+    setWidth(390)
+    render(<V5RightPanel {...props({ open: false })} />)
+    expect(screen.getByTestId("v5-rail").hidden).toBe(true)
   })
 
   it("is a fixed-height bottom sheet with a grab handle and the tabs as chips on a phone", () => {

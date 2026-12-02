@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react"
 
 import { apiFetch } from "@/lib/api-fetch"
 import { toast } from "@/lib/toast"
@@ -10,6 +10,7 @@ import { EnsureChatSessionProvider, useAttachmentUpload, type EnsureChatSession 
 import { fileRoute } from "../../hooks/use-file-editor"
 import { useV5PanelMemory } from "./panel-store"
 import { isV5PanelTab, type V5ExecutionProfile, type V5PanelDocument, type V5PanelFile, type V5PanelTab, type V5RememberedDocument } from "./types"
+import { useV5PanelLayout } from "./use-panel-layout"
 import { V5RightPanel } from "./v5-right-panel"
 
 /** The drawer store's tab as a v5 tab: tabs v5 does not have (triggers, team, context) read as Artifacts. */
@@ -98,19 +99,45 @@ export function V5ChatPanelRegion(props: V5ChatPanelRegionProps) {
   return <Region {...props} />
 }
 
+/**
+ * Over the thread (tablet, phone) the panel never opens by itself when a chat is entered: the thread shows first and
+ * the panel opens on the person's action (rail, header button, a card). The drawer store's open state comes from the
+ * desktop (and defaults to open), so it is closed on entry. `entering` keeps it closed in the very first render too,
+ * so the panel does not flash open or take the keyboard before the store has caught up.
+ */
+export function useV5OverlayEntry(sessionId: string | null | undefined, overlay: boolean): boolean {
+  const key = sessionId ?? ""
+  const entered = useRef<string | null>(null)
+  const entering = overlay && entered.current !== key
+  useLayoutEffect(() => {
+    if (entered.current === key) return
+    entered.current = key
+    if (overlay && useDrawerStore.getState().open) useDrawerStore.getState().setOpen(false)
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps -- only entering a chat closes it, not a resize
+  return entering
+}
+
 function Region({ sessionId, agentId, agentName, crewName, executionProfile, workspaceId, viewerId, runActive, openDocument, onCloseDocument, restoreDocument, canRestoreDocument, workHeader, workTakeover }: V5ChatPanelRegionProps) {
   const { open, activeTab, onOpenChange, setTab } = useV5PanelState()
-  const rememberTab = useV5SessionMemory({ sessionId, document: openDocument, canRestore: canRestoreDocument, restoreDocument })
+  const overlay = useV5PanelLayout() !== "desktop"
+  const entering = useV5OverlayEntry(sessionId, overlay)
+  // A remembered document opened again on entry is not the person opening it: over the thread it stays closed.
+  const restoring = useRef(false)
+  const restore = useCallback((doc: V5RememberedDocument) => { restoring.current = true; restoreDocument(doc) }, [restoreDocument])
+  const rememberTab = useV5SessionMemory({ sessionId, document: openDocument, canRestore: canRestoreDocument, restoreDocument: restore })
   const onTabChange = useCallback((tab: V5PanelTab) => { setTab(tab); rememberTab(tab) }, [setTab, rememberTab])
 
   // A document opened from the thread opens the panel on a tab that shows it.
   const docId = openDocument && openDocument.visible !== false ? openDocument.id : null
   useEffect(() => {
     if (!docId) return
+    const restored = restoring.current
+    restoring.current = false
+    if (restored && overlay) return
     const state = useDrawerStore.getState()
     if (!state.open) state.setOpen(true)
     if (toV5Tab(state.activeTab) !== "artifacts" && toV5Tab(state.activeTab) !== "files") state.setActiveTab("artifacts")
-  }, [docId])
+  }, [docId]) // eslint-disable-line react-hooks/exhaustive-deps -- a resize must not open the panel; only a new document does
 
   const { upload } = useAttachmentUpload(agentId, sessionId ?? "")
   const onAddFileToMessage = useCallback(async (file: V5PanelFile) => {
@@ -127,7 +154,7 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
   }, [agentId, workspaceId, upload])
 
   return <V5RightPanel sessionId={sessionId} agentId={agentId} agentName={agentName} crewName={crewName} executionProfile={executionProfile}
-    open={open} onOpenChange={onOpenChange} activeTab={activeTab} onTabChange={onTabChange} openDocument={openDocument} onCloseDocument={onCloseDocument}
+    open={open && !entering} onOpenChange={onOpenChange} activeTab={activeTab} onTabChange={onTabChange} openDocument={openDocument} onCloseDocument={onCloseDocument}
     onAddFileToMessage={file => void onAddFileToMessage(file)} runActive={runActive} workspaceId={workspaceId} viewerId={viewerId}
     workHeader={workHeader} workTakeover={workTakeover} />
 }

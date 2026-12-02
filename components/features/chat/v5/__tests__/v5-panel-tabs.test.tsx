@@ -12,7 +12,7 @@ vi.mock("../../artifact-context/sheet/conversation-sheets", () => ({ conversatio
 vi.mock("../../right-panel-tabs/chat-document-access", () => ({ ChatDocumentAccess: () => null }))
 vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ id: "a1", name: "Scout", crewId: "c1", slug: "scout" }) }))
 
-import { V5ArtifactsTab, ARTIFACTS_EMPTY_TEXT, ARTIFACTS_EMPTY_TITLE, ARTIFACTS_NEUTRAL_FOOTER } from "../panel/tabs/artifacts-tab"
+import { V5ArtifactsTab, ARTIFACTS_EMPTY_MADE, ARTIFACTS_NEUTRAL_FOOTER, artifactsEmptyShared } from "../panel/tabs/artifacts-tab"
 import { V5FilesTab } from "../panel/tabs/files-tab"
 import { formatFileSize } from "../panel/tabs/format"
 import { v5OpenInPanel, v5PanelAvailable, V5_RESTRICTED_OPEN_REASON } from "../panel/restricted"
@@ -28,12 +28,26 @@ describe("Artifacts (P6)", () => {
   const tab = (extra: Partial<Parameters<typeof V5ArtifactsTab>[0]> = {}) =>
     <V5ArtifactsTab agentId="a1" agentName="Scout" crewName="Research crew" workspaceId="ws" chatId="c" viewerId="u" runActive={false} {...extra} />
 
-  it("explains what shows up here when nothing was made yet", async () => {
+  it("keeps both sections and the access line when nothing was made yet, each saying what shows up in it", async () => {
     api.fetch.mockImplementation(() => json([]))
     render(tab())
-    expect(await screen.findByText(ARTIFACTS_EMPTY_TITLE)).toBeTruthy()
-    expect(screen.getByText(ARTIFACTS_EMPTY_TEXT)).toBeTruthy()
-    expect(screen.queryByTestId("v5-artifacts-footer")).toBeNull()
+    expect(await screen.findByText(artifactsEmptyShared("Scout"))).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "Made in this chat" })).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "Shared with Scout" })).toBeTruthy()
+    expect(screen.getByText(ARTIFACTS_EMPTY_MADE)).toBeTruthy()
+    expect(screen.getByTestId("v5-artifacts-footer").textContent).toBe(ARTIFACTS_NEUTRAL_FOOTER)
+    // The authorised access listing unfolds from the access line; there is no separate "Document access" block.
+    expect(screen.getByText("Who can open what").closest("details")).toBeTruthy()
+    expect(screen.queryByText("Document access")).toBeNull()
+  })
+
+  it("shows the Made heading without a hint when only shared files exist, as in the reference", async () => {
+    api.fetch.mockImplementation(() => json([{ path: "c1/scout/outputs/Loan book.xlsx", name: "Loan book.xlsx", size: 2516582, is_dir: false, mod_time: "" }]))
+    render(tab())
+    expect(await screen.findByText("Loan book.xlsx")).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "Made in this chat" })).toBeTruthy()
+    expect(screen.queryByTestId("v5-artifacts-empty-made")).toBeNull()
+    expect(screen.queryByTestId("v5-artifacts-empty-shared")).toBeNull()
   })
 
   it("lists Made in this chat, Drafting… while the agent works, and Shared with the agent, with a neutral footer without a server signal", async () => {
