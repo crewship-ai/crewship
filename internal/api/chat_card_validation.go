@@ -205,7 +205,7 @@ func validateDecisionCard(d chatentities.DecisionCard) error {
 			if !ok || !cardText(s, 0, 10000) || f.Required && d.Status != "rejected" && s == "" || f.Type == "datetime" && !cardTime(s) {
 				return errInvalidCard
 			}
-			if f.Type == "choice" && !slices.ContainsFunc(f.Options, func(o chatentities.DecisionOption) bool { return o.Value == s }) {
+			if f.Type == "choice" && !f.AllowOther && !slices.ContainsFunc(f.Options, func(o chatentities.DecisionOption) bool { return o.Value == s }) {
 				return errInvalidCard
 			}
 		}
