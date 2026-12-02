@@ -59,6 +59,18 @@ func (c *execRecorder) text() string {
 	return c.seen.String()
 }
 
+// about keeps the recorded lines that mention attachments or the agent CLI,
+// so a failure shows what matters.
+func about(seen string) string {
+	var out []string
+	for _, line := range strings.Split(seen, "\n") {
+		if strings.Contains(line, "attach") || strings.Contains(line, "codex") || strings.Contains(line, "opencode") || strings.Contains(line, "claude ") {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 // rerunAttachmentBridge is a chat whose last turn is an image the person sent
 // with the Chat v5 opt-in (it recorded its file) and the agent's answer.
 func rerunAttachmentBridge(t *testing.T, adapter string) (*Bridge, *conversation.Store, *execRecorder) {
@@ -85,6 +97,21 @@ func rerunAttachmentBridge(t *testing.T, adapter string) (*Bridge, *conversation
 	orch.SetConversationStore(store)
 	info := baseInfo()
 	info.CLIAdapter = adapter
+	grant := func(provider, env, value string) {
+		info.LLMProvider = provider
+		info.Credentials = []orchestrator.Credential{{
+			ID: "cred-" + provider, EnvVarName: env, PlainValue: value, Type: "API_KEY", Provider: provider,
+			AgentIDs: []string{info.AgentID}, AgentGrants: map[string]string{info.AgentID: ""},
+		}}
+	}
+	switch adapter {
+	case "OPENCODE":
+		grant("ANTHROPIC", "ANTHROPIC_API_KEY", "sk-ant-api03-x")
+		info.LLMModel = "claude-haiku-4-5"
+	case "CODEX_CLI":
+		grant("OPENAI", "OPENAI_API_KEY", "sk-proj-x")
+		info.LLMModel = "gpt-5"
+	}
 	b := New(orch, ctr, store, logcollector.NewWriter(dir, logger), &capResolver{info: info}, BridgeConfig{}, logger)
 	b.SetAttachmentLookup(chatqueue.NewAttachmentLookup(d.DB))
 	ctx := context.Background()
@@ -131,10 +158,10 @@ func TestRerun_EditLastKeepsAttachmentsClaude(t *testing.T) {
 	}
 	seen := ctr.text()
 	if !strings.Contains(seen, "read_attachment "+rerunAttachAbs) {
-		t.Fatalf("the image was not read for a native block:\n%s", seen)
+		t.Fatalf("the image was not read for a native block:\n%s", about(seen))
 	}
 	if !strings.Contains(seen, "--input-format stream-json") {
-		t.Fatalf("Claude Code did not get the image natively:\n%s", seen)
+		t.Fatalf("Claude Code did not get the image natively:\n%s", about(seen))
 	}
 	assertAbsoluteAttachmentPrompt(t, seen)
 }
@@ -145,7 +172,7 @@ func TestRerun_AnswerAgainKeepsAttachmentsClaude(t *testing.T) {
 	_, _, _ = doRerun(t, b, rerunAttachChat, "", ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: "a-1"})
 	seen := ctr.text()
 	if !strings.Contains(seen, "read_attachment "+rerunAttachAbs) || !strings.Contains(seen, "--input-format stream-json") {
-		t.Fatalf("answer again did not send the image natively:\n%s", seen)
+		t.Fatalf("answer again did not send the image natively:\n%s", about(seen))
 	}
 	assertAbsoluteAttachmentPrompt(t, seen)
 }
@@ -156,13 +183,14 @@ func TestRerun_EditLastKeepsAttachmentsCodexOpenCode(t *testing.T) {
 	for _, adapter := range []string{"CODEX_CLI", "OPENCODE"} {
 		t.Run(adapter, func(t *testing.T) {
 			b, store, ctr := rerunAttachmentBridge(t, adapter)
-			_, _, _ = doRerun(t, b, rerunAttachChat, "and now?", ws.RerunRequest{Kind: ws.RerunEditLast, TurnID: "u-1"})
+			_, rec, err := doRerun(t, b, rerunAttachChat, "and now?", ws.RerunRequest{Kind: ws.RerunEditLast, TurnID: "u-1"})
+			t.Logf("rerun: err=%v error event=%v", err, rec.last("error"))
 			if saved := lastUserContent(t, store); !strings.HasSuffix(saved, "- "+rerunAttachRel) {
 				t.Fatalf("edited message lost its file: %q", saved)
 			}
 			seen := ctr.text()
 			if adapter == "OPENCODE" && !strings.Contains(seen, "--file "+rerunAttachAbs) {
-				t.Fatalf("OpenCode did not get the file:\n%s", seen)
+				t.Fatalf("OpenCode did not get the file:\n%s", about(seen))
 			}
 			assertAbsoluteAttachmentPrompt(t, seen)
 		})
@@ -172,10 +200,10 @@ func TestRerun_EditLastKeepsAttachmentsCodexOpenCode(t *testing.T) {
 func assertAbsoluteAttachmentPrompt(t *testing.T, seen string) {
 	t.Helper()
 	if !strings.Contains(seen, "- "+rerunAttachAbs) {
-		t.Fatalf("the turn does not name the file by its absolute path:\n%s", seen)
+		t.Fatalf("the turn does not name the file by its absolute path:\n%s", about(seen))
 	}
 	if strings.Contains(seen, "The path is relative to your working directory") {
-		t.Fatalf("the agent was told a relative path that does not resolve from its run directory:\n%s", seen)
+		t.Fatalf("the agent was told a relative path that does not resolve from its run directory:\n%s", about(seen))
 	}
 }
 
