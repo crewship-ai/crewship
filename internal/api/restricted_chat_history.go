@@ -70,12 +70,15 @@ func restrictedRunStatus(ctx context.Context, db *sql.DB, runs *restrictedRunReg
 	switch {
 	case running:
 		return chatrunstate.Running
+	case stopped:
+		// The latest run of this caller ended by an explicit Stop. A stopped
+		// attempt is revoked, which withdraws its question from the history
+		// too, so the transcript alone cannot tell this apart from idle.
+		return chatrunstate.Stopped
 	case lastRole == "":
 		return chatrunstate.Idle
 	case lastRole != "user":
 		return chatrunstate.Completed
-	case stopped:
-		return chatrunstate.Stopped
 	}
 	// The newest message is a question with no saved reply and nothing runs
 	// here: the latest attempt's recorded outcome tells why.

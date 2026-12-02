@@ -201,9 +201,11 @@ func TestRestrictedRun_ExplicitStopCancels(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("explicit stop did not end the run")
 	}
+	// A stopped restricted attempt is revoked, which withdraws its question
+	// from the restricted history as before; no reply is ever saved.
 	h := rig.history(t)
-	if len(h.Messages) != 1 || h.RunState.Status != chatrunstate.Stopped || h.RunState.PartialSaved {
-		t.Fatalf("after stop = %+v / %+v, want only the question and stopped", h.Messages, h.RunState)
+	if len(h.Messages) != 0 || h.RunState.Status != chatrunstate.Stopped || h.RunState.PartialSaved {
+		t.Fatalf("after stop = %+v / %+v, want no saved reply and stopped", h.Messages, h.RunState)
 	}
 	// Nothing left to stop.
 	if rec := rig.request(context.Background(), http.MethodPost, "/api/v1/chats/detach-chat/restricted-run/stop", ""); rec.Code != http.StatusNotFound {
