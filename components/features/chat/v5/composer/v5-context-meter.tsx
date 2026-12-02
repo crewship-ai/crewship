@@ -10,14 +10,21 @@ export function formatTokens(n: number): string {
   return `${k < 10 ? k.toFixed(1).replace(/\.0$/, "") : Math.round(k)}k`
 }
 
-/** The tooltip of the meter: the estimate, its share of the window, and whether older messages are summarised. */
+/**
+ * The tooltip of the meter: how much context the model read, its share of
+ * the window, and whether older messages are summarised. A figure the
+ * runtime measured on the last model call is stated as it is; an estimate
+ * (no measured call, or a Codex sum over a turn's calls) says "About". With
+ * no known window there is no share, only the token count.
+ */
 export function contextMeterText(report: ContextReport): string {
   const { tokens, measured } = contextTokensOf(report)
+  const amount = `${measured ? "" : "About "}${formatTokens(tokens)}`
   const size = report.window_tokens > 0
-    ? `About ${formatTokens(tokens)} of ${formatTokens(report.window_tokens)} tokens of context (${Math.min(100, Math.round((tokens / report.window_tokens) * 100))}%).`
-    : `About ${formatTokens(tokens)} tokens of context. The model's window is not known.`
+    ? `${amount} of ${formatTokens(report.window_tokens)} tokens of context (${Math.min(100, Math.round((tokens / report.window_tokens) * 100))}%).`
+    : `${amount} tokens of context. The model's window size is not known, so there is no percentage.`
   const older = report.summarized ? " Older messages are summarised for the agent." : report.dropped_messages > 0 ? " The oldest messages no longer reach the agent." : ""
-  return `${size}${older} ${measured ? "As reported for the last run." : "Estimated from the last run."}`
+  return `${size}${older} ${measured ? "Measured on the model's last call." : "Estimated from the last run."}`
 }
 
 const R = 6
@@ -39,7 +46,7 @@ export function V5ContextMeter({ report }: { report: ContextReport | null | unde
     <TooltipProvider delayDuration={300}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <button type="button" aria-label={text} data-testid="v5-context-meter"
+          <button type="button" aria-label={text} data-testid="v5-context-meter" data-measured={String(contextTokensOf(report).measured)}
             className={`inline-flex items-center gap-1 rounded-md px-1 tabular-nums ${tone} focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50`}>
             <svg viewBox="0 0 16 16" className="size-3.5" aria-hidden="true">
               <circle cx="8" cy="8" r={R} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
