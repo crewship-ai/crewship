@@ -8,7 +8,7 @@ import type { AgentStripAgent } from "../agent-strip"
 import type { ChatKind } from "../chat-kind"
 import { VirtualConversation } from "../virtual-conversation"
 import { V5ChatSurface } from "./v5-chat-surface"
-import type { V5RightPanelRenderer, V5RightPanelTab } from "./v5-slots"
+import { useDrawerStore } from "@/stores/drawer-store"
 import { V5Composer } from "./composer/v5-composer"
 import { V5ConnectionLost } from "./states/v5-connection-lost"
 import { V5EmptySession } from "./states/v5-empty-session"
@@ -56,6 +56,8 @@ export interface V5ChatPanelSurfaceProps {
   onContinue?: () => void
   partialSaved: boolean
   onOpenAttachment?: (path: string) => void
+  /** ChatPanel's openFilePreview, for files the agent produced. */
+  onFileClick: (path: string) => void
   renderEntityCards: (turn: ChatTurn) => ReactNode
   resolveAuthorName: (userId: string) => string | null
   resolveAskProvenance?: (content: string) => string | null
@@ -66,7 +68,8 @@ export interface V5ChatPanelSurfaceProps {
   onNewConversation?: () => void
   onCommands: () => void
   onExport: () => void
-  renderRightPanel?: V5RightPanelRenderer
+  /** PANEL's region (V5ChatPanelRegion): rail, panel and the hosted document. Its state lives in useDrawerStore. */
+  rightPanel?: ReactNode
   modelRetry?: ModelRetryInfo | null
   credentialWillAnswerAfter: boolean
   verifiedChatReadScope: boolean
@@ -77,8 +80,6 @@ export interface V5ChatPanelSurfaceProps {
   threadFooter: ReactNode
   aboveComposer: ReactNode
   composer: ReactNode
-  viewer: ReactNode
-  viewerOpen: boolean
   overlays: ReactNode
 }
 
@@ -97,24 +98,23 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
-    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onContinue, partialSaved, onOpenAttachment,
+    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onContinue, partialSaved, onOpenAttachment, onFileClick,
     renderEntityCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
-    onNewConversation, onCommands, onExport, renderRightPanel, modelRetry, credentialWillAnswerAfter, verifiedChatReadScope,
-    incompleteRecord, historyLoadError, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, viewer, viewerOpen, overlays,
+    onNewConversation, onCommands, onExport, rightPanel, modelRetry, credentialWillAnswerAfter, verifiedChatReadScope,
+    incompleteRecord, historyLoadError, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
-  const [rightOpen, setRightOpen] = useState(false)
-  const [rightTab, setRightTab] = useState<V5RightPanelTab | null>(null)
-  const [openFile, setOpenFile] = useState<string | null>(null)
+  // One source of truth for the panel: the drawer store PANEL's region reads.
+  const rightOpen = useDrawerStore((s) => s.open)
   const [renameOpen, setRenameOpen] = useState(false)
   const [localTitle, setLocalTitle] = useState<{ sid: string; title: string } | null>(null)
 
   const name = agentName ?? agentMeta?.name ?? "Agent"
-  const panelAvailable = !!renderRightPanel && executionProfile === "trusted"
+  const panelAvailable = !!rightPanel && executionProfile === "trusted"
   const openAttachment = useCallback((path: string) => {
     if (onOpenAttachment) { onOpenAttachment(path); return }
-    setOpenFile(path)
-    setRightTab("files")
-    setRightOpen(true)
+    const drawer = useDrawerStore.getState()
+    drawer.setActiveTab("files")
+    drawer.setOpen(true)
   }, [onOpenAttachment])
   const attachmentHandler = executionProfile === "trusted" && (onOpenAttachment || panelAvailable) ? openAttachment : undefined
 
@@ -135,6 +135,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       partialSaved={partialSaved}
       stopping={stopping}
       onOpenAttachment={attachmentHandler}
+      onFileClick={onFileClick}
       resolveAuthorName={resolveAuthorName}
       resolveAskProvenance={resolveAskProvenance}
       sendAgain={sendAgain?.turnId === turn.id ? sendAgain : undefined}
@@ -162,7 +163,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       isStreaming={isStreaming}
       animateAfter={0}
       onCopy={onCopy}
-      onFileClick={() => {}}
+      onFileClick={onFileClick}
       resolveAuthorName={resolveAuthorName}
       rowClassName={`${V5_COLUMN} pb-6`}
       renderTurn={renderTurn}
@@ -201,8 +202,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           onCommands={onCommands}
           onExport={turns.length > 0 ? onExport : undefined}
           rightPanelOpen={panelAvailable ? rightOpen : undefined}
-          onToggleRightPanel={panelAvailable ? () => setRightOpen((v) => !v) : undefined}
-          onOpenMemory={panelAvailable ? () => { setRightTab("memory"); setRightOpen(true) } : undefined}
+          onToggleRightPanel={panelAvailable ? () => useDrawerStore.getState().toggle() : undefined}
+          onOpenMemory={panelAvailable ? () => { const drawer = useDrawerStore.getState(); drawer.setActiveTab("memory"); drawer.setOpen(true) } : undefined}
         />
       ) : (
         <header className="flex min-h-[52px] shrink-0 items-center border-b px-4 text-body font-semibold">{name}</header>
@@ -237,13 +238,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           {composer}
         </V5Composer>
       }
-      rightPanel={panelAvailable ? renderRightPanel({
-        sessionId, agentId, executionProfile, open: rightOpen, onOpenChange: setRightOpen,
-        activeTab: rightTab, onTabChange: setRightTab, openFile,
-      }) : null}
-      rightPanelOpen={rightOpen}
-      viewer={viewer}
-      viewerOpen={viewerOpen}
+      rightPanel={rightPanel}
       overlays={<>
         {overlays}
         {renameOpen && (

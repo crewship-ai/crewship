@@ -2,7 +2,7 @@
 
 import React, { memo } from "react"
 import { ErrorBoundary } from "react-error-boundary"
-import { AlertCircle, ClipboardList, RefreshCw } from "lucide-react"
+import { AlertCircle, ClipboardList, FileText, RefreshCw } from "lucide-react"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { useSmoothText } from "@/hooks/use-smooth-text"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
@@ -23,7 +23,7 @@ import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
 import { V5TurnActions } from "./v5-turn-actions"
 import { V5Working } from "./v5-working"
-import { activityRows, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
+import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
 
 /** The thread's prose: 15 px Inter on ~21 px lines (predani.md), on the page ground. */
@@ -57,6 +57,8 @@ export interface V5TurnProps {
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
   onOpenAttachment?: (path: string) => void
+  /** Opens a file the agent produced (ChatPanel's openFilePreview: Artifacts in the panel, or a note when restricted). */
+  onFileClick?: (path: string) => void
   /** Files the browser still holds for a just-sent message, by attachment path. */
   attachmentDetails?: (path: string) => Pick<V5Attachment, "size" | "previewUrl"> | undefined
   /** Group-chat author, or null for the local person. */
@@ -166,6 +168,7 @@ function AssistantTurn(props: V5TurnProps) {
   const text = replyText({ parts })
   const finished = !streaming && (text.length > 0 || stopped || interrupted || parts.some((p) => p.type === "result"))
   const working = streaming && isLast
+  const createdFile = !streaming && props.onFileClick ? createdFilePath({ parts }) : null
 
   return (
     <div data-turn-id={turn.id} data-role="assistant" className="flex min-w-0 flex-col gap-2">
@@ -173,6 +176,14 @@ function AssistantTurn(props: V5TurnProps) {
       {body}
       {audit.filter((item) => !shownAudits.has(item.auditId)).map((item) => <SheetChatCard key={`audit-${item.auditId}`} activity={item} turnStreaming={false} />)}
       {agentId && workspaceId && turn.runId && !streaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} />}
+      {createdFile && (
+        <button type="button" onClick={() => props.onFileClick?.(createdFile)}
+          className="inline-flex max-w-md items-center gap-2 self-start rounded-lg border px-3 py-2 text-label text-foreground transition-colors hover:bg-accent coarse:min-h-[44px]">
+          <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0 truncate">File created: <span className="font-mono">{createdFile}</span></span>
+          <span className="ml-auto shrink-0 text-muted-foreground">Preview</span>
+        </button>
+      )}
       {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts })} stopping={stopping || !!turn.cancelRequested} />}
       {stopped && <V5StoppedLabel />}
       {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} />}

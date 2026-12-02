@@ -68,6 +68,8 @@ interface SlashPaletteProps {
   /** Controlled open state. Omit to let the palette own it (⌘/). */
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** Shortcut labels a surface binds differently, by command id (Chat v5: ⌥0 and ⌥1 for the panel). */
+  shortcutOverrides?: Record<string, string>
 }
 
 // ── The honesty contract (audit P0.8) ───────────────────────────────────────
@@ -345,6 +347,7 @@ export function SlashPalette({
   disabledCommands,
   open: openProp,
   onOpenChange,
+  shortcutOverrides,
 }: SlashPaletteProps) {
   const [internalOpen, setInternalOpen] = useState(false)
   const open = openProp ?? internalOpen
@@ -544,8 +547,8 @@ export function SlashPalette({
                         {reason}
                       </span>
                     )}
-                    {reason === null && cmd.shortcut && (
-                      <CommandShortcut>{cmd.shortcut}</CommandShortcut>
+                    {reason === null && (shortcutOverrides?.[cmd.id] ?? cmd.shortcut) && (
+                      <CommandShortcut>{shortcutOverrides?.[cmd.id] ?? cmd.shortcut}</CommandShortcut>
                     )}
                   </CommandItem>
                 )

@@ -133,6 +133,13 @@ export function isInterruptedTurn(turn: Pick<ChatTurn, "turnState" | "metadata" 
   return turn.turnState === "interrupted" && turn.metadata?.interrupted !== true
 }
 
+/** A file the reply says it created ("File created: report.pdf"), as a relative path; never absolute or with "..". */
+export function createdFilePath(turn: Pick<ChatTurn, "parts">): string | null {
+  const part = turn.parts.find((p) => p.type === "text" && /file (created|written|saved)/i.test(p.content))
+  const path = part?.content.match(/[`"]?([a-zA-Z0-9_\-/.]+\.[a-zA-Z0-9]+)[`"]?/)?.[1]
+  return path && !path.includes("..") && !path.startsWith("/") ? path : null
+}
+
 /** The reply text a person reads, joined, for Copy. */
 export function replyText(turn: Pick<ChatTurn, "parts">): string {
   return turn.parts.filter((p) => p.type === "text").map((p) => visibleAgentText(p.content)).join("")

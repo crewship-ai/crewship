@@ -42,20 +42,20 @@ sidebar's agent picker.
 
 ### PANEL: the right panel
 
-`ChatPanel.renderRightPanel?: (props: V5RightPanelSlotProps) => ReactNode`
-(`v5/v5-slots.ts`):
+ChatPanel computes PANEL's `V5ChatPanelRegion` (`v5/panel/`, see its README)
+before the v5 early return and hands it to the surface as `rightPanel`; the
+surface places it beside the reading column. The region hosts the opened
+document, Sheet and artifact viewer (P4, P14), so the v5 surface mounts no
+separate viewer.
 
-| prop | meaning |
-| --- | --- |
-| `sessionId`, `agentId` | the conversation |
-| `executionProfile` | `"trusted" \| "restricted" \| "pending"`; the slot only renders for `trusted` |
-| `open`, `onOpenChange` | owned by the surface; the header's panel toggle drives it |
-| `activeTab`, `onTabChange` | owned by the surface; `"files"` after an attachment click, `"memory"` from the agent card |
-| `openFile` | the attachment path clicked in the thread, or `null` |
+One source of truth for open/closed and the tab: `useDrawerStore`.
 
-The surface draws the slot beside the column at `lg` and above it narrower.
-The existing document, Sheet and artifact viewer stays (`viewer`) until the
-panel absorbs it.
+- The header's panel switch calls `useDrawerStore.getState().toggle()`
+  (shown for trusted chats only; restricted chats have no panel, P13).
+- An attachment click in a trusted chat sets the tab to `"files"` and opens
+  the panel; the agent card's memory row opens `"memory"`.
+- The slash palette shows ⌥0 for "Toggle right panel" and ⌥1 for Artifacts
+  under v5 (`V5_PALETTE_SHORTCUTS` in `v5/v5-slots.ts`).
 
 ### F0: history and availability
 

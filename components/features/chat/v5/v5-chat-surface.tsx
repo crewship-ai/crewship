@@ -1,7 +1,5 @@
 "use client"
 
-import { cn } from "@/lib/utils"
-
 /**
  * The v5 conversation surface's frame (PRD V1/V2): header, the reading
  * column, the composer, and the right panel beside them. Every part is a
@@ -13,38 +11,29 @@ import { cn } from "@/lib/utils"
  *   │ composer                          │  panel   │
  *   └───────────────────────────────────┴──────────┘
  */
-export function V5ChatSurface({ header, notice, thread, composer, rightPanel, rightPanelOpen = false, viewer, viewerOpen = false, overlays }: {
+export function V5ChatSurface({ header, notice, thread, composer, rightPanel, overlays }: {
   header: React.ReactNode
   notice?: React.ReactNode
   thread: React.ReactNode
   composer: React.ReactNode
-  /** The PANEL slot. Drawn beside the column on wide screens, over it on narrow ones. */
+  /**
+   * PANEL's region (rail, panel, resize handle, tablet overlay, phone sheet and
+   * the hosted document). It lays itself out beside the column and stays
+   * mounted, so an open document survives the panel closing (P14).
+   */
   rightPanel?: React.ReactNode
-  rightPanelOpen?: boolean
-  /** Today's document/Sheet/artifact viewer, kept until the panel absorbs it. */
-  viewer?: React.ReactNode
-  viewerOpen?: boolean
   /** Dialogs and palettes. */
   overlays?: React.ReactNode
 }) {
   return (
     <div data-testid="v5-chat-surface" data-design="v5" className="relative flex h-full min-h-0 bg-background">
-      <div id="chat-conversation-column" className={cn("flex min-w-0 flex-1 flex-col", viewerOpen && "max-lg:hidden")}>
+      <div id="chat-conversation-column" className="flex min-w-0 flex-1 flex-col">
         {header}
         {notice}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{thread}</div>
         {composer}
       </div>
-      {viewer && (
-        <aside id="chat-right-panel" aria-label="Viewer" hidden={!viewerOpen} className="flex min-h-0 w-full flex-col border-l lg:w-[45%] lg:max-w-[720px]">
-          {viewer}
-        </aside>
-      )}
-      {rightPanel && rightPanelOpen && !viewerOpen && (
-        <aside data-testid="v5-right-panel-slot" aria-label="Side panel" className="flex min-h-0 flex-col border-l bg-background max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:w-[min(100%,420px)] max-lg:shadow-xl lg:w-[400px]">
-          {rightPanel}
-        </aside>
-      )}
+      {rightPanel}
       {overlays}
     </div>
   )

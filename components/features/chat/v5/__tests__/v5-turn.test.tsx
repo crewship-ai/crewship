@@ -62,6 +62,13 @@ describe("V5Turn", () => {
     expect(onContinue).toHaveBeenCalledOnce()
   })
 
+  it("offers a file the agent created through onFileClick", () => {
+    const onFileClick = vi.fn()
+    render(<V5Turn {...base} onFileClick={onFileClick} turn={t({ parts: [part({ id: "x", type: "text", content: "File created: `reports/q3.pdf`" })] })} />)
+    fireEvent.click(screen.getByRole("button", { name: /File created: reports\/q3\.pdf/ }))
+    expect(onFileClick).toHaveBeenCalledWith("reports/q3.pdf")
+  })
+
   it("puts Send again under a not-run note", () => {
     const run = vi.fn()
     render(<V5Turn {...base} sendAgain={{ run }} turn={t({ role: "system", parts: [part({ id: "s", type: "status", content: "Not run: the agent was busy." })] })} />)

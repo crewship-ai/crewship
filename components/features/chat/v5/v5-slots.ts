@@ -1,26 +1,12 @@
-import type { ReactNode } from "react"
-
-/** The right panel's tabs as the panel work names them (PRD P1–P5). */
-export type V5RightPanelTab = string
-
 /**
- * What ChatPanel hands the right panel under v5 (the PANEL work owns the
- * component). ChatPanel owns `open` and `activeTab` so the header toggle and
- * an attachment click can drive it.
+ * The slash palette's shortcut labels under v5. The panel binds ⌥0 (toggle)
+ * and ⌥1–⌥4 (tabs); ⌘B belongs to the app sidebar and editor bold, and the
+ * old rail's ⌘1–⌘3 are not mounted (v5/panel/README.md).
  */
-export interface V5RightPanelSlotProps {
-  sessionId: string
-  agentId: string
-  executionProfile: "trusted" | "restricted" | "pending"
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  activeTab: V5RightPanelTab | null
-  onTabChange: (tab: V5RightPanelTab) => void
-  /** A file to show (an attachment clicked in the thread), by path. */
-  openFile?: string | null
+export const V5_PALETTE_SHORTCUTS: Record<string, string> = {
+  "toggle-drawer": "⌥0",
+  "open-artifacts": "⌥1",
 }
-
-export type V5RightPanelRenderer = (props: V5RightPanelSlotProps) => ReactNode
 
 /** The model-retry line's input (B3 `model_retry`), drawn by V5ModelRetry. */
 export type { ModelRetryInfo } from "./states/v5-run-states"

@@ -21,7 +21,7 @@ vi.mock("../../artifact/artifact-pane", async () => {
 })
 vi.mock("../../composer/slash-palette", () => ({ SlashPalette: () => null }))
 vi.mock("../../composer/chat-composer", () => ({ ChatComposer: () => <textarea aria-label="Draft message" /> }))
-vi.mock("../../turn-renderer", () => ({ TurnRenderer: ({ onFileClick }: { onFileClick: (path: string) => void }) => <button onClick={() => onFileClick("reports/result.pdf")}>Preview generated PDF</button> }))
+vi.mock("../thread/v5-turn", () => ({ V5Turn: ({ onFileClick }: { onFileClick?: (path: string) => void }) => <button onClick={() => onFileClick?.("reports/result.pdf")}>Preview generated PDF</button> }))
 vi.mock("../panel/tabs/artifacts-tab", () => ({ V5ArtifactsTab: () => <p>v5 artifacts</p> }))
 vi.mock("../panel/tabs/work-tab", () => ({ V5WorkTab: () => <p>v5 work</p> }))
 vi.mock("../panel/tabs/memory-tab", () => ({ V5MemoryTab: () => <p>v5 memory</p> }))

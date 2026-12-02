@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER" }))
@@ -18,22 +18,31 @@ vi.mock("../../files/restricted-files", () => ({ RestrictedFiles: () => null }))
 vi.mock("../../restricted-memory", () => ({ RestrictedMemory: () => null }))
 vi.mock("../../composer/chat-composer", () => ({ ChatComposer: () => <textarea aria-label="Message" /> }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
+vi.mock("../panel/chat-panel-region", async () => {
+  const { useDrawerStore } = await import("@/stores/drawer-store")
+  return { V5ChatPanelRegion: ({ executionProfile }: { executionProfile: string }) => {
+    const open = useDrawerStore((s) => s.open)
+    const tab = useDrawerStore((s) => s.activeTab)
+    return <div data-testid="panel-region" data-profile={executionProfile} data-open={String(open)} data-tab={tab} />
+  } }
+})
 
 import { ChatPanel } from "../../chat-panel"
+import { useDrawerStore } from "@/stores/drawer-store"
 
 const agentMeta = { id: "agent", name: "Native", slug: "native", status: "IDLE", llm_model: "claude-sonnet-4-5", crew: { name: "Finance", slug: "finance", color: null }, current_user_can_chat: true }
 
-function setup(design?: "v5", renderRightPanel?: () => React.ReactNode) {
+function setup(design?: "v5") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   return render(
     <QueryClientProvider client={client}>
-      <ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design={design} sessionTitle="Q3 review" renderRightPanel={renderRightPanel} />
+      <ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design={design} sessionTitle="Q3 review" />
     </QueryClientProvider>,
   )
 }
 
 beforeEach(() => {
-  vi.clearAllMocks(); state.payer = "ready"; state.blocking = true; state.role = "MEMBER"
+  vi.clearAllMocks(); useDrawerStore.setState({ open: false, activeTab: "artifacts" }); state.payer = "ready"; state.blocking = true; state.role = "MEMBER"
   state.fetch.mockImplementation(async (url: string) => {
     if (/\/(proposals|decisions)(\?|$)/.test(url)) return { ok: true, status: 200, json: async () => ({ contract_version: 1, reset: true, next_cursor: "", snapshot_id: "s", snapshot_complete: true, has_more: false, refs: [] }) }
     const snapshot = { scope: "configured_chat_agent", model: "m", payer: { label: "p", state: state.payer }, budgets: [], gate: { blocking: state.blocking }, constraints: [], estimate_usd: null }
@@ -71,10 +80,21 @@ describe("ChatPanel design", () => {
     expect(screen.queryByText(/This agent has no model credential/)).toBeNull()
   })
 
-  it("design=v5 offers the right panel toggle only when a panel is plugged in", async () => {
-    setup("v5", () => <div data-testid="panel-fixture" />)
+  it("without design PANEL's region never mounts", async () => {
+    setup()
+    await screen.findByText(/wait for approval before they start/)
+    expect(screen.queryByTestId("panel-region")).toBeNull()
+  })
+
+  it("design=v5 mounts PANEL's region once and drives it through the drawer store", async () => {
+    setup("v5")
+    expect(screen.getAllByTestId("panel-region")).toHaveLength(1)
     const toggle = await screen.findByRole("button", { name: "Show side panel" })
-    toggle.click()
-    expect(await screen.findByTestId("panel-fixture")).toBeInTheDocument()
+    expect(screen.getByTestId("panel-region")).toHaveAttribute("data-profile", "trusted")
+    act(() => toggle.click())
+    expect(useDrawerStore.getState().open).toBe(true)
+    expect(screen.getByTestId("panel-region")).toHaveAttribute("data-open", "true")
+    expect(screen.getByRole("button", { name: "Hide side panel" })).toHaveAttribute("aria-pressed", "true")
+    expect(document.getElementById("chat-right-panel")).toBeNull()
   })
 })

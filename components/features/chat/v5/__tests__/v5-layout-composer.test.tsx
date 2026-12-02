@@ -62,3 +62,12 @@ describe("V5Composer", () => {
     expect(screen.queryByTestId("v5-busy-note")).toBeNull()
   })
 })
+
+describe("v5 palette shortcuts", () => {
+  it("relabels real palette rows: ⌥0 toggles the panel, ⌥1 opens Artifacts", async () => {
+    const { V5_PALETTE_SHORTCUTS } = await import("../v5-slots")
+    const { CLIENT_COMMAND_IDS } = await import("../../composer/slash-palette")
+    expect(V5_PALETTE_SHORTCUTS).toEqual({ "toggle-drawer": "⌥0", "open-artifacts": "⌥1" })
+    for (const id of Object.keys(V5_PALETTE_SHORTCUTS)) expect(CLIENT_COMMAND_IDS).toContain(id)
+  })
+})
