@@ -174,3 +174,46 @@ describe("useNewChatHotkey (N6)", () => {
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("V5NewChatPage · restricted member (403 restricted_member)", () => {
+  const refuse = () => vi.mocked(apiFetch).mockResolvedValue(json({ error: "Restricted members cannot start chats this way.", code: "restricted_member" }, 403))
+
+  it("hands the message to the host's send path when the server refuses the one-step start", async () => {
+    refuse()
+    const onRestrictedMember = vi.fn()
+    const { onStarted } = renderPage({ onRestrictedMember })
+    fireEvent.change(composer(), { target: { value: "Summarise Q3" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Summarise Q3" }))
+    expect(vi.mocked(apiFetch).mock.calls[0][0]).toBe("/api/v1/agents/a-atlas/chats/start?workspace_id=ws1")
+    expect(onStarted).not.toHaveBeenCalled()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("with files picked it says they were not sent and sends the text only on request", async () => {
+    refuse()
+    const onRestrictedMember = vi.fn()
+    renderPage({ onRestrictedMember })
+    fireEvent.change(composer(), { target: { value: "Read this" } })
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "notes.txt")] } })
+    fireEvent.click(sendButton())
+    const notice = await screen.findByTestId("restricted-files")
+    expect(notice).toHaveTextContent("Your files were not sent.")
+    expect(notice).toHaveTextContent("attach notes.txt again in the chat")
+    expect(onRestrictedMember).not.toHaveBeenCalled()
+    // Nothing is lost while the person decides.
+    expect(composer()).toHaveValue("Read this")
+    expect(within(screen.getByRole("list", { name: "Attached files" })).getByText("notes.txt")).toBeInTheDocument()
+    fireEvent.click(within(notice).getByRole("button", { name: "Send without files" }))
+    expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Read this" })
+  })
+
+  it("without a host fallback it says why it cannot start", async () => {
+    refuse()
+    renderPage()
+    fireEvent.change(composer(), { target: { value: "Hi" } })
+    fireEvent.click(sendButton())
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(screen.queryByTestId("restricted-files")).toBeNull()
+  })
+})

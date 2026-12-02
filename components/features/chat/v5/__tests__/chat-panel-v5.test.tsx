@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER" }))
+const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER", decisions: [] as unknown[] }))
 const chat = vi.hoisted(() => ({
   turns: [] as unknown[], isStreaming: false, runState: null as unknown, modelRetry: null as unknown,
   queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
@@ -32,6 +32,7 @@ vi.mock("../panel/chat-panel-region", async () => {
 })
 
 import { ChatPanel } from "../../chat-panel"
+import { askRef } from "./card-fixtures"
 import { useDrawerStore } from "@/stores/drawer-store"
 
 const agentMeta = { id: "agent", name: "Native", slug: "native", status: "IDLE", llm_model: "claude-sonnet-4-5", crew: { name: "Finance", slug: "finance", color: null }, current_user_can_chat: true }
@@ -48,9 +49,9 @@ function setup(design?: "v5") {
 beforeEach(() => {
   vi.clearAllMocks(); chat.turns = []; chat.isStreaming = false; chat.runState = null; chat.modelRetry = null
   chat.queue.state = { chatId: "chat1", items: [], paused: false, credentialWaits: [] }
-  useDrawerStore.setState({ open: false, activeTab: "artifacts" }); state.payer = "ready"; state.blocking = true; state.role = "MEMBER"
+  useDrawerStore.setState({ open: false, activeTab: "artifacts" }); state.payer = "ready"; state.blocking = true; state.role = "MEMBER"; state.decisions = []
   state.fetch.mockImplementation(async (url: string) => {
-    if (/\/(proposals|decisions)(\?|$)/.test(url)) return { ok: true, status: 200, json: async () => ({ contract_version: 1, reset: true, next_cursor: "", snapshot_id: "s", snapshot_complete: true, has_more: false, refs: [] }) }
+    if (/\/(proposals|decisions)(\?|$)/.test(url)) return { ok: true, status: 200, json: async () => ({ contract_version: 1, reset: true, next_cursor: "", snapshot_id: "s", snapshot_complete: true, has_more: false, refs: /\/decisions/.test(url) ? state.decisions : [] }) }
     const snapshot = { scope: "configured_chat_agent", model: "m", payer: { label: "p", state: state.payer }, budgets: [], gate: { blocking: state.blocking }, constraints: [], estimate_usd: null }
     return { ok: true, status: 200, json: async () => url.includes("execution-profile") ? { mode: "trusted" } : url.includes("run-preflight") ? snapshot : { messages: [], refs: [] } }
   })
@@ -140,5 +141,29 @@ describe("ChatPanel design", () => {
     await screen.findByText(/wait for approval before they start/)
     expect(chat.queue.refresh).not.toHaveBeenCalled()
     expect(screen.queryByTestId("v5-queue")).toBeNull()
+  })
+
+  it("design=v5 keeps a question from a run with no reply in the thread, under the person's message", async () => {
+    chat.turns = [{ id: "local-1", originalMessageId: "trigger-1", role: "user", parts: [{ id: "p", type: "text", content: "Pick a source", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
+    state.decisions = [{ ...askRef(), entity: { ...askRef().entity, workspace_id: "w1" } }]
+    setup("v5")
+    const slot = await screen.findByTestId("v5-unanswered-cards")
+    expect(await within(slot).findByTestId("v5-question-card")).toBeInTheDocument()
+    expect(screen.queryByTestId("v5-stray-cards")).toBeNull()
+  })
+
+  it("design=v5 shows a decision whose run and message are not loaded after the last turn", async () => {
+    chat.turns = [{ id: "u9", originalMessageId: "other", role: "user", parts: [{ id: "p", type: "text", content: "Hi", timestamp: new Date() }], isStreaming: false, timestamp: new Date() },
+      { id: "a9", role: "assistant", runId: "run-9", parts: [{ id: "x", type: "text", content: "Hello", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
+    state.decisions = [{ ...askRef(), entity: { ...askRef().entity, workspace_id: "w1" } }]
+    setup("v5")
+    const stray = await screen.findByTestId("v5-stray-cards")
+    expect(await within(stray).findByTestId("v5-question-card")).toBeInTheDocument()
+  })
+
+  it("design=v5 header gives the agent's name priority over the session title", () => {
+    setup("v5")
+    expect(screen.getByTestId("v5-header-agent").className).toMatch(/\bshrink-0\b/)
+    expect(screen.getByTestId("v5-session-title").closest("h1")!.className).toMatch(/\bbasis-0\b/)
   })
 })

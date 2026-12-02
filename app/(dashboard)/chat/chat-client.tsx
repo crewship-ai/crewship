@@ -250,18 +250,17 @@ function ChatClientBody() {
   useEffect(() => { if (sessionId || humanConversationId) setV5Step("thread") }, [sessionId, humanConversationId])
   // The New chat page (`?new=1`, `?new=1&agent=<slug>`): nothing is created until its Send.
   const [v5NewChat, setV5NewChat] = useState<{ agent: string | null } | null>(null)
-  // Asks / approval per session, from the open chat's authorized decision
-  // snapshot (v5/cards sessionAttention). Sessions not opened yet show their day.
-  const [v5ThreadStates, setV5ThreadStates] = useState<Record<string, V5ThreadState>>({})
-  useEffect(() => { setV5ThreadStates({}) }, [workspaceId])
+  // Asks / approval of the open chat, live from its authorized decision
+  // snapshot (v5/cards sessionAttention). The list's server states
+  // (?states=1) win: a value observed here overrides them only until the next
+  // server read of the list, which clears every observation older than it.
+  const [v5ThreadStates, setV5ThreadStates] = useState<Record<string, V5ThreadState | null>>({})
+  useEffect(() => { setV5ThreadStates({}) }, [workspaceId, tree.threadsByAgent])
   const onSessionAttention = useCallback((id: string, attention: SessionAttention | null) => {
     setV5ThreadStates((states) => {
-      const next: V5ThreadState | undefined = attention === null ? undefined : attention === SESSION_APPROVAL ? { kind: "approval" } : { kind: "asks" }
-      if (states[id]?.kind === next?.kind) return states
-      const copy = { ...states }
-      if (next) copy[id] = next
-      else delete copy[id]
-      return copy
+      const next: V5ThreadState | null = attention === null ? null : attention === SESSION_APPROVAL ? { kind: "approval" } : { kind: "asks" }
+      if (id in states && states[id]?.kind === next?.kind) return states
+      return { ...states, [id]: next }
     })
   }, [])
   useEffect(() => {

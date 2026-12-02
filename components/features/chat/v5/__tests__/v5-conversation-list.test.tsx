@@ -177,6 +177,17 @@ describe("V5ConversationList · server states (L3, ?states=1)", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
     expect(screen.getByTestId("session-subtitle")).toHaveTextContent("Waiting for your approval")
   })
+
+  it("a host null clears a stale ask or approval but never an interruption", () => {
+    renderList({ threadsByAgent: { "a-atlas": [
+      t("s-ask", "Thing", "2026-12-02T09:00:00", { running: false, pending_ask: true }),
+      t("s-int", "Other", "2026-12-01T09:00:00", { running: false, interrupted_at: "2026-12-01T09:30:00" }),
+    ] }, threadStates: { "s-ask": null, "s-int": null } })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    const subtitles = screen.getAllByTestId("session-subtitle").map((el) => el.textContent)
+    expect(subtitles).not.toContain("Asks you a question")
+    expect(subtitles.some((text) => /Interrupted/.test(text ?? ""))).toBe(true)
+  })
 })
 
 describe("V5ConversationList · fold and phone (L7)", () => {

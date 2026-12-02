@@ -35,7 +35,7 @@ export type V5ListAgent = ChatTreeAgent & { crew?: { name: string } | null }
 export interface V5ConversationListProps extends Omit<SidebarProps, "agents" | "kindCounts" | "pickerSignal" | "onPickerHandled"> {
   agents: V5ListAgent[] | null
   /** Server-backed per-session states (asks, approval, interrupted). Without them a row shows its date. */
-  threadStates?: Record<string, V5ThreadState>
+  threadStates?: Record<string, V5ThreadState | null>
   /** "New session" on the focused agent's card (N8). Defaults to `onStartConversation`. */
   onNewSession?: (agent: ChatTreeAgent) => void
   /** Desktop fold (L7). When true the list renders as a narrow rail with an expand button. */
@@ -96,7 +96,13 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
       const state = serverThreadState(r.thread)
       if (state) out[r.thread.id] = state
     }
-    return { ...out, ...props.threadStates }
+    // A page value overrides the server's; null says "nothing waits on the
+    // viewer any more" and clears an ask or approval (never an interruption).
+    for (const [id, state] of Object.entries(props.threadStates ?? {})) {
+      if (state) out[id] = state
+      else if (out[id] && out[id].kind !== "interrupted") delete out[id]
+    }
+    return out
   }, [rows, props.threadStates])
 
   // The agent the open session belongs to is the focused one, unless the person chose otherwise.
