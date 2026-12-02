@@ -1,0 +1,212 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, within } from "@testing-library/react"
+
+vi.mock("@/components/ui/agent-avatar", () => ({ AgentAvatar: () => <span data-testid="avatar" /> }))
+vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch: vi.fn(() => new Promise(() => {})) }))
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), useSearchParams: () => new URLSearchParams(), usePathname: () => "/chat" }))
+
+const select = vi.fn()
+const rooms = [
+  { id: "r-dm", title: "Dana", created_by: "u1", kind: "group", is_direct: true, direct_user_name: "Dana Novak", direct_user_id: "u2", access_scope: "participants", last_sequence: 3, unread_count: 2 },
+  { id: "r-launch", title: "launch", created_by: "u1", kind: "channel", is_direct: false, access_scope: "workspace", last_sequence: 1, unread_count: 0 },
+]
+let chatContext: unknown = null
+vi.mock("@/components/features/conversations/unified-chat", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/features/conversations/unified-chat")>()),
+  useUnifiedConversations: () => chatContext,
+}))
+
+import { V5ConversationList, type V5ConversationListProps } from "../list/v5-conversation-list"
+import { rememberedSpaceKey } from "../list/use-remembered-space"
+import type { ChatTreeAgent, ChatTreeThread } from "@/components/features/chat/chat-tree-data"
+
+const NOW = Date.parse("2026-12-02T18:00:00")
+const atlas = { id: "a-atlas", name: "Atlas", slug: "atlas", status: "RUNNING", crew: { name: "Ops" } } as ChatTreeAgent & { crew: { name: string } }
+const nova = { id: "a-nova", name: "Nova", slug: "nova", status: "IDLE" } as ChatTreeAgent
+const t = (id: string, title: string, at: string, extra: Partial<ChatTreeThread> = {}) => ({ id, title, started_at: at, last_activity_at: at, ...extra }) as ChatTreeThread
+const threads: Record<string, ChatTreeThread[]> = {
+  "a-atlas": [
+    t("t-live", "Quarterly numbers", "2026-12-02T17:50:00"),
+    t("t-ask", "Vendor contract", "2026-12-02T09:00:00"),
+    t("t-int", "Migration plan", "2026-11-30T10:00:00"),
+    t("t-routine", "Nightly digest", "2026-11-12T06:00:00", { origin: "ROUTINE" }),
+    t("t-approve", "Refund request", "2026-12-01T12:00:00", { unread_count: 1 }),
+  ],
+  "a-nova": [t("n-1", "Hello Nova", "2026-12-01T08:00:00")],
+}
+
+function renderList(props: Partial<V5ConversationListProps> = {}) {
+  const onSelectThread = vi.fn()
+  const onStartConversation = vi.fn()
+  const view = render(<V5ConversationList agents={[atlas, nova]} threadsByAgent={threads} threadsLoaded scope="direct" onScopeChange={() => {}} onSelectThread={onSelectThread} onStartConversation={onStartConversation} now={NOW} {...props} />)
+  return { ...view, onSelectThread, onStartConversation }
+}
+
+// vitest.setup.ts stubs localStorage with bare mocks; give this file a store that keeps values.
+const store = new Map<string, string>()
+beforeEach(() => {
+  store.clear()
+  vi.mocked(localStorage.getItem).mockImplementation((k: string) => store.get(k) ?? null)
+  vi.mocked(localStorage.setItem).mockImplementation((k: string, v: string) => { store.set(k, String(v)) })
+  select.mockReset()
+  chatContext = { workspaceId: "ws1", userId: "u1", selectedId: null, select, list: { data: { pages: [{ conversations: rooms }] }, isPending: false, error: null, hasNextPage: false, refetch: vi.fn(), fetchNextPage: vi.fn() } }
+})
+afterEach(() => { vi.useRealTimers() })
+
+describe("V5ConversationList · spaces (L1)", () => {
+  it("shows Channels · People · Agents as one tablist with unread counts and remembers the choice", () => {
+    const { unmount } = renderList()
+    const tabs = within(screen.getByRole("tablist", { name: "Chat spaces" })).getAllByRole("tab")
+    expect(tabs.map((tab) => tab.textContent?.replace(/\s+/g, " ").trim())).toEqual(["Channels", "People2 unread", "Agents1 working"])
+    expect(screen.getByRole("tab", { name: /Agents/ })).toHaveAttribute("aria-selected", "true")
+
+    fireEvent.click(screen.getByRole("tab", { name: /People/ }))
+    expect(screen.getByRole("tab", { name: /People/ })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText("Dana Novak")).toBeInTheDocument()
+    expect(localStorage.getItem(rememberedSpaceKey("ws1", "u1"))).toBe("people")
+    unmount()
+
+    renderList()
+    expect(screen.getByRole("tab", { name: /People/ })).toHaveAttribute("aria-selected", "true")
+  })
+
+  it("falls back to Agents when storage throws", () => {
+    store.set(rememberedSpaceKey("ws1", "u1"), "people")
+    vi.mocked(localStorage.getItem).mockImplementation(() => { throw new Error("blocked") })
+    renderList()
+    expect(screen.getByRole("tab", { name: /Agents/ })).toHaveAttribute("aria-selected", "true")
+  })
+
+  it("opens a channel in today's room thread (L6)", () => {
+    const onUnifiedSelect = vi.fn()
+    renderList({ onUnifiedSelect })
+    fireEvent.click(screen.getByRole("tab", { name: /Channels/ }))
+    fireEvent.click(screen.getByRole("button", { name: /^launch/ }))
+    expect(select).toHaveBeenCalledWith("r-launch")
+    expect(onUnifiedSelect).toHaveBeenCalled()
+  })
+})
+
+describe("V5ConversationList · focused agent (L2–L5)", () => {
+  it("focuses an agent, shows its card and status subtitles, and goes back to all agents", () => {
+    const onNewSession = vi.fn()
+    renderList({
+      onNewSession,
+      threadStates: { "t-ask": { kind: "asks" }, "t-approve": { kind: "approval" }, "t-int": { kind: "interrupted", at: "2026-11-30T10:00:00" } },
+    })
+    expect(screen.getByRole("button", { name: /^Atlas, Working…/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+
+    const card = screen.getByTestId("focused-agent")
+    expect(card).toHaveTextContent("Atlas")
+    expect(card).toHaveTextContent("Working…")
+    const subtitles = screen.getAllByTestId("session-subtitle").map((el) => el.textContent)
+    expect(subtitles).toEqual(["Working…", "Asks you a question", "Waiting for your approval", "Interrupted · Mon", "Nov 12 · from a routine"])
+    expect(screen.getByRole("img", { name: "Working" })).toHaveClass("agent-active-dot")
+    expect(screen.getByRole("img", { name: "New reply" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "New session with Atlas" }))
+    expect(onNewSession).toHaveBeenCalledWith(expect.objectContaining({ id: "a-atlas" }))
+
+    fireEvent.click(screen.getByRole("button", { name: "All agents" }))
+    expect(screen.queryByTestId("focused-agent")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /^Nova/ })).toBeInTheDocument()
+  })
+
+  it("shows only the date when the server gives no state", () => {
+    renderList()
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getAllByTestId("session-subtitle").map((el) => el.textContent)).toEqual(["Working…", "Today", "Yesterday", "Mon", "Nov 12 · from a routine"])
+  })
+
+  it("searches only the focused agent's sessions", () => {
+    renderList()
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Search Atlas’s sessions" }), { target: { value: "vendor" } })
+    expect(screen.getByRole("button", { name: /Vendor contract/ })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Quarterly numbers/ })).not.toBeInTheDocument()
+    expect(screen.queryByText("Hello Nova")).not.toBeInTheDocument()
+  })
+
+  it("focuses the agent of the open session and selects a session", () => {
+    const { onSelectThread } = renderList({ activeThreadId: "n-1" })
+    expect(screen.getByTestId("focused-agent")).toHaveTextContent("Nova")
+    expect(screen.getByRole("button", { name: /Hello Nova/ })).toHaveAttribute("aria-current", "page")
+    fireEvent.click(screen.getByRole("button", { name: /Hello Nova/ }))
+    expect(onSelectThread).toHaveBeenCalledWith(expect.objectContaining({ id: "a-nova" }), expect.objectContaining({ id: "n-1" }))
+  })
+
+  it("keeps Favorites", () => {
+    renderList()
+    fireEvent.click(screen.getByRole("button", { name: "Pin Nova" }))
+    expect(screen.getByText("Favorites")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Unpin Nova" })).toHaveAttribute("aria-pressed", "true")
+  })
+})
+
+describe("V5ConversationList · server states (L3, ?states=1)", () => {
+  it("subtitles from the server's per-session states without a host prop", () => {
+    const fromServer: Record<string, ChatTreeThread[]> = {
+      "a-atlas": [
+        t("s-run", "Quarterly numbers", "2026-12-02T17:50:00", { running: true }),
+        t("s-ask", "Vendor contract", "2026-12-02T09:00:00", { running: false, pending_ask: true }),
+        t("s-approve", "Refund request", "2026-12-01T12:00:00", { running: false, pending_approval: true, pending_ask: true }),
+        t("s-int", "Migration plan", "2026-11-30T10:00:00", { running: false, interrupted_at: "2026-11-30T10:05:00" }),
+        t("s-plain", "Old notes", "2026-11-12T06:00:00", { running: false }),
+      ],
+    }
+    renderList({ agents: [{ ...atlas, status: "IDLE" } as ChatTreeAgent], threadsByAgent: fromServer })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getAllByTestId("session-subtitle").map((el) => el.textContent)).toEqual(["Working…", "Asks you a question", "Waiting for your approval", "Interrupted · Mon", "Nov 12"])
+  })
+
+  it("trusts the server's running over the agent's status", () => {
+    const fromServer: Record<string, ChatTreeThread[]> = {
+      "a-atlas": [
+        t("s-new", "Newest", "2026-12-02T17:50:00", { running: false }),
+        t("s-older", "Older but working", "2026-12-02T10:00:00", { running: true }),
+      ],
+    }
+    renderList({ threadsByAgent: fromServer })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getAllByTestId("session-subtitle").map((el) => el.textContent)).toEqual(["Today", "Working…"])
+  })
+
+  it("lets a host prop override the server", () => {
+    renderList({ threadsByAgent: { "a-atlas": [t("s-x", "Thing", "2026-12-02T09:00:00", { running: false, pending_ask: true })] }, threadStates: { "s-x": { kind: "approval" } } })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getByTestId("session-subtitle")).toHaveTextContent("Waiting for your approval")
+  })
+
+  it("a host null clears a stale ask or approval but never an interruption", () => {
+    renderList({ threadsByAgent: { "a-atlas": [
+      t("s-ask", "Thing", "2026-12-02T09:00:00", { running: false, pending_ask: true }),
+      t("s-int", "Other", "2026-12-01T09:00:00", { running: false, interrupted_at: "2026-12-01T09:30:00" }),
+    ] }, threadStates: { "s-ask": null, "s-int": null } })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    const subtitles = screen.getAllByTestId("session-subtitle").map((el) => el.textContent)
+    expect(subtitles).not.toContain("Asks you a question")
+    expect(subtitles.some((text) => /Interrupted/.test(text ?? ""))).toBe(true)
+  })
+})
+
+describe("V5ConversationList · fold and phone (L7)", () => {
+  it("collapses to a rail with an expand button", () => {
+    const onToggleCollapse = vi.fn()
+    renderList({ collapsed: true, onToggleCollapse })
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Show conversations" }))
+    expect(onToggleCollapse).toHaveBeenCalled()
+  })
+
+  it("on phone renders 44px rows and hands the session to the host's detail step", () => {
+    const { onSelectThread } = renderList({ layout: "phone", collapsed: true })
+    // The fold does not apply on phone: the list is its own step.
+    expect(screen.getByRole("tablist", { name: "Chat spaces" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^Nova/ }))
+    const row = screen.getByRole("button", { name: /Hello Nova/ })
+    expect(row.className).toContain("min-h-[44px]")
+    fireEvent.click(row)
+    expect(onSelectThread).toHaveBeenCalledTimes(1)
+  })
+})

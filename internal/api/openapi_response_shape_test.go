@@ -255,6 +255,7 @@ var responseShapeContracts = []struct {
 	{name: "ChatRerunAccepted", pointer: "/components/schemas/ChatRerunAccepted", value: RerunAccepted{}},
 	{name: "ChatRerunConflict", pointer: "/components/schemas/ChatRerunConflict", value: RerunConflict{}},
 	{name: "ChatContextSummary", pointer: "/components/schemas/ChatContextSummary", value: chatContextSummaryResponse{}},
+	{name: "ChatStartResult", pointer: "/components/schemas/ChatStartResult", value: chatStartResponse{}},
 	{name: "RoutineAccessMe", pointer: "/components/schemas/RoutineAccessMe", value: routineAccessMeResponse{}},
 	{name: "CredentialAccessMe", pointer: "/components/schemas/CredentialAccessMe", value: credentialAccessMeResponse{}},
 	{name: "RoutineFixtureResult", pointer: "/components/schemas/RoutineFixtureResult", value: pipeline.FixtureStepResult{}},

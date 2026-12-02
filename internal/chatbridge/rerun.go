@@ -23,7 +23,7 @@ type rerunPlan struct {
 	// supersede lists the messages the new version replaces, oldest first.
 	supersede []string
 	// revision is the transcript revision the plan was made against.
-	revision string
+	revision int64
 	runID    string
 }
 
@@ -37,7 +37,7 @@ var rerunUnsupportedMetadata = []string{
 	artifacts.ProjectIntentMetadataKey,
 }
 
-func rerunRefusal(reason, message, revision string) *ws.RerunRefusal {
+func rerunRefusal(reason, message string, revision int64) *ws.RerunRefusal {
 	return &ws.RerunRefusal{Reason: reason, Message: message, Revision: revision}
 }
 
@@ -47,7 +47,7 @@ func (b *Bridge) planRerun(ctx context.Context, info *ChatInfo, userID, chatID s
 		return nil, fmt.Errorf("unknown rerun kind %q", req.Kind)
 	}
 	if info.Visibility == "group" {
-		return nil, rerunRefusal(ws.RerunUnsupportedChat, "Group chats do not keep answer versions.", "")
+		return nil, rerunRefusal(ws.RerunUnsupportedChat, "Group chats do not keep answer versions.", 0)
 	}
 	if b.convStore == nil {
 		return nil, fmt.Errorf("rerun: no conversation store")
@@ -56,7 +56,7 @@ func (b *Bridge) planRerun(ctx context.Context, info *ChatInfo, userID, chatID s
 	if err != nil {
 		return nil, fmt.Errorf("rerun: read transcript: %w", err)
 	}
-	if req.ExpectedRevision != "" && req.ExpectedRevision != view.Revision {
+	if req.ExpectedRevision != nil && *req.ExpectedRevision != view.Revision {
 		return nil, rerunRefusal(ws.RerunConversationChanged, "This conversation changed. Reload it and try again.", view.Revision)
 	}
 	notLast := func(message string) error {
@@ -130,7 +130,8 @@ func (b *Bridge) planRerun(ctx context.Context, info *ChatInfo, userID, chatID s
 // reports the admission. Nothing is changed when it returns an error.
 func (b *Bridge) commitRerun(ctx context.Context, info *ChatInfo, userID, chatID string, req *ws.RerunRequest, plan *rerunPlan, triggerMessageID string) error {
 	recheck := *req
-	recheck.ExpectedRevision = plan.revision
+	planned := plan.revision
+	recheck.ExpectedRevision = &planned
 	fresh, err := b.planRerun(ctx, info, userID, chatID, &recheck)
 	if err != nil {
 		return err
@@ -154,7 +155,7 @@ func (b *Bridge) commitRerun(ctx context.Context, info *ChatInfo, userID, chatID
 	}
 	revision, err := b.convStore.Revision(ctx, chatID)
 	if err != nil {
-		revision = ""
+		revision = 0
 	}
 	req.Admit(ws.RerunAdmission{
 		RunID:                plan.runID,

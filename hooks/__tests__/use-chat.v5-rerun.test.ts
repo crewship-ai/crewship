@@ -54,7 +54,7 @@ describe("chat v5 answer again and edit", () => {
     expect(JSON.parse(init.body)).toEqual({ turn_id: "msg-a" })
     expect(init.headers["Idempotency-Key"]).toBeTruthy()
 
-    await act(async () => pending.resolve(json(202, { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-q", superseded_message_ids: ["msg-a"], revision: "3:sup" })))
+    await act(async () => pending.resolve(json(202, { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-q", superseded_message_ids: ["msg-a"], revision: 3 })))
     await waitFor(() => expect(result.current.turns.map(t => t.id)).toEqual(["msg-q"]))
     expect(result.current.isStreaming).toBe(true)
     expect(toastError).not.toHaveBeenCalled()
@@ -63,7 +63,7 @@ describe("chat v5 answer again and edit", () => {
   it("restores the view and explains a 409", async () => {
     const onStreamReset = vi.fn()
     const { result } = setup(onStreamReset)
-    apiFetch.mockResolvedValueOnce(json(409, { error: "changed", reason: "conversation_changed", revision: "4:x" }))
+    apiFetch.mockResolvedValueOnce(json(409, { error: "changed", reason: "conversation_changed", revision: 4 }))
     act(() => result.current.regenerateLastTurn())
     await waitFor(() => expect(result.current.isStreaming).toBe(false))
     expect(result.current.turns.map(t => t.id)).toEqual(["msg-q", "msg-a"])
@@ -73,13 +73,22 @@ describe("chat v5 answer again and edit", () => {
 
   it("puts the edited message in place of the old one after 202", async () => {
     const { result } = setup()
-    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "edit_last", run_id: "run-3", trigger_message_id: "msg-q2", superseded_message_ids: ["msg-q", "msg-a"], revision: "4:sup" }))
+    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "edit_last", run_id: "run-3", trigger_message_id: "msg-q2", superseded_message_ids: ["msg-q", "msg-a"], revision: 4 }))
     act(() => result.current.editAndResend("msg-q", "  what colour is the blimp  "))
     expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ message_id: "msg-q", content: "what colour is the blimp" })
     await waitFor(() => expect(result.current.turns.map(t => t.id)).toEqual(["msg-q2"]))
     const edited = result.current.turns[0]
     expect(edited.parts[0].content).toBe("what colour is the blimp")
     expect(edited.metadata?.edit_of).toBe("msg-q")
+  })
+
+  it("acts on the history revision after a reload", async () => {
+    const { result } = setup()
+    act(() => result.current.loadHistory(history, { revision: 7 }))
+    apiFetch.mockResolvedValueOnce(json(409, { error: "changed", reason: "conversation_changed", revision: 8 }))
+    act(() => result.current.regenerateLastTurn())
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ turn_id: "msg-a", expected_revision: 7 })
+    await waitFor(() => expect(result.current.isStreaming).toBe(false))
   })
 
   it("edits only the last message", () => {

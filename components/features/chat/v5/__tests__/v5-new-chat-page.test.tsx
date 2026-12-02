@@ -1,0 +1,219 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+
+vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch: vi.fn() }))
+
+import { apiFetch } from "@/lib/api-fetch"
+import { V5NewChatPage, useNewChatHotkey, type V5NewChatAgent, type V5NewChatPageProps } from "../new-chat/v5-new-chat-page"
+import { renderHook } from "@testing-library/react"
+
+const atlas = { id: "a-atlas", name: "Atlas", slug: "atlas", status: "IDLE", suggested_prompts: "Summarize yesterday\nDraft the weekly update\nFind open risks\nA fourth one" } as V5NewChatAgent
+const nova = { id: "a-nova", name: "Nova", slug: "nova", status: "IDLE" } as V5NewChatAgent
+const people = [{ id: "u2", name: "Dana Novak" }, { id: "u3", name: "Eli Park" }]
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+
+function renderPage(props: Partial<V5NewChatPageProps> = {}) {
+  const onStarted = vi.fn()
+  const onOpenRoom = vi.fn()
+  const view = render(<V5NewChatPage workspaceId="ws1" agents={[atlas, nova]} people={people} userName="Pavel Srba" currentUserId="u1" now={new Date("2026-12-02T19:30:00")} onStarted={onStarted} onOpenRoom={onOpenRoom} {...props} />)
+  return { ...view, onStarted, onOpenRoom }
+}
+const composer = () => screen.getByRole("textbox", { name: "Message" })
+const sendButton = () => screen.getByRole("button", { name: /^(Send|Sending…|Create channel)$/ })
+
+beforeEach(() => { vi.mocked(apiFetch).mockReset() })
+
+describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
+  it("greets by local time and first name and names the agent", () => {
+    renderPage()
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Good evening, Pavel")
+    expect(screen.getByTestId("help-line")).toHaveTextContent("How can Atlas help?")
+    expect(screen.getByTestId("sails-mark")).toBeInTheDocument()
+    expect(screen.getByTestId("private-note")).toHaveTextContent("New private session · you and workspace admins can see it")
+  })
+
+  it("starts with the agent from ?agent= and offers its first three suggestions", () => {
+    renderPage({ initialAgentId: "nova" })
+    expect(screen.getByTestId("help-line")).toHaveTextContent("How can Nova help?")
+    expect(screen.queryByLabelText("Suggestions")).not.toBeInTheDocument()
+  })
+
+  it("fills the composer from a suggestion chip", () => {
+    renderPage()
+    const chips = within(screen.getByLabelText("Suggestions")).getAllByRole("button")
+    expect(chips.map((c) => c.textContent)).toEqual(["Summarize yesterday", "Draft the weekly update", "Find open risks"])
+    fireEvent.click(chips[1])
+    expect(composer()).toHaveValue("Draft the weekly update")
+  })
+
+  it("switches recipient and adds and removes group members as tokens", () => {
+    renderPage()
+    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Agent", "Person", "Group", "Channel"])
+    fireEvent.click(screen.getByRole("radio", { name: "Group" }))
+    expect(screen.queryByTestId("private-note")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Add a member" }), { target: { value: "u2" } })
+    fireEvent.change(screen.getByRole("combobox", { name: "Add a member" }), { target: { value: "u3" } })
+    const tokens = within(screen.getByRole("list", { name: "Group members" })).getAllByRole("listitem")
+    expect(tokens.map((t) => t.textContent)).toEqual(["Dana Novak", "Eli Park"])
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Dana Novak" }))
+    expect(within(screen.getByRole("list", { name: "Group members" })).getAllByRole("listitem").map((t) => t.textContent)).toEqual(["Eli Park"])
+    // The removed person can be added again.
+    expect(within(screen.getByRole("combobox", { name: "Add a member" })).getByRole("option", { name: "Dana Novak" })).toBeInTheDocument()
+  })
+
+  it("shows the channel form with name, Public/Private and agents only for public", () => {
+    renderPage()
+    fireEvent.click(screen.getByRole("radio", { name: "Channel" }))
+    const form = screen.getByTestId("channel-form")
+    expect(within(form).getByRole("textbox", { name: "Name" })).toBeInTheDocument()
+    fireEvent.change(within(form).getByRole("combobox", { name: "Add an agent" }), { target: { value: "a-atlas" } })
+    expect(within(form).getByRole("list", { name: "Channel agents" })).toHaveTextContent("Atlas")
+    fireEvent.click(within(form).getByRole("radio", { name: "Private" }))
+    expect(within(form).queryByRole("combobox", { name: "Add an agent" })).not.toBeInTheDocument()
+    expect(form).toHaveTextContent("Agents join public channels only.")
+    expect(sendButton()).toBeDisabled()
+    fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "board" } })
+    expect(sendButton()).toHaveTextContent("Create channel")
+    expect(sendButton()).toBeEnabled()
+  })
+})
+
+describe("V5NewChatPage · first send (N5, N5a, N5b)", () => {
+  it("makes no request before Send, and leaving the page creates nothing", () => {
+    const { unmount } = renderPage()
+    fireEvent.change(composer(), { target: { value: "Hello" } })
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "notes.txt")] } })
+    fireEvent.click(screen.getByRole("radio", { name: "Group" }))
+    fireEvent.click(screen.getByRole("radio", { name: "Agent" }))
+    unmount()
+    expect(apiFetch).not.toHaveBeenCalled()
+  })
+
+  it("a double click on Send makes one request with one key", async () => {
+    let resolve!: (r: Response) => void
+    vi.mocked(apiFetch).mockImplementation(() => new Promise((r) => { resolve = r }))
+    const { onStarted } = renderPage()
+    fireEvent.change(composer(), { target: { value: "Hello Atlas" } })
+    const button = sendButton()
+    fireEvent.click(button)
+    fireEvent.click(button)
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    const [url, init] = vi.mocked(apiFetch).mock.calls[0]
+    expect(url).toBe("/api/v1/agents/a-atlas/chats/start?workspace_id=ws1")
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ content: "Hello Atlas", send: true, client_request_id: expect.stringMatching(/^cs_[a-f0-9]{32}$/) })
+    await act(async () => { resolve(json({ chat_id: "c1", message_id: "m1", state: "sent", replayed: false, attachments: [] }, 201)) })
+    await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1))
+    expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ agentId: "a-atlas", chatId: "c1", messageId: "m1" }))
+  })
+
+  it("a failure keeps the text and the file, and the retry uses the same key", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(json({ chat_id: "c1", state: "prepared", replayed: false, attachments: [{ filename: "notes.txt", size: 1, path: "attachments/c1/1/notes.txt", agent_path: "" }] }, 201))
+      .mockResolvedValueOnce(json({ error: "The agent is busy. Try again in a moment.", chat_id: "c1", code: "agent_busy" }, 409))
+      .mockResolvedValueOnce(json({ chat_id: "c1", message_id: "m1", state: "sent", replayed: false, attachments: [] }))
+    const { onStarted } = renderPage()
+    fireEvent.change(composer(), { target: { value: "Read this" } })
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "notes.txt")] } })
+    fireEvent.click(sendButton())
+    expect(await screen.findByRole("alert")).toHaveTextContent("The agent is busy. Try again in a moment.")
+    expect(composer()).toHaveValue("Read this")
+    expect(within(screen.getByRole("list", { name: "Attached files" })).getByText("notes.txt")).toBeInTheDocument()
+    expect(onStarted).not.toHaveBeenCalled()
+
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1))
+    const calls = vi.mocked(apiFetch).mock.calls
+    expect(calls).toHaveLength(3)
+    const keyOf = (i: number) => { const body = (calls[i][1] as RequestInit).body; return body instanceof FormData ? body.get("client_request_id") : JSON.parse(String(body)).client_request_id }
+    expect(new Set([keyOf(0), keyOf(1), keyOf(2)]).size).toBe(1)
+    // The stored file is not uploaded a second time.
+    expect(calls.filter((c) => (c[1] as RequestInit).body instanceof FormData)).toHaveLength(1)
+    expect(JSON.parse(String((calls[2][1] as RequestInit).body)).content).toContain("attachments/c1/1/notes.txt")
+  })
+
+  it("an XLSX picked before the first message becomes a Sheet of the new chat", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(json({ chat_id: "c7", state: "prepared", replayed: false, attachments: [{ filename: "Budget.xlsx", size: 3, path: "attachments/c7/1/Budget.xlsx", agent_path: "" }] }, 201))
+      .mockResolvedValueOnce(json({ chat_id: "c7", message_id: "m7", state: "sent", replayed: false, attachments: [] }, 201))
+    const importWorkbook = vi.fn(async () => "sheet-1")
+    const { onStarted } = renderPage({ importWorkbook })
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["xls"], "Budget.xlsx")] } })
+    expect(screen.getByText("· opens as a Sheet")).toBeInTheDocument()
+    fireEvent.change(composer(), { target: { value: "Check the budget" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1))
+    expect(importWorkbook).toHaveBeenCalledWith("c7", expect.objectContaining({ name: "Budget.xlsx" }), undefined)
+    expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ chatId: "c7", sheetPageIds: ["sheet-1"] }))
+  })
+
+  it("sends to a person through a direct message and opens the room", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(json({ id: "dm-1" }))
+      .mockResolvedValueOnce(json({ id: "msg-1" }))
+    const { onOpenRoom } = renderPage()
+    fireEvent.click(screen.getByRole("radio", { name: "Person" }))
+    fireEvent.change(screen.getByRole("combobox", { name: "Person" }), { target: { value: "u3" } })
+    fireEvent.change(composer(), { target: { value: "Hi Eli" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onOpenRoom).toHaveBeenCalledWith("dm-1"))
+    expect(String(vi.mocked(apiFetch).mock.calls[0][0])).toContain("/api/v1/conversations/direct?workspace_id=ws1")
+    expect(JSON.parse(String((vi.mocked(apiFetch).mock.calls[1][1] as RequestInit).body))).toMatchObject({ content: "Hi Eli", client_id: expect.stringMatching(/^cs_/) })
+  })
+})
+
+describe("useNewChatHotkey (N6)", () => {
+  it("opens on Shift+Cmd+O only", () => {
+    const onOpen = vi.fn()
+    renderHook(() => useNewChatHotkey(onOpen))
+    fireEvent.keyDown(window, { key: "o", metaKey: true })
+    fireEvent.keyDown(window, { key: "O", metaKey: true, shiftKey: true })
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("V5NewChatPage · restricted member (403 restricted_member)", () => {
+  const refuse = () => vi.mocked(apiFetch).mockResolvedValue(json({ error: "Restricted members cannot start chats this way.", code: "restricted_member" }, 403))
+
+  it("hands the message to the host's send path when the server refuses the one-step start", async () => {
+    refuse()
+    const onRestrictedMember = vi.fn()
+    const { onStarted } = renderPage({ onRestrictedMember })
+    fireEvent.change(composer(), { target: { value: "Summarise Q3" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Summarise Q3" }))
+    expect(vi.mocked(apiFetch).mock.calls[0][0]).toBe("/api/v1/agents/a-atlas/chats/start?workspace_id=ws1")
+    expect(onStarted).not.toHaveBeenCalled()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("with files picked it says they were not sent and sends the text only on request", async () => {
+    refuse()
+    const onRestrictedMember = vi.fn()
+    renderPage({ onRestrictedMember })
+    fireEvent.change(composer(), { target: { value: "Read this" } })
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "notes.txt")] } })
+    fireEvent.click(sendButton())
+    const notice = await screen.findByTestId("restricted-files")
+    expect(notice).toHaveTextContent("Your files were not sent.")
+    expect(notice).toHaveTextContent("attach notes.txt again in the chat")
+    expect(onRestrictedMember).not.toHaveBeenCalled()
+    // Nothing is lost while the person decides.
+    expect(composer()).toHaveValue("Read this")
+    expect(within(screen.getByRole("list", { name: "Attached files" })).getByText("notes.txt")).toBeInTheDocument()
+    fireEvent.click(within(notice).getByRole("button", { name: "Send without files" }))
+    expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Read this" })
+  })
+
+  it("without a host fallback it says why it cannot start", async () => {
+    refuse()
+    renderPage()
+    fireEvent.change(composer(), { target: { value: "Hi" } })
+    fireEvent.click(sendButton())
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(screen.queryByTestId("restricted-files")).toBeNull()
+  })
+})

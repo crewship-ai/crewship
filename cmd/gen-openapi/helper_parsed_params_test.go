@@ -111,7 +111,7 @@ var helperParsedQueryParameters = []struct {
 	{"GET", "/api/v1/crews", "parsePagination+listSearchClause", []string{"limit", "offset", "order", "q"}},
 	{"GET", "/api/v1/agents", "parsePagination+listSearchClause", []string{"crew_id", "include_setup", "limit", "offset", "q"}},
 	{"GET", "/api/v1/credentials", "parsePagination", []string{"folder_id", "kind", "limit", "offset", "paginate", "q", "search", "tag"}},
-	{"GET", "/api/v1/agents/{agentId}/chats", "parsePagination", []string{"chat_id", "counts", "kind", "limit", "offset", "q", "routine_id", "source"}},
+	{"GET", "/api/v1/agents/{agentId}/chats", "parsePagination", []string{"chat_id", "counts", "kind", "limit", "offset", "q", "routine_id", "source", "states"}},
 
 	// parseInboxFilters (inbox_query.go), shared by the Inbox list and counts.
 	// The list reads state/kind/cursor inline and limit/offset via parsePagination.

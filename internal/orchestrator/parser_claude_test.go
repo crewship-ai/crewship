@@ -35,7 +35,8 @@ func TestParseClaude_ApiRetryEvent(t *testing.T) {
 	var got []AgentEvent
 	parseClaudeCodeStreamJSON(line, func(e AgentEvent) { got = append(got, e) })
 
-	if len(got) != 1 || got[0].Type != "system" {
+	// The system event stays; the normalised model_retry (B3) follows it.
+	if len(got) != 2 || got[0].Type != "system" || got[1].Type != ModelRetryEventType {
 		t.Fatalf("api_retry event wrong: %+v", got)
 	}
 	if got[0].Content != "api_retry" {

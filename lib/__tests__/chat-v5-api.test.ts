@@ -6,7 +6,7 @@ vi.mock("@/lib/api-fetch", () => ({ apiFetch }))
 import { answerAgain, editLastMessage, fetchContextSummary, rerunConflictMessage } from "@/lib/chat-v5-api"
 
 const target = { agentId: "agent-1", chatId: "chat-1", workspaceId: "ws 1" }
-const accepted = { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-u", superseded_message_ids: ["msg-a"], revision: "5:sup" }
+const accepted = { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-u", superseded_message_ids: ["msg-a"], revision: 5 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } })
@@ -17,17 +17,17 @@ beforeEach(() => { apiFetch.mockReset() })
 describe("chat v5 rerun client", () => {
   it("posts answer-again with the turn, the revision and an Idempotency-Key, and returns the 202", async () => {
     apiFetch.mockResolvedValueOnce(json(202, accepted))
-    const result = await answerAgain(target, "msg-a", "4:a", { idempotencyKey: "key-1" })
+    const result = await answerAgain(target, "msg-a", 4, { idempotencyKey: "key-1" })
     expect(result).toEqual({ ok: true, accepted, replayed: false })
     const [url, init] = apiFetch.mock.calls[0]
     expect(url).toBe("/api/v1/agents/agent-1/chats/chat-1/answer-again?workspace_id=ws%201")
     expect(init.method).toBe("POST")
     expect(init.headers["Idempotency-Key"]).toBe("key-1")
-    expect(JSON.parse(init.body)).toEqual({ turn_id: "msg-a", expected_revision: "4:a" })
+    expect(JSON.parse(init.body)).toEqual({ turn_id: "msg-a", expected_revision: 4 })
   })
 
   it("returns a 409 with its reason and a clear message, without retrying", async () => {
-    apiFetch.mockResolvedValueOnce(json(409, { error: "changed", reason: "conversation_changed", revision: "6:b" }))
+    apiFetch.mockResolvedValueOnce(json(409, { error: "changed", reason: "conversation_changed", revision: 6 }))
     const result = await editLastMessage(target, "msg-u", "new text", undefined, { idempotencyKey: "key-2" })
     expect(result.ok).toBe(false)
     if (result.ok) return

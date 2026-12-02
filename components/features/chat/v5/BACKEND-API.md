@@ -8,14 +8,20 @@ The public API reference is in `docs/api-reference/conversations.mdx`.
 
 ## Transcript revision
 
-`revision` is an opaque string, compared for equality only. It changes with
-every saved row of the chat transcript: a message, a not-run note, or a
-supersede record. You get it from three places:
+There is one revision: the integer from `internal/conversation/revision.go`
+(PRD 6.0 O2). It is the count of non-empty rows in the chat's append-only
+transcript, so it only grows. A supersede record is a row, so answer again and
+edit advance it like any message. You get it from:
 
-- `GET /api/v1/chats/{chatId}/messages` → top-level `revision`
+- `GET /api/v1/chats/{chatId}/messages` → top-level `revision` (and
+  `run_state.revision`)
+- the WebSocket `run_state` frame
 - the `done` chat event → `metadata.revision` (the hook merges it into the
   tail turn's `metadata.revision`)
 - the 202 / 409 bodies below.
+
+The recovery readers (history merge-by-id, `last_message_id`, run state) never
+see a supersede record or, without `versions=1`, a superseded message.
 
 ## POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again
 
@@ -24,7 +30,7 @@ Headers: `Idempotency-Key: <1–128 visible ASCII chars>`. The header is require
 Body (unknown fields are rejected):
 
 ```json
-{ "turn_id": "msg_…", "expected_revision": "12:msg_…" }
+{ "turn_id": "msg_…", "expected_revision": 12 }
 ```
 
 - `turn_id` names the turn to answer again. It is one of:
@@ -44,7 +50,7 @@ Body (unknown fields are rejected):
   "run_id": "msg_…",
   "trigger_message_id": "msg_…",
   "superseded_message_ids": ["msg_…"],
-  "revision": "14:sup_…"
+  "revision": 14
 }
 ```
 
@@ -63,7 +69,7 @@ Body (unknown fields are rejected):
 The same headers and idempotency rules as answer-again apply. Body:
 
 ```json
-{ "message_id": "msg_…", "content": "new text", "expected_revision": "12:msg_…" }
+{ "message_id": "msg_…", "content": "new text", "expected_revision": 12 }
 ```
 
 - `message_id` must be the chat's last person message, written by the caller.
@@ -75,7 +81,7 @@ The same headers and idempotency rules as answer-again apply. Body:
 
 ## Refusals: nothing changed
 
-409 body: `{ "error": "<sentence>", "reason": "<reason>", "revision": "<current>" }`
+409 body: `{ "error": "<sentence>", "reason": "<reason>", "revision": <current> }`
 
 | reason | meaning |
 |---|---|
@@ -157,7 +163,7 @@ When the person presses Stop, the partial reply is saved with
 `done`, the live view receives:
 
 ```json
-{ "type": "message_saved", "metadata": { "message_id": "msg_…", "interrupted": true, "replied_at": "…", "revision": "…" } }
+{ "type": "message_saved", "metadata": { "message_id": "msg_…", "interrupted": true, "replied_at": "…", "revision": 15 } }
 ```
 
 After a reload, the same message comes back from history with
@@ -218,7 +224,6 @@ for direct chats only, and group chats keep the old resend.
 - Restricted chats keep the current behaviour. Answer again resends through
   the restricted run, and editing is refused locally.
 
-`expected_revision` is sent when the tail turn carries `metadata.revision`,
-which is set after a live `done`. After a reload the hook does not know the
-revision yet, so the field is omitted. The server still enforces the
-last-turn rules.
+`expected_revision` is the newest revision the view applied: the history
+revision passed to `loadHistory` (also after a reload), or a later `done`.
+It is omitted only before any history has loaded.

@@ -101,8 +101,18 @@ func TestSupersede_JSONLIsAppendOnlyAndAuthoritative(t *testing.T) {
 		t.Fatalf("default view must hide older versions (old clients): %s, %v", ids(hidden.Messages), err)
 	}
 	rev, err := s.Revision(ctx, "sess_v")
-	if err != nil || rev != view.Revision || rev != hidden.Revision || !strings.HasPrefix(rev, "5:sup_") {
-		t.Fatalf("revision = %q / %q / %q, %v", rev, view.Revision, hidden.Revision, err)
+	if err != nil || rev != view.Revision || rev != hidden.Revision || rev != 5 {
+		t.Fatalf("revision = %d / %d / %d, %v", rev, view.Revision, hidden.Revision, err)
+	}
+	// The recovery readers (history merge-by-id, run state) share the revision
+	// and never see the control row or the older version.
+	msgs, recRev, err := s.ReadTranscriptRevision(ctx, "sess_v")
+	if err != nil || recRev != 5 || ids(msgs) != ids(hidden.Messages) {
+		t.Fatalf("ReadTranscriptRevision = %s @%d, %v", ids(msgs), recRev, err)
+	}
+	tail, tailRev, err := s.TranscriptTail(ctx, "sess_v", 2)
+	if err != nil || tailRev != 5 || len(tail) != 2 || tail[1].ID != question {
+		t.Fatalf("TranscriptTail = %s @%d, %v", ids(tail), tailRev, err)
 	}
 }
 
@@ -164,11 +174,11 @@ func TestSupersede_RevisionOfMissingTranscript(t *testing.T) {
 	s := NewStore(t.TempDir(), logging.New("error", "json", nil))
 	t.Cleanup(s.Close)
 	rev, err := s.Revision(context.Background(), "nothing")
-	if err != nil || rev != "0:" {
-		t.Fatalf("revision = %q %v", rev, err)
+	if err != nil || rev != 0 {
+		t.Fatalf("revision = %d %v", rev, err)
 	}
 	view, err := s.ReadTranscriptView(context.Background(), "nothing", true)
-	if err != nil || view.Revision != "0:" || len(view.Messages) != 0 {
+	if err != nil || view.Revision != 0 || len(view.Messages) != 0 {
 		t.Fatalf("view = %+v %v", view, err)
 	}
 }

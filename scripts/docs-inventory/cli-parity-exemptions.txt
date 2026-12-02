@@ -42,7 +42,9 @@ GET /api/v1/chats/{chatId}/artifact-refs             private chat composer attac
 POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again  chat composer action on the last answer; the CLI sends new messages instead
 POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last     chat composer action on the last message; the CLI sends new messages instead
 GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary  chat panel detail for the context indicator; no CLI view of composed context
+POST /api/v1/chats/{chatId}/restricted-run/stop     Stop button of the browser restricted chat; `crewship run` stops its own request-bound run by interruption
 POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls this automatically on first open; the CLI exposes the original through craft original-workbook
+POST /api/v1/agents/{agentId}/chats/start            browser new-chat first send (create, files, first message as one idempotent step); `crewship chat` already creates the chat and sends over the socket
 GET /api/v1/chats/{chatId}/runs/{runId}/audit     sensitive run diagnostics addressed by a chat journal reference; read through the authenticated chat API with its current trusted audience check
 
 # --- Pre-existing gaps: authenticated routes with no command when this gate was

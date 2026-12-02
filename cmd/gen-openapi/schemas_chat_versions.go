@@ -35,12 +35,12 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	components := map[string]any{
 		"ChatAnswerAgainRequest": object(map[string]any{
 			"turn_id":           map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "The last answer's message id or run id, or the person's last message id when it has no answer."},
-			"expected_revision": map[string]any{"type": "string", "description": "The revision of the history the client shows; a different current revision answers 409 conversation_changed."},
+			"expected_revision": map[string]any{"type": "integer", "format": "int64", "minimum": 0, "description": "The transcript revision of the history the client shows (history and run_state revision); a different current revision answers 409 conversation_changed."},
 		}, "turn_id"),
 		"ChatEditLastRequest": object(map[string]any{
 			"message_id":        map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "The person's last message."},
 			"content":           nonEmpty(262144),
-			"expected_revision": str(),
+			"expected_revision": integer(),
 		}, "message_id", "content"),
 		"ChatRerunAccepted": object(map[string]any{
 			"status":                 map[string]any{"type": "string", "enum": []string{"accepted"}},
@@ -48,7 +48,7 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 			"run_id":                 str(),
 			"trigger_message_id":     str(),
 			"superseded_message_ids": map[string]any{"type": "array", "items": str()},
-			"revision":               str(),
+			"revision":               integer(),
 		}, "status", "kind", "run_id", "trigger_message_id", "superseded_message_ids", "revision"),
 		"ChatRerunConflict": object(map[string]any{
 			"error": str(),
@@ -56,8 +56,8 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 				"not_last_turn", "conversation_changed", "run_active", "agent_busy",
 				"unsupported_chat", "unsupported_turn", "environment_not_ready",
 			}},
-			"revision": str(),
-		}, "error", "reason"),
+			"revision": integer(),
+		}, "error", "reason", "revision"),
 		"ChatContextSummary": object(map[string]any{
 			"available":           map[string]any{"type": "boolean"},
 			"run_id":              str(),

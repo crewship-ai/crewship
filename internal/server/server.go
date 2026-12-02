@@ -361,6 +361,9 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 			Payload: event,
 		})
 	}
+	// Every authorized WebSocket resume is answered with the chat's run state
+	// and transcript revision (chat recovery, chat_run_state.go).
+	wsHub.SetRunStateProvider(s)
 	// Promote the closure's view of the server now that it exists.
 	// The file-watcher closure declared above reads via this pointer.
 	serverPtr = s

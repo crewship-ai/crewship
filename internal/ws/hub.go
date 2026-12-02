@@ -43,6 +43,11 @@ type ChatMessageOption struct {
 	// Rerun marks an "Answer again" or edit-last run started over HTTP
 	// (chat_rerun.go). Server-owned.
 	Rerun *RerunRequest `json:"-"`
+	// QueueIfBusy asks the handler to queue the message when the chat already
+	// has a live run (send_message.queue_if_busy, Chat v5 B4) instead of
+	// refusing it. QueuedItemID marks a server-started run of a queued message.
+	QueueIfBusy  bool   `json:"-"`
+	QueuedItemID string `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int
@@ -162,6 +167,9 @@ type Hub struct {
 	// Stop still cancels via cancelFns. Guarded by baseCtxMu.
 	baseCtx   context.Context
 	baseCtxMu sync.RWMutex
+	// runState answers every authorized resume with the chat's run state
+	// (run_state.go). Guarded by baseCtxMu.
+	runState RunStateProvider
 
 	// Counts events dropped because a client's send buffer was full. The
 	// channel-level dispatch (Broadcast, BroadcastExcept) uses a non-blocking

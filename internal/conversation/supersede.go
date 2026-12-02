@@ -189,110 +189,56 @@ func (s *Store) openSupersessions(ctx context.Context, sessionID string) (*os.Fi
 	return f, sup, nil
 }
 
-// Revision identifies the transcript's current state: the number of rows and
-// the id of the last row. Any append (a message from another tab, a supersede
-// record) changes it. Callers treat it as opaque.
-func formatRevision(rows int, lastID string) string {
-	return strconv.Itoa(rows) + ":" + lastID
-}
-
 // TranscriptView is a whole transcript prepared for a reader that already
 // applied the chat audience.
 type TranscriptView struct {
 	Messages []Message
-	// Revision is the transcript's current revision (see Revision).
-	Revision string
+	// Revision is the transcript revision (revision.go): the count of its
+	// non-empty JSONL rows, supersede records included.
+	Revision int64
 }
 
 // ReadTranscriptView returns the whole transcript, native Craft instructions
 // included, together with its revision. Replaced messages are left out unless
 // versions is true; then they are returned in place with Superseded set.
 func (s *Store) ReadTranscriptView(ctx context.Context, sessionID string, versions bool) (TranscriptView, error) {
-	if err := ctx.Err(); err != nil {
-		return TranscriptView{}, err
-	}
-	if err := validateID(sessionID); err != nil {
-		return TranscriptView{}, fmt.Errorf("invalid session ID: %w", err)
-	}
-	f, sup, err := s.openSupersessions(ctx, sessionID)
-	if err != nil || f == nil {
-		return TranscriptView{Revision: formatRevision(0, "")}, err
-	}
-	defer f.Close()
-	view := TranscriptView{}
-	rows, lastID := 0, ""
-	scanner := newMessageScanner(f)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		rows++
-		var msg Message
-		if err := json.Unmarshal(line, &msg); err != nil {
-			lastID = rowID(line)
-			continue
-		}
-		lastID = msg.ID
-		if msg.Record != "" {
-			continue
-		}
-		if mark, replaced := sup[msg.ID]; replaced {
-			if !versions {
-				continue
-			}
-			m := mark
-			msg.Superseded = &m
-		}
+	var view TranscriptView
+	revision, err := s.scanTranscript(ctx, sessionID, versions, func(msg Message) {
 		view.Messages = append(view.Messages, msg)
-	}
-	if err := scanner.Err(); err != nil {
+	})
+	if err != nil {
 		return TranscriptView{}, err
 	}
-	view.Revision = formatRevision(rows, lastID)
+	view.Revision = revision
 	return view, nil
 }
 
-// Revision returns the transcript's current revision without materialising
-// its messages.
-func (s *Store) Revision(ctx context.Context, sessionID string) (string, error) {
+// Revision returns the transcript's current revision without decoding its
+// messages.
+func (s *Store) Revision(ctx context.Context, sessionID string) (int64, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return 0, err
 	}
 	if err := validateID(sessionID); err != nil {
-		return "", fmt.Errorf("invalid session ID: %w", err)
+		return 0, fmt.Errorf("invalid session ID: %w", err)
 	}
 	f, err := os.Open(filepath.Join(s.basePath, "conversations", sessionID+".jsonl"))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return formatRevision(0, ""), nil
+			return 0, nil
 		}
-		return "", err
+		return 0, err
 	}
 	defer f.Close()
-	rows, lastID := 0, ""
+	var rows int64
 	scanner := newMessageScanner(f)
 	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+		if len(scanner.Bytes()) > 0 {
+			rows++
 		}
-		rows++
-		lastID = rowID(line)
 	}
 	if err := scanner.Err(); err != nil {
-		return "", err
+		return 0, err
 	}
-	return formatRevision(rows, lastID), nil
-}
-
-// rowID reads only the id of a transcript row ("" when the row has none).
-func rowID(line []byte) string {
-	var head struct {
-		ID string `json:"id"`
-	}
-	if json.Unmarshal(line, &head) != nil {
-		return ""
-	}
-	return head.ID
+	return rows, nil
 }

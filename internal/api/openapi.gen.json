@@ -3647,8 +3647,10 @@
         "additionalProperties": false,
         "properties": {
           "expected_revision": {
-            "description": "The revision of the history the client shows; a different current revision answers 409 conversation_changed.",
-            "type": "string"
+            "description": "The transcript revision of the history the client shows (history and run_state revision); a different current revision answers 409 conversation_changed.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           },
           "turn_id": {
             "description": "The last answer's message id or run id, or the person's last message id when it has no answer.",
@@ -3978,6 +3980,9 @@
           "fields": {
             "$ref": "#/components/schemas/ChatDecision__schema26"
           },
+          "in_inbox": {
+            "$ref": "#/components/schemas/ChatDecision__schema35"
+          },
           "resolution": {
             "$ref": "#/components/schemas/ChatDecision__schema34"
           },
@@ -4146,6 +4151,9 @@
           {
             "additionalProperties": false,
             "properties": {
+              "allow_other": {
+                "type": "boolean"
+              },
               "id": {
                 "$ref": "#/components/schemas/ChatDecision__schema28"
               },
@@ -4218,10 +4226,18 @@
       "ChatDecision__schema31": {
         "additionalProperties": false,
         "properties": {
+          "description": {
+            "maxLength": 240,
+            "minLength": 0,
+            "type": "string"
+          },
           "label": {
             "maxLength": 240,
             "minLength": 1,
             "type": "string"
+          },
+          "recommended": {
+            "type": "boolean"
           },
           "value": {
             "$ref": "#/components/schemas/ChatDecision__schema0"
@@ -4290,6 +4306,9 @@
           "values"
         ],
         "type": "object"
+      },
+      "ChatDecision__schema35": {
+        "type": "boolean"
       },
       "ChatDecision__schema4": {
         "format": "date-time",
@@ -4476,7 +4495,8 @@
             "type": "string"
           },
           "expected_revision": {
-            "type": "string"
+            "minimum": 0,
+            "type": "integer"
           },
           "message_id": {
             "description": "The person's last message.",
@@ -5097,7 +5117,8 @@
             "type": "string"
           },
           "revision": {
-            "type": "string"
+            "minimum": 0,
+            "type": "integer"
           },
           "run_id": {
             "type": "string"
@@ -5147,12 +5168,14 @@
             "type": "string"
           },
           "revision": {
-            "type": "string"
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "error",
-          "reason"
+          "reason",
+          "revision"
         ],
         "type": "object"
       },
@@ -5595,6 +5618,100 @@
         },
         "required": [
           "type"
+        ],
+        "type": "object"
+      },
+      "ChatStartAttachment": {
+        "properties": {
+          "agent_path": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filename",
+          "size",
+          "path",
+          "agent_path"
+        ],
+        "type": "object"
+      },
+      "ChatStartRequest": {
+        "properties": {
+          "client_request_id": {
+            "description": "Idempotency key for this first send. Every request with it continues the same chat.",
+            "pattern": "^[A-Za-z0-9_-]{8,128}$",
+            "type": "string"
+          },
+          "content": {
+            "description": "The first message. Required when send is true.",
+            "maxLength": 262144,
+            "type": "string"
+          },
+          "file": {
+            "description": "Files stored on the chat (multipart only).",
+            "items": {
+              "format": "binary",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Message metadata, validated like a socket send's.",
+            "type": "object"
+          },
+          "send": {
+            "description": "False stores files and creates the chat; true sends the message once.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client_request_id"
+        ],
+        "type": "object"
+      },
+      "ChatStartResult": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/ChatStartAttachment"
+            },
+            "type": "array"
+          },
+          "chat_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "prepared",
+              "sent",
+              "not_run",
+              "sending"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat_id",
+          "state",
+          "replayed",
+          "attachments"
         ],
         "type": "object"
       },
@@ -15539,6 +15656,75 @@
           "kind",
           "id",
           "operation"
+        ],
+        "type": "object"
+      },
+      "MemoryEntryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "description": "Idempotency key; a retry with the same id and text adds the entry once.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "default": "agent",
+            "enum": [
+              "agent",
+              "crew"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "description": "One line, at most 500 characters; line breaks collapse to spaces.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "MemoryEntryResponse": {
+        "properties": {
+          "entry": {
+            "type": "string"
+          },
+          "file": {
+            "enum": [
+              "AGENT.md",
+              "CREW.md"
+            ],
+            "type": "string"
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "mutation_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "agent",
+              "crew"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "file",
+          "entry",
+          "revision",
+          "mutation_id",
+          "idempotent"
         ],
         "type": "object"
       },
@@ -59846,6 +60032,14 @@
             }
           },
           {
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -60138,6 +60332,247 @@
           }
         ],
         "summary": "Create agent chats",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/agents/{agentId}/chats/start": {
+      "post": {
+        "description": "Start agent chats (POST /api/v1/agents/{agentId}/chats/start).",
+        "operationId": "post_api_v1_agents_agentId_chats_start",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatStartRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatStartResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatStartResult"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatStartResult"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Start agent chats",
         "tags": [
           "agents"
         ],
@@ -65412,6 +65847,186 @@
           "agents"
         ],
         "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/agents/{agentId}/memory/entries": {
+      "post": {
+        "description": "Create agent memory entries (POST /api/v1/agents/{agentId}/memory/entries).",
+        "operationId": "post_api_v1_agents_agentId_memory_entries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Create agent memory entries",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
       }
     },
     "/api/v1/agents/{agentId}/notification-channels": {
@@ -77544,6 +78159,79 @@
           }
         ],
         "summary": "Submit chat restricted run",
+        "tags": [
+          "chats"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/chats/{chatId}/restricted-run/stop": {
+      "post": {
+        "description": "Stop chat restricted run (POST /api/v1/chats/{chatId}/restricted-run/stop).",
+        "operationId": "post_api_v1_chats_chatId_restricted-run_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Stop chat restricted run",
         "tags": [
           "chats"
         ],

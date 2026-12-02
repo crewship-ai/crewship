@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -73,13 +74,13 @@ func NewChatRerunHandler(db *sql.DB, starter ChatRerunStarter, logger *slog.Logg
 
 type answerAgainRequest struct {
 	TurnID           string `json:"turn_id"`
-	ExpectedRevision string `json:"expected_revision"`
+	ExpectedRevision *int64 `json:"expected_revision"`
 }
 
 type editLastRequest struct {
 	MessageID        string `json:"message_id"`
 	Content          string `json:"content"`
-	ExpectedRevision string `json:"expected_revision"`
+	ExpectedRevision *int64 `json:"expected_revision"`
 }
 
 // RerunAccepted is the 202 body.
@@ -93,7 +94,7 @@ type RerunAccepted struct {
 type RerunConflict struct {
 	Error    string `json:"error"`
 	Reason   string `json:"reason"`
-	Revision string `json:"revision,omitempty"`
+	Revision int64  `json:"revision"`
 }
 
 // AnswerAgain handles POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again.
@@ -198,7 +199,11 @@ func (h *ChatRerunHandler) chatVisible(r *http.Request, userID, agentID, chatID 
 
 func rerunRequestHash(req ws.RerunRequest, content string) string {
 	sum := sha256.New()
-	for _, part := range []string{req.Kind, req.TurnID, req.ExpectedRevision, content} {
+	expected := "-"
+	if req.ExpectedRevision != nil {
+		expected = strconv.FormatInt(*req.ExpectedRevision, 10)
+	}
+	for _, part := range []string{req.Kind, req.TurnID, expected, content} {
 		_, _ = io.WriteString(sum, part)
 		_, _ = sum.Write([]byte{0})
 	}

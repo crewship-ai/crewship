@@ -795,9 +795,9 @@ Scoped CLI tokens are refused with 403; restricted members are not served (404).
 Only the author of the chat's last message can answer it again.
 
 **Request:** `agentId` and `chatId` identify the chat. JSON body
-`{"turn_id":"…","expected_revision":"…"}`: `turn_id` is the last answer's
+`{"turn_id":"…","expected_revision":12}`: `turn_id` is the last answer's
 message id or run id (or the person's last message id when it has no answer);
-`expected_revision` is the `revision` of the history the client shows. Unknown
+`expected_revision` is the integer `revision` of the history the client shows. Unknown
 fields are rejected. The `Idempotency-Key` header is required: a retry with the
 same key and body returns the first outcome and starts no second run (24 hours);
 the same key with a different body answers 422.
@@ -824,7 +824,7 @@ Idempotency-Key: <1-128 visible ASCII characters>
 
 **Auth:** As for answer again; only the caller's own last message can be edited.
 
-**Request:** JSON body `{"message_id":"…","content":"…","expected_revision":"…"}`.
+**Request:** JSON body `{"message_id":"…","content":"…","expected_revision":12}`.
 `message_id` must be the chat's last person message; `content` is the new text.
 Idempotency rules as above.
 

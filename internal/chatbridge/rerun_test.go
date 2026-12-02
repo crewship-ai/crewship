@@ -40,7 +40,7 @@ func (r *recorded) last(kind string) map[string]any {
 	return nil
 }
 
-func firstTurn(t *testing.T, b *Bridge, chat string) (answerID, revision string) {
+func firstTurn(t *testing.T, b *Bridge, chat string) (answerID string, revision *int64) {
 	t.Helper()
 	var rec recorded
 	if err := b.HandleChatMessage(context.Background(), "user-1", chat, "what colour is the zeppelin", rec.fn); err != nil {
@@ -48,8 +48,9 @@ func firstTurn(t *testing.T, b *Bridge, chat string) (answerID, revision string)
 	}
 	done := rec.last("done")
 	answerID, _ = done["message_id"].(string)
-	revision, _ = done["revision"].(string)
-	if answerID == "" || revision == "" {
+	rev, ok := done["revision"].(int64)
+	revision = &rev
+	if answerID == "" || !ok || rev == 0 {
 		t.Fatalf("done must carry the durable message id and the revision: %+v", done)
 	}
 	if rec.last(ContextReportEventType) == nil {
@@ -77,7 +78,7 @@ func TestRerun_AnswerAgainReplacesOnlyTheLastAnswer(t *testing.T) {
 	if err != nil || admission == nil {
 		t.Fatalf("answer again: admission=%v err=%v", admission, err)
 	}
-	if len(admission.SupersededMessageIDs) != 1 || admission.SupersededMessageIDs[0] != answerID || admission.RunID == "" || admission.Revision == "" || admission.Revision == revision {
+	if len(admission.SupersededMessageIDs) != 1 || admission.SupersededMessageIDs[0] != answerID || admission.RunID == "" || admission.Revision <= *revision {
 		t.Fatalf("admission = %+v", admission)
 	}
 	if rec.last("user_message") != nil {
@@ -132,7 +133,7 @@ func TestRerun_RefusalsChangeNothing(t *testing.T) {
 		undo   func()
 		reason string
 	}{
-		"stale revision":      {req: ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: answerID, ExpectedRevision: "1:other"}, reason: ws.RerunConversationChanged},
+		"stale revision":      {req: ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: answerID, ExpectedRevision: ptr(int64(1))}, reason: ws.RerunConversationChanged},
 		"unknown turn":        {req: ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: "msg_nope", ExpectedRevision: revision}, reason: ws.RerunNotLastTurn},
 		"question with reply": {req: ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: user[0].ID}, reason: ws.RerunNotLastTurn},
 		"edit someone else":   {req: ws.RerunRequest{Kind: ws.RerunEditLast, TurnID: answerID}, reason: ws.RerunNotLastTurn},
@@ -157,7 +158,7 @@ func TestRerun_RefusalsChangeNothing(t *testing.T) {
 				}
 			}
 			if after, _ := store.Revision(context.Background(), chat); after != before {
-				t.Fatalf("refusal changed the transcript: %s -> %s", before, after)
+				t.Fatalf("refusal changed the transcript: %d -> %d", before, after)
 			}
 		})
 	}
@@ -228,7 +229,7 @@ func TestStop_SavesPartialReplyAsInterrupted(t *testing.T) {
 		t.Fatalf("partial reply must be readable and flagged interrupted: %+v", msgs[1])
 	}
 	saved := rec.last(MessageSavedEventType)
-	if saved == nil || saved["message_id"] != msgs[1].ID || saved[InterruptedMetadataKey] != true || saved["revision"] == "" {
+	if saved == nil || saved["message_id"] != msgs[1].ID || saved[InterruptedMetadataKey] != true || saved["revision"] == nil {
 		t.Fatalf("message_saved event = %+v", saved)
 	}
 	// The stopped reply is the last finished turn: it can be answered again.
@@ -251,3 +252,5 @@ func TestContextReportMetadata(t *testing.T) {
 		t.Fatal("a summary under strict privacy is not available")
 	}
 }
+
+func ptr[T any](v T) *T { return &v }

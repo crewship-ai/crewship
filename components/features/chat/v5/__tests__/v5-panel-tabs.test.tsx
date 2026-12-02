@@ -1,0 +1,112 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+
+const api = vi.hoisted(() => ({ fetch: vi.fn() }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
+vi.mock("@/lib/toast", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
+vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {}, useRealtimeChannelSafe: () => {} }))
+vi.mock("@/hooks/use-pages", () => ({ usePage: (_ws: string, slug: string) => ({ page: { id: slug.slice(1), name: "Overdue loans", artifactKind: "sheet" } }) }))
+const sheets = vi.hoisted(() => ({ ids: [] as string[] }))
+vi.mock("../../artifact-context/sheet/use-conversation-sheets", () => ({ useConversationSheets: () => sheets.ids }))
+vi.mock("../../artifact-context/sheet/conversation-sheets", () => ({ conversationSheets: () => [] }))
+vi.mock("../../right-panel-tabs/chat-document-access", () => ({ ChatDocumentAccess: () => null }))
+vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ id: "a1", name: "Scout", crewId: "c1", slug: "scout" }) }))
+
+import { V5ArtifactsTab, ARTIFACTS_EMPTY_TEXT, ARTIFACTS_EMPTY_TITLE, ARTIFACTS_NEUTRAL_FOOTER } from "../panel/tabs/artifacts-tab"
+import { V5FilesTab } from "../panel/tabs/files-tab"
+import { formatFileSize } from "../panel/tabs/format"
+import { v5OpenInPanel, v5PanelAvailable, V5_RESTRICTED_OPEN_REASON } from "../panel/restricted"
+
+const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
+
+beforeEach(() => {
+  api.fetch.mockReset()
+  sheets.ids = []
+})
+
+describe("Artifacts (P6)", () => {
+  const tab = (extra: Partial<Parameters<typeof V5ArtifactsTab>[0]> = {}) =>
+    <V5ArtifactsTab agentId="a1" agentName="Scout" crewName="Research crew" workspaceId="ws" chatId="c" viewerId="u" runActive={false} {...extra} />
+
+  it("explains what shows up here when nothing was made yet", async () => {
+    api.fetch.mockImplementation(() => json([]))
+    render(tab())
+    expect(await screen.findByText(ARTIFACTS_EMPTY_TITLE)).toBeTruthy()
+    expect(screen.getByText(ARTIFACTS_EMPTY_TEXT)).toBeTruthy()
+    expect(screen.queryByTestId("v5-artifacts-footer")).toBeNull()
+  })
+
+  it("lists Made in this chat, Drafting… while the agent works, and Shared with the agent, with a neutral footer without a server signal", async () => {
+    sheets.ids = ["p1"]
+    api.fetch.mockImplementation(() => json([{ path: "c1/scout/outputs/report.pdf", name: "report.pdf", size: 217088, is_dir: false, mod_time: "" }]))
+    render(tab({ runActive: true, drafts: ["Collections plan"] }))
+    expect(screen.getByRole("heading", { name: "Made in this chat" })).toBeTruthy()
+    expect(screen.getByText("Drafting…")).toBeTruthy()
+    expect(screen.getByText("Overdue loans")).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Shared with Scout" })).toBeTruthy()
+    expect(await screen.findByText("report.pdf")).toBeTruthy()
+    expect(screen.getByText("PDF · 212 KB")).toBeTruthy()
+    expect(screen.getByTestId("v5-artifacts-footer").textContent).toBe(ARTIFACTS_NEUTRAL_FOOTER)
+  })
+
+  it("says who can open these only when the server confirmed the audience", async () => {
+    sheets.ids = ["p1"]
+    api.fetch.mockImplementation(() => json([]))
+    render(tab({ audienceConfirmed: true }))
+    await waitFor(() => expect(screen.getByTestId("v5-artifacts-footer").textContent).toBe("Only people in this chat and Research crew can open these."))
+  })
+})
+
+describe("Files (P9)", () => {
+  function crew() {
+    api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return Promise.resolve(new Response("{}", { status: 200 }))
+      if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew" })
+      if (url.includes("subdir=inputs")) return json([{ path: "c1/inputs/Loan book.xlsx", name: "Loan book.xlsx", size: 2516582, is_dir: false, mod_time: "" }])
+      return json([{ path: "c1/inputs", name: "inputs", size: 0, is_dir: true, mod_time: "" }, { path: "c1/notes.md", name: "notes.md", size: 6144, is_dir: false, mod_time: "" }])
+    })
+  }
+
+  it("shows the crew folder as a tree with sizes, folders open and close, and + adds the file to the message", async () => {
+    crew()
+    const add = vi.fn()
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={add} />)
+    expect(await screen.findByText("notes.md")).toBeTruthy()
+    expect(screen.getByText("6 KB")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /inputs/ }))
+    expect(await screen.findByText("Loan book.xlsx")).toBeTruthy()
+    expect(screen.getByText("2.4 MB")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Add Loan book.xlsx to your message" }))
+    expect(add).toHaveBeenCalledWith({ path: "c1/inputs/Loan book.xlsx", name: "Loan book.xlsx", size: 2516582, crewId: "c1" })
+    fireEvent.click(screen.getByRole("button", { name: /inputs/ }))
+    expect(screen.queryByText("Loan book.xlsx")).toBeNull()
+  })
+
+  it("uploads a dropped file into the folder it was dropped on", async () => {
+    crew()
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
+    const file = new File(["a,b"], "rates.csv", { type: "text/csv" })
+    fireEvent.drop(folder, { dataTransfer: { files: [file], types: ["Files"] } })
+    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=inputs%2Frates.csv", expect.objectContaining({ method: "PUT", body: file })))
+  })
+})
+
+describe("restricted chats (P13, V15)", () => {
+  it("have no panel and a stated alternative for things that would open in it", () => {
+    expect(v5PanelAvailable("trusted")).toBe(true)
+    expect(v5PanelAvailable("restricted")).toBe(false)
+    expect(v5OpenInPanel("restricted")).toEqual({ mode: "unavailable", reason: V5_RESTRICTED_OPEN_REASON, download: true })
+    expect(v5OpenInPanel("pending").mode).toBe("checking")
+    expect(v5OpenInPanel("trusted")).toEqual({ mode: "panel" })
+  })
+})
+
+describe("formatFileSize", () => {
+  it("reads like the prototype", () => {
+    expect(formatFileSize(512)).toBe("512 B")
+    expect(formatFileSize(901120)).toBe("880 KB")
+    expect(formatFileSize(2516582)).toBe("2.4 MB")
+    expect(formatFileSize(undefined)).toBe("")
+  })
+})

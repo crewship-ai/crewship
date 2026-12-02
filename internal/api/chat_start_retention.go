@@ -1,0 +1,169 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/quiesce"
+)
+
+// chatStartKeyRetention is how long a first-send key is kept. A key only
+// matters while its client may still retry the same Send — a double click, a
+// lost answer, a retry after a failed file — which is seconds to hours. A
+// week covers a laptop closed mid-send over a long weekend.
+const chatStartKeyRetention = 7 * 24 * time.Hour
+
+// chatStartRetentionInterval: the pass is two indexed statements and a short
+// loop, and nothing a person sees depends on its timing.
+const chatStartRetentionInterval = time.Hour
+
+// chatStartRetentionBatch bounds one pass's abandoned-chat deletes.
+const chatStartRetentionBatch = 200
+
+// StartChatStartRetention expires first-send keys — once now, then every
+// interval until ctx is done. The same shape as StartAttachmentBlobGC.
+func StartChatStartRetention(ctx context.Context, db *sql.DB, logger *slog.Logger, storageRoot string, interval time.Duration) {
+	if db == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = chatStartRetentionInterval
+	}
+	done := beginBackgroundWork()
+	go func() {
+		defer done()
+		runChatStartRetentionPass(ctx, db, logger, storageRoot)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				runChatStartRetentionPass(ctx, db, logger, storageRoot)
+			}
+		}
+	}()
+}
+
+func runChatStartRetentionPass(ctx context.Context, db *sql.DB, logger *slog.Logger, storageRoot string) {
+	wr, err := quiesce.EnterWait(ctx)
+	if err != nil {
+		return
+	}
+	defer wr.Leave()
+	if _, _, err := expireChatStartRequests(wr.Context(), db, logger, storageRoot, chatStartKeyRetention, time.Now()); err != nil {
+		logger.Warn("chat start retention pass failed", "error", err)
+	}
+}
+
+// expireChatStartRequests removes first-send keys older than retention.
+//
+// A key whose chat got its first message is simply deleted: the chat is an
+// ordinary chat and stays. A key whose chat never got one is an abandoned
+// Send (a file or the workbook import failed and the person left): that chat
+// was never shown (chatStartVisibleSQL) and holds nothing the person sent, so
+// it goes with its key, together with its stored files. A chat that turns
+// out to hold anything else — a message after all, a delegation, private
+// artifact provenance, any row whose foreign key does not cascade — is left
+// alone with its key, and the next pass looks again.
+func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logger, storageRoot string, retention time.Duration, now time.Time) (expired, abandoned int, err error) {
+	cutoff := now.UTC().Add(-retention).Format("2006-01-02T15:04:05.000Z")
+	res, err := db.ExecContext(ctx, `DELETE FROM chat_start_requests
+		WHERE created_at < ?
+		  AND (message_id IS NOT NULL
+		       OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.session_id = chat_start_requests.chat_id))`, cutoff)
+	if err != nil {
+		return 0, 0, err
+	}
+	n, _ := res.RowsAffected()
+	expired = int(n)
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT s.chat_id, c.workspace_id, a.crew_id, a.slug
+		FROM chat_start_requests s
+		JOIN chats c ON c.id = s.chat_id
+		LEFT JOIN agents a ON a.id = c.agent_id
+		WHERE s.created_at < ? AND s.message_id IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM conversation_messages m WHERE m.session_id = s.chat_id)
+		LIMIT ?`, cutoff, chatStartRetentionBatch)
+	if err != nil {
+		return expired, 0, err
+	}
+	type candidate struct {
+		chatID, workspaceID string
+		crewID, slug        sql.NullString
+	}
+	var found []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.chatID, &c.workspaceID, &c.crewID, &c.slug); err != nil {
+			_ = rows.Close()
+			return expired, 0, err
+		}
+		found = append(found, c)
+	}
+	if err := rows.Close(); err != nil {
+		return expired, 0, err
+	}
+	for _, c := range found {
+		ok, err := deleteAbandonedStartChat(ctx, db, c.workspaceID, c.chatID, cutoff)
+		if err != nil {
+			logger.Warn("chat start retention: keep abandoned chat", "chat_id", c.chatID, "error", err)
+			continue
+		}
+		if ok {
+			abandoned++
+			removeChatAttachmentDir(storageRoot, logger, c.crewID, c.slug, c.chatID)
+		}
+	}
+	return expired, abandoned, nil
+}
+
+var errAbandonedChatInUse = errors.New("chat is in use")
+
+// deleteAbandonedStartChat deletes one never-sent chat in a transaction that
+// re-checks, under the write lock, that it is still never-sent and still
+// abandoned. The key goes by its ON DELETE CASCADE.
+func deleteAbandonedStartChat(ctx context.Context, db *sql.DB, workspaceID, chatID, cutoff string) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var still bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM chat_start_requests WHERE chat_id = ? AND created_at < ? AND message_id IS NULL)
+		AND NOT EXISTS (SELECT 1 FROM chat_start_requests WHERE chat_id = ? AND (created_at >= ? OR message_id IS NOT NULL))
+		AND NOT EXISTS (SELECT 1 FROM conversation_messages WHERE session_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM assignments WHERE chat_id = ?)`,
+		chatID, cutoff, chatID, cutoff, chatID, chatID).Scan(&still); err != nil {
+		return false, err
+	}
+	if !still {
+		return false, nil
+	}
+	private, err := chataudience.ResolvePrivateArtifactContext(ctx, tx, workspaceID, chatID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if errors.Is(err, chataudience.ErrPrivateArtifactContext) || (err == nil && private.Sealed) {
+		return false, errAbandonedChatInUse
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, q := range []string{
+		`DELETE FROM chat_read_cursors WHERE chat_id = ?`,
+		`DELETE FROM chats WHERE id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, chatID); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}

@@ -312,17 +312,59 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	// The API proxy applies the chat audience before this IPC read.
 	// Chat v5: versions=1 adds replaced messages flagged "superseded"; the
 	// default hides them so older clients see only the live conversation.
-	view, err := s.convStore.ReadTranscriptView(r.Context(), id, r.URL.Query().Get("versions") == "1")
+	// The revision is the same either way.
+	versions := r.URL.Query().Get("versions") == "1"
+	view, err := s.convStore.ReadTranscriptView(r.Context(), id, versions)
+	messages, revision := view.Messages, view.Revision
 	if err != nil {
-		writeEmptyOK(w, s.logger, "read chat messages failed", err,
-			map[string]interface{}{"chat_id": id, "messages": []interface{}{}},
-			"chat_id", id)
+		// A failed read is not an empty conversation (PRD 6.0 O1): answering
+		// 200 with [] made the chat look brand new and the client replaced the
+		// transcript it was showing. A chat whose transcript file does not
+		// exist yet is still a legitimate empty list (no error from the store).
+		requestID := newRequestID()
+		s.logger.Error("read chat messages failed", "chat_id", id, "request_id", requestID, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"error":      "Couldn't load this conversation",
+			"code":       HistoryUnavailableCode,
+			"request_id": requestID,
+		})
 		return
 	}
 
-	messages := s.projectResolvedNotRun(r.Context(), id, view.Messages)
-	body := map[string]interface{}{"chat_id": id, "messages": messages, "revision": view.Revision}
-	if report := conversation.LatestContextReport(view.Messages); report != nil {
+	// Run state and the merge anchor describe the live conversation only.
+	live := messages
+	if versions {
+		live = make([]conversation.Message, 0, len(messages))
+		for _, m := range messages {
+			if m.Superseded == nil {
+				live = append(live, m)
+			}
+		}
+	}
+	tailStart := len(live) - runStateTailMessages
+	if tailStart < 0 {
+		tailStart = 0
+	}
+	runState := s.deriveChatRunState(r.Context(), id, s.wsHub.SessionRunActive(id), live[tailStart:], revision)
+	messages = s.projectResolvedNotRun(r.Context(), id, messages)
+	if messages == nil {
+		messages = []conversation.Message{}
+	}
+	lastMessageID := ""
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Superseded == nil {
+			lastMessageID = messages[i].ID
+			break
+		}
+	}
+	body := map[string]interface{}{
+		"chat_id":         id,
+		"messages":        messages,
+		"revision":        revision,
+		"last_message_id": lastMessageID,
+		"run_state":       runState,
+	}
+	if report := conversation.LatestContextReport(live); report != nil {
 		body["context"] = report
 	}
 	writeJSON(w, http.StatusOK, body)

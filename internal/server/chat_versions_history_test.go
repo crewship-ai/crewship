@@ -33,7 +33,8 @@ func TestChatMessages_VersionsAndOldClients(t *testing.T) {
 	s := &Server{convStore: store, logger: slog.Default()}
 	type history struct {
 		Messages []conversation.Message `json:"messages"`
-		Revision string                 `json:"revision"`
+		Revision int64                  `json:"revision"`
+		LastID   string                 `json:"last_message_id"`
 		Context  map[string]any         `json:"context"`
 	}
 	get := func(query string) history {
@@ -52,6 +53,8 @@ func TestChatMessages_VersionsAndOldClients(t *testing.T) {
 	require.Len(t, old.Messages, 2)
 	require.Equal(t, []string{"q", "a2"}, []string{old.Messages[0].ID, old.Messages[1].ID})
 	require.Equal(t, revision, old.Revision)
+	require.Equal(t, int64(4), old.Revision, "the supersede record is a transcript row")
+	require.Equal(t, "a2", old.LastID)
 	require.Equal(t, float64(20), old.Context["prompt_tokens"])
 
 	versions := get("?versions=1")
@@ -61,4 +64,6 @@ func TestChatMessages_VersionsAndOldClients(t *testing.T) {
 	require.Equal(t, "run-2", versions.Messages[1].Superseded.ByRunID)
 	require.Nil(t, versions.Messages[2].Superseded)
 	require.Equal(t, float64(20), versions.Context["prompt_tokens"])
+	require.Equal(t, revision, versions.Revision)
+	require.Equal(t, "a2", versions.LastID, "the merge anchor is the live tail")
 }

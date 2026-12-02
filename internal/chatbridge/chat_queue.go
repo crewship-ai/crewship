@@ -1,0 +1,638 @@
+package chatbridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/ws"
+)
+
+// Chat v5 backend: the per-chat message queue (B4), the deferred run after a
+// missing model credential is added (B9), and the attachment lookup that
+// feeds native file arguments (B8). Shapes are documented for the client in
+// components/features/chat/v5/BACKEND-API-2.md.
+//
+// Queue rules (owner decisions, 2. 12. 2026):
+//   - a send with queue_if_busy during a live run is queued, not refused;
+//   - when the run ends successfully the next queued message starts
+//     automatically, as its own author, through HandleChatMessage;
+//   - a Stop or a failed run pauses the queue: queued messages stay, nothing
+//     starts, the client offers "Send now" and Remove;
+//   - after a restart every queued message is paused;
+//   - a message that waits for a model credential (B9) runs once when a
+//     credential that pays for the agent's model appears.
+
+// QueueRunHost is what the bridge needs from the WebSocket hub to run a turn
+// the server started on a person's behalf. *ws.Hub satisfies it.
+type QueueRunHost interface {
+	BeginSessionRun(chatID string) ws.SessionRun
+	RegisterServerRun(userID, chatID string, cancel context.CancelFunc) (release func(cancelled bool), ok bool)
+	ServerRunContext() context.Context
+	BroadcastChannel(prefix, id, eventType string, payload any)
+}
+
+// chatTurn is what HandleChatMessage learns about one call of its body.
+type chatTurn struct {
+	// claimed: this turn owned the chat's run slot (and the agent's), so
+	// its outcome decides what the queue does next.
+	claimed bool
+}
+
+// Not-run code and note texts for B9. The "will be answered" sentence is
+// used only when the wait was recorded, so the automatic run really exists.
+const (
+	notRunCredentialCode        = "model_credential_missing"
+	credentialWaitAnsweredText  = "This agent can't run yet: its crew has no model credential. Your message is kept and will be answered after that."
+	credentialWaitResendText    = "This agent can't run yet: its crew has no model credential. Your message is kept. Send it again after the credential is added."
+	credentialWaitSweepInterval = 30 * time.Second
+	serverRunRegisterAttempts   = 40
+	serverRunRegisterBackoff    = 50 * time.Millisecond
+)
+
+// SetChatQueue enables the queue and credential waits. host may be nil in
+// tests; server runs then stream nowhere and cannot be stopped by a socket.
+func (b *Bridge) SetChatQueue(store *chatqueue.Store, host QueueRunHost) {
+	b.queue = store
+	b.queueHost = host
+}
+
+// SetAttachmentLookup enables native attachment arguments (B8).
+func (b *Bridge) SetAttachmentLookup(l *chatqueue.AttachmentLookup) {
+	b.attachmentLookup = l
+}
+
+// RecoverQueueAfterRestart pauses every queued message and resets claimed
+// credential waits. Call once at boot, before the server accepts sends.
+func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
+	if b.queue == nil {
+		return nil
+	}
+	return b.queue.PauseAllAfterRestart(ctx)
+}
+
+// queueRefusal is a queue error the sender may read.
+type queueRefusal struct{ text string }
+
+func (e *queueRefusal) Error() string        { return e.text }
+func (e *queueRefusal) QueueRefusal() string { return e.text }
+
+// queueable reports whether a send can wait in the queue. Anything that
+// carries client metadata (ask-form submissions, Page context, document and
+// artifact intents, Sheet references, "Send again") is checked against live
+// state when it runs and keeps today's refusal instead.
+func queueable(opt ws.ChatMessageOption, resend bool) bool {
+	return !resend && !opt.HumanResume && opt.QueuedItemID == "" && opt.Rerun == nil && len(opt.Metadata) == 0
+}
+
+// EnqueueIfBusy implements ws.ChatQueuer for send_message.queue_if_busy.
+func (b *Bridge) EnqueueIfBusy(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (*ws.MessageQueued, error) {
+	if b.queue == nil || !b.runInFlight(chatID) || !queueable(opt, false) {
+		return nil, nil
+	}
+	resolver, ok := b.resolver.(HumanChatResolver)
+	if !ok || userID == "" {
+		return nil, errors.New("authenticated human resolver required")
+	}
+	if opt.OriginalCredential.Valid() && opt.OriginalCredential.UserID == userID {
+		ctx = auth.WithOriginalCredential(ctx, opt.OriginalCredential)
+	}
+	info, err := resolver.ResolveHumanChat(ctx, userID, chatID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve chat: %w", err)
+	}
+	// In a group chat a line that does not mention the agent never runs;
+	// it takes the ordinary path and is saved straight away.
+	if !ShouldAgentRespond(info.Visibility, content, info.AgentSlug) {
+		return nil, nil
+	}
+	queued, err := b.enqueueMessage(ctx, userID, chatID, content, opt)
+	if err != nil {
+		return nil, err
+	}
+	return queued, nil
+}
+
+// enqueueMessage stores the message and announces the new queue. If the run
+// it waited for ended in the meantime, the queue is drained at once.
+func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (*ws.MessageQueued, error) {
+	if b.queue == nil {
+		return nil, errors.New("chat queue unavailable")
+	}
+	_, files := splitAttachmentBlock(content)
+	attachments := make([]chatqueue.Attachment, 0, len(files))
+	for _, f := range files {
+		attachments = append(attachments, chatqueue.Attachment{Name: path.Base(f), Path: f})
+	}
+	item, err := b.queue.Enqueue(ctx, chatID, userID, content, attachments, opt.MaxTurns)
+	if errors.Is(err, chatqueue.ErrQueueFull) {
+		return nil, &queueRefusal{"The queue for this chat is full. Wait for the agent to answer, or remove a queued message."}
+	}
+	if errors.Is(err, chatqueue.ErrInvalid) {
+		return nil, &queueRefusal{"This message cannot be queued."}
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.broadcastQueue(chatID)
+	if !b.runInFlight(chatID) {
+		// The run finished between the busy check and the insert, so no
+		// completion will drain this item.
+		go b.drainQueue(chatID)
+	}
+	return &ws.MessageQueued{ItemID: item.ID, Position: item.Position}, nil
+}
+
+// dequeueSaved removes a queued item once the send that ran it saved it as
+// a transcript message.
+func (b *Bridge) dequeueSaved(chatID, itemID string) {
+	if b.queue == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	if err := b.queue.Delete(ctx, chatID, itemID); err != nil {
+		b.logger.Warn("queued message saved but not removed from the queue", "chat_id", chatID, "item_id", itemID, "error", err)
+	}
+	b.broadcastQueue(chatID)
+}
+
+// QueueState is the queue of one chat as clients see it.
+type QueueState struct {
+	ChatID string           `json:"chat_id"`
+	Items  []chatqueue.Item `json:"items"`
+	// Paused is true when at least one item waits for "Send now".
+	Paused bool `json:"paused"`
+	// CredentialWaits are this chat's saved messages that run automatically
+	// once a model credential is added (B9).
+	CredentialWaits []chatqueue.Wait `json:"credential_waits"`
+}
+
+// ChatQueue returns the queue of a chat. Callers check chat access first.
+func (b *Bridge) ChatQueue(ctx context.Context, chatID string) (QueueState, error) {
+	state := QueueState{ChatID: chatID, Items: []chatqueue.Item{}, CredentialWaits: []chatqueue.Wait{}}
+	if b.queue == nil {
+		return state, nil
+	}
+	items, err := b.queue.List(ctx, chatID)
+	if err != nil {
+		return state, err
+	}
+	waits, err := b.queue.ChatWaits(ctx, chatID)
+	if err != nil {
+		return state, err
+	}
+	state.Items, state.CredentialWaits = items, waits
+	for _, it := range items {
+		if it.State == chatqueue.StatePaused {
+			state.Paused = true
+		}
+	}
+	return state, nil
+}
+
+// broadcastQueue announces the chat's current queue on its session channel.
+func (b *Bridge) broadcastQueue(chatID string) {
+	if b.queue == nil || b.queueHost == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	state, err := b.ChatQueue(ctx, chatID)
+	if err != nil {
+		b.logger.Warn("cannot announce chat queue", "chat_id", chatID, "error", err)
+		return
+	}
+	b.queueHost.BroadcastChannel("session", chatID, ws.QueueUpdatedEventType, state)
+}
+
+// ChatQueueSnapshot implements ws.ChatQueueController (queue_list).
+func (b *Bridge) ChatQueueSnapshot(ctx context.Context, chatID string) (any, error) {
+	return b.ChatQueue(ctx, chatID)
+}
+
+// queueActionError gives a queue verb's failure a stable code for clients.
+type queueActionError struct {
+	code string
+	err  error
+}
+
+func (e *queueActionError) Error() string           { return e.err.Error() }
+func (e *queueActionError) Unwrap() error           { return e.err }
+func (e *queueActionError) QueueActionCode() string { return e.code }
+
+func asQueueActionError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, chatqueue.ErrNotFound):
+		return &queueActionError{"not_found", err}
+	case errors.Is(err, chatqueue.ErrNotAuthor):
+		return &queueActionError{"not_author", err}
+	default:
+		return &queueActionError{"unavailable", err}
+	}
+}
+
+// RemoveQueued deletes a queued message on behalf of its author.
+func (b *Bridge) RemoveQueued(ctx context.Context, chatID, itemID, userID string) error {
+	if b.queue == nil {
+		return asQueueActionError(chatqueue.ErrNotFound)
+	}
+	if err := b.queue.Remove(ctx, chatID, itemID, userID); err != nil {
+		return asQueueActionError(err)
+	}
+	b.broadcastQueue(chatID)
+	return nil
+}
+
+// SendQueuedNow moves an author's queued (or paused) message to the front
+// in state queued. When the chat is idle it starts at once and started is
+// true; otherwise it runs right after the current run.
+func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID string) (started bool, err error) {
+	if b.queue == nil {
+		return false, asQueueActionError(chatqueue.ErrNotFound)
+	}
+	if _, err := b.queue.Promote(ctx, chatID, itemID, userID); err != nil {
+		return false, asQueueActionError(err)
+	}
+	b.broadcastQueue(chatID)
+	if b.runInFlight(chatID) {
+		return false, nil
+	}
+	item, ok, err := b.queue.ClaimNext(ctx, chatID)
+	if err != nil || !ok {
+		return false, err
+	}
+	go b.runQueuedItem(item)
+	return true, nil
+}
+
+// afterQueuedTurn is called once a turn that owned the run slot returned.
+// Success continues the queue; a Stop or any failure pauses it.
+func (b *Bridge) afterQueuedTurn(chatID string, runErr error) {
+	if b.queue == nil {
+		return
+	}
+	if runErr != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+		defer cancel()
+		if n, err := b.queue.PauseChat(ctx, chatID); err != nil {
+			b.logger.Warn("cannot pause chat queue", "chat_id", chatID, "error", err)
+		} else if n > 0 {
+			b.broadcastQueue(chatID)
+		}
+		return
+	}
+	go b.drainQueue(chatID)
+}
+
+// drainQueue starts the next queued message of an idle chat.
+func (b *Bridge) drainQueue(chatID string) {
+	if b.queue == nil || b.runInFlight(chatID) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	item, ok, err := b.queue.ClaimNext(ctx, chatID)
+	if err != nil {
+		b.logger.Warn("cannot claim the next queued message", "chat_id", chatID, "error", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	b.runQueuedItem(item)
+}
+
+// runQueuedItem runs one claimed item as its author and settles the row
+// when the send did not save it.
+func (b *Bridge) runQueuedItem(item chatqueue.Item) {
+	b.broadcastQueue(item.ChatID)
+	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, ws.ChatMessageOption{MaxTurns: item.MaxTurns, QueuedItemID: item.ID})
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	if _, getErr := b.queue.Get(ctx, item.ChatID, item.ID); errors.Is(getErr, chatqueue.ErrNotFound) {
+		// Saved as a transcript message: the turn's own outcome already
+		// continued or paused the queue (afterQueuedTurn), except when the
+		// send was refused after saving (kept as not run, e.g. a missing
+		// credential), which must stop the queue too.
+		var notRun *ws.MessageNotRun
+		if errors.As(err, &notRun) {
+			if n, _ := b.queue.PauseChat(ctx, item.ChatID); n > 0 {
+				b.broadcastQueue(item.ChatID)
+			}
+		}
+		return
+	}
+	next := chatqueue.StatePaused
+	if errors.Is(err, ws.ErrAgentBusy) && !errors.Is(err, ErrAgentBusyElsewhere) {
+		// This chat got a new run between the claim and the send: the item
+		// keeps its place and that run's end drains it.
+		next = chatqueue.StateQueued
+	}
+	if relErr := b.queue.Release(ctx, item.ChatID, item.ID, next); relErr != nil {
+		b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
+	}
+	if next == chatqueue.StatePaused {
+		_, _ = b.queue.PauseChat(ctx, item.ChatID)
+		b.logger.Info("queued message did not start; queue paused", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+	} else if !b.runInFlight(item.ChatID) {
+		go b.drainQueue(item.ChatID)
+	}
+	b.broadcastQueue(item.ChatID)
+}
+
+type nopSessionRun struct{}
+
+func (nopSessionRun) Emit(ws.ChatEvent) {}
+func (nopSessionRun) End()              {}
+
+// runServerTurn runs one turn on a person's behalf through the ordinary
+// HandleChatMessage path, streaming on the chat's session channel and
+// registered so that person's Stop cancels it like a run they started.
+func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessageOption) error {
+	host := b.queueHost
+	base := context.Background()
+	if host != nil {
+		base = host.ServerRunContext()
+	}
+	ctx, cancelCause := context.WithCancelCause(base)
+	defer cancelCause(nil)
+	release := func(bool) {}
+	if host != nil {
+		registered := false
+		for range serverRunRegisterAttempts {
+			r, ok := host.RegisterServerRun(userID, chatID, func() { cancelCause(ws.ErrExplicitStopRequested) })
+			if ok {
+				release, registered = r, true
+				break
+			}
+			// The author's own socket run of this chat is still
+			// unwinding; it releases its registration right after it
+			// returns.
+			time.Sleep(serverRunRegisterBackoff)
+		}
+		if !registered {
+			return fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy)
+		}
+	}
+	var (
+		run           ws.SessionRun
+		once          sync.Once
+		mu            sync.Mutex
+		streamedError bool
+	)
+	emit := func(ev ws.ChatEvent) {
+		once.Do(func() {
+			if host != nil {
+				run = host.BeginSessionRun(chatID)
+			} else {
+				run = nopSessionRun{}
+			}
+		})
+		if ev.Type == "error" {
+			mu.Lock()
+			streamedError = true
+			mu.Unlock()
+		}
+		run.Emit(ev)
+	}
+	err := b.HandleChatMessage(ctx, userID, chatID, content, emit, opt)
+	release(errors.Is(err, ws.ErrRunCancelled))
+	if run != nil {
+		switch {
+		case err == nil:
+		case ctx.Err() != nil || errors.Is(err, ws.ErrRunCancelled) || errors.Is(err, ws.ErrCrewProvisioning):
+			run.Emit(ws.ChatEvent{Type: "done"})
+		default:
+			mu.Lock()
+			said := streamedError
+			mu.Unlock()
+			if !said {
+				run.Emit(ws.ChatEvent{Type: "error", Content: "an error occurred processing your message"})
+			}
+			run.Emit(ws.ChatEvent{Type: "done"})
+		}
+		run.End()
+	}
+	return err
+}
+
+// keepWaitingForCredential saves the message as not run because the agent
+// has no model credential, records the wait, and tells the chat. The note
+// promises an answer only when the wait was recorded.
+func (b *Bridge) keepWaitingForCredential(
+	ctx context.Context,
+	info *ChatInfo,
+	userID, chatID, messageID, provider string,
+	streamFn func(ws.ChatEvent),
+	keep func(refusal error, code, reason string, noteMeta map[string]any) (error, map[string]any),
+) error {
+	waiting := b.queue.AddWait(ctx, chatqueue.Wait{ChatID: chatID, MessageID: messageID, UserID: userID, AgentID: info.AgentID, Provider: provider}) == nil
+	text := credentialWaitResendText
+	if waiting {
+		text = credentialWaitAnsweredText
+	}
+	noteMeta := map[string]any{"reason": notRunCredentialCode, "waiting_for_credential": waiting}
+	if provider != "" {
+		noteMeta["provider"] = provider
+	}
+	refusal, kept := keep(fmt.Errorf("agent %s has no model credential", info.AgentID), notRunCredentialCode, text, noteMeta)
+	if kept == nil && waiting {
+		// The message was not saved, so nothing can run later.
+		_ = b.queue.DeleteWait(context.WithoutCancel(ctx), chatID, messageID)
+		waiting = false
+		text = credentialWaitResendText
+	}
+	meta := map[string]any{"reason": notRunCredentialCode, "code": notRunCredentialCode, "waiting_for_credential": waiting, "agent_slug": info.AgentSlug, "crew_slug": info.CrewSlug}
+	if provider != "" {
+		meta["provider"] = provider
+	}
+	for k, v := range kept {
+		if _, taken := meta[k]; !taken {
+			meta[k] = v
+		}
+	}
+	streamFn(ws.ChatEvent{Type: "error", Content: text, Metadata: meta})
+	return refusal
+}
+
+// PokeCredentialWaits asks the sweeper to look at waiting messages now
+// (a credential was just added). Never blocks.
+func (b *Bridge) PokeCredentialWaits() {
+	select {
+	case b.credentialWake <- struct{}{}:
+	default:
+	}
+}
+
+// StartCredentialWaitSweeper runs until ctx ends: on every poke, and every
+// credentialWaitSweepInterval as a fallback for credential paths that do
+// not poke, it starts waiting messages whose agent now has a credential.
+func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
+	if b.queue == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(credentialWaitSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			case <-b.credentialWake:
+			}
+			b.SweepCredentialWaits(ctx)
+		}
+	}()
+}
+
+// SweepCredentialWaits starts every waiting message whose agent's model
+// credential is no longer missing. Each wait is claimed in one conditional
+// update, so it starts at most once however many sweeps overlap.
+func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
+	if b.queue == nil {
+		return 0
+	}
+	resolver, ok := b.resolver.(HumanChatResolver)
+	if !ok {
+		return 0
+	}
+	waits, err := b.queue.WaitingWaits(ctx, 50)
+	if err != nil {
+		b.logger.Warn("cannot list credential waits", "error", err)
+		return 0
+	}
+	started := 0
+	for _, w := range waits {
+		if b.runInFlight(w.ChatID) {
+			continue
+		}
+		info, err := resolver.ResolveHumanChat(ctx, w.UserID, w.ChatID)
+		if err != nil {
+			continue
+		}
+		if orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State == orchestrator.ModelCredentialMissing {
+			continue
+		}
+		claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
+		if err != nil || !claimed {
+			continue
+		}
+		started++
+		go b.runCredentialWait(w)
+	}
+	return started
+}
+
+// runCredentialWait replays the saved message through "Send again".
+func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
+	err := b.runServerTurn(w.UserID, w.ChatID, "", ws.ChatMessageOption{Metadata: map[string]any{ResendOfMetadataKey: w.MessageID}})
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	var notRun *ws.MessageNotRun
+	switch {
+	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
+		// Still missing: keepWaitingForCredential set the row back to
+		// waiting.
+	case errors.Is(err, ws.ErrAgentBusy):
+		// The agent was busy (here or elsewhere): try again on a later
+		// sweep.
+		_ = b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID)
+	default:
+		// It ran (answered or failed in its run), or it can no longer run
+		// (already answered, no longer this person's): never again.
+		_ = b.queue.DeleteWait(ctx, w.ChatID, w.MessageID)
+	}
+	b.broadcastQueue(w.ChatID)
+}
+
+// turnAttachments resolves the files this turn names to stored uploads of
+// this chat (B8). A lookup failure never blocks the run: the paths remain
+// in the message for the agent to read.
+func (b *Bridge) turnAttachments(ctx context.Context, info *ChatInfo, chatID, content string) []orchestrator.RunAttachment {
+	if b.attachmentLookup == nil {
+		return nil
+	}
+	_, files := splitAttachmentBlock(content)
+	if len(files) == 0 {
+		return nil
+	}
+	stored, err := b.attachmentLookup.StoredChatAttachments(ctx, info.WorkspaceID, chatID, info.CrewID, info.AgentSlug, files)
+	if err != nil {
+		b.logger.Warn("cannot look up turn attachments", "chat_id", chatID, "error", err)
+		return nil
+	}
+	out := make([]orchestrator.RunAttachment, 0, len(stored))
+	for _, a := range stored {
+		out = append(out, orchestrator.RunAttachment{
+			AgentPath:   "/output/" + info.AgentSlug + "/" + a.RelPath,
+			ContentType: a.ContentType,
+			Size:        a.Size,
+		})
+	}
+	return out
+}
+
+// Lead-ins written by lib/attachment-message.ts (composeMessageWithAttachments).
+const (
+	attachmentOneLead     = "I've attached a file to this message. The path is relative to your working directory:"
+	attachmentManyPrefix  = "I've attached "
+	attachmentManySuffix  = " files to this message. The paths are relative to your working directory:"
+	maxAttachmentsPerTurn = 100
+)
+
+// splitAttachmentBlock is the Go twin of splitAttachmentBlock in
+// lib/attachment-message.ts: only the exact block that module writes, at the
+// end of the message, with the count it states and paths under
+// attachments/, is taken apart. Anything else yields no files.
+func splitAttachmentBlock(content string) (string, []string) {
+	at := strings.LastIndex(content, "I've attached ")
+	if at < 0 || (at > 0 && (at < 2 || content[at-2:at] != "\n\n")) {
+		return content, nil
+	}
+	lines := strings.Split(content[at:], "\n")
+	if len(lines) < 3 || lines[1] != "" {
+		return content, nil
+	}
+	lead, entries := lines[0], lines[2:]
+	count := 0
+	switch {
+	case lead == attachmentOneLead:
+		count = 1
+	case strings.HasPrefix(lead, attachmentManyPrefix) && strings.HasSuffix(lead, attachmentManySuffix):
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(lead, attachmentManyPrefix), attachmentManySuffix))
+		if err != nil || n < 2 {
+			return content, nil
+		}
+		count = n
+	default:
+		return content, nil
+	}
+	if count != len(entries) || count > maxAttachmentsPerTurn {
+		return content, nil
+	}
+	files := make([]string, 0, count)
+	for _, line := range entries {
+		p, ok := strings.CutPrefix(line, "- ")
+		if !ok || !strings.HasPrefix(p, "attachments/") || strings.Contains(p, "..") || path.Base(p) == "" {
+			return content, nil
+		}
+		files = append(files, p)
+	}
+	text := ""
+	if at >= 2 {
+		text = content[:at-2]
+	}
+	return text, files
+}

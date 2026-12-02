@@ -1,0 +1,281 @@
+"use client"
+
+import { useEffect, useMemo, useRef, useState } from "react"
+import { ArrowUp, Bot, FileSpreadsheet, Hash, Loader2, Lock, Paperclip, User, Users, X } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Segmented } from "@/components/ui/segmented"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { useIssuePeople } from "@/hooks/use-issue-people"
+import { parseSuggestedPrompts } from "@/lib/agent-suggestions"
+import { cn } from "@/lib/utils"
+import type { ChatTreeAgent } from "@/components/features/chat/chat-tree-data"
+import { isWorkbookName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
+
+import { FirstSend, firstSendFailure, type FirstSendResult, type WorkbookImporter } from "./first-send"
+import { ChatStartError } from "@/lib/chat-v5-api"
+import { greetingFor, helpLine } from "./greeting"
+import { RoomSend, roomTargetValid, type RoomTarget } from "./room-send"
+import { SailsMark } from "./sails-mark"
+
+export type V5Recipient = "agent" | "person" | "group" | "channel"
+
+/** The roster row the page needs: the list's row plus the agent's own suggestions and crew. */
+export type V5NewChatAgent = ChatTreeAgent & { suggested_prompts?: string | null; crew?: { name: string } | null }
+
+export interface V5Person { id: string; name: string }
+
+export interface V5NewChatPageProps {
+  workspaceId: string
+  agents: V5NewChatAgent[]
+  /** `?agent=<slug|id>` or the agent card's "New session" (N8). */
+  initialAgentId?: string | null
+  initialRecipient?: V5Recipient
+  /** Defaults to the signed-in person's name. */
+  userName?: string | null
+  /** Defaults to the signed-in person's id; they are left out of the people pickers. */
+  currentUserId?: string | null
+  /** Defaults to the workspace's members. */
+  people?: V5Person[]
+  /** Makes a Sheet from a workbook picked before the first message (N5a). Without it the workbook is a plain attachment. */
+  importWorkbook?: WorkbookImporter | null
+  /** The agent chat exists and its first message is saved: open it. */
+  onStarted: (result: FirstSendResult & { agentId: string }) => void
+  /** A direct message, group or channel exists: open it in today's room thread. */
+  onOpenRoom: (roomId: string) => void
+  /**
+   * The server refused the one-step start for a restricted member (403
+   * `restricted_member`). With this the host takes the message down today's
+   * send path instead (a draft session that sends it); without it the page
+   * says why it cannot start.
+   */
+  onRestrictedMember?: (draft: { agentId: string; text: string }) => void
+  /** Injected by tests so the greeting is not at the mercy of the clock. */
+  now?: Date
+  className?: string
+}
+
+const RECIPIENTS = [
+  { value: "agent" as const, label: "Agent", icon: Bot },
+  { value: "person" as const, label: "Person", icon: User },
+  { value: "group" as const, label: "Group", icon: Users },
+  { value: "channel" as const, label: "Channel", icon: Hash },
+]
+
+const MAX_FILES = 8
+
+function Token({ label, onRemove }: { label: string; onRemove: () => void }) {
+  return <span className="inline-flex items-center gap-1 rounded-full bg-muted py-0.5 pl-2.5 pr-0.5 text-label text-foreground">
+    {label}
+    <button type="button" onClick={onRemove} aria-label={`Remove ${label}`} className="kit-tap inline-flex size-6 coarse:size-[44px] items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"><X aria-hidden className="size-3" /></button>
+  </span>
+}
+
+function Picker({ label, placeholder, options, onPick }: { label: string; placeholder: string; options: { id: string; name: string }[]; onPick: (id: string) => void }) {
+  return <label className="flex min-w-0 flex-1 flex-col gap-1">
+    <span className="sr-only">{label}</span>
+    <select value="" onChange={(e) => { if (e.target.value) onPick(e.target.value) }} aria-label={label}
+      className="kit-tap h-9 coarse:h-[44px] min-w-0 rounded-md border border-control-border bg-card px-2 text-body text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <option value="">{placeholder}</option>
+      {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+    </select>
+  </label>
+}
+
+/**
+ * The New chat page (PRD 6.3, N1–N8). Nothing is created until Send; Send
+ * does the whole first step and keeps the text and files on failure.
+ */
+export function V5NewChatPage(props: V5NewChatPageProps) {
+  const { workspaceId, agents, onStarted, onOpenRoom, importWorkbook = null } = props
+  const session = useSessionSafe()
+  const userName = props.userName ?? session.data?.user?.name ?? null
+  const me = props.currentUserId ?? session.data?.user?.id ?? null
+  const fetched = useIssuePeople(workspaceId, props.people === undefined)
+  const people = useMemo(() => (props.people ?? fetched.people).filter((p) => p.id !== me), [props.people, fetched.people, me])
+  const roster = useMemo(() => agents.filter((a) => !a.expired_at && a.current_user_can_chat !== false), [agents])
+
+  const [recipient, setRecipient] = useState<V5Recipient>(props.initialRecipient ?? "agent")
+  const initial = roster.find((a) => a.id === props.initialAgentId || a.slug === props.initialAgentId)
+  const [agentId, setAgentId] = useState<string | null>(initial?.id ?? roster[0]?.id ?? null)
+  useEffect(() => { if (!agentId && roster[0]) setAgentId(roster[0].id) }, [agentId, roster])
+  const agent = roster.find((a) => a.id === agentId) ?? null
+  const [personId, setPersonId] = useState<string>("")
+  const [members, setMembers] = useState<string[]>([])
+  const [channelName, setChannelName] = useState("")
+  const [visibility, setVisibility] = useState<"public" | "private">("public")
+  const [channelAgents, setChannelAgents] = useState<string[]>([])
+
+  const [text, setText] = useState("")
+  const [files, setFiles] = useState<File[]>([])
+  const [error, setError] = useState<string | null>(null)
+  // Restricted member with files picked: today's send path cannot carry them,
+  // so the page says so and offers to send the text alone.
+  const [restrictedWithFiles, setRestrictedWithFiles] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  // A second click lands before React re-renders the disabled button; this latch holds it off.
+  const busy = useRef(false)
+  const firstSend = useRef(new FirstSend())
+  const roomSend = useRef(new RoomSend())
+  const fileInput = useRef<HTMLInputElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => { composer.current?.focus() }, [])
+
+  const hour = (props.now ?? new Date()).getHours()
+  const nameOf = (id: string) => people.find((p) => p.id === id)?.name ?? "Workspace member"
+  const agentName = (id: string) => roster.find((a) => a.id === id)?.name ?? "Agent"
+  const chips = recipient === "agent" ? parseSuggestedPrompts(agent?.suggested_prompts).slice(0, 3) : []
+
+  const target: RoomTarget | null = recipient === "person" ? { kind: "person", userId: personId }
+    : recipient === "group" ? { kind: "group", title: members.map(nameOf).join(", ").slice(0, 120), memberIds: members }
+    : recipient === "channel" ? { kind: "channel", name: channelName, visibility, agentIds: visibility === "public" ? channelAgents : [] }
+    : null
+  const ready = recipient === "agent" ? !!agent && !!text.trim() : !!target && roomTargetValid(target) && (recipient === "channel" || !!text.trim())
+
+  const changeRecipient = (next: V5Recipient) => {
+    if (sending) return
+    setRecipient(next)
+    setError(null)
+    firstSend.current.reset()
+    roomSend.current.reset()
+  }
+
+  const addFiles = (list: FileList | null) => {
+    if (!list) return
+    setFiles((old) => {
+      const next = [...old]
+      for (const f of Array.from(list)) if (!next.some((o) => o.name === f.name && o.size === f.size && o.lastModified === f.lastModified)) next.push(f)
+      if (next.length > MAX_FILES) setError(`Attach at most ${MAX_FILES} files to one message.`)
+      return next.slice(0, MAX_FILES)
+    })
+  }
+
+  async function send() {
+    if (!ready || busy.current) return
+    busy.current = true
+    setSending(true)
+    setError(null)
+    setRestrictedWithFiles(null)
+    try {
+      if (recipient === "agent" && agent) {
+        const result = await firstSend.current.send({ workspaceId, agentId: agent.id, text, files, importWorkbook })
+        onStarted({ ...result, agentId: agent.id })
+      } else if (target) {
+        const result = await roomSend.current.send(workspaceId, target, text)
+        onOpenRoom(result.roomId)
+      }
+    } catch (e) {
+      if (recipient === "agent" && agent && props.onRestrictedMember && e instanceof ChatStartError && e.code === "restricted_member") {
+        if (files.length > 0) setRestrictedWithFiles(agent.id)
+        else props.onRestrictedMember({ agentId: agent.id, text })
+        return
+      }
+      // The text and files stay; the next Send resumes with the same key.
+      setError(recipient === "agent" ? firstSendFailure(e) : e instanceof Error && e.message ? e.message : "The conversation could not be started. Try again.")
+    } finally {
+      busy.current = false
+      setSending(false)
+    }
+  }
+
+  const sendLabel = recipient === "channel" && !text.trim() ? "Create channel" : "Send"
+  return <main className={cn("flex min-h-full flex-col items-center px-4 py-10 coarse:py-6", props.className)} aria-labelledby="v5-new-chat-greeting">
+    <div className="flex w-full max-w-[680px] flex-col gap-5">
+      <header className="flex flex-col items-center gap-3 text-center">
+        <SailsMark className="h-12 w-auto" />
+        <h1 id="v5-new-chat-greeting" className="text-title font-semibold text-foreground">{greetingFor(hour, userName)}</h1>
+        <p className="text-body text-muted-foreground" data-testid="help-line">{recipient === "agent" ? helpLine(agent?.name) : recipient === "person" ? "Who do you want to write to?" : recipient === "group" ? "Who should be in the group?" : "Set up a channel for your team."}</p>
+      </header>
+
+      <div className="flex flex-col gap-2">
+        <Segmented ariaLabel="Recipient" value={recipient} onChange={changeRecipient} options={RECIPIENTS} fill />
+
+        {recipient === "agent" && <Picker label="Agent" placeholder={agent ? `${agent.name}${agent.crew?.name ? ` · ${agent.crew.name}` : ""}` : "Choose an agent"} options={roster.filter((a) => a.id !== agentId).map((a) => ({ id: a.id, name: a.crew?.name ? `${a.name} · ${a.crew.name}` : a.name }))} onPick={(id) => { setAgentId(id); firstSend.current.reset() }} />}
+        {recipient === "agent" && roster.length === 0 && <p className="text-label text-muted-foreground">No agents you can chat with yet.</p>}
+
+        {recipient === "person" && <Picker label="Person" placeholder={personId ? nameOf(personId) : "Choose a person"} options={people.filter((p) => p.id !== personId)} onPick={(id) => { setPersonId(id); roomSend.current.reset() }} />}
+
+        {recipient === "group" && <div className="flex flex-col gap-2" data-testid="group-members">
+          {members.length > 0 && <div className="flex flex-wrap gap-1.5" aria-label="Group members" role="list">
+            {members.map((id) => <span role="listitem" key={id}><Token label={nameOf(id)} onRemove={() => { setMembers((m) => m.filter((x) => x !== id)); roomSend.current.reset() }} /></span>)}
+          </div>}
+          <Picker label="Add a member" placeholder="Add a member…" options={people.filter((p) => !members.includes(p.id))} onPick={(id) => { setMembers((m) => [...m, id]); roomSend.current.reset() }} />
+        </div>}
+
+        {recipient === "channel" && <fieldset className="flex flex-col gap-2 rounded-lg border border-border p-3" data-testid="channel-form">
+          <legend className="px-1 text-label text-muted-foreground">New channel</legend>
+          <label className="flex flex-col gap-1">
+            <span className="text-label text-foreground">Name</span>
+            <Input value={channelName} maxLength={120} onChange={(e) => setChannelName(e.target.value)} placeholder="e.g. launch-planning" />
+          </label>
+          <Segmented ariaLabel="Visibility" value={visibility} onChange={setVisibility} options={[{ value: "public", label: "Public", icon: Hash }, { value: "private", label: "Private", icon: Lock }]} />
+          <p className="text-micro text-muted-foreground">{visibility === "public" ? "Everyone in the workspace can find and read it." : "Only the people you add can see it. Agents join public channels only."}</p>
+          {visibility === "public" && <>
+            {channelAgents.length > 0 && <div className="flex flex-wrap gap-1.5" role="list" aria-label="Channel agents">
+              {channelAgents.map((id) => <span role="listitem" key={id}><Token label={agentName(id)} onRemove={() => setChannelAgents((a) => a.filter((x) => x !== id))} /></span>)}
+            </div>}
+            <Picker label="Add an agent" placeholder="Add an agent…" options={roster.filter((a) => !channelAgents.includes(a.id))} onPick={(id) => setChannelAgents((a) => [...a, id])} />
+          </>}
+        </fieldset>}
+      </div>
+
+      <form className="flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring" onSubmit={(e) => { e.preventDefault(); void send() }}>
+        <label className="sr-only" htmlFor="v5-new-chat-composer">Message</label>
+        <textarea id="v5-new-chat-composer" ref={composer} value={text} rows={3} onChange={(e) => setText(e.target.value)} placeholder={recipient === "agent" && agent ? `Message ${agent.name}…` : "Write a message…"}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
+          className="min-h-[72px] w-full resize-none bg-transparent px-2 py-1 text-body text-foreground placeholder:text-muted-foreground focus:outline-none" />
+        {files.length > 0 && <ul className="flex flex-wrap gap-1.5 px-1" aria-label="Attached files">
+          {files.map((f) => <li key={`${f.name}-${f.size}-${f.lastModified}`} className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pl-2 pr-0.5 text-label">
+            {isWorkbookName(f.name) ? <FileSpreadsheet aria-hidden className="size-3.5 text-sheet" /> : <Paperclip aria-hidden className="size-3.5 text-muted-foreground" />}
+            <span className="max-w-[200px] truncate">{f.name}</span>
+            {isWorkbookName(f.name) && importWorkbook && f === files.find((x) => isWorkbookName(x.name)) && <span className="text-micro text-muted-foreground">· opens as a Sheet</span>}
+            <button type="button" disabled={sending} onClick={() => setFiles((old) => old.filter((x) => x !== f))} aria-label={`Remove ${f.name}`} className="kit-tap inline-flex size-6 coarse:size-[44px] items-center justify-center rounded text-muted-foreground hover:bg-accent"><X aria-hidden className="size-3" /></button>
+          </li>)}
+        </ul>}
+        <div className="flex items-center gap-1">
+          {recipient === "agent" && <>
+            <input ref={fileInput} type="file" multiple hidden data-testid="file-input" onChange={(e) => { addFiles(e.target.files); e.target.value = "" }} />
+            <button type="button" onClick={() => fileInput.current?.click()} disabled={sending} aria-label="Attach files" title="Attach files" className="kit-tap inline-flex size-8 coarse:size-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Paperclip aria-hidden className="size-4" /></button>
+          </>}
+          <span className="flex-1" />
+          <Button type="submit" size="sm" disabled={!ready || sending} aria-busy={sending} className="coarse:min-h-[44px]">
+            {sending ? <Loader2 aria-hidden className="size-3.5 animate-spin motion-reduce:animate-none" /> : <ArrowUp aria-hidden className="size-3.5" />}
+            {sending ? "Sending…" : sendLabel}
+          </Button>
+        </div>
+      </form>
+      {error && <p role="alert" className="-mt-2 px-1 text-label text-destructive">{error}</p>}
+      {restrictedWithFiles && props.onRestrictedMember && (
+        <div role="alert" data-testid="restricted-files" className="-mt-2 flex flex-col items-start gap-2 px-1 text-label text-foreground">
+          <p>Your files were not sent. Here a new chat starts with the message alone: send it now, then attach {files.length === 1 ? files[0].name : `the ${files.length} files`} again in the chat.</p>
+          <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]"
+            onClick={() => { const agentId = restrictedWithFiles; setRestrictedWithFiles(null); props.onRestrictedMember?.({ agentId, text }) }}>
+            Send without files
+          </Button>
+        </div>
+      )}
+      {recipient === "agent" && <p className="-mt-2 px-1 text-micro text-muted-foreground" data-testid="private-note">New private session · you and workspace admins can see it</p>}
+
+      {chips.length > 0 && <div className="flex flex-wrap justify-center gap-2" aria-label="Suggestions">
+        {chips.map((c) => <button key={c} type="button" onClick={() => { setText(c); composer.current?.focus() }} className="kit-tap min-h-8 coarse:min-h-[44px] max-w-full truncate rounded-full border border-border bg-card px-3 text-label text-foreground hover:bg-accent">{c}</button>)}
+      </div>}
+    </div>
+  </main>
+}
+
+/** ⇧⌘O (⇧Ctrl+O elsewhere) opens New chat (PRD N6). The page host wires it to its route. */
+export function useNewChatHotkey(onOpen: () => void, enabled = true) {
+  const ref = useRef(onOpen)
+  ref.current = onOpen
+  useEffect(() => {
+    if (!enabled) return
+    const handler = (e: KeyboardEvent) => {
+      if (!e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "o") return
+      e.preventDefault()
+      ref.current()
+    }
+    window.addEventListener("keydown", handler)
+    return () => window.removeEventListener("keydown", handler)
+  }, [enabled])
+}

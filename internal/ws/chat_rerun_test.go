@@ -24,7 +24,7 @@ func (h *rerunHandler) HandleChatMessage(ctx context.Context, _, _, _ string, st
 		streamFn(ChatEvent{Type: "error", Content: "private refusal text"})
 		return h.refuse
 	}
-	opt.Rerun.Admit(RerunAdmission{RunID: "run-2", TriggerMessageID: "msg-u", SupersededMessageIDs: []string{"msg-a"}, Revision: "5:sup"})
+	opt.Rerun.Admit(RerunAdmission{RunID: "run-2", TriggerMessageID: "msg-u", SupersededMessageIDs: []string{"msg-a"}, Revision: 5})
 	streamFn(ChatEvent{Type: "text", Content: "new version"})
 	if h.release != nil {
 		select {

@@ -57,6 +57,12 @@ interface VirtualConversationProps {
   resolveAskProvenance?: (content: string) => string | null
   /** Rendered under the last turn (streaming indicator). */
   footer?: React.ReactNode
+  /** Draws a row instead of TurnRenderer (the v5 thread). */
+  renderTurn?: (turn: ChatTurn, index: number) => React.ReactNode
+  /** Draws the scroll-to-latest control instead of the default round button. */
+  renderJump?: (state: { atBottom: boolean; jump: () => void }) => React.ReactNode
+  /** Classes for each row's centred column. */
+  rowClassName?: string
 }
 
 /**
@@ -96,6 +102,9 @@ export function VirtualConversation({
   resolveAuthorName,
   resolveAskProvenance,
   footer,
+  renderTurn,
+  renderJump,
+  rowClassName = "mx-auto w-full max-w-3xl px-4 pb-8",
 }: VirtualConversationProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const [atBottom, setAtBottom] = useState(true)
@@ -137,8 +146,8 @@ export function VirtualConversation({
         context={{ footer }}
         components={VIRTUOSO_COMPONENTS}
         itemContent={(idx, turn) => (
-          <div className="mx-auto w-full max-w-3xl px-4 pb-8">
-            <TurnRenderer
+          <div className={rowClassName}>
+            {renderTurn ? renderTurn(turn, idx) : <TurnRenderer
               turn={turn}
               workspaceId={workspaceId}
               entityCards={renderEntityCards?.(turn)}
@@ -154,11 +163,11 @@ export function VirtualConversation({
               chatId={sessionId}
               resolveAuthorName={resolveAuthorName}
               resolveAskProvenance={resolveAskProvenance}
-            />
+            />}
           </div>
         )}
       />
-      {!atBottom && (
+      {renderJump ? renderJump({ atBottom, jump: () => virtuosoRef.current?.scrollToIndex({ index: turns.length - 1, align: "end", behavior: "smooth" }) }) : !atBottom && (
         <Button
           className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full"
           onClick={() => virtuosoRef.current?.scrollToIndex({ index: turns.length - 1, align: "end", behavior: "smooth" })}

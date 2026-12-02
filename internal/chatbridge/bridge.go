@@ -17,6 +17,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/askforms"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -325,6 +326,14 @@ type Bridge struct {
 	documentIterationRecorder     DocumentIterationRecorder
 	artifactProjectIntentRecorder ArtifactProjectIntentRecorder
 	artifactRefRecorder           ArtifactRefRecorder
+
+	// Chat v5 (chat_queue.go): the per-chat message queue (B4), credential
+	// waits (B9) and the attachment lookup for native file arguments (B8).
+	// All optional; nil keeps the behaviour from before they existed.
+	queue            *chatqueue.Store
+	queueHost        QueueRunHost
+	attachmentLookup *chatqueue.AttachmentLookup
+	credentialWake   chan struct{}
 }
 
 // SetPageChatContextResolver enables server-verified Page references in chat.
@@ -385,6 +394,7 @@ func New(
 		containerCache: make(map[string]string),
 		activeRuns:     make(map[string]int),
 		agentRunLock:   NewAgentRunLock(),
+		credentialWake: make(chan struct{}, 1),
 	}
 }
 
@@ -518,6 +528,17 @@ func terminalRunMeta(startedAt time.Time, acc *orchestrator.Accumulator, extra m
 // ensuring the container is running, persisting the message, and streaming the
 // agent's response back to the client.
 func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), opts ...ws.ChatMessageOption) error {
+	turn := &chatTurn{}
+	err := b.handleChatMessage(ctx, userID, chatID, content, streamFn, turn, opts...)
+	// The run slot is free again here: the deferred releases inside ran.
+	// A turn that owned the slot decides what the chat's queue does next.
+	if turn.claimed {
+		b.afterQueuedTurn(chatID, err)
+	}
+	return err
+}
+
+func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) error {
 	b.logger.Debug("HandleChatMessage", "chat_id", chatID, "content_len", len(content))
 
 	// Per-message run overrides (currently just MaxTurns from the `--max-turns`
@@ -792,7 +813,7 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// The human turn is recorded and emitted regardless of whether the agent
 	// will respond. The sender also receives the event, which acknowledges
 	// persistence; its UI suppresses the duplicate optimistic turn.
-	persistUserMsg := func() error {
+	persistUserMsgOnce := func() error {
 		message := conversation.Message{
 			ID:                     triggerMessageID,
 			AgentID:                info.AgentID,
@@ -828,8 +849,21 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		return nil
 	}
+	// A queued message (B4) leaves the queue the moment it is a transcript
+	// message, whatever happens to its run afterwards.
+	persistUserMsg := func() error {
+		err := persistUserMsgOnce()
+		if err == nil && msgOpt.QueuedItemID != "" {
+			b.dequeueSaved(chatID, msgOpt.QueuedItemID)
+		}
+		return err
+	}
 	broadcastUserMsg := func() {
 		metadata := map[string]any{"author_user_id": userID, "message_id": triggerMessageID}
+		if msgOpt.QueuedItemID != "" {
+			// Lets every client replace the queued chip with this message.
+			metadata["queue_item_id"] = msgOpt.QueuedItemID
+		}
 		if instructionOnly {
 			metadata[NativeCraftInstructionMetadataKey] = true
 		}
@@ -887,7 +921,13 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	keepable := info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
 		askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil
 	userTurnSaved := msgOpt.UserMessagePersisted
+	// keepNotRunWith is keepNotRun whose note carries noteMeta (B9 marks a
+	// message that waits for a model credential); nil keeps the plain note.
+	var keepNotRunWith func(refusal error, code, reason string, noteMeta map[string]any) (error, map[string]any)
 	keepNotRun := func(refusal error, code, reason string) (error, map[string]any) {
+		return keepNotRunWith(refusal, code, reason, nil)
+	}
+	keepNotRunWith = func(refusal error, code, reason string, noteMeta map[string]any) (error, map[string]any) {
 		if !keepable {
 			return refusal, nil
 		}
@@ -905,7 +945,14 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			}
 			userTurnSaved = true
 		}
-		b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+		if noteMeta == nil {
+			b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+		} else if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, noteMeta); err != nil {
+			// A second refusal of the same saved message (an automatic
+			// resend that found the credential still missing) already has
+			// its note.
+			b.logger.Debug("not-run note with metadata not written", "chat_id", chatID, "error", err)
+		}
 		return &ws.MessageNotRun{MessageID: triggerMessageID, Code: code, Err: refusal},
 			map[string]any{"message_id": triggerMessageID, "status": "not_run", "not_run_reason": code}
 	}
@@ -977,6 +1024,16 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			}
 			streamFn(ws.ChatEvent{Type: "error", Content: "An attached artifact is not available"})
 			return err
+		}
+	}
+
+	// B9: an agent whose model credential is missing cannot answer. Keep the
+	// message, mark it as waiting, and run it once a credential appears
+	// (chat_queue.go) instead of starting a run that fails at its first
+	// model call.
+	if keepable && b.queue != nil {
+		if report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials); report.State == orchestrator.ModelCredentialMissing {
+			return b.keepWaitingForCredential(ctx, info, userID, chatID, triggerMessageID, report.Provider, streamFn, keepNotRunWith)
 		}
 	}
 
@@ -1217,6 +1274,18 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			return rerunRefusal(ws.RerunRunActive, "A reply is still running in this chat.", rerun.revision)
 		}
 		b.logger.Info("rejecting send: agent already running for chat", "chat_id", chatID, "user_id", userID)
+		// B4: a server run of a queued message goes back to the queue; a
+		// queue_if_busy send that lost the race to another sender is queued.
+		if msgOpt.QueuedItemID != "" {
+			return fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy)
+		}
+		if msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
+			if queued, err := b.enqueueMessage(ctx, userID, chatID, originalContent, msgOpt); err == nil {
+				return queued
+			} else {
+				b.logger.Info("queue_if_busy could not queue", "chat_id", chatID, "error", err)
+			}
+		}
 		refusal, _ := keepNotRun(fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy), "agent_busy_chat", notRunBusyChatReason)
 		return refusal
 	}
@@ -1255,6 +1324,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			b.assignmentPumper.PumpForAgent(context.Background(), info.AgentID)
 		}
 	}()
+	// This turn owns the chat's run slot: its outcome decides whether the
+	// chat's queue continues (B4, afterQueuedTurn).
+	turn.claimed = true
 
 	// A rerun owns the run slot now: check it again against the transcript,
 	// mark the older version and tell the caller the rerun is admitted.
@@ -1560,6 +1632,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		CPUs:        cpuVal,
 		MaxTurns:    msgOpt.MaxTurns,
 	})
+	// B8: the files this turn names, verified against the chat's stored
+	// uploads, for adapters that take them as native arguments.
+	req.Attachments = b.turnAttachments(ctx, info, chatID, originalContent)
 	// This path's caller (ws.Client.handleSendMessage) already records the
 	// whole turn on `session:{chatID}` — container-start status events, the
 	// agent's output via streamFn, and the terminal error/done pair AFTER

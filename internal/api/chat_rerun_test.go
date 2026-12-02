@@ -48,7 +48,7 @@ func (f *fakeRerunStarter) StartChatRerun(_ context.Context, _, _, content strin
 }
 
 func admitted() ws.RerunResult {
-	return ws.RerunResult{Admission: &ws.RerunAdmission{RunID: "run-2", TriggerMessageID: "msg-u", SupersededMessageIDs: []string{"msg-a"}, Revision: "5:sup"}}
+	return ws.RerunResult{Admission: &ws.RerunAdmission{RunID: "run-2", TriggerMessageID: "msg-u", SupersededMessageIDs: []string{"msg-a"}, Revision: 5}}
 }
 
 type rerunFixture struct {
@@ -98,17 +98,17 @@ func TestChatRerun_AcceptedAndIdempotentRetry(t *testing.T) {
 	f := newRerunFixture(t)
 	starter := &fakeRerunStarter{result: admitted()}
 	h := NewChatRerunHandler(f.db, starter, nil)
-	body := `{"turn_id":"msg-a","expected_revision":"4:a"}`
+	body := `{"turn_id":"msg-a","expected_revision":4}`
 
 	first := f.do(t, h, "answer-again", "agent-r", "key-1", body)
 	if first.Code != http.StatusAccepted {
 		t.Fatalf("first: %d %s", first.Code, first.Body)
 	}
 	var accepted RerunAccepted
-	if err := json.Unmarshal(first.Body.Bytes(), &accepted); err != nil || accepted.Status != "accepted" || accepted.Kind != ws.RerunAnswerAgain || accepted.RunID != "run-2" || accepted.Revision != "5:sup" || len(accepted.SupersededMessageIDs) != 1 {
+	if err := json.Unmarshal(first.Body.Bytes(), &accepted); err != nil || accepted.Status != "accepted" || accepted.Kind != ws.RerunAnswerAgain || accepted.RunID != "run-2" || accepted.Revision != 5 || len(accepted.SupersededMessageIDs) != 1 {
 		t.Fatalf("202 body = %s (%v)", first.Body, err)
 	}
-	if starter.got[0].TurnID != "msg-a" || starter.got[0].ExpectedRevision != "4:a" || starter.got[0].Kind != ws.RerunAnswerAgain {
+	if starter.got[0].TurnID != "msg-a" || starter.got[0].ExpectedRevision == nil || *starter.got[0].ExpectedRevision != 4 || starter.got[0].Kind != ws.RerunAnswerAgain {
 		t.Fatalf("start request = %+v", starter.got[0])
 	}
 
@@ -133,7 +133,7 @@ func TestChatRerun_DoubleClickStartsOneRun(t *testing.T) {
 	f := newRerunFixture(t)
 	starter := &fakeRerunStarter{result: admitted(), release: make(chan struct{})}
 	h := NewChatRerunHandler(f.db, starter, nil)
-	body := `{"message_id":"msg-u","content":"what about the blimp","expected_revision":"4:a"}`
+	body := `{"message_id":"msg-u","content":"what about the blimp","expected_revision":4}`
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
 	for i := range codes {
@@ -181,12 +181,12 @@ func TestChatRerun_ConflictsAre409WithReason(t *testing.T) {
 	f := newRerunFixture(t)
 	for _, reason := range []string{ws.RerunNotLastTurn, ws.RerunConversationChanged, ws.RerunRunActive} {
 		t.Run(reason, func(t *testing.T) {
-			starter := &fakeRerunStarter{result: ws.RerunResult{Err: &ws.RerunRefusal{Reason: reason, Message: "no", Revision: "7:x"}}}
+			starter := &fakeRerunStarter{result: ws.RerunResult{Err: &ws.RerunRefusal{Reason: reason, Message: "no", Revision: 7}}}
 			h := NewChatRerunHandler(f.db, starter, nil)
 			rr := f.do(t, h, "answer-again", "agent-r", "key-"+reason, `{"turn_id":"msg-a"}`)
 			var conflict RerunConflict
 			_ = json.Unmarshal(rr.Body.Bytes(), &conflict)
-			if rr.Code != http.StatusConflict || conflict.Reason != reason || conflict.Revision != "7:x" || conflict.Error == "" {
+			if rr.Code != http.StatusConflict || conflict.Reason != reason || conflict.Revision != 7 || conflict.Error == "" {
 				t.Fatalf("%d %s", rr.Code, rr.Body)
 			}
 			// The retry receives the same refusal and starts nothing.

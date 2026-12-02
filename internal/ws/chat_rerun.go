@@ -51,9 +51,10 @@ type RerunRequest struct {
 	// or the person's last message id when it has no answer. edit_last: the
 	// person's message id.
 	TurnID string
-	// ExpectedRevision is the transcript revision the client acted on. Empty
-	// skips the check (the turn checks still apply).
-	ExpectedRevision string
+	// ExpectedRevision is the transcript revision the client acted on (the
+	// same integer the history and run_state report). Nil skips the check;
+	// the turn checks still apply.
+	ExpectedRevision *int64
 
 	admit func(RerunAdmission)
 }
@@ -75,14 +76,14 @@ type RerunAdmission struct {
 	RunID                string   `json:"run_id"`
 	TriggerMessageID     string   `json:"trigger_message_id"`
 	SupersededMessageIDs []string `json:"superseded_message_ids"`
-	Revision             string   `json:"revision"`
+	Revision             int64    `json:"revision"`
 }
 
 // RerunRefusal refuses a rerun before anything was changed.
 type RerunRefusal struct {
 	Reason   string
 	Message  string
-	Revision string
+	Revision int64
 }
 
 func (e *RerunRefusal) Error() string { return e.Message }
