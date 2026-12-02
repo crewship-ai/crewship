@@ -71,9 +71,14 @@ type DecisionSource struct {
 	ID      string `json:"id"`
 	Version string `json:"version"`
 }
+
+// Description and Recommended are optional presentation hints from the source
+// (an agent's ask_person options). They never change what an answer means.
 type DecisionOption struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
 }
 type DecisionField struct {
 	ID       string           `json:"id"`
@@ -81,6 +86,9 @@ type DecisionField struct {
 	Label    string           `json:"label"`
 	Required bool             `json:"required"`
 	Options  []DecisionOption `json:"options,omitempty"`
+	// AllowOther lets a choice field accept a free-text answer outside
+	// Options ("Something else…"). Valid on choice fields only.
+	AllowOther bool `json:"allow_other,omitempty"`
 }
 type DecisionWorkflowAction struct {
 	ID       string `json:"id"`
@@ -105,4 +113,7 @@ type DecisionCard struct {
 	ExpiresAt       *string                  `json:"expires_at"`
 	AllowedActions  []string                 `json:"allowed_actions"`
 	Resolution      *DecisionResolution      `json:"resolution"`
+	// InInbox is true only when the source also has an Inbox item this viewer
+	// can see. A surface must not say "it is also in your Inbox" without it.
+	InInbox bool `json:"in_inbox,omitempty"`
 }
