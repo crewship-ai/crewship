@@ -12,12 +12,9 @@ import { FakeChat, fixtureScope, type FixtureScope } from "./fake-chat"
 // offline seed. No model runs and no credential is needed; nothing is written
 // to the server.
 //
-// Not covered here: editing the last message. The v5 surface has no edit
-// control yet (PRD V9, P2): ChatPanel does not pass onEditUserMessage to
-// V5ChatPanelSurface. The server side (only the last message, 409 on a stale
-// revision) is covered by the Go rerun tests; the stale-revision 409 as the
-// browser shows it is covered below through Answer again, which shares the
-// request and refusal path.
+// Editing (PRD V9): only the person's last message has the pencil; the edit
+// goes through edit-last with expected_revision and an Idempotency-Key, and a
+// 409 shows the server's reason and reads the chat again.
 
 const thread = (page: Page) => page.getByTestId("v5-thread")
 const replies = (page: Page, text: string) => thread(page).locator('[data-role="assistant"]').filter({ hasText: text })
@@ -130,6 +127,56 @@ test.describe("Chat v5 browser contract", () => {
     expect(chat.answerAgainPosts).toHaveLength(1)
     expect(chat.answerAgainPosts[0].expected_revision).toBe(chat.revisionNow - 1)
     expect(chat.running).toBe(false)
+    await expect(replies(page, "Two plus two is four.")).toHaveCount(1)
+  })
+
+  test("Edit the last message: only the last one has the pencil, the edit replaces it and its answer", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("What is two plus two?", "Two plus two is four.").exchange("And three plus three?", "Six.")
+    await openChat(page, chat)
+    await expect(replies(page, "Six.")).toHaveCount(1, { timeout: 20_000 })
+
+    await expect(questions(page, "What is two plus two?").getByRole("button", { name: "Edit message" })).toHaveCount(0)
+    const last = questions(page, "And three plus three?")
+    await last.hover()
+    const revision = chat.revisionNow
+    const posted = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname.endsWith(`/chats/${chat.chatId}/edit-last`))
+    await last.getByRole("button", { name: "Edit message" }).click()
+    const box = page.getByRole("textbox", { name: "Edited message" })
+    await expect(box).toHaveValue("And three plus three?")
+    await box.fill("And four plus four?")
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+
+    const request = await posted
+    expect(request.headers()["idempotency-key"]).toBeTruthy()
+    expect(chat.editLastPosts).toHaveLength(1)
+    expect(chat.editLastPosts[0]).toMatchObject({ content: "And four plus four?", expected_revision: revision })
+    await expect.poll(() => chat.running).toBe(true)
+    chat.finishRun("Eight.")
+    await expect(replies(page, "Eight.")).toHaveCount(1, { timeout: 20_000 })
+    await expect(questions(page, "And four plus four?")).toHaveCount(1)
+    await expect(questions(page, "And three plus three?")).toHaveCount(0)
+    await expect(replies(page, "Six.")).toHaveCount(0)
+    await expect(replies(page, "Two plus two is four.")).toHaveCount(1)
+  })
+
+  test("Edit on a stale view: 409, the server's reason, the message stays and the chat is read again", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("What is two plus two?", "Two plus two is four.")
+    await openChat(page, chat)
+    await expect(replies(page, "Two plus two is four.")).toHaveCount(1, { timeout: 20_000 })
+
+    chat.changeElsewhere()
+    const reread = page.waitForRequest(request => request.method() === "GET" && new URL(request.url()).pathname === `/api/v1/chats/${chat.chatId}/messages`)
+    const question = questions(page, "What is two plus two?")
+    await question.hover()
+    await question.getByRole("button", { name: "Edit message" }).click()
+    await page.getByRole("textbox", { name: "Edited message" }).fill("What is three plus three?")
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+
+    await expect(page.getByText("This conversation changed in the meantime. The latest version is shown.")).toBeVisible()
+    await reread
+    expect(chat.editLastPosts).toHaveLength(1)
+    expect(chat.running).toBe(false)
+    await expect(questions(page, "What is two plus two?")).toHaveCount(1)
     await expect(replies(page, "Two plus two is four.")).toHaveCount(1)
   })
 

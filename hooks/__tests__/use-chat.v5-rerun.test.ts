@@ -91,6 +91,22 @@ describe("chat v5 answer again and edit", () => {
     await waitFor(() => expect(result.current.isStreaming).toBe(false))
   })
 
+  it("edit-last sends the revision and an Idempotency-Key; any 409 keeps the message, shows the server's reason and reloads", async () => {
+    const onStreamReset = vi.fn()
+    const { result } = setup(onStreamReset)
+    act(() => result.current.loadHistory(history, { revision: 5 }))
+    apiFetch.mockResolvedValueOnce(json(409, { error: "Someone else answered first.", reason: "revision_conflict", revision: 6 }))
+    act(() => result.current.editAndResend("msg-q", "what colour is the blimp"))
+    const [url, init] = apiFetch.mock.calls[0]
+    expect(url).toBe("/api/v1/agents/agent-1/chats/chat-1/edit-last?workspace_id=ws-1")
+    expect(JSON.parse(init.body)).toEqual({ message_id: "msg-q", content: "what colour is the blimp", expected_revision: 5 })
+    expect(init.headers["Idempotency-Key"]).toBeTruthy()
+    await waitFor(() => expect(result.current.isStreaming).toBe(false))
+    expect(result.current.turns.map(t => t.parts[0]?.content)).toEqual(["what colour is the zeppelin", "red"])
+    expect(toastError).toHaveBeenCalledWith("Someone else answered first.", expect.anything())
+    expect(onStreamReset).toHaveBeenCalled()
+  })
+
   it("edits only the last message", () => {
     const { result } = setup()
     act(() => result.current.loadHistory([...history, { id: "msg-q3", role: "user", content: "and now?", timestamp: new Date("2026-12-01T10:01:00Z") }]))

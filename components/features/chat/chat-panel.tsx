@@ -2053,6 +2053,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         retryConnection={retryConnection}
         onCopy={handleCopy}
         onAnswerAgain={canChat && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
+        onEditLast={canChat && !isStreaming && !lastUserIsInstruction && executionProfile === "trusted" ? editAndResendWithPin : undefined}
         onContinue={canChat && !isStreaming ? () => { void (async () => { if (await ensureSessionForSend() && await sendFromComposer("Continue")) setPinNonce((n) => n + 1) })() } : undefined}
         runView={v5RunView}
         onOpenAttachment={onOpenAttachment}

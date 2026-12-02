@@ -1,6 +1,6 @@
 "use client"
 
-import React, { memo, useMemo } from "react"
+import React, { memo, useMemo, useState } from "react"
 import { ErrorBoundary } from "react-error-boundary"
 import { AlertCircle, ClipboardList, FileText, RefreshCw } from "lucide-react"
 import { MessageResponse } from "@/components/ai-elements/message"
@@ -24,6 +24,7 @@ import { V5Attachments, type V5Attachment } from "./v5-attachments"
 import { V5TurnActions } from "./v5-turn-actions"
 import type { V5VersionSwitchProps } from "./v5-version-switch"
 import { V5Working } from "./v5-working"
+import { V5EditBox, V5EditButton } from "./v5-user-edit"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
 import type { RunStateView } from "@/hooks/use-run-state"
@@ -105,6 +106,8 @@ export interface V5TurnProps {
   cardsRunId?: string
   /** V8: this answer has earlier versions; `turn` is the one on screen. */
   versions?: V5VersionSwitchProps
+  /** V9: on the person's last message only: saves an edit of it (the whole message text, attachments kept). */
+  onEditMessage?: (content: string) => void
 }
 
 /** Artifact and sheet tools keep today's cards (lifted by liftArtifactToolNodes), so the v5 card map leaves them alone. */
@@ -113,14 +116,23 @@ function isArtifactCardTool(part: TurnPart): boolean {
   return isSheetApplyToolName(name) || isGridCraftWriteToolName(name) || isArtifactToolName(name)
 }
 
-function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance }: V5TurnProps) {
+function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance, onEditMessage }: V5TurnProps) {
   const raw = turn.parts.find((p) => p.type === "text")?.content ?? ""
   const { text, files } = splitAttachmentBlock(raw)
   const shown = files.length ? text : raw
   const author = turn.authorUserId ? resolveAuthorName?.(turn.authorUserId) ?? null : null
+  const [editing, setEditing] = useState(false)
+  // Only the person's own last message (ChatPanel passes the handler to that one turn), never someone else's in a group.
+  const canEdit = !!onEditMessage && !author
+  // The edit replaces the typed text; the attachment block (when there is one) stays as it was.
+  const saveEdit = (next: string) => {
+    setEditing(false)
+    const block = files.length ? raw.slice(text.length).replace(/^\n+/, "") : ""
+    onEditMessage?.(block ? `${next}\n\n${block}` : next)
+  }
   const provenance = turn.authorUserId ? null : askProvenanceForTurn(chatId, turn) ?? resolveAskProvenance?.(raw) ?? null
   return (
-    <div data-turn-id={turn.id} data-role="user" className="flex flex-col items-end gap-1.5">
+    <div data-turn-id={turn.id} data-role="user" className="group/user flex flex-col items-end gap-1.5">
       {author && <span className="text-label text-muted-foreground">{author}</span>}
       {provenance && (
         <span data-testid="ask-provenance" className="inline-flex items-center gap-1 text-micro text-muted-foreground">
@@ -132,7 +144,9 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
         executionProfile={executionProfile}
         onOpenAttachment={onOpenAttachment}
       />
-      {shown.trim() && (
+      {canEdit && editing ? (
+        <V5EditBox initial={shown} onSave={saveEdit} onCancel={() => setEditing(false)} />
+      ) : shown.trim() && (
         <div
           data-testid="v5-user-bubble"
           className={cn(V5_PROSE, "max-w-[85%] whitespace-pre-wrap break-words rounded-[var(--bubble-radius)] bg-bubble-user px-4 py-2.5 text-bubble-user-foreground [overflow-wrap:anywhere]")}
@@ -140,6 +154,7 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
           {shown}
         </div>
       )}
+      {canEdit && !editing && <V5EditButton onClick={() => setEditing(true)} />}
       <MessageSheets workspaceId={workspaceId} chatId={chatId} messageId={turn.originalMessageId} sentRefs={turn.metadata?.artifact_refs} />
     </div>
   )

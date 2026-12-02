@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER", decisions: [] as unknown[] }))
 const chat = vi.hoisted(() => ({
-  turns: [] as unknown[], isStreaming: false, runState: null as unknown, modelRetry: null as unknown,
+  turns: [] as unknown[], isStreaming: false, runState: null as unknown, modelRetry: null as unknown, editAndResend: vi.fn(),
   queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
 }))
 const chatOptions = vi.hoisted(() => [] as { agentId?: string | null }[])
@@ -192,6 +192,29 @@ describe("ChatPanel design", () => {
     view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" onSessionRunning={onSessionRunning} /></QueryClientProvider>)
     await waitFor(() => expect(onSessionRunning).toHaveBeenLastCalledWith("chat1", false))
     expect(onSessionRunning).toHaveBeenCalledTimes(2)
+  })
+
+  it("design=v5 puts the pencil on the person's last message only and saves through editAndResend (V9)", async () => {
+    const t = new Date()
+    const u = (id: string, content: string) => ({ id, originalMessageId: id, role: "user", parts: [{ id: `${id}p`, type: "text", content, timestamp: t }], isStreaming: false, timestamp: t })
+    const a = (id: string) => ({ id, role: "assistant", parts: [{ id: `${id}p`, type: "text", content: "Done.", timestamp: t }], isStreaming: false, timestamp: t })
+    chat.turns = [u("m1", "First"), a("a1"), u("m2", "Second"), a("a2")]
+    setup("v5")
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Edit message" })).toHaveLength(1))
+    const last = screen.getAllByTestId("v5-user-bubble").find((b) => b.textContent === "Second")!.closest("[data-role=user]") as HTMLElement
+    fireEvent.click(within(last).getByRole("button", { name: "Edit message" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Edited message" }), { target: { value: "Second, shorter" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(chat.editAndResend).toHaveBeenCalledWith("m2", "Second, shorter")
+  })
+
+  it("design=v5 offers no edit while a reply is running", async () => {
+    const t = new Date()
+    chat.turns = [{ id: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: t }], isStreaming: false, timestamp: t }]
+    chat.isStreaming = true
+    setup("v5")
+    await screen.findByTestId("v5-user-bubble")
+    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
   })
 
   it("design=v5 hands the panel what the running reply is creating, and nothing once the run ends (P6)", async () => {

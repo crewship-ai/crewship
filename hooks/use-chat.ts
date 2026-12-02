@@ -2238,8 +2238,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (!result.ok) {
         setIsStreaming(false)
         toast.error(result.message)
-        const reason = result.conflict?.reason
-        if (reason === "conversation_changed" || reason === "not_last_turn") onStreamResetRef.current?.()
+        // A 409 means the view is behind the server: reload the history under the server's message.
+        if (result.status === 409) onStreamResetRef.current?.()
         return
       }
       const gone = new Set(result.accepted.superseded_message_ids)

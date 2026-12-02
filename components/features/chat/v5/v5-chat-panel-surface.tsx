@@ -60,6 +60,8 @@ export interface V5ChatPanelSurfaceProps {
   retryConnection?: () => void
   onCopy: (text: string) => Promise<boolean>
   onAnswerAgain?: () => void
+  /** V9: edit the person's last message (ChatPanel's editAndResend over the edit-last route); absent, no message can be edited. */
+  onEditLast?: (turnId: string, content: string) => void
   onContinue?: () => void
   /** useRunState over the server's run state (F0): Stopped, interrupted, Continue, "Everything above is saved." */
   runView: RunStateView
@@ -118,7 +120,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
-    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onContinue, runView, onOpenAttachment, onFileClick,
+    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick,
     renderEntityCards, cards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     incompleteRecord, recovery, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
@@ -186,6 +188,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
         {strayRuns.map((runId) => <V5TurnCards key={runId} runId={runId} ctx={{ ...cards, decisions: strayDecisions, documents: strayDocuments }} />)}
       </div>
     : null
+  const lastUserId = turns.findLast((t) => t.role === "user")?.id
   const renderTurn = (live: ChatTurn, idx: number) => {
     const earlier = live.role === "assistant" && live.runId && !live.isStreaming ? versionChains.get(live.runId) : undefined
     const count = earlier ? earlier.length + 1 : 1
@@ -209,6 +212,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       executionProfile={executionProfile}
       onCopy={onCopy}
       onAnswerAgain={turn.role === "assistant" && idx === turns.length - 1 && newest ? onAnswerAgain : undefined}
+      onEditMessage={onEditLast && live.role === "user" && live.id === lastUserId ? (content) => onEditLast(live.id, content) : undefined}
       onContinue={onContinue}
       runView={newest ? runView : undefined}
       stopping={stopping}
