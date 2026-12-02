@@ -287,6 +287,10 @@ func (r *Router) authedMut(method, pattern, role string, h http.HandlerFunc, bef
 		scope = scopeSelf
 	}
 	r.recordMut(method, pattern, role, scope)
+	if credentialMutationRoute(pattern) {
+		// Chat v5 B9: a new credential may let a waiting chat message run.
+		h = r.pokeCredentialWaitsAfter(h)
+	}
 	handler := r.authMw.RequireAuth(r.authMw.RequireWorkspace(r.providerAccountPolicy(r.requireRoleScopeMW(role, scope, h))))
 	for i := len(beforeAuth) - 1; i >= 0; i-- {
 		handler = beforeAuth[i](handler)

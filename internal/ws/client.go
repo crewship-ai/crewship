@@ -104,6 +104,9 @@ func (c *Client) readPump() {
 			c.handleCancelMessage(msg)
 		case "resume":
 			c.handleResume(msg)
+		case QueueListMessageType, QueueRemoveMessageType, QueueSendNowMessageType:
+			// Chat v5 B4 queue verbs (chat_queue.go).
+			c.handleQueueMessage(msg)
 		default:
 			// An unrecognized type is the version-skew symptom #1386 named: a
 			// newer/older client speaking a verb this server doesn't route. Log it
@@ -450,6 +453,11 @@ type sendMessagePayload struct {
 	// hop. The chat handler decides what, if anything, is worth persisting;
 	// see chatbridge.HandleChatMessage.
 	Metadata map[string]any `json:"metadata,omitempty"`
+	// QueueIfBusy (Chat v5 B4): when the chat already has a live run, queue
+	// this message to run after it and answer with a private message_queued
+	// frame, instead of refusing it. Clients that omit it keep today's
+	// behaviour.
+	QueueIfBusy bool `json:"queue_if_busy,omitempty"`
 }
 
 // maxAllowedTurns is the hard ceiling on a client-supplied turn cap. The whole
@@ -736,6 +744,17 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		runCancel := func() { runCancelCause(ErrExplicitStopRequested) }
 		defer runCancelCause(nil)
 
+		// Chat v5 B4: a queue_if_busy send during a live run is queued, not
+		// refused. Returns false (ordinary path below) when nothing is running.
+		if c.queueIfBusy(runCtx, channel, payload, ChatMessageOption{
+			OriginalCredential: originalCredential,
+			MaxTurns:           clampMaxTurns(payload.MaxTurns),
+			Metadata:           payload.Metadata,
+			QueueIfBusy:        true,
+		}, func(message string) { sendRefusal(channel, message) }) {
+			return
+		}
+
 		// Reject if a run is already in progress for this user+session
 		cancelKey := c.userID + ":" + payload.ChatID
 		c.hub.cancelMu.Lock()
@@ -860,6 +879,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				OriginalCredential: originalCredential,
 				MaxTurns:           clampMaxTurns(payload.MaxTurns),
 				Metadata:           payload.Metadata,
+				QueueIfBusy:        payload.QueueIfBusy,
 			},
 		)
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)
@@ -907,6 +927,13 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			// would finalize its live streaming turn and unlock its composer
 			// mid-generation. The frontend's agent_busy handler settles the
 			// sender's own composer state without needing a done.
+			// Another sender's run claimed the chat between the queue check
+			// above and the handler's own claim: the handler queued it.
+			var queued *MessageQueued
+			if errors.As(err, &queued) {
+				c.sendMessageQueued(channel, payload.ChatID, payload.ReceiptID, queued)
+				return
+			}
 			if errors.Is(err, ErrAgentBusy) {
 				c.hub.logger.Info("send rejected: agent busy",
 					"session_id", payload.ChatID, "user_id", c.userID)

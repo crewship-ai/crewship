@@ -40,6 +40,11 @@ type ChatMessageOption struct {
 	// OriginalTriggerMessageID) was already saved and acknowledged before the
 	// crew's image build started; the resumed run must not save it again.
 	UserMessagePersisted bool `json:"-"`
+	// QueueIfBusy asks the handler to queue the message when the chat already
+	// has a live run (send_message.queue_if_busy, Chat v5 B4) instead of
+	// refusing it. QueuedItemID marks a server-started run of a queued message.
+	QueueIfBusy  bool   `json:"-"`
+	QueuedItemID string `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int
