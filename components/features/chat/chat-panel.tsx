@@ -141,6 +141,8 @@ import { emitChatEvent } from "@/lib/telemetry"
 import { copyToClipboard } from "@/lib/clipboard"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { proposalIntent, proposalRequestParam, type ProposalRequestTarget } from "@/lib/documents/proposal-request"
+import { V5ChatPanelRegion } from "./v5/panel/chat-panel-region"
+import type { V5PanelDocument } from "./v5/panel/types"
 
 function getWsUrl(): string {
   const base = resolveWsBase()
@@ -219,6 +221,8 @@ interface ChatPanelProps {
   onReplySettled?: (sessionId: string) => void
   onNewConversation?: () => void
   onMobilePanelChange?: (panel: "chat" | "artifacts" | "work" | "memory") => void
+  /** Chat v5 (behind chatV5()): the new chrome. Undefined renders today's chat unchanged. */
+  design?: "v5"
 }
 
 /** How the chat palette's key is written for a human. The binding itself is
@@ -242,7 +246,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -2015,6 +2019,33 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
 
   // Desktop: chat + icon rail; drawer overlays (or pushes) when open
   const pushOpen = drawerOpen && drawerMode === "push"
+  // Chat v5 (P4): one panel for the tabs and the opened document. The same viewers as today, hosted by V5RightPanel,
+  // which keeps them mounted while hidden (P14) and returns focus to the opener without moving the thread (P15).
+  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
+    expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => setSheet(null)} opener={sheetOpener.current} /> : null
+  const v5DocumentVisible = viewerOpen || (executionProfile === "trusted" && artifactOpen)
+  const v5Document: V5PanelDocument | null = design === "v5" && executionProfile === "trusted" && (v5DocumentVisible || v5SheetPanel) ? {
+    id: projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept",
+    title: projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : "Artifact",
+    visible: v5DocumentVisible,
+    maximized: viewerOpen ? documentExpanded : artifactFocus,
+    onMaximizedChange: viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
+    opener: sheetShown ? sheetOpener.current : viewerOpen ? documentOpener.current : null,
+    memory: sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
+    content: <>
+      {sheetShown || !viewerOpen ? null : viewerPanel}
+      {v5SheetPanel}
+      <div className={viewerOpen || !artifactOpen ? "hidden" : "flex min-h-0 flex-1 flex-col [&>aside]:!w-full [&>aside]:flex-1 [&>aside]:border-l-0"}>
+        <ArtifactPane scopeKey={artifactScope} onAskSelection={askArtifactSelection} agentId={agentId} />
+      </div>
+    </>,
+  } : null
+  // Escape in the panel closes the document through the viewer's own Close, so its unsaved-changes check runs.
+  const closeV5Document = () => window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label^="Close"])')?.click()
+  const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}
+    executionProfile={executionProfile} workspaceId={workspaceId ?? null} viewerId={currentUserId ?? null} runActive={isStreaming}
+    openDocument={v5Document} onCloseDocument={closeV5Document} restoreDocument={doc => openSheet(doc.pageId, false)} canRestoreDocument={sheetSession}
+    ensureSessionForUpload={ensureSessionForUpload} workHeader={waitingForYou} workTakeover={decisionPanel ?? proposalPanel ?? issuePanel ?? undefined} /> : null
   return withProjects(
     <div className="relative flex h-full">
       <div id="chat-conversation-column" className={chatColumnClass({ narrow: sheetBeside, hidden: viewerOpen ? documentExpanded && (!sheetBeside || chatFolded) : executionProfile === "trusted" && artifactFocus && artifactOpen })}>
@@ -2134,6 +2165,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         /> : <p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p>}
       </div>
 
+      {design === "v5" ? v5Region : <>
       {/* The divider between the chat and the panel: dragged, or ←/→; the width is kept per person. */}
       {viewerOpen && !documentExpanded && <PanelResizer value={panelWidth} onChange={setPanelWidth} controls="chat-right-panel" />}
       {sheetBeside && <button type="button" aria-controls="chat-conversation-column" aria-expanded={!chatFolded} onClick={() => setChatFolded(f => !f)}
@@ -2166,6 +2198,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       </RightDrawer>}
       {executionProfile === "trusted" && (!artifactOpen || artifactFocus) && <RightRail className={cn(pushOpen && "border-l-0")} />}
       </div>
+      </>}
       {mobileIssuePanel}{mobileProposalPanel}{mobileDecisionPanel}
       {/* workspaceId is what makes the server-driven Actions group exist at
           all: useSlashCommands(undefined) never runs its query, so the palette

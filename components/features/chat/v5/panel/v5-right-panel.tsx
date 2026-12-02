@@ -1,0 +1,267 @@
+"use client"
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { useUserPreference } from "@/hooks/use-user-preference"
+import { cn } from "@/lib/utils"
+
+import { snapshotScroll } from "./focus"
+import { v5PanelAvailable } from "./restricted"
+import { shortcutBelongsElsewhere, shortcutLabel, v5PanelShortcut, V5_PANEL_SHORTCUTS } from "./shortcuts"
+import { V5ArtifactsTab } from "./tabs/artifacts-tab"
+import { V5FilesTab } from "./tabs/files-tab"
+import { V5MemoryTab } from "./tabs/memory-tab"
+import { V5WorkTab } from "./tabs/work-tab"
+import { V5_PANEL_TABS, V5_PANEL_TAB_LABELS, type V5PanelTab, type V5RightPanelProps } from "./types"
+import { useV5PanelLayout, type V5PanelLayout } from "./use-panel-layout"
+import { clampV5PanelWidth, nextV5Preset, v5PanelMax, v5PanelWidthKey, V5_PANEL_CLOSE_BELOW, V5_PANEL_DEFAULT, V5_PANEL_MIN, V5_PANEL_STEP } from "./width"
+
+const ICONS: Record<V5PanelTab, LucideIcon> = { artifacts: LayoutGrid, work: Activity, memory: Brain, files: Folder }
+export const V5_PANEL_ID = "v5-right-panel"
+/** Tabs that show an open document instead of their list (as in the prototype: Work and Memory never cover it). */
+const DOCUMENT_TABS: readonly V5PanelTab[] = ["artifacts", "files"]
+
+/**
+ * Chat v5 right panel, variant C: a 48 px icon rail on the right, one panel for the tabs and the opened document,
+ * one resize handle. On a tablet the panel lies over the thread with a scrim, on a phone it is a bottom sheet with
+ * the tabs as chips. Only trusted chats have it (P13).
+ */
+export function V5RightPanel(props: V5RightPanelProps) {
+  if (!v5PanelAvailable(props.executionProfile)) return null
+  return <V5RightPanelBody {...props} />
+}
+
+/** The width preference of the signed-in person (P4), through the same mechanism as the old drawer's width. */
+function useV5PanelWidth(): [number, (width: number) => void] {
+  const { data } = useSessionSafe()
+  const userId = data?.user?.id ?? "anonymous"
+  const [saved, save] = useUserPreference<number>(v5PanelWidthKey(userId), V5_PANEL_DEFAULT)
+  return [Number.isFinite(saved) ? saved : V5_PANEL_DEFAULT, save]
+}
+
+function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpenChange, activeTab, onTabChange, openDocument, onCloseDocument, onAddFileToMessage, runActive,
+  workspaceId, viewerId, workHeader, workTakeover, artifactDrafts, artifactAudienceConfirmed }: V5RightPanelProps) {
+  const layout = useV5PanelLayout()
+  const [savedWidth, saveWidth] = useV5PanelWidth()
+  const asideRef = useRef<HTMLElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const railRefs = useRef<Partial<Record<V5PanelTab, HTMLButtonElement | null>>>({})
+  const [drag, setDrag] = useState<{ pointerId: number; width: number } | null>(null)
+
+  const doc = openDocument ?? null
+  const docShown = Boolean(doc && doc.visible !== false && DOCUMENT_TABS.includes(activeTab))
+  const docOnScreen = open && docShown
+  const maximized = Boolean(doc?.maximized) && docOnScreen && layout === "desktop"
+  const rowWidth = () => asideRef.current?.parentElement?.getBoundingClientRect().width ?? 0
+  const width = drag ? Math.max(V5_PANEL_CLOSE_BELOW, drag.width) : clampV5PanelWidth(savedWidth, rowWidth())
+  const title = V5_PANEL_TAB_LABELS[activeTab]
+
+  // A maximised document that is no longer on screen gives the thread its room back.
+  const unmaximize = doc?.onMaximizedChange
+  useEffect(() => {
+    if (doc?.maximized && (!docOnScreen || layout !== "desktop")) unmaximize?.(false)
+  }, [doc?.maximized, docOnScreen, layout, unmaximize])
+
+  // Maximised, the panel lies over the whole row: what is under it is out of reach for the keyboard too.
+  useEffect(() => {
+    const row = asideRef.current?.parentElement
+    if (!maximized || !row) return
+    const covered = [...row.children].filter((child): child is HTMLElement => child instanceof HTMLElement && !child.hasAttribute("data-v5-panel-part") && !child.inert)
+    covered.forEach(child => { child.inert = true })
+    return () => covered.forEach(child => { child.inert = false })
+  }, [maximized])
+
+  const selectTab = useCallback((tab: V5PanelTab) => {
+    if (open && tab === activeTab) { onOpenChange(false); return }
+    if (tab !== activeTab) onTabChange(tab)
+    if (!open) onOpenChange(true)
+  }, [open, activeTab, onOpenChange, onTabChange])
+
+  // ⌥1–⌥4 and ⌥0, by physical key.
+  const shortcutRef = useRef({ selectTab, open, onOpenChange })
+  shortcutRef.current = { selectTab, open, onOpenChange }
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const action = v5PanelShortcut(event)
+      if (!action || shortcutBelongsElsewhere(event.target)) return
+      event.preventDefault()
+      const current = shortcutRef.current
+      if (action.kind === "toggle") current.onOpenChange(!current.open)
+      else current.selectTab(action.tab)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
+
+  // Over the thread (tablet, phone), Escape anywhere closes it, and opening it takes the keyboard.
+  const overlay = layout !== "desktop"
+  useEffect(() => {
+    if (!overlay || !open) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented && !shortcutBelongsElsewhere(event.target)) onOpenChange(false) }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [overlay, open, onOpenChange])
+  useEffect(() => { if (overlay && open) closeRef.current?.focus({ preventScroll: true }) }, [overlay, open])
+
+  // P15: when the document goes, the keyboard goes back to the thread card that opened it, and the thread stays put.
+  const previousDoc = useRef<{ id: string; opener: Element | null | undefined } | null>(null)
+  useLayoutEffect(() => {
+    const previous = previousDoc.current
+    previousDoc.current = doc ? { id: doc.id, opener: doc.opener } : null
+    if (!previous || previous.id === doc?.id || !previous.opener) return
+    const opener = previous.opener
+    const restore = snapshotScroll(opener)
+    const panel = asideRef.current
+    let second = 0
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (opener instanceof HTMLElement && opener.isConnected && (!active || active === document.body || panel?.contains(active))) opener.focus({ preventScroll: true })
+        restore()
+      })
+    })
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second) }
+  }, [doc?.id]) // eslint-disable-line react-hooks/exhaustive-deps -- only a change of document matters
+
+  const closePanel = () => {
+    onOpenChange(false)
+    if (layout === "desktop") requestAnimationFrame(() => railRefs.current[activeTab]?.focus({ preventScroll: true }))
+  }
+
+  const onPanelKeyDown = (event: ReactKeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return
+    event.preventDefault()
+    if (docOnScreen) onCloseDocument()
+    else closePanel()
+  }
+
+  // One handle: pointer, keyboard (←/→, Home/End), double-click for preset widths, below 260 px closes.
+  const commit = (next: number) => saveWidth(clampV5PanelWidth(next, rowWidth()))
+  const onHandleKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = event.key === "ArrowLeft" ? width + V5_PANEL_STEP : event.key === "ArrowRight" ? width - V5_PANEL_STEP
+      : event.key === "Home" ? V5_PANEL_MIN : event.key === "End" ? v5PanelMax(rowWidth()) : null
+    if (next === null) return
+    event.preventDefault()
+    commit(next)
+  }
+  const fromPointer = (clientX: number) => {
+    const row = asideRef.current?.parentElement?.getBoundingClientRect()
+    const rail = layout === "desktop" ? 48 : 0
+    return row && row.width > 0 ? row.right - rail - clientX : width
+  }
+  const onHandleDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    setDrag({ pointerId: event.pointerId, width })
+  }
+  const onHandleMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== event.pointerId) return
+    setDrag({ pointerId: event.pointerId, width: fromPointer(event.clientX) })
+  }
+  const onHandleUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== event.pointerId) return
+    event.currentTarget.releasePointerCapture?.(event.pointerId)
+    const final = fromPointer(event.clientX)
+    setDrag(null)
+    if (final < V5_PANEL_CLOSE_BELOW) onOpenChange(false)
+    else commit(final)
+  }
+
+  const asideStyle: CSSProperties | undefined = layout === "desktop" && !maximized ? { width } : undefined
+  const closing = Boolean(drag && drag.width < V5_PANEL_CLOSE_BELOW)
+
+  return <>
+    {overlay && open && <div data-v5-panel-part="" data-testid="v5-panel-scrim" aria-hidden onClick={() => onOpenChange(false)}
+      className={cn("z-40 bg-background/40 backdrop-blur-[2px] motion-safe:animate-in motion-safe:fade-in", layout === "phone" ? "fixed inset-0" : "absolute inset-0")} />}
+    <div data-v5-panel-part="" role="separator" aria-orientation="vertical" aria-label="Resize side panel" aria-controls={V5_PANEL_ID}
+      aria-valuemin={V5_PANEL_MIN} aria-valuemax={v5PanelMax(rowWidth())} aria-valuenow={Math.round(width)} aria-valuetext={`Side panel ${Math.round(width)} pixels wide`}
+      tabIndex={0} title="Drag to resize · double-click for preset widths" hidden={layout !== "desktop" || !open || maximized}
+      data-closing={closing || undefined}
+      onKeyDown={onHandleKey} onDoubleClick={() => commit(nextV5Preset(width, rowWidth()))}
+      onPointerDown={onHandleDown} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={() => setDrag(null)}
+      className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center outline-none">
+      <span aria-hidden className="h-full w-px bg-border transition-colors group-hover:bg-primary group-focus-visible:bg-primary group-data-[closing]:bg-destructive" />
+      <span aria-hidden className="absolute h-9 w-1 rounded-full bg-primary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+    </div>
+    <aside ref={asideRef} id={V5_PANEL_ID} data-v5-panel-part="" data-testid="v5-right-panel" data-layout={layout} data-maximized={maximized || undefined}
+      aria-label={docOnScreen && doc ? doc.title : `${title} panel`} hidden={!open} style={asideStyle} onKeyDown={onPanelKeyDown}
+      className={cn("flex min-h-0 flex-col bg-sidebar text-foreground", panelPlacement(layout, maximized, docShown), closing && "opacity-60")}>
+      <PanelHeader layout={layout} title={title} activeTab={activeTab} runActive={runActive} onSelect={tab => { if (tab !== activeTab) onTabChange(tab) }} onClose={closePanel} closeRef={closeRef} />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {!docShown && <div className="min-h-0 flex-1 overflow-y-auto" data-testid={`v5-tab-${activeTab}`}>
+          {activeTab === "artifacts" ? <V5ArtifactsTab agentId={agentId} agentName={agentName} crewName={crewName} workspaceId={workspaceId ?? null} chatId={sessionId ?? null} viewerId={viewerId ?? null} runActive={runActive} drafts={artifactDrafts} audienceConfirmed={artifactAudienceConfirmed} />
+            : activeTab === "work" ? <V5WorkTab agentId={agentId} workspaceId={workspaceId ?? null} header={workHeader} takeover={workTakeover} />
+            : activeTab === "memory" ? <V5MemoryTab agentId={agentId} workspaceId={workspaceId ?? null} />
+            : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} onAddFileToMessage={onAddFileToMessage} />}
+        </div>}
+        {doc && <section data-v5-document-host="" data-testid="v5-document-host" aria-label={doc.title} hidden={!docShown}
+          className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">
+          {doc.content}
+        </section>}
+      </div>
+    </aside>
+    <nav data-v5-panel-part="" aria-label="Side panel" hidden={layout !== "desktop" || maximized}
+      className="flex w-12 shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2">
+      {V5_PANEL_TABS.map(tab => {
+        const Icon = ICONS[tab]
+        const current = open && activeTab === tab
+        const label = V5_PANEL_TAB_LABELS[tab]
+        return <button key={tab} ref={element => { railRefs.current[tab] = element }} type="button" data-testid={`v5-rail-${tab}`}
+          aria-label={tab === "work" && runActive ? `${label}, a task is running` : label} aria-current={current ? "page" : undefined}
+          aria-controls={V5_PANEL_ID} aria-keyshortcuts={V5_PANEL_SHORTCUTS.tabs[tab]} onClick={() => selectTab(tab)}
+          className={cn("group relative flex size-9 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+            current && "bg-accent text-foreground shadow-[inset_0_0_0_1px_var(--border)]")}>
+          <Icon className="size-[17px]" aria-hidden />
+          {tab === "work" && runActive && <span data-testid="v5-work-dot" aria-hidden className="absolute right-1.5 top-1.5 size-[7px] rounded-full bg-primary motion-safe:animate-pulse" />}
+          <span aria-hidden className="pointer-events-none absolute right-[calc(100%+8px)] top-1/2 z-50 hidden -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-lg bg-foreground px-2.5 py-1 text-xs font-medium text-background shadow-md group-hover:inline-flex group-focus-visible:inline-flex">
+            {label}<kbd className="font-sans text-[11px] opacity-65">{shortcutLabel(tab)}</kbd>
+          </span>
+        </button>
+      })}
+      {/* Browser and Side chat go below a separator once decided (P1); until then nothing is drawn. */}
+    </nav>
+  </>
+}
+
+function panelPlacement(layout: V5PanelLayout, maximized: boolean, docShown: boolean): string {
+  if (layout === "phone") return "fixed inset-x-0 bottom-0 z-50 h-[min(85dvh,calc(100dvh-3rem))] rounded-t-2xl border-t shadow-xl motion-safe:animate-in motion-safe:slide-in-from-bottom-4"
+  if (layout === "tablet") return cn("absolute inset-y-0 right-0 z-50 border-l shadow-xl motion-safe:animate-in motion-safe:slide-in-from-right-4", docShown ? "w-[min(640px,92%)]" : "w-[min(440px,88%)]")
+  if (maximized) return "absolute inset-0 z-30 w-auto border-l"
+  return "relative shrink-0 border-l min-w-[300px] max-w-[calc(100%-380px)]"
+}
+
+function PanelHeader({ layout, title, activeTab, runActive, onSelect, onClose, closeRef }: {
+  layout: V5PanelLayout; title: string; activeTab: V5PanelTab; runActive: boolean
+  onSelect: (tab: V5PanelTab) => void; onClose: () => void; closeRef: React.RefObject<HTMLButtonElement | null>
+}) {
+  const close = <Button ref={closeRef} type="button" variant="ghost" size="icon" aria-label="Close side panel" onClick={onClose}
+    className={cn("size-8 shrink-0", layout !== "desktop" && "size-11")}><X className="size-4" aria-hidden /></Button>
+  // Desktop: the rail names the tabs, the header only says which one is open (P3).
+  if (layout === "desktop") return <header className="flex h-11 shrink-0 items-center gap-2 border-b pl-3.5 pr-2">
+    <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>{close}
+  </header>
+  // Tablet and phone have no rail: the tabs are chips (variant E). The phone sheet has a fixed height; the grab handle only marks it.
+  return <header className="shrink-0 border-b">
+    {layout === "phone" && <div aria-hidden data-testid="v5-panel-grab" className="flex justify-center pt-1.5"><i className="block h-1 w-9 rounded-full bg-border" /></div>}
+    <div className="flex items-center gap-1 px-2 py-1.5">
+      <div role="tablist" aria-label="Side panel" className="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none]">
+        {V5_PANEL_TABS.map(tab => {
+          const Icon = ICONS[tab]
+          const selected = tab === activeTab
+          return <button key={tab} type="button" role="tab" aria-selected={selected} aria-controls={V5_PANEL_ID} data-testid={`v5-chip-${tab}`} onClick={() => onSelect(tab)}
+            className={cn("relative inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              selected ? "border-primary/40 bg-primary/10 font-medium text-foreground" : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground")}>
+            <Icon className="size-3.5" aria-hidden /><span>{V5_PANEL_TAB_LABELS[tab]}</span>
+            {tab === "work" && runActive && <span aria-hidden className="size-1.5 rounded-full bg-primary" />}
+          </button>
+        })}
+      </div>
+      {close}
+    </div>
+    <h2 className="sr-only">{title}</h2>
+  </header>
+}
