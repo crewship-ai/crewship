@@ -30,7 +30,7 @@ describe("plan model", () => {
   })
 
   it("reads a Codex todo_list and only names a current step while streaming", () => {
-    const p = part({ type: "system", metadata: { subtype: "todo_list", items: [{ text: "A", completed: true }, { text: "B", completed: false }] } } as Partial<TurnPart>)
+    const p = part({ type: "system", metadata: { subtype: "todo_list", items: [{ text: "A", completed: true }, { text: "B", completed: false }] } } as unknown as Partial<TurnPart>)
     expect(planFromPart(p, { streaming: true })!.steps.map(s => s.state)).toEqual(["done", "current"])
     expect(planFromPart(p)!.steps.map(s => s.state)).toEqual(["done", "pending"])
   })

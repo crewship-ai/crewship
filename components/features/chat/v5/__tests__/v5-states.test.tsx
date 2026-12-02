@@ -6,6 +6,7 @@ import { V5AttachmentFailedChip } from "../states/v5-attachment-failed"
 import { V5EmptySession } from "../states/v5-empty-session"
 import { V5ConnectionLostBar } from "../states/v5-connection-lost"
 import { v5RunBlock } from "../states/v5-run-preflight"
+import type { ChatRunPreflight } from "../../run-preflight"
 
 describe("v5 run states", () => {
   it("labels a stopped reply", () => {
@@ -51,7 +52,7 @@ describe("v5 run states", () => {
   })
 
   it("reads the preflight in the order a person fixes it", () => {
-    const base = { scope: "configured_chat_agent", agent_id: "a", model: "m", payer: { state: "ready", category: "", label: "" }, budgets: [], gate: { configured_mode: "", predicted_mode: "", rule_matches: false, blocking: false, reason: "" }, estimate_usd: null, estimate_state: "unknown", constraints: [] } as const
+    const base = { scope: "configured_chat_agent", agent_id: "a", model: "m", payer: { state: "ready", category: "", label: "" }, budgets: [], gate: { configured_mode: "", predicted_mode: "", rule_matches: false, blocking: false, reason: "" }, estimate_usd: null, estimate_state: "unknown", constraints: [] } satisfies ChatRunPreflight as ChatRunPreflight
     expect(v5RunBlock(undefined)).toBeNull()
     expect(v5RunBlock({ ...base, budgets: [] })).toBeNull()
     expect(v5RunBlock({ ...base, payer: { ...base.payer, state: "missing" }, gate: { ...base.gate, blocking: true } })).toBe("missing_credential")
