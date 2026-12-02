@@ -37,7 +37,10 @@ import {
 import { MessageAnchorRelease } from "./message-anchor-release"
 import { renderAskTemplate } from "@/lib/ask-template"
 import { playSoundOnce } from "@/lib/notification-sound-coordinator"
-import { useChat, type ChatTurn, type HistoryPart } from "@/hooks/use-chat"
+import { useChat, type ChatTurn } from "@/hooks/use-chat"
+import { loadChatHistory, type ChatHistoryResult } from "@/hooks/use-chat-history"
+import { HistoryLoadError } from "./v5/states/history-load-error"
+import { ConversationUnavailable } from "./v5/states/conversation-unavailable"
 import { resendableNotRun, staleSheetOfNotRun } from "@/lib/chat-not-run"
 import { checkpointSchema } from "@/lib/chat-event-contract"
 import { useSession } from "@/hooks/use-auth"
@@ -241,6 +244,15 @@ interface ChatPanelProps {
   historyLoadError?: ReactNode
   /** v5: F0's conversation-unavailable state; replaces the built-in notice. */
   conversationUnavailableState?: ReactNode
+  /**
+   * Chat recovery screens (PRD 6.0 O1): a failed history read shows
+   * "Couldn't load this conversation" and a 404 "This conversation isn't
+   * available" instead of the empty-chat screen. Off keeps the old screens;
+   * the v5 design turns it on.
+   */
+  recoveryStates?: boolean
+  /** "Back to chats" on the unavailable screen (recoveryStates only). */
+  onBackToChats?: () => void
 }
 
 /** How the chat palette's key is written for a human. The binding itself is
@@ -255,6 +267,13 @@ const CHAT_PALETTE_SHORTCUT = "⌘/"
 const EMPTY_STATE_CHIP_LIMIT = 6
 const NO_PROJECT_INPUTS: string[] = []
 
+type HistoryProblem = { sessionId: string; result: Extract<ChatHistoryResult, { kind: "error" | "not_found" }> }
+/** The same problem again keeps the state object, so a re-run read cannot loop renders. */
+function sameHistoryProblem(prev: HistoryProblem | null, sessionId: string, result: HistoryProblem["result"]): boolean {
+  if (!prev || prev.sessionId !== sessionId || prev.result.kind !== result.kind) return false
+  return prev.result.kind === "not_found" || (result.kind === "error" && prev.result.requestId === result.requestId)
+}
+
 /** Chat panel with split view: conversation on the left, tabbed panel on the right. */
 export function ChatPanel(props: ChatPanelProps) {
   const parent = useContext(QueryClientContext)
@@ -264,7 +283,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, partialSaved = false, onOpenAttachment, modelRetry, credentialWillAnswerAfter = false, historyLoadError, conversationUnavailableState }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, partialSaved = false, onOpenAttachment, modelRetry, credentialWillAnswerAfter = false, historyLoadError, conversationUnavailableState, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -353,6 +372,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // or streamed AFTER the swap still animate.
   const [animateAfter, setAnimateAfter] = useState(() => Date.now())
   const [historyLoading, setHistoryLoading] = useState(true)
+  // The last history read that did not produce messages, keyed by session
+  // (chat recovery O1). Shown only when nothing is on screen.
+  const [historyProblem, setHistoryProblem] = useState<HistoryProblem | null>(null)
   const sessionLoadedFor = useRef<string | null>(null)
 
   useEffect(() => {
@@ -685,83 +707,55 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (!sessionSegment) return
     let cancelled = false
 
-    type HistoryMessage = {
-      id: string
-      author_user_id?: string
-      role: string
-      content: string
-      parts?: HistoryPart[]
-      checkpoint?: unknown
-      run_id?: string
-      ts: string
-      native_craft_instruction?: boolean
-      // The server has always returned this and this type has never named it,
-      // so every reload dropped it here — the last hop of a chain that is
-      // otherwise complete. An ask-form submission carries its envelope
-      // (which form, which version, which answers, which file answered which
-      // field) in message metadata; the renderer reads it through
-      // askProvenanceForTurn. Without this field the reader was looking for
-      // something no code path could ever hand it.
-      metadata?: Record<string, unknown>
-    }
-
-    // Fetch history with a couple of retries on transient failures. The old
-    // code called loadHistory([]) on ANY error, which blanked a conversation
-    // that actually had messages whenever a single fetch hiccupped. We now
-    // retry with backoff and, if it still fails, LEAVE the existing turns in
-    // place rather than wiping them — a network blip must never look like an
-    // empty chat. A genuine 404 (brand-new session) is not an error.
+    // Fetch history with a couple of retries on transient failures. A failed
+    // read LEAVES the existing turns in place rather than wiping them: a
+    // network blip or a server read error must never look like an empty chat
+    // (the server answers a coded 5xx, never 200 []).
     //
-    // A 404 and a 200 carrying an empty list are the SAME answer here — "no
-    // history" — and this panel deliberately draws no other conclusion from
-    // either. The server now returns 404 for an uncreated chat, indistinguishable
-    // from a denied chat; either response must leave the draft unconfirmed.
-    // Previously, "not a 404" was read as proof that a row existed;
-    // reading it as existence is what skipped the create and lost the
-    // conversation. Only messages that actually came back are proof, and that
-    // is recorded below.
-    const fetchOnce = async (): Promise<{ messages: HistoryMessage[]; incompleteAudit?: boolean } | "retry" | "denied"> => {
-      try {
-        const sourceWasConfirmed = confirmedRowsRef.current.has(chatReadScope)
-        const r = await apiFetch(`/api/v1/chats/${sessionSegment}/messages?workspace_id=${encodeURIComponent(workspaceId)}`)
-        if (r.status === 401 || r.status === 403) return "denied"
-        if (r.status === 404) return sourceWasConfirmed ? "denied" : { messages: [] }
-        if (!r.ok) return "retry"
-        const data = await r.json()
-        return { messages: (data?.messages ?? []) as HistoryMessage[], incompleteAudit: r.headers?.get("X-Crewship-Chat-Audit-Incomplete") === "true" }
-      } catch {
-        return "retry"
-      }
-    }
-
+    // A 404 and a 200 carrying an empty list both settle as "no history" here,
+    // and this panel draws no other conclusion from either. The server returns
+    // 404 for an uncreated chat, indistinguishable from a denied chat; either
+    // response must leave the draft unconfirmed. Only messages that actually
+    // came back prove a row exists, and that is recorded below.
+    // (hooks/use-chat-history.ts)
     const run = async () => {
-      let result: { messages: HistoryMessage[]; incompleteAudit?: boolean } | "retry" | "denied" = "retry"
-      for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
-        if (attempt > 0) await new Promise((res) => setTimeout(res, 300 * attempt))
-        result = await fetchOnce()
-        if (result !== "retry") break
-      }
-      if (cancelled) return
+      const result = await loadChatHistory({
+        sessionSegment,
+        workspaceId,
+        sourceWasConfirmed: () => confirmedRowsRef.current.has(chatReadScope),
+        isCancelled: () => cancelled,
+      })
+      if (!result || cancelled) return
 
-      if (result === "denied") {
+      if (result.kind === "denied") {
         markHistoryDenied()
         setHistoryLoading(false)
         historySignatureRef.current = "denied"
         return
       }
 
-      if (result === "retry") {
+      if (result.kind === "error") {
         // All attempts failed — do NOT wipe existing turns; only stop the
         // loading spinner. Still mark history "settled" so the streaming gate
         // opens: otherwise a transient history 5xx would freeze the live stream
         // (every seq'd event would buffer unseen behind the closed gate).
         markHistoryUnavailable()
+        setHistoryProblem((prev) => sameHistoryProblem(prev, sessionId, result) ? prev : { sessionId, result })
         setHistoryLoading(false)
         // Unknown: any list the poll reads differs, so it retries the load.
         historySignatureRef.current = "unavailable"
         return
       }
 
+      if (result.kind === "not_found") {
+        setHistoryProblem((prev) => sameHistoryProblem(prev, sessionId, result) ? prev : { sessionId, result })
+        historySignatureRef.current = messagesSignature([])
+        loadHistory([])
+        setHistoryLoading(false)
+        return
+      }
+
+      setHistoryProblem(null)
       const { messages, incompleteAudit } = result
       setIncompleteAuditScope(incompleteAudit ? chatReadScope : undefined)
       historySignatureRef.current = messagesSignature(messages)
@@ -782,7 +776,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         runId: m.run_id,
         timestamp: new Date(m.ts),
         metadata: historyMetadata(m),
-      })))
+      })), { revision: result.revision, runState: result.runState })
       setHistoryLoading(false)
     }
 
@@ -1792,7 +1786,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           <p role="status" className="border-b px-4 py-2 text-sm text-muted-foreground">A run in this conversation has an incomplete record.</p>
         )}
         {turns.length === 0 && !historyLoading && (
-          agentMeta && canChat ? (
+          recoveryStates && !isDraft && historyProblem?.sessionId === sessionId && historyProblem.result.kind === "error" ? (
+            <HistoryLoadError onRetry={() => { setHistoryLoading(true); requestHistoryReload() }} requestId={historyProblem.result.requestId} at={historyProblem.result.at} />
+          ) : recoveryStates && !isDraft && historyProblem?.sessionId === sessionId && historyProblem.result.kind === "not_found" ? (
+            <ConversationUnavailable onBack={onBackToChats} />
+          ) : agentMeta && canChat ? (
             // The agent card and "what this agent can do" — who you are
             // about to talk to, from the roster row and its skills. A routine
             // step or an issue chat gets one line: it is a transcript, and

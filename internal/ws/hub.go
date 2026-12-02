@@ -159,6 +159,9 @@ type Hub struct {
 	// Stop still cancels via cancelFns. Guarded by baseCtxMu.
 	baseCtx   context.Context
 	baseCtxMu sync.RWMutex
+	// runState answers every authorized resume with the chat's run state
+	// (run_state.go). Guarded by baseCtxMu.
+	runState RunStateProvider
 
 	// Counts events dropped because a client's send buffer was full. The
 	// channel-level dispatch (Broadcast, BroadcastExcept) uses a non-blocking

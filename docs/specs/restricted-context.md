@@ -153,7 +153,23 @@ Request: JSON `content` (nonempty, maximum 32768 UTF-8 bytes), optional `project
 
 Response: 200 text/event-stream with `data:` JSON `{"type":"text","text":"…"}` frames followed by `{"type":"done","text":""}`. The stream closes on later failure; missing done must be treated as incomplete.
 
-Statuses: 400 invalid input, 401 unauthenticated, 403 denied before delivery, 503 missing runtime. Each delivered frame rechecks live authority.
+Statuses: 400 invalid input, 401 unauthenticated, 403 denied before delivery, 409 the caller already has a run in progress in this chat (`code` `run_in_progress`), 503 missing runtime. Each delivered frame rechecks live authority.
+
+The run outlives the request that streams it. Closing the stream (switching conversation, navigating away, reloading) stops delivery, not the run: the reply is saved and `GET /chats/{id}/messages` returns it with `run_state`. A credential revoked while the stream is attached, or a failed live authority check, still ends the run. Only `restricted-run/stop` stops it on purpose.
+
+## POST
+
+```http
+POST /api/v1/chats/{chatId}/restricted-run/stop
+```
+
+Authentication: The person who started the run; it stops only the caller's own run in this chat.
+
+Request: No body.
+
+Response: 204 once the caller's in-flight run has ended. The saved history then reports `run_state.status` `stopped`.
+
+Statuses: 401 unauthenticated, 404 no run of the caller in progress in this chat.
 
 ## POST
 

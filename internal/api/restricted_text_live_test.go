@@ -389,10 +389,30 @@ func TestLiveRestrictedTextRouterProductionWorker(t *testing.T) {
 	}
 	cancelRequest()
 	_ = cancelResp.Body.Close()
+	// Leaving the conversation no longer stops the run (chat recovery, PRD
+	// 6.0 O4): only the explicit Stop does.
+	select {
+	case <-clientCancelled:
+		t.Fatal("closing the viewer's request stopped the production provider stream")
+	case <-time.After(time.Second):
+	}
+	stopReq, err := http.NewRequestWithContext(testCtx, http.MethodPost, server.URL+"/api/v1/chats/text-h2-chat/restricted-run/stop?workspace_id="+workspace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopReq.Header.Set("Authorization", "Bearer "+tokens["text-h2"])
+	stopResp, err := client.Do(stopReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stopResp.Body.Close()
+	if stopResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("explicit stop status = %d, want 204", stopResp.StatusCode)
+	}
 	select {
 	case <-clientCancelled:
 	case <-time.After(5 * time.Second):
-		t.Fatal("client cancellation did not stop the production provider stream")
+		t.Fatal("explicit stop did not stop the production provider stream")
 	}
 
 	// A fresh run-only ordinary CLI context reaches the same production worker,

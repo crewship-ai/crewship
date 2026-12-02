@@ -77081,6 +77081,79 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/chats/{chatId}/restricted-run/stop": {
+      "post": {
+        "description": "Stop chat restricted run (POST /api/v1/chats/{chatId}/restricted-run/stop).",
+        "operationId": "post_api_v1_chats_chatId_restricted-run_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Stop chat restricted run",
+        "tags": [
+          "chats"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/chats/{chatId}/run-preflight": {
       "get": {
         "description": "Get chat run preflight (GET /api/v1/chats/{chatId}/run-preflight).",

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/logcollector"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -309,14 +310,40 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The API proxy applies the chat audience before this IPC read.
-	messages, err := s.convStore.ReadTranscript(r.Context(), id)
+	messages, revision, err := s.convStore.ReadTranscriptRevision(r.Context(), id)
 	if err != nil {
-		writeEmptyOK(w, s.logger, "read chat messages failed", err,
-			map[string]interface{}{"chat_id": id, "messages": []interface{}{}},
-			"chat_id", id)
+		// A failed read is not an empty conversation (PRD 6.0 O1): answering
+		// 200 with [] made the chat look brand new and the client replaced the
+		// transcript it was showing. A chat whose transcript file does not
+		// exist yet is still a legitimate empty list (no error from the store).
+		requestID := newRequestID()
+		s.logger.Error("read chat messages failed", "chat_id", id, "request_id", requestID, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"error":      "Couldn't load this conversation",
+			"code":       HistoryUnavailableCode,
+			"request_id": requestID,
+		})
 		return
 	}
 
+	tailStart := len(messages) - runStateTailMessages
+	if tailStart < 0 {
+		tailStart = 0
+	}
+	runState := s.deriveChatRunState(r.Context(), id, s.wsHub.SessionRunActive(id), messages[tailStart:], revision)
 	messages = s.projectResolvedNotRun(r.Context(), id, messages)
-	writeJSON(w, http.StatusOK, map[string]interface{}{"chat_id": id, "messages": messages})
+	if messages == nil {
+		messages = []conversation.Message{}
+	}
+	lastMessageID := ""
+	if n := len(messages); n > 0 {
+		lastMessageID = messages[n-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"chat_id":         id,
+		"messages":        messages,
+		"revision":        revision,
+		"last_message_id": lastMessageID,
+		"run_state":       runState,
+	})
 }
