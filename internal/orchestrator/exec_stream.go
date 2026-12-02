@@ -117,6 +117,10 @@ type streamJSONMessage struct {
 	RetryDelayMs float64 `json:"retry_delay_ms,omitempty"`
 	ErrorStatus  int     `json:"error_status,omitempty"`
 	ErrorMessage string  `json:"error,omitempty"`
+	// no_response {waited_ms, retry_wait_ms} (Claude Code 2.1.261+) marks a
+	// retry where no HTTP response arrived at all. Raw so a shape change
+	// cannot fail the line; model_retry.go reads what it needs.
+	NoResponse json.RawMessage `json:"no_response,omitempty"`
 	// For stream_event type (--include-partial-messages)
 	Event *streamEvent `json:"event,omitempty"`
 	// Present on every line emitted by a nested subagent (Task tool): the

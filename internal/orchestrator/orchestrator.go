@@ -133,9 +133,16 @@ type AgentRunRequest struct {
 	LLMProvider  string
 	SystemPrompt string
 	UserMessage  string
-	ToolProfile  string // MINIMAL, CODING, FULL
-	Credentials  []Credential
-	TimeoutSecs  int
+	// Attachments are the files the person attached to THIS turn, verified
+	// against the chat's stored attachment rows by the caller. Their paths
+	// are already named in UserMessage (lib/attachment-message.ts); adapters
+	// whose CLI takes files natively also pass them as arguments (B8): Codex
+	// `--image` for images, OpenCode `--file` within its size limit. Claude
+	// Code keeps reading them through its Read tool.
+	Attachments []RunAttachment
+	ToolProfile string // MINIMAL, CODING, FULL
+	Credentials []Credential
+	TimeoutSecs int
 	// MaxTurns caps the adapter-side agent loop (via an adapter-specific
 	// turn-cap flag) as defense-in-depth against a runaway that burns budget
 	// re-sending context every turn. 0 means "use DefaultMaxTurns". Routine /
