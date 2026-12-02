@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/inbox"
 )
@@ -38,7 +39,7 @@ func (h *QueryHandler) askFollowupAuthor(ctx context.Context, chatID, answerer, 
 // AskFollowuper turns an answered ask_person question into the agent's next
 // turn exactly once. The chat bridge implements it (chatbridge.AskAnswered).
 type AskFollowuper interface {
-	AskAnswered(ctx context.Context, chatID, escalationID, userID, question, answer string) error
+	AskAnswered(ctx context.Context, chatID, escalationID, userID, question, answer string, credential *auth.OriginalCredential) error
 }
 
 // SetAskFollowup wires the bridge. Without it an answer is only stored, as
@@ -79,7 +80,9 @@ func (h *QueryHandler) afterAskPersonAnswered(ctx context.Context, workspaceID, 
 		h.logger.Warn("ask_person answer not handed to the chat: neither the answerer nor the chat's owner may post there", "escalation_id", escalationID, "chat_id", s.Chat)
 		return
 	}
-	if err := (*f).AskAnswered(context.WithoutCancel(ctx), s.Chat, s.ID, author, question, answer); err != nil {
+	// The answerer's original credential: it fences the follow-up only when
+	// the answerer is also its author.
+	if err := (*f).AskAnswered(context.WithoutCancel(ctx), s.Chat, s.ID, author, question, answer, auth.OriginalCredentialFromContext(ctx)); err != nil {
 		h.logger.Warn("ask_person answer not handed to the chat", "escalation_id", escalationID, "chat_id", s.Chat, "error", err)
 	}
 }

@@ -3,13 +3,15 @@ package api
 import (
 	"context"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/auth"
 )
 
 type recordedAsk struct{ chat, escalation, user, question, answer string }
 
 type fakeAskFollowuper struct{ calls []recordedAsk }
 
-func (f *fakeAskFollowuper) AskAnswered(_ context.Context, chatID, escalationID, userID, question, answer string) error {
+func (f *fakeAskFollowuper) AskAnswered(_ context.Context, chatID, escalationID, userID, question, answer string, _ *auth.OriginalCredential) error {
 	f.calls = append(f.calls, recordedAsk{chatID, escalationID, userID, question, answer})
 	return nil
 }

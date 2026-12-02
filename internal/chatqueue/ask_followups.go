@@ -24,6 +24,9 @@ type AskFollowup struct {
 	Content      string
 	State        string
 	CreatedAt    time.Time
+	// Authority: the answerer's chat authority receipt (JSON) captured when
+	// the question was answered; the queued turn resumes on it.
+	Authority string
 }
 
 // AddAskFollowup records the follow-up of one answered question. added is
@@ -33,9 +36,9 @@ func (s *Store) AddAskFollowup(ctx context.Context, f AskFollowup) (added bool, 
 		return false, ErrInvalid
 	}
 	now := formatTime(s.now())
-	res, err := s.db.ExecContext(ctx, `INSERT INTO chat_ask_followups (escalation_id, chat_id, user_id, content, state, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(escalation_id) DO NOTHING`,
-		f.EscalationID, f.ChatID, f.UserID, f.Content, now, now)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO chat_ask_followups (escalation_id, chat_id, user_id, content, state, created_at, updated_at, authority)
+		VALUES (?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(escalation_id) DO NOTHING`,
+		f.EscalationID, f.ChatID, f.UserID, f.Content, now, now, f.Authority)
 	if err != nil {
 		return false, fmt.Errorf("add ask follow-up: %w", err)
 	}
@@ -61,7 +64,7 @@ func (s *Store) DueAskFollowups(ctx context.Context, cutoff time.Time, limit int
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT escalation_id, chat_id, user_id, content, state, created_at FROM chat_ask_followups
+	rows, err := s.db.QueryContext(ctx, `SELECT escalation_id, chat_id, user_id, content, state, created_at, authority FROM chat_ask_followups
 		WHERE state = 'pending' AND created_at <= ? AND next_attempt_at <= ? ORDER BY next_attempt_at, created_at, escalation_id LIMIT ?`,
 		formatTime(cutoff), formatTime(s.now()), limit)
 	if err != nil {
@@ -72,7 +75,7 @@ func (s *Store) DueAskFollowups(ctx context.Context, cutoff time.Time, limit int
 	for rows.Next() {
 		var f AskFollowup
 		var created string
-		if err := rows.Scan(&f.EscalationID, &f.ChatID, &f.UserID, &f.Content, &f.State, &created); err != nil {
+		if err := rows.Scan(&f.EscalationID, &f.ChatID, &f.UserID, &f.Content, &f.State, &created, &f.Authority); err != nil {
 			return nil, fmt.Errorf("list ask follow-ups: %w", err)
 		}
 		f.CreatedAt = parseTime(created)
@@ -129,7 +132,7 @@ func (s *Store) QueueAskFollowup(ctx context.Context, f AskFollowup) (item Item,
 	if dup > 0 {
 		return Item{}, true, tx.Commit()
 	}
-	id, err := insertQueued(ctx, tx, now, f.ChatID, f.UserID, f.Content, "[]", 0)
+	id, err := insertQueued(ctx, tx, now, f.ChatID, f.UserID, f.Content, "[]", 0, f.Authority)
 	if err != nil {
 		return Item{}, false, err
 	}

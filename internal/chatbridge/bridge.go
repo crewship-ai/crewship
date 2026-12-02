@@ -333,6 +333,8 @@ type Bridge struct {
 	queue            *chatqueue.Store
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
+	keyRetryMu       sync.Mutex
+	keyRetries       map[string]int
 	stagedUploads    StagedUploadDeliverer
 	credentialWake   chan struct{}
 }
@@ -572,10 +574,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if err != nil {
 		b.logger.Debug("ResolveChat failed", "error", err)
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to resolve chat"})
+		if msgOpt.HumanAuthority != nil && authorityRefusal(err) {
+			return fmt.Errorf("resolve chat: %w: %v", ErrHumanAuthorityRefused, err)
+		}
 		return fmt.Errorf("resolve chat: %w", err)
 	}
 	if msgOpt.HumanAuthority != nil && (info.HumanAuthority == nil || *msgOpt.HumanAuthority != *info.HumanAuthority) {
-		return fmt.Errorf("resolve chat: queued human authority changed")
+		return fmt.Errorf("resolve chat: queued human authority changed: %w", ErrHumanAuthorityRefused)
 	}
 	msgOpt.HumanAuthority = info.HumanAuthority
 	// "Answer again" / edit of the last message (chat v5, B1): validated now,

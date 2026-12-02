@@ -103,6 +103,12 @@ What happens:
   - `queued`: will start automatically;
   - `paused`: waits for "Send now" or Remove;
   - `starting`: being handed to the run. It cannot be removed and leaves the queue once saved.
+- A paused item may carry `not_run_reason`, which says why it did not start on its own:
+  - `authority_revoked`: the author's sign-in, token or access changed after queueing;
+  - `authority_required`: the item was queued without the author's authority;
+  - `author_busy`: the author's own run did not release in time.
+  "Send now" by the author retries it with their current authority and clears the reason.
+- A queued item, a credential wait and an `ask_person` follow-up run on the authority the author had when they sent the message (or answered the question). If the author's sign-in or access is revoked before then, the item is not run: a queue item pauses with `not_run_reason`, and a credential wait ends with a system note (`credential_wait_refused`).
 - `paused` is true when any item is paused.
 - `user_id` is the author. Show Remove and Send now only to the author; the server enforces this.
 

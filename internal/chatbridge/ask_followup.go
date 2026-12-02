@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 )
 
@@ -38,11 +39,18 @@ func AskAnswerMessage(question, answer string) string {
 
 // AskAnswered records the follow-up of a resolved ask_person question and
 // schedules its delivery. Calling it again for the same question is a no-op.
-func (b *Bridge) AskAnswered(ctx context.Context, chatID, escalationID, userID, question, answer string) error {
+//
+// credential is the original credential the answer request was
+// authenticated with. When it is the author's, the follow-up resumes fenced on
+// it; otherwise (an answer posted for the chat's owner) the receipt is the
+// author's authority as resolved now. A follow-up without any receipt is
+// queued but waits for the author's "Send now".
+func (b *Bridge) AskAnswered(ctx context.Context, chatID, escalationID, userID, question, answer string, credential *auth.OriginalCredential) error {
 	if b.queue == nil || strings.TrimSpace(answer) == "" {
 		return nil
 	}
-	added, err := b.queue.AddAskFollowup(ctx, chatqueue.AskFollowup{EscalationID: escalationID, ChatID: chatID, UserID: userID, Content: AskAnswerMessage(question, answer)})
+	authority := encodeAuthority(b.currentAuthority(ctx, userID, chatID, credential))
+	added, err := b.queue.AddAskFollowup(ctx, chatqueue.AskFollowup{EscalationID: escalationID, ChatID: chatID, UserID: userID, Content: AskAnswerMessage(question, answer), Authority: authority})
 	if err != nil || !added {
 		return err
 	}
