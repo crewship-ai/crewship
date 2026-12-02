@@ -458,6 +458,10 @@ type sendMessagePayload struct {
 	// frame, instead of refusing it. Clients that omit it keep today's
 	// behaviour.
 	QueueIfBusy bool `json:"queue_if_busy,omitempty"`
+	// Chat v5 opt-ins (see ChatMessageOption). Omitted = today's behaviour.
+	DeferOnMissingCredential bool `json:"defer_on_missing_credential,omitempty"`
+	NativeAttachments        bool `json:"native_attachments,omitempty"`
+	StreamReasoning          bool `json:"stream_reasoning,omitempty"`
 }
 
 // maxAllowedTurns is the hard ceiling on a client-supplied turn cap. The whole
@@ -881,10 +885,13 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			payload.Content,
 			streamFn,
 			ChatMessageOption{
-				OriginalCredential: originalCredential,
-				MaxTurns:           clampMaxTurns(payload.MaxTurns),
-				Metadata:           payload.Metadata,
-				QueueIfBusy:        payload.QueueIfBusy,
+				OriginalCredential:       originalCredential,
+				MaxTurns:                 clampMaxTurns(payload.MaxTurns),
+				Metadata:                 payload.Metadata,
+				QueueIfBusy:              payload.QueueIfBusy,
+				DeferOnMissingCredential: payload.DeferOnMissingCredential,
+				NativeAttachments:        payload.NativeAttachments,
+				StreamReasoning:          payload.StreamReasoning,
 			},
 		)
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)

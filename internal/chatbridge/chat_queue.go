@@ -317,7 +317,9 @@ func (b *Bridge) drainQueue(chatID string) {
 // when the send did not save it.
 func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	b.broadcastQueue(item.ChatID)
-	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, ws.ChatMessageOption{MaxTurns: item.MaxTurns, QueuedItemID: item.ID})
+	opt := v5ServerRunOptions()
+	opt.MaxTurns, opt.QueuedItemID = item.MaxTurns, item.ID
+	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
 	if _, getErr := b.queue.Get(ctx, item.ChatID, item.ID); errors.Is(getErr, chatqueue.ErrNotFound) {
@@ -349,6 +351,14 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		go b.drainQueue(item.ChatID)
 	}
 	b.broadcastQueue(item.ChatID)
+}
+
+// v5ServerRunOptions are the opt-ins of a run the server starts for a queued
+// message or a credential wait. Both exist only because a Chat v5 client
+// opted in (queue_if_busy, defer_on_missing_credential), and that client
+// sends every v5 opt-in.
+func v5ServerRunOptions() ws.ChatMessageOption {
+	return ws.ChatMessageOption{DeferOnMissingCredential: true, NativeAttachments: true, StreamReasoning: true}
 }
 
 type nopSessionRun struct{}
@@ -493,6 +503,9 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 			case <-b.credentialWake:
 			}
 			b.SweepCredentialWaits(ctx)
+			// Answered ask_person questions whose delivery timer was lost
+			// (a restart) or whose queue was full.
+			b.SweepAskFollowups(ctx)
 		}
 	}()
 }
@@ -537,7 +550,9 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 
 // runCredentialWait replays the saved message through "Send again".
 func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
-	err := b.runServerTurn(w.UserID, w.ChatID, "", ws.ChatMessageOption{Metadata: map[string]any{ResendOfMetadataKey: w.MessageID}})
+	opt := v5ServerRunOptions()
+	opt.Metadata = map[string]any{ResendOfMetadataKey: w.MessageID}
+	err := b.runServerTurn(w.UserID, w.ChatID, "", opt)
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
 	var notRun *ws.MessageNotRun

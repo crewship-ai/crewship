@@ -168,4 +168,29 @@ describe("<ChatClient> under Chat v5", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reload list" }))
     await waitFor(() => expect(screen.getByTestId("v5-list").getAttribute("data-states")).toBe("{}"))
   })
+
+  it("/chat/<slug>?new=1 preselects the agent in the path", async () => {
+    setUrl("/chat/morgan", "?new=1")
+    render(<ChatClient />)
+    await waitFor(() => expect(screen.getByTestId("new-chat-page").getAttribute("data-agent")).toBe("morgan"))
+    expect(page.props!.agents).toEqual(expect.arrayContaining([expect.objectContaining({ slug: "morgan" })]))
+    expect(screen.queryByTestId("chat-panel")).toBeNull()
+  })
+
+  it("does not open the page before the roster is loaded", async () => {
+    let release!: () => void
+    apiFetchMock.mockImplementation((url: string) => {
+      const u = String(url)
+      if (/\/api\/v1\/agents\?/.test(u)) return new Promise((r) => { release = () => r({ ok: true, status: 200, headers: new Headers(), json: () => Promise.resolve([riley, morgan]) } as Response) })
+      const m = /\/api\/v1\/agents\/([^/]+)\/chats/.exec(u)
+      return ok(m ? threads[m[1]] ?? [] : {})
+    })
+    setUrl("/chat", "?new=1&agent=morgan")
+    render(<ChatClient />)
+    await act(async () => {})
+    expect(screen.queryByTestId("new-chat-page")).toBeNull()
+    await act(async () => { release() })
+    await waitFor(() => expect(screen.getByTestId("new-chat-page").getAttribute("data-agent")).toBe("morgan"))
+    expect((page.props!.agents as unknown[]).length).toBe(2)
+  })
 })

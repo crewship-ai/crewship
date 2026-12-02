@@ -3,8 +3,24 @@
 Scope: B3 `model_retry`, B4 message queue, B8 native attachments, B9 credential wait.
 Typed client: `lib/chat-v5-api.ts` (section BACKEND-2). Hook: `useChat().queue`, `useChat().sendOrQueue`, `useChatQueue` in `hooks/use-chat.ts`.
 
-All new frames travel over the existing chat WebSocket. No REST endpoint was added.
-Old clients never send the new flags or verbs, so with the v5 flag off the product behaves as before.
+All new frames travel over the existing chat WebSocket. No REST endpoint was added; K3 reuses the routine trust endpoint.
+Public reference: `docs/api-reference/websocket.mdx` (send_message opt-ins, queue verbs, resume/run_state, model_retry, chat queue).
+
+## Per-send opt-ins (flag-off parity)
+
+Every server behaviour below that would change an old client's experience is gated per `send_message` by a client opt-in.
+`chatV5SendOptIns()` adds them when Chat v5 is on in this browser; `queuedSendFrame` always adds them.
+
+| field | gates |
+|---|---|
+| `queue_if_busy` | B4 queueing instead of the busy refusal |
+| `defer_on_missing_credential` | B9 wait instead of starting a run that fails |
+| `native_attachments` | B8 `--image` / `--file` |
+| `stream_reasoning` | OpenCode `--thinking` |
+
+Without them a send behaves exactly as before. The v5 new-chat route (`POST /agents/{id}/chats/start`) sets all of them, and so do runs the server starts for a queued message, a credential wait or an ask_person answer, since those exist only because a v5 client opted in.
+
+**Restricted chat:** no socket, so no queue and no WS verbs. `sendOrQueue` during a reply shows "The agent is still answering your previous message. Try again when it finishes." (`RESTRICTED_STILL_ANSWERING`), the same text the restricted-run 409 (`run_in_progress`) produces.
 
 ## B3 · `model_retry` (server → session channel)
 
@@ -118,16 +134,16 @@ The verbs need the same access as subscribing to `session:<chatId>`. Without it 
 
 ## B8 · native attachments
 
-There is no new wire shape. When a turn's text ends with the attachment block from `lib/attachment-message.ts`, and each path matches a stored upload of this chat (`attachments` table, state `stored`), the adapter also gets the file natively:
+With `native_attachments: true` on the send: when a turn's text ends with the attachment block from `lib/attachment-message.ts`, and each path matches a stored upload of this chat (`attachments` table, state `stored`), the adapter also gets the file natively:
 - **Codex:** `--image /output/<agent>/<path>` for png, jpeg, gif and webp, up to 20 images.
-- **OpenCode:** `--file /output/<agent>/<path>` for files of 10 MiB or less, up to 100. OpenCode also always gets `--thinking`, so its reasoning streams.
+- **OpenCode:** `--file /output/<agent>/<path>` for files of 10 MiB or less, up to 100. OpenCode gets `--thinking` when the send carries `stream_reasoning: true`.
 - **Claude:** no change. It still reads the paths with its Read tool.
 
 The paths stay in the message text either way.
 
 ## B9 · message waiting for a model credential
 
-This applies only with the queue enabled, in a private chat, when `orchestrator.ModelCredentialReadiness` (the check behind the model-credential readiness report) says `missing` for the agent's adapter, provider and model.
+This applies only when the send carries `defer_on_missing_credential: true`, in a private chat, when `orchestrator.ModelCredentialReadiness` (the check behind the model-credential readiness report) says `missing` for the agent's adapter, provider and model.
 
 When it applies:
 - The message is saved and marked not run, with code `model_credential_missing`.
@@ -160,3 +176,33 @@ When the message runs:
   - **Agent busy:** it is retried on a later sweep.
   - **It ran,** whether it was answered or failed: the wait is removed.
   - **It can no longer run** (already answered, or the person lost access): the wait is removed.
+
+## B6 follow-up · ask_person answer starts the next turn
+
+There is no new wire shape.
+
+1. `ResolveEscalation` answers both the chat card and the Inbox. After it commits an `approve` answer to an escalation whose metadata is a valid `ask_person` question tied to a chat, it calls `bridge.AskAnswered`.
+2. The bridge records one row per question in `chat_ask_followups`. A repeated or replayed answer adds nothing.
+3. For 5 s the chat card may send `<question> — <answer>` itself. A saved user message with exactly that text marks the row `delivered`.
+4. Otherwise the server claims the row and puts the text in the chat's queue as the person who answered. It starts at once when the chat is idle, or after the current run.
+5. Rows left `pending` (a restart, a full queue) are picked up by the 30 s sweep.
+
+The card's own send latch can stay as it is.
+
+## K3 · "Always allow in <place>"
+
+The only standing approval rule is a routine gate's trust grant (`waitpoint_trust_grants`).
+
+A pending **waitpoint** card carries the two optional fields below when all of these hold:
+- the Inbox trust offer would be eligible: no decision form, not a held action, a pinned definition, a crew that is not strict, and at least 3 prior approvals of the same gate on the same definition;
+- the viewer's role is MANAGER or above.
+
+```json
+"can_always_allow": true,
+"always_allow": {"kind":"routine_gate","scope_label":"Weekly invoices","pipeline_slug":"weekly-invoices",
+                 "step_id":"review","definition_hash":"…","prior_approvals":3}
+```
+
+Record it with `recordAlwaysAllow(workspaceId, decision.always_allow)` (`lib/chat-v5-api.ts`). That calls `POST /api/v1/workspaces/{ws}/pipelines/{slug}/trust`. A 409 means the routine changed (`changed`) or the gate is already trusted (`exists`).
+
+Run approvals (`whole_run_approval`) and escalations have no standing-allow rule and never carry the fields.

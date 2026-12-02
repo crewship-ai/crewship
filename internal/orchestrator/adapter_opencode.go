@@ -64,7 +64,9 @@ func (opencodeAdapter) BuildCommand(req AgentRunRequest) []string {
 	}
 	// Reasoning parts reach the JSON stream only with --thinking (2.x
 	// noninteractive.ts); the parser already maps them to thinking events.
-	cmd = append(cmd, "--thinking")
+	if req.StreamReasoning {
+		cmd = append(cmd, "--thinking")
+	}
 	// B8: attachments of this turn go in natively with -f/--file (images and
 	// PDFs as data-URI parts, text inline), within OpenCode's own limits.
 	for _, path := range opencodeFileArgs(req.Attachments) {

@@ -737,6 +737,9 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, http.StatusOK, map[string]any{"status": "RESOLVED", "replayed": true})
 			return
 		}
+		// Chat v5: an answered ask_person question starts the agent's next
+		// turn, whichever surface answered it.
+		h.afterAskPersonAnswered(r.Context(), workspaceID, escalationID, body.Action)
 	} else {
 		result, err := h.db.ExecContext(r.Context(), `
 		UPDATE escalations SET status = 'RESOLVED', resolution = ?, action = ?, redirect_to = ?, resolved_at = ?, resolved_by = 'user'
