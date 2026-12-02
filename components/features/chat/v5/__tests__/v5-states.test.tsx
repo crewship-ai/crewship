@@ -86,3 +86,15 @@ describe("v5 run states", () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 })
+
+describe("BACKEND-2 lines", () => {
+  it("names the runtime and says only what the runtime told", async () => {
+    const { modelRetryInfo } = await import("../states/v5-model-retry-live")
+    const { modelRetryText } = await import("../states/v5-run-states")
+    const now = new Date("2026-12-02T10:00:00Z")
+    expect(modelRetryText(modelRetryInfo({ runtime: "opencode", attempt: 3, maxAttempts: 0, reason: "retrying", status: 0, retryAt: new Date("2026-12-02T10:00:04Z") }, now)))
+      .toBe("OpenCode can’t reach the model API (retrying). Retrying in 4 s · attempt 3")
+    expect(modelRetryText(modelRetryInfo({ runtime: "codex", attempt: 0, maxAttempts: 0, reason: "reconnecting", status: 0 }, now)))
+      .toBe("Codex can’t reach the model API (reconnecting). Retrying now")
+  })
+})

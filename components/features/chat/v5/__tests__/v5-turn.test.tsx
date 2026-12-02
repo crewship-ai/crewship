@@ -71,6 +71,22 @@ describe("V5Turn", () => {
     expect(onFileClick).toHaveBeenCalledWith("reports/q3.pdf")
   })
 
+  it("follows the server's run state on the last turn: interrupted, saved, Continue only when the person may send", () => {
+    const onContinue = vi.fn()
+    const turn = t({ parts: [part({ id: "x", type: "text", content: "Half" })] })
+    const { rerender } = render(<V5Turn {...base} onContinue={onContinue} runView={{ kind: "interrupted", label: "", savedNote: "Everything above is saved.", canContinue: true }} turn={turn} />)
+    expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    expect(onContinue).toHaveBeenCalledOnce()
+    rerender(<V5Turn {...base} onContinue={onContinue} runView={{ kind: "interrupted", label: "", canContinue: false }} turn={turn} />)
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull()
+    expect(screen.queryByText("Everything above is saved.")).toBeNull()
+    rerender(<V5Turn {...base} runView={{ kind: "stopped", label: "Stopped" }} turn={turn} />)
+    expect(screen.getByTestId("v5-stopped")).toBeInTheDocument()
+    rerender(<V5Turn {...base} isLast={false} runView={{ kind: "stopped", label: "Stopped" }} turn={turn} />)
+    expect(screen.queryByTestId("v5-stopped")).toBeNull()
+  })
+
   it("puts Send again under a not-run note", () => {
     const run = vi.fn()
     render(<V5Turn {...base} sendAgain={{ run }} turn={t({ role: "system", parts: [part({ id: "s", type: "status", content: "Not run: the agent was busy." })] })} />)

@@ -11,6 +11,8 @@ export interface V5ComposerProps {
   /** "Sonnet 4.5": the model on the footer's right. */
   modelLabel?: string | null
   isStreaming: boolean
+  /** A send during the run is queued (B4), so the "not sent" note does not apply. */
+  queueing?: boolean
   /** The ChatComposer itself: multiline, Enter sends, Shift+Enter breaks, IME-safe, per-session draft, Stop while running. */
   children: React.ReactNode
   /** Above the box: the connection bar, the attachment-failed chips, a state block. */
@@ -27,12 +29,12 @@ export interface V5ComposerProps {
  * text). Before, that refusal was silent; here Enter during a run with text
  * in the box shows one sentence until the run ends.
  */
-export function V5Composer({ agentName, modelLabel, isStreaming, children, above }: V5ComposerProps) {
+export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above }: V5ComposerProps) {
   const [busyNote, setBusyNote] = useState(false)
   useEffect(() => { if (!isStreaming) setBusyNote(false) }, [isStreaming])
 
   const onKeyDownCapture = (e: React.KeyboardEvent) => {
-    if (!isStreaming || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return
+    if (!isStreaming || queueing || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return
     const target = e.target as HTMLElement
     if (target instanceof HTMLTextAreaElement && target.value.trim()) setBusyNote(true)
   }

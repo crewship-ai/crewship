@@ -1,9 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER" }))
-vi.mock("@/hooks/use-chat", () => ({ useChat: () => ({ turns: [], sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), isStreaming: false, connectionStatus: "connected" }) }))
+const chat = vi.hoisted(() => ({
+  turns: [] as unknown[], isStreaming: false, runState: null as unknown, modelRetry: null as unknown,
+  queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
+}))
+vi.mock("@/hooks/use-chat", () => ({ useChat: () => ({ sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), connectionStatus: "connected", ...chat }) }))
 vi.mock("@/hooks/use-auth", () => ({ useSession: () => ({ data: { user: { id: "h1" } } }), useSessionSafe: () => ({ data: { user: { id: "h1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "w1", loading: false, workspaces: [], role: state.role }), useCurrentWorkspaceId: () => "w1" }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: state.fetch }))
@@ -42,7 +46,9 @@ function setup(design?: "v5") {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks(); useDrawerStore.setState({ open: false, activeTab: "artifacts" }); state.payer = "ready"; state.blocking = true; state.role = "MEMBER"
+  vi.clearAllMocks(); chat.turns = []; chat.isStreaming = false; chat.runState = null; chat.modelRetry = null
+  chat.queue.state = { chatId: "chat1", items: [], paused: false, credentialWaits: [] }
+  useDrawerStore.setState({ open: false, activeTab: "artifacts" }); state.payer = "ready"; state.blocking = true; state.role = "MEMBER"
   state.fetch.mockImplementation(async (url: string) => {
     if (/\/(proposals|decisions)(\?|$)/.test(url)) return { ok: true, status: 200, json: async () => ({ contract_version: 1, reset: true, next_cursor: "", snapshot_id: "s", snapshot_complete: true, has_more: false, refs: [] }) }
     const snapshot = { scope: "configured_chat_agent", model: "m", payer: { label: "p", state: state.payer }, budgets: [], gate: { blocking: state.blocking }, constraints: [], estimate_usd: null }
@@ -96,5 +102,43 @@ describe("ChatPanel design", () => {
     expect(screen.getByTestId("panel-region")).toHaveAttribute("data-open", "true")
     expect(screen.getByRole("button", { name: "Hide side panel" })).toHaveAttribute("aria-pressed", "true")
     expect(document.getElementById("chat-right-panel")).toBeNull()
+  })
+
+  it("design=v5 reads the queue on open and shows queued messages with the author's actions", async () => {
+    chat.isStreaming = true
+    chat.queue.state = { chatId: "chat1", paused: true, credentialWaits: [], items: [
+      { id: "q1", chatId: "chat1", userId: "h1", content: "Also check Q2", attachments: [], position: 1, state: "paused", createdAt: new Date() },
+      { id: "q2", chatId: "chat1", userId: "someone-else", content: "Theirs", attachments: [], position: 2, state: "queued", createdAt: new Date() },
+    ] }
+    setup("v5")
+    await waitFor(() => expect(chat.queue.refresh).toHaveBeenCalled())
+    expect(await screen.findByTestId("v5-queue")).toHaveTextContent("Also check Q2")
+    expect(screen.getAllByRole("button", { name: /Remove queued message/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: "Send now" }))
+    expect(chat.queue.sendNow).toHaveBeenCalledWith("q1")
+    fireEvent.click(screen.getByRole("button", { name: "Remove queued message: Also check Q2" }))
+    expect(chat.queue.remove).toHaveBeenCalledWith("q1")
+  })
+
+  it("design=v5 shows the live model retry with the runtime's name", async () => {
+    chat.isStreaming = true
+    chat.modelRetry = { runtime: "claude_code", attempt: 2, maxAttempts: 5, reason: "overloaded", status: 503 }
+    setup("v5")
+    expect(await screen.findByTestId("v5-model-retry")).toHaveTextContent("Claude Code can’t reach the model API (503 · overloaded). Retrying now · attempt 2 of 5")
+  })
+
+  it("design=v5 takes Stopped and the saved partial from the server's run state", async () => {
+    chat.turns = [{ id: "u1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
+    chat.runState = { status: "interrupted", partialSaved: true }
+    setup("v5")
+    expect(await screen.findByText("This reply was interrupted before Native finished.")).toBeInTheDocument()
+    expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
+  })
+
+  it("flag off never reads the queue", async () => {
+    setup()
+    await screen.findByText(/wait for approval before they start/)
+    expect(chat.queue.refresh).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("v5-queue")).toBeNull()
   })
 })

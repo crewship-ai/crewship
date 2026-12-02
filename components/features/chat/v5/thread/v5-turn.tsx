@@ -25,6 +25,7 @@ import { V5TurnActions } from "./v5-turn-actions"
 import { V5Working } from "./v5-working"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
+import type { RunStateView } from "@/hooks/use-run-state"
 import { latestPlanPartId, renderV5Card, V5TurnCards, type V5CardContext } from "../cards"
 import { toolNameOf } from "../cards/tool-part"
 import { isArtifactToolName } from "../../artifact-context/projects/tool-result"
@@ -56,8 +57,12 @@ export interface V5TurnProps {
   onAnswerAgain?: () => void
   /** V11 Continue. */
   onContinue?: () => void
-  /** The server confirmed the partial reply was saved (O5); unlocks "Everything above is saved." */
-  partialSaved?: boolean
+  /**
+   * The chat's server-confirmed run state (useRunState, O5), given to the last
+   * turn only: Stopped, the interrupted block, Continue and "Everything above
+   * is saved." follow it.
+   */
+  runView?: RunStateView
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
   onOpenAttachment?: (path: string) => void
@@ -132,7 +137,10 @@ function ErrorLine({ part }: { part: TurnPart }) {
 }
 
 function AssistantTurn(props: V5TurnProps) {
-  const { turn, isLast, agentId, agentName, chatId, workspaceId, onCopy, onAnswerAgain, onContinue, partialSaved = false, stopping = false } = props
+  const { turn, isLast, agentId, agentName, chatId, workspaceId, onCopy, onAnswerAgain, stopping = false } = props
+  const runView = isLast ? props.runView : undefined
+  const partialSaved = runView?.kind === "interrupted" && !!runView.savedNote
+  const onContinue = runView?.kind === "interrupted" && !runView.canContinue ? undefined : props.onContinue
   const streaming = !!turn.isStreaming
   const artifactCards = useArtifactToolCardsEnabled()
   const sheetCards = useSheetCardsWorkspace() !== null
@@ -205,8 +213,8 @@ function AssistantTurn(props: V5TurnProps) {
     }
   })
 
-  const stopped = isStoppedTurn(turn)
-  const interrupted = isInterruptedTurn(turn)
+  const interrupted = isInterruptedTurn(turn) || runView?.kind === "interrupted"
+  const stopped = !interrupted && (isStoppedTurn(turn) || runView?.kind === "stopped")
   const text = replyText({ parts })
   const finished = !streaming && (text.length > 0 || stopped || interrupted || parts.some((p) => p.type === "result"))
   const working = streaming && isLast

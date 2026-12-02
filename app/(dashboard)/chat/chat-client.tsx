@@ -909,6 +909,16 @@ function ChatClientBody() {
           onMobilePanelChange={setMobilePanel}
           design={v5 ? "v5" : undefined}
           onSessionAttention={v5 ? onSessionAttention : undefined}
+          // F0 recovery screens under v5: "Couldn't load this conversation" / "This conversation isn't available".
+          recoveryStates={v5}
+          onBackToChats={v5 ? () => {
+            clearRoom?.()
+            setSessionId(null)
+            setAgentSlug(null)
+            setV5Step("list")
+            const workspaceParam = new URLSearchParams(window.location.search).get("workspace_id")
+            window.history.pushState(null, "", workspaceParam ? `/chat?${new URLSearchParams({ workspace_id: workspaceParam })}` : "/chat")
+          } : undefined}
           sessionTitle={activeThread?.title ?? null}
           onSessionRenamed={() => tree.retryThreads()}
           onNewConversation={() => startConversation(agent)}

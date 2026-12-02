@@ -57,6 +57,12 @@ interface ChatComposerProps {
    *  historical branches of ChatPanel. */
   variant: "mobile" | "desktop"
   isStreaming: boolean
+  /**
+   * Chat v5 queue (B4): while the agent answers, Enter still submits (the
+   * host's sendMessage queues it) and the button stays Stop. Off: a send
+   * during a run is refused and the text kept, as before.
+   */
+  queueWhileStreaming?: boolean
   connectionStatus: string
   /** A draft session with no row and no profile yet (#2898): its first send
    *  creates the row through ensureSession and waits for the connection, so
@@ -159,6 +165,7 @@ export function ChatComposer({
   sendRefusal = null,
   variant,
   isStreaming,
+  queueWhileStreaming = false,
   connectionStatus,
   draftSendable = false,
   stopGeneration,
@@ -392,7 +399,7 @@ export function ChatComposer({
 
   const handleSubmit = useMessageSubmit({
     sessionId,
-    isStreaming,
+    isStreaming: isStreaming && !queueWhileStreaming,
     ensureSession,
     sendMessage,
     attachments: sessionAttachments,

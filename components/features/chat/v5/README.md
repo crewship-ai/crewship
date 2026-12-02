@@ -57,6 +57,29 @@ passes it through the surface to `V5Turn`:
 - `sessionAttention` of the open chat reaches the list as `threadStates`
   (`onSessionAttention`).
 
+### F0 and BACKEND-2: wired
+
+- Recovery (F0): chat-client passes `recoveryStates` and `onBackToChats` under
+  v5; the v5 surface shows `HistoryLoadError` / `ConversationUnavailable` in
+  place of the empty session.
+- Run state (F0): `useRunState` over `useChat().runState` drives Stopped, the
+  interrupted block, Continue (only when the person may send) and "Everything
+  above is saved." on the last turn, or under the person's message when the
+  run ended before any reply. The old `partialSaved` prop is gone.
+- Queue (B4): in a trusted chat a plain send during a run goes to
+  `queue.enqueue` (ChatComposer `queueWhileStreaming`; Stop stays). Queued
+  items show above the box (`composer/v5-queue.tsx`) with Remove and, when
+  paused, Send now for their author. `queue.refresh()` runs on open and after
+  every reconnect. Restricted chats and sends carrying metadata keep the busy
+  refusal.
+- Model retry (B3): `useChat().modelRetry` (live `model_retry` event, cleared
+  by the run's next event or its end) renders `V5ModelRetryLive`, counting
+  down to the retry.
+- Credential wait (B9): "will be answered after that" only when a not-run note
+  says `waiting_for_credential` or the queue lists a credential wait for the
+  chat. The opt-in send flag (`defer_on_missing_credential`) is not in
+  BACKEND-API-2.md yet, so v5 does not send it.
+
 ### PANEL: the right panel
 
 ChatPanel computes PANEL's `V5ChatPanelRegion` (`v5/panel/`, see its README)

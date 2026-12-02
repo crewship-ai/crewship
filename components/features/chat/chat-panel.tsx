@@ -127,7 +127,10 @@ import { lookupAskProvenance } from "./asks/ask-provenance"
 import { askFormsFromColumn, type AskForm } from "./asks/types"
 import { ConversationSearch } from "./search/conversation-search"
 import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
-import { V5_PALETTE_SHORTCUTS, type ModelRetryInfo } from "./v5/v5-slots"
+import { V5_PALETTE_SHORTCUTS } from "./v5/v5-slots"
+import { V5Queue } from "./v5/composer/v5-queue"
+import { useRunState } from "@/hooks/use-run-state"
+import { MODEL_CREDENTIAL_MISSING, waitsForCredential } from "@/lib/chat-v5-api"
 import { ExportDialog } from "./export/export-dialog"
 import { ReconnectBanner } from "./messages/reconnect-banner"
 import { AgentStrip, withRunStatus, type AgentStripAgent } from "./agent-strip"
@@ -235,24 +238,15 @@ interface ChatPanelProps {
   sessionTitle?: string | null
   /** v5: the session was renamed from the header's More menu. */
   onSessionRenamed?: (sessionId: string, title: string) => void
-  /** v5: the server confirmed the interrupted reply was saved (unlocks "Everything above is saved."). */
-  partialSaved?: boolean
   /** v5: a trusted chat's attachment click. Defaults to opening the right panel on that file. */
   onOpenAttachment?: (path: string) => void
-  /** v5: the run is retrying the model API (from B3 `model_retry`). */
-  modelRetry?: ModelRetryInfo | null
-  /** v5: a kept message will be answered once the credential exists (B9). */
-  credentialWillAnswerAfter?: boolean
-  /** v5: F0's history-load error state, drawn above the first turn. */
-  historyLoadError?: ReactNode
-  /** v5: F0's conversation-unavailable state; replaces the built-in notice. */
-  conversationUnavailableState?: ReactNode
   /**
    * Chat v5: what this chat waits on from the viewer ("Asks you a question",
    * "Waiting for your approval"), from the authorized decision snapshot, so
    * the list can show it on the session's row. Called with null when nothing.
    */
   onSessionAttention?: (sessionId: string, attention: SessionAttention | null) => void
+  /**
    * Chat recovery screens (PRD 6.0 O1): a failed history read shows
    * "Couldn't load this conversation" and a 404 "This conversation isn't
    * available" instead of the empty-chat screen. Off keeps the old screens;
@@ -291,7 +285,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, partialSaved = false, onOpenAttachment, modelRetry, credentialWillAnswerAfter = false, historyLoadError, conversationUnavailableState, onSessionAttention, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -565,7 +559,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft])
 
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
-  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection } = useChat({
+  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, queue } = useChat({
     canSend: canChat,
     realtimeEnabled: sessionRealtime,
     executionProfile,
@@ -1608,6 +1602,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     previousDecisionConnection.current = connectionStatus
     if (connectionStatus === "connected" && previous !== "connected") reconcileDecisions()
   }, [connectionStatus, reconcileDecisions])
+  // Chat v5 · B4: read the queue when the chat opens and again after every reconnect.
+  const queueRefresh = queue?.refresh
+  const queueTrusted = design === "v5" && executionProfile === "trusted"
+  useEffect(() => {
+    if (queueTrusted && connectionStatus === "connected") queueRefresh?.()
+  }, [queueTrusted, connectionStatus, sessionId, queueRefresh])
   const pickerEnabled = proposals.state === "ready" && proposalRefs.length > 0
   const proposalPeople = useIssuePeople(workspaceId ?? "", pickerEnabled)
   const proposalAgents = useWorkspaceAgentDirectory(pickerEnabled ? workspaceId ?? undefined : undefined)
@@ -1918,6 +1918,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }
 
   const conversationUnavailable = refusedScopes.has(chatReadScope)
+  // Chat v5 · F0: Stopped / interrupted / Continue / saved partial from the server's run state.
+  const v5RunView = useRunState({ runState, isStreaming, agentName: chatAgent?.name || agentName, canSend: canChat })
   const unavailableNotice = conversationUnavailable ? (
     <div role="alert" className="mx-4 mb-2 rounded-md border p-3 text-sm">
       <p>This conversation isn&apos;t available to you. It may be private to someone else, or it no longer exists. Your draft is still in the box below.</p>
@@ -1968,6 +1970,27 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     ensureSessionForUpload={ensureSessionForUpload} workHeader={v5WorkHeader} workTakeover={decisionPanel ?? proposalPanel ?? issuePanel ?? undefined} /> : null
   // Chat v5 (PRD V1–V16): one surface for every width; the right panel takes
   // the place of the mobile panels. The flag-off render below is unchanged.
+  // Chat v5 · F0 recovery: the history read failed or the chat is gone (recoveryStates only).
+  const v5Recovery = design === "v5" && recoveryStates && !isDraft && turns.length === 0 && !historyLoading && historyProblem?.sessionId === sessionId
+    ? historyProblem.result.kind === "error"
+      ? <HistoryLoadError onRetry={() => { setHistoryLoading(true); requestHistoryReload() }} requestId={historyProblem.result.requestId} at={historyProblem.result.at} />
+      : <ConversationUnavailable onBack={onBackToChats} />
+    : null
+  // Chat v5 · B4 queue: a trusted chat queues a plain send while the agent answers.
+  // Restricted chats send over REST and keep the clear busy refusal (409).
+  const v5Queueing = design === "v5" && executionProfile === "trusted" && canChat
+  const v5Send = (text: string, metadata?: Record<string, unknown>): boolean | Promise<boolean> => {
+    if (v5Queueing && isStreaming && (!metadata || Object.keys(metadata).length === 0)) {
+      return !!queue?.enqueue(text)
+    }
+    return sendFromComposer(text, metadata)
+  }
+  const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName}
+    onRemove={(id) => { queue.remove(id) }} onSendNow={(id) => { queue.sendNow(id) }} /> : null
+  // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.
+  const v5LastNotRun = design === "v5" ? turns.findLast((turn) => turn.parts.some((part) => part.metadata?.not_run_reason === MODEL_CREDENTIAL_MISSING || part.metadata?.reason === MODEL_CREDENTIAL_MISSING)) : undefined
+  const v5CredentialWait = !!v5LastNotRun?.parts.some((part) => waitsForCredential(part.metadata))
+    || !!queue?.state.credentialWaits?.some((wait) => wait.chatId === sessionId)
   if (design === "v5") {
     return withProjects(
       <V5ChatPanelSurface
@@ -1999,7 +2022,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onCopy={handleCopy}
         onAnswerAgain={canChat && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
         onContinue={canChat && !isStreaming ? () => { void (async () => { if (await ensureSessionForSend() && await sendFromComposer("Continue")) setPinNonce((n) => n + 1) })() } : undefined}
-        partialSaved={partialSaved}
+        runView={v5RunView}
         onOpenAttachment={onOpenAttachment}
         onFileClick={openFilePreview}
         renderEntityCards={renderEntityCards}
@@ -2015,11 +2038,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onExport={() => setExportOpen(true)}
         rightPanel={v5Region}
         modelRetry={modelRetry}
-        credentialWillAnswerAfter={credentialWillAnswerAfter}
+        queueing={v5Queueing}
+        queue={v5QueueList}
+        credentialWillAnswerAfter={v5CredentialWait}
+        credentialMessageKept={!!v5LastNotRun || v5CredentialWait}
         verifiedChatReadScope={verifiedChatReadScope}
         incompleteRecord={incompleteAuditScope === chatReadScope && !historyDenied && !isStreaming}
-        historyLoadError={historyLoadError}
-        unavailable={conversationUnavailable ? (conversationUnavailableState ?? unavailableNotice) : null}
+        recovery={v5Recovery}
+        unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
         threadFooter={<>{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}
         aboveComposer={<>
@@ -2044,7 +2070,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           stopping={stopping}
           ensureSession={ensureSessionForSend}
           ensureSessionForUpload={ensureSessionForUpload}
-          sendMessage={sendFromComposer}
+          sendMessage={v5Send}
+          queueWhileStreaming={v5Queueing}
           onSend={onSend}
           onSent={handleSent}
           initialInput={composerInitialInput}
