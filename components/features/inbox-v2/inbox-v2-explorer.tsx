@@ -11,7 +11,7 @@ import {
 import { remainingLabel } from "@/components/features/inbox/inbox-derive"
 import {
   SidebarActiveChip, SidebarActiveChips, SidebarFilterButton, SidebarRow, SidebarSearch,
-  SidebarSection, SidebarToolbar, SidebarViewButton,
+  SidebarSection, SidebarSpaces, SidebarToolbar, SidebarViewButton,
 } from "@/components/layout/sidebar-kit"
 import {
   FACET_VALUE_LIMIT, SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets, type SidebarFacetValue,
@@ -339,33 +339,14 @@ export function InboxV2Explorer({
         )}
       </SidebarFacetBlock>
 
-      <div className="shrink-0 px-2 pt-2">
-        <div role="tablist" aria-label="Inbox spaces" className="grid gap-0.5 rounded-lg bg-muted p-0.5 ring-1 ring-border ring-inset">
-          {SPACES.map((s, index) => {
-            // The Overview row sits beside the spaces, not instead of one:
-            // the list below stays the current space's (v67 keeps it marked).
-            const on = !attention && view === s.key
-            return (
-              <button
-                key={s.key}
-                type="button"
-                role="tab"
-                aria-selected={on}
-                title={`${s.label} · ${index + 1}`}
-                onClick={() => onView(s.key)}
-                className={cn(
-                  "kit-tap group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
-                  on ? "bg-card font-semibold text-foreground shadow-[var(--shadow-sel)]" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <s.icon className={cn("h-3.5 w-3.5 shrink-0", on ? "text-primary-hover" : "text-muted-foreground-soft")} aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{s.label}</span>
-                {s.key !== "history" && <span className="text-micro tabular-nums text-muted-foreground">{viewCounts[s.key]}</span>}
-              </button>
-            )
-          })}
-        </div>
-      </div>
+      {/* The Overview row sits beside the spaces, not instead of one:
+          the list below stays the current space's (v67 keeps it marked). */}
+      <SidebarSpaces
+        label="Inbox spaces"
+        value={attention ? null : view}
+        onChange={onView}
+        spaces={SPACES.map((s) => (s.key !== "history" ? { ...s, count: viewCounts[s.key] } : s))}
+      />
 
       <div ref={scrollRef} data-inbox-list-scroller className="min-h-0 flex-1 overflow-y-auto pb-1 pt-1">
         {onOverview && (

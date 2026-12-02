@@ -844,6 +844,12 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	}
 	proxy := NewProxyHandler(r.db, r.logger, socketPath)
 	chatShares := NewChatSharesHandler(r.db, proxy, r.logger)
+	// The first send of a new agent chat: create the chat, store its files
+	// and send the message as one idempotent step (chat v5, B10). The send
+	// runs on the hub exactly like a socket send.
+	chatStart := NewChatStartHandler(r.db, r.logger, proxy, r.hub)
+	// openapi: responses 200,201,202,400,401,403,404,409,413,500,502,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/start", roleSelf, chatStart.Start)
 	// A share bearer only reaches the read-only transcript handler. This route
 	// intentionally bypasses session authentication and workspace selection;
 	// its own validator binds the token to exactly one live chat.
