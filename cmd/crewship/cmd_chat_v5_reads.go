@@ -136,6 +136,9 @@ Examples:
   crewship chat attachments get c_abc123 att_xyz789 --out - | head`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// With --out - standard output is the file itself in every format;
+		// otherwise it carries only the report rendered by f.
+		f := resolvedFormatter(cmd)
 		client, err := requireAuthAndWorkspace()
 		if err != nil {
 			return err
@@ -190,7 +193,7 @@ Examples:
 			Bytes:        n,
 			ContentType:  resp.Header.Get("Content-Type"),
 		}
-		return resolvedFormatter(cmd).AutoHuman(saved, func() {
+		return f.AutoHuman(saved, func() {
 			cli.PrintSuccess(fmt.Sprintf("Saved %s (%d bytes).", out, n))
 		})
 	},
