@@ -435,6 +435,11 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"agent_inbox_run_sources": IntentExcludeRuntime,
 	"session_mailbox":         IntentExcludeRuntime,
 	"chat_read_shares":        IntentExcludeRuntime, // short-lived bearer links must not revive in a restored copy
+	// Chat v5 queue (B4) and credential waits (B9): messages addressed to a
+	// live run of THIS instance. A restored copy must not start them; their
+	// authors resend in the restored workspace.
+	"chat_queued_messages":  IntentExcludeRuntime,
+	"chat_credential_waits": IntentExcludeRuntime,
 
 	// The memory revision anchor and mutation ledger. Excluded, and the cost is
 	// worth stating because it is not zero.

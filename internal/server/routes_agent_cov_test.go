@@ -264,19 +264,25 @@ func TestHandleChatMessages_NilStoreReturnsEmpty(t *testing.T) {
 	}
 }
 
-func TestHandleChatMessages_ReadErrorDegradesToEmpty(t *testing.T) {
+func TestHandleChatMessages_ReadErrorIsNotEmptyHistory(t *testing.T) {
 	s := newTestServerForT(t)
 	// "x..y" fails the conversation store's session-ID validation
-	// (contains ".."), driving the error branch.
+	// (contains ".."), driving the error branch. A failed read must never
+	// look like an empty conversation (chat recovery, PRD 6.0 O1).
 	req := httptest.NewRequest("GET", "/chats/x..y/messages", nil)
 	w := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(w, req)
-	if w.Code != 200 {
-		t.Fatalf("status = %d, want 200", w.Code)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
 	}
 	resp := parseJSON(t, w.Body.Bytes())
-	msgs, ok := resp["messages"].([]interface{})
-	if !ok || len(msgs) != 0 {
-		t.Errorf("messages = %v, want empty array on store error", resp["messages"])
+	if _, ok := resp["messages"]; ok {
+		t.Errorf("error body carries messages %v; a failed read has no history", resp["messages"])
+	}
+	if resp["code"] != HistoryUnavailableCode {
+		t.Errorf("code = %v, want %s", resp["code"], HistoryUnavailableCode)
+	}
+	if id, _ := resp["request_id"].(string); id == "" {
+		t.Errorf("request_id missing: %v", resp)
 	}
 }
