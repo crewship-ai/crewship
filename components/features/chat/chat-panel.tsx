@@ -127,7 +127,7 @@ import { lookupAskProvenance } from "./asks/ask-provenance"
 import { askFormsFromColumn, type AskForm } from "./asks/types"
 import { ConversationSearch } from "./search/conversation-search"
 import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
-import { V5_PALETTE_SHORTCUTS } from "./v5/v5-slots"
+import { v5PaletteShortcuts } from "./v5/v5-slots"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
 import { MODEL_CREDENTIAL_MISSING, waitsForCredential } from "@/lib/chat-v5-api"
@@ -2110,7 +2110,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         /> : <p role="status" className="px-4 py-4 text-body text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p>}
         overlays={<>
           <SlashPalette agentSlug={agentSlug} workspaceId={workspaceId ?? undefined} onCommand={handleSlashCommand} onNewConversation={onNewConversation} onAction={setSlashAction} disabledCommands={slashDisabledCommands} open={slashPaletteOpen} onOpenChange={setSlashPaletteOpen}
-            shortcutOverrides={V5_PALETTE_SHORTCUTS} />
+            shortcutOverrides={v5PaletteShortcuts()} />
           {workspaceId && <SlashActionModal command={slashAction} workspaceId={workspaceId} contextPreFill={slashActionPreFill} onClose={() => setSlashAction(null)} />}
           <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
           <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />

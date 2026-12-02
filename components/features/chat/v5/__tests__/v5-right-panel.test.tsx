@@ -291,6 +291,39 @@ describe("panel shortcuts (P10)", () => {
     expect(v5PanelShortcut(key("Digit1", { altKey: false }))).toBeNull()
   })
 
+  it("is layout-safe on Linux and Windows: the physical digit counts, whatever character the layout types", () => {
+    // US Linux/Windows: Alt+1 types "1"; French AZERTY: the Digit1 key types "&", Digit2 "é";
+    // Czech QWERTZ: Digit2 types "ě"; German: Digit0 types "=" with ⇧ only, "0" plain.
+    expect(v5PanelShortcut({ ...key("Digit1"), key: "1" } as never)).toEqual({ kind: "tab", tab: "artifacts" })
+    expect(v5PanelShortcut({ ...key("Digit1"), key: "&" } as never)).toEqual({ kind: "tab", tab: "artifacts" })
+    expect(v5PanelShortcut({ ...key("Digit2"), key: "é" } as never)).toEqual({ kind: "tab", tab: "work" })
+    expect(v5PanelShortcut({ ...key("Digit2"), key: "ě" } as never)).toEqual({ kind: "tab", tab: "work" })
+    expect(v5PanelShortcut({ ...key("Digit0"), key: "0" } as never)).toEqual({ kind: "toggle" })
+    // A key that types a digit on another layout is not ours: only the physical digit row counts.
+    expect(v5PanelShortcut({ ...key("KeyQ"), key: "1" } as never)).toBeNull()
+    expect(v5PanelShortcut({ ...key("Numpad1"), key: "1" } as never)).toBeNull()
+    // Windows AltGr arrives as Ctrl+Alt and types a character (AltGr+2 = "@" on Czech): never a panel key.
+    expect(v5PanelShortcut({ ...key("Digit2", { ctrlKey: true }), key: "@" } as never)).toBeNull()
+  })
+
+  it("prints the keys for the platform: ⌥ on a Mac, Alt+ elsewhere", async () => {
+    const { shortcutLabel } = await import("../panel/shortcuts")
+    const { v5PaletteShortcuts } = await import("../v5-slots")
+    expect(shortcutLabel("files", true)).toBe("⌥4")
+    expect(shortcutLabel("files", false)).toBe("Alt+4")
+    expect(v5PaletteShortcuts(false)).toEqual({ "toggle-drawer": "Alt+0", "open-artifacts": "Alt+1" })
+    expect(v5PaletteShortcuts(true)).toEqual({ "toggle-drawer": "⌥0", "open-artifacts": "⌥1" })
+  })
+
+  it("on Linux a keydown with the layout's own character still switches the tab", () => {
+    const changes: [boolean, V5PanelTab][] = []
+    render(<Controlled document={{ id: "sheet:p1", title: "Sheet panel", content: <Editor /> }} onChange={(open, tab) => changes.push([open, tab])} />)
+    fireEvent.keyDown(window, { code: "Digit3", key: "š", altKey: true })
+    expect(changes.at(-1)).toEqual([true, "memory"])
+    fireEvent.keyDown(window, { code: "Digit3", key: "#", altKey: true, ctrlKey: true })
+    expect(changes.at(-1)).toEqual([true, "memory"])
+  })
+
   it("switches tabs from the keyboard even though ⌥2 types another character, and leaves an open editor alone", () => {
     const changes: [boolean, V5PanelTab][] = []
     render(<Controlled document={{ id: "sheet:p1", title: "Sheet panel", content: <Editor /> }} onChange={(open, tab) => changes.push([open, tab])} />)
