@@ -90,7 +90,7 @@ func (e *queueRefusal) QueueRefusal() string { return e.text }
 // artifact intents, Sheet references, "Send again") is checked against live
 // state when it runs and keeps today's refusal instead.
 func queueable(opt ws.ChatMessageOption, resend bool) bool {
-	return !resend && !opt.HumanResume && opt.QueuedItemID == "" && len(opt.Metadata) == 0
+	return !resend && !opt.HumanResume && opt.QueuedItemID == "" && opt.Rerun == nil && len(opt.Metadata) == 0
 }
 
 // EnqueueIfBusy implements ws.ChatQueuer for send_message.queue_if_busy.

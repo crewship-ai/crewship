@@ -31,6 +31,8 @@ export interface V5ComposerProps {
   onOpenCommands?: () => void
   /** The footer row's right end, before the model (the New chat page's agent picker). */
   trailing?: React.ReactNode
+  /** V14: the context meter, beside the model on the footer's right. */
+  contextMeter?: React.ReactNode
 }
 
 let refusalSeq = 0
@@ -48,7 +50,7 @@ let refusalSeq = 0
  * into the footer slot here. Files refused before upload come back through
  * AttachmentRefusalContext and show as chips over the box, not as toasts.
  */
-export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, sessionId, panelAvailable = false, onOpenCommands, trailing }: V5ComposerProps) {
+export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, sessionId, panelAvailable = false, onOpenCommands, trailing, contextMeter }: V5ComposerProps) {
   const [busyNote, setBusyNote] = useState(false)
   useEffect(() => { if (!isStreaming) setBusyNote(false) }, [isStreaming])
   const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null)
@@ -102,6 +104,7 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
         <span className="min-w-0 flex-1 truncate text-center max-sm:sr-only">{who} is AI and can make mistakes</span>
         <span className="ml-auto flex shrink-0 items-center gap-2 pr-1 empty:hidden">
           {trailing}
+          {contextMeter}
           {modelLabel && <span>{modelLabel}</span>}
         </span>
       </div>

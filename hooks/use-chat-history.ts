@@ -16,6 +16,7 @@
 import { apiFetch } from "@/lib/api-fetch"
 import { historyRevision, parseChatRunState, type ChatRunState } from "@/lib/chat-run-state"
 import type { HistoryPart } from "@/hooks/use-chat"
+import { parseContextReport, type ContextReport } from "@/lib/chat-v5-api"
 
 export type HistoryMessage = {
   id: string
@@ -33,7 +34,7 @@ export type HistoryMessage = {
 }
 
 export type ChatHistoryResult =
-  | { kind: "ok"; messages: HistoryMessage[]; incompleteAudit: boolean; revision?: number; runState: ChatRunState | null }
+  | { kind: "ok"; messages: HistoryMessage[]; incompleteAudit: boolean; revision?: number; runState: ChatRunState | null; context?: ContextReport | null }
   | { kind: "error"; status?: number; code?: string; requestId?: string; at: Date }
   | { kind: "not_found" }
   | { kind: "denied" }
@@ -77,6 +78,7 @@ async function fetchOnce(req: ChatHistoryRequest): Promise<Attempt> {
       incompleteAudit: r.headers?.get?.("X-Crewship-Chat-Audit-Incomplete") === "true",
       revision: historyRevision(data),
       runState: parseChatRunState(data?.run_state),
+      context: parseContextReport(data?.context),
     }
   } catch {
     return { kind: "retry" }

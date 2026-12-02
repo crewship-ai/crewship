@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +85,17 @@ type Message struct {
 	// leaves it out, so the instruction reaches the strict task run and no
 	// ordinary one.
 	NativeCraftInstruction bool `json:"native_craft_instruction,omitempty"`
+
+	// Record marks a control row rather than a message (see RecordSupersede).
+	// Only Store writes control rows; every reader consumes them and never
+	// returns them as messages.
+	Record    string           `json:"record,omitempty"`
+	Supersede *SupersedeRecord `json:"supersede,omitempty"`
+
+	// Superseded is set by readers that return older versions
+	// (ReadTranscriptView with versions). It is a projection of a later
+	// supersede row and is never written.
+	Superseded *Supersession `json:"superseded,omitempty"`
 }
 
 // NormalizedParts returns the message's structured parts for rendering. When
@@ -284,6 +294,10 @@ func (s *Store) Append(ctx context.Context, sessionID string, msg Message) error
 		return fmt.Errorf("invalid session ID: %w", err)
 	}
 
+	if msg.Record != "" || msg.Supersede != nil {
+		return fmt.Errorf("append: control rows are written by Supersede")
+	}
+	msg.Superseded = nil
 	if msg.Timestamp.IsZero() {
 		msg.Timestamp = time.Now().UTC()
 	}
@@ -466,13 +480,11 @@ func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, i
 		return nil, fmt.Errorf("invalid session ID: %w", err)
 	}
 
-	path := filepath.Join(s.basePath, "conversations", sessionID+".jsonl")
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("open %s: %w", path, err)
+	// Replaced messages (an older answer after "Answer again", an edited
+	// message) are not part of the conversation any reader here serves.
+	f, superseded, err := s.openSupersessions(ctx, sessionID)
+	if err != nil || f == nil {
+		return nil, err
 	}
 	defer f.Close()
 
@@ -487,7 +499,10 @@ func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, i
 		}
 
 		var msg Message
-		if err := json.Unmarshal(line, &msg); err != nil || (msg.NativeCraftInstruction && !instructions) {
+		if err := json.Unmarshal(line, &msg); err != nil || (msg.NativeCraftInstruction && !instructions) || msg.Record != "" {
+			continue
+		}
+		if _, replaced := superseded[msg.ID]; replaced {
 			continue
 		}
 		// Offset counts what this reader can get, the same as limit, so
@@ -521,13 +536,12 @@ func (s *Store) ReadTail(ctx context.Context, sessionID string, maxMessages int)
 		return nil, fmt.Errorf("invalid session ID: %w", err)
 	}
 
-	path := filepath.Join(s.basePath, "conversations", sessionID+".jsonl")
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("open %s: %w", path, err)
+	// The first pass collects supersede rows so the window below is filled
+	// with messages the conversation still has: an older answer replaced by
+	// "Answer again", or an edited message, must never reach a prompt.
+	f, superseded, err := s.openSupersessions(ctx, sessionID)
+	if err != nil || f == nil {
+		return nil, err
 	}
 	defer f.Close()
 
@@ -545,7 +559,10 @@ func (s *Store) ReadTail(ctx context.Context, sessionID string, maxMessages int)
 			continue
 		}
 		var msg Message
-		if err := json.Unmarshal(line, &msg); err != nil || msg.NativeCraftInstruction {
+		if err := json.Unmarshal(line, &msg); err != nil || msg.NativeCraftInstruction || msg.Record != "" {
+			continue
+		}
+		if _, replaced := superseded[msg.ID]; replaced {
 			continue
 		}
 		if maxMessages <= 0 {

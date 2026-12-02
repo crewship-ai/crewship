@@ -40,6 +40,9 @@ type ChatMessageOption struct {
 	// OriginalTriggerMessageID) was already saved and acknowledged before the
 	// crew's image build started; the resumed run must not save it again.
 	UserMessagePersisted bool `json:"-"`
+	// Rerun marks an "Answer again" or edit-last run started over HTTP
+	// (chat_rerun.go). Server-owned.
+	Rerun *RerunRequest `json:"-"`
 	// QueueIfBusy asks the handler to queue the message when the chat already
 	// has a live run (send_message.queue_if_busy, Chat v5 B4) instead of
 	// refusing it. QueuedItemID marks a server-started run of a queued message.

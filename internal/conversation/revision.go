@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 )
 
 // Transcript revisions (chat recovery, PRD 6.0 O2).
@@ -28,7 +26,7 @@ import (
 // returns the error and no messages, never the prefix it managed to read.
 func (s *Store) ReadTranscriptRevision(ctx context.Context, sessionID string) ([]Message, int64, error) {
 	var messages []Message
-	revision, err := s.scanTranscript(ctx, sessionID, func(msg Message) {
+	revision, err := s.scanTranscript(ctx, sessionID, false, func(msg Message) {
 		messages = append(messages, msg)
 	})
 	if err != nil {
@@ -44,7 +42,7 @@ func (s *Store) ReadTranscriptRevision(ctx context.Context, sessionID string) ([
 func (s *Store) TranscriptTail(ctx context.Context, sessionID string, maxMessages int) ([]Message, int64, error) {
 	var ring []Message
 	head := 0
-	revision, err := s.scanTranscript(ctx, sessionID, func(msg Message) {
+	revision, err := s.scanTranscript(ctx, sessionID, false, func(msg Message) {
 		if maxMessages <= 0 {
 			return
 		}
@@ -69,21 +67,20 @@ func (s *Store) TranscriptTail(ctx context.Context, sessionID string, maxMessage
 }
 
 // scanTranscript streams every decodable message of a session to fn and
-// returns the revision (count of non-empty lines).
-func (s *Store) scanTranscript(ctx context.Context, sessionID string, fn func(Message)) (int64, error) {
+// returns the revision (count of non-empty lines). Supersede records (chat
+// v5) count toward the revision but are never messages; a message an "Answer
+// again" or an edit replaced is skipped, or passed with Superseded set when
+// versions is true. Merging by id therefore never sees a control row.
+func (s *Store) scanTranscript(ctx context.Context, sessionID string, versions bool, fn func(Message)) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	if err := validateID(sessionID); err != nil {
 		return 0, fmt.Errorf("invalid session ID: %w", err)
 	}
-	path := filepath.Join(s.basePath, "conversations", sessionID+".jsonl")
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("open %s: %w", path, err)
+	f, superseded, err := s.openSupersessions(ctx, sessionID)
+	if err != nil || f == nil {
+		return 0, err
 	}
 	defer f.Close()
 
@@ -96,13 +93,20 @@ func (s *Store) scanTranscript(ctx context.Context, sessionID string, fn func(Me
 		}
 		revision++
 		var msg Message
-		if json.Unmarshal(line, &msg) != nil {
+		if json.Unmarshal(line, &msg) != nil || msg.Record != "" {
 			continue
+		}
+		if mark, replaced := superseded[msg.ID]; replaced {
+			if !versions {
+				continue
+			}
+			m := mark
+			msg.Superseded = &m
 		}
 		fn(msg)
 	}
 	if err := scanner.Err(); err != nil {
-		return 0, fmt.Errorf("read %s: %w", path, err)
+		return 0, fmt.Errorf("read %s: %w", sessionID, err)
 	}
 	return revision, nil
 }

@@ -559,12 +559,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft])
 
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
-  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, queue } = useChat({
+  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
     canSend: canChat,
     realtimeEnabled: sessionRealtime,
     executionProfile,
     getExecutionProfile: () => executionProfileRef.current,
     workspaceId,
+    agentId: sessionKind === "direct" ? agentId : null,
     wsUrl: getWsUrl(),
     getToken: getWsToken,
     sessionId,
@@ -778,7 +779,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         runId: m.run_id,
         timestamp: new Date(m.ts),
         metadata: historyMetadata(m),
-      })), { revision: result.revision, runState: result.runState })
+      })), { revision: result.revision, runState: result.runState, context: result.context })
       setHistoryLoading(false)
     }
 
@@ -2042,6 +2043,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onExport={() => setExportOpen(true)}
         rightPanel={v5Region}
         modelRetry={modelRetry}
+        contextReport={contextReport}
         queueing={v5Queueing}
         queue={v5QueueList}
         credentialWillAnswerAfter={v5CredentialWait}

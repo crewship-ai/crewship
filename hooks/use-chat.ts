@@ -17,7 +17,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
-import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, chatV5SendOptIns, type ChatQueueState, type ModelRetry } from "@/lib/chat-v5-api"
+import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, chatV5SendOptIns, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -234,6 +234,10 @@ interface UseChatOptions {
   executionProfile?: "trusted" | "restricted" | "pending"
   getExecutionProfile?: () => "trusted" | "restricted" | "pending"
   workspaceId?: string | null
+  /** The chat's agent. With it, "Answer again" and an edit of the last
+   *  message go through the server's versioned routes (lib/chat-v5-api.ts);
+   *  without it they fall back to sending the message again. */
+  agentId?: string | null
   wsUrl: string
   /** Async callback that fetches the current WS ticket. Replaces the
    *  previous `token: string | null` pre-fetched once at mount; the
@@ -297,6 +301,12 @@ function historyPartToTurnPart(part: HistoryPart, id: string, timestamp: Date): 
  *  already forwards `msg.metadata` onto the PART, which the same reader also
  *  looks at, and several such messages can share one turn, so there is no
  *  single message whose metadata the turn could honestly claim. */
+/** The transcript revision a done event stamped on the tail turn, if any. */
+function tailRevision(turns: ChatTurn[]): number | undefined {
+  const revision = turns[turns.length - 1]?.metadata?.revision
+  return typeof revision === "number" && Number.isFinite(revision) ? revision : undefined
+}
+
 export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
   const turns: ChatTurn[] = []
   for (const msg of messages) {
@@ -386,7 +396,7 @@ export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
  * Handles streaming text/thinking/tool events, turn grouping, history loading,
  * message editing, regeneration, and stop/cancel.
  */
-export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId }: UseChatOptions) {
+export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId, agentId }: UseChatOptions) {
   const completedReplyRef = useRef(onReplyCompleted)
   completedReplyRef.current = onReplyCompleted
   const ownMessageSavedRef = useRef(onOwnMessageSaved)
@@ -545,6 +555,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
   // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
   const [modelRetry, setModelRetry] = useState<ModelRetry | null>(null)
+  // B5: the newest context report of this chat (history context, then each run's context_report).
+  const [contextReport, setContextReport] = useState<ContextReport | null>(null)
   const pendingRef = useRef<Map<number, { eventType?: StreamEventType; content: string; metadata?: Record<string, unknown>; canonical?: boolean }>>(new Map())
   // Live/replayed events are held until the session's history has loaded, so a
   // late-resolving history fetch can't clobber an already-rendered in-flight
@@ -618,6 +630,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     runStateRef.current = null
     setRunStateValue(null)
     setModelRetry(null)
+    setContextReport(null)
   }, [clearStopRequest])
 
   /** Adopt a server-confirmed run state unless one at a newer revision is already known. */
@@ -1666,6 +1679,10 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           return
         }
         if (event.type !== "system") setModelRetry((current) => (current ? null : current))
+        if (event.type === CONTEXT_REPORT_EVENT) {
+          const report = parseContextReport(metadata)
+          if (report) setContextReport(report)
+        }
         if (event.type === "error" && metadata.reason === SHEET_CONSENT_STALE && metadata.message_id === undefined && envSeq === 0) {
           const pending = pendingSheetSendRef.current
           if (pending) {
@@ -2194,6 +2211,50 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     setTurns(previous => previous.map(turn => turn.isStreaming ? { ...turn, cancelRequested: true } : turn))
   }, [send, sessionId, workspaceId, isCurrentAuthority, finishStoppedLegacyTurn, settleStopRequest, patchRunStatus, getExecutionProfile, executionProfile])
 
+  // The revision the rerun request acts on: the history revision on screen
+  // (loadHistory), advanced by a later done the view applied. Unknown
+  // (undefined) only before any history loaded.
+  const viewRevision = useCallback((current: ChatTurn[]): number | undefined => {
+    const known = [renderedRevisionRef.current, tailRevision(current)].filter((r): r is number => r !== undefined)
+    return known.length ? Math.max(...known) : undefined
+  }, [])
+
+  // Chat v5: run an answer-again / edit-last request. The composer locks
+  // while the request is open; the transcript changes only after 202: the
+  // replaced turns leave, an edited message takes its old place, and the new
+  // answer streams in over the chat's live channel. On a refusal the view
+  // stays as it was and the reason is shown.
+  const runServerRerun = useCallback((request: Promise<RerunResult>, replacement: (accepted: RerunAccepted) => ChatTurn | undefined, replacedTurnId?: string) => {
+    const requestSession = sessionId
+    setIsStreaming(true)
+    textBufferRef.current = ""
+    thinkingBufferRef.current = ""
+    cancelledRef.current = false
+    stopPendingRef.current = false
+    setStopPending(false)
+    replyHasTextRef.current = false
+    void request.then((result) => {
+      if (sessionIdRef.current !== requestSession || !isCurrentAuthority()) return
+      if (!result.ok) {
+        setIsStreaming(false)
+        toast.error(result.message)
+        const reason = result.conflict?.reason
+        if (reason === "conversation_changed" || reason === "not_last_turn") onStreamResetRef.current?.()
+        return
+      }
+      const gone = new Set(result.accepted.superseded_message_ids)
+      const replaced = (t: ChatTurn) => gone.has(t.id) || (!!t.originalMessageId && gone.has(t.originalMessageId))
+      const edited = replacement(result.accepted)
+      setTurns((prev) => {
+        const kept = prev.filter((t) => !replaced(t))
+        if (!edited) return kept
+        const at = replacedTurnId ? prev.findIndex((t) => t.id === replacedTurnId) : -1
+        const position = at < 0 ? kept.length : prev.slice(0, at).filter((t) => !replaced(t)).length
+        return [...kept.slice(0, position), edited, ...kept.slice(position)]
+      })
+    })
+  }, [sessionId, isCurrentAuthority])
+
   // Regenerate the last assistant response by re-sending the last user message.
   const regenerateLastTurn = useCallback(() => {
     if (!isCurrentAuthority()) return
@@ -2208,6 +2269,15 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     const lastUserContent = turns[lastUserIdx].parts.find((p) => p.type === "text")?.content
     if (!lastUserContent) return
     if ((getExecutionProfile?.() ?? executionProfile) === "restricted") {sendMessage(lastUserContent); return}
+    if (agentId) {
+      // Chat v5: the server replaces the last answer. The current answer stays
+      // on screen until the server accepts (202); a refusal changes nothing.
+      const userTurn = turns[lastUserIdx]
+      const answer = turns.slice(lastUserIdx + 1).reverse().find((t) => t.role !== "user" && !t.isStreaming)
+      const turnId = answer ? answer.id : (userTurn.originalMessageId ?? userTurn.id)
+      runServerRerun(answerAgain({ agentId, chatId: sessionId, workspaceId }, turnId, viewRevision(turns), { idempotencyKey: newIdempotencyKey() }), () => undefined)
+      return
+    }
 
     // An ask submission id belongs to the original send. A Page slug can be
     // retried: the server checks access again and captures a fresh snapshot.
@@ -2268,7 +2338,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     setStopPending(false)
     replyHasTextRef.current = false
 
-  }, [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, sendMessage, isCurrentAuthority])
+  }, [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, sendMessage, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision])
 
   // Edit a user message and resend — removes all subsequent turns.
   const editAndResend = useCallback(
@@ -2296,6 +2366,28 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       const sizeCheck = checkChatMessageSize(sessionId, trimmed)
       if (!sizeCheck.ok) {
         toast.error(sizeCheck.message)
+        return
+      }
+
+      if (agentId) {
+        // Chat v5: only the last message can be edited. The server replaces it
+        // and its answer; the edit shows once the server accepts (202).
+        if (turns.map((t) => t.role).lastIndexOf("user") !== turnIdx) {
+          toast.error("Only your last message can be edited. Send your change as a new message.")
+          return
+        }
+        const { metadata: _replaced, ...prior } = turns[turnIdx]
+        runServerRerun(
+          editLastMessage({ agentId, chatId: sessionId, workspaceId }, prior.originalMessageId ?? prior.id, trimmed, viewRevision(turns), { idempotencyKey: newIdempotencyKey() }),
+          (accepted) => ({
+            ...prior,
+            id: accepted.trigger_message_id,
+            originalMessageId: accepted.trigger_message_id,
+            parts: [{ id: uuid(), type: "text", content: trimmed, timestamp: new Date() }],
+            metadata: { edit_of: prior.originalMessageId ?? prior.id },
+          }),
+          turnId,
+        )
         return
       }
 
@@ -2330,10 +2422,10 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         }),
       })
     },
-    [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, isCurrentAuthority],
+    [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision],
   )
 
-  const loadHistory = useCallback((history: ChatMessage[], options: { reset?: boolean; revision?: number; runState?: ChatRunState | null } = {}) => {
+  const loadHistory = useCallback((history: ChatMessage[], options: { reset?: boolean; revision?: number; runState?: ChatRunState | null; context?: ContextReport | null } = {}) => {
     if (!isCurrentAuthority() || sessionIdRef.current !== sessionId) return
     if (options.reset) { clearStreamState(); setTurns([]) }
     else if (isStaleRevision(options.revision, renderedRevisionRef.current)) {
@@ -2345,6 +2437,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     }
     if (options.revision !== undefined) renderedRevisionRef.current = options.revision
     if (options.runState) adoptRunState(options.runState)
+    if (options.context !== undefined) setContextReport(options.context)
     const loaded = messagesToTurns(history).map(turn => {
       const controls = turn.runId ? pendingControlsRef.current.get(turn.runId) : undefined
       if (!turn.runId || controls?.turnId !== turn.id || turn.role !== "assistant") return turn
@@ -2519,6 +2612,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     runState,
     /** Chat v5 (B3): the live model_retry of the current run, or null. */
     modelRetry,
+    /** Chat v5 (B5): the newest context report (history, then live context_report), or null. */
+    contextReport,
     resubscribeSession,
     isStreaming,
     connectionStatus: (executionProfile === "restricted" ? "connected" : realtimeEnabled ? status : "unavailable") as WSStatus,

@@ -313,6 +313,7 @@ func buildDocument(routes []route) map[string]any {
 	_, restrictedWorkflowComponents := restrictedWorkflowSchemaCatalog()
 	_, memoryEntryComponents := memoryEntrySchemaCatalog()
 	_, chatShareComponents := chatShareSchemaCatalog()
+	_, chatVersionComponents := chatVersionSchemaCatalog()
 	_, chatEntityComponents := chatEntitySchemaCatalog()
 	_, chatProposalComponents := chatProposalSchemaCatalog()
 	_, chatRunPreflightComponents := chatRunPreflightSchemaCatalog()
@@ -324,7 +325,7 @@ func buildDocument(routes []route) map[string]any {
 	for _, catalog := range []map[string]any{
 		memberAccessSchemaComponents(), presetSelectionSchemaComponents(), coreResourceSchemas(), issueSkillCredentialSchemaComponents(), executionSchemaComponents(), crewWorkspaceComponentsV1,
 		credentialComponents, remainingCrewAgentComponentsV1, remainingComponents, finalAdminPlatformComponents, finalComponents,
-		coreResourceRequestComponentsV2, integrationsAuthRequestComponents, adminSpecialComponents, finalCoreRequestComponents, finalAuthComponents, onboardingProposalComponents, workspaceConversationComponents, routinesWorkspaceComponents, workLedgerComponents, chatShareComponents, chatEntityComponents, chatProposalComponents, chatRunPreflightComponents, chatStartComponents, chatDecisionComponents, routineOriginComponents, issueOutboxComponents, accessPresetComponents, restrictedContextComponents, restrictedWorkflowComponents, memoryEntryComponents,
+		coreResourceRequestComponentsV2, integrationsAuthRequestComponents, adminSpecialComponents, finalCoreRequestComponents, finalAuthComponents, onboardingProposalComponents, workspaceConversationComponents, routinesWorkspaceComponents, workLedgerComponents, chatShareComponents, chatVersionComponents, chatEntityComponents, chatProposalComponents, chatRunPreflightComponents, chatStartComponents, chatDecisionComponents, routineOriginComponents, issueOutboxComponents, accessPresetComponents, restrictedContextComponents, restrictedWorkflowComponents, memoryEntryComponents,
 		chatSourceSchemaComponents(),
 	} {
 		for name, schema := range catalog {
@@ -861,6 +862,10 @@ func routeSchemaCatalog() map[string]DomainSchema {
 	}
 	chatShareRoutes, _ := chatShareSchemaCatalog()
 	for key, schema := range chatShareRoutes {
+		result[key] = mergeDomainSchema(result[key], schema)
+	}
+	chatVersionRoutes, _ := chatVersionSchemaCatalog()
+	for key, schema := range chatVersionRoutes {
 		result[key] = mergeDomainSchema(result[key], schema)
 	}
 	restrictedContextRoutes, _ := restrictedContextSchemaCatalog()

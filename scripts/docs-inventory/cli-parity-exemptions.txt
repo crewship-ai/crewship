@@ -39,6 +39,9 @@ GET /api/v1/pages/{slug}/craft/document/undo         the agent change card reads
 POST /api/v1/pages/{slug}/craft/document/undo        the edit-lease holder reverses an operation from the agent change card
 GET /api/v1/pages/{slug}/craft/document/export.xlsx editor download; the CLI reads workbook bytes through craft version
 GET /api/v1/chats/{chatId}/artifact-refs             private chat composer attachment list
+POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again  chat composer action on the last answer; the CLI sends new messages instead
+POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last     chat composer action on the last message; the CLI sends new messages instead
+GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary  chat panel detail for the context indicator; no CLI view of composed context
 POST /api/v1/chats/{chatId}/restricted-run/stop     Stop button of the browser restricted chat; `crewship run` stops its own request-bound run by interruption
 POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls this automatically on first open; the CLI exposes the original through craft original-workbook
 POST /api/v1/agents/{agentId}/chats/start            browser new-chat first send (create, files, first message as one idempotent step); `crewship chat` already creates the chat and sends over the socket

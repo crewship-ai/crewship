@@ -310,7 +310,12 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The API proxy applies the chat audience before this IPC read.
-	messages, revision, err := s.convStore.ReadTranscriptRevision(r.Context(), id)
+	// Chat v5: versions=1 adds replaced messages flagged "superseded"; the
+	// default hides them so older clients see only the live conversation.
+	// The revision is the same either way.
+	versions := r.URL.Query().Get("versions") == "1"
+	view, err := s.convStore.ReadTranscriptView(r.Context(), id, versions)
+	messages, revision := view.Messages, view.Revision
 	if err != nil {
 		// A failed read is not an empty conversation (PRD 6.0 O1): answering
 		// 200 with [] made the chat look brand new and the client replaced the
@@ -326,24 +331,41 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tailStart := len(messages) - runStateTailMessages
+	// Run state and the merge anchor describe the live conversation only.
+	live := messages
+	if versions {
+		live = make([]conversation.Message, 0, len(messages))
+		for _, m := range messages {
+			if m.Superseded == nil {
+				live = append(live, m)
+			}
+		}
+	}
+	tailStart := len(live) - runStateTailMessages
 	if tailStart < 0 {
 		tailStart = 0
 	}
-	runState := s.deriveChatRunState(r.Context(), id, s.wsHub.SessionRunActive(id), messages[tailStart:], revision)
+	runState := s.deriveChatRunState(r.Context(), id, s.wsHub.SessionRunActive(id), live[tailStart:], revision)
 	messages = s.projectResolvedNotRun(r.Context(), id, messages)
 	if messages == nil {
 		messages = []conversation.Message{}
 	}
 	lastMessageID := ""
-	if n := len(messages); n > 0 {
-		lastMessageID = messages[n-1].ID
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Superseded == nil {
+			lastMessageID = messages[i].ID
+			break
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	body := map[string]interface{}{
 		"chat_id":         id,
 		"messages":        messages,
 		"revision":        revision,
 		"last_message_id": lastMessageID,
 		"run_state":       runState,
-	})
+	}
+	if report := conversation.LatestContextReport(live); report != nil {
+		body["context"] = report
+	}
+	writeJSON(w, http.StatusOK, body)
 }

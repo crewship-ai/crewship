@@ -14,7 +14,10 @@ import { V5ConnectionLost } from "./states/v5-connection-lost"
 import { V5EmptySession } from "./states/v5-empty-session"
 import { V5InterruptedBlock, V5StoppedLabel } from "./states/v5-run-states"
 import { V5ModelRetryLive } from "./states/v5-model-retry-live"
-import type { ModelRetry } from "@/lib/chat-v5-api"
+import type { ContextReport, ModelRetry } from "@/lib/chat-v5-api"
+import { V5ContextMeter } from "./composer/v5-context-meter"
+import { useAnswerVersions } from "./thread/use-answer-versions"
+import { V5SummaryDivider, summaryDividerIndex } from "./thread/v5-summary-divider"
 import type { RunStateView } from "@/hooks/use-run-state"
 import { V5RunPreflight } from "./states/v5-run-preflight"
 import { V5JumpToLatest, useNewSinceAway } from "./thread/v5-jump-to-latest"
@@ -79,6 +82,8 @@ export interface V5ChatPanelSurfaceProps {
   rightPanel?: ReactNode
   /** The live model_retry of this run (B3). */
   modelRetry?: ModelRetry | null
+  /** The newest context report (B5): the summary divider (V13) and the context meter (V14). */
+  contextReport?: ContextReport | null
   /** Queued messages (B4), shown above the box. */
   queue?: ReactNode
   /** A send during a run is queued, not refused. */
@@ -115,13 +120,21 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     isPrivate, executionProfile, turns, turnKeys, isStreaming, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
     connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onContinue, runView, onOpenAttachment, onFileClick,
     renderEntityCards, cards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
-    onNewConversation, onCommands, onExport, rightPanel, modelRetry, queue, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
+    onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     incompleteRecord, recovery, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
   // One source of truth for the panel: the drawer store PANEL's region reads.
   const rightOpen = useDrawerStore((s) => s.open)
   const [renameOpen, setRenameOpen] = useState(false)
   const [localTitle, setLocalTitle] = useState<{ sid: string; title: string } | null>(null)
+  // V8: earlier answers per live run, and the version picked per run (the newest unless chosen).
+  const versionChains = useAnswerVersions({ sessionId, workspaceId, turns, isStreaming, enabled: canChat && !historyLoading })
+  const [pickedVersion, setPickedVersion] = useState<{ sid: string; byRun: Record<string, number> }>({ sid: sessionId, byRun: {} })
+  const picked = pickedVersion.sid === sessionId ? pickedVersion.byRun : {}
+  const pickVersion = useCallback((runId: string, index: number) => {
+    setPickedVersion((prev) => ({ sid: sessionId, byRun: { ...(prev.sid === sessionId ? prev.byRun : {}), [runId]: index } }))
+  }, [sessionId])
+  const dividerAt = summaryDividerIndex(turns, contextReport)
 
   const name = agentName ?? agentMeta?.name ?? "Agent"
   const panelAvailable = !!rightPanel && executionProfile === "trusted"
@@ -173,8 +186,16 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
         {strayRuns.map((runId) => <V5TurnCards key={runId} runId={runId} ctx={{ ...cards, decisions: strayDecisions, documents: strayDocuments }} />)}
       </div>
     : null
-  const renderTurn = (turn: ChatTurn, idx: number) => (
+  const renderTurn = (live: ChatTurn, idx: number) => {
+    const earlier = live.role === "assistant" && live.runId && !live.isStreaming ? versionChains.get(live.runId) : undefined
+    const count = earlier ? earlier.length + 1 : 1
+    const index = earlier && live.runId ? Math.min(picked[live.runId] ?? count - 1, count - 1) : 0
+    const turn = earlier && index < count - 1 ? earlier[index] : live
+    const newest = turn === live
+    return <>
+    {dividerAt === idx && contextReport && <V5SummaryDivider target={{ agentId, chatId: sessionId, workspaceId }} report={contextReport} />}
     <V5Turn
+      versions={earlier && live.runId ? { index, count, onSelect: (i) => pickVersion(live.runId as string, i) } : undefined}
       cards={cards}
       exchangeEnd={endsExchange(turn, idx)}
       triggerMessageId={triggers[idx]}
@@ -187,18 +208,19 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       workspaceId={workspaceId}
       executionProfile={executionProfile}
       onCopy={onCopy}
-      onAnswerAgain={turn.role === "assistant" && idx === turns.length - 1 ? onAnswerAgain : undefined}
+      onAnswerAgain={turn.role === "assistant" && idx === turns.length - 1 && newest ? onAnswerAgain : undefined}
       onContinue={onContinue}
-      runView={runView}
+      runView={newest ? runView : undefined}
       stopping={stopping}
       onOpenAttachment={attachmentHandler}
       onFileClick={onFileClick}
       resolveAuthorName={resolveAuthorName}
       resolveAskProvenance={resolveAskProvenance}
       sendAgain={sendAgain?.turnId === turn.id ? sendAgain : undefined}
-      entityCards={renderEntityCards(turn)}
+      entityCards={renderEntityCards(live)}
     />
-  )
+    </>
+  }
 
   const empty = recovery ? recovery : agentMeta && canChat && sessionKind === "direct"
     ? <V5EmptySession agent={agentMeta as V5AgentCardAgent} suggestions={suggestions} disabled={suggestionsDisabled} onPick={onPickSuggestion} />
@@ -276,6 +298,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           sessionId={sessionId}
           panelAvailable={panelAvailable}
           onOpenCommands={onCommands}
+          contextMeter={<V5ContextMeter report={contextReport} />}
           above={<>
             <V5ConnectionLost status={connectionStatus} reason={connectionReason ?? null} onRetry={retryConnection} />
             {modelRetry && isStreaming && <V5ModelRetryLive retry={modelRetry} />}
