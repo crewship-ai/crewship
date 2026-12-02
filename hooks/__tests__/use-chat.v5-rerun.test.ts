@@ -110,3 +110,28 @@ describe("chat v5 context report", () => {
     expect(result.current.contextReport).toBeNull()
   })
 })
+
+describe("classic chat (no agentId): the old regenerate and edit path", () => {
+  function classic() {
+    const hook = renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "t", sessionId: "chat-1", workspaceId: "ws-1" }))
+    act(() => hook.result.current.loadHistory([...history, { id: "msg-q2", role: "user", content: "and the hull?", timestamp: new Date("2026-12-01T10:01:00Z") }, { id: "msg-a2", role: "assistant", content: "grey", timestamp: new Date("2026-12-01T10:01:05Z") }]))
+    send.mockClear()
+    return hook
+  }
+
+  it("regenerates over the socket, never through the rerun route", () => {
+    const { result } = classic()
+    act(() => result.current.regenerateLastTurn())
+    expect(apiFetch).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalled()
+  })
+
+  it("edits an earlier message over the socket, as before v5", () => {
+    const { result } = classic()
+    act(() => result.current.editAndResend("msg-q", "what colour is the airship"))
+    expect(apiFetch).not.toHaveBeenCalled()
+    expect(toastError).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalled()
+    expect(JSON.stringify(send.mock.calls)).toContain("what colour is the airship")
+  })
+})

@@ -7,7 +7,8 @@ const chat = vi.hoisted(() => ({
   turns: [] as unknown[], isStreaming: false, runState: null as unknown, modelRetry: null as unknown,
   queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
 }))
-vi.mock("@/hooks/use-chat", () => ({ useChat: () => ({ sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), connectionStatus: "connected", ...chat }) }))
+const chatOptions = vi.hoisted(() => [] as { agentId?: string | null }[])
+vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { agentId?: string | null }) => (chatOptions.push(options), { sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), connectionStatus: "connected", ...chat }) }))
 vi.mock("@/hooks/use-auth", () => ({ useSession: () => ({ data: { user: { id: "h1" } } }), useSessionSafe: () => ({ data: { user: { id: "h1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "w1", loading: false, workspaces: [], role: state.role }), useCurrentWorkspaceId: () => "w1" }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: state.fetch }))
@@ -47,7 +48,7 @@ function setup(design?: "v5") {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks(); chat.turns = []; chat.isStreaming = false; chat.runState = null; chat.modelRetry = null
+  vi.clearAllMocks(); chatOptions.length = 0; chat.turns = []; chat.isStreaming = false; chat.runState = null; chat.modelRetry = null
   chat.queue.state = { chatId: "chat1", items: [], paused: false, credentialWaits: [] }
   useDrawerStore.setState({ open: false, activeTab: "artifacts" }); state.payer = "ready"; state.blocking = true; state.role = "MEMBER"; state.decisions = []
   state.fetch.mockImplementation(async (url: string) => {
@@ -58,6 +59,17 @@ beforeEach(() => {
 })
 
 describe("ChatPanel design", () => {
+  it("hands the chat's agent to useChat only under v5, so the classic regenerate and edit keep the old path", async () => {
+    setup()
+    await screen.findByText(/wait for approval before they start/)
+    expect(chatOptions.length).toBeGreaterThan(0)
+    expect(chatOptions.every((o) => o.agentId == null)).toBe(true)
+    chatOptions.length = 0
+    setup("v5")
+    await screen.findByTestId("v5-composer-footer")
+    expect(chatOptions.some((o) => o.agentId === "agent")).toBe(true)
+  })
+
   it("without design renders the classic panel, untouched by v5", async () => {
     setup()
     await screen.findByText(/wait for approval before they start/)

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"sync"
@@ -60,6 +62,15 @@ Examples:
 		if timeout <= 0 {
 			timeout = chatStopDefaultWait
 		}
+		// A restricted member's chat has no socket: its run is stopped over
+		// HTTP, and the server answers once the run has ended.
+		restricted, err := restrictedChatProfile(client, chatID)
+		if err != nil {
+			return err
+		}
+		if restricted {
+			return stopRestrictedRun(client.WithTimeout(timeout+5*time.Second), chatID)
+		}
 
 		wsToken, err := cli.WSTokenFromServer(client)
 		if err != nil {
@@ -105,6 +116,31 @@ Examples:
 		}
 		return nil
 	},
+}
+
+// stopRestrictedRun is `chat stop` in a restricted member's chat: POST
+// restricted-run/stop answers 204 once the caller's run has ended and 404 when
+// the caller has none in flight.
+func stopRestrictedRun(client *cli.Client, chatID string) error {
+	resp, err := client.Post("/api/v1/chats/"+url.PathEscape(chatID)+"/restricted-run/stop", nil)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		_ = resp.Body.Close()
+		return fmt.Errorf("no run of yours is in progress in chat %s", chatID)
+	}
+	if err := cli.CheckError(resp); err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	out := map[string]string{"chat_id": chatID, "status": "stopped"}
+	f := newFormatter()
+	if !f.RoutesToHuman() {
+		return f.Machine(out)
+	}
+	cli.PrintSuccess(fmt.Sprintf("Run in chat %s stopped.", chatID))
+	return nil
 }
 
 // errStopUnconfirmed is the --wait timeout. Its own value so a caller in this
