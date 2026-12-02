@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,8 +154,11 @@ func TestChatArtifactsAudienceCmd_SendsPagesAndExplainsReasons(t *testing.T) {
 		}
 	}
 	calls := stub.CallsFor(http.MethodGet, path)
-	if len(calls) != 1 || calls[0].Query != "page_id=pg_1&page_id=pg_2" {
-		t.Errorf("calls = %#v", calls)
+	if len(calls) != 1 {
+		t.Fatalf("calls = %#v", calls)
+	}
+	if q, err := url.ParseQuery(calls[0].Query); err != nil || strings.Join(q["page_id"], ",") != "pg_1,pg_2" {
+		t.Errorf("query = %q", calls[0].Query)
 	}
 }
 
