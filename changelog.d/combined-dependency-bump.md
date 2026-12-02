@@ -1,0 +1,1 @@
+- **Dependencies refreshed to the latest versions (#5729).** Go modules, GitHub Actions and the frontend packages (editor, charts, Sentry, DOMPurify and the TypeScript tooling) moved to their current releases in one update. Static and project previews now show nothing unsafe if the sanitizer cannot produce a result, instead of relying on a typed non-null value.
