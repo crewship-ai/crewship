@@ -137,7 +137,7 @@ The verbs need the same access as subscribing to `session:<chatId>`. Without it 
 With `native_attachments: true` on the send: when a turn's text ends with the attachment block from `lib/attachment-message.ts`, and each path matches a stored upload of this chat (`attachments` table, state `stored`), the adapter also gets the file natively:
 - **Codex:** `--image /output/<agent>/<path>` for png, jpeg, gif and webp, up to 20 images.
 - **OpenCode:** `--file /output/<agent>/<path>` for files of 10 MiB or less, up to 100. OpenCode gets `--thinking` when the send carries `stream_reasoning: true`.
-- **Claude Code:** images (png, jpeg, gif, webp) and PDFs of up to 3.7 MB each, at most 20 and 4 MiB in total, go as image and document content blocks in one stream-json user message on stdin (`--input-format stream-json`). The run reads them from the agent's container as the agent's user. Other types, larger files, and any file that can't be read stay on the Read tool. A run with blocks takes the stdin path, so the web terminal can't attach to that run.
+- **Claude Code:** images (png, jpeg, gif, webp) and PDFs of up to 3.7 MB each, at most 20 and 4 MiB in total, go as image and document content blocks in one stream-json user message on stdin (`--input-format stream-json`). The run reads them from the agent's container as the agent's user. Other types, larger files, and any file that can't be read stay on the Read tool. A run with blocks takes the stdin path, so the web terminal can't attach to that run. Before the first such run in a container, the server checks once that the installed `claude` lists `--input-format`. If it does not, or the check fails, the turn keeps every attachment on the Read tool and logs a warning.
 
 The paths stay in the message text either way.
 
@@ -263,3 +263,20 @@ The estimate is never a token guess. `basis` says in one sentence how it was com
 Conversation objects carry `visibility` and `access_scope` (`workspace` only for a public channel). Visibility can't change after creation. `new-chat/room-send.ts` still creates "private channel" as a `group`. Switching it to `privateChannelBody` gives a real channel with the same no-agents rule.
 
 N3 (agents in a group or a private channel) is still refused. An agent's reply runs as an assignment whose task carries the conversation, and assignments are readable across the workspace. Allowing agents there would leak the room to every workspace member, until assignments get an audience of their own.
+
+## P6 · Artifacts audience footer
+
+`GET /api/v1/chats/{chatId}/artifacts-audience?page_id=…` (repeatable, at most 10) tells the panel whether it may say "Only people in this chat and <crew> can open these." Client: `fetchChatArtifactsAudience(chatId, workspaceId, pageIds)` → `ChatArtifactsAudience`. Pass `audience_confirmed` as `artifactAudienceConfirmed` and `crew_name` as `crewName`.
+
+Only a reader of the chat gets an answer; anyone else gets 404. `audience_confirmed` is true only when both of these hold:
+- **Shared with <agent>:** the agent's output files are readable by every trusted workspace member, so each such member must be in the chat audience or in the agent's crew (`crew_members`).
+- **Made in this chat:** each listed page must be private (`private_audience`, no folder, no crew owner) and owned by someone in the chat audience.
+
+Otherwise `reasons` says why:
+- `no_crew`: the agent has no crew.
+- `agent_files_workspace_readable`: `outside_readers` counts the members it found outside the chat and the crew.
+- `page_shared_beyond_chat`: a listed page keeps its own sharing.
+- `page_unknown`: a listed page wasn't found.
+- `too_many_members`: the workspace has more than 500 trusted members, so they weren't counted.
+
+Refetch after `run.completed` and when the listed pages change.

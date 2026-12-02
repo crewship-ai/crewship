@@ -17,7 +17,7 @@ const msg = (id: string, role: string, run_id?: string, superseded?: VersionedMe
   ({ id, role, content: id, ts, run_id, ...(superseded ? { superseded } : {}) })
 const report = (extra: Partial<ContextReport> = {}): ContextReport => ({
   history_messages: 18, summarized_messages: 2, dropped_messages: 0, summarized: true, summary_available: true,
-  history_tokens: 4100, history_budget_tokens: 18000, prompt_tokens: 9200, window_tokens: 200000, model: "m", ...extra,
+  history_tokens: 4100, history_budget_tokens: 18000, prompt_tokens: 9200, window_tokens: 200000, model: "m", measured_tokens: 0, measured_scope: "", ...extra,
 })
 const turn = (id: string, role: ChatTurn["role"], runId?: string): ChatTurn => ({ id, role, runId, parts: [], timestamp: new Date(ts), isStreaming: false } as ChatTurn)
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
@@ -111,6 +111,13 @@ describe("context meter (V14)", () => {
     expect(container).toBeEmptyDOMElement()
     expect(formatTokens(640)).toBe("640")
     expect(formatTokens(12000)).toBe("12k")
+  })
+
+  it("prefers the runtime's per-call figure over the estimate, and keeps the estimate for a Codex turn sum", () => {
+    expect(contextMeterText(report({ measured_tokens: 50000, measured_scope: "call", summarized: false }))).toBe("About 50k of 200k tokens of context (25%). As reported for the last run.")
+    expect(contextMeterText(report({ measured_tokens: 50000, measured_scope: "turn", summarized: false }))).toBe("About 9.2k of 200k tokens of context (5%). Estimated from the last run.")
+    expect(parseContextReport({ prompt_tokens: 10, measured_tokens: 30, measured_scope: "call" })).toMatchObject({ measured_tokens: 30, measured_scope: "call" })
+    expect(parseContextReport({ prompt_tokens: 10, measured_scope: "other" })).toMatchObject({ measured_tokens: 0, measured_scope: "" })
   })
 
   it("parses a report from event metadata and rejects other values", () => {

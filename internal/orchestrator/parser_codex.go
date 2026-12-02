@@ -137,6 +137,9 @@ func parseCodexStreamJSON(line []byte, handler EventHandler) {
 		if len(msg.Usage) > 0 {
 			_ = json.Unmarshal(msg.Usage, &usage)
 		}
+		if tokens := usageInt(usage["input_tokens"]); tokens > 0 {
+			handler(contextUsageEvent(tokens, ContextUsageScopeTurn))
+		}
 		handler(AgentEvent{
 			Type: "result",
 			Metadata: map[string]interface{}{

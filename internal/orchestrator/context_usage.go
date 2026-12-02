@@ -1,0 +1,92 @@
+package orchestrator
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Chat v5 B5/V14: the context meter estimates the prompt before the run. Each
+// runtime also reports what the model actually read; the parsers turn that
+// into one context_usage event so the chat can show the measured figure.
+//
+//   - Claude Code: every main-agent assistant message carries the usage of
+//     its API call. Context = input + cache creation + cache read. Scope "call".
+//   - OpenCode: every step_finish carries the step's tokens. Context is input
+//     plus cache read and cache write. Scope "call".
+//   - Codex: turn.completed carries the usage summed over the turn's model
+//     calls (input_tokens includes the cached part). Exact for a turn with one
+//     call, an over-count for a turn that used tools. Scope "turn".
+const (
+	ContextUsageEventType = "context_usage"
+	ContextUsageScopeCall = "call"
+	ContextUsageScopeTurn = "turn"
+)
+
+func contextUsageEvent(tokens int, scope string) AgentEvent {
+	return AgentEvent{
+		Type:      ContextUsageEventType,
+		Metadata:  map[string]any{"context_tokens": tokens, "scope": scope},
+		Timestamp: time.Now(),
+	}
+}
+
+// ContextUsageFromEvent reads a context_usage event.
+func ContextUsageFromEvent(e AgentEvent) (tokens int, scope string, ok bool) {
+	if e.Type != ContextUsageEventType {
+		return 0, "", false
+	}
+	m, _ := e.Metadata.(map[string]any)
+	if m == nil {
+		return 0, "", false
+	}
+	tokens = usageInt(m["context_tokens"])
+	scope, _ = m["scope"].(string)
+	return tokens, scope, tokens > 0
+}
+
+// usageInt reads a token count as decoded from JSON (float64), as a
+// json.Number, or as an int set in Go.
+func usageInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		if n > 0 {
+			return int(n)
+		}
+	case int:
+		if n > 0 {
+			return n
+		}
+	case int64:
+		if n > 0 {
+			return int(n)
+		}
+	case json.Number:
+		if i, err := n.Int64(); err == nil && i > 0 {
+			return int(i)
+		}
+	}
+	return 0
+}
+
+// claudeCallContextTokens reads the usage of one assistant message line.
+func claudeCallContextTokens(message json.RawMessage) int {
+	if len(message) == 0 {
+		return 0
+	}
+	var m struct {
+		Usage map[string]any `json:"usage"`
+	}
+	if json.Unmarshal(message, &m) != nil || m.Usage == nil {
+		return 0
+	}
+	return usageInt(m.Usage["input_tokens"]) + usageInt(m.Usage["cache_creation_input_tokens"]) + usageInt(m.Usage["cache_read_input_tokens"])
+}
+
+// opencodeStepContextTokens reads a step_finish tokens map.
+func opencodeStepContextTokens(tokens map[string]any) int {
+	n := usageInt(tokens["input"])
+	if cache, ok := tokens["cache"].(map[string]any); ok {
+		n += usageInt(cache["read"]) + usageInt(cache["write"])
+	}
+	return n
+}
