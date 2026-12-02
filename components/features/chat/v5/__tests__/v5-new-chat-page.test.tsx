@@ -217,3 +217,25 @@ describe("V5NewChatPage · restricted member (403 restricted_member)", () => {
     expect(screen.queryByTestId("restricted-files")).toBeNull()
   })
 })
+
+describe("V5NewChatPage · the agent the URL names", () => {
+  const sam = { id: "a-sam", name: "Sam", slug: "sam", status: "IDLE" } as V5NewChatAgent
+  const locked = { id: "a-lock", name: "Lock", slug: "lock", status: "IDLE", current_user_can_chat: false } as V5NewChatAgent
+
+  it("preselects it when the roster arrives after the page opened, and Send starts with it", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(json({ chat_id: "c1", message_id: "m1", state: "sent", replayed: false, attachments: [] }, 201))
+    const { rerender, onStarted } = renderPage({ agents: [], initialAgentId: "sam" })
+    rerender(<V5NewChatPage workspaceId="ws1" agents={[atlas, nova, sam]} people={people} userName="Pavel Srba" currentUserId="u1" now={new Date("2026-12-02T19:30:00")} onStarted={onStarted} onOpenRoom={vi.fn()} initialAgentId="sam" />)
+    expect(screen.getByTestId("help-line")).toHaveTextContent("How can Sam help?")
+    fireEvent.change(composer(), { target: { value: "Hi Sam" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onStarted).toHaveBeenCalled())
+    expect(vi.mocked(apiFetch).mock.calls[0][0]).toBe("/api/v1/agents/a-sam/chats/start?workspace_id=ws1")
+  })
+
+  it("an agent the viewer may not chat with falls back to the first allowed one, with no error", () => {
+    renderPage({ agents: [locked, atlas, nova], initialAgentId: "lock" })
+    expect(screen.getByTestId("help-line")).toHaveTextContent("How can Atlas help?")
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+})
