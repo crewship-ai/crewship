@@ -35,11 +35,27 @@ func managedDirectRunProbe(runID string, stop bool) string {
 }
 
 func managedDirectRunProbeAt(pidFile string, stop bool) string {
-	signal := ""
 	if stop {
+		return managedDirectRunProbeAtSignal(pidFile, "TERM")
+	}
+	return managedDirectRunProbeAtSignal(pidFile, "")
+}
+
+// stopSignals are the kill(1) names a stop probe may send.
+var stopSignals = map[string]bool{"TERM": true, "INT": true, "KILL": true}
+
+// managedDirectRunProbeAtSignal is the probe that, with a non-empty signal,
+// first sends that signal to the run's process group. An unknown signal name
+// falls back to TERM so a caller can never splice text into the script.
+func managedDirectRunProbeAtSignal(pidFile, sig string) string {
+	signal := ""
+	if sig != "" {
+		if !stopSignals[sig] {
+			sig = "TERM"
+		}
 		// Explicit signal avoids interpreting a negative PID as a signal option.
 		// Select the separator by probing our own live process group first.
-		signal = `signal_error=$(LC_ALL=C /bin/kill -TERM $group_separator "-$pid" 2>&1) || { case "$signal_error" in *"No such process"*) ;; *) echo UNKNOWN; exit;; esac; }; `
+		signal = `signal_error=$(LC_ALL=C /bin/kill -` + sig + ` $group_separator "-$pid" 2>&1) || { case "$signal_error" in *"No such process"*) ;; *) echo UNKNOWN; exit;; esac; }; `
 	}
 	return fmt.Sprintf(`if [ -f '%s' ]; then
 if ! [ -x /bin/kill ] || ! /bin/kill -0 "$$" 2>/dev/null; then echo UNKNOWN; exit; fi

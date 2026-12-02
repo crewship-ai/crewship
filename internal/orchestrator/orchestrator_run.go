@@ -553,6 +553,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.admitManagedLaunch(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
+	defer o.trackStopAdapter(req.RunID, req.CLIAdapter)()
 	runState := RunState{
 		ManagedLaunch:  req.managedLaunch,
 		WorkspaceID:    req.WorkspaceID,
@@ -1256,7 +1257,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			slotTransferredToHold = true
 			return fmt.Errorf("%w: cancellation did not confirm exact execution stop: %v", ErrDetachedStillRunning, stopErr)
 		}
-		if stoppedExit == 143 || stoppedExit == 137 {
+		if isStopExit(stoppedExit, o.stopInterrupted(req.RunID)) {
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
 			}
@@ -1559,12 +1560,15 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	convTokenBudget := remaining * tokenutil.ConversationBudgetPct / 100
 	memTokenBudget := remaining * tokenutil.MemoryBudgetPct / 100
 
+	var contextReport *ContextReport
 	if o.convStore != nil && req.ChatID != "" && !req.SkipConvHistory {
 		history, compaction := o.buildConversationContextWithStats(ctx, req.ChatID, convTokenBudget)
 		o.emitCompactionEvent(ctx, *req, compaction)
 		if history != "" {
 			volatile.WriteString(history)
 		}
+		report := newContextReport(compaction, convTokenBudget)
+		contextReport = &report
 	}
 
 	// Validate slug BEFORE using it in path construction (memory context, output dirs)
@@ -1693,6 +1697,14 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	// reads it as background rather than as the operator's instruction. Keeping
 	// it out of SystemPrompt is the whole point — see the volatile declaration.
 	req.UserMessage = prependSessionContext(volatile.String(), req.UserMessage)
+
+	if contextReport != nil && req.OnContextReport != nil {
+		contextReport.PromptTokens = tokenutil.EstimateTokens(req.SystemPrompt) + tokenutil.EstimateTokens(req.UserMessage)
+		contextReport.Model = req.LLMModel
+		contextReport.WindowTokens = modelContextWindow(req.LLMModel)
+		contextReport.SummaryPersistable = !req.strictContentPrivacy
+		req.OnContextReport(*contextReport)
+	}
 
 	o.loggerForRun(*req).Info("system prompt assembled",
 		"agent", req.AgentSlug,
