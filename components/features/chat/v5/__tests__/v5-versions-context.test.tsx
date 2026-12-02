@@ -19,7 +19,7 @@ const report = (extra: Partial<ContextReport> = {}): ContextReport => ({
   history_messages: 18, summarized_messages: 2, dropped_messages: 0, summarized: true, summary_available: true,
   history_tokens: 4100, history_budget_tokens: 18000, prompt_tokens: 9200, window_tokens: 200000, model: "m", ...extra,
 })
-const turn = (id: string, role: ChatTurn["role"], runId?: string): ChatTurn => ({ id, role, runId, parts: [], timestamp: new Date(ts) } as ChatTurn)
+const turn = (id: string, role: ChatTurn["role"], runId?: string): ChatTurn => ({ id, role, runId, parts: [], timestamp: new Date(ts), isStreaming: false } as ChatTurn)
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 
 beforeEach(() => { apiFetch.mockReset() })

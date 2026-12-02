@@ -20,7 +20,7 @@ describe("per-session panel memory (P15)", () => {
   it("remembers the last tab and the open Sheet of each session and brings them back on return", () => {
     const restore = vi.fn<(doc: V5RememberedDocument) => void>()
     const { result, rerender } = renderHook((props: Props) => useV5SessionMemory({ ...props, restoreDocument: restore }),
-      { initialProps: { sessionId: "A", document: null, canRestore: true } })
+      { initialProps: { sessionId: "A", document: null, canRestore: true } as Props })
 
     act(() => { result.current("work"); useDrawerStore.getState().setActiveTab("work") })
     rerender({ sessionId: "A", document: sheet("p1"), canRestore: true })
@@ -43,7 +43,7 @@ describe("per-session panel memory (P15)", () => {
 
   it("forgets the document when it is closed in the session, and keeps the panel open or closed as it was", () => {
     const { rerender } = renderHook((props: Props) => useV5SessionMemory({ ...props, restoreDocument: vi.fn() }),
-      { initialProps: { sessionId: "A", document: sheet("p1"), canRestore: false } })
+      { initialProps: { sessionId: "A", document: sheet("p1"), canRestore: false } as Props })
     rerender({ sessionId: "A", document: sheet("p2"), canRestore: false })
     expect(useV5PanelMemory.getState().sessions.A.document).toEqual({ kind: "sheet", pageId: "p2" })
     act(() => { useDrawerStore.getState().setOpen(false) })

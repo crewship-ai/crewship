@@ -544,8 +544,15 @@ export function newIdempotencyKey(): string {
   return randomUUIDv4()
 }
 
-function chatBase(target: ChatTarget, route: string): string {
-  const path = `/api/v1/agents/${requireApiPathSegment(target.agentId)}/chats/${requireApiPathSegment(target.chatId)}/${route}`
+type ChatRoute = "answer-again" | "edit-last" | "context-summary"
+
+function chatBase(target: ChatTarget, route: ChatRoute): string {
+  const agentId = requireApiPathSegment(target.agentId)
+  const chatId = requireApiPathSegment(target.chatId)
+  // Each path written out, so the route scanner matches it to a registered route.
+  const path = route === "answer-again" ? `/api/v1/agents/${agentId}/chats/${chatId}/answer-again`
+    : route === "edit-last" ? `/api/v1/agents/${agentId}/chats/${chatId}/edit-last`
+    : `/api/v1/agents/${agentId}/chats/${chatId}/context-summary`
   return target.workspaceId ? `${path}?workspace_id=${encodeURIComponent(target.workspaceId)}` : path
 }
 
@@ -557,7 +564,7 @@ function rerunOptIns(): { native_attachments?: true; stream_reasoning?: true } {
 
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
-async function postRerun(target: ChatTarget, route: string, body: Record<string, unknown>, options: RerunOptions = {}): Promise<RerunResult> {
+async function postRerun(target: ChatTarget, route: "answer-again" | "edit-last", body: Record<string, unknown>, options: RerunOptions = {}): Promise<RerunResult> {
   const key = options.idempotencyKey ?? newIdempotencyKey()
   const retries = Math.max(0, options.retries ?? 2)
   const delay = options.retryDelayMs ?? 750

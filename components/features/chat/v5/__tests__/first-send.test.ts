@@ -114,7 +114,7 @@ describe("FirstSend (N5, N5a, N5b)", () => {
 describe("RoomSend (N3, N4)", () => {
   it("creates a group once and retries the message with the same client id", async () => {
     let messages = 0
-    const request = vi.fn(async (_w: string, path: string) => {
+    const request = vi.fn(async (_w: string, path: string, _body?: unknown) => {
       if (path === "conversations") return { id: "room-1" }
       if (path.endsWith("/messages") && ++messages === 1) throw new Error("Unable to complete request (503). Please retry.")
       return {}
@@ -130,7 +130,7 @@ describe("RoomSend (N3, N4)", () => {
   })
 
   it("makes a public channel with agents, and a private one as a group without agents", async () => {
-    const request = vi.fn(async (_w: string, path: string) => (path === "conversations" ? { id: "c" } : {}))
+    const request = vi.fn(async (_w: string, path: string, _body?: unknown) => (path === "conversations" ? { id: "c" } : {}))
     await new RoomSend(request as never).send("w", { kind: "channel", name: "launch", visibility: "public", agentIds: ["a1"] }, "")
     expect(request.mock.calls[0][2]).toEqual({ title: "launch", kind: "channel", member_ids: [] })
     expect(request.mock.calls[1][1]).toBe("conversations/c/agents")

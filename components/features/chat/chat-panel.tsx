@@ -1741,8 +1741,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     ? <DecisionWaitingSection references={actionableDecisions} rechecking={decisions.rechecking} onOpen={openDecision} /> : null
   // Chat v5 cards (v5/cards/README.md): one context per chat, from what the panel already loads.
   const v5Cards = design === "v5" && sessionId && workspaceId && currentUserId && verifiedChatReadScope && canChat
-  const v5Documents = useDocumentChatResults(workspaceId ?? "", sessionId ?? "", currentUserId, isStreaming,
-    !!v5Cards && !historyDenied && documentsAvailability.data === true)
+  // Only v5 cards observe the chat's saved Documents here. Without them the
+  // hook gets no chat id, so it never shares the query of the classic
+  // DocumentResultCards: a disabled observer on the same key would own the
+  // query's options when an invalidation refetches it, and its "unavailable"
+  // answer would empty those cards (flag-off e2e "Open document …").
+  const v5DocumentsOn = !!v5Cards && !historyDenied && documentsAvailability.data === true
+  const v5Documents = useDocumentChatResults(workspaceId ?? "", v5DocumentsOn ? sessionId ?? "" : "", currentUserId, isStreaming, v5DocumentsOn)
   const workspaceRole = useWorkspace().role
   const v5CardContext = useMemo<V5CardContext | undefined>(() => v5Cards ? {
     workspaceId: workspaceId!,
