@@ -156,6 +156,7 @@ func TestChannelAudienceIncludesWorkspaceMembers(t *testing.T) {
 		t.Fatal("channel omitted workspace participant")
 	}
 }
+
 // N4: a private channel notifies its members only, and a removed member no
 // longer.
 func TestPrivateChannelAudienceIsMembersOnly(t *testing.T) {
