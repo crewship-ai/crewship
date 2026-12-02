@@ -26,7 +26,7 @@ import { liveThreadIds, buildConversationRows, type Props as SidebarProps } from
 import type { ChatTreeAgent, ChatTreeThread } from "@/components/features/chat/chat-tree-data"
 import { cn } from "@/lib/utils"
 
-import { AGENT_STATUS_TEXT, agentStatus, threadSubtitle, type V5AgentStatus, type V5ThreadState } from "./thread-status"
+import { AGENT_STATUS_TEXT, agentStatus, liveSessions, serverThreadState, threadSubtitle, type V5AgentStatus, type V5ThreadState } from "./thread-status"
 import { useRememberedSpace, type V5ListSpace } from "./use-remembered-space"
 
 /** An agent as the v5 list shows it: the roster row plus the crew name when the page has it. */
@@ -74,7 +74,7 @@ export function V5ConversationList(props: V5ConversationListProps) {
 }
 
 function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey: string }) {
-  const { agents, threadsByAgent, activeThreadId, draftConversation, onSelectThread, onStartConversation, onNewSession, threadStates, scope, onScopeChange, collapsed, layout = "desktop" } = props
+  const { agents, threadsByAgent, activeThreadId, draftConversation, onSelectThread, onStartConversation, onNewSession, scope, onScopeChange, collapsed, layout = "desktop" } = props
   const phone = layout === "phone"
   const chat = useUnifiedConversations()
   const [space, setSpace] = useRememberedSpace(chat?.workspaceId, chat?.userId)
@@ -88,7 +88,16 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
 
   const roster = useMemo(() => (agents ?? []).filter((a) => !a.expired_at), [agents])
   const rows = useMemo(() => buildConversationRows(roster, threadsByAgent), [roster, threadsByAgent])
-  const live = useMemo(() => liveThreadIds(rows), [rows])
+  const live = useMemo(() => liveSessions(rows.map((r) => r.thread), liveThreadIds(rows)), [rows])
+  // What the server reported per session, overridden by anything the page passes.
+  const threadStates = useMemo(() => {
+    const out: Record<string, V5ThreadState> = {}
+    for (const r of rows) {
+      const state = serverThreadState(r.thread)
+      if (state) out[r.thread.id] = state
+    }
+    return { ...out, ...props.threadStates }
+  }, [rows, props.threadStates])
 
   // The agent the open session belongs to is the focused one, unless the person chose otherwise.
   const activeAgentId = useMemo(() => {

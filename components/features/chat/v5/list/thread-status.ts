@@ -3,13 +3,13 @@
  *
  * Only what the server already says, and nothing invented:
  *
- *  · Working… — the agent is RUNNING and this is its freshest session. That is
- *    the one live signal the list endpoints carry (see `liveThreadIds`).
+ *  · Working… — the session's latest run is running (`running`, from
+ *    `?states=1`); from an older server, the agent is RUNNING and this is its
+ *    freshest session (`liveThreadIds`).
  *  · Asks you a question / Waiting for your approval / Interrupted · <day> —
- *    only when the page passes a server-backed state for the session
- *    (`V5ThreadState`, e.g. from the run state of O5 or pending decisions).
- *    The list endpoints do not carry them, so without that input the row
- *    falls back to its date.
+ *    from the server's `pending_ask`, `pending_approval` and `interrupted_at`
+ *    (see `serverThreadState`). A page may still pass `threadStates` to
+ *    override them; without either the row falls back to its date.
  *  · from a routine — the server's `kind` (or mode+origin) says a routine
  *    wrote the session.
  *  · otherwise the date of the last activity.
@@ -82,4 +82,26 @@ export const AGENT_STATUS_TEXT: Record<V5AgentStatus, string> = {
   error: "Needs attention",
   waiting: "Waiting for you",
   idle: "",
+}
+
+/**
+ * The state the server reported for a session (`?states=1`), or null when it
+ * reported none. An approval outranks a question, and either outranks an
+ * interruption: the first two wait for the viewer, the last is history.
+ */
+export function serverThreadState(thread: ChatTreeThread): V5ThreadState | null {
+  if (thread.pending_approval) return { kind: "approval" }
+  if (thread.pending_ask) return { kind: "asks" }
+  if (thread.interrupted_at) return { kind: "interrupted", at: thread.interrupted_at }
+  return null
+}
+
+/**
+ * Which sessions are working now. When the server says per session
+ * (`running`), that is the answer; for a server that does not, the agent's
+ * RUNNING status on its freshest session (`fallback`) stands in.
+ */
+export function liveSessions(threads: ChatTreeThread[], fallback: Set<string>): Set<string> {
+  if (!threads.some((t) => typeof t.running === "boolean")) return fallback
+  return new Set(threads.filter((t) => t.running === true).map((t) => t.id))
 }

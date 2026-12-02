@@ -93,6 +93,18 @@ export interface ChatTreeThread {
    * `classifyThread` still knows how to derive it.
    */
   kind?: string | null
+  /**
+   * The session's live state (`?states=1`, chat v5 L3). Absent from an older
+   * server: absent means "the server did not say", never "no".
+   *   pending_ask      — the agent asked a question that waits for this viewer
+   *   pending_approval — an approval waits for this viewer
+   *   running          — the session's latest run has started and not ended
+   *   interrupted_at   — its latest run was cut off by a restart or host recovery
+   */
+  pending_ask?: boolean
+  pending_approval?: boolean
+  running?: boolean
+  interrupted_at?: string | null
 }
 
 
@@ -332,7 +344,7 @@ export function useChatTreeData<A extends ChatTreeAgent = ChatTreeAgent>({
             // filtering OUT, so they travel beside the page rather than in
             // it. `?counts=1` because the count is over every chat the agent
             // has, and nothing else asking this endpoint wants to pay for it.
-            "&counts=1&source=1",
+            "&counts=1&source=1&states=1",
         ))
           .then((r) => {
             if (!r.ok) throw httpError(r.status)
@@ -414,7 +426,7 @@ export function useChatTreeData<A extends ChatTreeAgent = ChatTreeAgent>({
       for (let offset = 0; offset < AGENT_CHAT_SHOW_ALL_CAP; offset += AGENT_CHAT_PAGE_CEILING) {
         const r = await apiFetch(
           `/api/v1/agents/${requireApiPathSegment(agentId)}/chats` +
-            `?workspace_id=${encodeURIComponent(workspaceId)}&limit=${AGENT_CHAT_PAGE_CEILING}&offset=${offset}&source=1` +
+            `?workspace_id=${encodeURIComponent(workspaceId)}&limit=${AGENT_CHAT_PAGE_CEILING}&offset=${offset}&source=1&states=1` +
             (kind ? `&kind=${encodeURIComponent(kind)}` : ""),
         )
         if (!r.ok) throw httpError(r.status)

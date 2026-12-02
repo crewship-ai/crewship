@@ -1,0 +1,36 @@
+package main
+
+// chatStartSchemaCatalog documents the first send of a new agent chat
+// (chat v5, B10): one idempotent step keyed by the client's request id.
+// The body is JSON, or multipart/form-data when it carries files; both take
+// the same fields. In multipart, `send` is the string "true" or "1" and
+// `metadata` is a JSON object as text.
+func chatStartSchemaCatalog() (map[string]DomainSchema, map[string]any) {
+	str := func() map[string]any { return map[string]any{"type": "string"} }
+	obj := func(props map[string]any, required ...string) map[string]any {
+		return map[string]any{"type": "object", "properties": props, "required": required}
+	}
+	request := obj(map[string]any{
+		"client_request_id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$", "description": "Idempotency key for this first send. Every request with it continues the same chat."},
+		"content":           map[string]any{"type": "string", "maxLength": 262144, "description": "The first message. Required when send is true."},
+		"send":              map[string]any{"type": "boolean", "description": "False stores files and creates the chat; true sends the message once."},
+		"metadata":          map[string]any{"type": "object", "additionalProperties": true, "description": "Message metadata, validated like a socket send's."},
+		"file":              map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string", "format": "binary"}, "description": "Files stored on the chat (multipart only)."},
+	}, "client_request_id")
+	attachment := obj(map[string]any{"filename": str(), "size": map[string]any{"type": "integer"}, "path": str(), "agent_path": str()}, "filename", "size", "path", "agent_path")
+	response := obj(map[string]any{
+		"chat_id":     str(),
+		"message_id":  str(),
+		"state":       map[string]any{"type": "string", "enum": []string{"prepared", "sent", "not_run", "sending"}},
+		"replayed":    map[string]any{"type": "boolean"},
+		"attachments": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ChatStartAttachment"}},
+	}, "chat_id", "state", "replayed", "attachments")
+	route := DomainSchema{
+		Request:         map[string]any{"$ref": "#/components/schemas/ChatStartRequest"},
+		RequestRequired: true,
+		RequestMedia:    []string{"application/json", "multipart/form-data"},
+		Response:        map[string]any{"$ref": "#/components/schemas/ChatStartResult"},
+	}
+	return map[string]DomainSchema{"POST /api/v1/agents/{agentId}/chats/start": route},
+		map[string]any{"ChatStartRequest": request, "ChatStartResult": response, "ChatStartAttachment": attachment}
+}

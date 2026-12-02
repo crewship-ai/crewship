@@ -77,6 +77,13 @@ type chatResponse struct {
 	// (`crewship chat retry`).
 	Visibility      string `json:"visibility"`
 	CreatedByCaller bool   `json:"created_by_caller"`
+	// The session's live state for the chat v5 list (`?states=1` only;
+	// absent otherwise, so absent means "the server did not say", never
+	// "no"). See chatLiveStates for where each one comes from.
+	PendingAsk      *bool   `json:"pending_ask,omitempty"`
+	PendingApproval *bool   `json:"pending_approval,omitempty"`
+	Running         *bool   `json:"running,omitempty"`
+	InterruptedAt   *string `json:"interrupted_at,omitempty"`
 }
 
 // errChatTitleEmpty and errChatTitleTooLong are the two ways a title is

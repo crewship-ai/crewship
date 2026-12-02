@@ -127,6 +127,7 @@ var identityShapes = map[string]struct {
 	"mooring_intents_anonymised":               {"mooring_intents", 2},
 	"mooring_collab_artifact_edits_anonymised": {"mooring_collab_artifact_edits", 2},
 
+	"chat_start_requests_removed":            {"chat_start_requests", 1},
 	"saved_views_removed":                    {"saved_views", 1},
 	"user_notification_prefs_removed":        {"user_notification_prefs", 1},
 	"notification_deliveries_removed":        {"notification_deliveries", 1},
@@ -289,6 +290,14 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 		id("at"), wsID, id("mi"), strings.Repeat("a", 64), "k-"+tag, u)
 	pidExec(t, r.db, `INSERT INTO escalations (id, workspace_id, crew_id, chat_id, from_agent_id, reason, created_at, status, resolved_by, resolved_by_user_id)
 		VALUES (?,?,?,?,?,'help','2026-01-01T00:00:00Z','RESOLVED',?,?)`, id("es"), wsID, crew, "chat-"+tag, id("ag"), u, u)
+	// A first-send key the subject made, on another member's chat so the
+	// chat itself (operator-handled history) is not what the sweep finds.
+	pidExec(t, r.db, `INSERT INTO chats (id, agent_id, workspace_id, created_by, status, origin) VALUES (?,?,?,?,'ACTIVE','UI')`,
+		id("cs-chat"), id("ag-o"), wsID, o)
+	pidExec(t, r.db, `INSERT INTO chat_start_requests (workspace_id, user_id, client_request_id, agent_id, chat_id)
+		VALUES (?,?,?,?,?), (?,?,?,?,?)`,
+		wsID, u, "cs_subject_"+tag, id("ag-o"), id("cs-chat"),
+		wsID, o, "cs_other_"+tag, id("ag-o"), id("cs-chat"))
 	pidExec(t, r.db, `INSERT INTO gate_reward_history (id, workspace_id, tool_name, args_hash, outcome, decided_by)
 		VALUES (?,?,'bash','h','approved',?)`, id("gr"), wsID, u)
 	pidExec(t, r.db, `INSERT INTO keeper_governance_settings (workspace_id, security_contact_user_id, updated_by) VALUES (?,?,?)`,
@@ -507,13 +516,13 @@ func TestGDPRErasure_PageTableCountsInAuditScope(t *testing.T) {
 
 	// Anonymising is not deleting: rows_deleted counts rows that went away,
 	// and a version whose author was cleared did not. 4 from the Pages
-	// tables, plus the nine rows seedIdentityShapes plants that the
+	// tables, plus the ten rows seedIdentityShapes plants that the
 	// identity step DELETES (their own five records, an invitation, a trust
-	// grant, the operator-model evidence row of #1693 and a workbook editor
-	// session); the thirty-odd anonymised and the re-attributed credential
-	// are not in it.
-	if got, _ := body["rows_deleted"].(float64); got != 13 {
-		t.Errorf("rows_deleted = %v, want 13 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session; anonymised rows are not deletions)", got)
+	// grant, the operator-model evidence row of #1693, a workbook editor
+	// session and a first-send key); the thirty-odd anonymised and the
+	// re-attributed credential are not in it.
+	if got, _ := body["rows_deleted"].(float64); got != 14 {
+		t.Errorf("rows_deleted = %v, want 14 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key; anonymised rows are not deletions)", got)
 	}
 }
 

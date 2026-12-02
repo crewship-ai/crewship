@@ -5476,6 +5476,100 @@
         ],
         "type": "object"
       },
+      "ChatStartAttachment": {
+        "properties": {
+          "agent_path": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filename",
+          "size",
+          "path",
+          "agent_path"
+        ],
+        "type": "object"
+      },
+      "ChatStartRequest": {
+        "properties": {
+          "client_request_id": {
+            "description": "Idempotency key for this first send. Every request with it continues the same chat.",
+            "pattern": "^[A-Za-z0-9_-]{8,128}$",
+            "type": "string"
+          },
+          "content": {
+            "description": "The first message. Required when send is true.",
+            "maxLength": 262144,
+            "type": "string"
+          },
+          "file": {
+            "description": "Files stored on the chat (multipart only).",
+            "items": {
+              "format": "binary",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Message metadata, validated like a socket send's.",
+            "type": "object"
+          },
+          "send": {
+            "description": "False stores files and creates the chat; true sends the message once.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client_request_id"
+        ],
+        "type": "object"
+      },
+      "ChatStartResult": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/ChatStartAttachment"
+            },
+            "type": "array"
+          },
+          "chat_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "prepared",
+              "sent",
+              "not_run",
+              "sending"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat_id",
+          "state",
+          "replayed",
+          "attachments"
+        ],
+        "type": "object"
+      },
       "Connector": {
         "properties": {
           "auth_mode": {
@@ -59724,6 +59818,14 @@
             }
           },
           {
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -60040,17 +60142,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "$ref": "#/components/schemas/ChatStartRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatStartRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChatStartResult"
                 }
               }
             },
@@ -60060,7 +60168,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChatStartResult"
                 }
               }
             },
@@ -60070,7 +60178,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChatStartResult"
                 }
               }
             },

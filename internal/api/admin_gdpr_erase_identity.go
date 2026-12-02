@@ -194,6 +194,12 @@ var identitySteps = []identityStep{
 		args: []identityArg{argWorkspace, argSubject}},
 
 	// ── The subject's own records — deleted ────────────────────────────
+	// The first-send keys of new chats (chat v5, B10): which client request
+	// the subject sent and which chat it made. The chat stays (chat history is
+	// operator-handled, above); the key naming the subject goes.
+	{key: "chat_start_requests_removed", deletes: true,
+		sql:  `DELETE FROM chat_start_requests WHERE workspace_id = ? AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
 	{key: "saved_views_removed", deletes: true,
 		sql:  `DELETE FROM saved_views WHERE workspace_id = ? AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
