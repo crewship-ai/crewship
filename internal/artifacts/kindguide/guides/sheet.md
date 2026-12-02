@@ -1,10 +1,10 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.0.0
+version: 2.1.0
 modes: [ask, propose, edit]
 capabilities:
-  supported: [read.cellGet, apply.cellSet, proposal]
+  supported: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues, proposal]
   unsupported: [create, comment, formulas, formatting, sheets, charts]
 ---
 # Sheet agent guide
