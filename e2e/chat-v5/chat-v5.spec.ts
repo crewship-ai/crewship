@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright"
 import type { Locator, Page } from "@playwright/test"
 
 import { test, expect } from "../fixtures/auth"
@@ -486,6 +487,29 @@ test.describe("Chat v5 browser contract", () => {
     const box = await page.getByTestId("v5-new-chat").getByRole("button", { name: "Send", exact: true }).boundingBox()
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(40)
   })
+
+  for (const [label, open] of [["thread with the side panel", true], ["new chat page", false]] as const) {
+    test(`accessibility (axe, WCAG 2 A and AA): ${label} has no serious or critical violation`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+      await chat.install(page)
+      if (open) {
+        await page.goto(chat.url)
+        await expect(thread(page)).toBeVisible({ timeout: 20_000 })
+        await expect(replies(page, "Earlier answer")).toHaveCount(1, { timeout: 20_000 })
+        if (!(await page.getByTestId("v5-right-panel").isVisible())) await page.keyboard.press("Alt+0")
+        await expect(page.getByTestId("v5-right-panel")).toBeVisible()
+      } else {
+        await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
+        await expect(page.getByTestId("v5-new-chat")).toBeVisible({ timeout: 20_000 })
+      }
+      // Contrast is a property of the settled page: let finite animations end (looping pulses never do).
+      await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))))
+      const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze()
+      const serious = results.violations.filter(v => v.impact === "critical" || v.impact === "serious")
+      expect(serious.map(v => `${v.id}: ${v.nodes.map(n => n.target.join(" ")).join(" | ")}`)).toEqual([])
+    })
+  }
 
   test("flag off: the classic chat renders", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
