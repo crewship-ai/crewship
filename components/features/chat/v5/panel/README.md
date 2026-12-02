@@ -86,10 +86,19 @@ Firefox. If the browser wins, ⌥1–⌥4 still work on macOS and Windows and th
 The slash palette's "Toggle right panel" still prints ⌘B (`composer/slash-palette.tsx`, composer area) but calls
 `drawer.toggle()`, which drives this panel. Its label should become ⌥0 under v5.
 
+## Memory Add (P8)
+
+The Memory tab's input posts to `POST /api/v1/agents/{agentId}/memory/entries` (`{operation_id, text, scope}`,
+`docs/api-reference/memory.mdx`). Enter saves; the entry appears under "Added just now" only after the 201, and a
+refusal (permission, secret, full memory) shows inline under the input with the text kept. A retry of the same
+text reuses its operation id, so a lost reply does not add the entry twice. The server writes through the same
+guaranteed memory path as the agent's own memory tool (ledger, versions, scrubber, file cap) and records a
+`memory.entry_added` audit row. Gate: MANAGER and above, or the `memory.write` capability. CLI: `crewship memory add`.
+
 ## Not done here
 
-- P8 add a memory: there is no endpoint to write a free-text memory (`GET /api/v1/agents/{id}/memory` only). The
-  tab shows what the agent and crew remember and the viewer's preferences, which can be changed and forgotten.
+- P8: the notes list above the preferences does not reload after an Add (it reloads on the next run's end); the
+  entry is shown under "Added just now" meanwhile.
 - P7 the run's live steps: Work shows `workHeader` above today's Work tab; the plan card data (TodoWrite) has to be
   passed in by the thread (SHELL / cards).
 - P1 future tools (Browser, Side chat) are not drawn until decided.
