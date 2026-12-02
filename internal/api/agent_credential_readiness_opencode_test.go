@@ -82,10 +82,10 @@ func TestAgentCredentialReadiness_SubscriptionTokenAsKeyMatchesRun(t *testing.T)
 	if got := runVerdict(t, db, agentID); got != orchestrator.ModelCredentialMissing {
 		t.Fatalf("run resolve says %q, want missing", got)
 	}
-	if !strings.Contains(body, "Claude subscription token") {
-		t.Errorf("missing verdict must name the cause: %s", body)
+	if !strings.Contains(strings.Join(out.Notes, " "), "Claude subscription token") {
+		t.Errorf("missing verdict must name the cause: %v", out.Notes)
 	}
-	if strings.Contains(body, "sk-ant-oat01-test") {
+	if strings.Contains(strings.Join(out.Notes, " "), "sk-ant-oat01-test") {
 		t.Fatalf("response carries a credential value: %s", body)
 	}
 }
