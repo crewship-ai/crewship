@@ -92,6 +92,15 @@ func (s *fakeCrewFileStore) handler() http.Handler {
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/files/download"):
+			s.mu.Lock()
+			body, ok := s.files[p]
+			s.mu.Unlock()
+			if !ok {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			_, _ = io.WriteString(w, body)
 		default:
 			http.Error(w, "unexpected IPC call "+r.Method+" "+r.URL.Path, http.StatusNotImplemented)
 		}

@@ -887,6 +887,9 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	// content-addressed sweep by design, so nothing else can collect them.
 	// openapi: responses 200,400,401,403,404,500
 	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/attachments", authed(wsCtx(http.HandlerFunc(proxy.ListAgentChatAttachments))))
+	// Chat v5 V15: one attachment's bytes for the saved message's preview.
+	// openapi: responses 200,400,401,403,404,500,502
+	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}", authed(wsCtx(http.HandlerFunc(proxy.DownloadAgentChatAttachment))))
 	// openapi: responses 204,400,401,403,404,500,502
 	r.authedMut("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}", roleCreate, proxy.DeleteAgentChatAttachment)
 	r.mux.Handle("GET /api/v1/crews/{crewId}/files", authed(wsCtx(http.HandlerFunc(proxy.CrewFiles))))

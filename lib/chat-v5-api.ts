@@ -470,6 +470,85 @@ export async function recordAlwaysAllow(workspaceId: string, allow: DecisionAlwa
   return { ok: false, reason: "failed", message }
 }
 
+// ---- V3 · agent card (GET /api/v1/agents/{agentId}/card) ----
+
+export interface AgentCardTool {
+  name: string
+  display_name: string
+  /** "workspace" or "crew": where the MCP server is defined. */
+  scope: string
+}
+
+export interface AgentCardSkill {
+  name: string
+  display_name: string
+  slug: string
+  enabled: boolean
+}
+
+export interface AgentCardMemory {
+  state: "available" | "empty" | "unavailable" | (string & {})
+  count: number
+  last_updated_at: string | null
+}
+
+export interface AgentCard {
+  agent_id: string
+  adapter: string
+  provider: string
+  model: string
+  /** CLI version the agent's last finished run reported; null before any. */
+  runtime_version: string | null
+  runtime_version_at: string | null
+  tool_profile: string | null
+  tools: AgentCardTool[]
+  memory: AgentCardMemory
+  skills: AgentCardSkill[]
+}
+
+/** The agent card in one read. Throws on a non-2xx (404: not in this workspace). */
+export async function fetchAgentCard(agentId: string): Promise<AgentCard> {
+  const id = requireApiPathSegment(agentId)
+  const response = await apiFetch(`/api/v1/agents/${id}/card`)
+  if (!response.ok) throw new Error(`agent card: ${response.status}`)
+  return await response.json() as AgentCard
+}
+
+// ---- V15 · attachments recorded on the saved user message ----
+
+/** One entry of a saved user message's metadata.attachments. */
+export interface MessageAttachment {
+  id: string
+  filename: string
+  content_type: string
+  size_bytes: number
+  /** Agent-relative path, as named in the message text. */
+  path: string
+  /** Permission-checked bytes: images and PDFs inline, others download. */
+  preview_url: string
+}
+
+/** The attachments a saved user message carries; [] when none or malformed. */
+export function parseMessageAttachments(metadata: Record<string, unknown> | undefined): MessageAttachment[] {
+  const list = metadata?.attachments
+  if (!Array.isArray(list)) return []
+  const out: MessageAttachment[] = []
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue
+    const v = item as Record<string, unknown>
+    if (typeof v.id !== "string" || typeof v.preview_url !== "string" || !v.preview_url.startsWith("/api/v1/")) continue
+    out.push({
+      id: v.id,
+      filename: typeof v.filename === "string" ? v.filename : "",
+      content_type: typeof v.content_type === "string" ? v.content_type : "",
+      size_bytes: typeof v.size_bytes === "number" && v.size_bytes >= 0 ? v.size_bytes : 0,
+      path: typeof v.path === "string" ? v.path : "",
+      preview_url: v.preview_url,
+    })
+  }
+  return out
+}
+
 // ============================================================================
 // end BACKEND-2
 // ============================================================================

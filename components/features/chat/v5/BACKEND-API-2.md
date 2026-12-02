@@ -207,3 +207,33 @@ A pending **waitpoint** card carries the two optional fields below when all of t
 Record it with `recordAlwaysAllow(workspaceId, decision.always_allow)` (`lib/chat-v5-api.ts`). That calls `POST /api/v1/workspaces/{ws}/pipelines/{slug}/trust`. A 409 means the routine changed (`changed`) or the gate is already trusted (`exists`).
 
 Run approvals (`whole_run_approval`) and escalations have no standing-allow rule and never carry the fields.
+
+## V3 · agent card
+
+`GET /api/v1/agents/{agentId}/card` returns everything the agent card shows in one read. Any workspace member can read it, as with each of its parts; another workspace's agent returns 404. It carries no memory text, tool configuration or credential names. Client: `fetchAgentCard(agentId)` → `AgentCard`.
+
+| Field | Meaning |
+| --- | --- |
+| `adapter`, `provider`, `model` | the agent's runtime settings |
+| `runtime_version`, `runtime_version_at` | the CLI version the agent's last finished run reported, and when; `null` before any run reported one |
+| `tool_profile` | `MINIMAL` / `CODING` / `FULL`, or `null` |
+| `tools[]` | `{name, display_name, scope}`: the MCP servers this agent resolves to (workspace → crew → agent bindings) |
+| `memory` | `{state, count, last_updated_at}`: how many memory documents the agent has and when the newest changed. `state` is `available`, `empty` or `unavailable` |
+| `skills[]` | `{name, display_name, slug, enabled}` |
+
+## V15 · attachments on the saved message
+
+With `native_attachments: true`, the saved user message records each file it carries under `metadata.attachments`. A history reload gets them back:
+
+```json
+{"id":"att_…","filename":"screen.png","content_type":"image/png","size_bytes":1234,
+ "path":"attachments/<chat>/att_…/screen.png",
+ "preview_url":"/api/v1/agents/<agent>/chats/<chat>/attachments/att_…"}
+```
+
+Only files in the message's attachment block that are stored uploads of this chat are recorded. A classic send is saved without the field.
+
+`GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}` (the `preview_url`) serves the bytes:
+- **Who can read it:** it runs the same audience check as list and delete. A reader who can't see the chat, another chat, or an unknown id gets 404.
+- **How it's served:** PNG, JPEG, GIF, WebP and PDF are served inline. Everything else is served as `application/octet-stream`, as a download.
+- **Headers:** every response sets `nosniff`, a sandbox CSP, and `no-store`.

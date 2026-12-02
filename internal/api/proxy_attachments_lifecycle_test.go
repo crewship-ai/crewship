@@ -39,6 +39,8 @@ func TestChatAttachmentLifecycleRoutes_AreRegistered(t *testing.T) {
 			"list a chat's attachments"},
 		{http.MethodDelete, "/api/v1/agents/a1/chats/c1/attachments/att1",
 			"delete one chat attachment"},
+		{http.MethodGet, "/api/v1/agents/a1/chats/c1/attachments/att1",
+			"preview one chat attachment"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		rr := httptest.NewRecorder()

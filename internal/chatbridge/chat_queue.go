@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -650,6 +651,45 @@ func (b *Bridge) turnAttachments(ctx context.Context, info *ChatInfo, chatID, co
 			AgentPath:   "/output/" + info.AgentSlug + "/" + a.RelPath,
 			ContentType: a.ContentType,
 			Size:        a.Size,
+		})
+	}
+	return out
+}
+
+// MessageAttachment is what the saved user message records about one file it
+// carries (V15), so the conversation shows it again after a reload. The
+// preview URL is the chat's own attachment route, which checks the reader's
+// access to this chat on every request.
+type MessageAttachment struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Path        string `json:"path"`
+	PreviewURL  string `json:"preview_url"`
+}
+
+// messageAttachments resolves the turn's attachment block to stored uploads
+// of this chat for the saved message. Like turnAttachments, a failure only
+// leaves the record out.
+func (b *Bridge) messageAttachments(ctx context.Context, info *ChatInfo, chatID, content string) []MessageAttachment {
+	if b.attachmentLookup == nil {
+		return nil
+	}
+	_, files := splitAttachmentBlock(content)
+	if len(files) == 0 {
+		return nil
+	}
+	stored, err := b.attachmentLookup.StoredChatAttachments(ctx, info.WorkspaceID, chatID, info.CrewID, info.AgentSlug, files)
+	if err != nil {
+		b.logger.Warn("cannot record message attachments", "chat_id", chatID, "error", err)
+		return nil
+	}
+	out := make([]MessageAttachment, 0, len(stored))
+	for _, a := range stored {
+		out = append(out, MessageAttachment{
+			ID: a.ID, Filename: a.Filename, ContentType: a.ContentType, SizeBytes: a.Size, Path: a.RelPath,
+			PreviewURL: "/api/v1/agents/" + url.PathEscape(info.AgentID) + "/chats/" + url.PathEscape(chatID) + "/attachments/" + url.PathEscape(a.ID),
 		})
 	}
 	return out
