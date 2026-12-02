@@ -14,6 +14,7 @@ import type { ChatTreeAgent } from "@/components/features/chat/chat-tree-data"
 import { isWorkbookName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
 
 import { FirstSend, firstSendFailure, type FirstSendResult, type WorkbookImporter } from "./first-send"
+import { ChatStartError } from "@/lib/chat-v5-api"
 import { greetingFor, helpLine } from "./greeting"
 import { RoomSend, roomTargetValid, type RoomTarget } from "./room-send"
 import { SailsMark } from "./sails-mark"
@@ -43,6 +44,13 @@ export interface V5NewChatPageProps {
   onStarted: (result: FirstSendResult & { agentId: string }) => void
   /** A direct message, group or channel exists: open it in today's room thread. */
   onOpenRoom: (roomId: string) => void
+  /**
+   * The server refused the one-step start for a restricted member (403
+   * `restricted_member`). With this the host takes the message down today's
+   * send path instead (a draft session that sends it); without it the page
+   * says why it cannot start.
+   */
+  onRestrictedMember?: (draft: { agentId: string; text: string }) => void
   /** Injected by tests so the greeting is not at the mercy of the clock. */
   now?: Date
   className?: string
@@ -154,6 +162,10 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         onOpenRoom(result.roomId)
       }
     } catch (e) {
+      if (recipient === "agent" && agent && props.onRestrictedMember && e instanceof ChatStartError && e.code === "restricted_member") {
+        props.onRestrictedMember({ agentId: agent.id, text })
+        return
+      }
       // The text and files stay; the next Send resumes with the same key.
       setError(recipient === "agent" ? firstSendFailure(e) : e instanceof Error && e.message ? e.message : "The conversation could not be started. Try again.")
     } finally {

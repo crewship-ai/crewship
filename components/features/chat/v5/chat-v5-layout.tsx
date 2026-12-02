@@ -1,26 +1,17 @@
 "use client"
 
-import { useEffect } from "react"
 import { ChevronLeft, MessageSquare, Plus } from "lucide-react"
 import { SubBar } from "@/components/layout/sub-bar"
-import { SidebarCollapseButton, SIDEBAR_WIDTH_COLLAPSED } from "@/components/layout/sidebar-kit"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-
-/** Whether a key event is ⇧⌘O (⇧Ctrl+O off a Mac): New chat. */
-export function isNewChatShortcut(e: Pick<KeyboardEvent, "key" | "code" | "shiftKey" | "metaKey" | "ctrlKey" | "altKey">): boolean {
-  const o = e.code === "KeyO" || e.key.toLowerCase() === "o"
-  return o && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey
-}
+import { useNewChatHotkey } from "./new-chat/v5-new-chat-page"
 
 export interface ChatV5LayoutProps {
-  /** The left list: today ConversationsSidebar, later v5/list. */
+  /** The left list (V5ConversationList). It draws its own folded rail (L7). */
   list: React.ReactNode
-  /** The conversation: ChatPanel design="v5", or the empty pick state. */
+  /** The conversation: ChatPanel design="v5", the New chat page, or the empty pick state. */
   conversation: React.ReactNode
-  /** The New chat surface (v5/new-chat), rendered while open. */
-  newChat?: React.ReactNode
-  /** Starts a new chat: opens the NEW surface when there is one, else today's path. */
+  /** Opens the New chat page (the sub-bar's primary button and ⇧⌘O). */
   onNewChat: () => void
   /** Sub-bar description: "12 agents · 3 conversations · 40 sessions". */
   description?: string
@@ -29,9 +20,8 @@ export interface ChatV5LayoutProps {
   /** Phone: which step is on screen. */
   step: "list" | "thread"
   onStepChange: (step: "list" | "thread") => void
-  /** Desktop: the list is folded to a rail. */
+  /** Desktop: the list is folded to its rail (the list draws the rail and its expand button). */
   collapsed: boolean
-  onCollapsedChange: (collapsed: boolean) => void
   /** Who the thread is with, for the phone's back row. */
   threadTitle?: string
 }
@@ -42,16 +32,8 @@ export interface ChatV5LayoutProps {
  * list and the thread are two steps of one navigation: list → thread, with a
  * back control to the list.
  */
-export function ChatV5Layout({ list, conversation, newChat, onNewChat, description, compact, step, onStepChange, collapsed, onCollapsedChange, threadTitle }: ChatV5LayoutProps) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!isNewChatShortcut(e)) return
-      e.preventDefault()
-      onNewChat()
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [onNewChat])
+export function ChatV5Layout({ list, conversation, onNewChat, description, compact, step, onStepChange, collapsed, threadTitle }: ChatV5LayoutProps) {
+  useNewChatHotkey(onNewChat)
 
   const newChatButton = (
     <Button size="sm" onClick={onNewChat} className="gap-1.5 coarse:min-h-[44px]" data-testid="v5-new-chat" title="New chat (⇧⌘O)" aria-keyshortcuts="Shift+Meta+O">
@@ -88,17 +70,12 @@ export function ChatV5Layout({ list, conversation, newChat, onNewChat, descripti
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <aside className={cn("shrink-0 overflow-hidden border-r border-foreground/[0.06] transition-all motion-reduce:transition-none", collapsed ? SIDEBAR_WIDTH_COLLAPSED : "w-[280px]")}>
-            {collapsed ? (
-              <div className="flex h-full flex-col items-center pt-1.5">
-                <SidebarCollapseButton collapsed onToggle={() => onCollapsedChange(false)} />
-              </div>
-            ) : list}
+          <aside data-collapsed={collapsed ? "true" : undefined} className={cn("shrink-0 overflow-hidden border-r border-foreground/[0.06] transition-all motion-reduce:transition-none", collapsed ? "w-auto" : "w-[280px]")}>
+            {list}
           </aside>
           <div className="surface-pane min-h-0 min-w-0 flex-1 overflow-hidden">{conversation}</div>
         </div>
       )}
-      {newChat}
     </div>
   )
 }

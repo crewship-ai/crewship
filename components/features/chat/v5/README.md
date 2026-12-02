@@ -22,23 +22,24 @@ on, and passes `design="v5"` to `ChatPanel`. `ChatPanel` returns
 
 ## Slots for the other workstreams
 
-### LIST: the left list
+### LIST and NEW: wired in chat-client
 
-`ChatV5Layout.list` (a `ReactNode`). Today chat-client passes
-`ConversationsSidebar`. Replace the `list={sidebar}` argument in chat-client's
-`if (v5)` branch with `<V5ConversationList …/>`. The layout handles width, fold
-(`collapsed` / `onCollapsedChange`) and, on a phone, the list → thread step
-(`step` / `onStepChange`). When the list selects a thread, call
-`setV5Step("thread")` as the sidebar handlers already do.
+Under the flag chat-client renders `V5ConversationList` (same data as the old
+sidebar; `threadStates` is plumbed and empty until a server source exists) and
+the New chat page through `v5-new-chat-host.tsx` (with `useWorkbookImporter`).
 
-### NEW: the New chat surface
-
-`ChatV5Layout.newChat` (a `ReactNode`, rendered at the end of the layout) and
-`ChatV5Layout.onNewChat` (the sub-bar's primary button and ⇧⌘O). In
-chat-client, keep a `newChatOpen` state, pass `onNewChat={() =>
-setNewChatOpen(true)}` and `newChat={<V5NewChat open={newChatOpen} …/>}`.
-Until then `onNewChat` starts a draft with the agent on screen, or opens the
-sidebar's agent picker.
+- `/chat?new=1` or `/chat?new=1&agent=<slug>` (also `/chat/<slug>?new=1`)
+  shows the page; nothing is created or read for a chat until Send.
+- The sub-bar's New chat, ⇧⌘O (`useNewChatHotkey`) and the focused agent's
+  "New session" (N8) open it, the last two preselecting the agent.
+- `onStarted` opens the saved chat like any thread (URL `/chat/<slug>?session=`,
+  ChatPanel loads its history). `onOpenRoom` selects the room.
+- A restricted member's 403 `restricted_member` goes to `onRestrictedMember`:
+  a draft session whose ChatPanel sends the text (today's path). Files picked
+  on the page are not carried over in that case.
+- Phone: list and thread (or the New chat page) are two steps with a back
+  control; the old Chat/Artifacts/Work/Memory tab row and the old New chat
+  dropdown are not rendered under v5.
 
 ### PANEL: the right panel
 
