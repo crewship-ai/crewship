@@ -16,6 +16,7 @@ import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSE
 import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } from "@/lib/chat-not-run"
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
+import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, type ChatQueueState } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -547,6 +548,10 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   const sendRef = useRef<((msg: WSMessage) => void) | null>(null)
   const sessionIdRef = useRef(sessionId)
   sessionIdRef.current = sessionId
+  // Chat v5 message queue (BACKEND-2); see useChatQueue below.
+  const queue = useChatQueue(sessionId, sendRef)
+  const queueFrameRef = useRef(queue.handleFrame)
+  queueFrameRef.current = queue.handleFrame
   // Set by the caller; invoked when history must be reloaded — either the server
   // said the replay buffer overflowed (resume_reset) or we reconnected and a run
   // may have finished/advanced while we were away.
@@ -1555,6 +1560,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       if (!isCurrentAuthority()) return
       const channelSessionId = msg.channel?.startsWith("session:") ? msg.channel.slice(8) : undefined
       const envSeq = typeof msg.seq === "number" ? (msg.seq as number) : 0
+      if (queueFrameRef.current(msg, channelSessionId)) return
       if (msg.type === "cancel_result") {
         const payload = typeof msg.payload === "object" && msg.payload
         if (payload && payload.session_id === sessionId && typeof payload.request_id === "string" && typeof payload.cancelled === "boolean") {
@@ -2342,10 +2348,17 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     }))
   )
 
+  /** Chat v5: send now, or queue the message while the agent is answering. */
+  const sendOrQueue = (content: string): boolean | Promise<boolean> =>
+    isStreamingRef.current && canSend && isCurrentAuthority() ? queue.enqueue(content) : sendMessage(content)
+
   return {
     turns,
     messages,
     sendMessage,
+    sendOrQueue,
+    /** Chat v5 message queue: items, paused flag, credential waits, enqueue / remove / sendNow / refresh. */
+    queue: queue.surface,
     stopGeneration,
     /** Stop was requested and the server has not confirmed a terminal state yet. */
     stopping: isStreaming && stopPending,
@@ -2364,4 +2377,73 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     /** "Retry now": every socket in the tab tries at once. */
     retryConnection: retry,
   }
+}
+
+// ============================================================================
+// BACKEND-2 · Chat v5 message queue (B4) and credential waits (B9)
+// Frames and shapes: lib/chat-v5-api.ts, components/features/chat/v5/BACKEND-API-2.md
+// ============================================================================
+
+export interface ChatQueueSurface {
+  /** The session's queue as the server last announced it (empty until queue_updated or refresh). */
+  state: ChatQueueState
+  /** Queue a message while the agent is answering (send_message with queue_if_busy). */
+  enqueue: (content: string) => boolean
+  /** Remove one of your own queued messages. */
+  remove: (itemId: string) => boolean
+  /** Move one of your own queued (or paused) messages first; it starts at once when the chat is idle. */
+  sendNow: (itemId: string) => boolean
+  /** Ask the server for the current queue (queue_list). */
+  refresh: () => boolean
+}
+
+const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })
+
+/** Queue state and verbs for one session. handleFrame consumes queue frames and reports whether it did. */
+export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => void) | null }) {
+  const [state, setState] = useState<ChatQueueState>(() => emptyQueue(sessionId))
+  const sessionRef = useRef(sessionId)
+  sessionRef.current = sessionId
+  useEffect(() => { setState(emptyQueue(sessionId)) }, [sessionId])
+
+  const sendFrame = useCallback((frame: WSMessage): boolean => {
+    const send = sendRef.current
+    if (!send || !sessionRef.current) return false
+    send(frame)
+    return true
+  }, [sendRef])
+
+  const enqueue = useCallback((content: string) => !!content.trim() && sendFrame(queuedSendFrame(sessionRef.current, content)), [sendFrame])
+  const remove = useCallback((itemId: string) => !!itemId && sendFrame(queueRemoveFrame(sessionRef.current, itemId)), [sendFrame])
+  const sendNow = useCallback((itemId: string) => !!itemId && sendFrame(queueSendNowFrame(sessionRef.current, itemId)), [sendFrame])
+  const refresh = useCallback(() => sendFrame(queueListFrame(sessionRef.current)), [sendFrame])
+  const itemIdsRef = useRef<ReadonlySet<string>>(new Set())
+  itemIdsRef.current = new Set(state.items.map(i => i.id))
+
+  const handleFrame = useCallback((msg: { type: string; payload?: unknown }, channelSessionId: string | undefined): boolean => {
+    if (msg.type === QUEUE_FRAME.queueUpdated) {
+      const next = parseQueueState(msg.payload)
+      if (next && channelSessionId === sessionRef.current && next.chatId === sessionRef.current) setState(next)
+      return true
+    }
+    if (msg.type === QUEUE_FRAME.messageQueued) {
+      const ack = parseMessageQueued(msg.payload)
+      // The broadcast queue_updated carries the item itself; ask for the
+      // queue only when that broadcast has not arrived.
+      if (ack?.sessionId === sessionRef.current && !itemIdsRef.current.has(ack.itemId)) refresh()
+      return true
+    }
+    if (msg.type === QUEUE_FRAME.actionResult) {
+      const result = parseQueueActionResult(msg.payload)
+      if (result && result.sessionId === sessionRef.current && !result.ok) {
+        toast.warning(result.error === "not_author" ? "Only the author can change a queued message." : "That queued message is no longer in the queue.")
+        refresh()
+      }
+      return true
+    }
+    return false
+  }, [refresh])
+
+  const surface: ChatQueueSurface = useMemo(() => ({ state, enqueue, remove, sendNow, refresh }), [state, enqueue, remove, sendNow, refresh])
+  return { surface, enqueue, handleFrame }
 }
