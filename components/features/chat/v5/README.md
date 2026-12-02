@@ -136,6 +136,14 @@ lands, change that one function.
 - `states/`: empty session, connection lost, model retry, missing credential, budget,
   attachment failed, stopped/interrupted, preflight.
 - `composer/v5-composer.tsx`: chrome around ChatComposer (C1, C9, C10).
+- `composer/v5-composer-tools.tsx` (F5, C2–C8): ChatComposer reads `V5ComposerHostContext`
+  (`composer/composer-host.ts`) and renders these tools inside its upload provider; they
+  portal into V5Composer's footer row. "+" (files ⌘U, photo on touch, screenshot where the
+  Screen Capture API exists, New artifact… when allowed, Artifacts and crew files in trusted
+  chats), drop anywhere on `#chat-conversation-column`, dictation (Web Speech API, hidden
+  without it), "/" in an empty box opens the chat commands. Files refused before upload come
+  back through `AttachmentRefusalContext` (composer/attachment-zone.tsx) as inline chips.
+  Modes (C6) sit behind `NEXT_PUBLIC_CHAT_V5_MODES=true` or `?chat_v5_modes=1`, UI only.
 
 ## Tokens (`app/globals.css`)
 

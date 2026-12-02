@@ -270,6 +270,9 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           modelLabel={modelLabel}
           isStreaming={isStreaming}
           queueing={queueing}
+          sessionId={sessionId}
+          panelAvailable={panelAvailable}
+          onOpenCommands={onCommands}
           above={<>
             <V5ConnectionLost status={connectionStatus} reason={connectionReason ?? null} onRetry={retryConnection} />
             {modelRetry && isStreaming && <V5ModelRetryLive retry={modelRetry} />}

@@ -1,0 +1,192 @@
+"use client"
+
+import { useCallback, useEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
+import { Mic, Square } from "lucide-react"
+import { toast } from "@/lib/toast"
+import { cn } from "@/lib/utils"
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
+import { useDrawerStore } from "@/stores/drawer-store"
+import { useAttachmentUpload } from "../../composer/attachment-zone"
+import { NewArtifactPanel } from "../../artifact-context/new-artifact/new-artifact-menu"
+import type { V5ComposerToolsApi } from "./composer-host"
+import { SCREEN_CAPTURE_REFUSED, captureScreenshot, coarsePointer, screenCaptureSupported } from "./v5-capture"
+import { useColumnDrop, V5DropOverlay } from "./v5-drop-overlay"
+import { V5ModeChip, V5ModeMenu, type ComposerMode } from "./v5-modes"
+import { V5PlusMenu } from "./v5-plus-menu"
+import { formatElapsed, useDictation } from "./use-dictation"
+
+export interface V5ComposerToolsConfig {
+  agentName: string
+  /** The footer row's left slot (V5Composer). */
+  footerSlot: HTMLElement | null
+  /** Just over the box: the listening line, the mode tag. */
+  statusSlot: HTMLElement | null
+  /** Trusted chats with a side panel: "Add from Artifacts" and "Add from crew files". */
+  panelAvailable: boolean
+  /** "/" typed into an empty box opens the chat commands (C8). */
+  onOpenCommands?: () => void
+  /** C6, behind its own flag. */
+  modesEnabled: boolean
+}
+
+const TOOL = "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]"
+
+/** Ticks once a second while dictation listens, for the elapsed time. */
+function useTick(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [active])
+  return now
+}
+
+/**
+ * The v5 composer's tools (PRD C2–C8), rendered by ChatComposer inside its
+ * upload provider and placed into V5Composer's footer by a portal:
+ * "+" (files, photo, screenshot, new artifact, Artifacts, crew files), ⌘U,
+ * drop anywhere on the column, the mode switch (flagged), dictation, and "/"
+ * for commands. Paste goes through the box's own attachment zone. Every file
+ * takes the one upload path (useAttachmentUpload), so chips, cancel, retry
+ * and the draft-session row behave exactly as with the paperclip.
+ */
+export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; config: V5ComposerToolsConfig }) {
+  const { agentId, sessionId, input, setInput, textareaRef } = api
+  const { upload } = useAttachmentUpload(agentId, sessionId)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const anchor = useRef<HTMLDivElement>(null)
+  const [artifactOpen, setArtifactOpen] = useState(false)
+  const [mode, setMode] = useState<ComposerMode>("chat")
+  const [caps, setCaps] = useState({ photo: false, screenshot: false })
+  useEffect(() => { setCaps({ photo: coarsePointer(), screenshot: screenCaptureSupported() }) }, [])
+  useEffect(() => { setMode("chat"); setArtifactOpen(false) }, [sessionId])
+
+  const pickFiles = useCallback(() => fileInput.current?.click(), [])
+  const focusBox = useCallback(() => requestAnimationFrame(() => textareaRef.current?.focus()), [textareaRef])
+
+  // ⌘U / Ctrl+U in the box: Add files or photos.
+  useEffect(() => {
+    const ta = textareaRef.current
+    if (!ta) return
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "u" || e.key === "U")) {
+        e.preventDefault()
+        pickFiles()
+      }
+    }
+    ta.addEventListener("keydown", onKey)
+    return () => ta.removeEventListener("keydown", onKey)
+  }, [textareaRef, pickFiles, config.footerSlot])
+
+  // "/" as the first thing typed into an empty box opens the chat commands;
+  // what the person types next goes to the palette's search.
+  const previous = useRef(input)
+  useEffect(() => {
+    const was = previous.current
+    previous.current = input
+    if (input === "/" && was === "" && config.onOpenCommands) {
+      setInput("")
+      config.onOpenCommands()
+    }
+  }, [input, setInput, config])
+
+  const textRef = useRef(input)
+  textRef.current = input
+  const dictation = useDictation({ getText: () => textRef.current, setText: setInput, resetKey: sessionId })
+  const now = useTick(dictation.listening)
+
+  const dropRect = useColumnDrop(anchor, (files) => void upload(files, "drop"), !!config.footerSlot)
+
+  const takeScreenshot = useCallback(async () => {
+    try {
+      const file = await captureScreenshot()
+      await upload([file], "picker")
+      focusBox()
+    } catch {
+      toast(SCREEN_CAPTURE_REFUSED)
+    }
+  }, [upload, focusBox])
+
+  const openPanel = (tab: "artifacts" | "files") => {
+    const drawer = useDrawerStore.getState()
+    drawer.setActiveTab(tab)
+    drawer.setOpen(true)
+  }
+
+  const tools = (
+    <div ref={anchor} className="flex shrink-0 items-center gap-0.5" data-testid="v5-composer-tools">
+      <Popover open={artifactOpen} onOpenChange={setArtifactOpen}>
+        <PopoverAnchor asChild>
+          <span className="inline-flex">
+            <V5PlusMenu
+              entries={{ photo: caps.photo, screenshot: caps.screenshot, newArtifact: api.artifactKinds.length > 0 && !api.disabled && !api.isStreaming, panel: config.panelAvailable }}
+              onFiles={pickFiles}
+              onPhoto={() => cameraInput.current?.click()}
+              onScreenshot={() => void takeScreenshot()}
+              onNewArtifact={() => setArtifactOpen(true)}
+              onArtifacts={() => openPanel("artifacts")}
+              onCrewFiles={() => openPanel("files")}
+            />
+          </span>
+        </PopoverAnchor>
+        <PopoverContent aria-label="New artifact" align="start" side="top" className="max-h-[min(70vh,520px)] w-[min(28rem,calc(100vw-2rem))] overflow-auto rounded-xl p-3">
+          <NewArtifactPanel dialog={false} kinds={api.artifactKinds} onClose={() => setArtifactOpen(false)}
+            onPick={(id, prompt) => { api.pickArtifactKind(id, prompt); setArtifactOpen(false); focusBox() }} />
+        </PopoverContent>
+      </Popover>
+      {config.modesEnabled && <V5ModeMenu mode={mode} onChange={(m) => { setMode(m); focusBox() }} />}
+      {dictation.supported && (
+        <button type="button" onClick={dictation.toggle} aria-pressed={dictation.listening}
+          aria-label={dictation.listening ? "Stop dictation" : "Dictate"} title={dictation.listening ? "Stop dictation" : "Dictate"}
+          data-testid="v5-dictate"
+          className={cn(TOOL, dictation.listening && "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive")}>
+          <Mic className="size-4" aria-hidden="true" />
+        </button>
+      )}
+      <input ref={fileInput} type="file" multiple className="hidden" data-testid="v5-file-input" tabIndex={-1}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? [])
+          if (files.length) void upload(files, "picker")
+          e.target.value = ""
+        }} />
+      <input ref={cameraInput} type="file" accept="image/*" capture="environment" multiple className="hidden" data-testid="v5-camera-input" tabIndex={-1}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? [])
+          if (files.length) void upload(files, "camera")
+          e.target.value = ""
+        }} />
+    </div>
+  )
+
+  const status = (dictation.listening || dictation.error || mode !== "chat") ? (
+    <div className="flex flex-wrap items-center gap-2">
+      <V5ModeChip mode={mode} onClear={() => { setMode("chat"); focusBox() }} />
+      {dictation.listening && (
+        <span data-testid="v5-listening" className="inline-flex items-center gap-2 text-label text-muted-foreground">
+          <span className="size-2 rounded-full bg-destructive motion-safe:animate-pulse" aria-hidden="true" />
+          <span className="text-foreground">Listening</span>
+          <span className="tabular-nums">{formatElapsed(now - (dictation.startedAt ?? now))}</span>
+          <button type="button" onClick={dictation.stop}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
+            <Square className="size-3" aria-hidden="true" />Done
+          </button>
+        </span>
+      )}
+      {dictation.error && !dictation.listening && (
+        <p role="note" data-testid="v5-dictation-error" className="text-label text-muted-foreground">{dictation.error}</p>
+      )}
+    </div>
+  ) : null
+
+  return (
+    <>
+      {config.footerSlot ? createPortal(tools, config.footerSlot) : null}
+      {config.statusSlot && status ? createPortal(status, config.statusSlot) : null}
+      <V5DropOverlay rect={dropRect} agentName={config.agentName} />
+    </>
+  )
+}
