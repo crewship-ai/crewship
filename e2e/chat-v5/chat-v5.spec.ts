@@ -180,6 +180,37 @@ test.describe("Chat v5 browser contract", () => {
     await expect(replies(page, "Two plus two is four.")).toHaveCount(1)
   })
 
+  test("V12: reading further up while a reply streams keeps the place; at the bottom it follows", async ({ page }) => {
+    const chat = new FakeChat(scope)
+    const long = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of a long answer.`).join("\n\n")
+    for (let i = 0; i < 20; i++) chat.exchange(`Question ${i + 1}`, `Answer ${i + 1}.\n\n${long}`)
+    await openChat(page, chat)
+    await expect(replies(page, "Answer 20.")).toHaveCount(1, { timeout: 20_000 })
+    await send(page, "Write a long summary")
+    await expect.poll(() => chat.running).toBe(true)
+
+    const scroller = thread(page).locator(":scope > div").first()
+    const metrics = () => scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }))
+    // Scroll up with the wheel, the way a reader does, so the thread lets go of the bottom.
+    await scroller.hover()
+    await page.mouse.wheel(0, -1500)
+    await expect.poll(async () => (await metrics()).gap).toBeGreaterThan(600)
+    const held = (await metrics()).top
+    for (let i = 0; i < 8; i++) {
+      chat.streamText(`Summary paragraph ${i + 1}. ${long}\n\n`)
+      await page.waitForTimeout(120)
+    }
+    await expect(thread(page).getByText("Summary paragraph 8.")).toBeAttached({ timeout: 20_000 })
+    await page.waitForTimeout(300)
+    expect(Math.abs((await metrics()).top - held)).toBeLessThanOrEqual(2)
+
+    await page.getByTestId("v5-jump-to-latest").click()
+    await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
+    chat.streamText(`Closing paragraph. ${long}`)
+    await expect(thread(page).getByText("Closing paragraph.")).toBeAttached({ timeout: 20_000 })
+    await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
+  })
+
   test("queue: a send during a run waits, starts after the run, and Stop pauses the rest", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)

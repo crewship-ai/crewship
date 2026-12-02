@@ -113,6 +113,13 @@ export class FakeChat {
 
   // ── runs ────────────────────────────────────────────────────────────────
 
+  /** A piece of the running reply as the server streams it (no row is saved until finishRun). */
+  streamText(chunk: string): void {
+    const run = this.run
+    if (!run) throw new Error("no run to stream")
+    this.event("text", chunk, { run_id: run.id })
+  }
+
   /** End the current run with `answer`, the way the server does: text, done, run_state. */
   finishRun(answer: string): void {
     const run = this.run

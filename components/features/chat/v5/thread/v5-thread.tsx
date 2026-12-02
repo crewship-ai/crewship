@@ -6,6 +6,7 @@ import { MessageAnchorRelease } from "../../message-anchor-release"
 import { PinToTopSpacer } from "../../pin-to-top-spacer"
 import { V5StickJump } from "./v5-jump-to-latest"
 import { V5Working } from "./v5-working"
+import { useThreadWindow, V5EarlierTurns } from "./v5-thread-window"
 
 /** The reading column every v5 row sits in; the composer shares its centre and width. */
 export const V5_COLUMN = "mx-auto w-full max-w-[var(--thread-max-width)] px-[var(--thread-inset)]"
@@ -44,18 +45,22 @@ export interface V5ThreadProps {
  * The v5 reading column (PRD V1, V12) on use-stick-to-bottom: it follows new
  * output only while the reader is at the bottom, so scrolling up during a
  * stream keeps their place, and the round button brings them back with the
- * number of messages they missed.
+ * number of messages they missed. A long thread draws only its newest turns
+ * (v5-thread-window), with earlier ones a click away.
  */
 export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, stopping = false, empty, header, footer, pinNonce, pinTurnId, historyLoading = false }: V5ThreadProps) {
+  const { start, showFrom } = useThreadWindow(sessionId, turns)
   return (
     <Conversation data-testid="v5-thread">
       <MessageAnchorRelease sessionId={sessionId} sendNonce={pinNonce} />
       <ConversationContent className={`${V5_COLUMN} gap-6 py-6`}>
         {header}
         {turns.length === 0 && !historyLoading && empty}
-        {turns.map((turn, idx) => (
-          <div key={turnKeys[idx] ?? turn.id} className="min-w-0">{renderTurn(turn, idx)}</div>
-        ))}
+        <V5EarlierTurns start={start} onShow={showFrom} />
+        {turns.slice(start).map((turn, offset) => {
+          const idx = start + offset
+          return <div key={turnKeys[idx] ?? turn.id} className="min-w-0">{renderTurn(turn, idx)}</div>
+        })}
         {needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={turns.findLast((turn) => turn.role === "user")?.timestamp} stopping={stopping} />}
         {footer}
         <PinToTopSpacer pinNonce={pinNonce} pinTurnId={pinTurnId} sessionId={sessionId} />
