@@ -58,9 +58,21 @@ func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active b
 	if s.db != nil && len(tail) > 0 {
 		in.RunOutcome = func(runID string) chatrunstate.Outcome { return journalRunOutcome(ctx, s.db, runID) }
 		since := tail[len(tail)-1].Timestamp
-		in.LatestRun = func() (string, chatrunstate.Outcome) { return latestChatRun(ctx, s.db, chatID, since) }
+		// One journal lookup per request: Derive may ask for the latest run
+		// and an active stream needs its id too.
+		var latestID string
+		var latestOut chatrunstate.Outcome
+		looked := false
+		latest := func() (string, chatrunstate.Outcome) {
+			if !looked {
+				latestID, latestOut = latestChatRun(ctx, s.db, chatID, since)
+				looked = true
+			}
+			return latestID, latestOut
+		}
+		in.LatestRun = latest
 		if active {
-			if runID, out := latestChatRun(ctx, s.db, chatID, since); out.Known && out.Kind == "" {
+			if runID, out := latest(); out.Known && out.Kind == "" {
 				in.ActiveRunID = runID
 			}
 		}
@@ -90,8 +102,14 @@ func journalRunOutcome(ctx context.Context, db *sql.DB, runID string) chatrunsta
 
 // latestChatRun finds the newest run started for chatID since the newest
 // transcript message (minus a small clock allowance) and its outcome. The
-// window keeps the scan on the (entry_type, ts) index short; without a
-// message to bound it there is no search.
+// query matches idx_journal_run_started_chat (the chat id expression and the
+// run.started predicate, verbatim), so it reads only this chat's rows;
+// without a message to bound it there is no search.
+const latestChatRunQuery = `SELECT trace_id FROM journal_entries
+		WHERE entry_type = 'run.started' AND json_extract(payload, '$.chat_id') = ? AND ts >= ?
+		  AND trace_id IS NOT NULL
+		ORDER BY ts DESC LIMIT 1`
+
 func latestChatRun(ctx context.Context, db *sql.DB, chatID string, since time.Time) (string, chatrunstate.Outcome) {
 	if since.IsZero() {
 		// No bound: the search would read every run.started row.
@@ -99,10 +117,7 @@ func latestChatRun(ctx context.Context, db *sql.DB, chatID string, since time.Ti
 	}
 	floor := since.Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
 	var runID string
-	err := db.QueryRowContext(ctx, `SELECT trace_id FROM journal_entries
-		WHERE entry_type = 'run.started' AND ts >= ? AND trace_id IS NOT NULL
-		  AND json_extract(payload, '$.chat_id') = ?
-		ORDER BY ts DESC LIMIT 1`, floor, chatID).Scan(&runID)
+	err := db.QueryRowContext(ctx, latestChatRunQuery, chatID, floor).Scan(&runID)
 	if err != nil {
 		return "", chatrunstate.Outcome{}
 	}

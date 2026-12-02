@@ -79,6 +79,27 @@ func TestSubmitChatMessage_SavedNotRun(t *testing.T) {
 	}
 }
 
+// The bridge saves and echoes a kept message before it returns
+// *MessageNotRun. The echo must not win the answer as "sent": chats/start
+// would report a message that never ran as sent (busy agent, B9 wait).
+func TestSubmitChatMessage_KeptEchoAnswersNotRun(t *testing.T) {
+	for _, code := range []string{"agent_busy", "model_credential_missing"} {
+		t.Run(code, func(t *testing.T) {
+			hub := newSubmitHub(t, submitHandler(func(_ context.Context, user, _, _ string, emit func(ChatEvent)) error {
+				emit(ChatEvent{Type: "user_message", KeptNotRun: true, Metadata: map[string]any{"author_user_id": user, "message_id": "msg-k"}})
+				if code == "model_credential_missing" {
+					emit(ChatEvent{Type: "error", Metadata: map[string]any{"status": "not_run", "waiting_for_credential": true}})
+				}
+				return &MessageNotRun{MessageID: "msg-k", Code: code, Err: ErrAgentBusy}
+			}))
+			res, err := hub.SubmitChatMessage(context.Background(), "u1", "chat-k-"+code, "hi", ChatMessageOption{})
+			if err != nil || res.MessageID != "msg-k" || !res.NotRun {
+				t.Fatalf("res=%+v err=%v, want msg-k not run", res, err)
+			}
+		})
+	}
+}
+
 // A run that fails after the human turn was saved still answers the id: the
 // message exists, and the failure is the run's, reported on the channel.
 func TestSubmitChatMessage_RunErrorAfterSave(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"log/slog"
 	"mime"
@@ -58,10 +57,13 @@ type ChatStartHandler struct {
 	logger *slog.Logger
 	proxy  *ProxyHandler
 	submit chatSubmitter
-	// locks serialises requests that carry the same key, so a double click
-	// waits for the first request instead of racing it. Striped: bounded
-	// memory, and two different keys rarely share a stripe.
-	locks [64]sync.Mutex
+	// inflight holds one entry per key whose request is running. A second
+	// request with the same key (a double click, a retry) waits for the
+	// first to finish and then reads its stored outcome; requests with
+	// other keys never wait, also while the first send waits up to `wait`
+	// for a cold start. An entry lives only while its request runs.
+	inflightMu sync.Mutex
+	inflight   map[string]chan struct{}
 	// wait bounds how long a request waits for the human turn to be saved.
 	wait time.Duration
 }
@@ -142,11 +144,12 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stripe := fnv.New32a()
-	_, _ = stripe.Write([]byte(workspaceID + "\x00" + user.ID + "\x00" + in.key))
-	mu := &h.locks[stripe.Sum32()%uint32(len(h.locks))]
-	mu.Lock()
-	defer mu.Unlock()
+	release, ok := h.enter(r.Context(), workspaceID+"\x00"+user.ID+"\x00"+in.key)
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "The first message is still being sent.", "code": "in_progress"})
+		return
+	}
+	defer release()
 
 	chatID, messageID, created, status, msg := h.claim(r.Context(), workspaceID, user.ID, agentID, in.key)
 	if status != 0 {
@@ -245,6 +248,37 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.logger.Warn("chat start send failed", "error", err, "chat_id", chatID)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "The message was not sent. Try again.", "chat_id": chatID, "code": "not_sent"})
+	}
+}
+
+// enter waits until no other request with key is running, then marks key as
+// running. release ends that mark and wakes the requests waiting on it, which
+// then read the stored outcome (the claim row) instead of sending again.
+// ok is false when ctx ended while waiting.
+func (h *ChatStartHandler) enter(ctx context.Context, key string) (release func(), ok bool) {
+	for {
+		h.inflightMu.Lock()
+		running, busy := h.inflight[key]
+		if !busy {
+			if h.inflight == nil {
+				h.inflight = map[string]chan struct{}{}
+			}
+			done := make(chan struct{})
+			h.inflight[key] = done
+			h.inflightMu.Unlock()
+			return func() {
+				h.inflightMu.Lock()
+				delete(h.inflight, key)
+				h.inflightMu.Unlock()
+				close(done)
+			}, true
+		}
+		h.inflightMu.Unlock()
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return nil, false
+		}
 	}
 }
 
