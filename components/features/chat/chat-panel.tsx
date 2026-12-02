@@ -123,6 +123,8 @@ import { useAskForms } from "./asks/use-ask-forms"
 import { lookupAskProvenance } from "./asks/ask-provenance"
 import { askFormsFromColumn, type AskForm } from "./asks/types"
 import { ConversationSearch } from "./search/conversation-search"
+import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
+import type { ModelRetryInfo, V5RightPanelRenderer } from "./v5/v5-slots"
 import { ExportDialog } from "./export/export-dialog"
 import { ReconnectBanner } from "./messages/reconnect-banner"
 import { AgentStrip, withRunStatus, type AgentStripAgent } from "./agent-strip"
@@ -219,6 +221,26 @@ interface ChatPanelProps {
   onReplySettled?: (sessionId: string) => void
   onNewConversation?: () => void
   onMobilePanelChange?: (panel: "chat" | "artifacts" | "work" | "memory") => void
+  /** "v5" renders the Chat v5 surface (components/features/chat/v5). Absent = today's layout, unchanged. */
+  design?: "v5"
+  /** v5: the session's name for the thread header. */
+  sessionTitle?: string | null
+  /** v5: the session was renamed from the header's More menu. */
+  onSessionRenamed?: (sessionId: string, title: string) => void
+  /** v5: the right panel (PANEL work). See v5/README.md. */
+  renderRightPanel?: V5RightPanelRenderer
+  /** v5: the server confirmed the interrupted reply was saved (unlocks "Everything above is saved."). */
+  partialSaved?: boolean
+  /** v5: a trusted chat's attachment click. Defaults to opening the right panel on that file. */
+  onOpenAttachment?: (path: string) => void
+  /** v5: the run is retrying the model API (from B3 `model_retry`). */
+  modelRetry?: ModelRetryInfo | null
+  /** v5: a kept message will be answered once the credential exists (B9). */
+  credentialWillAnswerAfter?: boolean
+  /** v5: F0's history-load error state, drawn above the first turn. */
+  historyLoadError?: ReactNode
+  /** v5: F0's conversation-unavailable state; replaces the built-in notice. */
+  conversationUnavailableState?: ReactNode
 }
 
 /** How the chat palette's key is written for a human. The binding itself is
@@ -242,7 +264,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, renderRightPanel, partialSaved = false, onOpenAttachment, modelRetry, credentialWillAnswerAfter = false, historyLoadError, conversationUnavailableState }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -1861,6 +1883,109 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       <p className="text-xs text-muted-foreground mt-1">Creates this conversation without sending a message. Available project inputs appear for native chats.</p>
     </div>
   ) : null
+
+  // Chat v5 (PRD V1–V16): one surface for every width; the right panel takes
+  // the place of the mobile panels. The flag-off render below is unchanged.
+  if (design === "v5") {
+    return withProjects(
+      <V5ChatPanelSurface
+        agentId={agentId}
+        agentSlug={agentSlug}
+        agentName={agentName}
+        agentMeta={agentMeta ? withRunStatus(agentMeta, isStreaming) : null}
+        sessionId={sessionId}
+        sessionKind={sessionKind}
+        sessionTitle={sessionTitle}
+        onSessionRenamed={onSessionRenamed}
+        workspaceId={workspaceId ?? undefined}
+        currentUserId={currentUserId}
+        canChat={canChat}
+        isPrivate={chatPrivacy === "private"}
+        executionProfile={executionProfile}
+        turns={turns}
+        turnKeys={turnKeys}
+        isStreaming={isStreaming}
+        stopping={stopping}
+        historyLoading={historyLoading}
+        historyDenied={historyDenied}
+        virtual={useVirtualChat}
+        pinNonce={pinNonce}
+        lastUserTurnId={lastUserTurnId}
+        connectionStatus={connectionStatus}
+        connectionReason={connectionReason}
+        retryConnection={retryConnection}
+        onCopy={handleCopy}
+        onAnswerAgain={canChat && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
+        onContinue={canChat && !isStreaming ? () => { void (async () => { if (await ensureSessionForSend() && await sendFromComposer("Continue")) setPinNonce((n) => n + 1) })() } : undefined}
+        partialSaved={partialSaved}
+        onOpenAttachment={onOpenAttachment}
+        renderEntityCards={renderEntityCards}
+        resolveAuthorName={resolveAuthorName}
+        resolveAskProvenance={resolveAskProvenance}
+        sendAgain={sendAgain}
+        suggestions={defaultSuggestions}
+        onPickSuggestion={(prompt) => void handleSuggestionClick(prompt)}
+        suggestionsDisabled={isStreaming || creatingSession}
+        onNewConversation={onNewConversation}
+        onCommands={() => setSlashPaletteOpen(true)}
+        onExport={() => setExportOpen(true)}
+        renderRightPanel={renderRightPanel}
+        modelRetry={modelRetry}
+        credentialWillAnswerAfter={credentialWillAnswerAfter}
+        verifiedChatReadScope={verifiedChatReadScope}
+        incompleteRecord={incompleteAuditScope === chatReadScope && !historyDenied && !isStreaming}
+        historyLoadError={historyLoadError}
+        unavailable={conversationUnavailable ? (conversationUnavailableState ?? unavailableNotice) : null}
+        sharedRestrictedChat={sharedRestrictedChat}
+        threadFooter={<>{entityStatus}{documentResultCards}{artifactContextCards}</>}
+        aboveComposer={<>
+          {prepareProjectInputs}
+          {executionProfile === "restricted" && currentUserId && sessionId && workspaceId && <ProjectInputPicker key={projectInputScope} userId={currentUserId} chatId={sessionId} workspaceId={workspaceId} selected={selectedProjectInputs} onChange={changeProjectInputs} disabled={isStreaming} refreshKey={turns.length * 2 + Number(isStreaming)} />}
+          {pageContextChip}{proposalChip}{artifactStrip}{sheetLinks}{sheetFileRows}{sheetChip}
+          <FollowUps prompts={[]} onPick={handleSuggestionClick} forms={askFormList} onPickForm={handleFormClick} disabled={creatingSession}
+            show={canChat && !isStreaming && !hasStagedAttachment && turns.length > 0 && turns[turns.length - 1].role === "assistant"} />
+        </>}
+        composer={canChat ? <ChatComposer
+          agentId={agentId}
+          sessionId={sessionId}
+          agentName={agentName}
+          documentCreationEnabled={documentsAvailability.data === true && mayCreatePages && sessionKind === "direct" && !pageContextSlug && !proposalActive && Boolean(currentUserId && workspaceId)}
+          artifactCreationEnabled={artifactProjectAvailable && crewRefusedAgent !== agentId && sessionKind === "direct" && !pageContextSlug && !proposalActive && Boolean(currentUserId && workspaceId)}
+          sendRefusal={sendRefusal}
+          variant="desktop"
+          isStreaming={isStreaming}
+          connectionStatus={connectionStatus}
+          draftSendable={draftSendable}
+          stopGeneration={stopGeneration}
+          stopping={stopping}
+          ensureSession={ensureSessionForSend}
+          ensureSessionForUpload={ensureSessionForUpload}
+          sendMessage={sendFromComposer}
+          onSend={onSend}
+          onSent={handleSent}
+          initialInput={composerInitialInput}
+          contextRequest={artifactContext?.scope === artifactScope ? artifactContext : undefined}
+          onContextApplied={() => setArtifactContext(null)}
+          mentionMembers={mentionMembers}
+          askForm={activeAskForm}
+          onCloseAskForm={closeAskForm}
+          renderAskTemplate={renderAskTemplate}
+        /> : <p role="status" className="px-4 py-4 text-body text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p>}
+        viewer={<>
+          {sheetShown ? null : viewerPanel}
+          {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
+            expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => { setSheet(null); const opener = sheetOpener.current; requestAnimationFrame(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); else focusComposer() }) }} opener={sheetOpener.current} />}
+        </>}
+        viewerOpen={viewerOpen}
+        overlays={<>
+          <SlashPalette agentSlug={agentSlug} workspaceId={workspaceId ?? undefined} onCommand={handleSlashCommand} onNewConversation={onNewConversation} onAction={setSlashAction} disabledCommands={slashDisabledCommands} open={slashPaletteOpen} onOpenChange={setSlashPaletteOpen} />
+          {workspaceId && <SlashActionModal command={slashAction} workspaceId={workspaceId} contextPreFill={slashActionPreFill} onClose={() => setSlashAction(null)} />}
+          <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
+          <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />
+        </>}
+      />,
+    )
+  }
 
   if (mobilePanel === "artifacts" || mobilePanel === "work" || mobilePanel === "memory") {
     if (executionProfile !== "trusted") return <div className="h-full overflow-auto">

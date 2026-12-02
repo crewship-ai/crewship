@@ -1,0 +1,64 @@
+import { fireEvent, render, screen } from "@testing-library/react"
+import { describe, expect, it, vi } from "vitest"
+
+vi.mock("@/components/layout/sub-bar", () => ({ SubBar: ({ title, actions }: { title: string; actions?: React.ReactNode }) => <div data-testid="sub-bar"><span>{title}</span>{actions}</div> }))
+
+import { ChatV5Layout, isNewChatShortcut } from "../chat-v5-layout"
+import { V5Composer } from "../composer/v5-composer"
+
+const base = { list: <nav>List</nav>, conversation: <main>Thread</main>, onNewChat: vi.fn(), collapsed: false, onCollapsedChange: vi.fn(), onStepChange: vi.fn(), step: "thread" as const }
+
+describe("ChatV5Layout", () => {
+  it("has a primary New chat button and ⇧⌘O", () => {
+    const onNewChat = vi.fn()
+    render(<ChatV5Layout {...base} compact={false} onNewChat={onNewChat} />)
+    fireEvent.click(screen.getByTestId("v5-new-chat"))
+    fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true, metaKey: true })
+    fireEvent.keyDown(window, { key: "o", code: "KeyO", metaKey: true })
+    expect(onNewChat).toHaveBeenCalledTimes(2)
+    expect(isNewChatShortcut({ key: "O", code: "KeyO", shiftKey: true, metaKey: false, ctrlKey: true, altKey: false })).toBe(true)
+  })
+
+  it("shows the list beside the thread on desktop and folds it to a rail", () => {
+    const { rerender } = render(<ChatV5Layout {...base} compact={false} />)
+    expect(screen.getByText("List")).toBeInTheDocument()
+    expect(screen.getByText("Thread")).toBeInTheDocument()
+    rerender(<ChatV5Layout {...base} compact={false} collapsed />)
+    expect(screen.queryByText("List")).toBeNull()
+  })
+
+  it("on a phone the list and the thread are two steps with a back control", () => {
+    const onStepChange = vi.fn()
+    const { rerender } = render(<ChatV5Layout {...base} compact step="thread" onStepChange={onStepChange} threadTitle="Ledger" />)
+    expect(screen.queryByText("List")).toBeNull()
+    const back = screen.getByRole("button", { name: "Back to conversations" })
+    fireEvent.click(back)
+    expect(onStepChange).toHaveBeenCalledWith("list")
+    rerender(<ChatV5Layout {...base} compact step="list" onStepChange={onStepChange} />)
+    expect(screen.getByText("List")).toBeInTheDocument()
+    expect(screen.queryByText("Thread")).toBeNull()
+  })
+})
+
+describe("V5Composer", () => {
+  it("carries the footer with the model on the right", () => {
+    render(<V5Composer agentName="Ledger" modelLabel="Sonnet 4.5" isStreaming={false}><textarea aria-label="Message" /></V5Composer>)
+    expect(screen.getByTestId("v5-composer-footer")).toHaveTextContent("Ledger is AI and can make mistakes")
+    expect(screen.getByText("Sonnet 4.5")).toBeInTheDocument()
+  })
+
+  it("explains a second message during a run instead of dropping it silently", () => {
+    const { rerender } = render(<V5Composer agentName="Ledger" isStreaming><textarea aria-label="Message" defaultValue="And Q4?" /></V5Composer>)
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" })
+    expect(screen.getByTestId("v5-busy-note")).toHaveTextContent("Ledger is still answering.")
+    rerender(<V5Composer agentName="Ledger" isStreaming={false}><textarea aria-label="Message" defaultValue="And Q4?" /></V5Composer>)
+    expect(screen.queryByTestId("v5-busy-note")).toBeNull()
+  })
+
+  it("Shift+Enter and an empty box say nothing", () => {
+    render(<V5Composer isStreaming><textarea aria-label="Message" defaultValue="" /></V5Composer>)
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" })
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", shiftKey: true })
+    expect(screen.queryByTestId("v5-busy-note")).toBeNull()
+  })
+})
