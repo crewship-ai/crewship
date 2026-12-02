@@ -80,8 +80,8 @@ func TestB8_OpenCode_FileCountCapped(t *testing.T) {
 	}
 }
 
-// Claude Code keeps the Read-tool path: no attachment flag at all, the path
-// stays in the message only.
+// Claude Code takes no attachment flag: native files travel as stdin content
+// blocks (claude_attachments_test.go), never on the command line.
 func TestB8_Claude_KeepsReadToolPath(t *testing.T) {
 	cmd := claudeCodeAdapter{}.BuildCommand(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", UserMessage: "look", Attachments: b8Attachments})
 	for _, a := range b8Attachments {

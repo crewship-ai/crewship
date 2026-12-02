@@ -15,7 +15,7 @@ Every server behaviour below that would change an old client's experience is gat
 |---|---|
 | `queue_if_busy` | B4 queueing instead of the busy refusal |
 | `defer_on_missing_credential` | B9 wait instead of starting a run that fails |
-| `native_attachments` | B8 `--image` / `--file` |
+| `native_attachments` | B8 `--image` / `--file` / Claude Code content blocks |
 | `stream_reasoning` | OpenCode `--thinking` |
 
 Without them a send behaves exactly as before. The v5 new-chat route (`POST /agents/{id}/chats/start`) sets all of them, and so do runs the server starts for a queued message, a credential wait or an ask_person answer, since those exist only because a v5 client opted in.
@@ -137,7 +137,7 @@ The verbs need the same access as subscribing to `session:<chatId>`. Without it 
 With `native_attachments: true` on the send: when a turn's text ends with the attachment block from `lib/attachment-message.ts`, and each path matches a stored upload of this chat (`attachments` table, state `stored`), the adapter also gets the file natively:
 - **Codex:** `--image /output/<agent>/<path>` for png, jpeg, gif and webp, up to 20 images.
 - **OpenCode:** `--file /output/<agent>/<path>` for files of 10 MiB or less, up to 100. OpenCode gets `--thinking` when the send carries `stream_reasoning: true`.
-- **Claude:** no change. It still reads the paths with its Read tool.
+- **Claude Code:** images (png, jpeg, gif, webp) and PDFs of up to 3.7 MB each, at most 20 and 4 MiB in total, go as image and document content blocks in one stream-json user message on stdin (`--input-format stream-json`). The run reads them from the agent's container as the agent's user. Other types, larger files, and any file that can't be read stay on the Read tool. A run with blocks takes the stdin path, so the web terminal can't attach to that run.
 
 The paths stay in the message text either way.
 
