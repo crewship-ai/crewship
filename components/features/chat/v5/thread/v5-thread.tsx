@@ -7,6 +7,7 @@ import { PinToTopSpacer } from "../../pin-to-top-spacer"
 import { V5StickJump } from "./v5-jump-to-latest"
 import { V5Working } from "./v5-working"
 import { useThreadWindow, V5EarlierTurns } from "./v5-thread-window"
+import { V5ThreadSkeleton } from "./v5-thread-skeleton"
 
 /** The reading column every v5 row sits in; the composer shares its centre and width. */
 export const V5_COLUMN = "mx-auto w-full max-w-[var(--thread-max-width)] px-[var(--thread-inset)]"
@@ -56,6 +57,7 @@ export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, 
       <ConversationContent className={`${V5_COLUMN} gap-6 py-6`}>
         {header}
         {turns.length === 0 && !historyLoading && empty}
+        {turns.length === 0 && historyLoading && <V5ThreadSkeleton />}
         <V5EarlierTurns start={start} onShow={showFrom} />
         {turns.slice(start).map((turn, offset) => {
           const idx = start + offset

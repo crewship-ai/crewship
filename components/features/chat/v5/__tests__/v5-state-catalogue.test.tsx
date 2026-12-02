@@ -99,14 +99,24 @@ describe("Loading history (ch. 7)", () => {
     expect(screen.getByTestId("empty")).toBeInTheDocument()
   })
 
-  // BUG: PRD ch. 7 "Načítání historie: do 2 s nic, potom kostra". V5Thread draws
-  // nothing at all while historyLoading is true, however long it takes; no
-  // skeleton exists in components/features/chat/v5.
-  it.skip("draws a skeleton after 2 s of loading, and nothing before", () => {
+  // PRD ch. 7 "Načítání historie: do 2 s nic, potom kostra" (v5-thread-skeleton).
+  it("draws a skeleton after 2 s of loading, and nothing before", () => {
     const { container } = render(thread(true))
     act(() => { vi.advanceTimersByTime(1999) })
     expect(container.querySelector('[data-slot="skeleton"], [data-testid="v5-thread-skeleton"]')).toBeNull()
     act(() => { vi.advanceTimersByTime(1) })
     expect(container.querySelector('[data-slot="skeleton"], [data-testid="v5-thread-skeleton"]')).not.toBeNull()
+    // One status for screen readers; the pulse stops under reduced motion.
+    expect(screen.getByRole("status")).toHaveTextContent("Loading conversation…")
+    expect(container.querySelector('[data-slot="skeleton"]')!.className).toContain("motion-reduce:animate-none")
+  })
+
+  it("the skeleton goes once the turns arrive", () => {
+    const view = render(thread(true))
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(screen.getByTestId("v5-thread-skeleton")).toBeInTheDocument()
+    view.rerender(thread(false))
+    expect(screen.queryByTestId("v5-thread-skeleton")).toBeNull()
+    expect(screen.getByTestId("empty")).toBeInTheDocument()
   })
 })
