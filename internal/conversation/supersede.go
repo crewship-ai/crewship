@@ -166,8 +166,9 @@ func supersessionsIn(ctx context.Context, r io.Reader, maxToken int) (map[string
 	return out, scanner.Err()
 }
 
-// openSupersessions opens a transcript, collects its supersede rows and
-// rewinds the file for the caller's own pass. A missing transcript returns
+// openSupersessions opens a transcript and returns its supersede rows from
+// the transcript index, which reads only what was appended since the last
+// read; the file is at its start for the caller's own pass. A missing transcript returns
 // (nil, nil, nil).
 func (s *Store) openSupersessions(ctx context.Context, sessionID string) (*os.File, map[string]Supersession, error) {
 	path := filepath.Join(s.basePath, "conversations", sessionID+".jsonl")
@@ -178,10 +179,7 @@ func (s *Store) openSupersessions(ctx context.Context, sessionID string) (*os.Fi
 		}
 		return nil, nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	sup, err := supersessionsIn(ctx, f, maxMessageBytes+2)
-	if err == nil {
-		_, err = f.Seek(0, io.SeekStart)
-	}
+	_, sup, err := s.transcriptIndexFor(ctx, sessionID, f)
 	if err != nil {
 		f.Close()
 		return nil, nil, err
@@ -213,8 +211,8 @@ func (s *Store) ReadTranscriptView(ctx context.Context, sessionID string, versio
 	return view, nil
 }
 
-// Revision returns the transcript's current revision without decoding its
-// messages.
+// Revision returns the transcript's current revision from the transcript
+// index: only rows appended since the last read are read.
 func (s *Store) Revision(ctx context.Context, sessionID string) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -230,15 +228,6 @@ func (s *Store) Revision(ctx context.Context, sessionID string) (int64, error) {
 		return 0, err
 	}
 	defer f.Close()
-	var rows int64
-	scanner := newMessageScanner(f)
-	for scanner.Scan() {
-		if len(scanner.Bytes()) > 0 {
-			rows++
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return 0, err
-	}
-	return rows, nil
+	rows, _, err := s.transcriptIndexFor(ctx, sessionID, f)
+	return rows, err
 }

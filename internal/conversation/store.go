@@ -243,6 +243,12 @@ type Store struct {
 	mu       sync.Mutex
 	files    map[string]*os.File
 	db       *sql.DB
+
+	// indexes caches each transcript's revision and supersede rows
+	// (transcript_index.go), extended by the bytes appended since.
+	indexMu    sync.Mutex
+	indexes    map[string]*transcriptIndex
+	indexStats indexStats
 }
 
 // Option configures a Store at construction time. Variadic so the common

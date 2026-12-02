@@ -53,12 +53,11 @@ func (s *Server) ChatRunState(ctx context.Context, chatID string, active bool) (
 // and the run journal.
 func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active bool, tail []conversation.Message, revision int64) chatrunstate.State {
 	in := chatrunstate.Inputs{Active: active, Tail: tail, Revision: revision}
-	if s.db != nil {
+	// An empty transcript has no message to bound the journal search by, and
+	// Derive answers idle or running for it without the journal.
+	if s.db != nil && len(tail) > 0 {
 		in.RunOutcome = func(runID string) chatrunstate.Outcome { return journalRunOutcome(ctx, s.db, runID) }
-		var since time.Time
-		if n := len(tail); n > 0 {
-			since = tail[n-1].Timestamp
-		}
+		since := tail[len(tail)-1].Timestamp
 		in.LatestRun = func() (string, chatrunstate.Outcome) { return latestChatRun(ctx, s.db, chatID, since) }
 		if active {
 			if runID, out := latestChatRun(ctx, s.db, chatID, since); out.Known && out.Kind == "" {
@@ -91,12 +90,14 @@ func journalRunOutcome(ctx context.Context, db *sql.DB, runID string) chatrunsta
 
 // latestChatRun finds the newest run started for chatID since the newest
 // transcript message (minus a small clock allowance) and its outcome. The
-// window keeps the scan on the (entry_type, ts) index short.
+// window keeps the scan on the (entry_type, ts) index short; without a
+// message to bound it there is no search.
 func latestChatRun(ctx context.Context, db *sql.DB, chatID string, since time.Time) (string, chatrunstate.Outcome) {
-	floor := "1970-01-01T00:00:00Z"
-	if !since.IsZero() {
-		floor = since.Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
+	if since.IsZero() {
+		// No bound: the search would read every run.started row.
+		return "", chatrunstate.Outcome{}
 	}
+	floor := since.Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
 	var runID string
 	err := db.QueryRowContext(ctx, `SELECT trace_id FROM journal_entries
 		WHERE entry_type = 'run.started' AND ts >= ? AND trace_id IS NOT NULL

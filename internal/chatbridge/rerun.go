@@ -2,7 +2,9 @@ package chatbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/askforms"
@@ -25,6 +27,34 @@ type rerunPlan struct {
 	// revision is the transcript revision the plan was made against.
 	revision int64
 	runID    string
+	// question is what answer_again sends: the saved message without the
+	// Page block it was saved with. The Page is resolved again (pageSlug).
+	question string
+	// pageSlug is the Page the person's message was sent with. A rerun
+	// resolves it again, with the access checks of a new send, so the new
+	// answer reads the Page as it is now.
+	pageSlug string
+}
+
+// messageArtifactRefs is implemented by the artifact reference recorder: it
+// reports whether a message holds recorded Sheet or artifact references.
+type messageArtifactRefs interface {
+	MessageHasArtifactRefs(ctx context.Context, workspaceID, messageID string) (bool, error)
+}
+
+// unrepeatableTurn refuses a rerun whose original context cannot be rebuilt.
+func unrepeatableTurn(revision int64) *ws.RerunRefusal {
+	return rerunRefusal(ws.RerunUnsupportedTurn, "This message's Page or attached artifacts cannot be repeated. Send it again instead.", revision)
+}
+
+// savedPageContext reads the page_context a saved message carries.
+func savedPageContext(raw any) (PageChatContext, bool) {
+	var page PageChatContext
+	data, err := json.Marshal(raw)
+	if err != nil || json.Unmarshal(data, &page) != nil || page.Slug == "" {
+		return PageChatContext{}, false
+	}
+	return page, true
 }
 
 // rerunUnsupportedMetadata names purposes a rerun cannot repeat faithfully:
@@ -81,7 +111,34 @@ func (b *Bridge) planRerun(ctx context.Context, info *ChatInfo, userID, chatID s
 		return nil, rerunRefusal(ws.RerunUnsupportedTurn, "This message started a task and cannot be repeated.", view.Revision)
 	}
 	after := msgs[lastUser+1:]
-	plan := &rerunPlan{kind: req.Kind, user: user, revision: view.Revision}
+	plan := &rerunPlan{kind: req.Kind, user: user, revision: view.Revision, question: user.Content}
+	// The Page the message was sent with goes with the rerun, resolved again;
+	// a saved message whose Page block cannot be separated is refused.
+	if meta, ok := user.Metadata.(map[string]any); ok {
+		if raw, present := meta["page_context"]; present {
+			page, ok := savedPageContext(raw)
+			block := pageContextBlock(page)
+			if !ok || !strings.HasSuffix(user.Content, block) {
+				return nil, unrepeatableTurn(view.Revision)
+			}
+			plan.pageSlug = page.Slug
+			plan.question = strings.TrimSuffix(user.Content, block)
+		}
+	}
+	// Sheet and artifact references are recorded on the message itself: answer
+	// again keeps the message, so they stay; an edit is a new message the
+	// person's consent was never given for, so it is refused.
+	if req.Kind == ws.RerunEditLast && b.artifactRefRecorder != nil {
+		if lister, ok := b.artifactRefRecorder.(messageArtifactRefs); ok {
+			has, err := lister.MessageHasArtifactRefs(ctx, info.WorkspaceID, user.ID)
+			if err != nil {
+				return nil, fmt.Errorf("rerun: artifact references: %w", err)
+			}
+			if has {
+				return nil, unrepeatableTurn(view.Revision)
+			}
+		}
+	}
 	for _, m := range after {
 		plan.supersede = append(plan.supersede, m.ID)
 	}

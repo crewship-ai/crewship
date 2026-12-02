@@ -589,7 +589,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			return err
 		}
 		if rerun.kind == ws.RerunAnswerAgain {
-			content = rerun.user.Content
+			content = rerun.question
+		}
+		if rerun.pageSlug != "" {
+			// Resolved again below with a new send's access checks.
+			msgOpt.Metadata = map[string]any{"page_context": map[string]any{"slug": rerun.pageSlug}}
 		}
 	}
 	// "Send again" of a message saved as not run (agent busy elsewhere): the saved turn runs, with
