@@ -430,6 +430,45 @@ export function waitsForCredential(metadata: Record<string, unknown> | undefined
   return metadata?.waiting_for_credential === true
 }
 
+/** K3: the standing approval a decision card offers (decision.always_allow). */
+export interface DecisionAlwaysAllow {
+  kind: "routine_gate"
+  /** "Always allow in <scope_label>". */
+  scope_label: string
+  pipeline_slug: string
+  step_id: string
+  definition_hash: string
+  prior_approvals: number
+}
+
+export type AlwaysAllowResult =
+  | { ok: true; grantId: string }
+  | { ok: false; reason: "changed" | "exists" | "forbidden" | "failed"; message: string }
+
+/**
+ * Records "Always allow in <place>" through the routine trust endpoint. A
+ * routine edited since the card was shown answers "changed" (the hash no
+ * longer matches); the gate then still asks.
+ */
+export async function recordAlwaysAllow(workspaceId: string, allow: DecisionAlwaysAllow): Promise<AlwaysAllowResult> {
+  let res: Response
+  try {
+    res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(allow.pipeline_slug)}/trust`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ step_id: allow.step_id, definition_hash: allow.definition_hash, prior_approvals: allow.prior_approvals, reason: "Always allow, from the chat" }),
+    })
+  } catch {
+    return { ok: false, reason: "failed", message: "Couldn't reach the server. Try again." }
+  }
+  const body = (await res.json().catch(() => ({}))) as { id?: unknown; error?: unknown }
+  const message = typeof body.error === "string" ? body.error : "Couldn't save the rule. Try again."
+  if (res.ok) return { ok: true, grantId: typeof body.id === "string" ? body.id : "" }
+  if (res.status === 409) return { ok: false, reason: message.includes("already trusted") ? "exists" : "changed", message }
+  if (res.status === 403) return { ok: false, reason: "forbidden", message }
+  return { ok: false, reason: "failed", message }
+}
+
 // ============================================================================
 // end BACKEND-2
 // ============================================================================

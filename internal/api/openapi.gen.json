@@ -3924,6 +3924,12 @@
           "allowed_actions": {
             "$ref": "#/components/schemas/ChatDecision__schema33"
           },
+          "always_allow": {
+            "$ref": "#/components/schemas/ChatDecision__schema37"
+          },
+          "can_always_allow": {
+            "$ref": "#/components/schemas/ChatDecision__schema36"
+          },
           "decision_type": {
             "$ref": "#/components/schemas/ChatDecision__schema21"
           },
@@ -4262,6 +4268,54 @@
       },
       "ChatDecision__schema35": {
         "type": "boolean"
+      },
+      "ChatDecision__schema36": {
+        "type": "boolean"
+      },
+      "ChatDecision__schema37": {
+        "additionalProperties": false,
+        "properties": {
+          "definition_hash": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "routine_gate"
+            ],
+            "type": "string"
+          },
+          "pipeline_slug": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prior_approvals": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope_label": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "step_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "scope_label",
+          "pipeline_slug",
+          "step_id",
+          "definition_hash",
+          "prior_approvals"
+        ],
+        "type": "object"
       },
       "ChatDecision__schema4": {
         "format": "date-time",

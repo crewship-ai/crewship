@@ -116,4 +116,25 @@ type DecisionCard struct {
 	// InInbox is true only when the source also has an Inbox item this viewer
 	// can see. A surface must not say "it is also in your Inbox" without it.
 	InInbox bool `json:"in_inbox,omitempty"`
+	// CanAlwaysAllow (K3) is true only when a standing approval rule covers
+	// this decision, the viewer's role may record one, and the rule's own
+	// offer conditions hold. AlwaysAllow then says where it applies and what
+	// the recording call needs.
+	CanAlwaysAllow bool                 `json:"can_always_allow,omitempty"`
+	AlwaysAllow    *DecisionAlwaysAllow `json:"always_allow,omitempty"`
+}
+
+// DecisionAlwaysAllow is a standing approval the viewer may record (K3).
+// Today the only rule type is a routine gate's trust grant, recorded with
+// POST /api/v1/workspaces/{workspace}/pipelines/{pipeline_slug}/trust
+// {step_id, definition_hash, prior_approvals}.
+type DecisionAlwaysAllow struct {
+	// Kind is the rule type: "routine_gate".
+	Kind string `json:"kind"`
+	// ScopeLabel names the place: "Always allow in <ScopeLabel>".
+	ScopeLabel     string `json:"scope_label"`
+	PipelineSlug   string `json:"pipeline_slug"`
+	StepID         string `json:"step_id"`
+	DefinitionHash string `json:"definition_hash"`
+	PriorApprovals int    `json:"prior_approvals"`
 }
