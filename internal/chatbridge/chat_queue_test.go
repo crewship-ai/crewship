@@ -255,7 +255,7 @@ func TestCredentialWait_RunsOnceAfterCredentialAdded(t *testing.T) {
 	b, store, resolver, ctr, conv := queueBridge(t, info)
 	ctx := context.Background()
 	var events []ws.ChatEvent
-	err := b.HandleChatMessage(ctx, "user-1", queueChat, "summarise the sheet", func(e ws.ChatEvent) { events = append(events, e) })
+	err := b.HandleChatMessage(ctx, "user-1", queueChat, "summarise the sheet", func(e ws.ChatEvent) { events = append(events, e) }, ws.ChatMessageOption{DeferOnMissingCredential: true})
 	var kept *ws.MessageNotRun
 	if !errors.As(err, &kept) || kept.Code != notRunCredentialCode {
 		t.Fatalf("send without a credential: %v", err)
@@ -341,5 +341,24 @@ func TestSplitAttachmentBlock(t *testing.T) {
 		if _, files := splitAttachmentBlock(bad); files != nil {
 			t.Fatalf("accepted %q: %v", bad, files)
 		}
+	}
+}
+
+// With the queue enabled but without the client's opt-in, a missing
+// credential takes today's path exactly: the run is attempted, no wait.
+func TestCredentialWait_OffWithoutClientOptIn(t *testing.T) {
+	info := queueChatInfo()
+	info.Credentials = nil
+	b, store, _, ctr, _ := queueBridge(t, info)
+	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "hi", func(ws.ChatEvent) {})
+	var kept *ws.MessageNotRun
+	if errors.As(err, &kept) && kept.Code == notRunCredentialCode {
+		t.Fatal("the credential gate ran without defer_on_missing_credential")
+	}
+	if ctr.starts.Load() != 1 {
+		t.Fatalf("%d starts, want today's single attempt", ctr.starts.Load())
+	}
+	if waits, _ := store.ChatWaits(context.Background(), queueChat); len(waits) != 0 {
+		t.Fatalf("a wait was recorded without the opt-in: %+v", waits)
 	}
 }

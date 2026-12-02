@@ -146,9 +146,12 @@ type AgentRunRequest struct {
 	// `--image` for images, OpenCode `--file` within its size limit. Claude
 	// Code keeps reading them through its Read tool.
 	Attachments []RunAttachment
-	ToolProfile string // MINIMAL, CODING, FULL
-	Credentials []Credential
-	TimeoutSecs int
+	// StreamReasoning asks runtimes that stream reasoning only behind a flag
+	// (OpenCode --thinking) to do so. Off keeps the pre-v5 command line.
+	StreamReasoning bool
+	ToolProfile     string // MINIMAL, CODING, FULL
+	Credentials     []Credential
+	TimeoutSecs     int
 	// MaxTurns caps the adapter-side agent loop (via an adapter-specific
 	// turn-cap flag) as defense-in-depth against a runaway that burns budget
 	// re-sending context every turn. 0 means "use DefaultMaxTurns". Routine /

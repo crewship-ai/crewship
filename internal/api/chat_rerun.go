@@ -75,12 +75,20 @@ func NewChatRerunHandler(db *sql.DB, starter ChatRerunStarter, logger *slog.Logg
 type answerAgainRequest struct {
 	TurnID           string `json:"turn_id"`
 	ExpectedRevision *int64 `json:"expected_revision"`
+	rerunOptIns
 }
 
 type editLastRequest struct {
 	MessageID        string `json:"message_id"`
 	Content          string `json:"content"`
 	ExpectedRevision *int64 `json:"expected_revision"`
+	rerunOptIns
+}
+
+// rerunOptIns are the Chat v5 send_message opt-ins a rerun honours.
+type rerunOptIns struct {
+	NativeAttachments bool `json:"native_attachments,omitempty"`
+	StreamReasoning   bool `json:"stream_reasoning,omitempty"`
 }
 
 // RerunAccepted is the 202 body.
@@ -109,7 +117,7 @@ func (h *ChatRerunHandler) AnswerAgain(w http.ResponseWriter, r *http.Request) {
 		replyErrorCode(w, http.StatusBadRequest, "turn_id required", "invalid_request", "turn_id")
 		return
 	}
-	req := ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: body.TurnID, ExpectedRevision: body.ExpectedRevision}
+	req := ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: body.TurnID, ExpectedRevision: body.ExpectedRevision, NativeAttachments: body.NativeAttachments, StreamReasoning: body.StreamReasoning}
 	h.run(w, r, userID, chatID, key, "", req)
 }
 
@@ -129,7 +137,7 @@ func (h *ChatRerunHandler) EditLast(w http.ResponseWriter, r *http.Request) {
 		replyErrorCode(w, http.StatusBadRequest, "content required", "invalid_request", "content")
 		return
 	}
-	req := ws.RerunRequest{Kind: ws.RerunEditLast, TurnID: body.MessageID, ExpectedRevision: body.ExpectedRevision}
+	req := ws.RerunRequest{Kind: ws.RerunEditLast, TurnID: body.MessageID, ExpectedRevision: body.ExpectedRevision, NativeAttachments: body.NativeAttachments, StreamReasoning: body.StreamReasoning}
 	h.run(w, r, userID, chatID, key, body.Content, req)
 }
 
@@ -203,7 +211,8 @@ func rerunRequestHash(req ws.RerunRequest, content string) string {
 	if req.ExpectedRevision != nil {
 		expected = strconv.FormatInt(*req.ExpectedRevision, 10)
 	}
-	for _, part := range []string{req.Kind, req.TurnID, expected, content} {
+	optIns := strconv.FormatBool(req.NativeAttachments) + "," + strconv.FormatBool(req.StreamReasoning)
+	for _, part := range []string{req.Kind, req.TurnID, expected, optIns, content} {
 		_, _ = io.WriteString(sum, part)
 		_, _ = sum.Write([]byte{0})
 	}

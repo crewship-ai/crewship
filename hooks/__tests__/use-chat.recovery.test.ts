@@ -123,3 +123,23 @@ describe("chat recovery: revision and run_state", () => {
     expect(f.result.current.turns.filter(turn => turn.role === "user")).toHaveLength(1)
   })
 })
+
+describe("Stop after a reload into a running turn", () => {
+  it("sends cancel_message for a run the server reports as running that this page did not start", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", revision: 1, partialSaved: false } }))
+    expect(f.result.current.isStreaming).toBe(false)
+    socket.send.mockClear()
+    act(() => f.result.current.stopGeneration())
+    const frames = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string })
+    expect(frames.some(frame => frame.type === "cancel_message" && JSON.parse(frame.payload).session_id === "s")).toBe(true)
+  })
+
+  it("does nothing when no run is going", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question, answer], { revision: 1, runState: { status: "completed", revision: 1, partialSaved: false } }))
+    socket.send.mockClear()
+    act(() => f.result.current.stopGeneration())
+    expect(socket.send.mock.calls.some(([frame]) => (frame as { type: string }).type === "cancel_message")).toBe(false)
+  })
+})

@@ -445,6 +445,10 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// authors resend in the restored workspace.
 	"chat_queued_messages":  IntentExcludeRuntime,
 	"chat_credential_waits": IntentExcludeRuntime,
+	"chat_ask_followups":    IntentExcludeRuntime,
+	// New-chat first-send idempotency keys (Chat v5 B10): retry protection for
+	// a request in flight; a restored copy starts fresh.
+	"chat_start_requests": IntentExcludeRuntime,
 
 	// The memory revision anchor and mutation ledger. Excluded, and the cost is
 	// worth stating because it is not zero.

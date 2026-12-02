@@ -230,7 +230,7 @@ function AssistantTurn(props: V5TurnProps) {
       <V5Activity rows={rows} />
       {body}
       {audit.filter((item) => !shownAudits.has(item.auditId)).map((item) => <SheetChatCard key={`audit-${item.auditId}`} activity={item} turnStreaming={false} />)}
-      {agentId && workspaceId && turn.runId && !streaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} />}
+      {agentId && workspaceId && turn.runId && !streaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} quiet />}
       {createdFile && (
         <button type="button" onClick={() => props.onFileClick?.(createdFile)}
           className="inline-flex max-w-md items-center gap-2 self-start rounded-lg border px-3 py-2 text-label text-foreground transition-colors hover:bg-accent coarse:min-h-[44px]">

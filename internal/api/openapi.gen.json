@@ -3652,6 +3652,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "native_attachments": {
+            "description": "Chat v5 opt-in, as on send_message.",
+            "type": "boolean"
+          },
+          "stream_reasoning": {
+            "description": "Chat v5 opt-in, as on send_message.",
+            "type": "boolean"
+          },
           "turn_id": {
             "description": "The last answer's message id or run id, or the person's last message id when it has no answer.",
             "maxLength": 200,
@@ -3970,6 +3978,12 @@
         "properties": {
           "allowed_actions": {
             "$ref": "#/components/schemas/ChatDecision__schema33"
+          },
+          "always_allow": {
+            "$ref": "#/components/schemas/ChatDecision__schema37"
+          },
+          "can_always_allow": {
+            "$ref": "#/components/schemas/ChatDecision__schema36"
           },
           "decision_type": {
             "$ref": "#/components/schemas/ChatDecision__schema21"
@@ -4310,6 +4324,54 @@
       "ChatDecision__schema35": {
         "type": "boolean"
       },
+      "ChatDecision__schema36": {
+        "type": "boolean"
+      },
+      "ChatDecision__schema37": {
+        "additionalProperties": false,
+        "properties": {
+          "definition_hash": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "routine_gate"
+            ],
+            "type": "string"
+          },
+          "pipeline_slug": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prior_approvals": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope_label": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "step_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "scope_label",
+          "pipeline_slug",
+          "step_id",
+          "definition_hash",
+          "prior_approvals"
+        ],
+        "type": "object"
+      },
       "ChatDecision__schema4": {
         "format": "date-time",
         "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
@@ -4503,6 +4565,12 @@
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
+          },
+          "native_attachments": {
+            "type": "boolean"
+          },
+          "stream_reasoning": {
+            "type": "boolean"
           }
         },
         "required": [

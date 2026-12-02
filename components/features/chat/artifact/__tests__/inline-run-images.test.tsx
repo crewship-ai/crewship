@@ -47,6 +47,19 @@ describe("run images", () => {
     expect(await screen.findByRole("img", { name: "chart.png" })).toHaveAttribute("src", "blob:authorized-image")
     expect(screen.getByText(/Current run output · version [a-f0-9]{12}/)).toBeInTheDocument()
   })
+  it("never leaves \"Checking run images…\" under a reply whose lookup is not running", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // A run id the lookup refuses: the query never runs, so nothing may say it is checking.
+    render(<QueryClientProvider client={client}><InlineRunImages agentId="a" workspaceId="w" chatId="chat" runId="run/../1" /></QueryClientProvider>)
+    await act(async () => {})
+    expect(screen.queryByText(/Checking run images/)).toBeNull()
+  })
+  it("quiet (v5) shows nothing while it checks, then the image", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><InlineRunImages agentId="a" workspaceId="w" chatId="chat" runId="run-1" quiet /></QueryClientProvider>)
+    expect(screen.queryByText(/Checking run images/)).toBeNull()
+    expect(await screen.findByRole("img", { name: "chart.png" })).toBeInTheDocument()
+  })
   it("never renders script-bearing SVG disguised as PNG", async () => {
     vi.mocked(readArtifactSnapshot).mockResolvedValue({ path: file.path, bytes: new TextEncoder().encode('<svg onload="alert(1)"><script>alert(1)</script></svg>') })
     const { container } = mount()

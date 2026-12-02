@@ -55,6 +55,9 @@ type RerunRequest struct {
 	// same integer the history and run_state report). Nil skips the check;
 	// the turn checks still apply.
 	ExpectedRevision *int64
+	// Chat v5 opt-ins the rerun runs with, as on send_message.
+	NativeAttachments bool
+	StreamReasoning   bool
 
 	admit func(RerunAdmission)
 }
@@ -183,6 +186,8 @@ func (h *Hub) StartChatRerun(ctx context.Context, userID, chatID, content string
 		err := h.chatHandler.HandleChatMessage(runCtx, userID, chatID, content, streamFn, ChatMessageOption{
 			OriginalCredential: credential,
 			Rerun:              &rerun,
+			NativeAttachments:  req.NativeAttachments,
+			StreamReasoning:    req.StreamReasoning,
 		})
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)
 		if !admitted.Load() {

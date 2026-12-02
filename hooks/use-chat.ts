@@ -17,7 +17,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
-import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, type ChatQueueState, type ModelRetry, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
+import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, chatV5SendOptIns, type ChatQueueState, type ModelRetry, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -2006,7 +2006,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
             const response = await apiFetch(`/api/v1/chats/${requireApiPathSegment(sessionId)}/restricted-run?workspace_id=${encodeURIComponent(workspaceId)}`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({content:content.trim(), ...(projectFileVersions.length ? {project_file_versions:projectFileVersions} : {})}),signal:controller.signal})
             if (controller.signal.aborted || !isCurrentAuthority() || sessionIdRef.current !== sessionId) return
             // The previous reply is still being written: restricted runs continue after the viewer leaves (O4).
-            if (response.status === 409) throw new Error("The agent is still answering your previous message. Try again when it finishes.")
+            if (response.status === 409) throw new Error(RESTRICTED_STILL_ANSWERING)
             if (!response.ok || !response.body) throw new Error("Restricted text run denied or unavailable")
             patchRunStatus("running")
             const reader = response.body.getReader()
@@ -2070,6 +2070,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           content: content.trim(),
           ...(receiptId ? { receipt_id: receiptId } : {}),
           ...(metadata ? { metadata } : {}),
+          ...chatV5SendOptIns(),
         }),
       })
       if (sent === false) {
@@ -2151,7 +2152,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     const sent = send({
       type: "send_message",
       channel: "session:" + sessionId,
-      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) } }),
+      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) }, ...chatV5SendOptIns() }),
     })
     if (sent === false) return false
     setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))
@@ -2168,7 +2169,15 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
   const stopGeneration = useCallback(() => {
     if (!isCurrentAuthority() || stopPendingRef.current) return
-    if (!isStreamingRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
+    // After a reload (or coming back to the chat) the server may report a run
+    // still going that this page did not start: Stop must reach it too (O1/O3).
+    const serverRunning = runStateRef.current?.status === "running"
+    if (!serverRunning && !isStreamingRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
+    if (serverRunning && !isStreamingRef.current && !restrictedAbortRef.current && (getExecutionProfile?.() ?? executionProfile) === "restricted") {
+      // No stream of ours to abort: the explicit server-side stop.
+      if (workspaceId) void stopRestrictedRun(sessionId, workspaceId).then((stopped) => { if (stopped) patchRunStatus("stopped") })
+      return
+    }
     if (restrictedAbortRef.current) {
       restrictedAbortRef.current.abort()
       restrictedAbortRef.current = null
@@ -2193,13 +2202,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     isStreamingRef.current = true
     setIsStreaming(true)
     setTurns(previous => previous.map(turn => turn.isStreaming ? { ...turn, cancelRequested: true } : turn))
-  }, [send, sessionId, workspaceId, isCurrentAuthority, finishStoppedLegacyTurn, settleStopRequest, patchRunStatus])
+  }, [send, sessionId, workspaceId, isCurrentAuthority, finishStoppedLegacyTurn, settleStopRequest, patchRunStatus, getExecutionProfile, executionProfile])
 
-  // Chat v5: run an answer-again / edit-last request. The composer locks
-  // while the request is open; the transcript changes only after 202: the
-  // replaced turns leave, an edited message takes its old place, and the new
-  // answer streams in over the chat's live channel. On a refusal the view
-  // stays as it was and the reason is shown.
   // The revision the rerun request acts on: the history revision on screen
   // (loadHistory), advanced by a later done the view applied. Unknown
   // (undefined) only before any history loaded.
@@ -2208,6 +2212,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     return known.length ? Math.max(...known) : undefined
   }, [])
 
+  // Chat v5: run an answer-again / edit-last request. The composer locks
+  // while the request is open; the transcript changes only after 202: the
+  // replaced turns leave, an edited message takes its old place, and the new
+  // answer streams in over the chat's live channel. On a refusal the view
+  // stays as it was and the reason is shown.
   const runServerRerun = useCallback((request: Promise<RerunResult>, replacement: (accepted: RerunAccepted) => ChatTurn | undefined, replacedTurnId?: string) => {
     const requestSession = sessionId
     setIsStreaming(true)
@@ -2561,9 +2570,18 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     }))
   )
 
-  /** Chat v5: send now, or queue the message while the agent is answering. */
-  const sendOrQueue = (content: string): boolean | Promise<boolean> =>
-    isStreamingRef.current && canSend && isCurrentAuthority() ? queue.enqueue(content) : sendMessage(content)
+  /** Chat v5: send now, or queue the message while the agent is answering.
+   *  A restricted chat has no socket and therefore no queue: a second send
+   *  during a reply gets the same explanation the server's 409 gives. */
+  const sendOrQueue = (content: string): boolean | Promise<boolean> => {
+    if (!isStreamingRef.current || !canSend || !isCurrentAuthority()) return sendMessage(content)
+    const profile = getExecutionProfile?.() ?? executionProfile
+    if (profile === "restricted" || profile === "pending" || status !== "connected") {
+      toast.warning(RESTRICTED_STILL_ANSWERING)
+      return false
+    }
+    return queue.enqueue(content)
+  }
 
   return {
     turns,
@@ -2613,6 +2631,9 @@ export interface ChatQueueSurface {
   /** Ask the server for the current queue (queue_list). */
   refresh: () => boolean
 }
+
+/** A second send during a reply where no queue is available (restricted chat: server 409, no socket). */
+export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your previous message. Try again when it finishes."
 
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })
 

@@ -1921,6 +1921,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const conversationUnavailable = refusedScopes.has(chatReadScope)
   // Chat v5 · F0: Stopped / interrupted / Continue / saved partial from the server's run state.
   const v5RunView = useRunState({ runState, isStreaming, agentName: chatAgent?.name || agentName, canSend: canChat })
+  // Chat v5 (O1/O3): a run the server reports as running counts as running even
+  // when this page did not start it (reload, coming back): working row and Stop
+  // until done / message_saved moves the run state on.
+  const v5RunActive = isStreaming || v5RunView.kind === "working"
   const unavailableNotice = conversationUnavailable ? (
     <div role="alert" className="mx-4 mb-2 rounded-md border p-3 text-sm">
       <p>This conversation isn&apos;t available to you. It may be private to someone else, or it no longer exists. Your draft is still in the box below.</p>
@@ -1981,7 +1985,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Restricted chats send over REST and keep the clear busy refusal (409).
   const v5Queueing = design === "v5" && executionProfile === "trusted" && canChat
   const v5Send = (text: string, metadata?: Record<string, unknown>): boolean | Promise<boolean> => {
-    if (v5Queueing && isStreaming && (!metadata || Object.keys(metadata).length === 0)) {
+    if (v5Queueing && v5RunActive && (!metadata || Object.keys(metadata).length === 0)) {
       return !!queue?.enqueue(text)
     }
     return sendFromComposer(text, metadata)
@@ -2010,7 +2014,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         executionProfile={executionProfile}
         turns={turns}
         turnKeys={turnKeys}
-        isStreaming={isStreaming}
+        isStreaming={v5RunActive}
         stopping={stopping}
         historyLoading={historyLoading}
         historyDenied={historyDenied}
@@ -2064,7 +2068,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           artifactCreationEnabled={artifactProjectAvailable && crewRefusedAgent !== agentId && sessionKind === "direct" && !pageContextSlug && !proposalActive && Boolean(currentUserId && workspaceId)}
           sendRefusal={sendRefusal}
           variant="desktop"
-          isStreaming={isStreaming}
+          isStreaming={v5RunActive}
           connectionStatus={connectionStatus}
           draftSendable={draftSendable}
           stopGeneration={stopGeneration}

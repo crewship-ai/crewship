@@ -34,13 +34,17 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 
 	components := map[string]any{
 		"ChatAnswerAgainRequest": object(map[string]any{
-			"turn_id":           map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "The last answer's message id or run id, or the person's last message id when it has no answer."},
-			"expected_revision": map[string]any{"type": "integer", "format": "int64", "minimum": 0, "description": "The transcript revision of the history the client shows (history and run_state revision); a different current revision answers 409 conversation_changed."},
+			"turn_id":            map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "The last answer's message id or run id, or the person's last message id when it has no answer."},
+			"expected_revision":  map[string]any{"type": "integer", "format": "int64", "minimum": 0, "description": "The transcript revision of the history the client shows (history and run_state revision); a different current revision answers 409 conversation_changed."},
+			"native_attachments": map[string]any{"type": "boolean", "description": "Chat v5 opt-in, as on send_message."},
+			"stream_reasoning":   map[string]any{"type": "boolean", "description": "Chat v5 opt-in, as on send_message."},
 		}, "turn_id"),
 		"ChatEditLastRequest": object(map[string]any{
-			"message_id":        map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "The person's last message."},
-			"content":           nonEmpty(262144),
-			"expected_revision": integer(),
+			"message_id":         map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "The person's last message."},
+			"content":            nonEmpty(262144),
+			"expected_revision":  integer(),
+			"native_attachments": map[string]any{"type": "boolean"},
+			"stream_reasoning":   map[string]any{"type": "boolean"},
 		}, "message_id", "content"),
 		"ChatRerunAccepted": object(map[string]any{
 			"status":                 map[string]any{"type": "string", "enum": []string{"accepted"}},
