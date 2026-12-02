@@ -566,6 +566,7 @@ var startCmd = &cobra.Command{
 			bridge.StartCredentialWaitSweeper(ctx)
 			if apiRouter := srv.APIRouter(); apiRouter != nil {
 				apiRouter.SetCredentialWaitPoker(bridge.PokeCredentialWaits)
+				apiRouter.SetAskFollowup(bridge)
 			}
 		}
 

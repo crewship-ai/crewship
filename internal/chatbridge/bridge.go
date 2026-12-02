@@ -826,6 +826,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if err == nil && msgOpt.QueuedItemID != "" {
 			b.dequeueSaved(chatID, msgOpt.QueuedItemID)
 		}
+		if err == nil && msgOpt.QueuedItemID == "" {
+			// The chat card delivered an ask_person answer itself; the
+			// server's follow-up for it must not send it again.
+			b.askAnswerSent(chatID, originalContent)
+		}
 		return err
 	}
 	broadcastUserMsg := func() {

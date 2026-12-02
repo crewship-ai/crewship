@@ -503,6 +503,9 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 			case <-b.credentialWake:
 			}
 			b.SweepCredentialWaits(ctx)
+			// Answered ask_person questions whose delivery timer was lost
+			// (a restart) or whose queue was full.
+			b.SweepAskFollowups(ctx)
 		}
 	}()
 }
