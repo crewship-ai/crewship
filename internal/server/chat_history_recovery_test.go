@@ -267,6 +267,14 @@ func TestChatRunState_LatestRunUsesTheChatIndex(t *testing.T) {
 	}
 	require.NoError(t, stmt.Close())
 	require.NoError(t, tx.Commit())
+	// A run.started entry whose payload is not JSON is still written: the
+	// index admits only valid payloads, so the insert never evaluates
+	// json_extract on it (and the lookup below skips it).
+	for i, payload := range []string{`{broken`, `not json`, ``} {
+		_, err := db.Exec(`INSERT INTO journal_entries (id,workspace_id,agent_id,trace_id,entry_type,actor_type,summary,payload)
+			VALUES (?, 'ws','agent',?,'run.started','sidecar','start', ?)`, "malformed-"+strconv.Itoa(i), "malformed-"+strconv.Itoa(i), payload)
+		require.NoError(t, err, "payload %q", payload)
+	}
 	journalRun(t, db, "run-mine", "run.completed", "")
 
 	rows, err := db.Query(`EXPLAIN QUERY PLAN `+latestChatRunQuery, "chat", "2000-01-01T00:00:00.000Z")

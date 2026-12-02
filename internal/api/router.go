@@ -881,10 +881,14 @@ var errJournalNotWired = errors.New("journal emitter not wired (SetJournal not c
 
 func (noopEmitter) Emit(_ context.Context, e journal.Entry) (string, error) {
 	if strings.HasPrefix(string(e.Type), "run.") {
+		// The trace id is not logged: on the artifact run paths it is decoded
+		// from the caller's bearer capability (internaltoken.ValidateAgentRunToken),
+		// and a credential's parts do not belong in logs. Whether the entry had
+		// one is enough to diagnose a missing SetJournal.
 		slog.Default().Error("journal not wired — run lifecycle entry dropped",
 			"entry_type", e.Type,
 			"workspace_id", e.WorkspaceID,
-			"trace_id", e.TraceID)
+			"has_trace_id", e.TraceID != "")
 		return "", errJournalNotWired
 	}
 	if e.ID != "" {

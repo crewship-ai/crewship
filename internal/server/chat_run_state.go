@@ -106,7 +106,7 @@ func journalRunOutcome(ctx context.Context, db *sql.DB, runID string) chatrunsta
 // run.started predicate, verbatim), so it reads only this chat's rows;
 // without a message to bound it there is no search.
 const latestChatRunQuery = `SELECT trace_id FROM journal_entries
-		WHERE entry_type = 'run.started' AND json_extract(payload, '$.chat_id') = ? AND ts >= ?
+		WHERE entry_type = 'run.started' AND json_valid(payload) AND json_extract(payload, '$.chat_id') = ? AND ts >= ?
 		  AND trace_id IS NOT NULL
 		ORDER BY ts DESC LIMIT 1`
 
