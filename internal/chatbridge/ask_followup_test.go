@@ -25,7 +25,7 @@ func TestAskFollowup_InboxAnswerRunsOnce(t *testing.T) {
 	ctx := context.Background()
 	want := AskAnswerMessage("Who should call the 12 SME loans?", "Tomáš Krejčí")
 	for range 3 {
-		if err := b.AskAnswered(ctx, queueChat, "esc-1", "user-2", "Who should call the 12 SME loans? ", " Tomáš Krejčí"); err != nil {
+		if err := b.AskAnswered(ctx, queueChat, "esc-1", "user-2", "Who should call the 12 SME loans? ", " Tomáš Krejčí", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,7 +61,7 @@ func TestAskFollowup_SkippedWhenCardSentIt(t *testing.T) {
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	want := AskAnswerMessage("Pick one", "A")
-	if err := b.AskAnswered(ctx, queueChat, "esc-2", "user-1", "Pick one", "A"); err != nil {
+	if err := b.AskAnswered(ctx, queueChat, "esc-2", "user-1", "Pick one", "A", nil); err != nil {
 		t.Fatal(err)
 	}
 	// The card's own send, right after the save.
@@ -87,7 +87,7 @@ func TestAskFollowup_WaitsForRunningTurn(t *testing.T) {
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	b.tryMarkRunStart(queueChat)
-	if err := b.AskAnswered(ctx, queueChat, "esc-3", "user-1", "Q", "yes"); err != nil {
+	if err := b.AskAnswered(ctx, queueChat, "esc-3", "user-1", "Q", "yes", nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the answer to be queued", func() bool {

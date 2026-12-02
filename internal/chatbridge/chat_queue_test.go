@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/logcollector"
@@ -18,19 +19,43 @@ import (
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
-// queueResolver records which person each run resolved the chat as.
+// queueResolver records which person each run resolved the chat as. Like the
+// host it hands each person their authority receipt, and a fenced resolve (a
+// receipt on ctx) of a revoked person is refused with 404.
 type queueResolver struct {
 	countingResolver
-	mu    sync.Mutex
-	users []string
+	mu      sync.Mutex
+	users   []string
+	revoked map[string]bool
 }
 
 func (r *queueResolver) ResolveHumanChat(ctx context.Context, user, chat string) (*ChatInfo, error) {
 	r.mu.Lock()
 	r.users = append(r.users, user)
 	info := *r.info
+	revoked := r.revoked[user]
 	r.mu.Unlock()
-	return &info, r.err
+	if r.err != nil {
+		return &info, r.err
+	}
+	if fenced := chataudience.ReceiptFromContext(ctx); fenced != nil && (revoked || fenced.UserID != user) {
+		return nil, &ResolveStatusError{Status: 404}
+	}
+	if revoked {
+		return nil, &ResolveStatusError{Status: 404}
+	}
+	info.HumanAuthority = &chataudience.Receipt{UserID: user, ChatID: chat, WorkspaceID: info.WorkspaceID, AgentID: info.AgentID, MemberID: "m-" + user, MemberRevision: 1, ChatRevision: 1, ChatGeneration: "g"}
+	return &info, nil
+}
+
+// revoke makes every later resolve of user fail, as a revoked session does.
+func (r *queueResolver) revoke(user string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.revoked == nil {
+		r.revoked = map[string]bool{}
+	}
+	r.revoked[user] = true
 }
 
 func (r *queueResolver) setInfo(f func(*ChatInfo)) {

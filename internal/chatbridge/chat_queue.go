@@ -2,8 +2,10 @@ package chatbridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -57,8 +60,13 @@ const (
 	credentialWaitResendText    = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept. Send it again after the credential is added."
 	credentialWaitSweepInterval = 30 * time.Second
 	credentialWaitExpiredText   = "This message was not answered: no model credential for this agent appeared within 7 days. Send it again after the credential is added."
-	serverRunRegisterAttempts   = 40
-	serverRunRegisterBackoff    = 50 * time.Millisecond
+)
+
+// A server run waits this long in total for the author's own socket run of
+// the chat to release its cancel registration. Vars so tests can shorten it.
+var (
+	serverRunRegisterAttempts = 40
+	serverRunRegisterBackoff  = 50 * time.Millisecond
 )
 
 // credentialWaitMaxAge is how long a kept message waits for a credential
@@ -114,6 +122,59 @@ func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 	return b.queue.PauseAllAfterRestart(ctx)
 }
 
+// ErrHumanAuthorityRefused: the authority a queued, waiting or follow-up turn
+// was sent with no longer holds (session or token revoked, member removed or
+// changed, chat audience changed). The turn must not run.
+var ErrHumanAuthorityRefused = errors.New("the sender's authority no longer holds")
+
+// authorityRefusal reports whether a resolve failure is the host refusing a
+// fenced receipt (404/403), as opposed to the host being unreachable.
+func authorityRefusal(err error) bool {
+	var status *ResolveStatusError
+	return errors.As(err, &status) && (status.Status == http.StatusNotFound || status.Status == http.StatusForbidden)
+}
+
+// encodeAuthority stores a receipt with a row; "" when there is none.
+func encodeAuthority(r *chataudience.Receipt) string {
+	if r == nil {
+		return ""
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// decodeAuthority reads a stored receipt; nil when absent or unreadable.
+func decodeAuthority(s string) *chataudience.Receipt {
+	if s == "" {
+		return nil
+	}
+	var r chataudience.Receipt
+	if json.Unmarshal([]byte(s), &r) != nil || r.UserID == "" || r.ChatID == "" {
+		return nil
+	}
+	return &r
+}
+
+// currentAuthority resolves the sender's receipt now, from the original
+// credential the request or socket was authenticated with. nil on failure.
+func (b *Bridge) currentAuthority(ctx context.Context, userID, chatID string, credential *auth.OriginalCredential) *chataudience.Receipt {
+	resolver, ok := b.resolver.(HumanChatResolver)
+	if !ok || userID == "" {
+		return nil
+	}
+	if credential != nil && credential.Valid() && credential.UserID == userID {
+		ctx = auth.WithOriginalCredential(ctx, *credential)
+	}
+	info, err := resolver.ResolveHumanChat(ctx, userID, chatID)
+	if err != nil || info == nil {
+		return nil
+	}
+	return info.HumanAuthority
+}
+
 // queueRefusal is a queue error the sender may read.
 type queueRefusal struct{ text string }
 
@@ -149,6 +210,8 @@ func (b *Bridge) EnqueueIfBusy(ctx context.Context, userID, chatID, content stri
 	if !ShouldAgentRespond(info.Visibility, content, info.AgentSlug) {
 		return nil, nil
 	}
+	// The run resumes fenced on the sender's authority as of now.
+	opt.HumanAuthority = info.HumanAuthority
 	queued, err := b.enqueueMessage(ctx, userID, chatID, content, opt)
 	if err != nil {
 		return nil, err
@@ -167,7 +230,7 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, content str
 	for _, f := range files {
 		attachments = append(attachments, chatqueue.Attachment{Name: path.Base(f), Path: f})
 	}
-	item, err := b.queue.Enqueue(ctx, chatID, userID, content, attachments, opt.MaxTurns)
+	item, err := b.queue.EnqueueWithAuthority(ctx, chatID, userID, content, attachments, opt.MaxTurns, encodeAuthority(opt.HumanAuthority))
 	if errors.Is(err, chatqueue.ErrQueueFull) {
 		return nil, &queueRefusal{"The queue for this chat is full. Wait for the agent to answer, or remove a queued message."}
 	}
@@ -296,7 +359,10 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 	if b.queue == nil {
 		return false, asQueueActionError(chatqueue.ErrNotFound)
 	}
-	if _, err := b.queue.Promote(ctx, chatID, itemID, userID); err != nil {
+	// "Send now" is a fresh action of the author: their current authority
+	// replaces the one the item was queued with.
+	authority := encodeAuthority(b.currentAuthority(ctx, userID, chatID, auth.OriginalCredentialFromContext(ctx)))
+	if _, err := b.queue.PromoteWithAuthority(ctx, chatID, itemID, userID, authority); err != nil {
 		return false, asQueueActionError(err)
 	}
 	b.broadcastQueue(chatID)
@@ -352,9 +418,25 @@ func (b *Bridge) drainQueue(chatID string) {
 // when the send did not save it.
 func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	b.broadcastQueue(item.ChatID)
+	authority := decodeAuthority(item.Authority)
+	if authority == nil || authority.UserID != item.UserID || authority.ChatID != item.ChatID {
+		// Nothing to resume on: only the author's own "Send now" runs it.
+		b.refuseQueuedItem(item, chatqueue.NotRunAuthorityRequired, nil)
+		return
+	}
 	opt := v5ServerRunOptions()
 	opt.MaxTurns, opt.QueuedItemID = item.MaxTurns, item.ID
+	opt.HumanAuthority = authority
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)
+	if errors.Is(err, ErrHumanAuthorityRefused) {
+		b.refuseQueuedItem(item, chatqueue.NotRunAuthorityRevoked, err)
+		return
+	}
+	if errors.Is(err, errServerRunKeyHeld) {
+		b.retryAfterKeyHolder(item)
+		return
+	}
+	b.clearKeyRetry(item.ChatID)
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
 	if _, getErr := b.queue.Get(ctx, item.ChatID, item.ID); errors.Is(getErr, chatqueue.ErrNotFound) {
@@ -386,6 +468,61 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		go b.drainQueue(item.ChatID)
 	}
 	b.broadcastQueue(item.ChatID)
+}
+
+// refuseQueuedItem returns a claimed item to paused with the reason it did
+// not run, and moves on to the next item.
+func (b *Bridge) refuseQueuedItem(item chatqueue.Item, reason string, cause error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	if err := b.queue.Refuse(ctx, item.ChatID, item.ID, reason); err != nil {
+		b.logger.Warn("cannot mark a queued message as not run", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+	}
+	b.logger.Info("queued message not run", "chat_id", item.ChatID, "item_id", item.ID, "reason", reason, "error", cause)
+	b.broadcastQueue(item.ChatID)
+	if !b.runInFlight(item.ChatID) {
+		go b.drainQueue(item.ChatID)
+	}
+}
+
+// errServerRunKeyHeld: the author's own socket run of the chat still holds
+// its cancel registration, so the server cannot run on their behalf yet.
+var errServerRunKeyHeld = fmt.Errorf("author's run still registered: %w", ws.ErrAgentBusy)
+
+// Retrying after errServerRunKeyHeld: the holder's own run end drains the
+// queue (afterQueuedTurn); the delayed drain only covers a holder whose end
+// never reaches this bridge. Bounded, then the item pauses for "Send now".
+var (
+	keyRetryBase = 2 * time.Second
+	keyRetryMax  = 5
+)
+
+func (b *Bridge) retryAfterKeyHolder(item chatqueue.Item) {
+	b.keyRetryMu.Lock()
+	if b.keyRetries == nil {
+		b.keyRetries = map[string]int{}
+	}
+	b.keyRetries[item.ChatID]++
+	n := b.keyRetries[item.ChatID]
+	b.keyRetryMu.Unlock()
+	if n > keyRetryMax {
+		b.clearKeyRetry(item.ChatID)
+		b.refuseQueuedItem(item, chatqueue.NotRunAuthorBusy, errServerRunKeyHeld)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	if err := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); err != nil {
+		b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+	}
+	b.broadcastQueue(item.ChatID)
+	time.AfterFunc(keyRetryBase<<(n-1), func() { b.drainQueue(item.ChatID) })
+}
+
+func (b *Bridge) clearKeyRetry(chatID string) {
+	b.keyRetryMu.Lock()
+	delete(b.keyRetries, chatID)
+	b.keyRetryMu.Unlock()
 }
 
 // v5ServerRunOptions are the opt-ins of a run the server starts for a queued
@@ -427,7 +564,7 @@ func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessag
 			time.Sleep(serverRunRegisterBackoff)
 		}
 		if !registered {
-			return fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy)
+			return fmt.Errorf("chat %s: %w", chatID, errServerRunKeyHeld)
 		}
 	}
 	var (
@@ -482,7 +619,8 @@ func (b *Bridge) keepWaitingForCredential(
 	streamFn func(ws.ChatEvent),
 	keep func(refusal error, code, reason string, noteMeta map[string]any) (error, map[string]any),
 ) error {
-	waiting := b.queue.AddWait(ctx, chatqueue.Wait{ChatID: chatID, MessageID: messageID, UserID: userID, AgentID: info.AgentID, Provider: provider}) == nil
+	waiting := info.HumanAuthority != nil &&
+		b.queue.AddWait(ctx, chatqueue.Wait{ChatID: chatID, MessageID: messageID, UserID: userID, AgentID: info.AgentID, Provider: provider, Authority: encodeAuthority(info.HumanAuthority)}) == nil
 	text := credentialWaitResendText
 	if waiting {
 		text = credentialWaitAnsweredText
@@ -568,8 +706,17 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 			b.waitChecked(ctx, w)
 			continue
 		}
-		info, err := resolver.ResolveHumanChat(ctx, w.UserID, w.ChatID)
+		authority := decodeAuthority(w.Authority)
+		if authority == nil || authority.UserID != w.UserID || authority.ChatID != w.ChatID {
+			b.refuseCredentialWait(ctx, w, nil)
+			continue
+		}
+		info, err := resolver.ResolveHumanChat(chataudience.WithReceipt(ctx, authority), w.UserID, w.ChatID)
 		if err != nil {
+			if authorityRefusal(err) {
+				b.refuseCredentialWait(ctx, w, err)
+				continue
+			}
 			b.waitChecked(ctx, w)
 			continue
 		}
@@ -633,15 +780,55 @@ func (b *Bridge) expireCredentialWaits(ctx context.Context) {
 	}
 }
 
+// credentialWaitRefusedText ends a wait whose sender's authority no longer
+// holds: the promise "will be answered after that" is withdrawn.
+const credentialWaitRefusedText = "This message will not be answered automatically: the sign-in or access it was sent with is no longer valid. Send it again if it is still needed."
+
+// refuseCredentialWait claims a wait, notes in the chat that it will not run,
+// and removes it. Without a claim another sweep owns it.
+func (b *Bridge) refuseCredentialWait(ctx context.Context, w chatqueue.Wait, cause error) {
+	if claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID); err != nil || !claimed {
+		return
+	}
+	b.endRefusedWait(ctx, w, cause)
+}
+
+// endRefusedWait notes a claimed wait as not run and deletes it.
+func (b *Bridge) endRefusedWait(ctx context.Context, w chatqueue.Wait, cause error) {
+	b.logger.Info("credential wait not run: sender authority no longer holds", "chat_id", w.ChatID, "message_id", w.MessageID, "error", cause)
+	if b.convStore != nil {
+		if err := b.convStore.Append(ctx, w.ChatID, conversation.Message{
+			ID:        "credwait-refused-" + w.MessageID,
+			Role:      conversation.RoleSystem,
+			Content:   credentialWaitRefusedText,
+			Parts:     []conversation.Part{{Type: "error", Content: credentialWaitRefusedText}},
+			Metadata:  map[string]any{"reason": "authority_revoked", "waiting_for_credential": false, "credential_wait_refused": true, "message_id": w.MessageID},
+			Timestamp: time.Now().UTC(),
+		}); err != nil {
+			b.logger.Warn("cannot note a refused credential wait", "chat_id", w.ChatID, "error", err)
+		} else if err := b.resolver.IncrementMessageCount(ctx, w.ChatID, 1); err != nil {
+			b.logger.Warn("increment message count (credential wait refused)", "chat_id", w.ChatID, "error", err)
+		}
+	}
+	if err := b.queue.DeleteWait(ctx, w.ChatID, w.MessageID); err != nil {
+		b.logger.Warn("cannot delete a refused credential wait", "chat_id", w.ChatID, "error", err)
+	}
+	b.broadcastQueue(w.ChatID)
+}
+
 // runCredentialWait replays the saved message through "Send again".
 func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 	opt := v5ServerRunOptions()
 	opt.Metadata = map[string]any{ResendOfMetadataKey: w.MessageID}
+	opt.HumanAuthority = decodeAuthority(w.Authority)
 	err := b.runServerTurn(w.UserID, w.ChatID, "", opt)
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
 	var notRun *ws.MessageNotRun
 	switch {
+	case errors.Is(err, ErrHumanAuthorityRefused) || opt.HumanAuthority == nil:
+		b.endRefusedWait(ctx, w, err)
+		return
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
@@ -727,6 +914,69 @@ func (b *Bridge) messageAttachments(ctx context.Context, info *ChatInfo, chatID,
 		})
 	}
 	return out
+}
+
+// keepAttachmentBlock returns edited with the attachment block of original
+// appended, when edited names no files of its own and original did.
+func keepAttachmentBlock(edited, original string) string {
+	if _, files := splitAttachmentBlock(edited); len(files) > 0 {
+		return edited
+	}
+	text, files := splitAttachmentBlock(original)
+	if len(files) == 0 {
+		return edited
+	}
+	block := strings.TrimPrefix(original[len(text):], "\n\n")
+	if body := strings.TrimSpace(edited); body != "" {
+		return body + "\n\n" + block
+	}
+	return block
+}
+
+// messageRecordedAttachments reports whether a saved user message recorded
+// the files it carried (V15, only with the Chat v5 opt-in).
+func messageRecordedAttachments(metadata any) bool {
+	meta, ok := metadata.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch refs := meta["attachments"].(type) {
+	case []any:
+		return len(refs) > 0
+	case []MessageAttachment:
+		return len(refs) > 0
+	}
+	return false
+}
+
+// agentTurnContent is the turn as the agent receives it. The saved message
+// names its files relative to the agent's output tree (attachments/...), but
+// a run's working directory is its own subdirectory of that tree
+// (/output/<slug>/runs/<runID>), where such a path does not exist. The agent
+// is given the absolute paths instead; the saved message is unchanged.
+// content is original plus whatever the send appended after it (a Page block).
+func agentTurnContent(content, original, agentSlug string) string {
+	rest, ok := strings.CutPrefix(content, original)
+	if !ok || agentSlug == "" || strings.ContainsAny(agentSlug, "/\\") || agentSlug == "." || agentSlug == ".." {
+		return content
+	}
+	text, files := splitAttachmentBlock(original)
+	if len(files) == 0 {
+		return content
+	}
+	lead := "I've attached a file to this message. Its full path:"
+	if len(files) > 1 {
+		lead = fmt.Sprintf("I've attached %d files to this message. Their full paths:", len(files))
+	}
+	lines := make([]string, 0, len(files))
+	for _, f := range files {
+		lines = append(lines, "- /output/"+agentSlug+"/"+f)
+	}
+	block := lead + "\n\n" + strings.Join(lines, "\n")
+	if text != "" {
+		block = text + "\n\n" + block
+	}
+	return block + rest
 }
 
 // Lead-ins written by lib/attachment-message.ts (composeMessageWithAttachments).

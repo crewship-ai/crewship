@@ -72,7 +72,20 @@ type Item struct {
 	Position    int          `json:"position"`
 	State       string       `json:"state"`
 	CreatedAt   time.Time    `json:"created_at"`
+	// NotRunReason says why a paused item did not start (see the
+	// chat_queue_sender_authority migration); empty otherwise.
+	NotRunReason string `json:"not_run_reason,omitempty"`
+	// Authority is the author's chat authority receipt (JSON) the run
+	// resumes on. Never sent to clients.
+	Authority string `json:"-"`
 }
+
+// Item not-run reasons.
+const (
+	NotRunAuthorityRevoked  = "authority_revoked"
+	NotRunAuthorityRequired = "authority_required"
+	NotRunAuthorBusy        = "author_busy"
+)
 
 // Wait is one saved message waiting for a model credential.
 type Wait struct {
@@ -83,6 +96,8 @@ type Wait struct {
 	Provider  string    `json:"provider,omitempty"`
 	State     string    `json:"state"`
 	CreatedAt time.Time `json:"created_at"`
+	// Authority: the sender's receipt (JSON), never sent to clients.
+	Authority string `json:"-"`
 }
 
 // Store is the SQLite-backed queue.
@@ -114,8 +129,14 @@ func newID() (string, error) {
 	return "cq_" + hex.EncodeToString(b), nil
 }
 
-// Enqueue appends a message at the end of the chat's queue in state queued.
+// Enqueue appends a message at the end of the chat's queue in state queued,
+// without a sender authority (it will not run on its own).
 func (s *Store) Enqueue(ctx context.Context, chatID, userID, content string, attachments []Attachment, maxTurns int) (Item, error) {
+	return s.EnqueueWithAuthority(ctx, chatID, userID, content, attachments, maxTurns, "")
+}
+
+// EnqueueWithAuthority appends a message with the sender's authority receipt.
+func (s *Store) EnqueueWithAuthority(ctx context.Context, chatID, userID, content string, attachments []Attachment, maxTurns int, authority string) (Item, error) {
 	if chatID == "" || userID == "" || strings.TrimSpace(content) == "" || len(content) > MaxContentBytes || maxTurns < 0 {
 		return Item{}, ErrInvalid
 	}
@@ -126,7 +147,7 @@ func (s *Store) Enqueue(ctx context.Context, chatID, userID, content string, att
 	if err != nil {
 		return Item{}, fmt.Errorf("encode attachments: %w", err)
 	}
-	id, err := insertQueued(ctx, s.db, s.now(), chatID, userID, content, string(rawAttachments), maxTurns)
+	id, err := insertQueued(ctx, s.db, s.now(), chatID, userID, content, string(rawAttachments), maxTurns, authority)
 	if err != nil {
 		return Item{}, err
 	}
@@ -140,16 +161,16 @@ type execer interface {
 // insertQueued appends one queued item. One statement: the count, the
 // position and the insert cannot race a concurrent enqueue into a duplicate
 // position or past the cap.
-func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int) (string, error) {
+func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int, authority string) (string, error) {
 	id, err := newID()
 	if err != nil {
 		return "", err
 	}
 	res, err := ex.ExecContext(ctx, `INSERT INTO chat_queued_messages
-		(id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) FROM chat_queued_messages WHERE chat_id = ?), 0) + 1, 'queued', ?, ?
+		(id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, updated_at, authority)
+		SELECT ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) FROM chat_queued_messages WHERE chat_id = ?), 0) + 1, 'queued', ?, ?, ?
 		WHERE (SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ?) < ?`,
-		id, chatID, userID, content, rawAttachments, maxTurns, chatID, formatTime(now), formatTime(now), chatID, MaxQueuedPerChat)
+		id, chatID, userID, content, rawAttachments, maxTurns, chatID, formatTime(now), formatTime(now), authority, chatID, MaxQueuedPerChat)
 	if err != nil {
 		return "", fmt.Errorf("enqueue chat message: %w", err)
 	}
@@ -159,12 +180,12 @@ func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID,
 	return id, nil
 }
 
-const itemColumns = `id, chat_id, user_id, content, attachments, max_turns, position, state, created_at`
+const itemColumns = `id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, not_run_reason, authority`
 
 func scanItem(row interface{ Scan(...any) error }) (Item, error) {
 	var it Item
 	var rawAttachments, created string
-	if err := row.Scan(&it.ID, &it.ChatID, &it.UserID, &it.Content, &rawAttachments, &it.MaxTurns, &it.Position, &it.State, &created); err != nil {
+	if err := row.Scan(&it.ID, &it.ChatID, &it.UserID, &it.Content, &rawAttachments, &it.MaxTurns, &it.Position, &it.State, &created, &it.NotRunReason, &it.Authority); err != nil {
 		return Item{}, err
 	}
 	if json.Unmarshal([]byte(rawAttachments), &it.Attachments) != nil || it.Attachments == nil {
@@ -279,6 +300,13 @@ func (s *Store) Remove(ctx context.Context, chatID, id, userID string) error {
 // Promote moves an item of its author to the front of the queue in state
 // queued ("Send now"). It returns the updated item.
 func (s *Store) Promote(ctx context.Context, chatID, id, userID string) (Item, error) {
+	return s.PromoteWithAuthority(ctx, chatID, id, userID, "")
+}
+
+// PromoteWithAuthority is Promote with the author's current authority
+// receipt: a non-empty one replaces the stored receipt. It clears any
+// not-run reason.
+func (s *Store) PromoteWithAuthority(ctx context.Context, chatID, id, userID, authority string) (Item, error) {
 	it, err := s.Get(ctx, chatID, id)
 	if err != nil {
 		return Item{}, err
@@ -287,10 +315,11 @@ func (s *Store) Promote(ctx context.Context, chatID, id, userID string) (Item, e
 		return Item{}, ErrNotAuthor
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages
-		SET state = 'queued', updated_at = ?,
+		SET state = 'queued', updated_at = ?, not_run_reason = '',
+		    authority = CASE WHEN ? <> '' THEN ? ELSE authority END,
 		    position = COALESCE((SELECT MIN(position) FROM chat_queued_messages WHERE chat_id = ?), 1) - 1
 		WHERE id = ? AND chat_id = ? AND user_id = ? AND state IN ('queued', 'paused')`,
-		formatTime(s.now()), chatID, id, chatID, userID)
+		formatTime(s.now()), authority, authority, chatID, id, chatID, userID)
 	if err != nil {
 		return Item{}, fmt.Errorf("promote queued message: %w", err)
 	}
@@ -298,6 +327,19 @@ func (s *Store) Promote(ctx context.Context, chatID, id, userID string) (Item, e
 		return Item{}, ErrNotFound
 	}
 	return s.Get(ctx, chatID, id)
+}
+
+// Refuse returns a starting item to paused with the reason it did not run.
+func (s *Store) Refuse(ctx context.Context, chatID, id, reason string) error {
+	if reason == "" {
+		return ErrInvalid
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'paused', not_run_reason = ?, updated_at = ? WHERE id = ? AND chat_id = ? AND state = 'starting'`,
+		reason, formatTime(s.now()), id, chatID)
+	if err != nil {
+		return fmt.Errorf("refuse queued message: %w", err)
+	}
+	return nil
 }
 
 // PauseChat sets every queued item of a chat to paused (Stop, failed run).
@@ -341,22 +383,23 @@ func (s *Store) AddWait(ctx context.Context, w Wait) error {
 	}
 	now := formatTime(s.now())
 	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_credential_waits
-		(chat_id, message_id, user_id, agent_id, provider, state, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?)
-		ON CONFLICT(chat_id, message_id) DO UPDATE SET state = 'waiting', provider = excluded.provider, updated_at = excluded.updated_at`,
-		w.ChatID, w.MessageID, w.UserID, w.AgentID, w.Provider, now, now)
+		(chat_id, message_id, user_id, agent_id, provider, state, created_at, updated_at, authority)
+		VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)
+		ON CONFLICT(chat_id, message_id) DO UPDATE SET state = 'waiting', provider = excluded.provider, updated_at = excluded.updated_at,
+		    authority = CASE WHEN excluded.authority <> '' THEN excluded.authority ELSE chat_credential_waits.authority END`,
+		w.ChatID, w.MessageID, w.UserID, w.AgentID, w.Provider, now, now, w.Authority)
 	if err != nil {
 		return fmt.Errorf("add credential wait: %w", err)
 	}
 	return nil
 }
 
-const waitColumns = `chat_id, message_id, user_id, agent_id, provider, state, created_at`
+const waitColumns = `chat_id, message_id, user_id, agent_id, provider, state, created_at, authority`
 
 func scanWait(row interface{ Scan(...any) error }) (Wait, error) {
 	var w Wait
 	var created string
-	if err := row.Scan(&w.ChatID, &w.MessageID, &w.UserID, &w.AgentID, &w.Provider, &w.State, &created); err != nil {
+	if err := row.Scan(&w.ChatID, &w.MessageID, &w.UserID, &w.AgentID, &w.Provider, &w.State, &created, &w.Authority); err != nil {
 		return Wait{}, err
 	}
 	w.CreatedAt = parseTime(created)
