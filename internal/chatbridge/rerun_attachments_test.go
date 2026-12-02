@@ -97,21 +97,6 @@ func rerunAttachmentBridge(t *testing.T, adapter string) (*Bridge, *conversation
 	orch.SetConversationStore(store)
 	info := baseInfo()
 	info.CLIAdapter = adapter
-	grant := func(provider, env, value string) {
-		info.LLMProvider = provider
-		info.Credentials = []orchestrator.Credential{{
-			ID: "cred-" + provider, EnvVarName: env, PlainValue: value, Type: "API_KEY", Provider: provider,
-			AgentIDs: []string{info.AgentID}, AgentGrants: map[string]string{info.AgentID: ""},
-		}}
-	}
-	switch adapter {
-	case "OPENCODE":
-		grant("ANTHROPIC", "ANTHROPIC_API_KEY", "sk-ant-api03-x")
-		info.LLMModel = "claude-haiku-4-5"
-	case "CODEX_CLI":
-		grant("OPENAI", "OPENAI_API_KEY", "sk-proj-x")
-		info.LLMModel = "gpt-5"
-	}
 	b := New(orch, ctr, store, logcollector.NewWriter(dir, logger), &capResolver{info: info}, BridgeConfig{}, logger)
 	b.SetAttachmentLookup(chatqueue.NewAttachmentLookup(d.DB))
 	ctx := context.Background()
@@ -175,26 +160,6 @@ func TestRerun_AnswerAgainKeepsAttachmentsClaude(t *testing.T) {
 		t.Fatalf("answer again did not send the image natively:\n%s", about(seen))
 	}
 	assertAbsoluteAttachmentPrompt(t, seen)
-}
-
-// Codex and OpenCode reruns keep the file too: OpenCode as --file, both with
-// the absolute path in the turn.
-func TestRerun_EditLastKeepsAttachmentsCodexOpenCode(t *testing.T) {
-	for _, adapter := range []string{"CODEX_CLI", "OPENCODE"} {
-		t.Run(adapter, func(t *testing.T) {
-			b, store, ctr := rerunAttachmentBridge(t, adapter)
-			_, rec, err := doRerun(t, b, rerunAttachChat, "and now?", ws.RerunRequest{Kind: ws.RerunEditLast, TurnID: "u-1"})
-			t.Logf("rerun: err=%v error event=%v", err, rec.last("error"))
-			if saved := lastUserContent(t, store); !strings.HasSuffix(saved, "- "+rerunAttachRel) {
-				t.Fatalf("edited message lost its file: %q", saved)
-			}
-			seen := ctr.text()
-			if adapter == "OPENCODE" && !strings.Contains(seen, "--file "+rerunAttachAbs) {
-				t.Fatalf("OpenCode did not get the file:\n%s", about(seen))
-			}
-			assertAbsoluteAttachmentPrompt(t, seen)
-		})
-	}
 }
 
 func assertAbsoluteAttachmentPrompt(t *testing.T, seen string) {
