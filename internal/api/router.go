@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
@@ -98,6 +99,9 @@ type Router struct {
 	transcriptSnapshotLock func(context.Context) (func(), error)
 	restrictedWorkflow     *restrictedworkflow.Service
 	restrictedText         RestrictedTextExecutor
+	// restrictedRuns tracks restricted runs that outlive their viewer, for the
+	// explicit Stop and the restricted history's run state.
+	restrictedRuns restrictedRunRegistry
 	// mux is a recording wrapper around http.ServeMux (router_mux.go).
 	// Same Handle/HandleFunc surface, plus the registered route table —
 	// which the method guards and the spec-drift test both need.
@@ -331,6 +335,11 @@ type Router struct {
 	// the Router so SetSteerer can rewire it after the bridge is built.
 	steerer      Steerer
 	steerHandler *SteerHandler
+
+	// credentialWaitPoker (Chat v5 B9, chat_credential_wait_poke.go) is
+	// called after a successful credential mutation so a chat message
+	// waiting for a model credential runs without waiting for the sweep.
+	credentialWaitPoker atomic.Pointer[func()]
 
 	// authHandler is the live AuthHandler created during route
 	// registration. Stored on the Router so server.New can call

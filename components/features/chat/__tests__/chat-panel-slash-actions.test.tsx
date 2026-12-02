@@ -174,6 +174,7 @@ describe("ChatPanel — a saved native Craft instruction (#5009)", () => {
 
     await waitFor(() => expect(chatStub.loadHistory).toHaveBeenCalledWith(
       [expect.objectContaining({ id: "m1", metadata: expect.objectContaining({ native_craft_instruction: true }) })],
+      expect.anything(),
     ))
   })
 

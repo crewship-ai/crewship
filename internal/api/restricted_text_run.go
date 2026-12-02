@@ -67,9 +67,25 @@ func (r *Router) restrictedTextExecute(w http.ResponseWriter, req *http.Request,
 	}
 	controller := http.NewResponseController(w)
 	started := false
+	// A chat run outlives its viewer (chat recovery, PRD 6.0 O4): once the
+	// person leaves the conversation, reloads or loses the connection, frames
+	// are no longer delivered but the run continues and saves its reply. A
+	// credential that ends on its own account (revoked, failed revalidation,
+	// expired) while the viewer is attached still stops the run, as before.
+	// The CLI run keeps its request-bound lifetime: interrupting the command
+	// is how a terminal user stops it.
+	detachable := !runOperation
+	detached := false
 	send := func(kind, text string) error {
+		if detached {
+			return nil
+		}
 		if !auth.StreamCredentialCurrent(req.Context()) {
-			return context.Canceled
+			if !detachable || auth.StreamCredentialRevoked(req.Context()) {
+				return context.Canceled
+			}
+			detached = true
+			return nil
 		}
 		if !started {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -82,9 +98,19 @@ func (r *Router) restrictedTextExecute(w http.ResponseWriter, req *http.Request,
 		}
 		data, _ := json.Marshal(map[string]string{"type": kind, "text": text})
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-			return err
+			if !detachable {
+				return err
+			}
+			detached = true
+			return nil
 		}
-		return controller.Flush()
+		if err := controller.Flush(); err != nil {
+			if !detachable {
+				return err
+			}
+			detached = true
+		}
+		return nil
 	}
 	var origin string
 	if r.db.QueryRowContext(req.Context(), `SELECT COALESCE(origin,'CHAT') FROM chats WHERE id=? AND workspace_id=?`, req.PathValue("chatId"), workspace).Scan(&origin) != nil || origin == "ROUTINE" {
@@ -108,7 +134,23 @@ func (r *Router) restrictedTextExecute(w http.ResponseWriter, req *http.Request,
 			return native.ExecuteWithProjectFiles(ctx, user, workspace, chat, input, body.ProjectFileVersions, emit)
 		}
 	}
-	err := execute(req.Context(), user.ID, workspace, req.PathValue("chatId"), body.Content, send)
+	// Detach the run from the request: a closed tab or a reload must not
+	// cancel it. Only the explicit Stop (restricted_run_registry.go) or a
+	// failed access recheck inside the runtime ends it early.
+	runCtx := req.Context()
+	if detachable {
+		key := restrictedRunKey{workspace, req.PathValue("chatId"), user.ID}
+		ctx, cancelRun := context.WithCancelCause(context.WithoutCancel(req.Context()))
+		defer cancelRun(nil)
+		entry, admitted := r.restrictedRuns.begin(key, cancelRun)
+		if !admitted {
+			replyErrorCode(w, http.StatusConflict, "a message is already being processed", "run_in_progress", "")
+			return
+		}
+		defer r.restrictedRuns.end(key, entry)
+		runCtx = ctx
+	}
+	err := execute(runCtx, user.ID, workspace, req.PathValue("chatId"), body.Content, send)
 	if err != nil {
 		// No error frame after revocation: it would itself be output delivery.
 		if !started && auth.StreamCredentialCurrent(req.Context()) {

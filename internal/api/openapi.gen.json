@@ -3933,6 +3933,9 @@
           "fields": {
             "$ref": "#/components/schemas/ChatDecision__schema26"
           },
+          "in_inbox": {
+            "$ref": "#/components/schemas/ChatDecision__schema35"
+          },
           "resolution": {
             "$ref": "#/components/schemas/ChatDecision__schema34"
           },
@@ -4101,6 +4104,9 @@
           {
             "additionalProperties": false,
             "properties": {
+              "allow_other": {
+                "type": "boolean"
+              },
               "id": {
                 "$ref": "#/components/schemas/ChatDecision__schema28"
               },
@@ -4173,10 +4179,18 @@
       "ChatDecision__schema31": {
         "additionalProperties": false,
         "properties": {
+          "description": {
+            "maxLength": 240,
+            "minLength": 0,
+            "type": "string"
+          },
           "label": {
             "maxLength": 240,
             "minLength": 1,
             "type": "string"
+          },
+          "recommended": {
+            "type": "boolean"
           },
           "value": {
             "$ref": "#/components/schemas/ChatDecision__schema0"
@@ -4245,6 +4259,9 @@
           "values"
         ],
         "type": "object"
+      },
+      "ChatDecision__schema35": {
+        "type": "boolean"
       },
       "ChatDecision__schema4": {
         "format": "date-time",
@@ -77066,6 +77083,79 @@
           }
         ],
         "summary": "Submit chat restricted run",
+        "tags": [
+          "chats"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/chats/{chatId}/restricted-run/stop": {
+      "post": {
+        "description": "Stop chat restricted run (POST /api/v1/chats/{chatId}/restricted-run/stop).",
+        "operationId": "post_api_v1_chats_chatId_restricted-run_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Stop chat restricted run",
         "tags": [
           "chats"
         ],

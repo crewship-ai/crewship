@@ -673,6 +673,10 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 			Metadata:  meta,
 			Timestamp: time.Now(),
 		})
+		if subtype == "api_retry" {
+			// B3: the normalised retry event every runtime shares.
+			handler(claudeModelRetry(msg).Event(time.Now()))
+		}
 
 	default:
 		for _, block := range msg.Content {
