@@ -1,0 +1,71 @@
+"use client"
+
+import Link from "next/link"
+import { KeyRound, Wallet } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { V5StateBlock } from "./v5-state-block"
+
+/** The neutral sentence: true whenever the message was kept, with or without a re-run mechanism. */
+export const CREDENTIAL_KEPT_SEND_AGAIN = "Your message is kept. Send it again after the credential is added."
+/** Only with B9 (a kept message runs once the credential exists). */
+export const CREDENTIAL_KEPT_WILL_ANSWER = "Your message is kept and will be answered after that."
+
+interface RoleActions {
+  /** Workspace OWNER or ADMIN: may fix it. Everyone else asks. */
+  canManage: boolean
+  /** Sends the request to admins, when the product has a way to. Without it the block says whom to ask. */
+  onAskAdmin?: () => void
+}
+
+function AskAdmin({ onAskAdmin }: Pick<RoleActions, "onAskAdmin">) {
+  return onAskAdmin
+    ? <Button size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={onAskAdmin}>Ask an admin</Button>
+    : null
+}
+
+/**
+ * The agent has no model credential (state "Chybí přihlašovací údaj modelu").
+ * One block in the thread instead of today's Error badge, bar, toast and card.
+ * "will be answered" only when the server re-runs kept messages (B9) — the
+ * caller says so with `willAnswerAfter`; by default the neutral sentence.
+ */
+export function V5MissingCredential({ agentName, crewName, messageKept = false, willAnswerAfter = false, canManage, onAskAdmin, credentialsHref = "/credentials" }: RoleActions & {
+  agentName: string
+  crewName?: string | null
+  /** The server kept the person's message. Without that signal the block says nothing about it. */
+  messageKept?: boolean
+  willAnswerAfter?: boolean
+  credentialsHref?: string
+}) {
+  const crew = crewName?.trim() || "This crew"
+  const kept = messageKept ? (willAnswerAfter ? CREDENTIAL_KEPT_WILL_ANSWER : CREDENTIAL_KEPT_SEND_AGAIN) : null
+  return (
+    <V5StateBlock
+      icon={KeyRound}
+      testId="v5-missing-credential"
+      title={`${agentName} can’t run yet · ${crew} has no model credential.`}
+      actions={canManage
+        ? <Button size="sm" asChild className="coarse:min-h-[44px]"><Link href={credentialsHref}>Add credential</Link></Button>
+        : <AskAdmin onAskAdmin={onAskAdmin} />}
+    >
+      {kept}
+      {!canManage && !onAskAdmin && <span className="block">Ask a workspace admin to add one.</span>}
+    </V5StateBlock>
+  )
+}
+
+/** The agent reached its budget (state "Rozpočet vyčerpán"). */
+export function V5BudgetReached({ agentName, canManage, onAskAdmin, budgetHref = "/crews" }: RoleActions & { agentName: string; budgetHref?: string }) {
+  return (
+    <V5StateBlock
+      icon={Wallet}
+      testId="v5-budget-reached"
+      title={`${agentName} reached its budget.`}
+      actions={canManage
+        ? <Button size="sm" asChild className="coarse:min-h-[44px]"><Link href={budgetHref}>Raise budget</Link></Button>
+        : <AskAdmin onAskAdmin={onAskAdmin} />}
+    >
+      {!canManage && !onAskAdmin ? "Ask a workspace admin to raise it." : null}
+    </V5StateBlock>
+  )
+}

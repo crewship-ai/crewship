@@ -10,6 +10,8 @@ import { Brain, LayoutGrid, ListTodo, Menu, MessageSquare } from "lucide-react"
 import { UnifiedConversationPanel, UnifiedNewChatMenu, useUnifiedConversations } from "@/components/features/conversations/unified-chat"
 import { SubBar } from "@/components/layout/sub-bar"
 import { ChatPanel } from "@/components/features/chat/chat-panel"
+import { ChatV5Layout } from "@/components/features/chat/v5/chat-v5-layout"
+import { useChatV5 } from "@/components/features/chat/v5/use-chat-v5"
 import {
   useChatCompactLayout,
   useChatTreeData,
@@ -238,6 +240,10 @@ function ChatClientBody() {
   useEffect(() => { setDrawerOpen(false) }, [unified?.selectionVersion])
   const [agentSlug, setAgentSlug] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
+  // Chat v5 (flag): the phone shows the list and the thread as two steps.
+  const v5 = useChatV5()
+  const [v5Step, setV5Step] = useState<"list" | "thread">("thread")
+  useEffect(() => { if (sessionId || humanConversationId) setV5Step("thread") }, [sessionId, humanConversationId])
   useMessageAnchor(sessionId)
   const [draftConversation, setDraftConversation] = useState<{ agent: ChatTreeAgent; id: string } | null>(null)
 
@@ -816,15 +822,17 @@ function ChatClientBody() {
       // every bucket carries a count the way /routines' status buckets do.
       kindCounts={tree.kindCounts}
       activeThreadId={humanConversationId ? null : sessionId}
-      onUnifiedSelect={() => setDrawerOpen(false)}
+      onUnifiedSelect={() => { setDrawerOpen(false); setV5Step("thread") }}
       draftConversation={humanConversationId ? null : activeDraft}
       onSelectThread={(a, t) => {
         selectThread(a, t)
         setDrawerOpen(false)
+        setV5Step("thread")
       }}
       onStartConversation={(a) => {
         startConversation(a)
         setDrawerOpen(false)
+        setV5Step("thread")
       }}
       // Same control, same corner, both sizes — it just puts the column away
       // in whichever way the column exists here: folded to a rail on desktop,
@@ -837,7 +845,7 @@ function ChatClientBody() {
   )
 
   const conversation =
-    unified?.selectedId ? <UnifiedConversationPanel onBack={() => setDrawerOpen(true)} /> : agent && sessionId ? (
+    unified?.selectedId ? <UnifiedConversationPanel onBack={() => (v5 ? setV5Step("list") : setDrawerOpen(true))} /> : agent && sessionId ? (
       <ChatAgentProvider agent={chatAgent}>
         <ChatPanel
           key={`${workspaceId}:${agent.id}:${sessionId}`}
@@ -870,8 +878,11 @@ function ChatClientBody() {
           autoSendInitial={handoffForThisSession && !handoff?.draft}
           pageContextSlug={pageHandoffForThisSession ? pageHandoff : undefined}
           proposalRequest={proposalHandoffForThisSession ? proposalHandoff : undefined}
-          mobilePanel={isMobile ? mobilePanel : undefined}
+          mobilePanel={isMobile && !v5 ? mobilePanel : undefined}
           onMobilePanelChange={setMobilePanel}
+          design={v5 ? "v5" : undefined}
+          sessionTitle={activeThread?.title ?? null}
+          onSessionRenamed={() => tree.retryThreads()}
           onNewConversation={() => startConversation(agent)}
           onSend={handleSend}
           onSheetFromFile={handleSheetFromFile}
@@ -940,6 +951,30 @@ function ChatClientBody() {
    * desktop those panels live side by side in the panel's own right rail, so
    * the strip would be a duplicate there.
    */
+  if (v5) {
+    // The LIST work replaces `sidebar` with v5/list; the NEW work passes its
+    // surface as `newChat` and opens it from onNewChat. Until then New chat
+    // starts a draft with the agent on screen, or asks which agent.
+    const newChatV5 = () => {
+      if (agent && !unified?.selectedId) startConversation(agent)
+      else { setPickerSignal((value) => value + 1); setLeftCollapsed(false); setV5Step("list") }
+    }
+    return (
+      <ChatV5Layout
+        list={sidebar}
+        conversation={conversation}
+        onNewChat={newChatV5}
+        description={`${agents?.length ?? 0} agents · ${sharedConversations} conversations · ${allSessions} sessions`}
+        compact={isMobile}
+        step={!agent && !unified?.selectedId ? "list" : v5Step}
+        onStepChange={setV5Step}
+        collapsed={leftCollapsed}
+        onCollapsedChange={setLeftCollapsed}
+        threadTitle={agent?.name}
+      />
+    )
+  }
+
   if (isMobile) {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden bg-card">

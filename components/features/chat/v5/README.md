@@ -1,0 +1,98 @@
+# Chat v5
+
+The Chat v5 surface (PRD `crewship-chat-design-2026-12-02`, phases V and F2).
+It sits behind a flag; with the flag off nothing here renders and the classic
+chat is unchanged.
+
+## Turning it on
+
+- Build: `NEXT_PUBLIC_CHAT_V5=true`.
+- One browser: open any page with `?chat_v5=1` (stored as
+  `localStorage["crewship.chatV5"]="1"`); `?chat_v5=0` clears it.
+- Code: `chatV5()` in `lib/feature-flags.ts`; components use `useChatV5()`
+  (`v5/use-chat-v5.ts`), which reads the browser opt-in after mount so the
+  static export hydrates cleanly.
+
+## Where it plugs in
+
+`app/(dashboard)/chat/chat-client.tsx` renders `ChatV5Layout` when the flag is
+on, and passes `design="v5"` to `ChatPanel`. `ChatPanel` returns
+`V5ChatPanelSurface` from its render section; everything above that (data,
+`useChat`, sending, history) is shared with the classic render.
+
+## Slots for the other workstreams
+
+### LIST: the left list
+
+`ChatV5Layout.list` (a `ReactNode`). Today chat-client passes
+`ConversationsSidebar`. Replace the `list={sidebar}` argument in chat-client's
+`if (v5)` branch with `<V5ConversationList …/>`. The layout handles width, fold
+(`collapsed` / `onCollapsedChange`) and, on a phone, the list → thread step
+(`step` / `onStepChange`). When the list selects a thread, call
+`setV5Step("thread")` as the sidebar handlers already do.
+
+### NEW: the New chat surface
+
+`ChatV5Layout.newChat` (a `ReactNode`, rendered at the end of the layout) and
+`ChatV5Layout.onNewChat` (the sub-bar's primary button and ⇧⌘O). In
+chat-client, keep a `newChatOpen` state, pass `onNewChat={() =>
+setNewChatOpen(true)}` and `newChat={<V5NewChat open={newChatOpen} …/>}`.
+Until then `onNewChat` starts a draft with the agent on screen, or opens the
+sidebar's agent picker.
+
+### PANEL: the right panel
+
+`ChatPanel.renderRightPanel?: (props: V5RightPanelSlotProps) => ReactNode`
+(`v5/v5-slots.ts`):
+
+| prop | meaning |
+| --- | --- |
+| `sessionId`, `agentId` | the conversation |
+| `executionProfile` | `"trusted" \| "restricted" \| "pending"`; the slot only renders for `trusted` |
+| `open`, `onOpenChange` | owned by the surface; the header's panel toggle drives it |
+| `activeTab`, `onTabChange` | owned by the surface; `"files"` after an attachment click, `"memory"` from the agent card |
+| `openFile` | the attachment path clicked in the thread, or `null` |
+
+The surface draws the slot beside the column at `lg` and above it narrower.
+The existing document, Sheet and artifact viewer stays (`viewer`) until the
+panel absorbs it.
+
+### F0: history and availability
+
+- `ChatPanel.historyLoadError?: ReactNode`: drawn above the first turn
+  (`v5/states/history-load-error.tsx` is F0's).
+- `ChatPanel.conversationUnavailableState?: ReactNode`: replaces the built-in
+  "isn't available" notice above the composer
+  (`v5/states/conversation-unavailable.tsx` is F0's).
+
+### BACKEND-driven props
+
+| ChatPanel prop | source | effect |
+| --- | --- | --- |
+| `partialSaved` (default `false`) | O5: server confirmed the partial reply was saved | adds "Everything above is saved." to the interrupted block |
+| `modelRetry?: ModelRetryInfo` | B3 `model_retry` | "<runtime> can’t reach the model API (503 · overloaded). Retrying in 4 s · attempt 2 of 5" |
+| `credentialWillAnswerAfter` (default `false`) | B9 | missing-credential block says "will be answered after that" instead of "Send it again" |
+| `onOpenAttachment?: (path) => void` | — | trusted attachment click; defaults to opening the right panel on `"files"` |
+| `sessionTitle`, `onSessionRenamed` | chat-client | header title; More → Rename PATCHes and calls back |
+
+Stopped is `metadata.interrupted === true` (B2) or `turnState === "cancelled"`.
+Interrupted (V11) is `turnState === "interrupted"` without that flag.
+Answer again calls ChatPanel's `regenerateWithPin` (the one function). When B1
+lands, change that one function.
+
+## Files
+
+- `chat-v5-layout.tsx`: page frame, sub-bar New chat (⇧⌘O), list fold, phone steps.
+- `v5-chat-panel-surface.tsx`: ChatPanel's v5 render (header, thread, composer, panel slot, rename).
+- `v5-chat-surface.tsx`: the frame (header, notice, thread, composer, right panel, viewer).
+- `thread/`: header (V2), agent card (V3), sail and working line (V4), activity (V5), turn
+  (V1, V6, V10, V11, V15, V16), actions (V7), jump to latest (V12), announcer, rename dialog.
+- `states/`: empty session, connection lost, model retry, missing credential, budget,
+  attachment failed, stopped/interrupted, preflight.
+- `composer/v5-composer.tsx`: chrome around ChatComposer (C1, C9, C10).
+
+## Tokens (`app/globals.css`)
+
+`--thread-max-width` (48rem), `--thread-inset`, `--thread-text` (15px),
+`--thread-leading` (1.4 ≈ 21px), `--bubble-radius` (18px), `--bubble-user`
+and `--bubble-user-foreground` (light and dark; Tailwind `bg-bubble-user`).
