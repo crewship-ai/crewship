@@ -519,6 +519,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     executionProfile,
     getExecutionProfile: () => executionProfileRef.current,
     workspaceId,
+    agentId: sessionKind === "direct" ? agentId : null,
     wsUrl: getWsUrl(),
     getToken: getWsToken,
     sessionId,

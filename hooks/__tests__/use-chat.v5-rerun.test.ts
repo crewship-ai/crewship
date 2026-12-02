@@ -1,0 +1,92 @@
+import { act, renderHook, waitFor } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const { send, apiFetch, toastError } = vi.hoisted(() => ({ send: vi.fn(), apiFetch: vi.fn(), toastError: vi.fn() }))
+vi.mock("@/hooks/use-websocket", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/use-websocket")>()
+  return { ...actual, useWebSocket: () => ({ status: "connected", send, disconnect: vi.fn(), reconnect: vi.fn() }) }
+})
+vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch }))
+vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args), warning: vi.fn(), success: vi.fn() } }))
+
+import { useChat } from "@/hooks/use-chat"
+
+const history = [
+  { id: "msg-q", role: "user" as const, content: "what colour is the zeppelin", timestamp: new Date("2026-12-01T10:00:00Z") },
+  { id: "msg-a", role: "assistant" as const, content: "red", timestamp: new Date("2026-12-01T10:00:05Z") },
+]
+
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
+}
+
+function deferred() {
+  let resolve!: (r: Response) => void
+  const promise = new Promise<Response>(r => { resolve = r })
+  return { promise, resolve }
+}
+
+function setup(onStreamReset = vi.fn()) {
+  const hook = renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "t", sessionId: "chat-1", agentId: "agent-1", workspaceId: "ws-1", onStreamReset }))
+  act(() => hook.result.current.loadHistory(history))
+  send.mockClear()
+  return hook
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubGlobal("requestAnimationFrame", () => 1)
+  vi.stubGlobal("cancelAnimationFrame", () => {})
+})
+
+describe("chat v5 answer again and edit", () => {
+  it("keeps the current answer until the server accepts, then drops the replaced one", async () => {
+    const { result } = setup()
+    const pending = deferred()
+    apiFetch.mockReturnValueOnce(pending.promise)
+    act(() => result.current.regenerateLastTurn())
+
+    expect(send).not.toHaveBeenCalled()
+    expect(result.current.turns.map(t => t.id)).toEqual(["msg-q", "msg-a"])
+    expect(result.current.isStreaming).toBe(true)
+    const [url, init] = apiFetch.mock.calls[0]
+    expect(url).toBe("/api/v1/agents/agent-1/chats/chat-1/answer-again?workspace_id=ws-1")
+    expect(JSON.parse(init.body)).toEqual({ turn_id: "msg-a" })
+    expect(init.headers["Idempotency-Key"]).toBeTruthy()
+
+    await act(async () => pending.resolve(json(202, { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-q", superseded_message_ids: ["msg-a"], revision: "3:sup" })))
+    await waitFor(() => expect(result.current.turns.map(t => t.id)).toEqual(["msg-q"]))
+    expect(result.current.isStreaming).toBe(true)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("restores the view and explains a 409", async () => {
+    const onStreamReset = vi.fn()
+    const { result } = setup(onStreamReset)
+    apiFetch.mockResolvedValueOnce(json(409, { error: "changed", reason: "conversation_changed", revision: "4:x" }))
+    act(() => result.current.regenerateLastTurn())
+    await waitFor(() => expect(result.current.isStreaming).toBe(false))
+    expect(result.current.turns.map(t => t.id)).toEqual(["msg-q", "msg-a"])
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining("changed"), expect.anything())
+    expect(onStreamReset).toHaveBeenCalled()
+  })
+
+  it("puts the edited message in place of the old one after 202", async () => {
+    const { result } = setup()
+    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "edit_last", run_id: "run-3", trigger_message_id: "msg-q2", superseded_message_ids: ["msg-q", "msg-a"], revision: "4:sup" }))
+    act(() => result.current.editAndResend("msg-q", "  what colour is the blimp  "))
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ message_id: "msg-q", content: "what colour is the blimp" })
+    await waitFor(() => expect(result.current.turns.map(t => t.id)).toEqual(["msg-q2"]))
+    const edited = result.current.turns[0]
+    expect(edited.parts[0].content).toBe("what colour is the blimp")
+    expect(edited.metadata?.edit_of).toBe("msg-q")
+  })
+
+  it("edits only the last message", () => {
+    const { result } = setup()
+    act(() => result.current.loadHistory([...history, { id: "msg-q3", role: "user", content: "and now?", timestamp: new Date("2026-12-01T10:01:00Z") }]))
+    act(() => result.current.editAndResend("msg-q", "changed"))
+    expect(apiFetch).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining("Only your last message"), expect.anything())
+  })
+})
