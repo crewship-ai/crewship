@@ -361,8 +361,13 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// workspace and crew exports omit its more tightly scoped diagnostics.
 	"chat_run_audits":         IntentExcludeOperational,
 	"chat_sheet_apply_audits": IntentExcludeOperational,
-	"backup_locks":            IntentExcludeOperational,
-	"backup_catalog":          IntentExcludeOperational,
+	// Idempotency answers for Answer again / edit last message expire after a
+	// day and name a person's request on this instance only.
+	"chat_rerun_requests": IntentExcludeRuntime,
+	// Derived from the transcript by the next run's context build.
+	"chat_context_summaries": IntentExcludeRuntime,
+	"backup_locks":           IntentExcludeOperational,
+	"backup_catalog":         IntentExcludeOperational,
 	// backup_restore_origins records "this workspace was created by
 	// restoring that bundle" so the DR resume can be authorised on
 	// evidence (#1716). It is a fact about THIS instance's history: a

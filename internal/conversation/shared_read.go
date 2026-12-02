@@ -54,6 +54,17 @@ func (s *Store) ReadShared(ctx context.Context, sessionID string, maxBytes int64
 	}
 	defer f.Close()
 
+	// Replaced messages (older answers, edited messages) are not part of a
+	// shared transcript. The first pass is bounded by the same byte cap; an
+	// oversized transcript is refused by the main pass below.
+	superseded, err := supersessionsIn(ctx, io.LimitReader(f, maxBytes+1), int(maxBytes)+2)
+	if err != nil && !errors.Is(err, bufio.ErrTooLong) {
+		return nil, fmt.Errorf("read shared transcript: %w", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("read shared transcript: %w", err)
+	}
+
 	// The extra byte distinguishes an exact-limit file from an oversized one.
 	// scanner's maximum token is also bounded; no single JSONL row can force
 	// an unbounded allocation before a newline appears.
@@ -81,7 +92,10 @@ func (s *Store) ReadShared(ctx context.Context, sessionID string, maxBytes int64
 		if err := json.Unmarshal(line, &msg); err != nil {
 			return nil, fmt.Errorf("decode shared transcript row %d: %w", rows, err)
 		}
-		if msg.NativeCraftInstruction {
+		if msg.NativeCraftInstruction || msg.Record != "" {
+			continue
+		}
+		if _, replaced := superseded[msg.ID]; replaced {
 			continue
 		}
 		messages = append(messages, msg)
