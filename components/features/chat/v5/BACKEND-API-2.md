@@ -263,3 +263,20 @@ The estimate is never a token guess. `basis` says in one sentence how it was com
 Conversation objects carry `visibility` and `access_scope` (`workspace` only for a public channel). Visibility can't change after creation. `new-chat/room-send.ts` still creates "private channel" as a `group`. Switching it to `privateChannelBody` gives a real channel with the same no-agents rule.
 
 N3 (agents in a group or a private channel) is still refused. An agent's reply runs as an assignment whose task carries the conversation, and assignments are readable across the workspace. Allowing agents there would leak the room to every workspace member, until assignments get an audience of their own.
+
+## P6 · Artifacts audience footer
+
+`GET /api/v1/chats/{chatId}/artifacts-audience?page_id=…` (repeatable, at most 10) tells the panel whether it may say "Only people in this chat and <crew> can open these." Client: `fetchChatArtifactsAudience(chatId, workspaceId, pageIds)` → `ChatArtifactsAudience`. Pass `audience_confirmed` as `artifactAudienceConfirmed` and `crew_name` as `crewName`.
+
+Only a reader of the chat gets an answer; anyone else gets 404. `audience_confirmed` is true only when both of these hold:
+- **Shared with <agent>:** the agent's output files are readable by every trusted workspace member, so each such member must be in the chat audience or in the agent's crew (`crew_members`).
+- **Made in this chat:** each listed page must be private (`private_audience`, no folder, no crew owner) and owned by someone in the chat audience.
+
+Otherwise `reasons` says why:
+- `no_crew`: the agent has no crew.
+- `agent_files_workspace_readable`: `outside_readers` counts the members it found outside the chat and the crew.
+- `page_shared_beyond_chat`: a listed page keeps its own sharing.
+- `page_unknown`: a listed page wasn't found.
+- `too_many_members`: the workspace has more than 500 trusted members, so they weren't counted.
+
+Refetch after `run.completed` and when the listed pages change.

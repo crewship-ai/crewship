@@ -582,6 +582,30 @@ export function privateChannelBody(title: string, memberIds: string[]): { kind: 
   return { kind: "channel", visibility: "private", title: title.trim(), member_ids: memberIds }
 }
 
+// ---- P6 · who can open the Artifacts panel's items ----
+
+export type ArtifactsAudienceReason =
+  | "no_crew" | "agent_files_workspace_readable" | "page_shared_beyond_chat" | "page_unknown" | "too_many_members" | (string & {})
+
+export interface ChatArtifactsAudience {
+  /** true only when "Only people in this chat and <crew_name> can open these." is true. */
+  audience_confirmed: boolean
+  crew_name: string
+  /** Workspace members outside the chat and the crew who can open the agent's files; null when not counted. */
+  outside_readers: number | null
+  reasons: ArtifactsAudienceReason[]
+}
+
+/** Pass the page ids the panel lists under "Made in this chat" (at most 10). */
+export async function fetchChatArtifactsAudience(chatId: string, workspaceId: string, pageIds: readonly string[] = []): Promise<ChatArtifactsAudience> {
+  const id = requireApiPathSegment(chatId)
+  const query = new URLSearchParams({ workspace_id: workspaceId })
+  for (const page of pageIds.slice(0, 10)) query.append("page_id", page)
+  const response = await apiFetch(`/api/v1/chats/${id}/artifacts-audience?${query.toString()}`)
+  if (!response.ok) throw new Error(`artifacts audience: ${response.status}`)
+  return await response.json() as ChatArtifactsAudience
+}
+
 // ============================================================================
 // end BACKEND-2
 // ============================================================================
