@@ -35,6 +35,9 @@ type Frame = { type?: string; channel?: string; payload?: unknown }
 
 const at = () => new Date().toISOString()
 
+/** A minimal one-page PDF (pdf.js rebuilds the cross-reference table it leaves out). */
+const ONE_PAGE_PDF = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 260]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+
 /** The signed-in user, the workspace and the first chat-capable agent of the seeded instance. */
 export async function fixtureScope(page: Page): Promise<FixtureScope> {
   const session = await page.request.get("/api/auth/session")
@@ -272,9 +275,10 @@ export class FakeChat {
     const attachment = path.startsWith(`${agentChat}/attachments/`) ? this.attachments.find(a => path === `${agentChat}/attachments/${a.id}`) : undefined
     if (attachment && method === "GET") {
       this.previewReads.push(attachment.id)
-      // A 1×1 PNG for images; other types are not previewed by the page.
+      // A 1×1 PNG for images, a one-page PDF for PDFs (the page draws its first page).
       const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")
-      return route.fulfill({ status: 200, contentType: attachment.content_type, body: attachment.content_type === "image/png" ? png : Buffer.from("%PDF-1.4\n") })
+      await route.fulfill({ status: 200, contentType: attachment.content_type, body: attachment.content_type === "image/png" ? png : Buffer.from(ONE_PAGE_PDF) })
+      return true
     }
     // Anything else about the fixture chat is not part of these scenarios.
     if (path.startsWith(`${chat}/`) || path === chat || path.startsWith(`${agentChat}/`)) {

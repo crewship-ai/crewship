@@ -6,6 +6,8 @@ const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", async (orig) => ({ ...(await orig<typeof import("@/lib/api-fetch")>()), apiFetch: api.fetch }))
 vi.mock("@/components/ai-elements/message", () => ({ MessageResponse: ({ children }: { children: string }) => <div>{children}</div> }))
 vi.mock("../../messages/message-sheets", () => ({ MessageSheets: () => null }))
+const pdfThumb = vi.hoisted(() => ({ render: vi.fn() }))
+vi.mock("../thread/v5-pdf-thumb", () => ({ renderPdfThumbnail: pdfThumb.render }))
 
 import { V5Turn } from "../thread/v5-turn"
 import { composeMessageWithAttachments } from "@/lib/attachment-message"
@@ -24,10 +26,58 @@ const user = (metadata?: Record<string, unknown>): ChatTurn =>
 
 beforeEach(() => {
   api.fetch.mockReset()
+  pdfThumb.render.mockReset()
   URL.createObjectURL = vi.fn(() => "blob:preview-1")
   URL.revokeObjectURL = vi.fn()
 })
 afterEach(() => vi.restoreAllMocks())
+
+describe("V15 PDF first-page thumbnails", () => {
+  const PDF = "attachments/c1/att_3/Board pack.pdf"
+  const pdfTurn = () => ({ id: "u2", role: "user", timestamp: at,
+    parts: [{ id: "p", type: "text", content: composeMessageWithAttachments("Read this", [{ name: "Board pack.pdf", status: "ready", path: PDF }]), timestamp: at } as TurnPart],
+    metadata: { attachments: [{ id: "att_3", filename: "Board pack.pdf", content_type: "application/pdf", size_bytes: 2_400_000, path: PDF, preview_url: "/api/v1/agents/a1/chats/c1/attachments/att_3" }] } } as ChatTurn)
+
+  // The tile comes into view at once (happy-dom's observer never reports).
+  const inView = () => vi.stubGlobal("IntersectionObserver", class {
+    constructor(private readonly cb: IntersectionObserverCallback) {}
+    observe() { this.cb([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    disconnect() {}
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("draws page 1 from the authorised bytes once the tile is near the screen", async () => {
+    inView()
+    api.fetch.mockResolvedValue(new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), { status: 200 }))
+    pdfThumb.render.mockResolvedValue(new Blob(["png"], { type: "image/png" }))
+    render(<V5Turn {...base} turn={pdfTurn()} />)
+    const thumb = await screen.findByTestId("v5-attachment-pdf-thumb")
+    expect(thumb).toHaveAttribute("alt", "First page of Board pack.pdf")
+    expect(thumb).toHaveAttribute("src", "blob:preview-1")
+    expect(screen.getByText("PDF · 2.4 MB")).toBeInTheDocument()
+    expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/c1/attachments/att_3")
+    expect(pdfThumb.render.mock.calls[0][1]).toBe(120)
+  })
+
+  it("a PDF that can't be drawn keeps the tile", async () => {
+    inView()
+    api.fetch.mockResolvedValue(new Response(new Blob(["junk"]), { status: 200 }))
+    pdfThumb.render.mockResolvedValue(null)
+    render(<V5Turn {...base} turn={pdfTurn()} />)
+    await waitFor(() => expect(pdfThumb.render).toHaveBeenCalled())
+    expect(screen.queryByTestId("v5-attachment-pdf-thumb")).toBeNull()
+    expect(screen.getByText("Board pack.pdf")).toBeInTheDocument()
+  })
+
+  it("reads nothing while the tile is off screen", () => {
+    const observe = vi.fn()
+    vi.stubGlobal("IntersectionObserver", class { observe = observe; disconnect() {} })
+    render(<V5Turn {...base} turn={pdfTurn()} />)
+    expect(observe).toHaveBeenCalled()
+    expect(api.fetch).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+})
 
 describe("V15 attachments on a reloaded message", () => {
   it("shows each file with name, type and the recorded size, and loads the image preview through the authorised route", async () => {

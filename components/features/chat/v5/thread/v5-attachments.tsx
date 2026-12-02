@@ -1,10 +1,11 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import { FileSpreadsheet, FileText, Image as ImageIcon, Lock } from "lucide-react"
 import { isSheetFileName } from "../../artifact-context/sheet/sheet-icon"
 import { cn } from "@/lib/utils"
+import { renderPdfThumbnail } from "./v5-pdf-thumb"
 
 export interface V5Attachment {
   /** The path the agent got (attachments/…); the card's identity. */
@@ -19,12 +20,16 @@ export interface V5Attachment {
   previewSrc?: string
 }
 
+/** A PDF tile's thumbnail width in CSS pixels (w-30). */
+const PDF_THUMB_WIDTH = 120
+
 /**
  * The bytes behind a saved attachment's preview route, as an object URL. The
  * route needs the session (cookie or bearer), so it is read through apiFetch,
- * never put in an <img> as is; only an image answer becomes a preview.
+ * never put in an <img> as is. An image answer becomes the preview; a PDF
+ * becomes a picture of its first page (`kind: "pdf"`).
  */
-export function useAttachmentPreview(src: string | undefined): string | undefined {
+export function useAttachmentPreview(src: string | undefined, kind: "image" | "pdf" = "image"): string | undefined {
   const [url, setUrl] = useState<string>()
   useEffect(() => {
     if (!src) return
@@ -34,8 +39,10 @@ export function useAttachmentPreview(src: string | undefined): string | undefine
       try {
         const response = await apiFetch(src, { signal: abort.signal })
         if (!response.ok) return
-        const blob = await response.blob()
-        if (abort.signal.aborted || !/^image\/(png|jpeg|gif|webp)$/.test(blob.type)) return
+        let blob: Blob | null = await response.blob()
+        if (kind === "pdf") blob = abort.signal.aborted ? null : await renderPdfThumbnail(await blob.arrayBuffer(), PDF_THUMB_WIDTH)
+        else if (!/^image\/(png|jpeg|gif|webp)$/.test(blob.type)) blob = null
+        if (abort.signal.aborted || !blob) return
         objectUrl = URL.createObjectURL(blob)
         setUrl(objectUrl)
       } catch {
@@ -47,8 +54,24 @@ export function useAttachmentPreview(src: string | undefined): string | undefine
       if (objectUrl) URL.revokeObjectURL(objectUrl)
       setUrl(undefined)
     }
-  }, [src])
+  }, [src, kind])
   return url
+}
+
+/** True once the element has come near the viewport (at once where IntersectionObserver is missing). */
+function useNearViewport<T extends Element>(): [React.RefObject<T | null>, boolean] {
+  const ref = useRef<T>(null)
+  const [near, setNear] = useState(false)
+  useEffect(() => {
+    if (near) return
+    if (typeof IntersectionObserver === "undefined") { setNear(true); return }
+    const el = ref.current
+    if (!el) return
+    const observer = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) setNear(true) }, { rootMargin: "200px" })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [near])
+  return [ref, near]
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|heic|avif)$/i
@@ -69,14 +92,30 @@ export function formatBytes(n: number): string {
 /** One file's tile: a preview when there is one, else name, type and size. */
 function Tile({ file }: { file: V5Attachment }) {
   const fetched = useAttachmentPreview(!file.previewUrl && file.previewSrc && file.contentType?.startsWith("image/") ? file.previewSrc : undefined)
+  // A PDF's first page is drawn only when its tile comes near the screen: pdf.js and the bytes load lazily.
+  const pdf = file.contentType === "application/pdf" && !!file.previewSrc
+  const [tileRef, near] = useNearViewport<HTMLSpanElement>()
+  const pdfThumb = useAttachmentPreview(pdf && near ? file.previewSrc : undefined, "pdf")
   const preview = file.previewUrl ?? fetched
   const image = IMAGE.test(file.name) || !!file.contentType?.startsWith("image/")
   const type = attachmentType(file.name, file.contentType)
   const meta = [type, file.size !== undefined ? formatBytes(file.size) : ""].filter(Boolean).join(" · ")
   const Icon = image ? ImageIcon : isSheetFileName(file.name) ? FileSpreadsheet : FileText
   if (image && preview) return <span className="block overflow-hidden rounded-[var(--bubble-radius)] border"><img src={preview} alt={file.name} data-testid="v5-attachment-preview" className="block max-h-48 max-w-64 object-cover" /></span>
+  if (pdfThumb) return (
+    <span className="flex w-30 flex-col overflow-hidden rounded-xl border bg-background text-left">
+      <img src={pdfThumb} alt={`First page of ${file.name}`} data-testid="v5-attachment-pdf-thumb" className="block h-24 w-full border-b bg-white object-cover object-top" />
+      <span className="flex flex-col gap-1 p-2">
+        <span className="truncate text-label font-medium text-foreground">{file.name}</span>
+        <span className="inline-flex items-center gap-1.5 text-micro text-muted-foreground">
+          <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="rounded border px-1 font-medium">{meta}</span>
+        </span>
+      </span>
+    </span>
+  )
   return (
-    <span className="flex h-28 w-30 flex-col justify-between gap-3 rounded-xl border bg-background p-3 text-left">
+    <span ref={tileRef} className="flex h-28 w-30 flex-col justify-between gap-3 rounded-xl border bg-background p-3 text-left">
       <span className="line-clamp-2 break-all text-label font-medium text-foreground">{file.name}</span>
       <span className="inline-flex items-center gap-1.5 text-micro text-muted-foreground">
         <Icon className={cn("size-3.5 shrink-0", isSheetFileName(file.name) && "text-sheet")} aria-hidden="true" />
