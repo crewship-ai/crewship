@@ -880,7 +880,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		return err
 	}
-	broadcastUserMsg := func() {
+	broadcastUserMsgAs := func(keptNotRun bool) {
 		metadata := map[string]any{"author_user_id": userID, "message_id": triggerMessageID}
 		if msgOpt.QueuedItemID != "" {
 			// Lets every client replace the queued chip with this message.
@@ -909,11 +909,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			metadata["page_context"] = *pageContext
 		}
 		streamFn(ws.ChatEvent{
-			Type:     "user_message",
-			Content:  content,
-			Metadata: metadata,
+			Type:       "user_message",
+			Content:    content,
+			Metadata:   metadata,
+			KeptNotRun: keptNotRun,
 		})
 	}
+	broadcastUserMsg := func() { broadcastUserMsgAs(false) }
 
 	reportSavedSheetConsent := func() error {
 		// The original message is already synced. Finish its recovery note
@@ -961,7 +963,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Error("failed to save the refused user message", "error", err, "chat_id", chatID, "code", code)
 				return refusal, nil
 			}
-			broadcastUserMsg()
+			broadcastUserMsgAs(true)
 			if err := b.resolver.IncrementMessageCount(ctx, chatID, 1); err != nil {
 				b.logger.Warn("increment message count (not run)", "chat_id", chatID, "error", err)
 			}

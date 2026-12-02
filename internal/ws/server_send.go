@@ -108,7 +108,10 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 						mu.Lock()
 						savedID = id
 						mu.Unlock()
-						defer reply(SubmitResult{MessageID: id}, nil)
+						// A kept, not-run message is answered as not run:
+						// the echo comes before HandleChatMessage returns
+						// *MessageNotRun, and the first answer wins.
+						defer reply(SubmitResult{MessageID: id, NotRun: ev.KeptNotRun}, nil)
 					}
 				}
 			}

@@ -220,73 +220,110 @@ func rerunRequestHash(req ws.RerunRequest, content string) string {
 }
 
 // run starts the rerun once per key and answers with its stored outcome.
+//
+// h.mu guards only the in-flight map: the first request for a key puts its
+// attempt there and then, without the lock, reads the stored outcome and
+// starts the run. Requests with the same key wait on that attempt; requests
+// with other keys never wait for its database read or its start.
 func (h *ChatRerunHandler) run(w http.ResponseWriter, r *http.Request, userID, chatID, key, content string, req ws.RerunRequest) {
 	hash := rerunRequestHash(req, content)
 	slot := userID + "\x00" + chatID + "\x00" + key
 
-	h.mu.Lock()
-	attempt, running := h.inflight[slot]
-	if !running {
-		status, body, stored, err := h.storedOutcome(r.Context(), userID, chatID, key)
-		if err != nil {
-			h.mu.Unlock()
-			replyInternalError(w, h.logger, "read rerun idempotency record", err)
-			return
+	for {
+		h.mu.Lock()
+		attempt, running := h.inflight[slot]
+		if !running {
+			attempt = &rerunAttempt{hash: hash, done: make(chan struct{})}
+			h.inflight[slot] = attempt
 		}
-		if stored {
-			h.mu.Unlock()
-			if body.hash != hash {
-				replyErrorCode(w, http.StatusUnprocessableEntity, "This Idempotency-Key was used for a different request.", "idempotency_key_reused", "Idempotency-Key")
-				return
-			}
-			w.Header().Set("Idempotent-Replayed", "true")
-			writeRaw(w, status, body.response)
-			return
-		}
-		if h.starter == nil {
-			h.mu.Unlock()
-			replyError(w, http.StatusServiceUnavailable, "chat runs are not available")
-			return
-		}
-		credential := auth.OriginalCredential{}
-		if source := auth.OriginalCredentialFromContext(r.Context()); source != nil {
-			credential = *source
-		}
-		results, err := h.starter.StartChatRerun(context.WithoutCancel(r.Context()), userID, chatID, content, req, credential)
-		if err != nil {
-			h.mu.Unlock()
-			h.replyStartError(w, err)
-			return
-		}
-		attempt = &rerunAttempt{hash: hash, done: make(chan struct{})}
-		h.inflight[slot] = attempt
 		h.mu.Unlock()
-		done := beginBackgroundWork()
-		go func() {
-			defer done()
-			h.settle(userID, chatID, key, slot, req.Kind, attempt, <-results)
-		}()
-	} else {
-		h.mu.Unlock()
-	}
-
-	if attempt.hash != hash {
-		replyErrorCode(w, http.StatusUnprocessableEntity, "This Idempotency-Key was used for a different request.", "idempotency_key_reused", "Idempotency-Key")
+		if !running {
+			h.lead(w, r, userID, chatID, key, slot, content, req, attempt)
+			return
+		}
+		if attempt.hash != hash {
+			replyErrorCode(w, http.StatusUnprocessableEntity, "This Idempotency-Key was used for a different request.", "idempotency_key_reused", "Idempotency-Key")
+			return
+		}
+		if !h.await(w, r, attempt, true) {
+			// The first request ended without an outcome a retry must get
+			// again (a read or start error): try again from the top.
+			continue
+		}
 		return
 	}
-	if running {
-		w.Header().Set("Idempotent-Replayed", "true")
+}
+
+// lead is the first request of a key: it owns attempt until it settles it
+// (stored replay, start, or a failure nobody else should receive).
+func (h *ChatRerunHandler) lead(w http.ResponseWriter, r *http.Request, userID, chatID, key, slot, content string, req ws.RerunRequest, attempt *rerunAttempt) {
+	abandon := func() {
+		h.mu.Lock()
+		delete(h.inflight, slot)
+		h.mu.Unlock()
+		close(attempt.done)
 	}
+	status, body, stored, err := h.storedOutcome(r.Context(), userID, chatID, key)
+	if err != nil {
+		abandon()
+		replyInternalError(w, h.logger, "read rerun idempotency record", err)
+		return
+	}
+	if stored {
+		if body.hash != attempt.hash {
+			abandon()
+			replyErrorCode(w, http.StatusUnprocessableEntity, "This Idempotency-Key was used for a different request.", "idempotency_key_reused", "Idempotency-Key")
+			return
+		}
+		attempt.status, attempt.body = status, body.response
+		abandon()
+		w.Header().Set("Idempotent-Replayed", "true")
+		writeRaw(w, status, body.response)
+		return
+	}
+	if h.starter == nil {
+		abandon()
+		replyError(w, http.StatusServiceUnavailable, "chat runs are not available")
+		return
+	}
+	credential := auth.OriginalCredential{}
+	if source := auth.OriginalCredentialFromContext(r.Context()); source != nil {
+		credential = *source
+	}
+	results, err := h.starter.StartChatRerun(context.WithoutCancel(r.Context()), userID, chatID, content, req, credential)
+	if err != nil {
+		abandon()
+		h.replyStartError(w, err)
+		return
+	}
+	done := beginBackgroundWork()
+	go func() {
+		defer done()
+		h.settle(userID, chatID, key, slot, req.Kind, attempt, <-results)
+	}()
+	h.await(w, r, attempt, false)
+}
+
+// await answers with attempt's outcome once it is settled. It reports false
+// when the attempt ended without one (only a waiting duplicate sees that).
+func (h *ChatRerunHandler) await(w http.ResponseWriter, r *http.Request, attempt *rerunAttempt, duplicate bool) bool {
 	timer := time.NewTimer(h.admitWait)
 	defer timer.Stop()
 	select {
 	case <-attempt.done:
+		if attempt.status == 0 {
+			return false
+		}
+		if duplicate {
+			w.Header().Set("Idempotent-Replayed", "true")
+		}
 		writeRaw(w, attempt.status, attempt.body)
 	case <-timer.C:
 		w.Header().Set("Retry-After", "2")
 		replyErrorCode(w, http.StatusServiceUnavailable, "The new version is still starting. Retry with the same Idempotency-Key.", "rerun_pending", "")
 	case <-r.Context().Done():
 	}
+	return true
 }
 
 // settle turns the start's single result into the stored HTTP outcome.

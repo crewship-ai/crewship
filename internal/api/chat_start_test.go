@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -21,9 +22,20 @@ type fakeChatSubmitter struct {
 	calls   atomic.Int32
 	err     error // returned instead of saving, when set
 	saveErr error // saved, then returned (the answer was lost)
+	// hold, when set, blocks the send of a message with content holdContent
+	// until it is closed (a slow cold start).
+	hold        chan struct{}
+	holdContent string
 }
 
 func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatID, content string, _ ws.ChatMessageOption) (ws.SubmitResult, error) {
+	if f.hold != nil && content == f.holdContent {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+			return ws.SubmitResult{}, ctx.Err()
+		}
+	}
 	n := f.calls.Add(1)
 	if f.err != nil {
 		return ws.SubmitResult{}, f.err
@@ -364,4 +376,57 @@ func TestChatStart_Auth(t *testing.T) {
 			t.Fatalf("status = %d, want 400", rr.Code)
 		}
 	})
+}
+
+// A slow first send (cold start) holds only its own key: requests with other
+// keys, which could have shared a lock stripe before, finish meanwhile; the
+// slow one's duplicate waits and then replays its outcome.
+func TestChatStart_SlowSendDoesNotBlockOtherKeys(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.hold, fake.holdContent = make(chan struct{}), "slow"
+	slow := make(chan map[string]any, 2)
+	go func() {
+		_, out := doChatStart(t, h, wsID, chatStartReq{key: "key-slow-0001", content: "slow", send: true})
+		slow <- out
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.inflightMu.Lock()
+		n := len(h.inflight)
+		h.inflightMu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slow request never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	go func() {
+		_, out := doChatStart(t, h, wsID, chatStartReq{key: "key-slow-0001", content: "slow", send: true})
+		slow <- out
+	}()
+	for i := 0; i < 8; i++ {
+		done := make(chan struct{})
+		go func(i int) {
+			defer close(done)
+			rr, out := doChatStart(t, h, wsID, chatStartReq{key: "key-fast-000" + string(rune('0'+i)), content: "fast", send: true})
+			if rr.Code != http.StatusCreated || out["state"] != "sent" {
+				t.Errorf("fast request %d: %d %v", i, rr.Code, out)
+			}
+		}(i)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("request %d with another key waited for the slow send", i)
+		}
+	}
+	close(fake.hold)
+	a, b := <-slow, <-slow
+	if a["message_id"] == nil || a["message_id"] != b["message_id"] {
+		t.Fatalf("slow request and its duplicate answered %v and %v", a, b)
+	}
+	if got := chatStartCount(t, h, `SELECT COUNT(*) FROM conversation_messages WHERE content = 'slow'`); got != 1 {
+		t.Fatalf("slow message saved %d times, want 1", got)
+	}
 }

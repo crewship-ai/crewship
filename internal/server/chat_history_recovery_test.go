@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -247,4 +248,43 @@ func TestChatRunState_EmptyChatSkipsUnboundedJournalSearch(t *testing.T) {
 	frame, err = s.ChatRunState(context.Background(), "chat", true)
 	require.NoError(t, err)
 	require.Equal(t, "run-old", frame.(chatRunStateFrame).RunID, "with a message the bounded search still finds the run")
+}
+
+// Every history read and resume looks up the chat's latest run. With a large
+// journal of other chats' runs the lookup must use the chat-id index, not
+// filter every run.started row with json_extract, and still find the run.
+func TestChatRunState_LatestRunUsesTheChatIndex(t *testing.T) {
+	s, db, _ := recoveryServer(t)
+	tx, err := db.Begin()
+	require.NoError(t, err)
+	stmt, err := tx.Prepare(`INSERT INTO journal_entries (id,workspace_id,agent_id,trace_id,entry_type,actor_type,summary,payload)
+		VALUES (?, 'ws','agent',?,'run.started','sidecar','start', json_object('chat_id', ?, 'trigger_type','USER'))`)
+	require.NoError(t, err)
+	for i := 0; i < 20000; i++ {
+		id := "other-" + strconv.Itoa(i)
+		_, err := stmt.Exec(id, id, "chat-"+strconv.Itoa(i%500))
+		require.NoError(t, err)
+	}
+	require.NoError(t, stmt.Close())
+	require.NoError(t, tx.Commit())
+	journalRun(t, db, "run-mine", "run.completed", "")
+
+	rows, err := db.Query(`EXPLAIN QUERY PLAN `+latestChatRunQuery, "chat", "2000-01-01T00:00:00.000Z")
+	require.NoError(t, err)
+	var plan []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	require.Contains(t, strings.Join(plan, " | "), "idx_journal_run_started_chat", "plan: %v", plan)
+
+	ctx := context.Background()
+	require.NoError(t, s.convStore.Append(ctx, "chat", conversation.Message{ID: "u1", Role: conversation.RoleUser, Content: "q", Timestamp: time.Now().UTC()}))
+	frame, err := s.ChatRunState(ctx, "chat", false)
+	require.NoError(t, err)
+	require.Equal(t, "run-mine", frame.(chatRunStateFrame).RunID)
 }

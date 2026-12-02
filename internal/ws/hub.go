@@ -140,6 +140,10 @@ type ChatEvent struct {
 	Type     string `json:"type"` // "text", "tool_call", "tool_result", "thinking", "status", "done", "error", "result", "system"
 	Content  string `json:"content"`
 	Metadata any    `json:"metadata,omitempty"` // structured data for tool calls, cost/usage, session init, etc.
+	// KeptNotRun marks the echo of a message that was saved but will not run
+	// (busy agent, missing credential, ...). Never sent on the wire; it lets
+	// SubmitChatMessage answer "not run" instead of "sent".
+	KeptNotRun bool `json:"-"`
 }
 
 // Hub manages WebSocket connections, channel subscriptions, and message

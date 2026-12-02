@@ -5,6 +5,16 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"time"
+)
+
+// A Stop is remembered so a viewer who comes back reads "stopped" rather than
+// "interrupted". The memory is bounded: an entry expires after
+// restrictedStoppedTTL (by then the history and journal tell the story), and
+// at most restrictedStoppedMax are kept, the oldest dropped first.
+const (
+	restrictedStoppedTTL = 30 * time.Minute
+	restrictedStoppedMax = 4096
 )
 
 // Restricted runs outlive their viewer (chat recovery, PRD 6.0 O4).
@@ -37,7 +47,39 @@ type restrictedRunRegistry struct {
 	runs map[restrictedRunKey]*restrictedRunEntry
 	// stopped remembers the chats whose latest run ended by an explicit Stop
 	// on this server, so a returning viewer reads "stopped", not "interrupted".
-	stopped map[restrictedRunKey]bool
+	// Value: when the Stop happened. Bounded, see restrictedStoppedTTL.
+	stopped map[restrictedRunKey]time.Time
+	// now is the clock; nil means time.Now (tests set it).
+	now func() time.Time
+}
+
+func (r *restrictedRunRegistry) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// rememberStop records a Stop and keeps the memory bounded. Caller holds mu.
+func (r *restrictedRunRegistry) rememberStop(key restrictedRunKey) {
+	now := r.clock()
+	for k, at := range r.stopped {
+		if now.Sub(at) >= restrictedStoppedTTL {
+			delete(r.stopped, k)
+		}
+	}
+	for len(r.stopped) >= restrictedStoppedMax {
+		var oldest restrictedRunKey
+		var oldestAt time.Time
+		first := true
+		for k, at := range r.stopped {
+			if first || at.Before(oldestAt) {
+				oldest, oldestAt, first = k, at, false
+			}
+		}
+		delete(r.stopped, oldest)
+	}
+	r.stopped[key] = now
 }
 
 // begin registers a run. It refuses a second run of the same person in the
@@ -47,7 +89,7 @@ func (r *restrictedRunRegistry) begin(key restrictedRunKey, cancel context.Cance
 	defer r.mu.Unlock()
 	if r.runs == nil {
 		r.runs = make(map[restrictedRunKey]*restrictedRunEntry)
-		r.stopped = make(map[restrictedRunKey]bool)
+		r.stopped = make(map[restrictedRunKey]time.Time)
 	}
 	if _, busy := r.runs[key]; busy {
 		return nil, false
@@ -75,7 +117,7 @@ func (r *restrictedRunRegistry) stop(key restrictedRunKey) (*restrictedRunEntry,
 	if !ok {
 		return nil, false
 	}
-	r.stopped[key] = true
+	r.rememberStop(key)
 	entry.cancel(errRestrictedRunStopped)
 	return entry, true
 }
@@ -90,7 +132,13 @@ func (r *restrictedRunRegistry) chatState(workspace, chat, user string) (running
 			return true, false
 		}
 	}
-	return false, r.stopped[restrictedRunKey{workspace, chat, user}]
+	key := restrictedRunKey{workspace, chat, user}
+	at, ok := r.stopped[key]
+	if ok && r.clock().Sub(at) >= restrictedStoppedTTL {
+		delete(r.stopped, key)
+		ok = false
+	}
+	return false, ok
 }
 
 // restrictedRunStop is POST /api/v1/chats/{chatId}/restricted-run/stop: the

@@ -274,3 +274,47 @@ func TestChatRerun_ContextSummary(t *testing.T) {
 		t.Fatalf("summary = %+v", got)
 	}
 }
+
+// blockingStartStarter blocks inside StartChatRerun for one content, the way
+// a slow admission check does, and answers every other start at once.
+type blockingStartStarter struct {
+	fakeRerunStarter
+	slowContent string
+	entered     chan struct{}
+	unblock     chan struct{}
+}
+
+func (b *blockingStartStarter) StartChatRerun(ctx context.Context, user, chat, content string, req ws.RerunRequest, cred auth.OriginalCredential) (<-chan ws.RerunResult, error) {
+	if content == b.slowContent {
+		close(b.entered)
+		<-b.unblock
+	}
+	return b.fakeRerunStarter.StartChatRerun(ctx, user, chat, content, req, cred)
+}
+
+// The handler lock covers only the in-flight map: a start that blocks for
+// one key does not hold requests with other keys.
+func TestChatRerun_SlowStartDoesNotBlockOtherKeys(t *testing.T) {
+	f := newRerunFixture(t)
+	starter := &blockingStartStarter{fakeRerunStarter: fakeRerunStarter{result: admitted()}, slowContent: "slow", entered: make(chan struct{}), unblock: make(chan struct{})}
+	h := NewChatRerunHandler(f.db, starter, nil)
+	slow := make(chan int, 1)
+	go func() {
+		slow <- f.do(t, h, "edit-last", "agent-r", "key-slow-start", `{"message_id":"msg-u","content":"slow"}`).Code
+	}()
+	<-starter.entered
+	fast := make(chan int, 1)
+	go func() { fast <- f.do(t, h, "answer-again", "agent-r", "key-other", `{"turn_id":"msg-a"}`).Code }()
+	select {
+	case code := <-fast:
+		if code != http.StatusAccepted {
+			t.Fatalf("other key: %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a request with another key waited for the blocked start")
+	}
+	close(starter.unblock)
+	if code := <-slow; code != http.StatusAccepted {
+		t.Fatalf("slow key: %d", code)
+	}
+}
