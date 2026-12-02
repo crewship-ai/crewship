@@ -32,7 +32,7 @@ function Thumb({ kind }: { kind: "sheet" | "doc" | "file" }) {
 }
 
 function Row({ kind, title, meta, onOpen, busy }: { kind: "sheet" | "doc" | "file"; title: string; meta: React.ReactNode; onOpen?: () => void; busy?: boolean }) {
-  const body = <><Thumb kind={kind} /><span className="flex min-w-0 flex-1 flex-col"><b className="truncate text-[13.5px] font-semibold">{title}</b><small className="truncate text-xs text-muted-foreground">{meta}</small></span></>
+  const body = <><Thumb kind={kind} /><span className="flex min-w-0 flex-1 flex-col"><b className="truncate text-body font-semibold">{title}</b><small className="truncate text-xs text-muted-foreground">{meta}</small></span></>
   return <li data-v5-artifact-item="">
     {onOpen && !busy
       ? <button type="button" onClick={onOpen} className="flex w-full items-center gap-3 rounded-xl border bg-background p-2.5 text-left outline-none transition-colors hover:border-line-strong focus-visible:ring-2 focus-visible:ring-ring">
@@ -89,14 +89,14 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
 
   return <div className="group/art flex flex-col gap-1 p-3 text-sm">
     {made > 0 && <section aria-labelledby="v5-art-made">
-      <h3 id="v5-art-made" className="mx-1 mb-2 mt-1.5 text-[11.5px] font-semibold uppercase tracking-[0.04em] text-muted-foreground">Made in this chat</h3>
+      <h3 id="v5-art-made" className="mx-1 mb-2 mt-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground">Made in this chat</h3>
       <ul className="flex flex-col gap-2">
         {shownDrafts.map(title => <Row key={`draft:${title}`} kind="sheet" title={title} meta={<span className="motion-safe:animate-pulse">Drafting…</span>} busy />)}
         {workspaceId && sheetIds.map(id => <SheetRow key={id} workspaceId={workspaceId} pageId={id} />)}
       </ul>
     </section>}
     {(outputs.files.length > 0 || outputs.loading || outputs.failed) && <section aria-labelledby="v5-art-shared">
-      <h3 id="v5-art-shared" className="mx-1 mb-2 mt-1.5 text-[11.5px] font-semibold uppercase tracking-[0.04em] text-muted-foreground">Shared with {agentName}</h3>
+      <h3 id="v5-art-shared" className="mx-1 mb-2 mt-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground">Shared with {agentName}</h3>
       {outputs.loading ? <p role="status" className="mx-1 text-xs text-muted-foreground">Loading…</p>
         : outputs.failed ? <p role="alert" className="mx-1 text-xs text-muted-foreground">These files could not be loaded.</p>
         : <ul className="flex flex-col gap-2">{outputs.files.map(file => {
@@ -111,7 +111,7 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
       <summary className="cursor-pointer select-none py-1 coarse:min-h-[44px]">Document access</summary>
       <div className="pt-2"><ChatDocumentAccess workspaceId={workspaceId} chatId={chatId} viewerId={viewerId} /></div>
     </details>}
-    {empty && <div data-testid="v5-artifacts-empty" className="flex flex-col items-center gap-1.5 px-5 py-12 text-center text-[13px] text-muted-foreground group-has-[[data-v5-artifact-item]]/art:hidden">
+    {empty && <div data-testid="v5-artifacts-empty" className="flex flex-col items-center gap-1.5 px-5 py-12 text-center text-body text-muted-foreground group-has-[[data-v5-artifact-item]]/art:hidden">
       <LayoutGrid className="mb-1 size-[22px]" aria-hidden /><b className="text-foreground">{ARTIFACTS_EMPTY_TITLE}</b><span>{ARTIFACTS_EMPTY_TEXT}</span>
     </div>}
     {!empty && <p data-testid="v5-artifacts-footer" className="mx-1 mt-2.5 flex items-center gap-1.5 text-xs text-muted-foreground">

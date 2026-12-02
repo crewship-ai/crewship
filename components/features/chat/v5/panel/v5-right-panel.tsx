@@ -185,7 +185,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
       onPointerDown={onHandleDown} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={() => setDrag(null)}
       className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center outline-none">
       <span aria-hidden className="h-full w-px bg-border transition-colors group-hover:bg-primary group-focus-visible:bg-primary group-data-[closing]:bg-destructive" />
-      <span aria-hidden className="absolute h-9 w-1 rounded-full bg-primary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+      <span aria-hidden className="absolute h-9 w-1 rounded-full bg-primary opacity-0 transition-opacity coarse:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100" />
     </div>
     <aside ref={asideRef} id={V5_PANEL_ID} data-v5-panel-part="" data-testid="v5-right-panel" data-layout={layout} data-maximized={maximized || undefined}
       aria-label={docOnScreen && doc ? doc.title : `${title} panel`} hidden={!open} style={asideStyle} onKeyDown={onPanelKeyDown}
@@ -218,7 +218,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
           <Icon className="size-[17px]" aria-hidden />
           {tab === "work" && runActive && <span data-testid="v5-work-dot" aria-hidden className="absolute right-1.5 top-1.5 size-[7px] rounded-full bg-primary motion-safe:animate-pulse" />}
           <span aria-hidden className="pointer-events-none absolute right-[calc(100%+8px)] top-1/2 z-50 hidden -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-lg bg-foreground px-2.5 py-1 text-xs font-medium text-background shadow-md group-hover:inline-flex group-focus-visible:inline-flex">
-            {label}<kbd className="font-sans text-[11px] opacity-65">{shortcutLabel(tab)}</kbd>
+            {label}<kbd className="font-sans text-micro opacity-65">{shortcutLabel(tab)}</kbd>
           </span>
         </button>
       })}
@@ -228,7 +228,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
 }
 
 function panelPlacement(layout: V5PanelLayout, maximized: boolean, docShown: boolean): string {
-  if (layout === "phone") return "fixed inset-x-0 bottom-0 z-50 h-[min(85dvh,calc(100dvh-3rem))] rounded-t-2xl border-t shadow-xl motion-safe:animate-in motion-safe:slide-in-from-bottom-4"
+  if (layout === "phone") return "fixed inset-x-0 bottom-0 z-50 h-[min(85dvh,calc(100dvh-3rem))] rounded-t-xl border-t shadow-xl motion-safe:animate-in motion-safe:slide-in-from-bottom-4"
   if (layout === "tablet") return cn("absolute inset-y-0 right-0 z-50 border-l shadow-xl motion-safe:animate-in motion-safe:slide-in-from-right-4", docShown ? "w-[min(640px,92%)]" : "w-[min(440px,88%)]")
   if (maximized) return "absolute inset-0 z-30 w-auto border-l"
   return "relative shrink-0 border-l min-w-[300px] max-w-[calc(100%-380px)]"
@@ -239,7 +239,7 @@ function PanelHeader({ layout, title, activeTab, runActive, onSelect, onClose, c
   onSelect: (tab: V5PanelTab) => void; onClose: () => void; closeRef: React.RefObject<HTMLButtonElement | null>
 }) {
   const close = <Button ref={closeRef} type="button" variant="ghost" size="icon" aria-label="Close side panel" onClick={onClose}
-    className={cn("size-8 shrink-0", layout !== "desktop" && "size-11")}><X className="size-4" aria-hidden /></Button>
+    className={cn("size-8 shrink-0", layout !== "desktop" && "size-[44px]")}><X className="size-4" aria-hidden /></Button>
   // Desktop: the rail names the tabs, the header only says which one is open (P3).
   if (layout === "desktop") return <header className="flex h-11 shrink-0 items-center gap-2 border-b pl-3.5 pr-2">
     <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>{close}
@@ -253,7 +253,7 @@ function PanelHeader({ layout, title, activeTab, runActive, onSelect, onClose, c
           const Icon = ICONS[tab]
           const selected = tab === activeTab
           return <button key={tab} type="button" role="tab" aria-selected={selected} aria-controls={V5_PANEL_ID} data-testid={`v5-chip-${tab}`} onClick={() => onSelect(tab)}
-            className={cn("relative inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+            className={cn("relative inline-flex min-h-9 coarse:min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
               selected ? "border-primary/40 bg-primary/10 font-medium text-foreground" : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground")}>
             <Icon className="size-3.5" aria-hidden /><span>{V5_PANEL_TAB_LABELS[tab]}</span>
             {tab === "work" && runActive && <span aria-hidden className="size-1.5 rounded-full bg-primary" />}

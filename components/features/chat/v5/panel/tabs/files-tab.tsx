@@ -119,7 +119,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
       return <li key={node.path} role="treeitem" aria-expanded={expanded} aria-selected={false}
         onDragOver={event => dragOver(event, node.path)} onDragLeave={() => setDropTarget(t => t === node.path ? null : t)} onDrop={event => void drop(event, node.path)}>
         <button type="button" onClick={() => toggle(crewId, node)} style={{ paddingLeft: 6 + depth * 14 }}
-          className={cn("flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-[13px] font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]", dropTarget === node.path && "bg-primary/10 ring-1 ring-primary/40")}>
+          className={cn("flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-body font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]", dropTarget === node.path && "bg-primary/10 ring-1 ring-primary/40")}>
           {expanded ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
           <Folder className="size-3.5" aria-hidden /><span className="min-w-0 flex-1 truncate">{node.name}</span>
           {loadingDirs.has(node.path) && <Spinner className="size-3" />}
@@ -128,13 +128,13 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
       </li>
     }
     return <li key={node.path} role="treeitem" aria-selected={false} className="group/file flex items-center gap-1 rounded-md hover:bg-accent">
-      <span style={{ paddingLeft: 26 + depth * 14 }} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-[13px]">
+      <span style={{ paddingLeft: 26 + depth * 14 }} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-body">
         <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /><span className="min-w-0 flex-1 truncate">{node.name}</span>
-        <small className="shrink-0 text-[11.5px] text-muted-foreground">{formatFileSize(node.size)}</small>
+        <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(node.size)}</small>
       </span>
       <button type="button" aria-label={`Add ${node.name} to your message`} title="Add to chat" data-testid="v5-file-add"
         onClick={() => onAddFileToMessage({ path: node.path, name: node.name, size: node.size, crewId })}
-        className="mr-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-11">
+        className="mr-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
         <Plus className="size-3.5" aria-hidden />
       </button>
     </li>
@@ -142,7 +142,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
 
   return <div className={cn("min-h-full p-3", dropTarget === "" && "bg-primary/5")}
     onDragOver={event => dragOver(event, "")} onDragLeave={() => setDropTarget(t => t === "" ? null : t)} onDrop={event => void drop(event, "")}>
-    <p className="mx-1 mb-2.5 flex items-center gap-1.5 text-[12.5px] text-muted-foreground"><Users className="size-3.5" aria-hidden />{listing.crewName || "Crew"}<span aria-hidden>/</span>files</p>
+    <p className="mx-1 mb-2.5 flex items-center gap-1.5 text-label text-muted-foreground"><Users className="size-3.5" aria-hidden />{listing.crewName || "Crew"}<span aria-hidden>/</span>files</p>
     {listing.tree.length === 0 ? <p className="mx-1 text-xs text-muted-foreground">The crew folder is empty.</p>
       : <ul role="tree" aria-label="Crew files">{rows(listing.tree, 0)}</ul>}
     <p className="mx-1 mt-3 flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
