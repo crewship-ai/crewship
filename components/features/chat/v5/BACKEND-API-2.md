@@ -172,7 +172,8 @@ When the message runs:
   - each wait is claimed with a conditional update, so concurrent sweeps start it at most once;
   - a restart resets claimed waits to waiting.
 - **Outcome:**
-  - **Credential still missing:** it stays waiting.
+  - **Credential still missing:** it stays waiting and is marked checked; each sweep reads the least recently checked waits first, so waits that never get a credential do not hide newer ones.
+  - **Still waiting after 7 days:** the wait ends and the chat gets a system note (`metadata.credential_wait_expired: true`, `waiting_for_credential: false`): the message will not be answered; send it again after the credential is added.
   - **Agent busy:** it is retried on a later sweep.
   - **It ran,** whether it was answered or failed: the wait is removed.
   - **It can no longer run** (already answered, or the person lost access): the wait is removed.
@@ -183,9 +184,9 @@ There is no new wire shape.
 
 1. `ResolveEscalation` answers both the chat card and the Inbox. After it commits an `approve` answer to an escalation whose metadata is a valid `ask_person` question tied to a chat, it calls `bridge.AskAnswered`.
 2. The bridge records one row per question in `chat_ask_followups`. A repeated or replayed answer adds nothing.
-3. For 5 s the chat card may send `<question> — <answer>` itself. A saved user message with exactly that text marks the row `delivered`.
-4. Otherwise the server claims the row and puts the text in the chat's queue as the person who answered. It starts at once when the chat is idle, or after the current run.
-5. Rows left `pending` (a restart, a full queue) are picked up by the 30 s sweep.
+3. For 5 s the chat card may send `<question> — <answer>` itself. A saved user message with exactly that text, sent directly or through the queue, marks the row `delivered`; so does the same text already waiting in the chat's queue when the server looks.
+4. Otherwise the server claims the row and puts the text in the chat's queue in one transaction. It is sent as the person who answered when they are in the chat's audience; otherwise (a MANAGER answering in the Inbox on a member's private chat) as the chat's owner, with ` (answered by <name>)` added. It starts at once when the chat is idle, or after the current run.
+5. A row that could not be queued (a full queue, a failed write) stays `pending` and is retried by the 30 s sweep with backoff (30 s doubling, at most 1 h).
 
 The card's own send latch can stay as it is.
 

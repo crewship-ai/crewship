@@ -21,8 +21,8 @@ const chatStartKeyRetention = 7 * 24 * time.Hour
 // loop, and nothing a person sees depends on its timing.
 const chatStartRetentionInterval = time.Hour
 
-// chatStartRetentionBatch bounds one pass's abandoned-chat deletes.
-const chatStartRetentionBatch = 200
+// chatStartRetentionBatch bounds one pass's abandoned-chat deletes. A var so tests can shrink it.
+var chatStartRetentionBatch = 200
 
 // StartChatStartRetention expires first-send keys — once now, then every
 // interval until ctx is done. The same shape as StartAttachmentBlobGC.
@@ -70,7 +70,9 @@ func runChatStartRetentionPass(ctx context.Context, db *sql.DB, logger *slog.Log
 // it goes with its key, together with its stored files. A chat that turns
 // out to hold anything else — a message after all, a delegation, private
 // artifact provenance, any row whose foreign key does not cascade — is left
-// alone with its key, and the next pass looks again.
+// alone with its key, marked skipped, and a later pass looks again after the
+// chats it has not tried yet: candidates are read never-skipped first, then
+// least recently skipped, so refused chats cannot fill every batch.
 func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logger, storageRoot string, retention time.Duration, now time.Time) (expired, abandoned int, err error) {
 	cutoff := now.UTC().Add(-retention).Format("2006-01-02T15:04:05.000Z")
 	res, err := db.ExecContext(ctx, `DELETE FROM chat_start_requests
@@ -90,6 +92,7 @@ func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logge
 		LEFT JOIN agents a ON a.id = c.agent_id
 		WHERE s.created_at < ? AND s.message_id IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM conversation_messages m WHERE m.session_id = s.chat_id)
+		ORDER BY COALESCE(s.retention_skipped_at, ''), s.created_at, s.chat_id
 		LIMIT ?`, cutoff, chatStartRetentionBatch)
 	if err != nil {
 		return expired, 0, err
@@ -114,9 +117,17 @@ func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logge
 		ok, err := deleteAbandonedStartChat(ctx, db, c.workspaceID, c.chatID, cutoff)
 		if err != nil {
 			logger.Warn("chat start retention: keep abandoned chat", "chat_id", c.chatID, "error", err)
+		}
+		if err != nil || !ok {
+			// Refused (in use, or changed under the lock): move it behind
+			// the rest so the next pass reaches the chats after it.
+			if _, serr := db.ExecContext(ctx, `UPDATE chat_start_requests SET retention_skipped_at = ? WHERE chat_id = ?`,
+				now.UTC().Format("2006-01-02T15:04:05.000Z"), c.chatID); serr != nil {
+				logger.Warn("chat start retention: mark skipped", "chat_id", c.chatID, "error", serr)
+			}
 			continue
 		}
-		if ok {
+		{
 			abandoned++
 			removeChatAttachmentDir(storageRoot, logger, c.crewID, c.slug, c.chatID)
 		}

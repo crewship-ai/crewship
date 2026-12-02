@@ -55,13 +55,15 @@ func (s *Store) MarkAskFollowupSent(ctx context.Context, chatID, content string)
 	return int(n), nil
 }
 
-// DueAskFollowups lists pending follow-ups created at or before cutoff.
+// DueAskFollowups lists pending follow-ups created at or before cutoff whose
+// retry time (after a failed attempt) has come.
 func (s *Store) DueAskFollowups(ctx context.Context, cutoff time.Time, limit int) ([]AskFollowup, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT escalation_id, chat_id, user_id, content, state, created_at FROM chat_ask_followups
-		WHERE state = 'pending' AND created_at <= ? ORDER BY created_at, escalation_id LIMIT ?`, formatTime(cutoff), limit)
+		WHERE state = 'pending' AND created_at <= ? AND next_attempt_at <= ? ORDER BY next_attempt_at, created_at, escalation_id LIMIT ?`,
+		formatTime(cutoff), formatTime(s.now()), limit)
 	if err != nil {
 		return nil, fmt.Errorf("list ask follow-ups: %w", err)
 	}
@@ -92,6 +94,77 @@ func (s *Store) ClaimAskFollowup(ctx context.Context, escalationID, state string
 	}
 	n, _ := res.RowsAffected()
 	return n == 1, nil
+}
+
+// QueueAskFollowup puts a pending follow-up in its chat's queue in one
+// transaction: the claim and the queue item commit together or not at all,
+// so a failure leaves the follow-up pending with no item, never "queued"
+// with none. When the chat's queue already holds the same text (the chat
+// card's own send of this answer was queued while the asking run still
+// streamed), the follow-up is marked delivered instead and nothing is added.
+// claimed is false when another caller took it or it is no longer pending.
+func (s *Store) QueueAskFollowup(ctx context.Context, f AskFollowup) (item Item, claimed bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Item{}, false, fmt.Errorf("queue ask follow-up: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := s.now()
+	var dup int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ? AND content = ?`, f.ChatID, f.Content).Scan(&dup); err != nil {
+		return Item{}, false, fmt.Errorf("queue ask follow-up: %w", err)
+	}
+	state := AskFollowupQueued
+	if dup > 0 {
+		state = AskFollowupDelivered
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE chat_ask_followups SET state = ?, updated_at = ? WHERE escalation_id = ? AND state = 'pending'`,
+		state, formatTime(now), f.EscalationID)
+	if err != nil {
+		return Item{}, false, fmt.Errorf("claim ask follow-up: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return Item{}, false, nil
+	}
+	if dup > 0 {
+		return Item{}, true, tx.Commit()
+	}
+	id, err := insertQueued(ctx, tx, now, f.ChatID, f.UserID, f.Content, "[]", 0)
+	if err != nil {
+		return Item{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Item{}, false, fmt.Errorf("queue ask follow-up: %w", err)
+	}
+	item, err = s.Get(ctx, f.ChatID, id)
+	return item, true, err
+}
+
+// askFollowupBackoff is the wait after the n-th failed attempt: 30 s
+// doubling, capped at an hour.
+func askFollowupBackoff(attempts int) time.Duration {
+	d := 30 * time.Second
+	for i := 1; i < attempts && d < time.Hour; i++ {
+		d *= 2
+	}
+	return min(d, time.Hour)
+}
+
+// DeferAskFollowup records a failed attempt on a pending follow-up and sets
+// when the next one may run.
+func (s *Store) DeferAskFollowup(ctx context.Context, escalationID string) error {
+	var attempts int
+	if err := s.db.QueryRowContext(ctx, `SELECT attempts FROM chat_ask_followups WHERE escalation_id = ?`, escalationID).Scan(&attempts); err != nil {
+		return fmt.Errorf("defer ask follow-up: %w", err)
+	}
+	attempts++
+	now := s.now()
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_ask_followups SET attempts = ?, next_attempt_at = ?, updated_at = ? WHERE escalation_id = ? AND state = 'pending'`,
+		attempts, formatTime(now.Add(askFollowupBackoff(attempts))), formatTime(now), escalationID)
+	if err != nil {
+		return fmt.Errorf("defer ask follow-up: %w", err)
+	}
+	return nil
 }
 
 // ReleaseAskFollowup returns a claimed follow-up to pending (it could not be
