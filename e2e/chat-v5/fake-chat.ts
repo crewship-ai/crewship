@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import type { Page, Route, WebSocketRoute } from "@playwright/test"
 
 /**
@@ -68,6 +69,8 @@ export class FakeChat {
   /** Bodies of POST …/answer-again and …/edit-last. */
   readonly answerAgainPosts: Record<string, unknown>[] = []
   readonly editLastPosts: Record<string, unknown>[] = []
+  /** Resume frames answered (each sends the run state at the revision of that moment). */
+  resumes = 0
   /** POST /api/v1/chats/start calls (new chat page). */
   startPosts = 0
   /** The model credential is missing: sends with defer_on_missing_credential are kept, not run (B9). */
@@ -75,7 +78,7 @@ export class FakeChat {
   /** The next resume finds the run already finished: its answer is saved, nothing is replayed. */
   finishBeforeResume: string | null = null
 
-  constructor(readonly scope: FixtureScope, chatId = `e2e-chat-v5-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`) {
+  constructor(readonly scope: FixtureScope, chatId = `e2e-chat-v5-${randomUUID()}`) {
     this.chatId = chatId
   }
 
@@ -286,6 +289,7 @@ export class FakeChat {
         return
       case "resume": {
         this.sockets.add(ws)
+        this.resumes++
         if (this.run && this.finishBeforeResume !== null) {
           // The run ended after the history read and before this socket subscribed.
           const run = this.run, id = this.nextId("a")

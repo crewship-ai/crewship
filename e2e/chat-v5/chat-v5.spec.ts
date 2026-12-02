@@ -20,6 +20,8 @@ const thread = (page: Page) => page.getByTestId("v5-thread")
 const replies = (page: Page, text: string) => thread(page).locator('[data-role="assistant"]').filter({ hasText: text })
 const questions = (page: Page, text: string) => thread(page).locator('[data-role="user"]').filter({ hasText: text })
 const stop = (page: Page) => page.getByRole("button", { name: "Stop", exact: true })
+// The 409's reason as the product words it (lib/chat-v5-api REASON_TEXT), shown as an error toast.
+const staleNotice = (page: Page) => page.locator("[data-sonner-toast]").filter({ hasText: "This conversation changed in the meantime. The latest version is shown." })
 const working = (page: Page) => page.getByTestId("v5-working").or(page.getByTestId("v5-thread-header").getByText("Working", { exact: true })).first()
 
 async function openChat(page: Page, chat: FakeChat): Promise<void> {
@@ -27,6 +29,18 @@ async function openChat(page: Page, chat: FakeChat): Promise<void> {
   await page.goto(chat.url)
   await expect(page.getByTestId("chat-v5-layout")).toBeVisible({ timeout: 20_000 })
   await expect(thread(page)).toBeVisible({ timeout: 20_000 })
+}
+
+/**
+ * The page has read the history and its socket has resumed. The resume
+ * answer carries the run state at the server's revision of that moment; a
+ * change made before it arrives is one the page hears about (it reads the
+ * chat again), so a stale-view test changes the chat only after it.
+ */
+async function settled(page: Page, chat: FakeChat): Promise<void> {
+  await expect.poll(() => chat.resumes, { timeout: 20_000 }).toBeGreaterThan(0)
+  // Let the run_state frame the resume answered with reach the page.
+  await page.waitForTimeout(500)
 }
 
 async function send(page: Page, text: string): Promise<void> {
@@ -118,11 +132,12 @@ test.describe("Chat v5 browser contract", () => {
     await openChat(page, chat)
     await expect(replies(page, "Two plus two is four.")).toHaveCount(1, { timeout: 20_000 })
 
+    await settled(page, chat)
     chat.changeElsewhere()
     const reread = page.waitForRequest(request => request.method() === "GET" && new URL(request.url()).pathname === `/api/v1/chats/${chat.chatId}/messages`)
     await page.getByRole("button", { name: "Answer again", exact: true }).click()
 
-    await expect(page.getByText("This conversation changed in the meantime. The latest version is shown.")).toBeVisible()
+    await expect(staleNotice(page)).toBeVisible()
     await reread
     expect(chat.answerAgainPosts).toHaveLength(1)
     expect(chat.answerAgainPosts[0].expected_revision).toBe(chat.revisionNow - 1)
@@ -164,6 +179,7 @@ test.describe("Chat v5 browser contract", () => {
     await openChat(page, chat)
     await expect(replies(page, "Two plus two is four.")).toHaveCount(1, { timeout: 20_000 })
 
+    await settled(page, chat)
     chat.changeElsewhere()
     const reread = page.waitForRequest(request => request.method() === "GET" && new URL(request.url()).pathname === `/api/v1/chats/${chat.chatId}/messages`)
     const question = questions(page, "What is two plus two?")
@@ -172,7 +188,7 @@ test.describe("Chat v5 browser contract", () => {
     await page.getByRole("textbox", { name: "Edited message" }).fill("What is three plus three?")
     await page.getByRole("button", { name: "Save", exact: true }).click()
 
-    await expect(page.getByText("This conversation changed in the meantime. The latest version is shown.")).toBeVisible()
+    await expect(staleNotice(page)).toBeVisible()
     await reread
     expect(chat.editLastPosts).toHaveLength(1)
     expect(chat.running).toBe(false)
