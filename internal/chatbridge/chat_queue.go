@@ -77,6 +77,34 @@ func (b *Bridge) SetAttachmentLookup(l *chatqueue.AttachmentLookup) {
 	b.attachmentLookup = l
 }
 
+// StagedUploadDeliverer writes a crew's staged chat attachments into its
+// running container (internal/stagedupload).
+type StagedUploadDeliverer interface {
+	Deliver(ctx context.Context, crewID, containerID string) (int, error)
+}
+
+// SetStagedUploadDeliverer enables delivery of attachments uploaded while the
+// crew container was down (V15/B8: a file on a fresh chat's first message).
+func (b *Bridge) SetStagedUploadDeliverer(d StagedUploadDeliverer) {
+	b.stagedUploads = d
+}
+
+// deliverStagedUploads runs once the crew container is up and before the turn
+// is built, so the adapter and native blocks find the files at their paths.
+// A failure is logged; the turn still runs and the file stays staged.
+func (b *Bridge) deliverStagedUploads(ctx context.Context, crewID, containerID string) {
+	if b.stagedUploads == nil || containerID == "" {
+		return
+	}
+	n, err := b.stagedUploads.Deliver(ctx, crewID, containerID)
+	if n > 0 {
+		b.logger.Info("delivered staged chat attachments", "crew_id", crewID, "count", n)
+	}
+	if err != nil {
+		b.logger.Warn("staged chat attachments not delivered", "crew_id", crewID, "error", err)
+	}
+}
+
 // RecoverQueueAfterRestart pauses every queued message and resets claimed
 // credential waits. Call once at boot, before the server accepts sends.
 func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {

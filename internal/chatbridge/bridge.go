@@ -333,6 +333,7 @@ type Bridge struct {
 	queue            *chatqueue.Store
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
+	stagedUploads    StagedUploadDeliverer
 	credentialWake   chan struct{}
 }
 
@@ -1634,6 +1635,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		streamFn(ws.ChatEvent{Type: "error", Content: "container provider not configured", Metadata: withNotRun(nil, kept)})
 		return refusal
 	}
+	b.deliverStagedUploads(ctx, info.CrewID, containerID)
 
 	var toolSummaries []string
 	// partAcc assembles the ordered, structured parts (text / thinking / tool

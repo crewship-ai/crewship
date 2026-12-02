@@ -18,6 +18,20 @@ function useNow(active: boolean): number {
   return now
 }
 
+/**
+ * When this browser first saw a run start. `startedAt` is the server's time
+ * for the message; a server clock ahead of the browser's put it in the future
+ * and the line stayed at "1 s" for the whole run. The clock counts from the
+ * earlier of the two: the server's time after a reload into a running turn,
+ * this browser's own moment when the server's time has not happened yet here.
+ * The mark lives for one run, so its mount is that moment; a message whose
+ * time is swapped for the saved one mid-run does not restart the count.
+ */
+function useFirstSeen(): number {
+  const [at] = useState(() => Date.now())
+  return at
+}
+
 export interface V5WorkingProps {
   /** One sentence from the run's activity: "Working on it…", "Reading Loan book.xlsx…". */
   label: string
@@ -38,6 +52,7 @@ export interface V5WorkingProps {
  */
 export function V5Working({ label, startedAt, tokens, stopping = false }: V5WorkingProps) {
   const now = useNow(!stopping && !!startedAt)
+  const firstSeen = useFirstSeen()
   const reduced = useReducedMotionConfig() ?? false
   if (stopping) {
     return (
@@ -47,7 +62,7 @@ export function V5Working({ label, startedAt, tokens, stopping = false }: V5Work
       </div>
     )
   }
-  const meta = startedAt ? liveMeta(Math.max(0, now - startedAt.getTime()), tokens) : ""
+  const meta = startedAt ? liveMeta(Math.max(0, now - Math.min(startedAt.getTime(), firstSeen)), tokens) : ""
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 text-label text-muted-foreground" data-testid="v5-working">
       <V5Sail running />

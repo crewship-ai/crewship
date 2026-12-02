@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/stagedupload"
 	"log/slog"
 	"net/url"
 	"os"
@@ -560,6 +561,9 @@ var startCmd = &cobra.Command{
 		if deps.DB != nil {
 			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
 			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB))
+			if deps.Storage != nil && deps.Container != nil {
+				bridge.SetStagedUploadDeliverer(&stagedupload.Deliverer{Storage: deps.Storage, Container: deps.Container, Logger: logger})
+			}
 			if err := bridge.RecoverQueueAfterRestart(ctx); err != nil {
 				logger.Warn("chat queue recovery after restart failed", "error", err)
 			}

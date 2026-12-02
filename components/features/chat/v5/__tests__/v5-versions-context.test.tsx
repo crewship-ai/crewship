@@ -106,7 +106,15 @@ describe("context meter (V14)", () => {
   })
 
   it("shows the token estimate when the window is unknown, and nothing without a report", () => {
-    expect(contextMeterText(report({ window_tokens: 0, summarized: false }))).toBe("About 9.2k tokens of context. The model's window is not known. Estimated from the last run.")
+    expect(contextMeterText(report({ window_tokens: 0, summarized: false }))).toBe("About 9.2k tokens of context. The model's window size is not known, so there is no percentage. Estimated from the last run.")
+    // No window: the meter shows the token count in an empty ring, never a percentage.
+    const unknown = render(<V5ContextMeter report={report({ window_tokens: 0, summarized: false, measured_tokens: 41000, measured_scope: "call" })} />)
+    const meter = unknown.getByTestId("v5-context-meter")
+    expect(meter).toHaveTextContent(/^41k$/)
+    expect(meter.textContent).not.toContain("%")
+    expect(meter.querySelectorAll("circle")).toHaveLength(1)
+    expect(meter).toHaveAccessibleName("41k tokens of context. The model's window size is not known, so there is no percentage. Measured on the model's last call.")
+    unknown.unmount()
     const { container } = render(<V5ContextMeter report={null} />)
     expect(container).toBeEmptyDOMElement()
     expect(formatTokens(640)).toBe("640")
@@ -114,7 +122,7 @@ describe("context meter (V14)", () => {
   })
 
   it("prefers the runtime's per-call figure over the estimate, and keeps the estimate for a Codex turn sum", () => {
-    expect(contextMeterText(report({ measured_tokens: 50000, measured_scope: "call", summarized: false }))).toBe("About 50k of 200k tokens of context (25%). As reported for the last run.")
+    expect(contextMeterText(report({ measured_tokens: 50000, measured_scope: "call", summarized: false }))).toBe("50k of 200k tokens of context (25%). Measured on the model's last call.")
     expect(contextMeterText(report({ measured_tokens: 50000, measured_scope: "turn", summarized: false }))).toBe("About 9.2k of 200k tokens of context (5%). Estimated from the last run.")
     expect(parseContextReport({ prompt_tokens: 10, measured_tokens: 30, measured_scope: "call" })).toMatchObject({ measured_tokens: 30, measured_scope: "call" })
     expect(parseContextReport({ prompt_tokens: 10, measured_scope: "other" })).toMatchObject({ measured_tokens: 0, measured_scope: "" })
