@@ -65,12 +65,15 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
   return (
     <header data-testid="v5-thread-header" className="flex min-h-[52px] shrink-0 items-center gap-2 border-b px-3 py-1.5 md:px-4">
       {leading}
+      {/* The agent outranks the session title: the title truncates first (it
+          grows from zero), the agent keeps its width up to 45% of the header,
+          and inside it the crew gives way before the name. */}
       <Popover open={cardOpen} onOpenChange={setCardOpen}>
         <PopoverTrigger asChild>
-          <button type="button" aria-label={`About ${agent.name}`} className="flex min-w-0 shrink items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px]">
-            <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-6 rounded-md" />
-            <span className="truncate text-body font-semibold text-foreground">{agent.name}</span>
-            {agent.crew?.name && <span className="hidden truncate text-label text-muted-foreground sm:inline">{agent.crew.name}</span>}
+          <button type="button" aria-label={`About ${agent.name}`} data-testid="v5-header-agent" className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 max-sm:max-w-none max-sm:shrink coarse:min-h-[44px]">
+            <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-6 shrink-0 rounded-md" />
+            <span className="min-w-[2.5rem] truncate text-body font-semibold text-foreground">{agent.name}</span>
+            {agent.crew?.name && <span className="hidden min-w-0 shrink-[4] truncate text-label text-muted-foreground sm:inline">{agent.crew.name}</span>}
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-4">
@@ -82,7 +85,7 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
         </PopoverContent>
       </Popover>
       <span className="text-muted-foreground-soft max-sm:hidden" aria-hidden="true">/</span>
-      <h1 className="flex min-w-0 flex-1 items-center gap-1.5 text-body text-foreground max-sm:sr-only">
+      <h1 className="flex min-w-0 flex-1 basis-0 items-center gap-1.5 text-body text-foreground max-sm:sr-only">
         <span className="truncate" data-testid="v5-session-title">{title}</span>
         {isPrivate && (
           <span className="inline-flex shrink-0 items-center text-muted-foreground" title="Private session">

@@ -87,6 +87,11 @@ export interface V5TurnProps {
   exchangeEnd?: boolean
   /** The persisted id of the person's message that started this exchange. */
   triggerMessageId?: string
+  /**
+   * On a person's message whose run produced no reply (`exchangeEnd` on a
+   * user turn): the run the exchange's cards belong to, when known.
+   */
+  cardsRunId?: string
 }
 
 /** Artifact and sheet tools keep today's cards (lifted by liftArtifactToolNodes), so the v5 card map leaves them alone. */
@@ -291,6 +296,13 @@ export const V5Turn = memo(function V5Turn(props: V5TurnProps) {
       fallbackRender={() => <p role="alert" data-turn-id={props.turn.id} className="text-body text-destructive">This message could not be shown. The rest of the conversation is unaffected.</p>}
     >
       <TurnBody {...props} />
+      {props.cards && props.exchangeEnd && props.turn.role === "user" && (
+        // No reply came for this message (yet): its question, approval or
+        // saved document still belongs here, under the message that started it.
+        <div className="mt-2 min-w-0" data-testid="v5-unanswered-cards">
+          <V5TurnCards runId={props.cardsRunId} triggerMessageId={props.triggerMessageId} ctx={props.cards} />
+        </div>
+      )}
       {props.entityCards && <div className="min-w-0">{props.entityCards}</div>}
     </ErrorBoundary>
   )

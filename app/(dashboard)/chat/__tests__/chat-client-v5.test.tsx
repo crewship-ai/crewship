@@ -20,8 +20,9 @@ vi.mock("@/components/features/chat/conversations-sidebar", async () => {
   return { ...actual, ConversationsSidebar: () => <div data-testid="old-sidebar" /> }
 })
 vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
-  V5ConversationList: ({ threadsLoaded, onNewSession, agents }: { threadsLoaded: boolean; onNewSession: (a: unknown) => void; agents: { slug: string }[] | null }) => (
-    <div data-testid="v5-list" data-loaded={String(!!threadsLoaded)}>
+  V5ConversationList: ({ threadsLoaded, onNewSession, agents, threadStates, onRetryThreads }: { threadsLoaded: boolean; onNewSession: (a: unknown) => void; agents: { slug: string }[] | null; threadStates?: Record<string, unknown>; onRetryThreads?: () => void }) => (
+    <div data-testid="v5-list" data-loaded={String(!!threadsLoaded)} data-states={JSON.stringify(threadStates ?? {})}>
+      <button type="button" onClick={() => onRetryThreads?.()}>Reload list</button>
       <button type="button" onClick={() => onNewSession(agents?.find((a) => a.slug === "morgan"))}>New session with Morgan</button>
     </div>
   ),
@@ -38,8 +39,8 @@ vi.mock("@/components/features/chat/v5/v5-new-chat-host", async () => {
   }
 })
 vi.mock("@/components/features/chat/chat-panel", () => ({
-  ChatPanel: ({ agentSlug, sessionId, draft, initialInput, autoSendInitial, design }: { agentSlug: string; sessionId: string; draft?: boolean; initialInput?: string; autoSendInitial?: boolean; design?: string }) => (
-    <div data-testid="chat-panel" data-agent={agentSlug} data-session={sessionId} data-draft={String(!!draft)} data-initial={initialInput ?? ""} data-autosend={String(!!autoSendInitial)} data-design={design ?? ""} />
+  ChatPanel: ({ agentSlug, sessionId, draft, initialInput, autoSendInitial, design, onSessionAttention }: { agentSlug: string; sessionId: string; draft?: boolean; initialInput?: string; autoSendInitial?: boolean; design?: string; onSessionAttention?: (id: string, a: string | null) => void }) => (
+    <div data-testid="chat-panel" onClick={() => onSessionAttention?.(sessionId, "Waiting for your approval")} data-agent={agentSlug} data-session={sessionId} data-draft={String(!!draft)} data-initial={initialInput ?? ""} data-autosend={String(!!autoSendInitial)} data-design={design ?? ""} />
   ),
 }))
 
@@ -156,5 +157,15 @@ describe("<ChatClient> under Chat v5", () => {
     render(<ChatClient />)
     expect(await screen.findByTestId("old-sidebar")).toBeInTheDocument()
     expect(screen.queryByTestId("v5-list")).toBeNull()
+  })
+
+  it("the open chat's live attention overrides the list only until the next server read", async () => {
+    setUrl("/chat/riley", "?session=riley-1")
+    render(<ChatClient />)
+    await listLoaded()
+    fireEvent.click(await screen.findByTestId("chat-panel"))
+    await waitFor(() => expect(screen.getByTestId("v5-list").getAttribute("data-states")).toBe(JSON.stringify({ "riley-1": { kind: "approval" } })))
+    fireEvent.click(screen.getByRole("button", { name: "Reload list" }))
+    await waitFor(() => expect(screen.getByTestId("v5-list").getAttribute("data-states")).toBe("{}"))
   })
 })

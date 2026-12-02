@@ -26,7 +26,7 @@ import { V5Turn } from "./thread/v5-turn"
 import { V5Working } from "./thread/v5-working"
 import { isStoppedTurn } from "./thread/v5-turn-model"
 import type { V5AgentCardAgent } from "./thread/v5-agent-card"
-import type { V5CardContext } from "./cards"
+import { V5TurnCards, type V5CardContext } from "./cards"
 
 export interface V5ChatPanelSurfaceProps {
   agentId: string
@@ -148,11 +148,35 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     if (turn.role === "user") trigger = turn.originalMessageId ?? turn.id
     triggers.push(trigger)
   }
+  // Where each exchange's cards mount: after the assistant turn that ends it,
+  // or, when its run produced no reply, under the person's message itself.
+  const replied = new Set<number>()
+  let currentUser = -1
+  turns.forEach((turn, idx) => {
+    if (turn.role === "user") currentUser = idx
+    else if (turn.role === "assistant" && currentUser >= 0) replied.add(currentUser)
+  })
+  const endsExchange = (turn: ChatTurn, idx: number) => turn.role === "assistant"
+    ? idx === turns.length - 1 || turns[idx + 1]?.role === "user"
+    : turn.role === "user" && !replied.has(idx)
+  const runOfTrigger = (id: string | undefined) => id ? cards?.decisions.find((ref) => ref.anchor.trigger_message_id === id)?.anchor.run_id : undefined
+  const slots = turns.flatMap((turn, idx) => endsExchange(turn, idx)
+    ? [{ runId: turn.role === "assistant" ? turn.runId : runOfTrigger(triggers[idx]), trigger: triggers[idx] }] : [])
+  // Cards no turn anchors (their run and message are not in the loaded thread): after the last turn, never only in Work.
+  const strayDecisions = cards ? cards.decisions.filter((ref) => !slots.some((slot) => (slot.runId && ref.anchor.run_id === slot.runId) || (slot.trigger && ref.anchor.trigger_message_id === slot.trigger))) : []
+  const strayDocuments = cards?.documents?.filter((doc) => !slots.some((slot) => slot.runId === doc.run_id)) ?? []
+  const strayRuns = [...new Set([...strayDecisions.map((ref) => ref.anchor.run_id), ...strayDocuments.map((doc) => doc.run_id)])]
+  const strayCards = cards && strayRuns.length > 0 && !historyLoading
+    ? <div className="flex flex-col" data-testid="v5-stray-cards">
+        {strayRuns.map((runId) => <V5TurnCards key={runId} runId={runId} ctx={{ ...cards, decisions: strayDecisions, documents: strayDocuments }} />)}
+      </div>
+    : null
   const renderTurn = (turn: ChatTurn, idx: number) => (
     <V5Turn
       cards={cards}
-      exchangeEnd={turn.role === "assistant" && (idx === turns.length - 1 || turns[idx + 1]?.role === "user")}
+      exchangeEnd={endsExchange(turn, idx)}
       triggerMessageId={triggers[idx]}
+      cardsRunId={turn.role === "user" ? runOfTrigger(triggers[idx]) : undefined}
       turn={turn}
       isLast={idx === turns.length - 1}
       agentId={agentId}
@@ -198,7 +222,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       rowClassName={`${V5_COLUMN} pb-6`}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" stopping={stopping} />}{orphanRunState}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" stopping={stopping} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -210,7 +234,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       stopping={stopping}
       empty={empty}
       header={header}
-      footer={<>{orphanRunState}{threadFooter}</>}
+      footer={<>{orphanRunState}{strayCards}{threadFooter}</>}
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
       historyLoading={historyLoading}

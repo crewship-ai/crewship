@@ -35,8 +35,9 @@ the New chat page through `v5-new-chat-host.tsx` (with `useWorkbookImporter`).
 - `onStarted` opens the saved chat like any thread (URL `/chat/<slug>?session=`,
   ChatPanel loads its history). `onOpenRoom` selects the room.
 - A restricted member's 403 `restricted_member` goes to `onRestrictedMember`:
-  a draft session whose ChatPanel sends the text (today's path). Files picked
-  on the page are not carried over in that case.
+  a draft session whose ChatPanel sends the text (today's path). With files
+  picked, the page says they were not sent and offers "Send without files";
+  the person attaches them again in the chat.
 - Phone: list and thread (or the New chat page) are two steps with a back
   control; the old Chat/Artifacts/Work/Memory tab row and the old New chat
   dropdown are not rendered under v5.
@@ -53,9 +54,14 @@ passes it through the surface to `V5Turn`:
 - `V5TurnCards` mounts after the assistant turn that ends an exchange;
 - the old in-thread decision cards and the old saved-document cards are not
   rendered under v5 (the Work tab keeps "Waiting for you");
+- a run with no reply keeps its cards in the thread, under the person's
+  message that started it; cards whose run and message are not loaded go
+  after the last turn (never only in Work);
 - the newest K1 plan heads the Work tab (P7);
 - `sessionAttention` of the open chat reaches the list as `threadStates`
-  (`onSessionAttention`).
+  (`onSessionAttention`). The list's server states (`?states=1`) win: a live
+  value overrides them only until the next server read of the list, and a
+  live `null` clears a stale ask or approval (never an interruption).
 
 ### F0 and BACKEND-2: wired
 

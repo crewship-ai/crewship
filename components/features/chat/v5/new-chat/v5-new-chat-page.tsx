@@ -110,6 +110,9 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const [text, setText] = useState("")
   const [files, setFiles] = useState<File[]>([])
   const [error, setError] = useState<string | null>(null)
+  // Restricted member with files picked: today's send path cannot carry them,
+  // so the page says so and offers to send the text alone.
+  const [restrictedWithFiles, setRestrictedWithFiles] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   // A second click lands before React re-renders the disabled button; this latch holds it off.
   const busy = useRef(false)
@@ -153,6 +156,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
     busy.current = true
     setSending(true)
     setError(null)
+    setRestrictedWithFiles(null)
     try {
       if (recipient === "agent" && agent) {
         const result = await firstSend.current.send({ workspaceId, agentId: agent.id, text, files, importWorkbook })
@@ -163,7 +167,8 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       }
     } catch (e) {
       if (recipient === "agent" && agent && props.onRestrictedMember && e instanceof ChatStartError && e.code === "restricted_member") {
-        props.onRestrictedMember({ agentId: agent.id, text })
+        if (files.length > 0) setRestrictedWithFiles(agent.id)
+        else props.onRestrictedMember({ agentId: agent.id, text })
         return
       }
       // The text and files stay; the next Send resumes with the same key.
@@ -241,6 +246,15 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         </div>
       </form>
       {error && <p role="alert" className="-mt-2 px-1 text-label text-destructive">{error}</p>}
+      {restrictedWithFiles && props.onRestrictedMember && (
+        <div role="alert" data-testid="restricted-files" className="-mt-2 flex flex-col items-start gap-2 px-1 text-label text-foreground">
+          <p>Your files were not sent. Here a new chat starts with the message alone: send it now, then attach {files.length === 1 ? files[0].name : `the ${files.length} files`} again in the chat.</p>
+          <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]"
+            onClick={() => { const agentId = restrictedWithFiles; setRestrictedWithFiles(null); props.onRestrictedMember?.({ agentId, text }) }}>
+            Send without files
+          </Button>
+        </div>
+      )}
       {recipient === "agent" && <p className="-mt-2 px-1 text-micro text-muted-foreground" data-testid="private-note">New private session · you and workspace admins can see it</p>}
 
       {chips.length > 0 && <div className="flex flex-wrap justify-center gap-2" aria-label="Suggestions">
