@@ -162,3 +162,48 @@ func TestRegisterServerRunIsStoppable(t *testing.T) {
 		r(false)
 	}
 }
+
+// optRecordingHandler records the options of the last send.
+type optRecordingHandler struct {
+	stubChatHandler
+	got chan ChatMessageOption
+}
+
+func (h *optRecordingHandler) HandleChatMessage(ctx context.Context, u, c, m string, stream func(ChatEvent), opts ...ChatMessageOption) error {
+	var o ChatMessageOption
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	h.got <- o
+	return nil
+}
+
+// The Chat v5 opt-ins reach the handler only when the client sends them.
+func TestSendMessageForwardsV5OptIns(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		payload sendMessagePayload
+		want    bool
+	}{
+		"v5 client":  {sendMessagePayload{ChatID: "s1", Content: "hi", DeferOnMissingCredential: true, NativeAttachments: true, StreamReasoning: true}, true},
+		"old client": {sendMessagePayload{ChatID: "s1", Content: "hi"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := newRunningHub(t)
+			hub.SetChannelAuthorizer(allowAllAuthorizer{})
+			h := &optRecordingHandler{got: make(chan ChatMessageOption, 1)}
+			hub.SetChatHandler(h)
+			cl := newClient(t, hub, "u1")
+			body, _ := json.Marshal(c.payload)
+			cl.handleSendMessage(ClientMessage{Type: "send_message", Channel: "session:s1", Payload: body})
+			select {
+			case o := <-h.got:
+				if o.DeferOnMissingCredential != c.want || o.NativeAttachments != c.want || o.StreamReasoning != c.want {
+					t.Fatalf("options %+v, want opt-ins %v", o, c.want)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("handler not called")
+			}
+		})
+	}
+}

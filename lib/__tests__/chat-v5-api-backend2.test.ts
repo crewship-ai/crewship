@@ -70,7 +70,7 @@ describe("queue frames", () => {
     const send = queuedSendFrame("c1", "next")
     expect(send.type).toBe("send_message")
     expect(send.channel).toBe("session:c1")
-    expect(JSON.parse(send.payload)).toEqual({ session_id: "c1", content: "next", queue_if_busy: true })
+    expect(JSON.parse(send.payload)).toEqual({ session_id: "c1", content: "next", queue_if_busy: true, defer_on_missing_credential: true, native_attachments: true, stream_reasoning: true })
     expect(JSON.parse(queueRemoveFrame("c1", "cq_1", "q1").payload)).toEqual({ session_id: "c1", item_id: "cq_1", request_id: "q1" })
   })
 

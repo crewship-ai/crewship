@@ -998,7 +998,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// message, mark it as waiting, and run it once a credential appears
 	// (chat_queue.go) instead of starting a run that fails at its first
 	// model call.
-	if keepable && b.queue != nil {
+	if keepable && b.queue != nil && msgOpt.DeferOnMissingCredential {
 		if report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials); report.State == orchestrator.ModelCredentialMissing {
 			return b.keepWaitingForCredential(ctx, info, userID, chatID, triggerMessageID, report.Provider, streamFn, keepNotRunWith)
 		}
@@ -1568,7 +1568,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	})
 	// B8: the files this turn names, verified against the chat's stored
 	// uploads, for adapters that take them as native arguments.
-	req.Attachments = b.turnAttachments(ctx, info, chatID, originalContent)
+	if msgOpt.NativeAttachments {
+		req.Attachments = b.turnAttachments(ctx, info, chatID, originalContent)
+	}
+	req.StreamReasoning = msgOpt.StreamReasoning
 	// This path's caller (ws.Client.handleSendMessage) already records the
 	// whole turn on `session:{chatID}` — container-start status events, the
 	// agent's output via streamFn, and the terminal error/done pair AFTER
