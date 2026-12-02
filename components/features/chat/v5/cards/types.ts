@@ -62,9 +62,9 @@ export interface V5CardContext {
   /** Display name for a user id (who answered or decided). */
   userName?: (userId: string) => string | undefined
   /**
-   * A standing "Always allow in <place>" offer for an approval. No decision
-   * source supplies one today, so the default (undefined → null) hides the
-   * button; wire it only from a source that states the rule allows it.
+   * Overrides the standing "Always allow in <place>" offer for an approval.
+   * Left undefined, the card uses the source's own `can_always_allow` and
+   * `always_allow` (a routine gate) and records it with `recordAlwaysAllow`.
    */
   alwaysAllow?: (reference: DecisionRef) => { place: string; allow: () => Promise<boolean> } | null
 }

@@ -50,8 +50,11 @@ The SHELL builds `V5CardContext` once per chat from data the panel already has:
 - `messageText(id)` ← text of the trigger message (approval preview).
 - `userName(id)` ← member display name.
 - `viewerRole`, `crewId`, `crewName`, `agentName`, `agentAvatar`.
-- `alwaysAllow(ref)` ← leave undefined. No decision source carries a
-  standing-approval policy yet, so "Always allow in <place>" stays hidden.
+- `alwaysAllow(ref)` ← leave undefined. A waitpoint card whose routine gate
+  may be trusted carries `can_always_allow` and `always_allow.scope_label`;
+  the card then shows "Always allow in <scope_label>", records the rule with
+  `recordAlwaysAllow()` and approves this one. Without the flag the button
+  stays hidden.
 
 ## B6 · questions with options on every runtime
 
@@ -65,8 +68,11 @@ decision and then sent as the next user message
 (`<question> — <answer>`), which starts the agent's next turn. That send is
 latched per question in `sessionStorage`, so it happens once.
 
-An answer given in the Inbox does not start a turn by itself; the chat card
-then shows "Send it to <agent>" when the host reports no later message.
+An answer given in the Inbox (or any other surface) also starts the next
+turn: the server enqueues `<question> — <answer>` once per question, after a
+short grace so the card's own send wins while the chat is open, and skips it
+when the card already sent it. "Send it to <agent>" stays as a fallback when
+the host reports no later message.
 
 ## Session subtitle (LIST)
 

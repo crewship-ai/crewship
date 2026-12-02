@@ -187,6 +187,40 @@ describe("K3 approval", () => {
     expect(screen.getByRole("button", { name: "Always allow in #lending" })).toBeTruthy()
   })
 
+  const waitpoint = (over: Parameters<typeof approvalRef>[0] = {}) => approvalRef({
+    source: { type: "waitpoint", id: "wp-1", version: "v1" }, decision_type: "workflow", title: "Publish the digest?",
+    ...over,
+  }, "wp-1")
+  const offer = { kind: "routine_gate" as const, scope_label: "Weekly digest", pipeline_slug: "weekly-digest", step_id: "publish", definition_hash: "h1", prior_approvals: 3 }
+
+  it("records Always allow from the source's offer, then approves this one", async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: "grant-1" }), { status: 201 }))
+    answerHook.answer.mockResolvedValue("saved")
+    render(<V5TurnCards runId="run-1" ctx={cardCtx({ decisions: [waitpoint({ can_always_allow: true, always_allow: offer })] })} />)
+    fireEvent.click(screen.getByRole("button", { name: "Always allow in Weekly digest" }))
+    await waitFor(() => expect(answerHook.answer).toHaveBeenCalledTimes(1))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe("/api/v1/workspaces/ws/pipelines/weekly-digest/trust")
+    expect(JSON.parse(init.body)).toMatchObject({ step_id: "publish", definition_hash: "h1", prior_approvals: 3 })
+    expect(answerHook.answer.mock.calls[0][0]).toMatchObject({ action: "approve" })
+  })
+
+  it("does not approve when the standing rule cannot be recorded", async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: "routine changed since this was shown" }), { status: 409 }))
+    render(<V5TurnCards runId="run-1" ctx={cardCtx({ decisions: [waitpoint({ can_always_allow: true, always_allow: offer })] })} />)
+    fireEvent.click(screen.getByRole("button", { name: "Always allow in Weekly digest" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    expect(answerHook.answer).not.toHaveBeenCalled()
+  })
+
+  it("hides Always allow on a waitpoint without can_always_allow", () => {
+    render(<V5TurnCards runId="run-1" ctx={cardCtx({ decisions: [waitpoint({ always_allow: offer })] })} />)
+    expect(screen.getByRole("button", { name: /Allow/ })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Always allow/ })).toBeNull()
+  })
+
   it("hides Always allow when the viewer cannot approve", () => {
     render(<V5ApprovalCard model={approvalModel(approvalRef({ allowed_actions: ["view"] }))} agentName="Scout" alwaysAllowPlace="#lending" />)
     expect(screen.queryByRole("button")).toBeNull()

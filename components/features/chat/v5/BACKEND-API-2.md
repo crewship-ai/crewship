@@ -151,7 +151,7 @@ When it applies:
 - The stream gets an error event:
 
 ```json
-{"type":"error","content":"This agent can't run yet: its crew has no model credential. Your message is kept and will be answered after that.",
+{"type":"error","content":"This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that.",
  "metadata":{"reason":"model_credential_missing","code":"model_credential_missing","not_run_reason":"model_credential_missing",
              "status":"not_run","message_id":"<saved id>","waiting_for_credential":true,"provider":"ANTHROPIC",
              "agent_slug":"…","crew_slug":"…"}}
