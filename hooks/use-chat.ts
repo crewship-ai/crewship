@@ -2158,7 +2158,15 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
   const stopGeneration = useCallback(() => {
     if (!isCurrentAuthority() || stopPendingRef.current) return
-    if (!isStreamingRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
+    // After a reload (or coming back to the chat) the server may report a run
+    // still going that this page did not start: Stop must reach it too (O1/O3).
+    const serverRunning = runStateRef.current?.status === "running"
+    if (!serverRunning && !isStreamingRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
+    if (serverRunning && !isStreamingRef.current && !restrictedAbortRef.current && (getExecutionProfile?.() ?? executionProfile) === "restricted") {
+      // No stream of ours to abort: the explicit server-side stop.
+      if (workspaceId) void stopRestrictedRun(sessionId, workspaceId).then((stopped) => { if (stopped) patchRunStatus("stopped") })
+      return
+    }
     if (restrictedAbortRef.current) {
       restrictedAbortRef.current.abort()
       restrictedAbortRef.current = null
@@ -2183,7 +2191,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     isStreamingRef.current = true
     setIsStreaming(true)
     setTurns(previous => previous.map(turn => turn.isStreaming ? { ...turn, cancelRequested: true } : turn))
-  }, [send, sessionId, workspaceId, isCurrentAuthority, finishStoppedLegacyTurn, settleStopRequest, patchRunStatus])
+  }, [send, sessionId, workspaceId, isCurrentAuthority, finishStoppedLegacyTurn, settleStopRequest, patchRunStatus, getExecutionProfile, executionProfile])
 
   // Regenerate the last assistant response by re-sending the last user message.
   const regenerateLastTurn = useCallback(() => {

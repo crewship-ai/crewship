@@ -20,7 +20,7 @@ vi.mock("../../search/conversation-search", () => ({ ConversationSearch: () => n
 vi.mock("../../export/export-dialog", () => ({ ExportDialog: () => null }))
 vi.mock("../../files/restricted-files", () => ({ RestrictedFiles: () => null }))
 vi.mock("../../restricted-memory", () => ({ RestrictedMemory: () => null }))
-vi.mock("../../composer/chat-composer", () => ({ ChatComposer: () => <textarea aria-label="Message" /> }))
+vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming }: { isStreaming: boolean }) => <><textarea aria-label="Message" /><span data-testid="composer-streaming">{String(isStreaming)}</span></> }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("../panel/chat-panel-region", async () => {
   const { useDrawerStore } = await import("@/stores/drawer-store")
@@ -165,5 +165,17 @@ describe("ChatPanel design", () => {
     setup("v5")
     expect(screen.getByTestId("v5-header-agent").className).toMatch(/\bshrink-0\b/)
     expect(screen.getByTestId("v5-session-title").closest("h1")!.className).toMatch(/\bbasis-0\b/)
+  })
+
+  it("design=v5 after a reload into a running turn: working row and Stop until the run ends", async () => {
+    chat.turns = [{ id: "u1", originalMessageId: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
+    chat.runState = { status: "running" }
+    const view = setup("v5")
+    expect(await screen.findByText("Working on it…")).toBeInTheDocument()
+    expect(screen.getByTestId("composer-streaming")).toHaveTextContent("true")
+    chat.runState = { status: "completed" }
+    view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" /></QueryClientProvider>)
+    await waitFor(() => expect(screen.queryByText("Working on it…")).toBeNull())
+    expect(screen.getByTestId("composer-streaming")).toHaveTextContent("false")
   })
 })
