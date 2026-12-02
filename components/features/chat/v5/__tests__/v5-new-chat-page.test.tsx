@@ -52,10 +52,25 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     expect(screen.getByTestId("agent-chip")).toHaveTextContent("Nova")
   })
 
-  it("leaves the composer row's left side to the composer tools when given", () => {
-    renderPage({ composerTools: <span data-testid="f5-tools">tools</span> })
-    expect(within(screen.getByTestId("composer-row")).getByTestId("f5-tools")).toBeInTheDocument()
+  it("has the thread composer's + on the left of the composer row, and its files join the draft", async () => {
+    renderPage()
+    const row = screen.getByTestId("composer-row")
+    const plus = within(row).getByRole("button", { name: "Add files and more" })
+    expect(plus.compareDocumentPosition(screen.getByTestId("agent-chip")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "notes.txt")] } })
+    expect(within(screen.getByLabelText("Attached files")).getByText("notes.txt")).toBeInTheDocument()
+  })
+
+  it("takes a dropped file and a pasted file once each", () => {
+    renderPage()
+    const dropped = new File(["d"], "dropped.txt")
+    fireEvent.drop(composer(), { dataTransfer: { files: [dropped], types: ["Files"] } })
+    const pasted = new File(["p"], "pasted.png")
+    fireEvent.paste(composer(), { clipboardData: { files: [pasted] } })
+    const list = screen.getByLabelText("Attached files")
+    expect(within(list).getAllByText("dropped.txt")).toHaveLength(1)
+    expect(within(list).getAllByText("pasted.png")).toHaveLength(1)
   })
 
   it("starts with the agent from ?agent= and offers its first three suggestions", () => {
