@@ -128,6 +128,10 @@ var identityShapes = map[string]struct {
 	"mooring_collab_artifact_edits_anonymised": {"mooring_collab_artifact_edits", 2},
 
 	"chat_start_requests_removed":            {"chat_start_requests", 1},
+	"chat_queued_messages_removed":           {"chat_queued_messages", 1},
+	"chat_credential_waits_removed":          {"chat_credential_waits", 1},
+	"chat_ask_followups_removed":             {"chat_ask_followups", 1},
+	"chat_rerun_requests_removed":            {"chat_rerun_requests", 1},
 	"saved_views_removed":                    {"saved_views", 1},
 	"user_notification_prefs_removed":        {"user_notification_prefs", 1},
 	"notification_deliveries_removed":        {"notification_deliveries", 1},
@@ -298,6 +302,19 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 		VALUES (?,?,?,?,?), (?,?,?,?,?)`,
 		wsID, u, "cs_subject_"+tag, id("ag-o"), id("cs-chat"),
 		wsID, o, "cs_other_"+tag, id("ag-o"), id("cs-chat"))
+	// Chat v5 work waiting to run as the subject, next to another member's.
+	pidExec(t, r.db, `INSERT INTO chat_queued_messages (id, chat_id, user_id, content, position, created_at, updated_at)
+		VALUES (?,?,?,'mine',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'), (?,?,?,'theirs',2,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		id("cq"), id("cs-chat"), u, id("cq-o"), id("cs-chat"), o)
+	pidExec(t, r.db, `INSERT INTO chat_credential_waits (chat_id, message_id, user_id, agent_id, created_at, updated_at)
+		VALUES (?,?,?,?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'), (?,?,?,?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		id("cs-chat"), id("cw"), u, id("ag-o"), id("cs-chat"), id("cw-o"), o, id("ag-o"))
+	pidExec(t, r.db, `INSERT INTO chat_ask_followups (escalation_id, chat_id, user_id, content, created_at, updated_at)
+		VALUES (?,?,?,'Q — A','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'), (?,?,?,'Q — B','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		id("af"), id("cs-chat"), u, id("af-o"), id("cs-chat"), o)
+	pidExec(t, r.db, `INSERT INTO chat_rerun_requests (user_id, chat_id, idempotency_key, request_hash, status_code, response)
+		VALUES (?,?,'k','h',202,'{}'), (?,?,'k','h',202,'{}')`,
+		u, id("cs-chat"), o, id("cs-chat"))
 	pidExec(t, r.db, `INSERT INTO gate_reward_history (id, workspace_id, tool_name, args_hash, outcome, decided_by)
 		VALUES (?,?,'bash','h','approved',?)`, id("gr"), wsID, u)
 	pidExec(t, r.db, `INSERT INTO keeper_governance_settings (workspace_id, security_contact_user_id, updated_by) VALUES (?,?,?)`,
@@ -585,7 +602,7 @@ func subjectSightings(t *testing.T, db *sql.DB, wsID, userID string) map[string]
 				hasPage = true
 			case "panel_id":
 				hasPanel = true
-			case "pipeline_id", "mission_id", "credential_id":
+			case "pipeline_id", "mission_id", "credential_id", "chat_id":
 				if parent == "" {
 					parent = c
 				}
@@ -631,7 +648,7 @@ func subjectSightings(t *testing.T, db *sql.DB, wsID, userID string) map[string]
 			// / credential_id mean those three parents, true of every table
 			// today.
 			parentTable := map[string]string{
-				"pipeline_id": "pipelines", "mission_id": "missions", "credential_id": "credentials",
+				"pipeline_id": "pipelines", "mission_id": "missions", "credential_id": "credentials", "chat_id": "chats",
 			}[parent]
 			where += fmt.Sprintf(" AND tbl.%q IN (SELECT id FROM %s WHERE workspace_id = ?)", parent, parentTable)
 			args = append(args, wsID)

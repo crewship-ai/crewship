@@ -200,6 +200,24 @@ var identitySteps = []identityStep{
 	{key: "chat_start_requests_removed", deletes: true,
 		sql:  `DELETE FROM chat_start_requests WHERE workspace_id = ? AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
+	// Chat v5 server-side work the subject sent and that has not run yet:
+	// queued messages (their text and attachment names, with the subject's
+	// authority receipt), credential waits, answered ask_person follow-ups
+	// (the answer text) and the stored answers of Answer again / Edit
+	// requests. None has a workspace column; the chat carries it. Erasure
+	// ends them: a queued turn must never run as an erased person.
+	{key: "chat_queued_messages_removed", deletes: true,
+		sql:  `DELETE FROM chat_queued_messages WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	{key: "chat_credential_waits_removed", deletes: true,
+		sql:  `DELETE FROM chat_credential_waits WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	{key: "chat_ask_followups_removed", deletes: true,
+		sql:  `DELETE FROM chat_ask_followups WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	{key: "chat_rerun_requests_removed", deletes: true,
+		sql:  `DELETE FROM chat_rerun_requests WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
 	{key: "saved_views_removed", deletes: true,
 		sql:  `DELETE FROM saved_views WHERE workspace_id = ? AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
