@@ -13,7 +13,9 @@ vi.mock("@/hooks/use-chat-decision-answer", () => ({ useChatDecisionAnswer: () =
 const fetchMock = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch: fetchMock }))
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { renderV5Card, V5TurnCards } from "../cards/render"
+import { routineCostLine, routineDraftRef } from "../cards/routine-proposal-card"
 import { V5PlanCard } from "../cards/plan-card"
 import { V5ApprovalCard } from "../cards/approval-card"
 import { approvalModel } from "../cards/decision-model"
@@ -305,17 +307,69 @@ describe("K4 skill proposal", () => {
 })
 
 describe("K5 routine proposal", () => {
+  const call = part({ metadata: { tool_name: "save_routine_draft", input: { slug: "ai-digest", draft: { document: { name: "Monday AI digest", trigger: { kind: "schedule", cron: "0 8 * * 1" } } } } } })
+  const result = part({ type: "tool_result", content: JSON.stringify({ editor_url: "/routines?draft=ai-digest&draft_id=1&workspace=ws", published: false }) })
+  const json = (body: unknown, status = 200) => ({ ok: status < 300, status, json: async () => body })
+  const show = (ctx = cardCtx()) => render(<QueryClientProvider client={new QueryClient()}>{renderV5Card(call, ctx, { result })}</QueryClientProvider>)
+
   it("opens the draft editor from both actions", () => {
+    fetchMock.mockReturnValue(new Promise(() => {}))
     const onOpenRoutineDraft = vi.fn()
-    const call = part({ metadata: { tool_name: "save_routine_draft", input: { slug: "ai-digest", draft: { document: { name: "Monday AI digest", trigger: { kind: "schedule", cron: "0 8 * * 1" } } } } } })
-    const result = part({ type: "tool_result", content: JSON.stringify({ editor_url: "/routines?draft=ai-digest&draft_id=1&workspace=ws", published: false }) })
-    render(<>{renderV5Card(call, cardCtx({ onOpenRoutineDraft }), { result })}</>)
+    show(cardCtx({ onOpenRoutineDraft }))
     expect(screen.getByText("Monday AI digest")).toBeTruthy()
-    expect(screen.queryByText(/a run/)).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Create routine" }))
     fireEvent.click(screen.getByRole("button", { name: "Change time" }))
     expect(onOpenRoutineDraft).toHaveBeenCalledTimes(2)
     expect(onOpenRoutineDraft).toHaveBeenCalledWith("/routines?draft=ai-digest&draft_id=1&workspace=ws")
+  })
+
+  it("loading: reads the draft's estimate and shows no cost line yet", () => {
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    show()
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/workspaces/ws/pipelines/ai-digest/cost-estimate")
+    expect(screen.queryByTestId("v5-routine-cost")).toBeNull()
+  })
+
+  it("an estimate: ≈ $X per run with how it was worked out", async () => {
+    fetchMock.mockResolvedValue(json({ estimate_usd: 0.4249, method: "recent_runs", sample_runs: 5, basis: "Average of the last 5 runs." }))
+    show()
+    const line = await screen.findByTestId("v5-routine-cost")
+    expect(line).toHaveTextContent("≈ $0.42 per run")
+    expect(line).toHaveAttribute("title", "Average of the last 5 runs.")
+  })
+
+  it("method unknown: Cost per run not known yet", async () => {
+    fetchMock.mockResolvedValue(json({ estimate_usd: null, method: "unknown", sample_runs: 0, basis: "Step summarise has no recorded run.", unknown_steps: ["summarise"] }))
+    show()
+    expect(await screen.findByTestId("v5-routine-cost")).toHaveTextContent("Cost per run not known yet")
+  })
+
+  it("no cost visibility (the field is absent): nothing, never 'free'", async () => {
+    fetchMock.mockResolvedValue(json({ method: "recent_runs", sample_runs: 5, basis: "Average of the last 5 runs." }))
+    show()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByTestId("v5-routine-cost")).toBeNull()
+    expect(screen.queryByText(/\$0|free/i)).toBeNull()
+  })
+
+  it("the estimate can't be read: the card stands without a cost line", async () => {
+    fetchMock.mockResolvedValue(json({ error: "forbidden" }, 403))
+    show()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByTestId("v5-routine-cost")).toBeNull()
+    expect(screen.getByText("Monday AI digest")).toBeTruthy()
+  })
+})
+
+describe("K5 cost line", () => {
+  it("rounds tiny amounts and says a model-free routine costs nothing per run", () => {
+    expect(routineCostLine({ estimate_usd: 0.004, method: "agent_history", sample_runs: 3, basis: "b" })?.text).toBe("< $0.01 per run")
+    expect(routineCostLine({ estimate_usd: 0, method: "no_model_steps", sample_runs: 0, basis: "b" })?.text).toBe("≈ $0.00 per run")
+    expect(routineCostLine(undefined)).toBeNull()
+    expect(routineDraftRef("/routines?draft=a&workspace=w")).toEqual({ workspaceId: "w", slug: "a" })
+    expect(routineDraftRef("/routines?draft=a")).toBeNull()
   })
 })
 
