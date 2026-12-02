@@ -26,6 +26,7 @@ crewship agent <subcommand> [flags]
 | `revoke-previous-webhook-secret` | End a webhook secret rotation overlap now |
 | `delete` | Delete an agent |
 | `runs` | List runs for an agent |
+| `card` | Show the agent card: runtime and version, tools, memory summary, skills |
 | `status` | Fleet-wide agent status counts (total / running / error / idle / queued) |
 | `load` | Per-agent workload: active/pending tasks, tokens used today, budget |
 | `chats` | List recent chats for an agent (alias: `sessions`) |
@@ -391,6 +392,19 @@ crewship agent runs <slug-or-id>
 ```
 
 **Output columns:** ID, STATUS, TRIGGER, CREATED, FINISHED
+
+---
+
+## `crewship agent card`
+
+The agent card from the chat, in one read: the runtime (adapter, model, provider), the CLI version that last answered and when, the tool profile, the tools the agent can use, a memory summary (entry count and last update, never the contents) and its skills (`(off)` for a disabled one). Calls `GET /api/v1/agents/{agentId}/card`.
+
+```bash
+crewship agent card atlas
+crewship agent card atlas -f json | jq '.tools[].name'
+```
+
+No flags beyond the global ones.
 
 ---
 

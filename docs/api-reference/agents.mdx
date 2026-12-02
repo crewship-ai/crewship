@@ -60,7 +60,9 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}](#delete-chat) | Delete a chat session |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#chat-attachments) | Upload a chat attachment |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#list-chat-attachments) | List a chat's attachments |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#download-chat-attachment) | Download one chat attachment |
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#delete-chat-attachment) | Delete one chat attachment |
+| GET | [/api/v1/agents/{agentId}/card](#agent-card) | The agent card: runtime, version, tools, memory summary, skills |
 | GET | [/api/v1/agents/{agentId}/runs](#agent-runs) | List execution history |
 | GET | [/api/v1/agents/{agentId}/credential-bindings](#credential-bindings) | List MCP credential bindings |
 | GET, POST, PATCH, DELETE | [/api/v1/agents/{agentId}/integrations](#agent-integrations) | Manage agent MCP integrations |
@@ -2044,6 +2046,65 @@ row are unreachable for ever, since no sweep walks this tree.
 denied, `404` for an unknown, mis-nested or cross-tenant chat, `409`/`5xx`
 forwarded from the storage layer when the bytes cannot be removed, `502`
 sidecar failure.
+
+### Download Chat Attachment
+
+```
+GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}?workspace_id={workspaceId}
+```
+
+Streams one stored attachment of the chat (Chat v5 file preview). The chat's
+audience check runs before the read and again before the first byte is sent,
+so access revoked during the download is still refused.
+
+**Auth:** Authenticated workspace member with read access who can open the
+chat.
+
+**Request:** No body. Path parameters `agentId`, `chatId`, `attachmentId`.
+
+**Response:** `200` with the raw bytes. PNG, JPEG, GIF, WebP and PDF are sent
+with their own `Content-Type` and `Content-Disposition: inline`; every other
+type as `application/octet-stream` with `Content-Disposition: attachment`.
+`filename` carries the stored name. Always `X-Content-Type-Options: nosniff`,
+`Content-Security-Policy: sandbox; default-src 'none'` and
+`Cache-Control: private, no-store`.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `403`
+without read access, `404` for an unknown, mis-nested, cross-tenant or not yet
+stored attachment, errors from the storage layer forwarded as-is.
+
+CLI: `crewship chat attachments get <chat-id> <attachment-id> [--out <path>]`.
+
+### Agent Card
+
+```
+GET /api/v1/agents/{agentId}/card?workspace_id={workspaceId}
+```
+
+What the chat's agent card shows, in one read: the runtime, the CLI version
+that last answered, the tools, a memory summary and the skills. Each part is
+readable on its own route already; this only puts them together and leaves
+out contents (no memory text, no tool configuration, no credential names).
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body. Path parameter `agentId`.
+
+**Response:** `200` with `AgentCard`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `agent_id`, `adapter`, `model`, `provider` | string | The agent's runtime |
+| `runtime_version`, `runtime_version_at` | string or null | CLI version the last finished run reported, and when; null before any run reported one |
+| `tool_profile` | string or null | The agent's tool profile |
+| `tools[]` | `{ name, display_name, scope }` | Resolved integrations, sorted by name |
+| `memory` | `{ state, count, last_updated_at }` | `state` is `available`, `empty` or `unavailable` |
+| `skills[]` | `{ name, display_name, slug, enabled }` | Attached skills |
+
+**Status:** `401` unauthenticated, `404` unknown agent or another workspace's,
+`500` on a read failure.
+
+CLI: `crewship agent card <agent>`.
 
 ### Credential Bindings
 

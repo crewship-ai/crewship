@@ -41,6 +41,7 @@ Migration v57 (`add_chat_extras`) added the `message_reactions`, `chat_attachmen
 | GET | [`/api/v1/agents/{agentId}/chats/{chatId}/attachments`](/api-reference/agents#list-chat-attachments) | List a chat's attachments |
 | DELETE | [`/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`](/api-reference/agents#delete-chat-attachment) | Delete one chat attachment |
 | GET | [`/api/v1/chats/{chatId}/stream`](#stream-a-run) | Watch a session's agent run as newline-delimited JSON |
+| GET | [`/api/v1/chats/{chatId}/artifacts-audience`](#artifacts-audience) | Who besides the chat can read what the agent makes in it |
 | POST | [`/api/v1/conversations/search`](#search-conversations) | Search conversation history — one agent, or the whole workspace |
 | GET | [`/api/v1/conversations`](#list-workspace-rooms) | List the workspace rooms the caller can reach |
 | POST | [`/api/v1/conversations`](#create-a-workspace-room) | Create a private group or a workspace channel |
@@ -399,6 +400,38 @@ The `path` is relative — the agent reads it from `/output/<agentSlug>/<path>`.
 | 404 | Agent not in workspace, or chat not in workspace. |
 
 ---
+
+## Artifacts audience
+
+### Artifacts audience
+
+```
+GET /api/v1/chats/{chatId}/artifacts-audience?workspace_id={workspaceId}&page_id={pageId}
+```
+
+Whether what the agent makes in this chat stays with the people in it (Chat
+v5 Artifacts tab). The agent's files are readable to the agent's crew and to
+every trusted workspace member; a page has its own audience.
+
+**Auth:** Authenticated caller who can read the chat.
+
+**Request:** No body. Query parameters: `page_id`, repeatable up to 10, each
+matching `^[A-Za-z0-9_-]{1,128}$`, for the pages the agent made in this chat.
+
+**Response:** `200` with `ChatArtifactsAudience`, `Cache-Control: private, no-store`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `audience_confirmed` | boolean | True when `reasons` is empty |
+| `crew_name` | string | The agent's crew |
+| `outside_readers` | integer or null | Trusted workspace members outside the chat and the crew; null when not counted (`too_many_members`) |
+| `reasons[]` | string | `no_crew`, `too_many_members`, `agent_files_workspace_readable`, `page_unknown`, `page_shared_beyond_chat` |
+
+**Status:** `400` more than 10 `page_id` values or an invalid one, `401`
+unauthenticated, `404` unknown chat or one the caller cannot read, `500` on a
+read failure.
+
+CLI: `crewship chat artifacts-audience <chat-id> [--page <id>]`.
 
 ## Run stream
 

@@ -39,7 +39,9 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat rename <chat-id> <title>` | Give the session a name — what `chat list`, the sidebar and reply notifications call it. Alias: `title`. |
 | `chat attach <chat-id> <path>` | Upload a file into the chat (lands under `/output/<agent-slug>/attachments/<chat-id>/<attachment-id>/` in the container). |
 | `chat attachments list <chat-id>` | List the files attached to a chat: id, name, size, checksum and the path the agent reads. Alias: `attachment`. |
+| `chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
 | `chat attachments delete <chat-id> <attachment-id>` | Remove one attachment — the row and the stored bytes. Idempotent. Aliases: `rm` / `remove`. |
+| `chat artifacts-audience <chat-id>` | Whether what the agent makes in this chat stays with the people in it, and why not. |
 | `chat react add <chat-id> <msg-id> <emoji>` | Add an emoji reaction to a single message. |
 | `chat react remove <chat-id> <msg-id> <emoji>` | Remove your reaction (`rm` / `delete` aliases). |
 | `chat react list <chat-id> <msg-id>` | List reactions with counts and whether the caller already reacted. |
@@ -137,6 +139,16 @@ Both facts are printed by `chat attachments list`, which is also where you get t
 
 Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments`. Columns are `ID` / `FILENAME` / `SIZE` / `SHA256` (first 12 hex characters — the full digest is in `--format json`) / `AGENT PATH` / `CREATED`. An upload that did not finish is never listed.
 
+### `chat attachments get <chat-id> <attachment-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--out`, `-o <path>` | the attachment's file name | Where to write the file; `-` writes to standard output. The server's file name is reduced to a base name, so it never writes outside the current directory. |
+| `--force` | `false` | Replace an existing file at the target path. Without it the command refuses and nothing is written. |
+
+Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. Prints `Saved <path> (<n> bytes).`; a partial file is removed when the download fails.
+
 ### `chat attachments delete <chat-id> <attachment-id>`
 
 | Flag | Default | Effect |
@@ -149,6 +161,18 @@ Calls `DELETE /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}
 Idempotent: deleting an attachment that is already gone succeeds, because what you asked for is already true. This is the only way to reclaim a chat attachment's bytes short of deleting the whole chat — chat blobs are not content-addressed (the path is what the agent is told to open), so they sit outside the background reclaim sweep that collects issue attachments.
 
 Like the upload, the removal goes through the crew container, so **a stopped crew refuses it** with `failed to delete attachment: …`. Nothing is lost — the row is kept and re-running the command after starting the crew completes the deletion.
+
+### `chat artifacts-audience <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--page <page-id>` | none | A page the agent made in this chat. Repeatable, up to 10. |
+
+Calls `GET /api/v1/chats/{chatId}/artifacts-audience`. Says "Confirmed" when only the people in the chat can read what the agent makes there; otherwise lists the reasons: the agent has no crew, workspace members outside the chat can open the agent's files (with their count), a page was not found, or a page is shared beyond the chat. `--format json` prints `audience_confirmed`, `crew_name`, `outside_readers` and `reasons`.
+
+```bash
+crewship chat artifacts-audience c_abc123 --page pg_1
+```
 
 ### `chat list <agent-slug-or-id>`
 

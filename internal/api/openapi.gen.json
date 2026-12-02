@@ -1059,6 +1059,126 @@
         ],
         "type": "object"
       },
+      "AgentCard": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "memory": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last_updated_at": {
+                "nullable": true,
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "available",
+                  "empty",
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "count",
+              "last_updated_at"
+            ],
+            "type": "object"
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "runtime_version": {
+            "description": "CLI version the agent's last finished run reported; null before any run reported one.",
+            "nullable": true,
+            "type": "string"
+          },
+          "runtime_version_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "skills": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "display_name": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "display_name",
+                "slug",
+                "enabled"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tool_profile": {
+            "nullable": true,
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "display_name": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "display_name",
+                "scope"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agent_id",
+          "adapter",
+          "model",
+          "provider",
+          "runtime_version",
+          "runtime_version_at",
+          "tool_profile",
+          "tools",
+          "memory",
+          "skills"
+        ],
+        "type": "object"
+      },
       "AgentCounts": {
         "properties": {
           "chats": {
@@ -3727,6 +3847,44 @@
         },
         "required": [
           "refs"
+        ],
+        "type": "object"
+      },
+      "ChatArtifactsAudience": {
+        "additionalProperties": false,
+        "properties": {
+          "audience_confirmed": {
+            "description": "True when nobody outside the chat can read what the agent makes here (reasons is empty).",
+            "type": "boolean"
+          },
+          "crew_name": {
+            "type": "string"
+          },
+          "outside_readers": {
+            "description": "Workspace members outside the chat and the crew who can open the agent's files; null when not counted.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "no_crew",
+                "too_many_members",
+                "agent_files_workspace_readable",
+                "page_unknown",
+                "page_shared_beyond_chat"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "audience_confirmed",
+          "crew_name",
+          "outside_readers",
+          "reasons"
         ],
         "type": "object"
       },
@@ -23495,6 +23653,45 @@
           "level",
           "title",
           "detail"
+        ],
+        "type": "object"
+      },
+      "RoutineCostEstimate": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "type": "string"
+          },
+          "estimate_usd": {
+            "description": "Estimated cost of one run in USD; null when unknown. Redacted for callers who cannot read costs.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "number"
+          },
+          "method": {
+            "enum": [
+              "recent_runs",
+              "agent_history",
+              "no_model_steps",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "sample_runs": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown_steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "method",
+          "sample_runs",
+          "basis"
         ],
         "type": "object"
       },
@@ -60048,6 +60245,7 @@
             "name": "agentId",
             "required": true,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -60066,7 +60264,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/AgentCard"
                 }
               }
             },
@@ -61877,6 +62075,7 @@
             "name": "agentId",
             "required": true,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -61885,6 +62084,7 @@
             "name": "attachmentId",
             "required": true,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -61893,6 +62093,7 @@
             "name": "chatId",
             "required": true,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -61909,9 +62110,46 @@
         "responses": {
           "200": {
             "content": {
-              "application/json": {
+              "application/octet-stream": {
                 "schema": {
-                  "type": "object"
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
                 }
               }
             },
@@ -74427,6 +74665,7 @@
             "name": "chatId",
             "required": true,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -74438,6 +74677,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "A Page the agent made in this chat; repeat for up to 10.",
+            "in": "query",
+            "name": "page_id",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -74445,11 +74694,22 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChatArtifactsAudience"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Not cacheable.",
+                "schema": {
+                  "enum": [
+                    "private, no-store"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -211069,6 +211329,7 @@
             "name": "slug",
             "required": true,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -211077,6 +211338,7 @@
             "name": "workspaceId",
             "required": true,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -211095,7 +211357,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoutineCostEstimate"
                 }
               }
             },

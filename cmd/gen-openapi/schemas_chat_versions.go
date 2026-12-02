@@ -1,7 +1,9 @@
 package main
 
 // chatVersionSchemaCatalog documents chat v5 "Answer again", the edit of the
-// person's last message and the context summary read.
+// person's last message, the context summary read, and the read-only v5
+// routes behind the agent card, attachment preview, artifacts audience and
+// routine cost estimate.
 func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	nonEmpty := func(max int) map[string]any {
@@ -69,6 +71,44 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 			"summary":             str(),
 			"created_at":          map[string]any{"type": "string", "format": "date-time"},
 		}, "available"),
+		"AgentCard": object(map[string]any{
+			"agent_id":           str(),
+			"adapter":            str(),
+			"model":              str(),
+			"provider":           str(),
+			"runtime_version":    map[string]any{"type": "string", "nullable": true, "description": "CLI version the agent's last finished run reported; null before any run reported one."},
+			"runtime_version_at": map[string]any{"type": "string", "nullable": true},
+			"tool_profile":       map[string]any{"type": "string", "nullable": true},
+			"tools": map[string]any{"type": "array", "items": object(map[string]any{
+				"name": str(), "display_name": str(), "scope": str(),
+			}, "name", "display_name", "scope")},
+			"memory": object(map[string]any{
+				"state":           map[string]any{"type": "string", "enum": []string{"available", "empty", "unavailable"}},
+				"count":           integer(),
+				"last_updated_at": map[string]any{"type": "string", "nullable": true},
+			}, "state", "count", "last_updated_at"),
+			"skills": map[string]any{"type": "array", "items": object(map[string]any{
+				"name": str(), "display_name": str(), "slug": str(), "enabled": map[string]any{"type": "boolean"},
+			}, "name", "display_name", "slug", "enabled")},
+		}, "agent_id", "adapter", "model", "provider", "runtime_version", "runtime_version_at", "tool_profile", "tools", "memory", "skills"),
+		"ChatArtifactsAudience": object(map[string]any{
+			"audience_confirmed": map[string]any{"type": "boolean", "description": "True when nobody outside the chat can read what the agent makes here (reasons is empty)."},
+			"crew_name":          str(),
+			"outside_readers":    map[string]any{"type": "integer", "nullable": true, "minimum": 0, "description": "Workspace members outside the chat and the crew who can open the agent's files; null when not counted."},
+			"reasons": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{
+				"no_crew", "too_many_members", "agent_files_workspace_readable", "page_unknown", "page_shared_beyond_chat",
+			}}},
+		}, "audience_confirmed", "crew_name", "outside_readers", "reasons"),
+		"RoutineCostEstimate": object(map[string]any{
+			"estimate_usd":  map[string]any{"type": "number", "nullable": true, "minimum": 0, "description": "Estimated cost of one run in USD; null when unknown. Redacted for callers who cannot read costs."},
+			"method":        map[string]any{"type": "string", "enum": []string{"recent_runs", "agent_history", "no_model_steps", "unknown"}},
+			"sample_runs":   integer(),
+			"basis":         str(),
+			"unknown_steps": map[string]any{"type": "array", "items": str()},
+		}, "method", "sample_runs", "basis"),
+	}
+	query := func(name, description string) map[string]any {
+		return map[string]any{"name": name, "in": "query", "required": false, "description": description, "schema": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}}
 	}
 	rerun := func(request string) DomainSchema {
 		return DomainSchema{
@@ -83,6 +123,22 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"GET " + base + "/context-summary": {
 			NoRequest: true, Response: ref("ChatContextSummary"),
 			Parameters: []map[string]any{path("agentId"), path("chatId")}, SuccessStatuses: []string{"200"}, SuccessHeaders: noStore,
+		},
+		"GET /api/v1/agents/{agentId}/card": {
+			NoRequest: true, Response: ref("AgentCard"), Parameters: []map[string]any{path("agentId")}, SuccessStatuses: []string{"200"},
+		},
+		"GET " + base + "/attachments/{attachmentId}": {
+			NoRequest: true, Response: map[string]any{"type": "string", "format": "binary"},
+			ResponseMedia: []string{"application/octet-stream", "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/plain"},
+			Parameters:    []map[string]any{path("agentId"), path("chatId"), path("attachmentId")}, SuccessStatuses: []string{"200"},
+		},
+		"GET /api/v1/chats/{chatId}/artifacts-audience": {
+			NoRequest: true, Response: ref("ChatArtifactsAudience"), SuccessStatuses: []string{"200"},
+			SuccessHeaders: map[string]any{"Cache-Control": map[string]any{"description": "Not cacheable.", "schema": map[string]any{"type": "string", "enum": []string{"private, no-store"}}}},
+			Parameters:     []map[string]any{path("chatId"), query("page_id", "A Page the agent made in this chat; repeat for up to 10.")},
+		},
+		"GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/cost-estimate": {
+			NoRequest: true, Response: ref("RoutineCostEstimate"), Parameters: []map[string]any{path("workspaceId"), path("slug")}, SuccessStatuses: []string{"200"},
 		},
 	}, components
 }
