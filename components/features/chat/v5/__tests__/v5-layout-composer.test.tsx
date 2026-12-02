@@ -73,6 +73,17 @@ describe("V5Composer", () => {
     expect(screen.getByText("Sonnet 4.5")).toBeInTheDocument()
   })
 
+  it("never cuts the AI sentence (C10): the model label truncates first and the footer wraps when narrow", () => {
+    render(<V5Composer agentName="Jamie" modelLabel="Claude Haiku 4.5" isStreaming={false}><textarea aria-label="Message" /></V5Composer>)
+    const sentence = screen.getByTestId("v5-ai-disclaimer")
+    expect(sentence).toHaveTextContent(/^Jamie is AI and can make mistakes$/)
+    expect(sentence.className).not.toMatch(/\btruncate\b/)
+    expect(screen.getByTestId("v5-composer-footer").className).toMatch(/\bflex-wrap\b/)
+    const model = screen.getByTestId("v5-model-label")
+    expect(model.className).toMatch(/\btruncate\b/)
+    expect(model).toHaveAttribute("title", "Claude Haiku 4.5")
+  })
+
   it("explains a second message during a run instead of dropping it silently", () => {
     const { rerender } = render(<V5Composer agentName="Ledger" isStreaming><textarea aria-label="Message" defaultValue="And Q4?" /></V5Composer>)
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" })
