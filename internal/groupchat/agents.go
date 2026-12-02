@@ -20,7 +20,7 @@ type AgentMember struct {
 
 func channelAgent(ctx context.Context, q querier, w, id, agentID string) error {
 	var ok int
-	err := q.QueryRowContext(ctx, `SELECT 1 FROM workspace_conversation_agents ca JOIN agents a ON a.id=ca.agent_id LEFT JOIN crews cr ON cr.id=a.crew_id JOIN workspace_conversations c ON c.id=ca.conversation_id WHERE ca.conversation_id=? AND ca.agent_id=? AND a.workspace_id=? AND c.workspace_id=a.workspace_id AND a.deleted_at IS NULL AND c.kind='channel' AND c.deleted_at IS NULL`, id, agentID, w).Scan(&ok)
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM workspace_conversation_agents ca JOIN agents a ON a.id=ca.agent_id LEFT JOIN crews cr ON cr.id=a.crew_id JOIN workspace_conversations c ON c.id=ca.conversation_id WHERE ca.conversation_id=? AND ca.agent_id=? AND a.workspace_id=? AND c.workspace_id=a.workspace_id AND a.deleted_at IS NULL AND c.kind='channel' AND c.visibility='public' AND c.deleted_at IS NULL`, id, agentID, w).Scan(&ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrForbidden
 	}
@@ -69,7 +69,10 @@ func (s *Store) changeAgent(ctx context.Context, w, u, id, agentID string, join 
 		if c.CreatedBy != u {
 			return ErrForbidden
 		}
-		if c.Kind != "channel" {
+		// Agent replies run as workspace-readable assignments carrying the
+		// conversation, so agents join public channels only (not groups,
+		// not private channels).
+		if c.Kind != "channel" || c.Visibility != "public" {
 			return ErrInvalid
 		}
 		var name string

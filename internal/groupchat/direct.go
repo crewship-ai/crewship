@@ -61,7 +61,7 @@ func (s *Store) OpenDirect(ctx context.Context, w, caller, target string) (Conve
 			names = append(names, name)
 		}
 		stamp := now()
-		conversation = Conversation{ID: newID(), WorkspaceID: w, Kind: "group", IsDirect: true, Title: strings.Join(names, " · "), CreatedBy: caller, CreatedAt: stamp, UpdatedAt: stamp, AccessScope: "participants"}
+		conversation = Conversation{ID: newID(), WorkspaceID: w, Kind: "group", Visibility: "public", IsDirect: true, Title: strings.Join(names, " · "), CreatedBy: caller, CreatedAt: stamp, UpdatedAt: stamp, AccessScope: "participants"}
 		if _, err = q.ExecContext(ctx, `INSERT INTO workspace_conversations(id,workspace_id,kind,is_direct,title,created_by,created_at,updated_at) VALUES(?,?,'group',1,?,?,?,?)`, conversation.ID, w, conversation.Title, caller, stamp, stamp); err != nil {
 			return err
 		}

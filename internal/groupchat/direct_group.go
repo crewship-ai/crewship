@@ -132,7 +132,7 @@ func (s *Store) Continue(ctx context.Context, w, u, id string, input ContinueInp
 			}
 		}
 		stamp := now()
-		room = Conversation{ID: newID(), WorkspaceID: w, Kind: in.Kind, Title: in.Title, CreatedBy: u, CreatedAt: stamp, UpdatedAt: stamp, AccessScope: "participants"}
+		room = Conversation{ID: newID(), WorkspaceID: w, Kind: in.Kind, Visibility: "public", Title: in.Title, CreatedBy: u, CreatedAt: stamp, UpdatedAt: stamp, AccessScope: "participants"}
 		if in.Kind == "channel" {
 			room.AccessScope = "workspace"
 		}

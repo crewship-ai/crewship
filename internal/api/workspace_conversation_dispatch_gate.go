@@ -49,7 +49,7 @@ func (h *AssignmentHandler) authorizeConversationAssignment(ctx context.Context,
  JOIN workspace_conversation_agents ca ON ca.conversation_id=conversation.id AND ca.agent_id=j.agent_id
  JOIN agents a ON a.id=j.agent_id AND a.workspace_id=w.id
  JOIN crews crew ON crew.id=a.crew_id AND crew.workspace_id=w.id
- WHERE j.id=? AND assignment.id=? AND j.state='queued' AND conversation.kind='channel'
+ WHERE j.id=? AND assignment.id=? AND j.state='queued' AND conversation.kind='channel' AND conversation.visibility='public'
  AND conversation.deleted_at IS NULL AND w.deleted_at IS NULL AND a.deleted_at IS NULL AND crew.deleted_at IS NULL
  AND assignment.workspace_id=w.id AND assignment.assigned_to_id=a.id
  AND assignment.created_by_user_id=j.requested_by_user_id

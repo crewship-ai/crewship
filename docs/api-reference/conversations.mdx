@@ -537,9 +537,12 @@ notice, not prior private messages. Existing direct-pair reuse is unchanged.
 
 These rooms back Chat's human DMs, private groups and workspace channels. Their
 IDs and message sequences are separate from legacy agent `chats` sessions above.
-A DM is a `group` with `is_direct=true` and a fixed pair of humans. A channel is
-visible to current workspace members; removing someone from its explicit roster
-does not revoke workspace visibility.
+A DM is a `group` with `is_direct=true` and a fixed pair of humans. A public
+channel (`visibility=public`, the default) is visible to current workspace members;
+removing someone from its explicit roster does not revoke workspace visibility. A
+private channel (`visibility=private`) is listed, read, sent to and notified only
+for its roster. The creator adds and removes members, and a removed member loses
+access at once. Private channels take no agents.
 
 ### Workspace room authentication and error contract
 
@@ -574,9 +577,12 @@ offset; follow it until `null`. Only accessible rooms are included.
 
 **Request body:** `{"kind":"group","title":"Planning","member_ids":["USER_ID"]}`.
 `kind` is `group` or `channel`; title is required (1–120 characters). Members must
-belong to this workspace; the creator is included automatically. **Response:**
-`201` with the conversation object. Creating a channel exposes its history to the
-workspace; it does not invoke an agent.
+belong to this workspace; the creator is included automatically. `visibility` is
+optional and applies to channels only: `public` (default) or `private`. A group
+with a `visibility` returns `400`. Visibility is fixed at creation. **Response:**
+`201` with the conversation object. Creating a public channel exposes its history
+to the workspace, and a private channel only to its members. Creating a room never
+invokes an agent.
 
 ### Open or reuse a human DM
 
@@ -592,9 +598,10 @@ does not create a second DM or change its participants.
 `GET /api/v1/conversations/{conversationId}`
 
 **Path parameters:** `conversationId`. **Response:** `200` with a conversation
-object: `id`, `workspace_id`, `kind`, `title`, `created_by`, timestamps,
-`last_sequence`, the caller's `last_read_sequence`, `unread_count`, `muted`,
-`access_scope` and `is_direct`. A DM additionally exposes optional peer identity
+object: `id`, `workspace_id`, `kind`, `visibility` (`public` or `private`), `title`,
+`created_by`, timestamps, `last_sequence`, the caller's `last_read_sequence`,
+`unread_count`, `muted`, `access_scope` and `is_direct`. `access_scope` is
+`workspace` for a public channel and `participants` for everything else. A DM additionally exposes optional peer identity
 fields `direct_user_id`, `direct_user_name` and `direct_avatar_url`.
 
 ### Read room messages
@@ -662,7 +669,7 @@ endpoint to create a separate group without exposing the private DM history.
 `DELETE /api/v1/conversations/{conversationId}/participants/{userId}`
 
 **Auth:** room creator only. **Path parameters:** `conversationId`, `userId`.
-**Response:** `204 No Content`. Supported for groups and channels, excluding the creator; fixed-pair DMs reject removal (`400`). Removing a channel member changes the roster, not workspace-wide access, read cursors or mute preferences. Reading, sending and muting do not enroll a user in the channel.
+**Response:** `204 No Content`. Supported for groups and channels, excluding the creator; fixed-pair DMs reject removal (`400`). Removing a public-channel member changes the roster, not workspace-wide access, read cursors or mute preferences. Removing a private-channel member ends their access. Reading, sending and muting do not enroll a user in the channel.
 
 ### List joined room agents
 
@@ -677,8 +684,9 @@ style and seed. Deleted or foreign-workspace agents are excluded.
 `POST /api/v1/conversations/{conversationId}/agents`
 
 **Auth:** room creator only. **Request body:** `{"agent_id":"WORKSPACE_AGENT_ID"}`.
-**Response:** `204 No Content`. Only workspace channels support agents; private
-rooms return `400`. Joining records a visible history-access notice but does not
+**Response:** `204 No Content`. Only public workspace channels support agents.
+Private groups and private channels return `400`, because an agent's reply runs as
+a workspace-readable assignment that carries the conversation. Joining records a visible history-access notice but does not
 start work. A later structured mention can supply the channel history to the agent.
 
 ### Remove an agent from a channel
