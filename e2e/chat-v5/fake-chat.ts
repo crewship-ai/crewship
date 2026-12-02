@@ -52,6 +52,8 @@ export async function fixtureScope(page: Page): Promise<FixtureScope> {
 
 export class FakeChat {
   readonly chatId: string
+  /** The title the chat list shows for this chat. */
+  title = "Chat v5 browser fixture"
   /** Live and superseded transcript rows, in order. */
   private rows: Message[] = []
   private revision = 0
@@ -71,8 +73,16 @@ export class FakeChat {
   readonly editLastPosts: Record<string, unknown>[] = []
   /** Resume frames answered (each sends the run state at the revision of that moment). */
   resumes = 0
-  /** POST /api/v1/chats/start calls (new chat page). */
+  /** POST /api/v1/agents/{id}/chats/start calls (new chat page). */
   startPosts = 0
+  /** The bodies of the start calls this chat accepted (JSON fields, or the form fields and the file name). */
+  readonly starts: Record<string, unknown>[] = []
+  /** The new chat page's first send is accepted and becomes this chat (otherwise it answers 503). */
+  acceptStart = false
+  /** Names of the files the page uploaded to this chat (the paperclip, drop and paste path). */
+  readonly uploads: string[] = []
+  /** What the running reply has streamed so far; saved as a stopped (interrupted) partial when Stop is pressed. */
+  private partial = ""
   /** The model credential is missing: sends with defer_on_missing_credential are kept, not run (B9). */
   credentialMissing = false
   /** The next resume finds the run already finished: its answer is saved, nothing is replayed. */
@@ -109,9 +119,29 @@ export class FakeChat {
     this.startRun(question, {})
   }
 
-  async install(page: Page): Promise<void> {
-    await page.route("**/api/v1/**", route => this.onRequest(route))
-    await page.routeWebSocket(url => url.pathname === "/ws" || url.pathname.endsWith("/ws"), ws => this.onSocket(ws))
+  /**
+   * Answer this chat on the page. Pass further chats to let one page switch between them (A, B, A):
+   * REST and socket frames go to the chat that owns them, and the agent's chat list shows all of them.
+   */
+  async install(page: Page, ...others: FakeChat[]): Promise<void> {
+    const group = [this, ...others]
+    await page.route("**/api/v1/**", async route => {
+      const request = route.request(), path = new URL(request.url()).pathname
+      if (path === `/api/v1/agents/${this.scope.agent.id}/chats` && request.method() === "GET") {
+        return route.fulfill({ status: 200, json: group.map(chat => chat.listRow()) })
+      }
+      if (path === `/api/v1/agents/${this.scope.agent.id}/chats/start` && request.method() === "POST") {
+        await (group.find(chat => chat.acceptStart) ?? this).onRequest(route)
+        return
+      }
+      for (const chat of group) if (await chat.onRequest(route)) return
+      return route.continue()
+    })
+    await page.routeWebSocket(url => url.pathname === "/ws" || url.pathname.endsWith("/ws"), ws => FakeChat.onGroupSocket(group, ws))
+  }
+
+  private listRow() {
+    return { id: this.chatId, title: this.title, mode: "CHAT", kind: "direct", origin: "UI", visibility: "private", created_by: this.scope.humanId, status: this.run ? "RUNNING" : "IDLE", message_count: this.live().length, started_at: "2026-12-02T00:00:00Z" }
   }
 
   // ── runs ────────────────────────────────────────────────────────────────
@@ -120,6 +150,7 @@ export class FakeChat {
   streamText(chunk: string): void {
     const run = this.run
     if (!run) throw new Error("no run to stream")
+    this.partial += chunk
     this.event("text", chunk, { run_id: run.id })
   }
 
@@ -130,6 +161,7 @@ export class FakeChat {
     const id = this.nextId("a")
     this.push({ id, role: "assistant", content: answer, ts: at(), run_id: run.id })
     this.run = null
+    this.partial = ""
     this.lastStatus = "completed"
     this.event("text", answer, { run_id: run.id })
     this.event("done", "", { message_id: id, run_id: run.id, replied_at: at() })
@@ -170,18 +202,18 @@ export class FakeChat {
 
   // ── REST ────────────────────────────────────────────────────────────────
 
-  private async onRequest(route: Route): Promise<void> {
+  /** Answers the request when it belongs to this chat; false leaves it to the next chat or the real server. */
+  private async onRequest(route: Route): Promise<boolean> {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method()
     const chat = `/api/v1/chats/${this.chatId}`
     const agentChat = `/api/v1/agents/${this.scope.agent.id}/chats/${this.chatId}`
-    const json = (status: number, body: unknown) => route.fulfill({ status, json: body })
+    const json = async (status: number, body: unknown) => { await route.fulfill({ status, json: body }); return true }
 
-    if (path === `/api/v1/agents/${this.scope.agent.id}/chats` && method === "GET") {
-      return json(200, [{ id: this.chatId, title: "Chat v5 browser fixture", mode: "CHAT", kind: "direct", origin: "UI", visibility: "private", created_by: this.scope.humanId, status: this.run ? "RUNNING" : "IDLE", message_count: this.live().length, started_at: "2026-12-02T00:00:00Z" }])
-    }
-    if (path === "/api/v1/chats/start" && method === "POST") {
+    if (path === `/api/v1/agents/${this.scope.agent.id}/chats/start` && method === "POST") {
+      // The new chat page's first send, routed here by install() to the chat that accepts it.
       this.startPosts++
-      return json(503, { error: "browser fixture: not started" })
+      if (!this.acceptStart) return json(503, { error: "browser fixture: not started" })
+      return this.onStart(route)
     }
     if (path === `${chat}/messages` && method === "GET") {
       const versions = url.searchParams.get("versions") === "1"
@@ -198,6 +230,12 @@ export class FakeChat {
         estimate_usd: null, estimate_state: "unknown", constraints: [],
       })
     }
+    if (path === `${agentChat}/attachments` && method === "POST") {
+      const name = /filename="([^"]+)"/.exec(request.postDataBuffer()?.toString("latin1") ?? "")?.[1] ?? "file"
+      this.uploads.push(name)
+      const stored = `/output/${this.scope.agent.slug}/attachments/${this.chatId}/${name}`
+      return json(200, { path: stored, agent_path: stored })
+    }
     if ((path === `${agentChat}/answer-again` || path === `${agentChat}/edit-last`) && method === "POST") {
       const body = (request.postDataJSON() ?? {}) as Record<string, unknown>
       const edit = path.endsWith("/edit-last")
@@ -210,7 +248,35 @@ export class FakeChat {
     if (path.startsWith(`${chat}/`) || path === chat || path.startsWith(`${agentChat}/`)) {
       return method === "GET" ? json(404, { error: "browser fixture" }) : json(405, { error: "browser fixture" })
     }
-    return route.continue()
+    return false
+  }
+
+  /** POST …/chats/start: files are stored one per request (send=false); the last request carries the message. */
+  private async onStart(route: Route): Promise<boolean> {
+    const request = route.request()
+    const type = request.headers()["content-type"] ?? ""
+    let body: Record<string, unknown> = {}
+    let filename: string | undefined
+    if (type.includes("multipart/form-data")) {
+      const raw = request.postDataBuffer()?.toString("latin1") ?? ""
+      filename = /filename="([^"]+)"/.exec(raw)?.[1]
+      body = { send: /name="send"\r\n\r\n(\w+)/.exec(raw)?.[1] === "true", content: /name="content"\r\n\r\n([^\r]*)/.exec(raw)?.[1] ?? "", filename }
+    } else {
+      body = (request.postDataJSON() ?? {}) as Record<string, unknown>
+    }
+    this.starts.push(body)
+    const stored = filename ? `/output/${this.scope.agent.slug}/attachments/${this.chatId}/${filename}` : ""
+    const attachments = filename ? [{ filename, size: 1, path: stored, agent_path: stored }] : []
+    let messageId: string | undefined
+    let state = "prepared"
+    if (body.send === true) {
+      if (this.run) throw new Error("a run is already going")
+      this.startRun(String(body.content ?? ""), {})
+      messageId = this.rows.at(-1)?.id
+      state = "sent"
+    }
+    await route.fulfill({ status: 200, json: { chat_id: this.chatId, ...(messageId ? { message_id: messageId } : {}), state, replayed: false, attachments } })
+    return true
   }
 
   private rerunRefusal(body: Record<string, unknown>, edit: boolean): string | null {
@@ -250,14 +316,15 @@ export class FakeChat {
 
   private get channel(): string { return `session:${this.chatId}` }
 
-  private onSocket(ws: WebSocketRoute): void {
+  private static onGroupSocket(group: FakeChat[], ws: WebSocketRoute): void {
     const server = ws.connectToServer()
     ws.onMessage(raw => {
-      const frame = this.parse(raw)
-      if (frame && this.owns(frame)) { this.onFrame(ws, frame); return }
+      const frame = group[0].parse(raw)
+      const owner = frame ? group.find(chat => chat.owns(frame)) : undefined
+      if (frame && owner) { owner.onFrame(ws, frame); return }
       server.send(raw)
     })
-    ws.onClose(() => { this.sockets.delete(ws); void server.close() })
+    ws.onClose(() => { for (const chat of group) chat.sockets.delete(ws); void server.close() })
   }
 
   private parse(raw: string | Buffer): Frame | null {
@@ -334,6 +401,11 @@ export class FakeChat {
         const run = this.run
         this.run = null
         if (run) this.lastStatus = "stopped"
+        if (run && this.partial) {
+          // B2: the part of the reply that streamed is saved as a stopped (interrupted) message.
+          this.push({ id: this.nextId("a"), role: "assistant", content: this.partial, ts: at(), run_id: run.id, metadata: { interrupted: true } })
+        }
+        this.partial = ""
         this.send(ws, { type: "cancel_result", channel: this.channel, payload: { session_id: this.chatId, request_id: payload.request_id, cancelled: !!run } })
         if (run) {
           this.revision++ // the interrupted marker
