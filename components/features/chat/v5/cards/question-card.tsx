@@ -56,34 +56,34 @@ export function V5QuestionCard({ model, agentName, agentAvatar, answeredByLabel,
   }
   const expiry = expiresIn(model.expiresAt)
   return <section role="group" aria-label={`${agentName} asks`} aria-busy={busy || undefined} data-testid="v5-question-card"
-    className="my-1 w-full max-w-[520px] rounded-[14px] border border-primary/45 bg-background p-3.5 text-sm">
+    className="my-1 w-full max-w-[520px] rounded-xl border border-primary/45 bg-background p-3.5 text-sm">
     <div className="mb-2.5 flex items-center gap-2.5">
       {agentAvatar}
-      <p className="text-[15px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">{model.question}</p>
+      <p className="text-default font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">{model.question}</p>
     </div>
     {model.canAnswer ? <div className="flex flex-col gap-1.5">
       {model.options.map((option, index) => <button key={option.value} type="button" disabled={locked}
         onClick={() => submit(option.value)}
-        className="flex items-center gap-2.5 rounded-[10px] border border-border px-2.5 py-2 text-left text-foreground outline-none hover:border-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60 coarse:min-h-[44px]">
+        className="flex items-center gap-2.5 rounded-card border border-border px-2.5 py-2 text-left text-foreground outline-none hover:border-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60 coarse:min-h-[44px]">
         <OptionKey n={index + 1} />
         <span className="flex min-w-0 flex-col">
-          <span className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium">
+          <span className="flex flex-wrap items-center gap-2 text-body font-medium">
             <span className="[overflow-wrap:anywhere]">{option.label}</span>
-            {option.recommended && <span className="rounded px-1.5 py-px text-[10.5px] font-semibold text-primary bg-primary/12">Recommended</span>}
+            {option.recommended && <span className="rounded px-1.5 py-px text-micro font-semibold text-primary bg-primary/12">Recommended</span>}
           </span>
           {option.description && <span className="mt-px text-xs text-muted-foreground [overflow-wrap:anywhere]">{option.description}</span>}
         </span>
       </button>)}
-      {model.allowOther && <div className="flex items-center gap-2.5 rounded-[10px] border border-border px-2.5 py-2 focus-within:ring-2 focus-within:ring-ring coarse:min-h-[44px]">
+      {model.allowOther && <div className="flex items-center gap-2.5 rounded-card border border-border px-2.5 py-2 focus-within:ring-2 focus-within:ring-ring coarse:min-h-[44px]">
         <OptionKey n={otherIndex} />
         <label htmlFor={otherId} className="sr-only">{numbered ? "Another answer" : "Your answer"}</label>
         <input id={otherId} type="text" value={other} disabled={locked} maxLength={2000}
           placeholder={numbered ? "Something else…" : "Type your answer…"}
           onChange={event => setOther(event.target.value)} onKeyDown={onOtherKey}
-          className="min-w-0 flex-1 bg-transparent text-[13.5px] text-foreground outline-none placeholder:text-muted-foreground" />
-        {other.trim() && <Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label="Send answer" onClick={() => submit(other)} className="coarse:size-11"><Send /></Button>}
+          className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-muted-foreground" />
+        {other.trim() && <Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label="Send answer" onClick={() => submit(other)} className="coarse:size-[44px]"><Send /></Button>}
       </div>}
-    </div> : <p className="text-[13px] text-muted-foreground">Only a workspace manager can answer this.</p>}
+    </div> : <p className="text-body text-muted-foreground">Only a workspace manager can answer this.</p>}
     <SubmitFeedback state={submitState} feedback={feedback} onRetry={onRetry} />
     {model.canAnswer && <p className="mt-2.5 text-xs text-muted-foreground">
       {agentName} waits for your answer{model.inInbox ? " · it is also in your Inbox" : ""}{expiry ? ` · open ${expiry.replace(/^in /, "for ")}` : ""}
@@ -92,7 +92,7 @@ export function V5QuestionCard({ model, agentName, agentAvatar, answeredByLabel,
 }
 
 function OptionKey({ n }: { n: number }) {
-  return <span aria-hidden="true" className="grid size-[22px] shrink-0 place-items-center rounded-md border border-border text-[11.5px] tabular-nums text-muted-foreground">{n}</span>
+  return <span aria-hidden="true" className="grid size-[22px] shrink-0 place-items-center rounded-md border border-border text-micro tabular-nums text-muted-foreground">{n}</span>
 }
 
 function SubmitFeedback({ state, feedback, onRetry }: { state: QuestionSubmitState; feedback?: string; onRetry?: () => void }) {
@@ -111,14 +111,14 @@ function AnsweredQuestion({ model, agentName, answeredByLabel, onContinue, conti
   model: QuestionModel; agentName: string; answeredByLabel?: string; onContinue?: () => void; continuePending?: boolean
 }) {
   if (model.status === "expired" || model.status === "cancelled") {
-    return <div role="status" data-testid="v5-question-card" data-state={model.status} className="my-1 flex max-w-[520px] flex-col gap-0.5 text-[13px] text-muted-foreground">
+    return <div role="status" data-testid="v5-question-card" data-state={model.status} className="my-1 flex max-w-[520px] flex-col gap-0.5 text-body text-muted-foreground">
       <span className="font-medium text-foreground [overflow-wrap:anywhere]">{model.question}</span>
       <span>{model.status === "expired" ? "This question expired without an answer." : "This question was withdrawn."}</span>
     </div>
   }
   const mine = answeredByLabel === "you"
   return <div data-testid="v5-question-card" data-state="answered" className="my-1 flex max-w-[520px] flex-col gap-1.5">
-    <p role="status" className="flex items-start gap-1.5 text-[13px] text-muted-foreground">
+    <p role="status" className="flex items-start gap-1.5 text-body text-muted-foreground">
       <Check aria-hidden="true" className="mt-0.5 size-[13px] shrink-0 text-success" />
       <span className="[overflow-wrap:anywhere]">
         {mine ? "You chose " : answeredByLabel ? `${answeredByLabel} chose ` : "Answered: "}

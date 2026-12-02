@@ -55,7 +55,7 @@ export function V5ApprovalCard({ model, agentName, preview, decidedByLabel, alwa
       {model.canReject && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => decide("deny")} className="coarse:min-h-[44px]">Deny</Button>}
     </> : undefined}>
     {preview && <pre aria-label="What will run" className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]">{preview}</pre>}
-    {!canAct && <p className="mt-3 text-[13px] text-muted-foreground">Waiting for an owner or admin to decide.</p>}
+    {!canAct && <p className="mt-3 text-body text-muted-foreground">Waiting for an owner or admin to decide.</p>}
     <ApprovalFeedback state={submitState} feedback={feedback} onRetry={onRetry} />
   </V5CardFrame>
 }

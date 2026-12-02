@@ -40,7 +40,7 @@ export function V5PlanCard({ plan }: { plan: Plan }) {
 const STATE_LABEL: Record<PlanStep["state"], string> = { done: "Done", current: "In progress", waiting: "Waiting for you", pending: "Not started" }
 
 function PlanRow({ step }: { step: PlanStep }) {
-  return <li data-state={step.state} className={cn("flex items-center gap-2.5 text-[13.5px]",
+  return <li data-state={step.state} className={cn("flex items-center gap-2.5 text-body",
     step.state === "done" && "text-muted-foreground line-through decoration-muted-foreground",
     (step.state === "current" || step.state === "waiting") && "font-medium text-foreground",
     step.state === "pending" && "text-muted-foreground")}>
