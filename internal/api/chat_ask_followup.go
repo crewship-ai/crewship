@@ -2,10 +2,38 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/inbox"
 )
+
+// askFollowupAuthor picks who the follow-up turn is sent as. The queued turn
+// runs as its author, so the author must be in the chat's audience: the
+// answerer when they are (the chat card, or an Inbox answer by a member of
+// the chat), otherwise the chat's owner, with the answerer named in the
+// text. A MANAGER answering in the Inbox on a member's private chat is not in
+// that chat; sending as them would fail at the run and leave the follow-up
+// stuck. ok is false when neither may post there.
+func (h *QueryHandler) askFollowupAuthor(ctx context.Context, chatID, answerer, answer string) (author, text string, ok bool) {
+	if in, err := chataudience.CanReadTrusted(ctx, h.db, chatID, answerer); err == nil && in {
+		return answerer, answer, true
+	}
+	var owner sql.NullString
+	if err := h.db.QueryRowContext(ctx, `SELECT created_by FROM chats WHERE id = ?`, chatID).Scan(&owner); err != nil || !owner.Valid || owner.String == "" || owner.String == answerer {
+		return "", "", false
+	}
+	if in, err := chataudience.CanReadTrusted(ctx, h.db, chatID, owner.String); err != nil || !in {
+		return "", "", false
+	}
+	var name string
+	_ = h.db.QueryRowContext(ctx, `SELECT COALESCE(TRIM(full_name), '') FROM users WHERE id = ?`, answerer).Scan(&name)
+	if name == "" {
+		name = "another workspace member"
+	}
+	return owner.String, strings.TrimSpace(answer) + " (answered by " + name + ")", true
+}
 
 // AskFollowuper turns an answered ask_person question into the agent's next
 // turn exactly once. The chat bridge implements it (chatbridge.AskAnswered).
@@ -46,7 +74,12 @@ func (h *QueryHandler) afterAskPersonAnswered(ctx context.Context, workspaceID, 
 	// The question exactly as the chat card shows it (escalationDecision), so
 	// the text matches the card's own send of the same answer.
 	question := truncate(inbox.RedactSecrets(s.Reason), 240)
-	if err := (*f).AskAnswered(context.WithoutCancel(ctx), s.Chat, s.ID, s.Actor, question, s.Resolution); err != nil {
+	author, answer, ok := h.askFollowupAuthor(ctx, s.Chat, s.Actor, s.Resolution)
+	if !ok {
+		h.logger.Warn("ask_person answer not handed to the chat: neither the answerer nor the chat's owner may post there", "escalation_id", escalationID, "chat_id", s.Chat)
+		return
+	}
+	if err := (*f).AskAnswered(context.WithoutCancel(ctx), s.Chat, s.ID, author, question, answer); err != nil {
 		h.logger.Warn("ask_person answer not handed to the chat", "escalation_id", escalationID, "chat_id", s.Chat, "error", err)
 	}
 }

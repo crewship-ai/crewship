@@ -126,25 +126,37 @@ func (s *Store) Enqueue(ctx context.Context, chatID, userID, content string, att
 	if err != nil {
 		return Item{}, fmt.Errorf("encode attachments: %w", err)
 	}
-	id, err := newID()
+	id, err := insertQueued(ctx, s.db, s.now(), chatID, userID, content, string(rawAttachments), maxTurns)
 	if err != nil {
 		return Item{}, err
 	}
-	now := s.now()
-	// One statement: the count, the position and the insert cannot race a
-	// concurrent enqueue into a duplicate position or past the cap.
-	res, err := s.db.ExecContext(ctx, `INSERT INTO chat_queued_messages
+	return s.Get(ctx, chatID, id)
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// insertQueued appends one queued item. One statement: the count, the
+// position and the insert cannot race a concurrent enqueue into a duplicate
+// position or past the cap.
+func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int) (string, error) {
+	id, err := newID()
+	if err != nil {
+		return "", err
+	}
+	res, err := ex.ExecContext(ctx, `INSERT INTO chat_queued_messages
 		(id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, updated_at)
 		SELECT ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) FROM chat_queued_messages WHERE chat_id = ?), 0) + 1, 'queued', ?, ?
 		WHERE (SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ?) < ?`,
-		id, chatID, userID, content, string(rawAttachments), maxTurns, chatID, formatTime(now), formatTime(now), chatID, MaxQueuedPerChat)
+		id, chatID, userID, content, rawAttachments, maxTurns, chatID, formatTime(now), formatTime(now), chatID, MaxQueuedPerChat)
 	if err != nil {
-		return Item{}, fmt.Errorf("enqueue chat message: %w", err)
+		return "", fmt.Errorf("enqueue chat message: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return Item{}, ErrQueueFull
+		return "", ErrQueueFull
 	}
-	return s.Get(ctx, chatID, id)
+	return id, nil
 }
 
 const itemColumns = `id, chat_id, user_id, content, attachments, max_turns, position, state, created_at`
@@ -368,12 +380,32 @@ func (s *Store) queryWaits(ctx context.Context, query string, args ...any) ([]Wa
 	return waits, rows.Err()
 }
 
-// WaitingWaits lists waiting rows, oldest first, at most limit.
+// WaitingWaits lists waiting rows, least recently checked first (never
+// checked before any), then oldest, at most limit. Waits whose agent never
+// gets a credential are marked checked by each sweep and so move behind the
+// rest instead of filling every batch.
 func (s *Store) WaitingWaits(ctx context.Context, limit int) ([]Wait, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' ORDER BY created_at, chat_id, message_id LIMIT ?`, limit)
+	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' ORDER BY checked_at, created_at, chat_id, message_id LIMIT ?`, limit)
+}
+
+// MarkWaitChecked records that a sweep looked at a wait and left it waiting.
+func (s *Store) MarkWaitChecked(ctx context.Context, chatID, messageID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_credential_waits SET checked_at = ? WHERE chat_id = ? AND message_id = ? AND state = 'waiting'`, formatTime(s.now()), chatID, messageID)
+	if err != nil {
+		return fmt.Errorf("mark credential wait checked: %w", err)
+	}
+	return nil
+}
+
+// ExpiredWaits lists waiting rows created before cutoff, oldest first.
+func (s *Store) ExpiredWaits(ctx context.Context, cutoff time.Time, limit int) ([]Wait, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' AND created_at < ? ORDER BY created_at, chat_id, message_id LIMIT ?`, formatTime(cutoff), limit)
 }
 
 // ChatWaits lists the credential waits of one chat.

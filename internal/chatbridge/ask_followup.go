@@ -83,17 +83,20 @@ func (b *Bridge) SweepAskFollowups(ctx context.Context) int {
 	}
 	queued := 0
 	for _, f := range due {
-		claimed, err := b.queue.ClaimAskFollowup(ctx, f.EscalationID, chatqueue.AskFollowupQueued)
-		if err != nil || !claimed {
-			continue
-		}
-		if _, err := b.queue.Enqueue(ctx, f.ChatID, f.UserID, f.Content, nil, 0); err != nil {
-			if errors.Is(err, chatqueue.ErrQueueFull) {
-				// Try again on a later sweep, once the queue moved.
-				_ = b.queue.ReleaseAskFollowup(ctx, f.EscalationID)
-			} else {
+		// The claim and the queue item commit together; a chat whose queue
+		// already holds the card's own send of this answer gets nothing more.
+		item, claimed, err := b.queue.QueueAskFollowup(ctx, f)
+		if err != nil {
+			// Still pending: retry on a later sweep, with backoff.
+			if !errors.Is(err, chatqueue.ErrQueueFull) {
 				b.logger.Warn("cannot queue an ask_person answer", "chat_id", f.ChatID, "escalation_id", f.EscalationID, "error", err)
 			}
+			if derr := b.queue.DeferAskFollowup(ctx, f.EscalationID); derr != nil {
+				b.logger.Warn("cannot schedule an ask_person answer retry", "escalation_id", f.EscalationID, "error", derr)
+			}
+			continue
+		}
+		if !claimed || item.ID == "" {
 			continue
 		}
 		queued++

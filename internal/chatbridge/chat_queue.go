@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -54,9 +55,14 @@ const (
 	credentialWaitAnsweredText  = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that."
 	credentialWaitResendText    = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept. Send it again after the credential is added."
 	credentialWaitSweepInterval = 30 * time.Second
+	credentialWaitExpiredText   = "This message was not answered: no model credential for this agent appeared within 7 days. Send it again after the credential is added."
 	serverRunRegisterAttempts   = 40
 	serverRunRegisterBackoff    = 50 * time.Millisecond
 )
+
+// credentialWaitMaxAge is how long a kept message waits for a credential
+// before the promise to answer it ends. A var so tests can shorten it.
+var credentialWaitMaxAge = 7 * 24 * time.Hour
 
 // SetChatQueue enables the queue and credential waits. host may be nil in
 // tests; server runs then stream nowhere and cannot be stopped by a socket.
@@ -521,6 +527,7 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 	if !ok {
 		return 0
 	}
+	b.expireCredentialWaits(ctx)
 	waits, err := b.queue.WaitingWaits(ctx, 50)
 	if err != nil {
 		b.logger.Warn("cannot list credential waits", "error", err)
@@ -529,13 +536,16 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 	started := 0
 	for _, w := range waits {
 		if b.runInFlight(w.ChatID) {
+			b.waitChecked(ctx, w)
 			continue
 		}
 		info, err := resolver.ResolveHumanChat(ctx, w.UserID, w.ChatID)
 		if err != nil {
+			b.waitChecked(ctx, w)
 			continue
 		}
 		if orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State == orchestrator.ModelCredentialMissing {
+			b.waitChecked(ctx, w)
 			continue
 		}
 		claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
@@ -546,6 +556,52 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 		go b.runCredentialWait(w)
 	}
 	return started
+}
+
+// waitChecked moves a wait the sweep left waiting behind the others.
+func (b *Bridge) waitChecked(ctx context.Context, w chatqueue.Wait) {
+	if err := b.queue.MarkWaitChecked(ctx, w.ChatID, w.MessageID); err != nil {
+		b.logger.Warn("cannot mark a credential wait checked", "chat_id", w.ChatID, "error", err)
+	}
+}
+
+// expireCredentialWaits ends waits older than credentialWaitMaxAge: the
+// promise "will be answered after that" no longer holds, so the chat gets a
+// note saying so and the person can send the message again.
+func (b *Bridge) expireCredentialWaits(ctx context.Context) {
+	expired, err := b.queue.ExpiredWaits(ctx, time.Now().Add(-credentialWaitMaxAge), 50)
+	if err != nil {
+		b.logger.Warn("cannot list expired credential waits", "error", err)
+		return
+	}
+	for _, w := range expired {
+		// The claim makes exactly one sweep own the expiry.
+		claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
+		if err != nil || !claimed {
+			continue
+		}
+		if b.convStore != nil {
+			if err := b.convStore.Append(ctx, w.ChatID, conversation.Message{
+				ID:        "credwait-expired-" + w.MessageID,
+				Role:      conversation.RoleSystem,
+				Content:   credentialWaitExpiredText,
+				Parts:     []conversation.Part{{Type: "error", Content: credentialWaitExpiredText}},
+				Metadata:  map[string]any{"reason": notRunCredentialCode, "waiting_for_credential": false, "credential_wait_expired": true, "message_id": w.MessageID},
+				Timestamp: time.Now().UTC(),
+			}); err != nil {
+				// Keep the promise until the note can be written.
+				_ = b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID)
+				b.logger.Warn("cannot note an expired credential wait", "chat_id", w.ChatID, "error", err)
+				continue
+			}
+			if err := b.resolver.IncrementMessageCount(ctx, w.ChatID, 1); err != nil {
+				b.logger.Warn("increment message count (credential wait expired)", "chat_id", w.ChatID, "error", err)
+			}
+		}
+		if err := b.queue.DeleteWait(ctx, w.ChatID, w.MessageID); err != nil {
+			b.logger.Warn("cannot delete an expired credential wait", "chat_id", w.ChatID, "error", err)
+		}
+	}
 }
 
 // runCredentialWait replays the saved message through "Send again".
