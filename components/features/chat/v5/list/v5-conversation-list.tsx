@@ -36,6 +36,11 @@ export interface V5ConversationListProps extends Omit<SidebarProps, "agents" | "
   agents: V5ListAgent[] | null
   /** Server-backed per-session states (asks, approval, interrupted). Without them a row shows its date. */
   threadStates?: Record<string, V5ThreadState | null>
+  /**
+   * The open chat's run, live: true shows "Working…" on its row, false takes
+   * away a running the server reported earlier. Overrides `?states=1`.
+   */
+  sessionRunning?: Record<string, boolean>
   /** "New session" on the focused agent's card (N8). Defaults to `onStartConversation`. */
   onNewSession?: (agent: ChatTreeAgent) => void
   /** Desktop fold (L7). When true the list renders as a narrow rail with an expand button. */
@@ -88,7 +93,17 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
 
   const roster = useMemo(() => (agents ?? []).filter((a) => !a.expired_at), [agents])
   const rows = useMemo(() => buildConversationRows(roster, threadsByAgent), [roster, threadsByAgent])
-  const live = useMemo(() => liveSessions(rows.map((r) => r.thread), liveThreadIds(rows)), [rows])
+  const live = useMemo(() => {
+    const out = liveSessions(rows.map((r) => r.thread), liveThreadIds(rows))
+    const override = props.sessionRunning
+    if (!override || Object.keys(override).length === 0) return out
+    const next = new Set(out)
+    for (const [id, running] of Object.entries(override)) {
+      if (running) next.add(id)
+      else next.delete(id)
+    }
+    return next
+  }, [rows, props.sessionRunning])
   // What the server reported per session, overridden by anything the page passes.
   const threadStates = useMemo(() => {
     const out: Record<string, V5ThreadState> = {}

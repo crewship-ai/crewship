@@ -247,6 +247,12 @@ interface ChatPanelProps {
    */
   onSessionAttention?: (sessionId: string, attention: SessionAttention | null) => void
   /**
+   * Chat v5: this chat's run started (true) or ended (false), so the list
+   * row says "Working…" live. Not called with false before a true for the
+   * session: an idle chat that just opened says nothing.
+   */
+  onSessionRunning?: (sessionId: string, running: boolean) => void
+  /**
    * Chat recovery screens (PRD 6.0 O1): a failed history read shows
    * "Couldn't load this conversation" and a 404 "This conversation isn't
    * available" instead of the empty-chat screen. Off keeps the old screens;
@@ -285,7 +291,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -1925,6 +1931,15 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // when this page did not start it (reload, coming back): working row and Stop
   // until done / message_saved moves the run state on.
   const v5RunActive = isStreaming || v5RunView.kind === "working"
+  // The list row's "Working…" follows this chat's run while it is open.
+  const reportedRunning = useRef<{ sessionId: string; running: boolean } | null>(null)
+  useEffect(() => {
+    if (design !== "v5" || !sessionId || !onSessionRunning) return
+    const last = reportedRunning.current?.sessionId === sessionId ? reportedRunning.current.running : false
+    if (last === v5RunActive) return
+    reportedRunning.current = { sessionId, running: v5RunActive }
+    onSessionRunning(sessionId, v5RunActive)
+  }, [design, sessionId, onSessionRunning, v5RunActive])
   const unavailableNotice = conversationUnavailable ? (
     <div role="alert" className="mx-4 mb-2 rounded-md border p-3 text-sm">
       <p>This conversation isn&apos;t available to you. It may be private to someone else, or it no longer exists. Your draft is still in the box below.</p>

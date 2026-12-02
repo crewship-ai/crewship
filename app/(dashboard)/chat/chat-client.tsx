@@ -255,7 +255,13 @@ function ChatClientBody() {
   // (?states=1) win: a value observed here overrides them only until the next
   // server read of the list, which clears every observation older than it.
   const [v5ThreadStates, setV5ThreadStates] = useState<Record<string, V5ThreadState | null>>({})
-  useEffect(() => { setV5ThreadStates({}) }, [workspaceId, tree.threadsByAgent])
+  // Whether the open chat's run is working, for its row's "Working…"; the
+  // same rule: the next server read of the list replaces it.
+  const [v5Running, setV5Running] = useState<Record<string, boolean>>({})
+  useEffect(() => { setV5ThreadStates({}); setV5Running({}) }, [workspaceId, tree.threadsByAgent])
+  const onSessionRunning = useCallback((id: string, running: boolean) => {
+    setV5Running((states) => (states[id] === running ? states : { ...states, [id]: running }))
+  }, [])
   const onSessionAttention = useCallback((id: string, attention: SessionAttention | null) => {
     setV5ThreadStates((states) => {
       const next: V5ThreadState | null = attention === null ? null : attention === SESSION_APPROVAL ? { kind: "approval" } : { kind: "asks" }
@@ -908,6 +914,7 @@ function ChatClientBody() {
           onMobilePanelChange={setMobilePanel}
           design={v5 ? "v5" : undefined}
           onSessionAttention={v5 ? onSessionAttention : undefined}
+          onSessionRunning={v5 ? onSessionRunning : undefined}
           // F0 recovery screens under v5: "Couldn't load this conversation" / "This conversation isn't available".
           recoveryStates={v5}
           onBackToChats={v5 ? () => {
@@ -1021,6 +1028,7 @@ function ChatClientBody() {
         onNewSession={(a) => openNewChat(a.slug)}
         // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
         threadStates={v5ThreadStates}
+        sessionRunning={v5Running}
         collapsed={!isMobile && leftCollapsed}
         onToggleCollapse={() => setLeftCollapsed((c) => !c)}
         layout={isPhone ? "phone" : "desktop"}

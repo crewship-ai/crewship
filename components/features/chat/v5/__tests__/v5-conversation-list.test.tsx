@@ -172,6 +172,16 @@ describe("V5ConversationList · server states (L3, ?states=1)", () => {
     expect(screen.getAllByTestId("session-subtitle").map((el) => el.textContent)).toEqual(["Today", "Working…"])
   })
 
+  it("the open chat's live run says Working… over a stale server read, and its end takes it away", () => {
+    const threads = { "a-atlas": [
+      t("s-run", "Overdue loans", "2026-12-02T17:50:00", { running: false }),
+      t("s-done", "Earlier", "2026-12-02T10:00:00", { running: true }),
+    ] }
+    renderList({ threadsByAgent: threads, sessionRunning: { "s-run": true, "s-done": false } })
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getAllByTestId("session-subtitle").map((el) => el.textContent)).toEqual(["Working…", "Today"])
+  })
+
   it("lets a host prop override the server", () => {
     renderList({ threadsByAgent: { "a-atlas": [t("s-x", "Thing", "2026-12-02T09:00:00", { running: false, pending_ask: true })] }, threadStates: { "s-x": { kind: "approval" } } })
     fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
