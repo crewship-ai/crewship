@@ -1,10 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const { send, apiFetch, toastError } = vi.hoisted(() => ({ send: vi.fn(), apiFetch: vi.fn(), toastError: vi.fn() }))
+const { send, apiFetch, toastError, socket } = vi.hoisted(() => ({ send: vi.fn(), apiFetch: vi.fn(), toastError: vi.fn(), socket: { message: (_value: unknown) => {} } }))
 vi.mock("@/hooks/use-websocket", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/hooks/use-websocket")>()
-  return { ...actual, useWebSocket: () => ({ status: "connected", send, disconnect: vi.fn(), reconnect: vi.fn() }) }
+  return { ...actual, useWebSocket: (options: { onMessage: (value: unknown) => void }) => { socket.message = options.onMessage; return { status: "connected", send, disconnect: vi.fn(), reconnect: vi.fn() } } }
 })
 vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch }))
 vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args), warning: vi.fn(), success: vi.fn() } }))
@@ -107,6 +107,47 @@ describe("chat v5 answer again and edit", () => {
     expect(onStreamReset).toHaveBeenCalled()
   })
 
+  it("answers again after a live error on the first click: the saved error's id, read from history", async () => {
+    const { result } = setup()
+    act(() => result.current.loadHistory([history[0]], { revision: 4 }))
+    act(() => socket.message({ type: "chat_event", channel: "session:chat-1", payload: { type: "error", content: "The model is unavailable." } }))
+    const errorTurn = result.current.turns.at(-1)!
+    expect(errorTurn.role).toBe("assistant")
+    expect(errorTurn.localId).toBe(true)
+    apiFetch.mockResolvedValueOnce(json(200, { messages: [{ id: "msg-q", role: "user", content: "what colour is the zeppelin", ts: "2026-12-01T10:00:00Z" }, { id: "msg-err", role: "system", content: "The model is unavailable.", ts: "2026-12-01T10:00:03Z", run_id: "run-1" }], revision: 5 }))
+    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-q", superseded_message_ids: ["msg-err"], revision: 6 }))
+    act(() => result.current.regenerateLastTurn())
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2))
+    expect(apiFetch.mock.calls[0][0]).toBe("/api/v1/chats/chat-1/messages?workspace_id=ws-1")
+    const [url, init] = apiFetch.mock.calls[1]
+    expect(url).toBe("/api/v1/agents/agent-1/chats/chat-1/answer-again?workspace_id=ws-1")
+    expect(JSON.parse(init.body)).toEqual({ turn_id: "msg-err", expected_revision: 5 })
+    expect(toastError).not.toHaveBeenCalled()
+    expect(result.current.isStreaming).toBe(true)
+  })
+
+  it("names an error turn by the id the server reported, with no history read", async () => {
+    const { result } = setup()
+    act(() => result.current.loadHistory([history[0]], { revision: 4 }))
+    act(() => socket.message({ type: "chat_event", channel: "session:chat-1", payload: { type: "error", content: "Failed.", metadata: { message_id: "msg-err" } } }))
+    expect(result.current.turns.at(-1)).toMatchObject({ id: "msg-err", localId: undefined })
+    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-q", superseded_message_ids: ["msg-err"], revision: 6 }))
+    act(() => result.current.regenerateLastTurn())
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ turn_id: "msg-err", expected_revision: 4 })
+  })
+
+  it("falls back to the run id when the history can't be read", async () => {
+    const { result } = setup()
+    act(() => result.current.loadHistory([history[0]], { revision: 4 }))
+    act(() => socket.message({ type: "chat_event", channel: "session:chat-1", payload: { type: "error", content: "Failed." } }))
+    apiFetch.mockResolvedValueOnce(json(500, { error: "down" }))
+    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-q", superseded_message_ids: [], revision: 6 }))
+    act(() => result.current.regenerateLastTurn())
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(apiFetch.mock.calls[1][1].body)).toEqual({ turn_id: "msg-q", expected_revision: 4 })
+  })
+
   it("edits only the last message", () => {
     const { result } = setup()
     act(() => result.current.loadHistory([...history, { id: "msg-q3", role: "user", content: "and now?", timestamp: new Date("2026-12-01T10:01:00Z") }]))
@@ -119,7 +160,7 @@ describe("chat v5 answer again and edit", () => {
 describe("chat v5 context report", () => {
   it("takes the history context and drops it when a later history has none", () => {
     const { result } = setup()
-    const context = { history_messages: 18, summarized_messages: 40, dropped_messages: 0, summarized: true, summary_available: true, history_tokens: 4100, history_budget_tokens: 18000, prompt_tokens: 9200, window_tokens: 200000, model: "m" }
+    const context = { history_messages: 18, summarized_messages: 40, dropped_messages: 0, summarized: true, summary_available: true, history_tokens: 4100, history_budget_tokens: 18000, prompt_tokens: 9200, window_tokens: 200000, model: "m", measured_tokens: 0, measured_scope: "" as const }
     act(() => result.current.loadHistory(history, { revision: 9, context }))
     expect(result.current.contextReport).toEqual(context)
     act(() => result.current.loadHistory(history, { revision: 10, context: null }))

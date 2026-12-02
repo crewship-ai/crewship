@@ -135,6 +135,49 @@ describe("Stop after a reload into a running turn", () => {
     expect(frames.some(frame => frame.type === "cancel_message" && JSON.parse(frame.payload).session_id === "s")).toBe(true)
   })
 
+  it("Stop on a run this page is not streaming never locks the composer: cancelled=false restores it and re-reads the run state", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", revision: 1, partialSaved: false } }))
+    socket.send.mockClear()
+    act(() => f.result.current.stopGeneration())
+    expect(f.result.current.isStreaming).toBe(false)
+    expect(f.result.current.stopping).toBe(true)
+    const cancel = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "cancel_message")!
+    act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled: false } }))
+    expect(f.result.current.isStreaming).toBe(false)
+    expect(f.result.current.stopping).toBe(false)
+    const resume = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "resume")
+    expect(resume && JSON.parse(resume.payload).session_id).toBe("s")
+  })
+
+  it("Stop that times out with no done leaves the composer as it was and re-reads the run state", () => {
+    vi.useFakeTimers()
+    try {
+      const f = setup()
+      act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", revision: 1, partialSaved: false } }))
+      socket.send.mockClear()
+      act(() => f.result.current.stopGeneration())
+      act(() => { vi.advanceTimersByTime(95_000) })
+      expect(f.result.current.isStreaming).toBe(false)
+      expect(f.result.current.stopping).toBe(false)
+      expect(socket.send.mock.calls.some(([frame]) => (frame as { type: string }).type === "resume")).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("Stop during the page's own stream keeps it streaming until the server answers", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1 }))
+    act(() => { f.result.current.sendMessage("Hello") })
+    expect(f.result.current.isStreaming).toBe(true)
+    socket.send.mockClear()
+    act(() => f.result.current.stopGeneration())
+    const cancel = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "cancel_message")!
+    act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled: false } }))
+    expect(f.result.current.isStreaming).toBe(true)
+  })
+
   it("does nothing when no run is going", () => {
     const f = setup()
     act(() => f.result.current.loadHistory([question, answer], { revision: 1, runState: { status: "completed", revision: 1, partialSaved: false } }))

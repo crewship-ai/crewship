@@ -6,7 +6,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "@/lib/toast"
 import { useWebSocket, type WSReason, type WSStatus, type WSMessage, type WSTicket } from "@/hooks/use-websocket"
 import { checkChatMessageSize } from "@/components/features/chat/hooks/use-message-submit"
-import { requireApiPathSegment } from "@/lib/api-path-segment"
+import { encodeApiPathSegment, requireApiPathSegment } from "@/lib/api-path-segment"
+import { loadChatHistory } from "@/hooks/use-chat-history"
 import { apiFetch, AUTH_EVENT, tryRefresh } from "@/lib/api-fetch"
 import { projectInputVersionIds } from "@/components/features/chat/files/project-input-metadata"
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
@@ -79,6 +80,15 @@ function foldControls(parts: TurnPart[], controls: PendingControls | undefined, 
   return merged
 }
 
+/** The chat's last saved message and the revision it was read at, or null when the history can't be read. */
+async function savedTail(sessionId: string, workspaceId: string | undefined | null): Promise<{ id: string; revision?: number } | null> {
+  const sessionSegment = encodeApiPathSegment(sessionId)
+  if (!workspaceId || !sessionSegment) return null
+  const read = await loadChatHistory({ sessionSegment, workspaceId, sourceWasConfirmed: () => true, isCancelled: () => false, attempts: 1 })
+  const last = read?.kind === "ok" ? read.messages.at(-1) : undefined
+  return last ? { id: last.id, revision: read?.kind === "ok" ? read.revision : undefined } : null
+}
+
 /** A complete turn in the conversation (user message or multi-part assistant response). */
 export interface ChatTurn {
   /** Original persisted user message identity, never an optimistic turn ID. */
@@ -89,6 +99,8 @@ export interface ChatTurn {
   /** A missing canonical event or truncated replay has not been recovered. */
   streamIncomplete?: boolean
   runId?: string
+  /** The id was made on this page: the server did not report the saved message's id. */
+  localId?: boolean
   id: string
   role: "user" | "assistant" | "system"
   parts: TurnPart[]
@@ -520,6 +532,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     done?: { metadata?: Record<string, unknown> }
     historyEnded: boolean
     timer: ReturnType<typeof setTimeout>
+    /** Whether this page was streaming when Stop was pressed. */
+    wasStreaming: boolean
   } | null>(null)
   const clearStopRequest = useCallback(() => {
     const pending = stopRequestRef.current
@@ -1231,9 +1245,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       const last = cleaned[cleaned.length - 1]
       if (last?.role === "assistant" && last.isStreaming) {
         const finalParts = stripStatusParts(last.parts)
-        const persistedMessageId = typeof metadata?.message_id === "string" && metadata.message_id.trim()
-          ? metadata.message_id
-          : last.id
+        const reportedId = typeof metadata?.message_id === "string" && metadata.message_id.trim() ? metadata.message_id : undefined
+        const persistedMessageId = reportedId ?? last.id
         // Merge by id (O3): history loaded during the run may already hold the
         // persisted reply. The live copy of the same message is then dropped.
         if (cleaned.some((turn, index) => index < cleaned.length - 1 && turn.id === persistedMessageId)) {
@@ -1244,6 +1257,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           id: persistedMessageId,
           parts: finalParts,
           isStreaming: false,
+          localId: reportedId ? undefined : true,
         }
         // `done` is the durable boundary for metadata that describes the
         // completed assistant turn. Trace correlation was the first reader,
@@ -1284,6 +1298,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
             role: "assistant",
             parts: [{ id: uuid(), type: "error" as TurnPartType, content: NO_OUTPUT_ERROR, timestamp: new Date() }],
             isStreaming: false,
+            localId: true,
             timestamp: new Date(),
           },
         ]
@@ -1342,8 +1357,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     setIsStreaming(false)
   }, [])
 
-  const handleErrorEvent = useCallback((content: string) => {
+  const handleErrorEvent = useCallback((content: string, metadata?: Record<string, unknown>) => {
     replyHasTextRef.current = false
+    // The saved error's id when the server reports it; otherwise the turn keeps a page-made id.
+    const savedId = typeof metadata?.message_id === "string" && metadata.message_id.trim() ? metadata.message_id : undefined
+    const identity = savedId ? { id: savedId, localId: undefined } : { localId: true }
     setTurns((prev) => {
       const last = prev[prev.length - 1]
       const errorPart: TurnPart = {
@@ -1359,7 +1377,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         const finalizedParts = stripStatusParts(last.parts)
         return [
           ...prev.slice(0, -1),
-          { ...last, parts: [...finalizedParts, errorPart], isStreaming: false },
+          { ...last, ...identity, parts: [...finalizedParts, errorPart], isStreaming: false },
         ]
       }
       // No open assistant turn (e.g. a zero-output run that streamed nothing
@@ -1370,6 +1388,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         ...prev,
         {
           id: uuid(),
+          ...identity,
           role: "assistant",
           parts: [errorPart],
           isStreaming: false,
@@ -1444,7 +1463,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           awaitingOwnEchoRef.current = false
           // The server saved the message and did not run it: its note and Send again.
           if (saved) { handleNotRunEvent(saved, content || NOT_RUN_FALLBACK, metadata); break }
-          handleErrorEvent(content)
+          handleErrorEvent(content, metadata)
           // A typed refusal tells the composer to give the typed message back; so does any error before the server
           // saved the message, with its words. An error during a run of a saved message leaves the composer alone.
           if (metadata?.code === ARTIFACT_CREW_NOT_ALLOWED) sendRefusedRef.current?.(ARTIFACT_CREW_NOT_ALLOWED)
@@ -1636,6 +1655,13 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     }
     if (pending?.done) handleDoneEvent(pending.done.metadata)
     else if (pending?.historyEnded) handleDoneEvent({ no_reply: true })
+    else if (pending && !pending.wasStreaming) {
+      // Stop reached a run this page was not streaming: the composer goes back to where it was.
+      isStreamingRef.current = false
+      setIsStreaming(false)
+    }
+    // The run may still be going: ask the server where it stands (its run_state answers every resume).
+    sendRef.current?.({ type: "resume", payload: JSON.stringify({ session_id: sessionIdRef.current, last_seq: lastSeqRef.current }) })
     setTurns(previous => previous.map(turn => turn.cancelRequested ? { ...turn, cancelRequested: false } : turn))
     toast.warning("The server could not confirm that the agent stopped. The run may still be active.")
   }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent])
@@ -2203,11 +2229,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     const timer = setTimeout(() => {
       if (sessionIdRef.current === sessionId && isCurrentAuthority()) settleStopRequest(id, false)
     }, 95_000)
-    stopRequestRef.current = { id, historyEnded: false, timer }
+    // Stop never makes the page stream: a run the server reports (after a
+    // reload, or another member's run) keeps the composer where it was.
+    stopRequestRef.current = { id, historyEnded: false, timer, wasStreaming: isStreamingRef.current }
     stopPendingRef.current = true
     setStopPending(true)
-    isStreamingRef.current = true
-    setIsStreaming(true)
     setTurns(previous => previous.map(turn => turn.isStreaming ? { ...turn, cancelRequested: true } : turn))
   }, [send, sessionId, workspaceId, isCurrentAuthority, finishStoppedLegacyTurn, settleStopRequest, patchRunStatus, getExecutionProfile, executionProfile])
 
@@ -2274,8 +2300,18 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       // on screen until the server accepts (202); a refusal changes nothing.
       const userTurn = turns[lastUserIdx]
       const answer = turns.slice(lastUserIdx + 1).reverse().find((t) => t.role !== "user" && !t.isStreaming)
-      const turnId = answer ? answer.id : (userTurn.originalMessageId ?? userTurn.id)
-      runServerRerun(answerAgain({ agentId, chatId: sessionId, workspaceId }, turnId, viewRevision(turns), { idempotencyKey: newIdempotencyKey() }), () => undefined)
+      const target = { agentId, chatId: sessionId, workspaceId }
+      const idempotencyKey = newIdempotencyKey()
+      const revision = viewRevision(turns)
+      if (!answer?.localId) {
+        const turnId = answer ? (answer.originalMessageId ?? answer.id) : (userTurn.originalMessageId ?? userTurn.id)
+        runServerRerun(answerAgain(target, turnId, revision, { idempotencyKey }), () => undefined)
+        return
+      }
+      // A live error (or a reply the server gave no id for) has only this
+      // page's id: name the turn the server saved, read from its history.
+      const fallback = answer.runId ?? userTurn.originalMessageId ?? userTurn.id
+      runServerRerun(savedTail(sessionId, workspaceId).then((tail) => answerAgain(target, tail?.id ?? fallback, tail ? tail.revision : revision, { idempotencyKey })), () => undefined)
       return
     }
 
@@ -2508,10 +2544,10 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     if (!live && canonicalActiveRef.current) clearStopRequest()
     const pendingStop = stopRequestRef.current
     if (!live && pendingStop) pendingStop.historyEnded = true
-    isStreamingRef.current = live || pendingStop !== null
+    isStreamingRef.current = live || (pendingStop?.wasStreaming ?? false)
     legacyActivityRef.current = false
     setIsStreaming(isStreamingRef.current)
-    if (!isStreamingRef.current) { stopPendingRef.current = false; setStopPending(false) }
+    if (!isStreamingRef.current && !pendingStop) { stopPendingRef.current = false; setStopPending(false) }
     textBufferRef.current = ""
     thinkingBufferRef.current = ""
     // History is now the base. Release any in-flight run events that arrived via
@@ -2600,7 +2636,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     queue: queue.surface,
     stopGeneration,
     /** Stop was requested and the server has not confirmed a terminal state yet. */
-    stopping: isStreaming && stopPending,
+    stopping: stopPending && (isStreaming || runState?.status === "running" || turns.some(turn => turn.isStreaming)),
     regenerateLastTurn,
     resendNotRun,
     editAndResend,

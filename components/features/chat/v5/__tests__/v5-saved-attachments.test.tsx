@@ -34,7 +34,7 @@ afterEach(() => vi.restoreAllMocks())
 
 describe("V15 PDF first-page thumbnails", () => {
   const PDF = "attachments/c1/att_3/Board pack.pdf"
-  const pdfTurn = () => ({ id: "u2", role: "user", timestamp: at,
+  const pdfTurn = () => ({ id: "u2", role: "user", timestamp: at, isStreaming: false,
     parts: [{ id: "p", type: "text", content: composeMessageWithAttachments("Read this", [{ name: "Board pack.pdf", status: "ready", path: PDF }]), timestamp: at } as TurnPart],
     metadata: { attachments: [{ id: "att_3", filename: "Board pack.pdf", content_type: "application/pdf", size_bytes: 2_400_000, path: PDF, preview_url: "/api/v1/agents/a1/chats/c1/attachments/att_3" }] } } as ChatTurn)
 
