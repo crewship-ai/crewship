@@ -13,7 +13,7 @@ vi.mock("@/stores/feedback-store", () => {
 })
 
 import { V5Sail } from "../thread/v5-sail"
-import { V5Working } from "../thread/v5-working"
+import { V5Working, useWorkingSince } from "../thread/v5-working"
 import { V5Activity } from "../thread/v5-activity"
 import { ANSWER_AGAIN_TOOLTIP, V5TurnActions } from "../thread/v5-turn-actions"
 import { RESTRICTED_ATTACHMENT_NOTE, V5Attachments, attachmentType, formatBytes } from "../thread/v5-attachments"
@@ -73,6 +73,38 @@ describe("V4 working mark", () => {
     rerender(<V5Working label="Working on it…" startedAt={new Date(at.getTime() + 8_000)} />)
     act(() => { vi.advanceTimersByTime(1_000) })
     expect(screen.getByText("10 s")).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it("keeps counting when the line remounts every event and moves from the pending mark into the reply's turn", () => {
+    vi.useFakeTimers({ now: at.getTime() })
+    state.reduced = true
+    // The server's time is ahead, so only the thread's clock can count.
+    const ahead = new Date(at.getTime() + 30_000)
+    function Thread({ active, mount, inTurn }: { active: boolean; mount: number; inTurn: boolean }) {
+      const since = useWorkingSince("chat-1", active)
+      if (!active) return null
+      return inTurn
+        ? <section key={`turn-${mount}`}><V5Working label="Working on it…" startedAt={ahead} seenAt={since} /></section>
+        : <div key={`pending-${mount}`}><V5Working label="Working on it…" startedAt={ahead} seenAt={since} /></div>
+    }
+    const { rerender } = render(<Thread active mount={0} inTurn={false} />)
+    for (let i = 1; i <= 7; i++) {
+      act(() => { vi.advanceTimersByTime(1_000) })
+      rerender(<Thread active mount={i} inTurn={i > 3} />)
+    }
+    expect(screen.getByText("7 s")).toBeInTheDocument()
+    // A history read clears the stream for a moment: the same run.
+    rerender(<Thread active={false} mount={8} inTurn />)
+    rerender(<Thread active mount={9} inTurn />)
+    act(() => { vi.advanceTimersByTime(1_000) })
+    expect(screen.getByText("8 s")).toBeInTheDocument()
+    // Idle for longer, then working again: a new run counts from its start.
+    rerender(<Thread active={false} mount={10} inTurn />)
+    act(() => { vi.advanceTimersByTime(5_000) })
+    rerender(<Thread active mount={11} inTurn={false} />)
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(screen.getByText("2 s")).toBeInTheDocument()
     vi.useRealTimers()
   })
 
@@ -142,13 +174,13 @@ describe("V15 attachments", () => {
     render(<V5Attachments files={files} executionProfile="trusted" onOpenAttachment={onOpen} />)
     expect(screen.getByText("XLSX · 48 KB")).toBeInTheDocument()
     expect(screen.getByRole("img", { name: "p.png" })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Open Loan book.xlsx" }))
+    fireEvent.click(screen.getByRole("button", { name: /^Open Loan book\.xlsx · XLSX/ }))
     expect(onOpen).toHaveBeenCalledWith("attachments/Loan book.xlsx")
   })
 
   it("a restricted chat explains why a file does not open", () => {
     render(<V5Attachments files={files} executionProfile="restricted" />)
-    fireEvent.click(screen.getByRole("button", { name: /Loan book.xlsx · can’t open here/ }))
+    fireEvent.click(screen.getByRole("button", { name: /^Loan book\.xlsx · XLSX · 48 KB · can’t open here$/ }))
     expect(screen.getByText(RESTRICTED_ATTACHMENT_NOTE)).toBeInTheDocument()
   })
 
@@ -156,6 +188,35 @@ describe("V15 attachments", () => {
     expect(attachmentType("a.tar.gz")).toBe("GZ")
     expect(attachmentType("README")).toBe("File")
     expect(formatBytes(2_400_000)).toBe("2.4 MB")
+    expect(formatBytes(179)).toBe("179 B")
+    expect(formatBytes(0)).toBe("0 B")
+    expect(formatBytes(1_234)).toBe("1 KB")
+  })
+
+  it("names a file by its name, type and size, never by its stored path", () => {
+    const stored = [{ path: "attachments/chat-9/att_7/blue-square.png", name: "blue-square.png", contentType: "image/png", size: 179 }]
+    render(<V5Attachments files={stored} executionProfile="trusted" onOpenAttachment={() => {}} />)
+    const item = screen.getByRole("listitem")
+    expect(item).toHaveAttribute("aria-label", "blue-square.png · PNG · 179 B")
+    expect(item).toHaveAttribute("title", "blue-square.png")
+    expect(screen.getByRole("button", { name: "Open blue-square.png · PNG · 179 B" })).toBeInTheDocument()
+    expect(document.body.innerHTML).not.toContain("att_7")
+  })
+
+  it("keeps a long name on one line, cut in the middle with its extension, and the type chip whole", () => {
+    const long = "quarterly-loan-book-reconciliation-final-v2.xlsx"
+    render(<V5Attachments files={[{ path: "attachments/x/" + long, name: long, size: 48_000 }]} executionProfile="pending" />)
+    const name = screen.getByTestId("v5-attachment-name")
+    expect(name).toHaveAttribute("title", long)
+    expect(name).toHaveClass("whitespace-nowrap")
+    const [stem, ext] = Array.from(name.querySelectorAll("[aria-hidden]"))
+    expect(stem).toHaveTextContent("quarterly-loan-book-reconciliation-final-v2")
+    expect(stem).toHaveClass("truncate")
+    expect(ext).toHaveTextContent(".xlsx")
+    expect(ext).toHaveClass("shrink-0")
+    expect(screen.getByText(long)).toHaveClass("sr-only")
+    expect(screen.getByTestId("v5-attachment-meta")).toHaveClass("whitespace-nowrap")
+    expect(screen.getByTestId("v5-attachment-tile")).toHaveClass("w-max", "max-w-60")
   })
 })
 

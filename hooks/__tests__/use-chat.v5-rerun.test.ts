@@ -82,6 +82,16 @@ describe("chat v5 answer again and edit", () => {
     expect(edited.metadata?.edit_of).toBe("msg-q")
   })
 
+  it("keeps the message's files on the edited message", async () => {
+    const { result } = setup()
+    const files = [{ id: "att_1", filename: "blue-square.png", content_type: "image/png", size_bytes: 179, path: "attachments/chat-1/att_1/blue-square.png", preview_url: "/api/v1/agents/agent-1/chats/chat-1/attachments/att_1" }]
+    act(() => result.current.loadHistory([{ ...history[0], metadata: { attachments: files } }, history[1]], { revision: 3 }))
+    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "edit_last", run_id: "run-3", trigger_message_id: "msg-q2", superseded_message_ids: ["msg-q", "msg-a"], revision: 4 }))
+    act(() => result.current.editAndResend("msg-q", "what colour is the blimp"))
+    await waitFor(() => expect(result.current.turns.map(t => t.id)).toEqual(["msg-q2"]))
+    expect(result.current.turns[0].metadata).toEqual({ attachments: files, edit_of: "msg-q" })
+  })
+
   it("acts on the history revision after a reload", async () => {
     const { result } = setup()
     act(() => result.current.loadHistory(history, { revision: 7 }))

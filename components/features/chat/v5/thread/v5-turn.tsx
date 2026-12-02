@@ -1,5 +1,7 @@
 "use client"
 
+import { V5_REMARK_PLUGINS } from "./v5-line-breaks"
+import { withWorkspace } from "@/lib/admin-api"
 import React, { memo, useMemo, useState } from "react"
 import { ErrorBoundary } from "react-error-boundary"
 import { AlertCircle, ClipboardList, FileText, RefreshCw } from "lucide-react"
@@ -51,7 +53,7 @@ export function V5Prose({ content, streaming }: { content: string; streaming: bo
   const text = useSmoothText(content, streaming)
   return (
     <div className={cn(V5_PROSE, "min-w-0 break-words [&_table]:text-body [&_pre]:text-label", V5_TABLES)} data-testid="v5-prose">
-      <MessageResponse tableMaxHeight={V5_TABLE_MAX_HEIGHT}>{streaming ? text + " " : text}</MessageResponse>
+      <MessageResponse tableMaxHeight={V5_TABLE_MAX_HEIGHT} remarkPlugins={V5_REMARK_PLUGINS}>{streaming ? text + " " : text}</MessageResponse>
     </div>
   )
 }
@@ -78,6 +80,8 @@ export interface V5TurnProps {
   runView?: RunStateView
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
+  /** When the thread saw the current run start (the working line's clock). */
+  workingSince?: number
   onOpenAttachment?: (path: string) => void
   /** Opens a file the agent produced (ChatPanel's openFilePreview: Artifacts in the panel, or a note when restricted). */
   onFileClick?: (path: string) => void
@@ -141,7 +145,7 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
         </span>
       )}
       <V5Attachments
-        files={savedAttachments(files, parseMessageAttachments(turn.metadata)).map((f) => ({ ...f, ...attachmentDetails?.(f.path) }))}
+        files={savedAttachments(files, parseMessageAttachments(turn.metadata), workspaceId).map((f) => ({ ...f, ...attachmentDetails?.(f.path) }))}
         executionProfile={executionProfile}
         onOpenAttachment={onOpenAttachment}
       />
@@ -167,12 +171,13 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
  * shows the same tiles as the send did. A recorded file the block does not
  * name (the text was edited) still shows.
  */
-function savedAttachments(files: { path: string; name: string }[], saved: MessageAttachment[]): V5Attachment[] {
+function savedAttachments(files: { path: string; name: string }[], saved: MessageAttachment[], workspaceId?: string): V5Attachment[] {
   const byPath = new Map(saved.map((a) => [a.path, a]))
   const tile = (a: MessageAttachment): Partial<V5Attachment> => ({
     ...(a.size_bytes > 0 ? { size: a.size_bytes } : {}),
     ...(a.content_type ? { contentType: a.content_type } : {}),
-    previewSrc: a.preview_url,
+    // The preview route reads the workspace from the query, like every chat route.
+    previewSrc: workspaceId ? withWorkspace(a.preview_url, workspaceId) : a.preview_url,
   })
   const named = files.map((f) => {
     const a = byPath.get(f.path)
@@ -291,7 +296,7 @@ function AssistantTurn(props: V5TurnProps) {
         </button>
       )}
       {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
-      {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} />}
+      {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} seenAt={props.workingSince} />}
       {stopped && <V5StoppedLabel />}
       {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} />}
       {finished && !interrupted && (

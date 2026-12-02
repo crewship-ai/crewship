@@ -2412,7 +2412,9 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           toast.error("Only your last message can be edited. Send your change as a new message.")
           return
         }
-        const { metadata: _replaced, ...prior } = turns[turnIdx]
+        const { metadata: replacedMetadata, ...prior } = turns[turnIdx]
+        // The files stay with the edited message (the server keeps them): their size and type show without a reload.
+        const keptFiles = replacedMetadata?.attachments !== undefined ? { attachments: replacedMetadata.attachments } : {}
         runServerRerun(
           editLastMessage({ agentId, chatId: sessionId, workspaceId }, prior.originalMessageId ?? prior.id, trimmed, viewRevision(turns), { idempotencyKey: newIdempotencyKey() }),
           (accepted) => ({
@@ -2420,7 +2422,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
             id: accepted.trigger_message_id,
             originalMessageId: accepted.trigger_message_id,
             parts: [{ id: uuid(), type: "text", content: trimmed, timestamp: new Date() }],
-            metadata: { edit_of: prior.originalMessageId ?? prior.id },
+            metadata: { ...keptFiles, edit_of: prior.originalMessageId ?? prior.id },
           }),
           turnId,
         )

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Shimmer } from "@/components/ai-elements/shimmer"
 import { useReducedMotionConfig } from "motion/react"
 import { V5Sail } from "./v5-sail"
@@ -32,6 +32,35 @@ function useFirstSeen(): number {
   return at
 }
 
+/** A pause shorter than this (a history read that briefly clears the stream) is the same run. */
+const WORKING_GAP_MS = 1500
+
+/**
+ * When this page saw the chat start working, kept by the thread rather than by
+ * the working line. The line is a different element before the reply has a
+ * turn (the pending mark) and inside the reply's turn, and the reply's turn is
+ * re-keyed when a history read swaps its live id for the saved one; each of
+ * those mounts a new line. A clock kept by the line restarted at every such
+ * mount and, with the server's time ahead of the browser's, read "1 s" for the
+ * whole run. Kept here, the count survives them; it restarts only for a new
+ * run (`scope` changes, or the chat was idle for longer than a blip).
+ */
+export function useWorkingSince(scope: string, active: boolean): number | undefined {
+  const clock = useRef<{ scope: string; since: number; idleSince: number | null } | null>(null)
+  const now = Date.now()
+  const known = clock.current
+  if (!active) {
+    if (known && known.idleSince === null) known.idleSince = now
+    return undefined
+  }
+  if (!known || known.scope !== scope || (known.idleSince !== null && now - known.idleSince > WORKING_GAP_MS)) {
+    clock.current = { scope, since: now, idleSince: null }
+  } else {
+    known.idleSince = null
+  }
+  return clock.current!.since
+}
+
 export interface V5WorkingProps {
   /** One sentence from the run's activity: "Working on it…", "Reading Loan book.xlsx…". */
   label: string
@@ -41,6 +70,8 @@ export interface V5WorkingProps {
   tokens?: number
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
+  /** When the thread saw this run start (useWorkingSince); survives the line remounting. */
+  seenAt?: number
 }
 
 /**
@@ -50,7 +81,7 @@ export interface V5WorkingProps {
  * The line is not a live region: it ticks every second and would be read out
  * every second. The thread's announcer says "working" and "finished" once.
  */
-export function V5Working({ label, startedAt, tokens, stopping = false }: V5WorkingProps) {
+export function V5Working({ label, startedAt, tokens, stopping = false, seenAt }: V5WorkingProps) {
   const now = useNow(!stopping && !!startedAt)
   const firstSeen = useFirstSeen()
   const reduced = useReducedMotionConfig() ?? false
@@ -62,7 +93,7 @@ export function V5Working({ label, startedAt, tokens, stopping = false }: V5Work
       </div>
     )
   }
-  const meta = startedAt ? liveMeta(Math.max(0, now - Math.min(startedAt.getTime(), firstSeen)), tokens) : ""
+  const meta = startedAt ? liveMeta(Math.max(0, now - Math.min(startedAt.getTime(), seenAt ?? firstSeen)), tokens) : ""
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 text-label text-muted-foreground" data-testid="v5-working">
       <V5Sail running />

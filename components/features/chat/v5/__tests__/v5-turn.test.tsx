@@ -26,7 +26,7 @@ describe("V5Turn", () => {
     render(<V5Turn {...base} turn={t({ role: "user", parts: [part({ id: "u", type: "text", content })] })} onOpenAttachment={onOpen} />)
     expect(screen.getByTestId("v5-user-bubble")).toHaveTextContent(/^Check this$/)
     expect(screen.getByTestId("v5-user-bubble").className).toContain("rounded-[var(--bubble-radius)]")
-    fireEvent.click(screen.getByRole("button", { name: "Open Loan book.xlsx" }))
+    fireEvent.click(screen.getByRole("button", { name: /^Open Loan book\.xlsx · XLSX/ }))
     expect(onOpen).toHaveBeenCalledWith("attachments/Loan book.xlsx")
   })
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import { FileSpreadsheet, FileText, Image as ImageIcon, Lock } from "lucide-react"
 import { isSheetFileName } from "../../artifact-context/sheet/sheet-icon"
@@ -86,7 +86,41 @@ export function attachmentType(name: string, contentType?: string): string {
 
 export function formatBytes(n: number): string {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`
-  return `${Math.max(1, Math.round(n / 1e3))} KB`
+  if (n < 1e3) return `${Math.max(0, Math.round(n))} B`
+  return `${Math.round(n / 1e3)} KB`
+}
+
+/**
+ * A file name on one line: a long name is cut in the middle and keeps its
+ * extension ("quarterly-rep….xlsx"). The full name is the title and what a
+ * screen reader hears.
+ */
+export function FileName({ name, className }: { name: string; className?: string }) {
+  const dot = name.lastIndexOf(".")
+  const ext = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : ""
+  const stem = ext ? name.slice(0, dot) : name
+  return (
+    <span title={name} data-testid="v5-attachment-name" className={cn("flex min-w-0 max-w-full whitespace-nowrap text-label font-medium text-foreground", className)}>
+      <span aria-hidden="true" className="min-w-0 truncate">{stem}</span>
+      {ext && <span aria-hidden="true" className="shrink-0">{ext}</span>}
+      <span className="sr-only">{name}</span>
+    </span>
+  )
+}
+
+/** Type and size: one chip that never wraps. */
+function MetaChip({ icon, meta }: { icon: ReactNode; meta: string }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-micro text-muted-foreground">
+      {icon}
+      <span data-testid="v5-attachment-meta" className="whitespace-nowrap rounded border px-1 font-medium">{meta}</span>
+    </span>
+  )
+}
+
+/** Type and size, as the tile's chip says them: "PNG · 179 B". */
+export function fileMeta(file: Pick<V5Attachment, "name" | "contentType" | "size">): string {
+  return [attachmentType(file.name, file.contentType), file.size !== undefined ? formatBytes(file.size) : ""].filter(Boolean).join(" · ")
 }
 
 /** One file's tile: a preview when there is one, else name, type and size. */
@@ -98,29 +132,22 @@ function Tile({ file }: { file: V5Attachment }) {
   const pdfThumb = useAttachmentPreview(pdf && near ? file.previewSrc : undefined, "pdf")
   const preview = file.previewUrl ?? fetched
   const image = IMAGE.test(file.name) || !!file.contentType?.startsWith("image/")
-  const type = attachmentType(file.name, file.contentType)
-  const meta = [type, file.size !== undefined ? formatBytes(file.size) : ""].filter(Boolean).join(" · ")
+  const meta = fileMeta(file)
   const Icon = image ? ImageIcon : isSheetFileName(file.name) ? FileSpreadsheet : FileText
   if (image && preview) return <span className="block overflow-hidden rounded-[var(--bubble-radius)] border"><img src={preview} alt={file.name} data-testid="v5-attachment-preview" className="block max-h-48 max-w-64 object-cover" /></span>
   if (pdfThumb) return (
-    <span className="flex w-30 flex-col overflow-hidden rounded-xl border bg-background text-left">
+    <span className="flex w-40 max-w-full flex-col overflow-hidden rounded-xl border bg-background text-left">
       <img src={pdfThumb} alt={`First page of ${file.name}`} data-testid="v5-attachment-pdf-thumb" className="block h-24 w-full border-b bg-white object-cover object-top" />
-      <span className="flex flex-col gap-1 p-2">
-        <span className="truncate text-label font-medium text-foreground">{file.name}</span>
-        <span className="inline-flex items-center gap-1.5 text-micro text-muted-foreground">
-          <FileText className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="rounded border px-1 font-medium">{meta}</span>
-        </span>
+      <span className="flex min-w-0 flex-col gap-1 p-2">
+        <FileName name={file.name} />
+        <MetaChip icon={<FileText className="size-3.5 shrink-0" aria-hidden="true" />} meta={meta} />
       </span>
     </span>
   )
   return (
-    <span ref={tileRef} className="flex h-28 w-30 flex-col justify-between gap-3 rounded-xl border bg-background p-3 text-left">
-      <span className="line-clamp-2 break-all text-label font-medium text-foreground">{file.name}</span>
-      <span className="inline-flex items-center gap-1.5 text-micro text-muted-foreground">
-        <Icon className={cn("size-3.5 shrink-0", isSheetFileName(file.name) && "text-sheet")} aria-hidden="true" />
-        <span className="rounded border px-1 font-medium">{meta}</span>
-      </span>
+    <span ref={tileRef} data-testid="v5-attachment-tile" className="flex h-28 w-max min-w-30 max-w-60 flex-col justify-between gap-3 rounded-xl border bg-background p-3 text-left">
+      <FileName name={file.name} />
+      <MetaChip icon={<Icon className={cn("size-3.5 shrink-0", isSheetFileName(file.name) && "text-sheet")} aria-hidden="true" />} meta={meta} />
     </span>
   )
 }
@@ -157,14 +184,15 @@ export function V5Attachments({ files, executionProfile, onOpenAttachment }: V5A
           const body = <Tile file={file} />
           const frame = "block rounded-xl"
           return (
-            <li key={file.path} title={file.path}>
+            // Named by the file, never by its stored path (an internal id).
+            <li key={file.path} title={file.name} aria-label={`${file.name} · ${fileMeta(file)}`} className="min-w-0 max-w-full">
               {opens ? (
-                <button type="button" onClick={() => onOpenAttachment(file.path)} aria-label={`Open ${file.name}`}
+                <button type="button" onClick={() => onOpenAttachment(file.path)} aria-label={`Open ${file.name} · ${fileMeta(file)}`}
                   className={cn(frame, "transition-colors [&:hover>span]:border-line-strong focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50")}>
                   {body}
                 </button>
               ) : restricted ? (
-                <button type="button" onClick={() => setExplained(true)} aria-label={`${file.name} · can’t open here`}
+                <button type="button" onClick={() => setExplained(true)} aria-label={`${file.name} · ${fileMeta(file)} · can’t open here`}
                   aria-describedby={explained ? `v5-att-note` : undefined}
                   className={cn(frame, "relative cursor-help focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50")}>
                   {body}

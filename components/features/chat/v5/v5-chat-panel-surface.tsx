@@ -26,7 +26,7 @@ import { V5RunAnnouncer } from "./thread/v5-run-announcer"
 import { V5Thread, V5_COLUMN, needsPendingMark } from "./thread/v5-thread"
 import { V5ThreadHeader } from "./thread/v5-thread-header"
 import { V5Turn } from "./thread/v5-turn"
-import { V5Working } from "./thread/v5-working"
+import { V5Working, useWorkingSince } from "./thread/v5-working"
 import { isStoppedTurn } from "./thread/v5-turn-model"
 import type { V5AgentCardAgent } from "./thread/v5-agent-card"
 import { V5TurnCards, type V5CardContext } from "./cards"
@@ -149,6 +149,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const attachmentHandler = executionProfile === "trusted" && (onOpenAttachment || panelAvailable) ? openAttachment : undefined
 
   const lastTurn = turns[turns.length - 1]
+  // One clock per run for every working line (pending mark, then the reply's turn).
+  const workingSince = useWorkingSince(sessionId, isStreaming || !!lastTurn?.isStreaming)
   // The working row before the reply has its own turn counts from the person's message.
   const pendingSince = turns.findLast((turn) => turn.role === "user")?.timestamp
   const stopped = !!lastTurn && lastTurn.role === "assistant" && (isStoppedTurn(lastTurn) || runView.kind === "stopped")
@@ -205,6 +207,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       cardsRunId={turn.role === "user" ? runOfTrigger(triggers[idx]) : undefined}
       turn={turn}
       isLast={idx === turns.length - 1}
+      workingSince={workingSince}
       agentId={agentId}
       agentName={name}
       chatId={sessionId}
@@ -250,7 +253,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       rowClassName={`${V5_COLUMN} pb-6`}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={pendingSince} stopping={stopping} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={pendingSince} stopping={stopping} seenAt={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -266,6 +269,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
       historyLoading={historyLoading}
+      workingSince={workingSince}
     />
   )
 

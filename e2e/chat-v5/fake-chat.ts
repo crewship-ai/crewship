@@ -291,6 +291,8 @@ export class FakeChat {
     }
     const attachment = path.startsWith(`${agentChat}/attachments/`) ? this.attachments.find(a => path === `${agentChat}/attachments/${a.id}`) : undefined
     if (attachment && method === "GET") {
+      // Like the server: the route needs the workspace (query or header).
+      if (!url.searchParams.get("workspace_id") && !request.headers()["x-workspace-id"]) return json(400, { error: "workspace_id is required" })
       this.previewReads.push(attachment.id)
       // A 1×1 PNG for images, a one-page PDF for PDFs (the page draws its first page).
       const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")

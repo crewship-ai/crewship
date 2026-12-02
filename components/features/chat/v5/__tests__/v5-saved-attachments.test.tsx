@@ -55,7 +55,7 @@ describe("V15 PDF first-page thumbnails", () => {
     expect(thumb).toHaveAttribute("alt", "First page of Board pack.pdf")
     expect(thumb).toHaveAttribute("src", "blob:preview-1")
     expect(screen.getByText("PDF · 2.4 MB")).toBeInTheDocument()
-    expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/c1/attachments/att_3")
+    expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/c1/attachments/att_3?workspace_id=w1")
     expect(pdfThumb.render.mock.calls[0][1]).toBe(120)
   })
 
@@ -89,7 +89,7 @@ describe("V15 attachments on a reloaded message", () => {
     expect(preview).toHaveAttribute("alt", "screen.png")
     // Only the image is read, through apiFetch (session headers), never as a raw URL in <img>.
     expect(api.fetch).toHaveBeenCalledTimes(1)
-    expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/c1/attachments/att_1")
+    expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/c1/attachments/att_1?workspace_id=w1")
     expect(document.querySelector('img[src^="/api/"]')).toBeNull()
   })
 
