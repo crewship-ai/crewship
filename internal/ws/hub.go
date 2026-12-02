@@ -40,6 +40,9 @@ type ChatMessageOption struct {
 	// OriginalTriggerMessageID) was already saved and acknowledged before the
 	// crew's image build started; the resumed run must not save it again.
 	UserMessagePersisted bool `json:"-"`
+	// Rerun marks an "Answer again" or edit-last run started over HTTP
+	// (chat_rerun.go). Server-owned.
+	Rerun *RerunRequest `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int
