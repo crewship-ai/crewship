@@ -35,11 +35,21 @@ import { isGridCraftWriteToolName, isSheetApplyToolName } from "../../artifact-c
 /** The thread's prose: 15 px Inter on ~21 px lines (predani.md), on the page ground. */
 export const V5_PROSE = "text-[length:var(--thread-text)] leading-[var(--thread-leading)] text-foreground"
 
-function V5Prose({ content, streaming }: { content: string; streaming: boolean }) {
+/**
+ * Tables (V16): a table keeps its own horizontal scroll inside the reading
+ * column instead of squeezing its columns (it is as wide as its content, at
+ * least the column), cells wrap only past 28 rem, and the table may grow to
+ * 60 % of the screen before it scrolls down. Copy (Markdown, CSV, TSV),
+ * download and full screen are Streamdown's table controls.
+ */
+export const V5_TABLES = "[&_[data-streamdown=table]]:w-max [&_[data-streamdown=table]]:min-w-full [&_[data-streamdown=table-cell]]:max-w-[28rem] [&_[data-streamdown=table-header-cell]]:whitespace-nowrap [&_[data-streamdown=table-cell]]:[overflow-wrap:normal]"
+const V5_TABLE_MAX_HEIGHT = "min(60vh, 32rem)"
+
+export function V5Prose({ content, streaming }: { content: string; streaming: boolean }) {
   const text = useSmoothText(content, streaming)
   return (
-    <div className={cn(V5_PROSE, "min-w-0 break-words [&_table]:text-body [&_pre]:text-label")}>
-      <MessageResponse>{streaming ? text + " " : text}</MessageResponse>
+    <div className={cn(V5_PROSE, "min-w-0 break-words [&_table]:text-body [&_pre]:text-label", V5_TABLES)} data-testid="v5-prose">
+      <MessageResponse tableMaxHeight={V5_TABLE_MAX_HEIGHT}>{streaming ? text + " " : text}</MessageResponse>
     </div>
   )
 }
