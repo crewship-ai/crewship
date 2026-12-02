@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest"
 
 import {
   formatModelRetry,
+  parseMessageAttachments,
   parseMessageQueued,
   parseModelRetry,
   parseQueueActionResult,
   parseQueueState,
+  privateChannelBody,
   queuedSendFrame,
   queueRemoveFrame,
   waitsForCredential,
@@ -79,5 +81,25 @@ describe("queue frames", () => {
     expect(waitsForCredential({ waiting_for_credential: false })).toBe(false)
     expect(waitsForCredential({ waiting_for_credential: "true" })).toBe(false)
     expect(waitsForCredential(undefined)).toBe(false)
+  })
+})
+
+describe("V15 message attachments", () => {
+  it("reads the saved message's attachments and drops malformed or foreign links", () => {
+    const list = parseMessageAttachments({
+      attachments: [
+        { id: "att-1", filename: "screen.png", content_type: "image/png", size_bytes: 12, path: "attachments/c/att-1/screen.png", preview_url: "/api/v1/agents/a/chats/c/attachments/att-1" },
+        { id: "att-2", preview_url: "https://evil.test/x" },
+        "junk",
+      ],
+    })
+    expect(list).toEqual([{ id: "att-1", filename: "screen.png", content_type: "image/png", size_bytes: 12, path: "attachments/c/att-1/screen.png", preview_url: "/api/v1/agents/a/chats/c/attachments/att-1" }])
+    expect(parseMessageAttachments(undefined)).toEqual([])
+  })
+})
+
+describe("N4 private channel", () => {
+  it("creates a channel with private visibility", () => {
+    expect(privateChannelBody(" Leads ", ["u1"])).toEqual({ kind: "channel", visibility: "private", title: "Leads", member_ids: ["u1"] })
   })
 })

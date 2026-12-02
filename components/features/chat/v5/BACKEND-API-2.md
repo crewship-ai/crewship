@@ -252,3 +252,14 @@ Only files in the message's attachment block that are stored uploads of this cha
 The estimate is never a token guess. `basis` says in one sentence how it was computed, and `sample_runs` counts the runs it used.
 
 `estimate_usd` is a cost field. Owners and admins get it. Every other role gets the response without the key, so show nothing rather than "free". The amount is never placed in the `save_routine_draft` tool result, because that result is transcript text that cost redaction can't reach.
+
+## N4 · private channel / N3 · agents in groups
+
+`POST /api/v1/conversations` now takes `visibility` for channels: `public` (default) or `private`. Build the body with `privateChannelBody(title, memberIds)`. A private channel:
+- **Reads:** is listed, read, sent to and notified only for its members.
+- **Members:** the creator adds them (`POST …/participants`). A removed member loses access.
+- **Agents:** joining an agent returns `400`.
+
+Conversation objects carry `visibility` and `access_scope` (`workspace` only for a public channel). Visibility can't change after creation. `new-chat/room-send.ts` still creates "private channel" as a `group`. Switching it to `privateChannelBody` gives a real channel with the same no-agents rule.
+
+N3 (agents in a group or a private channel) is still refused. An agent's reply runs as an assignment whose task carries the conversation, and assignments are readable across the workspace. Allowing agents there would leak the room to every workspace member, until assignments get an audience of their own.

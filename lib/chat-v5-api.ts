@@ -571,6 +571,17 @@ export async function fetchRoutineCostEstimate(workspaceId: string, slug: string
   return await response.json() as RoutineCostEstimate
 }
 
+// ---- N4 · private channel (POST /api/v1/conversations) ----
+
+export type ConversationVisibility = "public" | "private"
+
+/** Body for a private channel: listed, read and notified for its members only;
+ *  the creator adds members (POST .../participants); agents are refused (400).
+ *  Responses carry `visibility` and `access_scope: "participants"`. */
+export function privateChannelBody(title: string, memberIds: string[]): { kind: "channel"; visibility: ConversationVisibility; title: string; member_ids: string[] } {
+  return { kind: "channel", visibility: "private", title: title.trim(), member_ids: memberIds }
+}
+
 // ============================================================================
 // end BACKEND-2
 // ============================================================================
