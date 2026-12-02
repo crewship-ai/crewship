@@ -110,19 +110,21 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 		byID[d.ID] = d
 		plain := ""
 		if !d.HandleOnly {
-			// The resolve drops a value it cannot open, a pending sentinel
-			// and a malformed endpoint object; so does readiness.
-			dec, derr := decryptCredential(d.EncryptedValue)
-			if derr != nil || isPendingSentinel(dec) {
-				continue
-			}
-			plain = dec
-			if providerNeedsEndpointValue(d.Provider) {
-				token, _, _, perr := providerEndpointFromValue(d.Provider, dec)
-				if perr != nil {
+			// The value refines the verdict only where the runtime's
+			// selectors read it (Bedrock policy, a subscription token stored
+			// as a key). A value that does not open is judged by its type,
+			// as before: this report is advisory and the run's own resolve
+			// logs a value it cannot decrypt.
+			if dec, derr := decryptCredential(d.EncryptedValue); derr == nil {
+				if isPendingSentinel(dec) {
 					continue
 				}
-				plain = token
+				plain = dec
+				if providerNeedsEndpointValue(d.Provider) {
+					if token, _, _, perr := providerEndpointFromValue(d.Provider, dec); perr == nil {
+						plain = token
+					}
+				}
 			}
 			if d.Type == "API_KEY" && strings.HasPrefix(plain, "sk-ant-oat") {
 				subscriptionAsKey = true
