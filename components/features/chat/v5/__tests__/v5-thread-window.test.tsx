@@ -15,7 +15,7 @@ const make = (n: number, from = 0): ChatTurn[] => Array.from({ length: n }, (_, 
 } as ChatTurn))
 
 function setup(turns: ChatTurn[], sessionId = "s1") {
-  const renderTurn = vi.fn((turn: ChatTurn) => <p data-turn-id={turn.id}>{turn.parts[0]?.content}</p>)
+  const renderTurn = vi.fn((turn: ChatTurn, _index: number) => <p data-turn-id={turn.id}>{turn.parts[0]?.content}</p>)
   const props = (list: ChatTurn[], sid = sessionId) => ({ sessionId: sid, turns: list, turnKeys: list.map((t) => t.id), renderTurn, isStreaming: true, pinNonce: 0, pinTurnId: null })
   const view = render(<V5Thread {...props(turns)} />)
   return { renderTurn, rerender: (list: ChatTurn[], sid?: string) => view.rerender(<V5Thread {...props(list, sid)} />) }

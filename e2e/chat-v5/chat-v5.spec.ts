@@ -1,4 +1,5 @@
-import type { Page } from "@playwright/test"
+import AxeBuilder from "@axe-core/playwright"
+import type { Locator, Page } from "@playwright/test"
 
 import { test, expect } from "../fixtures/auth"
 import { FakeChat, fixtureScope, type FixtureScope } from "./fake-chat"
@@ -47,6 +48,26 @@ async function send(page: Page, text: string): Promise<void> {
   const box = page.getByTestId("v5-composer").getByRole("textbox").first()
   await box.fill(text)
   await box.press("Enter")
+}
+
+/** Drop a file the way a browser does: dragenter, dragover and drop with a DataTransfer carrying it. */
+async function dropFile(page: Page, target: string, name: string, body: string): Promise<void> {
+  await page.evaluate(({ target, name, body }) => {
+    const data = new DataTransfer()
+    data.items.add(new File([body], name, { type: "text/plain" }))
+    const el = document.querySelector(target)
+    if (!el) throw new Error(`no ${target}`)
+    for (const type of ["dragenter", "dragover", "drop"]) el.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }))
+  }, { target, name, body })
+}
+
+/** Paste a file into the composer, as a screenshot or a file copied from a file manager does. */
+async function pasteFile(box: Locator, name: string, body: string): Promise<void> {
+  await box.evaluate((el, { name, body }) => {
+    const data = new DataTransfer()
+    data.items.add(new File([body], name, { type: "text/plain" }))
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }))
+  }, { name, body })
 }
 
 let scope: FixtureScope
@@ -334,6 +355,182 @@ test.describe("Chat v5 browser contract", () => {
       // No horizontal page scroll at either width.
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       expect(overflow).toBeLessThanOrEqual(0)
+    })
+  }
+
+  test("new chat: Send creates the chat, the agent works, the reply shows once", async ({ page }) => {
+    const chat = new FakeChat(scope)
+    chat.acceptStart = true
+    await chat.install(page)
+    await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
+    const form = page.getByTestId("v5-new-chat")
+    await expect(form).toBeVisible({ timeout: 20_000 })
+    expect(chat.startPosts).toBe(0)
+
+    await form.getByRole("textbox").first().fill("Plan my week")
+    await form.getByRole("button", { name: "Send", exact: true }).click()
+
+    await expect.poll(() => chat.running, { timeout: 20_000 }).toBe(true)
+    await expect(page).toHaveURL(new RegExp(`session=${chat.chatId}`))
+    await expect(thread(page)).toBeVisible({ timeout: 20_000 })
+    await expect(questions(page, "Plan my week")).toHaveCount(1, { timeout: 20_000 })
+    chat.finishRun("Here is your week.")
+    await expect(replies(page, "Here is your week.")).toHaveCount(1, { timeout: 20_000 })
+    await expect(stop(page)).toHaveCount(0)
+    expect(chat.startPosts).toBe(1)
+    expect(chat.starts[0]).toMatchObject({ send: true, content: "Plan my week" })
+  })
+
+  test("new chat: a dropped file is stored first, then the message names it", async ({ page }) => {
+    const chat = new FakeChat(scope)
+    chat.acceptStart = true
+    await chat.install(page)
+    await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
+    const form = page.getByTestId("v5-new-chat")
+    await expect(form).toBeVisible({ timeout: 20_000 })
+
+    await dropFile(page, "main", "loans.csv", "id,amount\n1,10\n")
+    await expect(form.getByText("loans.csv")).toBeVisible()
+    expect(chat.startPosts).toBe(0)
+    await form.getByRole("textbox").first().fill("Summarise this file")
+    await form.getByRole("button", { name: "Send", exact: true }).click()
+
+    await expect.poll(() => chat.running, { timeout: 20_000 }).toBe(true)
+    expect(chat.starts.map(body => body.send)).toEqual([false, true])
+    expect(chat.starts[0].filename).toBe("loans.csv")
+    expect(String(chat.starts[1].content)).toContain("loans.csv")
+  })
+
+  test("attachments in a chat: a drop on the column and a paste in the composer each upload once and are named in the message", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+
+    await dropFile(page, "#chat-conversation-column", "dropped.txt", "from a drop\n")
+    await expect.poll(() => chat.uploads).toEqual(["dropped.txt"])
+    const composer = page.getByTestId("v5-composer")
+    await pasteFile(composer.getByRole("textbox").first(), "pasted.txt", "from a paste\n")
+    await expect.poll(() => chat.uploads).toEqual(["dropped.txt", "pasted.txt"])
+    await expect(composer.getByText("dropped.txt")).toBeVisible()
+    await expect(composer.getByText("pasted.txt")).toBeVisible()
+
+    await send(page, "Read both files")
+    await expect.poll(() => chat.sends.length).toBe(1)
+    const content = String(chat.sends[0].content)
+    expect(content).toContain("dropped.txt")
+    expect(content).toContain("pasted.txt")
+    expect(chat.uploads).toHaveLength(2)
+  })
+
+  test("Stop: the run ends once, the streamed part stays with a Stopped label, nothing restarts", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    await send(page, "Write the long report")
+    await expect.poll(() => chat.running).toBe(true)
+    chat.streamText("The report begins with")
+    await expect(thread(page).getByText("The report begins with")).toBeVisible({ timeout: 20_000 })
+
+    await stop(page).click()
+    await expect.poll(() => chat.cancels.length).toBe(1)
+    await expect(stop(page)).toHaveCount(0, { timeout: 20_000 })
+    await expect(page.getByTestId("v5-stopped")).toBeVisible({ timeout: 20_000 })
+    await expect(thread(page).getByText("The report begins with")).toBeVisible()
+    await page.waitForTimeout(750)
+    expect(chat.running).toBe(false)
+    expect(chat.cancels).toHaveLength(1)
+  })
+
+  test("A, then B, then A during a run: A is the same thread with one copy of each message, also after a reload", async ({ page }) => {
+    const a = new FakeChat(scope).exchange("Question in A", "Answer in A")
+    const b = new FakeChat(scope).exchange("Question in B", "Answer in B")
+    a.title = "Fixture chat A"
+    b.title = "Fixture chat B"
+    await a.install(page, b)
+    await page.goto(a.url)
+    await expect(thread(page)).toBeVisible({ timeout: 20_000 })
+    await send(page, "Work in A")
+    await expect.poll(() => a.running).toBe(true)
+
+    await page.getByText("Fixture chat B", { exact: true }).first().click()
+    await expect(questions(page, "Question in B")).toHaveCount(1, { timeout: 20_000 })
+    await expect(questions(page, "Question in A")).toHaveCount(0)
+    a.streamText("Partial from A. ")
+    a.finishRun("A finished while B was open.")
+
+    await page.getByText("Fixture chat A", { exact: true }).first().click()
+    await expect(replies(page, "A finished while B was open.")).toHaveCount(1, { timeout: 20_000 })
+    await expect(questions(page, "Work in A")).toHaveCount(1)
+    await expect(questions(page, "Question in B")).toHaveCount(0)
+    await expect(stop(page)).toHaveCount(0)
+
+    await page.reload()
+    await expect(replies(page, "A finished while B was open.")).toHaveCount(1, { timeout: 20_000 })
+    await expect(questions(page, "Work in A")).toHaveCount(1)
+    expect(a.sends).toHaveLength(1)
+    expect(b.sends).toHaveLength(0)
+  })
+
+  test("side panel by keyboard: Alt+0 toggles, Alt+2 opens Work, the handle resizes with the arrows, Escape closes", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    const panel = page.getByTestId("v5-right-panel")
+    if (await panel.isVisible()) await page.keyboard.press("Alt+0")
+    await expect(panel).toBeHidden()
+
+    await page.keyboard.press("Alt+0")
+    await expect(panel).toBeVisible()
+    await page.keyboard.press("Alt+2")
+    await expect(page.getByTestId("v5-chip-work")).toHaveAttribute("aria-selected", "true")
+
+    const handle = page.getByRole("separator", { name: "Resize side panel" })
+    const width = async () => Number(await handle.getAttribute("aria-valuenow"))
+    const before = await width()
+    await handle.focus()
+    await page.keyboard.press("ArrowLeft")
+    await expect.poll(width).toBeGreaterThan(before)
+    await page.keyboard.press("ArrowRight")
+    await expect.poll(width).toBe(before)
+
+    await page.getByTestId("v5-chip-work").focus()
+    await page.keyboard.press("Escape")
+    await expect(panel).toBeHidden()
+  })
+
+  test("phone 390: the thread, the composer and the new chat page fit without horizontal scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    await expect(page.getByTestId("v5-composer").getByRole("textbox").first()).toBeVisible()
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    expect(await overflow()).toBeLessThanOrEqual(0)
+
+    await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
+    await expect(page.getByTestId("v5-new-chat")).toBeVisible({ timeout: 20_000 })
+    expect(await overflow()).toBeLessThanOrEqual(0)
+    const box = await page.getByTestId("v5-new-chat").getByRole("button", { name: "Send", exact: true }).boundingBox()
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(40)
+  })
+
+  for (const [label, open] of [["thread with the side panel", true], ["new chat page", false]] as const) {
+    test(`accessibility (axe, WCAG 2 A and AA): ${label} has no serious or critical violation`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+      await chat.install(page)
+      if (open) {
+        await page.goto(chat.url)
+        await expect(thread(page)).toBeVisible({ timeout: 20_000 })
+        await expect(replies(page, "Earlier answer")).toHaveCount(1, { timeout: 20_000 })
+        if (!(await page.getByTestId("v5-right-panel").isVisible())) await page.keyboard.press("Alt+0")
+        await expect(page.getByTestId("v5-right-panel")).toBeVisible()
+      } else {
+        await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
+        await expect(page.getByTestId("v5-new-chat")).toBeVisible({ timeout: 20_000 })
+      }
+      // Contrast is a property of the settled page: let finite animations end (looping pulses never do).
+      await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))))
+      const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze()
+      const serious = results.violations.filter(v => v.impact === "critical" || v.impact === "serious")
+      expect(serious.map(v => `${v.id}: ${v.nodes.map(n => n.target.join(" ")).join(" | ")}`)).toEqual([])
     })
   }
 
