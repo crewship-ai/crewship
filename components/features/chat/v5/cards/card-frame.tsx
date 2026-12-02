@@ -47,7 +47,7 @@ export function V5CardFrame({ label, tone = "neutral", icon, title, subtitle, tr
       {icon && <CardTile tone={tone}>{icon}</CardTile>}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p className="font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">{title}</p>
-        {subtitle && <p className="text-[12.5px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">{subtitle}</p>}
+        {subtitle && <p className="text-label leading-snug text-muted-foreground [overflow-wrap:anywhere]">{subtitle}</p>}
       </div>
       {trailing}
     </header>

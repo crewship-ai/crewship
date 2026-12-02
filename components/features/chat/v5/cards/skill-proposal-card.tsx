@@ -54,7 +54,7 @@ export function V5SkillProposalCard({ proposal, state, agentName, crewName, canS
       subtitle="This proposal was already reviewed. See Skills." className="py-3" />
   }
   if (state === "dismissed") {
-    return <p role="status" data-testid="v5-skill-card" data-state="dismissed" className="my-1 text-[13px] text-muted-foreground">
+    return <p role="status" data-testid="v5-skill-card" data-state="dismissed" className="my-1 text-body text-muted-foreground">
       Not saved as a skill. The proposal stays in the Inbox for review.
     </p>
   }
@@ -68,10 +68,10 @@ export function V5SkillProposalCard({ proposal, state, agentName, crewName, canS
       {onEdit && <Button type="button" size="sm" variant="outline" disabled={saving} onClick={onEdit} className="coarse:min-h-[44px]">Edit first</Button>}
       <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={onDismiss} className="coarse:min-h-[44px]">Not now</Button>
     </> : undefined}>
-    {proposal.steps.length > 0 && <ol className="mt-2.5 list-decimal space-y-1 pl-5 text-[13.5px] text-foreground">
+    {proposal.steps.length > 0 && <ol className="mt-2.5 list-decimal space-y-1 pl-5 text-body text-foreground">
       {proposal.steps.map((step, index) => <li key={index} className="[overflow-wrap:anywhere]">{step}</li>)}
     </ol>}
-    {!canSave && <p className="mt-2.5 text-[13px] text-muted-foreground">An owner or admin reviews it in the Inbox before it is saved.</p>}
+    {!canSave && <p className="mt-2.5 text-body text-muted-foreground">An owner or admin reviews it in the Inbox before it is saved.</p>}
     {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
   </V5CardFrame>
 }

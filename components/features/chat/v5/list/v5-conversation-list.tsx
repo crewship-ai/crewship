@@ -139,7 +139,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     { key: "agents" as const, label: "Agents", icon: Bot, count: running ? `${running} working` : agentUnread || undefined, countLabel: running ? undefined : "unread" },
   ]
 
-  const rowTap = phone ? "min-h-[44px]" : "min-h-9"
+  const rowTap = phone ? "min-h-9 coarse:min-h-[44px]" : "min-h-9"
   const selectSpace = (next: V5ListSpace) => { setSpace(next); setQuery("") }
 
   function agentRow(agent: V5ListAgent) {
@@ -231,7 +231,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
         </span>
       </div>
       {canChat && <button type="button" onClick={() => (onNewSession ?? onStartConversation)(focused)} aria-label={`New session with ${focused.name}`}
-        className={cn("kit-tap mx-3 mb-1 flex w-[calc(100%-1.5rem)] items-center justify-center gap-1.5 rounded-md border border-border text-label text-foreground hover:bg-accent", phone ? "min-h-[44px]" : "min-h-8")}>
+        className={cn("kit-tap mx-3 mb-1 flex w-[calc(100%-1.5rem)] items-center justify-center gap-1.5 rounded-md border border-border text-label text-foreground hover:bg-accent", phone ? "min-h-8 coarse:min-h-[44px]" : "min-h-8")}>
         <Plus aria-hidden className="size-3.5" />New session
       </button>}
       <SidebarSection label="Sessions" count={known ? total : undefined}>

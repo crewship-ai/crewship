@@ -24,7 +24,7 @@ export function V5ResultCard({ title, version, madeBy, drafting, onOpen }: {
     <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground [&_svg]:size-4"><FileText /></span>
     <span className="flex min-w-0 flex-col text-left">
       <span className="truncate font-semibold text-foreground">{title || "Untitled document"}</span>
-      <span className={cn("text-[12.5px] text-muted-foreground", drafting && "motion-safe:animate-pulse")}>{meta}</span>
+      <span className={cn("text-label text-muted-foreground", drafting && "motion-safe:animate-pulse")}>{meta}</span>
     </span>
   </>
   const frame = "my-1.5 flex w-full max-w-[520px] items-center gap-3 rounded-xl border border-border bg-background px-3.5 py-3 text-sm"
