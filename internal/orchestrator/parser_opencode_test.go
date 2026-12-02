@@ -87,16 +87,17 @@ func TestParseOpenCode_StepFinish(t *testing.T) {
 	var got []AgentEvent
 	newOpenCodeStreamParser().parseLine(line, func(e AgentEvent) { got = append(got, e) })
 
-	if len(got) != 2 || got[0].Type != "system" || got[1].Type != "result" {
-		t.Fatalf("step_finish must emit system bootstrap + result: %+v", got)
+	// system bootstrap, the context meter's usage event, then the result.
+	if len(got) != 3 || got[0].Type != "system" || got[1].Type != ContextUsageEventType || got[2].Type != "result" {
+		t.Fatalf("step_finish must emit system bootstrap + context_usage + result: %+v", got)
 	}
 	sysMeta := got[0].Metadata.(map[string]interface{})
 	if sysMeta["model"] != "anthropic/claude-sonnet-4-6" {
 		t.Errorf("bootstrap model wrong: %v", sysMeta["model"])
 	}
-	meta, ok := got[1].Metadata.(map[string]interface{})
+	meta, ok := got[2].Metadata.(map[string]interface{})
 	if !ok {
-		t.Fatalf("Metadata is not map[string]interface{}: %#v", got[1].Metadata)
+		t.Fatalf("Metadata is not map[string]interface{}: %#v", got[2].Metadata)
 	}
 	cost, ok := meta["total_cost_usd"].(float64)
 	if !ok {

@@ -63,10 +63,11 @@ func TestParseCodex_TurnCompletedUsage(t *testing.T) {
 	var got []AgentEvent
 	parseCodexStreamJSON(line, func(e AgentEvent) { got = append(got, e) })
 
-	if len(got) != 1 || got[0].Type != "result" {
-		t.Fatalf("want result event, got %+v", got)
+	// The context meter's usage event comes first; the result stays terminal.
+	if len(got) != 2 || got[0].Type != ContextUsageEventType || got[1].Type != "result" {
+		t.Fatalf("want context_usage + result, got %+v", got)
 	}
-	meta := got[0].Metadata.(map[string]interface{})
+	meta := got[1].Metadata.(map[string]interface{})
 	usage := meta["usage"].(map[string]interface{})
 	for _, key := range []string{"input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"} {
 		if _, ok := usage[key]; !ok {
