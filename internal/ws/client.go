@@ -637,6 +637,11 @@ func (c *Client) handleResume(msg ClientMessage) {
 		return
 	}
 
+	// Every authorized resume ends with one run_state frame, including the
+	// cases that replay nothing: a run that finished between the client's
+	// history read and this resume is otherwise invisible to it (run_state.go).
+	defer c.sendRunState(payload.ChatID)
+
 	res := c.hub.streams.replay(channel, payload.LastSeq)
 	if !res.found || !res.active {
 		// No in-flight run (or it already finished + persisted) — history covers
