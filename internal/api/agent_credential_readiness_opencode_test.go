@@ -90,16 +90,17 @@ func TestAgentCredentialReadiness_SubscriptionTokenAsKeyMatchesRun(t *testing.T)
 	}
 }
 
-// A credential the run cannot open is not delivered, so it cannot make the
-// agent ready either.
-func TestAgentCredentialReadiness_UndecryptableValueIsNotReady(t *testing.T) {
-	db, wsID, agentID := opencodeAgentGrant(t, "sk-ant-api03-test")
-	execOrFatal(t, db, `UPDATE credentials SET encrypted_value = 'not-a-sealed-value' WHERE id = 'cred-anthropic'`)
-	_, out, body := acrGet(t, db, wsID, agentID, "OWNER")
-	if out.ModelCredential.State != "missing" {
-		t.Fatalf("state = %q, want missing (body %s)", out.ModelCredential.State, body)
-	}
-	if got := runVerdict(t, db, agentID); got != orchestrator.ModelCredentialMissing {
-		t.Fatalf("run resolve says %q, want missing", got)
+// A value that does not open is judged by its type, as before the value was
+// read: a granted Claude Code login stays ready (the CLI acceptance test
+// stores an opaque blob for exactly this).
+func TestAgentCredentialReadiness_UnopenedLoginJudgedByType(t *testing.T) {
+	db, userID, wsID, _, agentID := acrSeed(t, "CLAUDE_CODE", "ANTHROPIC", "claude-sonnet-4-5")
+	acrCredential(t, db, wsID, userID, "cred-claude", "CLAUDE_CODE_OAUTH_TOKEN", "AI_CLI_TOKEN", "ANTHROPIC")
+	execOrFatal(t, db, `UPDATE credentials SET encrypted_value = 'opaque' WHERE id = 'cred-claude'`)
+	execOrFatal(t, db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
+		VALUES ('ac-claude', ?, 'cred-claude', 'CLAUDE_CODE_OAUTH_TOKEN', 0, datetime('now'))`, agentID)
+	_, out, _ := acrGet(t, db, wsID, agentID, "OWNER")
+	if mc := out.ModelCredential; mc.State != "ready" || mc.Source != "agent_grant" || mc.Delivery != "login_env" {
+		t.Fatalf("model_credential = %+v, want ready agent_grant login_env", mc)
 	}
 }

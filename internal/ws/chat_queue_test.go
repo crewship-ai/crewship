@@ -165,7 +165,6 @@ func TestRegisterServerRunIsStoppable(t *testing.T) {
 
 // optRecordingHandler records the options of the last send.
 type optRecordingHandler struct {
-	stubChatHandler
 	got chan ChatMessageOption
 }
 

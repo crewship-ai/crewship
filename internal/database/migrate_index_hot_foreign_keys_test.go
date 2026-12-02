@@ -236,11 +236,16 @@ func unindexedForeignKeyCount(t *testing.T, db *DB) {
 	// userForeignKeysStayUnindexed above). That migration's other new FK,
 	// applied_crew_id -> crews, IS indexed — crews are hard-deleted in
 	// internal/api/internal_status.go, so it does not add to this count.
+	// The 35th to 37th are the Chat v5 per-person rows (v20261202190547,
+	// v20261202203000): chat_queued_messages.user_id,
+	// chat_credential_waits.user_id and chat_ask_followups.user_id, all users
+	// FKs left unindexed by the same rule. Their chat_id FKs, whose parent IS
+	// hard-deleted, lead an index or the primary key.
 	//
 	// The remainder are the documented exclusions: parents that are never
 	// hard-deleted (`users`) or child tables that do not grow (settings rows,
 	// small config tables).
-	const want = 34
+	const want = 37
 	if len(unindexed) != want {
 		sort.Strings(unindexed)
 		t.Errorf("unindexed foreign key columns = %d, want %d.\n"+
