@@ -294,11 +294,14 @@ func TestChatStart_Auth(t *testing.T) {
 		}
 	})
 	t.Run("restricted member keeps the standard flow", func(t *testing.T) {
-		h, fake, userID, wsID, _ := newChatStartFixture(t, nil)
-		if _, err := h.db.Exec(`UPDATE workspace_members SET access_mode = 'restricted' WHERE user_id = ?`, userID); err != nil {
+		h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+		if _, err := h.db.Exec(`INSERT INTO users (id, email, full_name) VALUES ('guest', 'g@example.com', 'G')`); err != nil {
 			t.Fatal(err)
 		}
-		rr, out := doChatStart(t, h, wsID, chatStartReq{key: "key-restricted", content: "x", send: true})
+		if _, err := h.db.Exec(`INSERT INTO workspace_members (id, workspace_id, user_id, role, access_mode) VALUES ('m-guest', ?, 'guest', 'MEMBER', 'restricted')`, wsID); err != nil {
+			t.Fatal(err)
+		}
+		rr, out := doChatStart(t, h, wsID, chatStartReq{key: "key-restricted", content: "x", send: true, userID: "guest", role: "MEMBER"})
 		if rr.Code != http.StatusForbidden || out["code"] != "restricted_member" {
 			t.Fatalf("status=%d out=%v", rr.Code, out)
 		}
