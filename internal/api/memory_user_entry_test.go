@@ -186,3 +186,34 @@ func TestMemoryEntry_ScrubberBlocksASecret(t *testing.T) {
 		t.Fatalf("secret: %d %v", status, out)
 	}
 }
+
+// Review of #5732, finding 4: CREW.md reaches every agent of the crew, so a
+// crew-scope entry needs membership of that crew (or the workspace manage
+// role) on top of memory.write. Agent scope is unchanged.
+func TestMemoryEntry_CrewScopeNeedsCrewMembership(t *testing.T) {
+	f := newMemMutFixture(t)
+	seedEntryMember(f, "manager-out", "MANAGER", `["chat","memory.write"]`)
+	seedEntryMember(f, "writer-out", "MEMBER", `["chat","memory.write"]`)
+	seedEntryMember(f, "writer-in", "MEMBER", `["chat","memory.write"]`)
+	seedEntryMember(f, "admin-out", "ADMIN", `["chat","memory.write"]`)
+	execOrFatal(t, f.db, `INSERT INTO crew_members (id, crew_id, user_id, role) VALUES ('cm-writer-in', ?, 'writer-in', 'MEMBER')`, memMutCrew)
+
+	for _, c := range []struct {
+		caller memEntryCaller
+		scope  string
+		want   int
+	}{
+		{memEntryCaller{"manager-out", "MANAGER"}, "crew", http.StatusForbidden},
+		{memEntryCaller{"writer-out", "MEMBER"}, "crew", http.StatusForbidden},
+		{memEntryCaller{"writer-out", "MEMBER"}, "agent", http.StatusCreated},
+		{memEntryCaller{"manager-out", "MANAGER"}, "agent", http.StatusCreated},
+		{memEntryCaller{"writer-in", "MEMBER"}, "crew", http.StatusCreated},
+		{memEntryCaller{"admin-out", "ADMIN"}, "crew", http.StatusCreated},
+	} {
+		srv := f.serveEntries(c.caller, memMutWS)
+		body := map[string]any{"operation_id": "op-" + c.caller.userID + "-" + c.scope, "text": "Numbers in CZK.", "scope": c.scope}
+		if status, out := postEntry(t, srv, memMutAgent, body); status != c.want {
+			t.Fatalf("%s %s: status %d, want %d (%v)", c.caller.userID, c.scope, status, c.want, out)
+		}
+	}
+}
