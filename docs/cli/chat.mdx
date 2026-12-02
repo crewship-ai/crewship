@@ -147,7 +147,7 @@ Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments`. Columns are `ID
 | `--out`, `-o <path>` | the attachment's file name | Where to write the file; `-` writes to standard output. The server's file name is reduced to a base name, so it never writes outside the current directory. |
 | `--force` | `false` | Replace an existing file at the target path. Without it the command refuses and nothing is written. |
 
-Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. Prints `Saved <path> (<n> bytes).`; a partial file is removed when the download fails.
+Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. Prints `Saved <path> (<n> bytes).`; with `--format json` (or yaml/ndjson) it prints `{attachment_id, path, bytes, content_type}` instead. `--out -` streams the raw bytes and prints nothing else. A partial file is removed when the download fails.
 
 ### `chat attachments delete <chat-id> <attachment-id>`
 

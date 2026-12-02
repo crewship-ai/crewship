@@ -36,6 +36,7 @@ func attachmentBridge(t *testing.T) (*Bridge, *conversation.Store) {
 	logger := slog.Default()
 	conv := conversation.NewStore(dir, logger)
 	info := queueChatInfo()
+	info.WorkspaceID = "ws"
 	resolver := &queueResolver{countingResolver: countingResolver{mockResolver: mockResolver{info: info}}}
 	ctr := &countingFailContainer{}
 	b := New(orchestrator.New(ctr, &memState{data: make(map[string]map[string][]byte)}, logger), ctr, conv, logcollector.NewWriter(dir, logger), resolver, BridgeConfig{}, logger)
@@ -78,7 +79,7 @@ func TestMessageAttachments_SavedWithMessage(t *testing.T) {
 	want := map[string]any{
 		"id": "att-1", "filename": "screen.png", "content_type": "image/png", "size_bytes": float64(1234),
 		"path":        "attachments/" + queueChat + "/att-1/screen.png",
-		"preview_url": "/api/v1/agents/agent-1/chats/" + queueChat + "/attachments/att-1",
+		"preview_url": "/api/v1/agents/agent-1/chats/" + queueChat + "/attachments/att-1?workspace_id=ws",
 	}
 	for k, v := range want {
 		if a[k] != v {

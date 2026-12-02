@@ -809,10 +809,11 @@ func TestCrewFileDeleteScript_EscapeStillRefused(t *testing.T) {
 // server storage, readable, delivered to the same agent path when the next run
 // starts, and removed with the attachment. With the container up nothing is
 // staged.
+//
+// The host refusal comes from agentTreeRefusingStorage rather than a chmod, so
+// the test runs the same as root: the real EACCES from a chmod 0555 tree is
+// pinned by TestHandleFileSave_AttachmentIntoCrewOwnedOutputTree.
 func TestStagedChatAttachment_FirstTurn(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("permission bits are advisory for root")
-	}
 	const (
 		urlPath = "/crews/crewX/files/save?path=crewX%2Falex%2Fattachments%2Fchat-1%2Fa1%2Fshot.png"
 		content = "\x89PNG-bytes"
@@ -821,19 +822,14 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	)
 	setup := func(t *testing.T) (string, provider.StorageProvider) {
 		root := t.TempDir()
-		base, err := localfs.New(root)
+		fsys, err := localfs.New(root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		agentDir := filepath.Join(root, "crewX", "alex")
-		if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, "crewX", "alex"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(agentDir, 0o555); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(agentDir, 0o755) })
-		return root, base
+		return root, &agentTreeRefusingStorage{StorageProvider: fsys, prefix: "crewX/alex/"}
 	}
 
 	t.Run("container down: staged, readable, delivered at run start", func(t *testing.T) {
@@ -926,4 +922,30 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 			t.Fatalf("non-attachment write while down: %d %s", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+// agentTreeRefusingStorage delegates to a real localfs but answers EACCES to
+// a host write into one agent's /output tree, as the server uid gets once the
+// tree belongs to the agent uid 1001. Unlike a chmod, root sees it too.
+type agentTreeRefusingStorage struct {
+	provider.StorageProvider
+	prefix string
+}
+
+func (p *agentTreeRefusingStorage) refuses(path string) bool {
+	return strings.HasPrefix(path, p.prefix)
+}
+
+func (p *agentTreeRefusingStorage) Write(ctx context.Context, path string, r io.Reader) error {
+	if p.refuses(path) {
+		return &fs.PathError{Op: "mkdirat", Path: path, Err: fs.ErrPermission}
+	}
+	return p.StorageProvider.Write(ctx, path, r)
+}
+
+func (p *agentTreeRefusingStorage) EnsureDir(ctx context.Context, path string) error {
+	if p.refuses(path) {
+		return &fs.PathError{Op: "mkdirat", Path: path, Err: fs.ErrPermission}
+	}
+	return p.StorageProvider.EnsureDir(ctx, path)
 }

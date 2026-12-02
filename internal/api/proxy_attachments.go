@@ -435,6 +435,13 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 		replyInternalError(w, h.logger, "load chat attachment", err)
 		return
 	}
+	// The crewshipd funnel refuses the protected agent config files itself;
+	// this door also refuses, before any IPC, a stored key that does not lie
+	// under this chat's attachment directory in this crew.
+	if !chatAttachmentKeyInChat(storageKey, chatID, scope) {
+		replyError(w, http.StatusNotFound, "Attachment not found")
+		return
+	}
 	resp, err := h.ipcGet(r.Context(), fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(scope.crewID), url.QueryEscape(storageKey)))
 	if err != nil {
 		replyError(w, http.StatusNotFound, "Attachment not found")
@@ -511,6 +518,21 @@ func chatAttachmentUnlinkTarget(storageKey, attachmentID string) string {
 		return dir
 	}
 	return storageKey
+}
+
+// chatAttachmentKeyInChat reports whether a stored key names a file inside
+// this chat's attachment directory of this crew: a clean path under the crew,
+// whose agent-relative part starts attachments/<chatId>/, and none of the
+// protected generated config files.
+func chatAttachmentKeyInChat(storageKey, chatID string, scope chatAttachmentScope) bool {
+	if storageKey == "" || chatID == "" || path.Clean(storageKey) != storageKey {
+		return false
+	}
+	if !strings.HasPrefix(storageKey, scope.crewID+"/") || IsProtectedCrewConfigPath(scope.crewID, storageKey) {
+		return false
+	}
+	rel := chatAttachmentRelFromStorageKey(storageKey, scope)
+	return strings.HasPrefix(rel, "attachments/"+chatID+"/")
 }
 
 // chatAttachmentRelFromStorageKey turns a stored key back into the path the

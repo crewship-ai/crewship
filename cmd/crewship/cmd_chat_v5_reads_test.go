@@ -76,8 +76,15 @@ func TestChatAttachmentsGetCmd_WritesTheFile(t *testing.T) {
 	if err := chatAttachmentsGetCmd.RunE(chatAttachmentsGetCmd, []string{"c_abc123", "att_1"}); err != nil {
 		t.Errorf("get --force: %v", err)
 	}
-	if n := len(stub.CallsFor(http.MethodGet, path)); n != 3 {
-		t.Errorf("attachment route called %d times, want 3", n)
+	// -f json reports what was saved as a document, not the human line.
+	doc, ok := jsonOut(t, func() error {
+		return chatAttachmentsGetCmd.RunE(chatAttachmentsGetCmd, []string{"c_abc123", "att_1"})
+	}).(map[string]any)
+	if !ok || doc["path"] != out || doc["bytes"] != float64(len("the bytes")) || doc["attachment_id"] != "att_1" {
+		t.Errorf("json output = %#v", doc)
+	}
+	if n := len(stub.CallsFor(http.MethodGet, path)); n != 4 {
+		t.Errorf("attachment route called %d times, want 4", n)
 	}
 }
 

@@ -136,6 +136,9 @@ Examples:
   crewship chat attachments get c_abc123 att_xyz789 --out - | head`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// With --out - standard output is the file itself in every format;
+		// otherwise it carries only the report rendered by f.
+		f := resolvedFormatter(cmd)
 		client, err := requireAuthAndWorkspace()
 		if err != nil {
 			return err
@@ -184,9 +187,25 @@ Examples:
 		if closeErr != nil {
 			return closeErr
 		}
-		cli.PrintSuccess(fmt.Sprintf("Saved %s (%d bytes).", out, n))
-		return nil
+		saved := chatAttachmentSaved{
+			AttachmentID: attachmentID,
+			Path:         out,
+			Bytes:        n,
+			ContentType:  resp.Header.Get("Content-Type"),
+		}
+		return f.AutoHuman(saved, func() {
+			cli.PrintSuccess(fmt.Sprintf("Saved %s (%d bytes).", out, n))
+		})
 	},
+}
+
+// chatAttachmentSaved is the machine form of a download written to a file;
+// `--out -` streams the raw bytes instead and prints nothing else.
+type chatAttachmentSaved struct {
+	AttachmentID string `json:"attachment_id" yaml:"attachment_id"`
+	Path         string `json:"path" yaml:"path"`
+	Bytes        int64  `json:"bytes" yaml:"bytes"`
+	ContentType  string `json:"content_type,omitempty" yaml:"content_type,omitempty"`
 }
 
 // attachmentFileName is the server's file name, reduced to a base name so a
