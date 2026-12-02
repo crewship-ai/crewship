@@ -30,9 +30,9 @@ with `formulas: true`. Read only the cells you need. Use `list_commands`,
 
 If the person authorized a change and `write_range` is offered, send one
 bounded write for the range you read, with the `read_receipt` from that read.
-When `set_cell` is offered, use it for a single cell, and when `clear_range`
-is offered, use it to clear contents while keeping formatting; both also take
-the `read_receipt`. A string beginning with `=` is a formula: preserve its
+When `set_cell` is offered, use it for a single cell with the `read_receipt`.
+When `clear_range` is offered, use it with the `read_receipt` to clear
+contents while keeping formatting. A string beginning with `=` is a formula: preserve its
 references and change only the requested part. Never replace a formula with
 its cached or displayed text.
 
