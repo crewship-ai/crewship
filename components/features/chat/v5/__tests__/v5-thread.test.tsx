@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatTurn } from "@/hooks/use-chat"
@@ -167,7 +168,8 @@ describe("V12 and announcements", () => {
 
 describe("V2 header and V3 agent card", () => {
   it("shows the agent, crew, session and lock, and opens the card from the name", () => {
-    render(<V5ThreadHeader agent={{ ...agent, llm_model: "claude-sonnet-4-5", _count: { skills: 2 } } as never} sessionTitle="Q3 review" isPrivate onNewSession={() => {}} />)
+    // The card reads its details when it opens (v5-agent-card-live.test); no id here, so it reads nothing.
+    render(<QueryClientProvider client={new QueryClient()}><V5ThreadHeader agent={{ ...agent, id: "", llm_model: "claude-sonnet-4-5", _count: { skills: 2 } } as never} sessionTitle="Q3 review" isPrivate onNewSession={() => {}} /></QueryClientProvider>)
     expect(screen.getByTestId("v5-session-title")).toHaveTextContent("Q3 review")
     expect(screen.getByText("Private session")).toBeInTheDocument()
     // Copy link is an icon button (01): its name lives in aria-label and the tooltip, no visible text.

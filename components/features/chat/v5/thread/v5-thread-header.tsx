@@ -6,7 +6,7 @@ import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
-import { V5AgentCard, type V5AgentCardAgent } from "./v5-agent-card"
+import { V5AgentCardLive, type V5AgentCardAgent } from "./v5-agent-card"
 
 const HEADER_BUTTON = "inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-label text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px] coarse:min-w-[44px]"
 
@@ -89,7 +89,7 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-4">
-          <V5AgentCard
+          <V5AgentCardLive
             agent={agent}
             onOpenMemory={onOpenMemory ? () => { setCardOpen(false); onOpenMemory() } : undefined}
             onNewSession={onNewSession ? () => { setCardOpen(false); onNewSession() } : undefined}
