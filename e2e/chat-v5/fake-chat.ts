@@ -1,0 +1,403 @@
+import type { Page, Route, WebSocketRoute } from "@playwright/test"
+
+/**
+ * A scripted chat backend for the Chat v5 browser tests (PRD kap. 12).
+ *
+ * The app runs against the real server (session, workspace, agents), but one
+ * fixture chat is answered here: its REST reads and writes through page.route,
+ * and its frames on the real /ws socket through routeWebSocket. Frames that
+ * name the fixture chat (channel `session:<id>` or payload `session_id`) are
+ * answered locally; every other frame is forwarded to the real server, so the
+ * rest of the app keeps its live socket. No model and no credential is used:
+ * a run is "running" until the test calls finishRun().
+ */
+
+export interface FixtureAgent { id: string; slug: string; name: string }
+export interface FixtureScope { agent: FixtureAgent; humanId: string; workspaceId: string }
+
+type Role = "user" | "assistant" | "system"
+interface Superseded { reason: "answer_again" | "edit"; by_run_id: string; at: string }
+interface Message {
+  id: string
+  role: Role
+  content: string
+  ts: string
+  run_id?: string
+  author_user_id?: string
+  metadata?: Record<string, unknown>
+  superseded?: Superseded
+}
+interface QueueItem { id: string; content: string; state: "queued" | "paused" | "starting"; created_at: string }
+interface CredentialWait { message_id: string; created_at: string }
+interface Run { id: string; question?: string }
+type Frame = { type?: string; channel?: string; payload?: unknown }
+
+const at = () => new Date().toISOString()
+
+/** The signed-in user, the workspace and the first chat-capable agent of the seeded instance. */
+export async function fixtureScope(page: Page): Promise<FixtureScope> {
+  const session = await page.request.get("/api/auth/session")
+  if (!session.ok()) throw new Error(`session: ${session.status()}`)
+  const humanId = (await session.json()).user?.id
+  const workspaces = await page.request.get("/api/v1/workspaces")
+  if (!workspaces.ok()) throw new Error(`workspaces: ${workspaces.status()}`)
+  const workspaceId = (await workspaces.json())[0]?.id
+  const agents = await page.request.get(`/api/v1/agents?workspace_id=${encodeURIComponent(workspaceId)}`)
+  if (!agents.ok()) throw new Error(`agents: ${agents.status()}`)
+  const agent = (await agents.json()).find((a: { id?: string; slug?: string; current_user_can_chat?: boolean }) => a.id && a.slug && a.current_user_can_chat !== false)
+  if (typeof humanId !== "string" || typeof workspaceId !== "string" || !agent) throw new Error("the offline seed must have a user, a workspace and a chat-capable agent")
+  return { agent: { id: agent.id, slug: agent.slug, name: agent.name ?? agent.slug }, humanId, workspaceId }
+}
+
+export class FakeChat {
+  readonly chatId: string
+  /** Live and superseded transcript rows, in order. */
+  private rows: Message[] = []
+  private revision = 0
+  private run: Run | null = null
+  private lastStatus: "completed" | "stopped" | "idle" = "idle"
+  private queue: QueueItem[] = []
+  private waits: CredentialWait[] = []
+  private sockets = new Set<WebSocketRoute>()
+  private seq = 0
+
+  /** Every send_message frame the page sent for this chat. */
+  readonly sends: Record<string, unknown>[] = []
+  /** Every cancel_message frame. */
+  readonly cancels: Record<string, unknown>[] = []
+  /** Bodies of POST …/answer-again and …/edit-last. */
+  readonly answerAgainPosts: Record<string, unknown>[] = []
+  readonly editLastPosts: Record<string, unknown>[] = []
+  /** POST /api/v1/chats/start calls (new chat page). */
+  startPosts = 0
+  /** The model credential is missing: sends with defer_on_missing_credential are kept, not run (B9). */
+  credentialMissing = false
+  /** The next resume finds the run already finished: its answer is saved, nothing is replayed. */
+  finishBeforeResume: string | null = null
+
+  constructor(readonly scope: FixtureScope, chatId = `e2e-chat-v5-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`) {
+    this.chatId = chatId
+  }
+
+  get url(): string {
+    return `/chat/${encodeURIComponent(this.scope.agent.slug)}?session=${encodeURIComponent(this.chatId)}&chat_v5=1`
+  }
+
+  get running(): boolean { return this.run !== null }
+
+  /** Seed a finished exchange. */
+  exchange(question: string, answer: string): this {
+    const run = this.nextId("run")
+    this.push({ id: this.nextId("u"), role: "user", content: question, ts: at(), author_user_id: this.scope.humanId })
+    this.push({ id: this.nextId("a"), role: "assistant", content: answer, ts: at(), run_id: run })
+    this.lastStatus = "completed"
+    return this
+  }
+
+  /** Another tab wrote to the chat without this page hearing about it. */
+  changeElsewhere(): void { this.revision++ }
+
+  /** The transcript revision the server would report now. */
+  get revisionNow(): number { return this.revision }
+
+  /** A run that started before the page opened (another tab, another device). */
+  beginRun(question: string): void {
+    if (this.run) throw new Error("a run is already going")
+    this.startRun(question, {})
+  }
+
+  async install(page: Page): Promise<void> {
+    await page.route("**/api/v1/**", route => this.onRequest(route))
+    await page.routeWebSocket(url => url.pathname === "/ws" || url.pathname.endsWith("/ws"), ws => this.onSocket(ws))
+  }
+
+  // ── runs ────────────────────────────────────────────────────────────────
+
+  /** End the current run with `answer`, the way the server does: text, done, run_state. */
+  finishRun(answer: string): void {
+    const run = this.run
+    if (!run) throw new Error("no run to finish")
+    const id = this.nextId("a")
+    this.push({ id, role: "assistant", content: answer, ts: at(), run_id: run.id })
+    this.run = null
+    this.lastStatus = "completed"
+    this.event("text", answer, { run_id: run.id })
+    this.event("done", "", { message_id: id, run_id: run.id, replied_at: at() })
+    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
+    // B4 rule 1: a successful run starts the first queued item.
+    const next = this.queue.find(item => item.state === "queued")
+    if (next) {
+      this.queue = this.queue.filter(item => item !== next)
+      this.startRun(next.content, { echo: true })
+    }
+    this.broadcastQueue()
+  }
+
+  /** A credential was added: each kept message runs once, as a resend (B9). */
+  credentialAdded(): void {
+    this.credentialMissing = false
+    const waits = this.waits
+    this.waits = []
+    this.broadcastQueue()
+    for (const wait of waits) {
+      this.rows = this.rows.filter(row => row.id !== `notrun-${wait.message_id}`)
+      this.startRun(undefined, {})
+    }
+  }
+
+  private startRun(question: string | undefined, { echo }: { echo?: boolean }): Run {
+    const run: Run = { id: this.nextId("run"), question }
+    if (question !== undefined) {
+      const id = this.nextId("u")
+      this.push({ id, role: "user", content: question, ts: at(), author_user_id: this.scope.humanId })
+      if (echo) this.event("user_message", question, { author_user_id: this.scope.humanId, message_id: id })
+    }
+    this.run = run
+    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
+    this.event("status", "Thinking…", { run_id: run.id })
+    return run
+  }
+
+  // ── REST ────────────────────────────────────────────────────────────────
+
+  private async onRequest(route: Route): Promise<void> {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method()
+    const chat = `/api/v1/chats/${this.chatId}`
+    const agentChat = `/api/v1/agents/${this.scope.agent.id}/chats/${this.chatId}`
+    const json = (status: number, body: unknown) => route.fulfill({ status, json: body })
+
+    if (path === `/api/v1/agents/${this.scope.agent.id}/chats` && method === "GET") {
+      return json(200, [{ id: this.chatId, title: "Chat v5 browser fixture", mode: "CHAT", kind: "direct", origin: "UI", visibility: "private", created_by: this.scope.humanId, status: this.run ? "RUNNING" : "IDLE", message_count: this.live().length, started_at: "2026-12-02T00:00:00Z" }])
+    }
+    if (path === "/api/v1/chats/start" && method === "POST") {
+      this.startPosts++
+      return json(503, { error: "browser fixture: not started" })
+    }
+    if (path === `${chat}/messages` && method === "GET") {
+      const versions = url.searchParams.get("versions") === "1"
+      return json(200, { messages: versions ? this.rows : this.live(), revision: this.revision, run_state: this.runState() })
+    }
+    if (path === `${chat}/execution-profile`) return json(200, { mode: "trusted", audience: "private" })
+    if (path === `${chat}/participants`) return json(200, { participants: [] })
+    if (path === `${chat}/document-results`) return json(200, { results: [] })
+    if (path === `${chat}/run-preflight`) {
+      return json(200, {
+        scope: "configured_chat_agent", agent_id: this.scope.agent.id, model: "fixture-model",
+        payer: this.credentialMissing ? { state: "missing", category: "provider", label: "No credential", provider: "ANTHROPIC" } : { state: "ready", category: "provider", label: "Fixture credential" },
+        budgets: [], gate: { configured_mode: "auto", predicted_mode: "auto", rule_matches: false, blocking: false, reason: "" },
+        estimate_usd: null, estimate_state: "unknown", constraints: [],
+      })
+    }
+    if ((path === `${agentChat}/answer-again` || path === `${agentChat}/edit-last`) && method === "POST") {
+      const body = (request.postDataJSON() ?? {}) as Record<string, unknown>
+      const edit = path.endsWith("/edit-last")
+      ;(edit ? this.editLastPosts : this.answerAgainPosts).push(body)
+      const refusal = this.rerunRefusal(body, edit)
+      if (refusal) return json(409, { error: refusal, reason: refusal, revision: this.revision })
+      return json(202, this.acceptRerun(body, edit))
+    }
+    // Anything else about the fixture chat is not part of these scenarios.
+    if (path.startsWith(`${chat}/`) || path === chat || path.startsWith(`${agentChat}/`)) {
+      return method === "GET" ? json(404, { error: "browser fixture" }) : json(405, { error: "browser fixture" })
+    }
+    return route.continue()
+  }
+
+  private rerunRefusal(body: Record<string, unknown>, edit: boolean): string | null {
+    if (this.run) return "run_active"
+    if (typeof body.expected_revision === "number" && body.expected_revision !== this.revision) return "conversation_changed"
+    const live = this.live()
+    const lastUser = [...live].reverse().find(row => row.role === "user")
+    if (!lastUser) return "unsupported_turn"
+    if (edit && body.message_id !== lastUser.id) return "not_last_turn"
+    if (!edit) {
+      const answer = live.at(-1)
+      if (!answer || answer.role !== "assistant" || (body.turn_id !== undefined && body.turn_id !== answer.id && body.turn_id !== lastUser.id)) return "not_last_turn"
+    }
+    return null
+  }
+
+  private acceptRerun(body: Record<string, unknown>, edit: boolean) {
+    const live = this.live()
+    const lastUserIndex = live.map(row => row.role).lastIndexOf("user")
+    const lastUser = live[lastUserIndex]
+    const replaced = live.slice(edit ? lastUserIndex : lastUserIndex + 1)
+    const run = this.nextId("run")
+    for (const row of replaced) row.superseded = { reason: edit ? "edit" : "answer_again", by_run_id: run, at: at() }
+    let trigger = lastUser.id
+    if (edit) {
+      trigger = this.nextId("u")
+      this.push({ id: trigger, role: "user", content: String(body.content ?? ""), ts: at(), author_user_id: this.scope.humanId, metadata: { edit_of: lastUser.id } })
+    } else {
+      this.revision++ // the supersede control row
+    }
+    this.run = { id: run }
+    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
+    return { status: "accepted", kind: edit ? "edit_last" : "answer_again", run_id: run, trigger_message_id: trigger, superseded_message_ids: replaced.map(row => row.id), revision: this.revision }
+  }
+
+  // ── socket ──────────────────────────────────────────────────────────────
+
+  private get channel(): string { return `session:${this.chatId}` }
+
+  private onSocket(ws: WebSocketRoute): void {
+    const server = ws.connectToServer()
+    ws.onMessage(raw => {
+      const frame = this.parse(raw)
+      if (frame && this.owns(frame)) { this.onFrame(ws, frame); return }
+      server.send(raw)
+    })
+    ws.onClose(() => { this.sockets.delete(ws); void server.close() })
+  }
+
+  private parse(raw: string | Buffer): Frame | null {
+    try {
+      const frame = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"))
+      return frame && typeof frame === "object" ? frame as Frame : null
+    } catch { return null }
+  }
+
+  private payload(frame: Frame): Record<string, unknown> {
+    if (typeof frame.payload === "string") {
+      try { return JSON.parse(frame.payload) as Record<string, unknown> } catch { return {} }
+    }
+    return frame.payload && typeof frame.payload === "object" ? frame.payload as Record<string, unknown> : {}
+  }
+
+  private owns(frame: Frame): boolean {
+    return frame.channel === this.channel || this.payload(frame).session_id === this.chatId
+  }
+
+  private onFrame(ws: WebSocketRoute, frame: Frame): void {
+    const payload = this.payload(frame)
+    switch (frame.type) {
+      case "subscribe":
+        this.sockets.add(ws)
+        return
+      case "unsubscribe":
+        this.sockets.delete(ws)
+        return
+      case "resume": {
+        this.sockets.add(ws)
+        if (this.run && this.finishBeforeResume !== null) {
+          // The run ended after the history read and before this socket subscribed.
+          const run = this.run, id = this.nextId("a")
+          this.push({ id, role: "assistant", content: this.finishBeforeResume, ts: at(), run_id: run.id })
+          this.run = null
+          this.lastStatus = "completed"
+          this.finishBeforeResume = null
+        }
+        this.send(ws, { type: "run_state", channel: this.channel, payload: this.runState() })
+        return
+      }
+      case "send_message": {
+        this.sends.push(payload)
+        const content = String(payload.content ?? "")
+        if (this.run && payload.queue_if_busy === true) {
+          const item: QueueItem = { id: this.nextId("cq"), content, state: "queued", created_at: at() }
+          this.queue.push(item)
+          this.send(ws, { type: "message_queued", channel: this.channel, payload: { session_id: this.chatId, item_id: item.id, position: this.queue.length } })
+          this.broadcastQueue()
+          return
+        }
+        if (this.run) {
+          this.event("agent_busy", "The agent is still answering.", {})
+          return
+        }
+        if (this.credentialMissing && payload.defer_on_missing_credential === true) {
+          const id = this.nextId("u")
+          this.push({ id, role: "user", content, ts: at(), author_user_id: this.scope.humanId })
+          const metadata = { reason: "model_credential_missing", code: "model_credential_missing", not_run_reason: "model_credential_missing", status: "not_run", message_id: id, waiting_for_credential: true, provider: "ANTHROPIC" }
+          this.event("user_message", content, { author_user_id: this.scope.humanId, message_id: id })
+          this.push({ id: `notrun-${id}`, role: "system", content: "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that.", ts: at(), metadata })
+          this.event("error", "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that.", metadata)
+          this.waits.push({ message_id: id, created_at: at() })
+          this.broadcastQueue()
+          return
+        }
+        this.startRun(content, { echo: true })
+        return
+      }
+      case "cancel_message": {
+        this.cancels.push(payload)
+        const run = this.run
+        this.run = null
+        if (run) this.lastStatus = "stopped"
+        this.send(ws, { type: "cancel_result", channel: this.channel, payload: { session_id: this.chatId, request_id: payload.request_id, cancelled: !!run } })
+        if (run) {
+          this.revision++ // the interrupted marker
+          this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
+          // B4 rule 2: Stop pauses every queued item.
+          this.queue = this.queue.map(item => item.state === "queued" ? { ...item, state: "paused" } : item)
+          this.broadcastQueue()
+        }
+        return
+      }
+      case "queue_list":
+        this.send(ws, { type: "queue_updated", channel: this.channel, payload: this.queueState() })
+        return
+      case "queue_remove":
+      case "queue_send_now": {
+        const item = this.queue.find(i => i.id === payload.item_id)
+        let started = false
+        if (item && frame.type === "queue_remove") this.queue = this.queue.filter(i => i !== item)
+        if (item && frame.type === "queue_send_now") {
+          this.queue = [item, ...this.queue.filter(i => i !== item)]
+          if (!this.run) {
+            this.queue = this.queue.filter(i => i !== item)
+            this.startRun(item.content, { echo: true })
+            started = true
+          } else item.state = "queued"
+        }
+        this.send(ws, { type: "queue_action_result", channel: this.channel, payload: { session_id: this.chatId, item_id: payload.item_id, action: frame.type, ok: !!item, ...(item ? {} : { error: "not_found" }), ...(frame.type === "queue_send_now" ? { started } : {}), request_id: payload.request_id } })
+        this.broadcastQueue()
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  // ── helpers ─────────────────────────────────────────────────────────────
+
+  private live(): Message[] { return this.rows.filter(row => !row.superseded) }
+
+  private push(row: Message): void {
+    this.rows.push(row)
+    this.revision++
+  }
+
+  private nextId(prefix: string): string { return `${prefix}-${++this.seq}` }
+
+  private runState() {
+    const last = [...this.live()].reverse().find(row => row.role === "assistant")
+    return this.run
+      ? { session_id: this.chatId, status: "running", run_id: this.run.id, revision: this.revision, partial_saved: false }
+      : { session_id: this.chatId, status: this.lastStatus, revision: this.revision, ...(last ? { last_message_id: last.id, run_id: last.run_id } : {}), partial_saved: false }
+  }
+
+  private queueState() {
+    return {
+      chat_id: this.chatId,
+      paused: this.queue.some(item => item.state === "paused"),
+      items: this.queue.map((item, index) => ({ ...item, chat_id: this.chatId, user_id: this.scope.humanId, position: index + 1, attachments: [] })),
+      credential_waits: this.waits.map(wait => ({ chat_id: this.chatId, message_id: wait.message_id, user_id: this.scope.humanId, agent_id: this.scope.agent.id, provider: "ANTHROPIC", state: "waiting", created_at: wait.created_at })),
+    }
+  }
+
+  private event(type: string, content: string, metadata: Record<string, unknown>): void {
+    this.broadcast({ type: "chat_event", channel: this.channel, payload: { type, content, metadata } })
+  }
+
+  private broadcastQueue(): void {
+    this.broadcast({ type: "queue_updated", channel: this.channel, payload: this.queueState() })
+  }
+
+  private broadcast(frame: Record<string, unknown>): void {
+    for (const ws of this.sockets) this.send(ws, frame)
+  }
+
+  private send(ws: WebSocketRoute, frame: Record<string, unknown>): void {
+    try { ws.send(JSON.stringify(frame)) } catch { this.sockets.delete(ws) }
+  }
+}
