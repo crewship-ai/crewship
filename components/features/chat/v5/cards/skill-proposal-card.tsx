@@ -127,5 +127,5 @@ export function V5SkillProposalCardContainer({ proposal, ctx }: { proposal: Skil
   }
   return <V5SkillProposalCard proposal={proposal} state={state} agentName={ctx.agentName} crewName={ctx.crewName} canSave={canSave} error={error}
     onSave={() => void onSave()} onDismiss={onDismiss}
-    onEdit={ctx.onEditSkill && proposal.fileName && ctx.crewId ? () => ctx.onEditSkill!({ crewId: ctx.crewId!, fileName: proposal.fileName!, slug: proposal.slug }) : undefined} />
+    onEdit={ctx.onEditSkill && proposal.fileName && ctx.crewId && state === "proposed" ? () => ctx.onEditSkill!({ crewId: ctx.crewId!, fileName: proposal.fileName!, slug: proposal.slug, name: proposal.name, description: proposal.description, body: proposal.body }) : undefined} />
 }

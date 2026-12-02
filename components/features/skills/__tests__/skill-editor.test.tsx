@@ -60,6 +60,19 @@ describe("SkillEditor", () => {
     expect(md).toContain("## When to Activate")
   })
 
+  it("opens a chat's proposal written out, prefilled, and saves it as a new skill (K4 Edit first)", async () => {
+    apiFetch.mockImplementation(() => ok({ skill_id: "sk_wd", slug: "weekly-digest", name: "Weekly digest", created: true }, 201))
+    const { onSaved } = setup({ kind: "prefill", name: "Weekly digest", description: "Summarize the week", body: "# Weekly digest\n1. Collect links\n2. Write summary" })
+    expect(screen.queryByRole("radio", { name: /Describe it/ })).toBeNull()
+    expect(screen.getByPlaceholderText("Invoice matcher")).toHaveValue("Weekly digest")
+    expect(screen.getByLabelText(/When should agents use it/)).toHaveValue("Summarize the week")
+    expect((screen.getByLabelText(/^Instructions/) as HTMLTextAreaElement).value).toContain("1. Collect links")
+    fireEvent.click(screen.getByRole("button", { name: "Create skill" }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("sk_wd"))
+    expect(sentContent(0)).toMatch(/^---\nname: weekly-digest\n/)
+    expect(sentContent(0)).toContain("2. Write summary")
+  })
+
   it("has Claude write it, then saves the icon and domain the generator ignores", async () => {
     apiFetch
       .mockImplementationOnce(() => ok({ skill_id: "sk_gen", slug: "invoice-matcher", content: "---\nname: Invoice matcher\ndescription: Match\ncategory: DATA\n---\n# Invoice matcher\n" }, 201))

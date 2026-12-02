@@ -128,6 +128,7 @@ import { askFormsFromColumn, type AskForm } from "./asks/types"
 import { ConversationSearch } from "./search/conversation-search"
 import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
 import { v5PaletteShortcuts } from "./v5/v5-slots"
+import { skillDraftHref } from "@/components/features/skills/skill-draft-handoff"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
 import { MODEL_CREDENTIAL_MISSING, waitsForCredential } from "@/lib/chat-v5-api"
@@ -1774,6 +1775,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       useDrawerStore.getState().setOpen(true)
     } : undefined,
     onOpenRoutineDraft: (url: string) => { window.location.assign(url) },
+    // K4 "Edit first": the proposal opens in the Skills editor, written out.
+    onEditSkill: (proposal) => { window.location.assign(skillDraftHref({ name: proposal.name, description: proposal.description, body: proposal.body ?? "", source: { crewId: proposal.crewId, fileName: proposal.fileName } }, workspaceId)) },
     messageText: (id: string) => turns.find((turn) => turn.originalMessageId === id || turn.id === id)?.parts.find((part) => part.type === "text")?.content,
     userName: (id: string) => resolveAuthorName(id) ?? undefined,
   } : undefined, [v5Cards, workspaceId, sessionId, currentUserId, chatAgent?.name, chatAgent?.crewId, agentName, agentMeta?.crew?.name, workspaceRole,

@@ -55,7 +55,7 @@ export interface V5CardContext {
   /** Opens a routine draft in the routine editor, where it is published. */
   onOpenRoutineDraft?: (editorUrl: string) => void
   /** Opens a staged skill for editing before it is saved. */
-  onEditSkill?: (proposal: { crewId: string; fileName: string; slug?: string }) => void
+  onEditSkill?: (proposal: { crewId: string; fileName: string; slug?: string; name: string; description: string; body?: string }) => void
 
   /** Text of a message by id, for the approval's action preview. */
   messageText?: (messageId: string) => string | undefined

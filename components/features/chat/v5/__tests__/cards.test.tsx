@@ -269,6 +269,21 @@ describe("K4 skill proposal", () => {
     expect(JSON.parse(approves[0][1].body)).toEqual({ crew_id: "crew-1", file_name: "weekly.md" })
   })
 
+  it("Edit first hands the written SKILL.md to the skill editor", async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify([{ file_name: "weekly.md" }]), { status: 200 }))
+    const onEditSkill = vi.fn()
+    render(<>{renderV5Card(call, cardCtx({ viewerRole: "ADMIN", crewId: "crew-1", onEditSkill }), { result })}</>)
+    fireEvent.click(screen.getByRole("button", { name: "Edit first" }))
+    expect(onEditSkill).toHaveBeenCalledWith({ crewId: "crew-1", fileName: "weekly.md", slug: "weekly-digest", name: "Weekly digest", description: "", body: "1. Collect links\n2. Write summary" })
+    const { skillDraftHref, takeSkillDraft } = await import("@/components/features/skills/skill-draft-handoff")
+    const href = skillDraftHref({ name: "Weekly digest", description: "", body: "1. Collect links" }, "ws")
+    const key = new URL(href, "http://x").searchParams.get("draft")!
+    expect(href).toMatch(/^\/skills\?draft=.+&workspace_id=ws$/)
+    expect(href).not.toContain("Collect")
+    expect(takeSkillDraft(key)).toMatchObject({ name: "Weekly digest", body: "1. Collect links" })
+    expect(takeSkillDraft(key)).toBeNull()
+  })
+
   it("leaves the proposal in the Inbox on Not now", () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify([{ file_name: "weekly.md" }]), { status: 200 }))
     render(<>{renderV5Card(call, cardCtx({ viewerRole: "OWNER", crewId: "crew-1" }), { result })}</>)

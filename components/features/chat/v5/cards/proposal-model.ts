@@ -1,6 +1,7 @@
 import type { TurnPart } from "@/hooks/use-chat"
 import { describeCron } from "@/lib/cron-describe"
 import { isTool, toolInputOf, toolNameOf, toolOutcomeOf, toolResultJSON } from "./tool-part"
+import { skillBodyOf } from "@/components/features/skills/skill-draft-handoff"
 
 /**
  * K4/K5/K6 view models read from the agent's own tool calls.
@@ -24,6 +25,8 @@ export interface SkillProposal {
   /** Staging file the approve/reject routes take. Only from the server. */
   fileName?: string
   slug?: string
+  /** The SKILL.md body without front matter, for "Edit first" (K4). */
+  body?: string
 }
 
 /** The agent proposes a skill by POSTing a SKILL.md to the sidecar's
@@ -74,14 +77,15 @@ const humanizeSlug = (slug: string) => slug.replace(/[-_]+/g, " ").replace(/^\w/
 
 export function skillProposalFromPart(call: TurnPart, result?: TurnPart, streaming = false): SkillProposal | null {
   if (!isSkillAuthorPart(call)) return null
-  const parsed = parseSkillDocument(skillDocument(str(toolInputOf(call).command)))
+  const document = skillDocument(str(toolInputOf(call).command))
+  const parsed = parseSkillDocument(document)
   const outcome = toolOutcomeOf(call, result)
   if (!outcome) return streaming ? { state: "drafting", ...parsed } : null
   const body = toolResultJSON(outcome)
   const fileName = str(body?.file_name)
   if (outcome.isError || !fileName || body?.pending_review !== true) return { state: "failed", ...parsed }
   const slug = str(body?.slug)
-  return { state: "proposed", ...parsed, name: parsed.name || humanizeSlug(slug), fileName, slug }
+  return { state: "proposed", ...parsed, name: parsed.name || humanizeSlug(slug), fileName, slug, body: skillBodyOf(document) || undefined }
 }
 
 // ── K5 routine proposal ───────────────────────────────────────────────────

@@ -111,7 +111,7 @@ describe("proposal models", () => {
     expect(skillProposalFromPart(skillCall, undefined, true)!.state).toBe("drafting")
     expect(skillProposalFromPart(skillCall)).toBeNull()
     const ok = part({ type: "tool_result", content: JSON.stringify({ file_name: "weekly.md", slug: "weekly-digest", pending_review: true }) })
-    expect(skillProposalFromPart(skillCall, ok)).toMatchObject({ state: "proposed", name: "Weekly digest", fileName: "weekly.md" })
+    expect(skillProposalFromPart(skillCall, ok)).toMatchObject({ state: "proposed", name: "Weekly digest", fileName: "weekly.md", body: "# Weekly digest\n1. Collect links\n2. Write summary" })
     const refused = part({ type: "tool_result", content: "{\"error\":\"blocked\"}" })
     expect(skillProposalFromPart(skillCall, refused)!.state).toBe("failed")
   })
