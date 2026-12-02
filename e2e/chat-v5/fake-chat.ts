@@ -274,7 +274,7 @@ export class FakeChat {
       this.previewReads.push(attachment.id)
       // A 1×1 PNG for images; other types are not previewed by the page.
       const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")
-      return route.fulfill({ status: 200, contentType: attachment.content_type, body: attachment.content_type === "image/png" ? png : Buffer.from("%PDF-1.4\n") })
+      await route.fulfill({ status: 200, contentType: attachment.content_type, body: attachment.content_type === "image/png" ? png : Buffer.from("%PDF-1.4\n") }); return true
     }
     // Anything else about the fixture chat is not part of these scenarios.
     if (path.startsWith(`${chat}/`) || path === chat || path.startsWith(`${agentChat}/`)) {
