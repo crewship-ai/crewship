@@ -99,13 +99,15 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
           <div onKeyDownCapture={onKeyDownCapture} className="min-w-0">{children}</div>
         </V5ComposerHostContext.Provider>
       </AttachmentRefusalContext.Provider>
-      <div className="-mt-1.5 flex min-h-8 items-center gap-2 px-3 pb-1 text-micro text-muted-foreground md:px-6" data-testid="v5-composer-footer">
+      {/* C10: the sentence is never cut. The model label gives way first (it truncates), and when the
+          thread is too narrow for both (the panel open on a laptop) the meter and model wrap to a second line. */}
+      <div className="-mt-1.5 flex min-h-8 flex-wrap items-center gap-x-2 px-3 pb-1 text-micro text-muted-foreground md:px-6" data-testid="v5-composer-footer">
         <div ref={setFooterSlot} className="flex shrink-0 items-center empty:hidden" />
-        <span className="min-w-0 flex-1 truncate text-center max-sm:sr-only">{who} is AI and can make mistakes</span>
-        <span className="ml-auto flex shrink-0 items-center gap-2 pr-1 empty:hidden">
+        <span data-testid="v5-ai-disclaimer" className="min-w-0 flex-[1_1_16rem] text-balance text-center max-sm:sr-only">{who} is AI and can make mistakes</span>
+        <span className="ml-auto flex min-w-0 max-w-full items-center gap-2 pr-1 empty:hidden">
           {trailing}
           {contextMeter}
-          {modelLabel && <span>{modelLabel}</span>}
+          {modelLabel && <span data-testid="v5-model-label" className="min-w-0 truncate" title={modelLabel}>{modelLabel}</span>}
         </span>
       </div>
     </div>

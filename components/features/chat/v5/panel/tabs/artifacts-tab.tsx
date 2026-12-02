@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { ChevronRight, Lock } from "lucide-react"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { fetchChatArtifactsAudience, type ChatArtifactsAudience } from "@/lib/chat-v5-api"
 import { cn } from "@/lib/utils"
 import { usePage } from "@/hooks/use-pages"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
@@ -48,6 +49,31 @@ function SheetRow({ workspaceId, pageId }: { workspaceId: string; pageId: string
   return <Row kind="sheet" title={page.name || "Sheet"} meta="Sheet" onOpen={panel ? () => panel.open(page.id) : undefined} />
 }
 
+/**
+ * Who can open the panel's items (P6 footer), from the server, for the pages
+ * listed under "Made in this chat". Read again when they change and after
+ * the agent's run completes; null while it loads or when it can't be read,
+ * so the footer stays neutral until the server confirms.
+ */
+export function useArtifactsAudience(workspaceId: string | null, chatId: string | null, pageIds: readonly string[], agentId: string): ChatArtifactsAudience | null {
+  const [state, setState] = useState<{ key: string; audience: ChatArtifactsAudience } | null>(null)
+  const [revision, setRevision] = useState(0)
+  const key = JSON.stringify([workspaceId, chatId, pageIds.slice(0, 10), revision])
+  useEffect(() => {
+    if (!workspaceId || !chatId) return
+    let live = true
+    fetchChatArtifactsAudience(chatId, workspaceId, pageIds).then(
+      (audience) => { if (live && audience && typeof audience === "object") setState({ key, audience }) },
+      () => { /* neutral footer */ },
+    )
+    return () => { live = false }
+    // key holds the inputs (page ids by value) and the run.completed revision.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  useRealtimeEventSafe("run.completed", useCallback((event: { payload: Record<string, unknown> }) => { if (event.payload?.agent_id === agentId) setRevision((r) => r + 1) }, [agentId]))
+  return state?.key === key ? state.audience : null
+}
+
 /** The agent's output files, as the files API lists them for this reader. Provenance is not recorded yet. */
 function useAgentOutputs(agentId: string, workspaceId: string | null) {
   const agent = useChatAgent()
@@ -84,6 +110,9 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
   const outputs = useAgentOutputs(agentId, workspaceId)
   const openArtifact = useArtifactStore(s => s.openFile)
   const shownDrafts = runActive ? drafts : []
+  const audience = useArtifactsAudience(workspaceId, chatId, sheetIds, agentId)
+  const confirmed = audienceConfirmed || audience?.audience_confirmed === true
+  const crew = (audience?.audience_confirmed && audience.crew_name) || crewName
   const made = sheetIds.length + shownDrafts.length
   // Nothing at all yet: each section explains what will show up in it (P6 empty state).
   const nothingYet = made === 0 && outputs.files.length === 0 && !outputs.loading
@@ -116,7 +145,7 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
     </section>
     <div className="mx-1 mt-2.5 text-xs text-muted-foreground">
       <p data-testid="v5-artifacts-footer" className="flex items-center gap-1.5">
-        <Lock className="size-3 shrink-0" aria-hidden />{audienceConfirmed && crewName ? artifactsAudienceFooter(crewName) : ARTIFACTS_NEUTRAL_FOOTER}
+        <Lock className="size-3 shrink-0" aria-hidden />{confirmed && crew ? artifactsAudienceFooter(crew) : ARTIFACTS_NEUTRAL_FOOTER}
       </p>
       {workspaceId && chatId && viewerId && <details className="mt-1 pl-[18px]">
         <summary className="inline-flex min-h-6 cursor-pointer select-none items-center text-primary hover:underline coarse:min-h-[44px]">Who can open what</summary>

@@ -50,6 +50,32 @@ describe("V4 working mark", () => {
     vi.useRealTimers()
   })
 
+  it("ticks every second while the run works", () => {
+    vi.useFakeTimers({ now: at.getTime() })
+    state.reduced = true
+    render(<V5Working label="Working on it…" startedAt={at} />)
+    expect(screen.getByText("1 s")).toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(8_000) })
+    expect(screen.getByText("8 s")).toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(65_000) })
+    expect(screen.getByText("1 min 13 s")).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it("counts from this browser's moment when the server's start time is ahead of its clock", () => {
+    vi.useFakeTimers({ now: at.getTime() })
+    state.reduced = true
+    // The server stamped the message 7 s in this browser's future (clock skew); it used to read "1 s" throughout.
+    const { rerender } = render(<V5Working label="Working on it…" startedAt={new Date(at.getTime() + 7_000)} />)
+    act(() => { vi.advanceTimersByTime(9_000) })
+    expect(screen.getByText("9 s")).toBeInTheDocument()
+    // The saved message's time replacing the local one does not restart the count.
+    rerender(<V5Working label="Working on it…" startedAt={new Date(at.getTime() + 8_000)} />)
+    act(() => { vi.advanceTimersByTime(1_000) })
+    expect(screen.getByText("10 s")).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
   it("says Stopping… once Stop is pressed", () => {
     render(<V5Working label="Working on it…" stopping />)
     expect(screen.getByTestId("v5-stopping")).toHaveTextContent("Stopping…")

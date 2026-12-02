@@ -7,7 +7,7 @@ Paths are relative to the repo root. V = Vitest, E = Playwright (`e2e/chat-v5/ch
 
 | State | V | E | Notes |
 |---|---|---|---|
-| Loading history (nothing for 2 s, then a skeleton) | `v5-state-catalogue.test.tsx` (no empty flash) | | BUG: no skeleton exists; the skipped test records it. |
+| Loading history (nothing for 2 s, then a skeleton) | `v5-state-catalogue.test.tsx` (no empty flash, skeleton after 2 s, gone with the turns) | | `thread/v5-thread-skeleton.tsx` |
 | Load failed (Try again, Copy details) | `v5/__tests__/recovery-states.test.tsx`, `chat/__tests__/chat-panel-history-recovery.test.tsx`, `hooks/__tests__/use-chat-history.test.ts` | | G: `internal/api/chat_history_recovery_test.go`, `internal/server/chat_history_recovery_test.go` |
 | Conversation unavailable (Back to chats) | `recovery-states.test.tsx` | | |
 | New empty session (greeting, 3 suggestions) | `v5-states.test.tsx`, `v5-new-chat-page.test.tsx` | new chat from a URL | |
@@ -48,6 +48,5 @@ Paths are relative to the repo root. V = Vitest, E = Playwright (`e2e/chat-v5/ch
 
 ## Open items
 
-- Loading skeleton after 2 s is missing in the product (BUG note in `v5-state-catalogue.test.tsx`).
 - The fixture start route in `fake-chat.ts` counted `/api/v1/chats/start`, a path the page never calls; it now counts `/api/v1/agents/{id}/chats/start`.
 - E2E, axe and A, B, A tests were only type-checked and listed here; the first run on the build VM may need selector adjustments.

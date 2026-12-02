@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
 vi.mock("@/lib/toast", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
-vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {}, useRealtimeChannelSafe: () => {} }))
+const realtime = vi.hoisted(() => ({ handlers: new Map<string, (event: { payload: Record<string, unknown> }) => void>() }))
+vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: (type: string, fn: (event: { payload: Record<string, unknown> }) => void) => { realtime.handlers.set(type, fn) }, useRealtimeChannelSafe: () => {} }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: (_ws: string, slug: string) => ({ page: { id: slug.slice(1), name: "Overdue loans", artifactKind: "sheet" } }) }))
 const sheets = vi.hoisted(() => ({ ids: [] as string[] }))
 vi.mock("../../artifact-context/sheet/use-conversation-sheets", () => ({ useConversationSheets: () => sheets.ids }))
@@ -68,6 +69,55 @@ describe("Artifacts (P6)", () => {
     api.fetch.mockImplementation(() => json([]))
     render(tab({ audienceConfirmed: true }))
     await waitFor(() => expect(screen.getByTestId("v5-artifacts-footer").textContent).toBe("Only people in this chat and Research crew can open these."))
+  })
+})
+
+describe("Artifacts footer from the server (P6 audience)", () => {
+  const tab = (extra: Partial<Parameters<typeof V5ArtifactsTab>[0]> = {}) =>
+    <V5ArtifactsTab agentId="a1" agentName="Scout" crewName="Research crew" workspaceId="ws" chatId="c" viewerId="u" runActive={false} {...extra} />
+  const audienceCalls = () => api.fetch.mock.calls.filter(([url]) => String(url).includes("/artifacts-audience"))
+  const serve = (audience: () => Promise<Response>) => api.fetch.mockImplementation((url: string) => String(url).includes("/artifacts-audience") ? audience() : json([]))
+  const footer = () => screen.getByTestId("v5-artifacts-footer").textContent
+
+  it("confirmed: names the crew the server returned, for the pages listed", async () => {
+    sheets.ids = ["p1", "p2"]
+    serve(() => json({ audience_confirmed: true, crew_name: "Finance", outside_readers: 0, reasons: [] }))
+    render(tab())
+    await waitFor(() => expect(footer()).toBe("Only people in this chat and Finance can open these."))
+    expect(audienceCalls()[0][0]).toBe("/api/v1/chats/c/artifacts-audience?workspace_id=ws&page_id=p1&page_id=p2")
+  })
+
+  it("loading, unconfirmed and a failed read keep the neutral footer", async () => {
+    serve(() => new Promise(() => {}))
+    const loading = render(tab())
+    expect(footer()).toBe(ARTIFACTS_NEUTRAL_FOOTER)
+    loading.unmount()
+
+    serve(() => json({ audience_confirmed: false, crew_name: "Finance", outside_readers: 12, reasons: ["agent_files_workspace_readable"] }))
+    const unconfirmed = render(tab())
+    await waitFor(() => expect(audienceCalls().length).toBeGreaterThan(1))
+    await act(async () => {})
+    expect(footer()).toBe(ARTIFACTS_NEUTRAL_FOOTER)
+    unconfirmed.unmount()
+
+    serve(() => json({ error: "boom" }, 500))
+    render(tab())
+    await waitFor(() => expect(audienceCalls().length).toBeGreaterThan(2))
+    await act(async () => {})
+    expect(footer()).toBe(ARTIFACTS_NEUTRAL_FOOTER)
+  })
+
+  it("reads again after the agent's run completes", async () => {
+    let confirmed = false
+    serve(() => json({ audience_confirmed: confirmed, crew_name: "Finance", outside_readers: null, reasons: confirmed ? [] : ["page_shared_beyond_chat"] }))
+    render(tab())
+    await waitFor(() => expect(audienceCalls()).toHaveLength(1))
+    confirmed = true
+    act(() => realtime.handlers.get("run.completed")?.({ payload: { agent_id: "other" } }))
+    expect(audienceCalls()).toHaveLength(1)
+    act(() => realtime.handlers.get("run.completed")?.({ payload: { agent_id: "a1" } }))
+    await waitFor(() => expect(footer()).toBe("Only people in this chat and Finance can open these."))
+    expect(audienceCalls()).toHaveLength(2)
   })
 })
 
