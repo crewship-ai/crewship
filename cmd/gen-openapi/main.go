@@ -311,6 +311,7 @@ func buildDocument(routes []route) map[string]any {
 	_, workLedgerComponents := workLedgerSchemaCatalog()
 	_, restrictedContextComponents := restrictedContextSchemaCatalog()
 	_, restrictedWorkflowComponents := restrictedWorkflowSchemaCatalog()
+	_, memoryEntryComponents := memoryEntrySchemaCatalog()
 	_, chatShareComponents := chatShareSchemaCatalog()
 	_, chatEntityComponents := chatEntitySchemaCatalog()
 	_, chatProposalComponents := chatProposalSchemaCatalog()
@@ -322,7 +323,7 @@ func buildDocument(routes []route) map[string]any {
 	for _, catalog := range []map[string]any{
 		memberAccessSchemaComponents(), presetSelectionSchemaComponents(), coreResourceSchemas(), issueSkillCredentialSchemaComponents(), executionSchemaComponents(), crewWorkspaceComponentsV1,
 		credentialComponents, remainingCrewAgentComponentsV1, remainingComponents, finalAdminPlatformComponents, finalComponents,
-		coreResourceRequestComponentsV2, integrationsAuthRequestComponents, adminSpecialComponents, finalCoreRequestComponents, finalAuthComponents, onboardingProposalComponents, workspaceConversationComponents, routinesWorkspaceComponents, workLedgerComponents, chatShareComponents, chatEntityComponents, chatProposalComponents, chatRunPreflightComponents, chatDecisionComponents, routineOriginComponents, issueOutboxComponents, accessPresetComponents, restrictedContextComponents, restrictedWorkflowComponents,
+		coreResourceRequestComponentsV2, integrationsAuthRequestComponents, adminSpecialComponents, finalCoreRequestComponents, finalAuthComponents, onboardingProposalComponents, workspaceConversationComponents, routinesWorkspaceComponents, workLedgerComponents, chatShareComponents, chatEntityComponents, chatProposalComponents, chatRunPreflightComponents, chatDecisionComponents, routineOriginComponents, issueOutboxComponents, accessPresetComponents, restrictedContextComponents, restrictedWorkflowComponents, memoryEntryComponents,
 		chatSourceSchemaComponents(),
 	} {
 		for name, schema := range catalog {
@@ -866,6 +867,10 @@ func routeSchemaCatalog() map[string]DomainSchema {
 	}
 	restrictedWorkflowRoutes, _ := restrictedWorkflowSchemaCatalog()
 	for key, schema := range restrictedWorkflowRoutes {
+		result[key] = mergeDomainSchema(result[key], schema)
+	}
+	memoryEntryRoutes, _ := memoryEntrySchemaCatalog()
+	for key, schema := range memoryEntryRoutes {
 		result[key] = mergeDomainSchema(result[key], schema)
 	}
 	presetRoutes, _ := accessPresetSchemaCatalog()

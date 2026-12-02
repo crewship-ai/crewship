@@ -1,0 +1,38 @@
+package main
+
+// POST /api/v1/agents/{agentId}/memory/entries (internal/api/memory_user_entry.go).
+func memoryEntrySchemaCatalog() (map[string]DomainSchema, map[string]any) {
+	str := func() map[string]any { return map[string]any{"type": "string"} }
+	ref := func(name string) map[string]any { return map[string]any{"$ref": "#/components/schemas/" + name} }
+	schemas := map[string]any{
+		"MemoryEntryRequest": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"operation_id", "text"},
+			"properties": map[string]any{
+				"operation_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Idempotency key; a retry with the same id and text adds the entry once."},
+				"text":         map[string]any{"type": "string", "minLength": 1, "description": "One line, at most 500 characters; line breaks collapse to spaces."},
+				"scope":        map[string]any{"type": "string", "enum": []string{"agent", "crew"}, "default": "agent"},
+			},
+		},
+		"MemoryEntryResponse": map[string]any{
+			"type":     "object",
+			"required": []string{"scope", "file", "entry", "revision", "mutation_id", "idempotent"},
+			"properties": map[string]any{
+				"scope":       map[string]any{"type": "string", "enum": []string{"agent", "crew"}},
+				"file":        map[string]any{"type": "string", "enum": []string{"AGENT.md", "CREW.md"}},
+				"entry":       str(),
+				"revision":    map[string]any{"type": "integer", "format": "int64"},
+				"mutation_id": str(),
+				"idempotent":  map[string]any{"type": "boolean"},
+			},
+		},
+	}
+	routes := map[string]DomainSchema{
+		"POST /api/v1/agents/{agentId}/memory/entries": {
+			Request: ref("MemoryEntryRequest"), RequestRequired: true,
+			Response: ref("MemoryEntryResponse"), SuccessStatuses: []string{"201"},
+		},
+	}
+	return routes, schemas
+}
