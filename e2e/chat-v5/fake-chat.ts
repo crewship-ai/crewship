@@ -203,6 +203,23 @@ export class FakeChat {
     this.broadcastQueue()
   }
 
+  /**
+   * End the current run with an error, the way a failed run does: the error is
+   * saved as a system row, and the live error frame carries the run id but not
+   * the saved row's id (so the page knows the turn only by its own id).
+   */
+  failRun(error: string): string {
+    const run = this.run
+    if (!run) throw new Error("no run to fail")
+    const id = this.nextId("err")
+    this.push({ id, role: "system", content: error, ts: at(), run_id: run.id })
+    this.run = null
+    this.partial = ""
+    this.lastStatus = "completed"
+    this.event("error", error, { run_id: run.id })
+    return id
+  }
+
   /** A credential was added: each kept message runs once, as a resend (B9). */
   credentialAdded(): void {
     this.credentialMissing = false
@@ -324,7 +341,7 @@ export class FakeChat {
     if (edit && body.message_id !== lastUser.id) return "not_last_turn"
     if (!edit) {
       const answer = live.at(-1)
-      if (!answer || answer.role !== "assistant" || (body.turn_id !== undefined && body.turn_id !== answer.id && body.turn_id !== lastUser.id)) return "not_last_turn"
+      if (!answer || (answer.role !== "assistant" && answer.role !== "system") || (body.turn_id !== undefined && body.turn_id !== answer.id && body.turn_id !== lastUser.id)) return "not_last_turn"
     }
     return null
   }

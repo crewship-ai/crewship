@@ -166,6 +166,26 @@ test.describe("Chat v5 browser contract", () => {
     await expect(replies(page, "Two plus two is four.")).toHaveCount(1)
   })
 
+  test("Answer again after a live error turn: the first click names the saved turn and runs", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    await settled(page, chat)
+    await send(page, "Summarise the plan")
+    await expect.poll(() => chat.running).toBe(true)
+    const saved = chat.failRun("The model is unavailable right now.")
+    await expect(thread(page).getByText("The model is unavailable right now.")).toBeVisible({ timeout: 20_000 })
+
+    await page.getByRole("button", { name: "Answer again", exact: true }).last().click()
+    await expect.poll(() => chat.running).toBe(true)
+    expect(chat.answerAgainPosts).toHaveLength(1)
+    expect(chat.answerAgainPosts[0].turn_id).toBe(saved)
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0)
+
+    chat.finishRun("The plan has three steps.")
+    await expect(replies(page, "The plan has three steps.")).toHaveCount(1, { timeout: 20_000 })
+    expect(chat.answerAgainPosts).toHaveLength(1)
+  })
+
   test("Edit the last message: only the last one has the pencil, the edit replaces it and its answer", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("What is two plus two?", "Two plus two is four.").exchange("And three plus three?", "Six.")
     await openChat(page, chat)
