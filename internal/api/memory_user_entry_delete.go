@@ -322,7 +322,7 @@ func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.R
 		// Best-effort audit, as for an added entry: the removal is written and
 		// the ledger row carries actor and source. The removed text is not
 		// copied into the audit log; the version history keeps it.
-		WriteAuditLog(r.Context(), h.db, nil, auditActionMemoryEntryRemoved, "agent", target.agentID, user.ID, wsID, map[string]interface{}{
+		WriteAuditLog(r.Context(), h.db, nil, "memory.entry_removed", "agent", target.agentID, user.ID, wsID, map[string]interface{}{
 			"scope": scope, "file": file, "mutation_id": res.MutationID, "revision": res.Revision,
 			"characters": utf8.RuneCountInString(entry), "source": memoryEntryDeleteSource,
 		})
