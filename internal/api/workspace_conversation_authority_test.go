@@ -42,7 +42,7 @@ func channelIssueCreate(t *testing.T, h *AssignmentHandler, workspace, agent, ru
 		t.Fatal(err)
 	}
 	ih := NewInternalIssueHandler(h.db, nil, newTestLogger())
-	return chatIssueCall(t, ih.Create, "POST", "", map[string]any{"workspace_id": workspace, "crew_id": crew, "agent_id": agent, "author_run_id": run, "operation_key": "channel-" + run, "title": "From the channel"})
+	return chatIssueCall(t, ih.Create, "POST", "", map[string]any{"workspace_id": workspace, "crew_id": crew, "author_agent_id": agent, "author_run_id": run, "operation_key": "channel-" + run, "title": "From the channel"})
 }
 
 func channelIssueCount(t *testing.T, h *AssignmentHandler) int {
@@ -89,25 +89,22 @@ func TestChannelMentionByViewerIsRefusedWithReason(t *testing.T) {
 }
 
 func TestChannelMentionRefusedAfterRequesterRevocation(t *testing.T) {
-	for _, scenario := range []string{"workspace", "private_channel"} {
+	// Private channels take no agents, so a channel agent sits in a public
+	// channel whose access is workspace membership. A role change must not
+	// leave a stale grant behind either.
+	for _, scenario := range []string{"removed_from_workspace", "downgraded_to_viewer", "channel_deleted"} {
 		t.Run(scenario, func(t *testing.T) {
 			h, s, c, u, agent, _ := conversationJobFixture(t)
-			if scenario == "private_channel" {
-				var err error
-				c, err = s.Create(context.Background(), c.WorkspaceID, u, groupchat.CreateInput{Kind: "channel", Visibility: "private", Title: "Private"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = s.AddAgent(context.Background(), c.WorkspaceID, u, c.ID, agent); err != nil {
-					t.Fatal(err)
-				}
-			}
+			execOrFatal(t, h.db, `UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
 			run := "channel-revoked-" + scenario
 			channelMentionRun(t, h, s, c, u, agent, run)
-			if scenario == "workspace" {
+			switch scenario {
+			case "removed_from_workspace":
 				execOrFatal(t, h.db, `DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
-			} else {
-				execOrFatal(t, h.db, `UPDATE workspace_conversation_members SET is_member=0 WHERE conversation_id=? AND user_id=?`, c.ID, u)
+			case "downgraded_to_viewer":
+				execOrFatal(t, h.db, `UPDATE workspace_members SET role='VIEWER' WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
+			case "channel_deleted":
+				execOrFatal(t, h.db, `UPDATE workspace_conversations SET deleted_at=datetime('now') WHERE id=?`, c.ID)
 			}
 			rr := channelIssueCreate(t, h, c.WorkspaceID, agent, run)
 			if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "requester_authority_stale") {
@@ -120,26 +117,24 @@ func TestChannelMentionRefusedAfterRequesterRevocation(t *testing.T) {
 	}
 }
 
-func TestChannelJobRefusedWhenPrivateChannelAccessEndsBeforeRun(t *testing.T) {
+func TestChannelRunRefusedWhenRequesterLeavesBeforeStart(t *testing.T) {
 	h, s, c, u, agent, _ := conversationJobFixture(t)
-	c, err := s.Create(context.Background(), c.WorkspaceID, u, groupchat.CreateInput{Kind: "channel", Visibility: "private", Title: "Private"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.AddAgent(context.Background(), c.WorkspaceID, u, c.ID, agent); err != nil {
-		t.Fatal(err)
-	}
-	job := enqueueConversationJob(t, h, s, c, u, agent, "private-early")
-	execOrFatal(t, h.db, `UPDATE workspace_conversation_members SET is_member=0 WHERE conversation_id=? AND user_id=?`, c.ID, u)
+	job := enqueueConversationJob(t, h, s, c, u, agent, "early-leave")
 	if err := h.ProcessConversationJobs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	var state, assignment string
-	if err := h.db.QueryRow(`SELECT state,COALESCE(assignment_id,'') FROM workspace_conversation_agent_jobs WHERE id=?`, job).Scan(&state, &assignment); err != nil {
-		t.Fatal(err)
+	var origin string
+	if err := h.db.QueryRow(`SELECT COALESCE(a.chat_origin_id,'') FROM workspace_conversation_agent_jobs j JOIN assignments a ON a.id=j.assignment_id WHERE j.id=?`, job).Scan(&origin); err != nil || origin == "" {
+		t.Fatalf("origin %q: %v", origin, err)
 	}
-	if state != "failed" || assignment != "" {
-		t.Fatalf("job after channel access ended: state=%s assignment=%q", state, assignment)
+	execOrFatal(t, h.db, `DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
+	// The host refuses to start the run once the asking person lost access.
+	host := NewInternalHandler(h.db, "host", newTestLogger())
+	wireTestJournalForHandler(t, h.db, host)
+	rr := httptest.NewRecorder()
+	host.CreateRun(rr, httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]any{"id": "early-leave-run", "workspace_id": c.WorkspaceID, "agent_id": agent, "trigger_type": "ASSIGNMENT", "chat_origin_id": origin})))
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "requester_authority_stale") {
+		t.Fatalf("run started for a requester who left: %d %s", rr.Code, rr.Body.String())
 	}
 }
 
