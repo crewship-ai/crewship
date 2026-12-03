@@ -96,6 +96,7 @@ func (r *Router) runApprovalDecision(ctx context.Context, a chataudience.Receipt
 		value := tsformat.Format(*row.TimeoutAt)
 		d.ExpiresAt = &value
 	}
+	r.withRunApprovalAction(ctx, &d, a.ChatID)
 	switch row.Status {
 	case harbormaster.StatusPending:
 		origin, e := runauthority.Resolve(ctx, r.db, s.Run, a.AgentID, a.WorkspaceID)

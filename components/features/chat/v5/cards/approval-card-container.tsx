@@ -51,7 +51,8 @@ export function V5ApprovalCardContainer({ reference, ctx }: { reference: Decisio
   const decidedBy = reference.decision.resolution?.answered_by
   const decidedByLabel = !decidedBy ? undefined : decidedBy === ctx.userId ? "you" : ctx.userName?.(decidedBy)
   return <V5ApprovalCard model={model} agentName={ctx.agentName}
-    preview={ctx.messageText?.(reference.anchor.trigger_message_id)}
+    preview={reference.decision.action_preview ?? (reference.decision.decision_type === "whole_run_approval" ? ctx.messageText?.(reference.anchor.trigger_message_id) : undefined)}
+    actionSummary={reference.decision.action_summary} audience={reference.decision.audience}
     decidedByLabel={decidedByLabel} alwaysAllowPlace={offer?.place}
     submitState={answer.state} feedback={answer.feedback}
     onDecide={ctx.decisionsRechecking ? undefined : choice => void onDecide(choice)}

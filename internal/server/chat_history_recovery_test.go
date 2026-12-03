@@ -158,6 +158,16 @@ func TestChatRunState_AcrossRuntimes(t *testing.T) {
 					require.Equal(t, tc.want, body.RunState.Status)
 					require.Equal(t, run, body.RunState.RunID)
 					require.Equal(t, tc.wantPartial, body.RunState.PartialSaved)
+					switch tc.want {
+					case chatrunstate.Stopped:
+						require.Equal(t, chatrunstate.CauseStoppedByPerson, body.RunState.InterruptCause)
+						require.NotEmpty(t, body.RunState.InterruptedAt)
+					case chatrunstate.Interrupted:
+						require.Equal(t, chatrunstate.CauseServerRestart, body.RunState.InterruptCause)
+						require.NotEmpty(t, body.RunState.InterruptedAt, "the journal entry's time")
+					default:
+						require.Empty(t, body.RunState.InterruptCause)
+					}
 					require.EqualValues(t, 2, body.RunState.Revision)
 					require.Equal(t, "a1", body.RunState.LastMessageID)
 

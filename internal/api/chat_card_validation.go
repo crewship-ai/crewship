@@ -109,7 +109,8 @@ func validateDecisionCard(d chatentities.DecisionCard) error {
 		!slices.Contains([]string{"information", "workflow", "whole_run_approval"}, d.DecisionType) ||
 		(d.Source.Type == "run_approval") != (d.DecisionType == "whole_run_approval") ||
 		!slices.Contains([]string{"pending", "answered", "approved", "rejected", "expired", "cancelled"}, d.Status) ||
-		d.Fields == nil || len(d.Fields) > 20 || d.ExpiresAt != nil && !cardTime(*d.ExpiresAt) {
+		d.Fields == nil || len(d.Fields) > 20 || d.ExpiresAt != nil && !cardTime(*d.ExpiresAt) ||
+		!cardText(d.ActionSummary, 0, 240) || !cardText(d.Audience, 0, 240) || !cardText(d.ActionPreview, 0, maxActionPreview) {
 		return errInvalidCard
 	}
 	approval := d.DecisionType == "whole_run_approval"

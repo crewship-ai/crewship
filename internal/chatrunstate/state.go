@@ -12,6 +12,7 @@ package chatrunstate
 
 import (
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/conversation"
 )
@@ -48,7 +49,30 @@ type State struct {
 	// PartialSaved is true only when the stopped or interrupted run's partial
 	// assistant output is confirmed persisted in the transcript.
 	PartialSaved bool `json:"partial_saved"`
+	// InterruptCause says why a stopped or interrupted run ended (Chat v5
+	// V11): server_restart, runtime_lost, timeout, container_stopped or
+	// stopped_by_person. Empty when the status is neither or the server does
+	// not know.
+	InterruptCause Cause `json:"interrupt_cause,omitempty"`
+	// InterruptedAt is when that happened (RFC3339, UTC), when known.
+	InterruptedAt string `json:"interrupted_at,omitempty"`
+	// StoppedBy is the user id of the person who stopped the run
+	// (interrupt_cause stopped_by_person). Only the person who sent a run's
+	// message can stop it (the hub keys cancels by user and chat), so this is
+	// that message's author.
+	StoppedBy string `json:"stopped_by,omitempty"`
 }
+
+// Cause is why a run ended without finishing.
+type Cause string
+
+const (
+	CauseServerRestart    Cause = "server_restart"
+	CauseRuntimeLost      Cause = "runtime_lost"
+	CauseTimeout          Cause = "timeout"
+	CauseContainerStopped Cause = "container_stopped"
+	CauseStoppedByPerson  Cause = "stopped_by_person"
+)
 
 // Outcome is a run's terminal journal entry, reduced to what Derive needs.
 type Outcome struct {
@@ -57,8 +81,50 @@ type Outcome struct {
 	Kind string
 	// Reason is the terminal entry's payload reason ("server_restart", ...).
 	Reason string
+	// StopOrigin is the terminal entry's metadata.stop_origin ("agent_stop",
+	// "recovered_absence", "agent_deleted"), when it names one.
+	StopOrigin string
+	// At is when the terminal entry was written; zero when unknown.
+	At time.Time
 	// Known is false when the run could not be found at all.
 	Known bool
+}
+
+// classify maps a run's terminal outcome to the status it gives the chat and,
+// for a stop or interruption, its cause. ok is false for an outcome that is
+// neither (completed, failed, or no terminal entry yet).
+func classify(out Outcome) (status Status, cause Cause, ok bool) {
+	switch {
+	case out.Kind == "run.cancelled" && out.Reason == "server_restart":
+		return Interrupted, CauseServerRestart, true
+	case out.Kind == "run.cancelled" && (out.Reason == "recovered_runtime_absent" || out.StopOrigin == "recovered_absence"):
+		// Recovery found the runtime gone: nobody stopped this run.
+		return Interrupted, CauseRuntimeLost, true
+	case out.Kind == "run.cancelled" && (out.StopOrigin == "agent_stop" || out.StopOrigin == "agent_deleted" || out.Reason == "agent_deleted" || out.Reason == "confirmed_runtime_stop"):
+		return Stopped, CauseContainerStopped, true
+	case out.Kind == "run.cancelled":
+		return Stopped, CauseStoppedByPerson, true
+	case out.Kind == "run.timeout":
+		return Interrupted, CauseTimeout, true
+	}
+	return "", "", false
+}
+
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// setCause records why and when the run ended. A person's stop names the
+// author of the message that started the run.
+func (st *State) setCause(cause Cause, at time.Time, tail []conversation.Message) {
+	st.InterruptCause = cause
+	st.InterruptedAt = stamp(at)
+	if cause == CauseStoppedByPerson {
+		st.StoppedBy = triggerAuthor(tail)
+	}
 }
 
 // Inputs is the evidence Derive works from.
@@ -107,29 +173,42 @@ func Derive(in Inputs) State {
 			st.RunID = last.RunID
 		}
 		st.PartialSaved = partialBefore(in.Tail, len(in.Tail)-1)
+		st.setCause(CauseServerRestart, last.Timestamp, in.Tail)
 		return st
 	case last.Role == conversation.RoleAssistant:
 		st.RunID = last.RunID
 		saved := hasOutput(last)
 		if metaBool(last.Metadata, "interrupted") {
+			// The bridge saves this partial when the run was stopped: by
+			// its own person, or by stopping the agent (which the journal
+			// names).
 			st.Status = Stopped
 			st.PartialSaved = saved
+			cause, at := CauseStoppedByPerson, last.Timestamp
+			if last.RunID != "" && in.RunOutcome != nil {
+				if out := in.RunOutcome(last.RunID); out.Kind == "run.cancelled" {
+					if _, c, ok := classify(out); ok && c == CauseContainerStopped {
+						cause = c
+					}
+					if !out.At.IsZero() {
+						at = out.At
+					}
+				}
+			}
+			st.setCause(cause, at, in.Tail)
 			return st
 		}
 		var out Outcome
 		if last.RunID != "" && in.RunOutcome != nil {
 			out = in.RunOutcome(last.RunID)
 		}
-		switch {
-		case out.Kind == "run.cancelled" && out.Reason == "server_restart":
-			st.Status = Interrupted
+		if status, cause, ok := classify(out); ok {
+			st.Status = status
 			st.PartialSaved = saved
-		case out.Kind == "run.cancelled":
-			st.Status = Stopped
-			st.PartialSaved = saved
-		default:
-			st.Status = Completed
+			st.setCause(cause, out.At, in.Tail)
+			return st
 		}
+		st.Status = Completed
 		return st
 	case last.Role == conversation.RoleUser:
 		if last.NativeCraftInstruction || in.LatestRun == nil {
@@ -140,18 +219,18 @@ func Derive(in Inputs) State {
 			return st
 		}
 		st.RunID = runID
-		switch {
-		case out.Kind == "":
+		if out.Kind == "" {
 			// Started, not terminal and not streaming here: a runtime that
 			// outlived a restart and is still owned by host recovery.
 			st.Status = Running
-		case out.Kind == "run.cancelled" && out.Reason == "server_restart":
-			st.Status = Interrupted
-		case out.Kind == "run.cancelled":
-			st.Status = Stopped
-		default:
-			st.Status = Completed
+			return st
 		}
+		if status, cause, ok := classify(out); ok {
+			st.Status = status
+			st.setCause(cause, out.At, in.Tail)
+			return st
+		}
+		st.Status = Completed
 		return st
 	default:
 		// A system or error turn closes the run it reports on.
@@ -159,6 +238,16 @@ func Derive(in Inputs) State {
 		st.RunID = last.RunID
 		return st
 	}
+}
+
+// triggerAuthor is the author of the newest user message in the tail.
+func triggerAuthor(tail []conversation.Message) string {
+	for i := len(tail) - 1; i >= 0; i-- {
+		if tail[i].Role == conversation.RoleUser {
+			return tail[i].AuthorUserID
+		}
+	}
+	return ""
 }
 
 func isRecoveryTurn(m conversation.Message) bool {

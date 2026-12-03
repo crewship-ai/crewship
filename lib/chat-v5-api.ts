@@ -830,3 +830,62 @@ export interface SupersededInfo {
 // ============================================================================
 // end BACKEND-1
 // ============================================================================
+
+// ============================================================================
+// BACKEND-3 · approval action (K3/D1), interruption cause (V11/D2),
+// end-of-reply counts (V6/D3)
+// ============================================================================
+
+/** K3: the action fields a decision card may carry (lib/chat-e2-cards.ts validates them). */
+export interface DecisionActionFields {
+  /** Completes "Allow <agent> to …?": "comment on CRE-12", "answer in this chat". */
+  action_summary?: string
+  /** Who the action reaches: "Reply in this chat · 3 people". */
+  audience?: string
+  /** The payload the action would send or write; never the person's own message. */
+  action_preview?: string
+}
+
+/** V11: why a stopped or interrupted run ended (run_state.interrupt_cause). */
+export type RunInterruptCause = "server_restart" | "runtime_lost" | "timeout" | "container_stopped" | "stopped_by_person"
+
+/** V11: extra run_state fields of the history response and the run_state frame. */
+export interface RunInterruptInfo {
+  interrupt_cause?: RunInterruptCause
+  /** RFC3339 UTC. */
+  interrupted_at?: string
+  /** User id of the person who stopped the run (interrupt_cause stopped_by_person). */
+  stopped_by?: string
+}
+
+const INTERRUPT_CAUSES: ReadonlySet<string> = new Set(["server_restart", "runtime_lost", "timeout", "container_stopped", "stopped_by_person"])
+
+/** Reads the V11 fields of a run_state value; {} when absent or malformed. */
+export function parseRunInterrupt(runState: unknown): RunInterruptInfo {
+  const m = record(runState)
+  if (!m) return {}
+  const out: RunInterruptInfo = {}
+  if (INTERRUPT_CAUSES.has(str(m.interrupt_cause))) out.interrupt_cause = str(m.interrupt_cause) as RunInterruptCause
+  if (str(m.interrupted_at) && !Number.isNaN(Date.parse(str(m.interrupted_at)))) out.interrupted_at = str(m.interrupted_at)
+  if (str(m.stopped_by)) out.stopped_by = str(m.stopped_by)
+  return out
+}
+
+/** V6: per-turn counts on the result event's metadata and the saved run_results[].metadata. */
+export interface TurnCounts {
+  /** Tool calls the turn made. */
+  steps: number
+  /** Model retries the runtime announced. */
+  retries: number
+}
+
+/** Reads steps/retries from result metadata; undefined when the server did not send them (older turns). */
+export function parseTurnCounts(metadata: unknown): TurnCounts | undefined {
+  const m = record(metadata)
+  if (!m || typeof m.steps !== "number" || typeof m.retries !== "number") return undefined
+  return { steps: finiteInt(m.steps), retries: finiteInt(m.retries) }
+}
+
+// ============================================================================
+// end BACKEND-3
+// ============================================================================

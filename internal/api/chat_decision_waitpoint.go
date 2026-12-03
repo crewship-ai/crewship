@@ -119,6 +119,7 @@ func waitpointDecisionProjection(ctx context.Context, q issueOperationQueryer, a
 		return ChatCardProjection{}, sql.ErrNoRows
 	}
 	d := chatentities.DecisionCard{SchemaVersion: 1, Source: chatentities.DecisionSource{Type: "waitpoint", ID: s.ID, Version: s.version()}, DecisionType: "workflow", Status: "pending", Title: inbox.CleanTitle(inbox.RedactSecrets(s.Prompt), 240, "Waitpoint pending approval"), Fields: fields, WorkflowActions: actions, ExpiresAt: &s.Deadline, AllowedActions: []string{"view"}}
+	withHeldAction(&d, s.Prompt)
 	switch s.Status {
 	case "pending":
 		deadline, err := time.Parse(time.RFC3339Nano, s.Deadline)

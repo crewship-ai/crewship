@@ -4134,11 +4134,20 @@
       "ChatDecision__schema18": {
         "additionalProperties": false,
         "properties": {
+          "action_preview": {
+            "$ref": "#/components/schemas/ChatDecision__schema40"
+          },
+          "action_summary": {
+            "$ref": "#/components/schemas/ChatDecision__schema38"
+          },
           "allowed_actions": {
             "$ref": "#/components/schemas/ChatDecision__schema33"
           },
           "always_allow": {
             "$ref": "#/components/schemas/ChatDecision__schema37"
+          },
+          "audience": {
+            "$ref": "#/components/schemas/ChatDecision__schema39"
           },
           "can_always_allow": {
             "$ref": "#/components/schemas/ChatDecision__schema36"
@@ -4530,9 +4539,24 @@
         ],
         "type": "object"
       },
+      "ChatDecision__schema38": {
+        "maxLength": 240,
+        "minLength": 1,
+        "type": "string"
+      },
+      "ChatDecision__schema39": {
+        "maxLength": 240,
+        "minLength": 1,
+        "type": "string"
+      },
       "ChatDecision__schema4": {
         "format": "date-time",
         "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+        "type": "string"
+      },
+      "ChatDecision__schema40": {
+        "maxLength": 4000,
+        "minLength": 1,
         "type": "string"
       },
       "ChatDecision__schema5": {

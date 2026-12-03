@@ -1745,6 +1745,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		event.Metadata = metadata
 		originalStream(event)
 	}
+	turnCounts := &turnStepCounter{}
 	handler := func(event orchestrator.AgentEvent) {
 		// B5/V14: what the runtime reports the model read replaces nothing in
 		// the estimate; it rides beside it on the context report.
@@ -1774,11 +1775,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// MergeRunAccumulator already writes that same value to the durable
 		// run row — so this makes the live badge agree with the record instead
 		// of disagreeing with it.
+		turnCounts.observe(event)
 		if event.Type == "result" {
 			if meta, ok := event.Metadata.(map[string]interface{}); ok {
 				if resolved := acc.ResolvedModel(); resolved != "" {
 					meta["model"] = resolved
 				}
+				// Chat v5 V6: the end-of-reply line "time · steps · retries
+				// · cost". The same map is kept in run_results, so a reload
+				// shows the counts too.
+				turnCounts.stamp(meta)
 			}
 		}
 		streamFn(ws.ChatEvent{
