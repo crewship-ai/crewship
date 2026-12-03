@@ -26,15 +26,29 @@ function ordered(docs: MemoryDocument[]) {
 /** Removes one entry; rejects with an Error whose message is for the person. */
 export type DeleteMemoryEntry = (doc: MemoryDocument, entry: string) => Promise<void>
 
-const BULLET = /^\s*[-*]\s+(.*\S)\s*$/
+// Same rule as the server: "-" or "*", then spaces or tabs.
+const BULLET = /^\s*[-*][ \t]+(.*\S)\s*$/
+const FENCE = /^\s*(```|~~~)/
 
-/** The "- entry" bullets of a note, in file order, and the rest of its text. */
+/** The "- entry" bullets of a note (outside fenced code blocks), in file order, and the rest of its text. */
 export function memoryEntries(content: string): { entries: string[]; rest: string } {
   const entries: string[] = []
   const rest: string[] = []
+  let fence: string | null = null
   for (const line of content.split("\n")) {
+    const opens = FENCE.exec(line)
+    if (fence) {
+      if (opens && opens[1] === fence) fence = null
+      rest.push(line)
+      continue
+    }
+    if (opens) {
+      fence = opens[1]
+      rest.push(line)
+      continue
+    }
     const match = BULLET.exec(line)
-    if (match) entries.push(match[1])
+    if (match) entries.push(match[1].split(/\s+/).join(" "))
     else rest.push(line)
   }
   return { entries, rest: rest.join("\n").trim() }
@@ -115,8 +129,12 @@ export function AgentMemoryTab({ agentId, workspaceId, onDeleteEntry }: { agentI
   // Memory is written during and at the end of a run; there is no memory event.
   const reload = useCallback(() => setRevision((n) => n + 1), [])
   const onDelete = useMemo<DeleteMemoryEntry | undefined>(() => onDeleteEntry && (async (doc, entry) => {
-    await onDeleteEntry(doc, entry)
-    reload()
+    try {
+      await onDeleteEntry(doc, entry)
+    } finally {
+      // Also after a refusal: a conflict or a vanished entry means the shown note is stale.
+      reload()
+    }
   }), [onDeleteEntry, reload])
   // Only this agent's finished run can have written its memory. A failed,
   // cancelled or timed-out run (run.failed) may have written it too.

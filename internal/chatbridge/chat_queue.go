@@ -706,6 +706,12 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 			b.waitChecked(ctx, w)
 			continue
 		}
+		if w.Authority == "" {
+			// Kept before waits recorded the sender's authority: nothing
+			// was revoked, there is just nothing to run it on.
+			b.endUnattributedWait(ctx, w)
+			continue
+		}
 		authority := decodeAuthority(w.Authority)
 		if authority == nil || authority.UserID != w.UserID || authority.ChatID != w.ChatID {
 			b.refuseCredentialWait(ctx, w, nil)
@@ -816,17 +822,63 @@ func (b *Bridge) endRefusedWait(ctx context.Context, w chatqueue.Wait, cause err
 	b.broadcastQueue(w.ChatID)
 }
 
+// credentialWaitUnattributedText ends a wait kept before waits recorded the
+// sender's authority. Nothing was revoked; the person only has to send it.
+const credentialWaitUnattributedText = "This message was kept before an update and will not run on its own. Send it again to run it."
+
+// endUnattributedWait claims a wait that has no recorded authority, notes in
+// the chat that it needs sending again, and ends the automatic run. The saved
+// message itself stays in the transcript.
+func (b *Bridge) endUnattributedWait(ctx context.Context, w chatqueue.Wait) {
+	if claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID); err != nil || !claimed {
+		return
+	}
+	b.logger.Info("credential wait has no sender authority; asking to send it again", "chat_id", w.ChatID, "message_id", w.MessageID)
+	if b.convStore != nil {
+		if err := b.convStore.Append(ctx, w.ChatID, conversation.Message{
+			ID:        "credwait-resend-" + w.MessageID,
+			Role:      conversation.RoleSystem,
+			Content:   credentialWaitUnattributedText,
+			Parts:     []conversation.Part{{Type: "text", Content: credentialWaitUnattributedText}},
+			Metadata:  map[string]any{"reason": chatqueue.NotRunAuthorityRequired, "waiting_for_credential": false, "send_again": true, "message_id": w.MessageID},
+			Timestamp: time.Now().UTC(),
+		}); err != nil {
+			b.logger.Warn("cannot note an unattributed credential wait", "chat_id", w.ChatID, "error", err)
+			// Without the note the person would not know: keep waiting.
+			_ = b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID)
+			return
+		} else if err := b.resolver.IncrementMessageCount(ctx, w.ChatID, 1); err != nil {
+			b.logger.Warn("increment message count (unattributed credential wait)", "chat_id", w.ChatID, "error", err)
+		}
+	}
+	if err := b.queue.DeleteWait(ctx, w.ChatID, w.MessageID); err != nil {
+		b.logger.Warn("cannot end an unattributed credential wait", "chat_id", w.ChatID, "error", err)
+	}
+	b.broadcastQueue(w.ChatID)
+}
+
 // runCredentialWait replays the saved message through "Send again".
 func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
 	opt := v5ServerRunOptions()
 	opt.Metadata = map[string]any{ResendOfMetadataKey: w.MessageID}
 	opt.HumanAuthority = decodeAuthority(w.Authority)
+	if opt.HumanAuthority == nil {
+		// Never start a run without the sender's receipt.
+		if w.Authority == "" {
+			if err := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); err == nil {
+				b.endUnattributedWait(ctx, w)
+			}
+			return
+		}
+		b.endRefusedWait(ctx, w, nil)
+		return
+	}
 	err := b.runServerTurn(w.UserID, w.ChatID, "", opt)
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
-	defer cancel()
 	var notRun *ws.MessageNotRun
 	switch {
-	case errors.Is(err, ErrHumanAuthorityRefused) || opt.HumanAuthority == nil:
+	case errors.Is(err, ErrHumanAuthorityRefused):
 		b.endRefusedWait(ctx, w, err)
 		return
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:

@@ -32,8 +32,8 @@ func memoryEntrySchemaCatalog() (map[string]DomainSchema, map[string]any) {
 			"additionalProperties": false,
 			"required":             []string{"operation_id", "entry"},
 			"properties": map[string]any{
-				"operation_id":    map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Idempotency key; a retry with the same id answers with the first removal."},
-				"entry":           map[string]any{"type": "string", "minLength": 1, "description": "The entry's text, with or without its leading '- '. The newest matching bullet is removed."},
+				"operation_id":    map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Idempotency key; a retry with the same id and entry answers with the first removal, the same id with another entry is a 409 operation_conflict."},
+				"entry":           map[string]any{"type": "string", "minLength": 1, "description": "The entry's text, with or without its leading '- '. The newest matching bullet outside fenced code blocks is removed; the request body is bounded at 64 KiB, not the entry."},
 				"scope":           map[string]any{"type": "string", "enum": []string{"agent", "crew"}, "default": "agent"},
 				"expected_sha256": map[string]any{"type": "string", "description": "The file revision the client read (memory inventory document revision); a changed file is a 409 memory_conflict."},
 			},

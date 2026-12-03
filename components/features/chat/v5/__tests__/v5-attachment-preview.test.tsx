@@ -33,6 +33,18 @@ describe("V15 · an attachment opens in the panel", () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it("does not download a file it cannot preview until Download is pressed", async () => {
+    const createObjectURL = vi.fn(() => "blob:z")
+    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() })
+    api.fetch.mockResolvedValue(new Response(new Blob(["PK"], { type: "application/zip" }), { status: 200 }))
+    render(<V5AttachmentPreview target={{ path: "a/big.zip", name: "big.zip", contentType: "application/zip", src: "/api/v1/z" }} onClose={vi.fn()} />)
+    expect(screen.getByText(/No preview for this file type/)).toBeTruthy()
+    expect(api.fetch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: /Download/ }))
+    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+    expect(api.fetch).toHaveBeenCalledWith("/api/v1/z")
+  })
+
   it("says plainly when the file can't be read", async () => {
     api.fetch.mockResolvedValue(new Response("{}", { status: 403 }))
     render(<V5AttachmentPreview target={{ path: "a/p.pdf", name: "p.pdf", contentType: "application/pdf", src: "/api/v1/p" }} onClose={vi.fn()} />)

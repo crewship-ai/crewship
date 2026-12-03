@@ -174,3 +174,52 @@ func TestMemoryEntryDelete_Permissions(t *testing.T) {
 		t.Fatalf("unknown agent: %d, want 404", status)
 	}
 }
+
+// An agent may write a line longer than a person may add; it can still be
+// removed. Bullets inside a fenced code block are not entries, and "-\t" is.
+func TestMemoryEntryDelete_LongLinesFencesAndTabs(t *testing.T) {
+	f := newMemMutFixture(t)
+	long := strings.Repeat("ž", maxMemoryEntryRunes+200)
+	f.mustPost(memMutBody(map[string]any{"operation_id": "agent-long", "content": "- " + long + "\n```\n- Inside a fence\n```\n-\tTabbed fact\n"}))
+	srv := f.serveEntryRoutes(memEntryCaller{userID: "test-user-id", role: "OWNER"}, memMutWS)
+
+	if status, out := deleteEntry(t, srv, memMutAgent, map[string]any{"operation_id": "del-long", "entry": long}); status != http.StatusOK {
+		t.Fatalf("long entry: %d %v", status, out)
+	}
+	if strings.Contains(f.onDisk("AGENT.md"), long) {
+		t.Fatal("the long entry is still there")
+	}
+	if status, out := deleteEntry(t, srv, memMutAgent, map[string]any{"operation_id": "del-fence", "entry": "Inside a fence"}); status != http.StatusNotFound {
+		t.Fatalf("bullet inside a fence: %d %v", status, out)
+	}
+	if status, out := deleteEntry(t, srv, memMutAgent, map[string]any{"operation_id": "del-tab", "entry": "-\tTabbed fact"}); status != http.StatusOK {
+		t.Fatalf("tabbed bullet: %d %v", status, out)
+	}
+	if got := f.onDisk("AGENT.md"); !strings.Contains(got, "```\n- Inside a fence\n```\n") || strings.Contains(got, "Tabbed fact") {
+		t.Fatalf("AGENT.md = %q", got)
+	}
+}
+
+// One operation id removes one entry: reusing it for another entry is a
+// conflict, not a replay of the first removal.
+func TestMemoryEntryDelete_ReplayComparesTheEntry(t *testing.T) {
+	f := newMemMutFixture(t)
+	srv := f.serveEntryRoutes(memEntryCaller{userID: "test-user-id", role: "OWNER"}, memMutWS)
+	seedEntries(t, srv, "agent", "First fact.", "Second fact.")
+	sum := sha256.Sum256([]byte(f.onDisk("AGENT.md")))
+	read := hex.EncodeToString(sum[:])
+	if status, out := deleteEntry(t, srv, memMutAgent, map[string]any{"operation_id": "del-x", "entry": "First fact.", "expected_sha256": read}); status != http.StatusOK {
+		t.Fatalf("first: %d %v", status, out)
+	}
+	status, out := deleteEntry(t, srv, memMutAgent, map[string]any{"operation_id": "del-x", "entry": "Second fact."})
+	if status != http.StatusConflict || out["code"] != "operation_conflict" {
+		t.Fatalf("same id, other entry: %d %v", status, out)
+	}
+	if !strings.Contains(f.onDisk("AGENT.md"), "- Second fact.\n") {
+		t.Fatal("a reused operation id removed a second entry")
+	}
+	// The retry carries the revision the client read before the first removal.
+	if status, out := deleteEntry(t, srv, memMutAgent, map[string]any{"operation_id": "del-x", "entry": "First fact.", "expected_sha256": read}); status != http.StatusOK || out["idempotent"] != true {
+		t.Fatalf("same id, same entry: %d %v", status, out)
+	}
+}

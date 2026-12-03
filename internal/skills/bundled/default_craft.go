@@ -20,10 +20,17 @@ var DefaultAgentSkills = []string{"crewship-craft", "crewship-artifacts", "routi
 // AssignDefaultCraftSkill attaches the default Crewship playbooks
 // (DefaultAgentSkills) in the same transaction as agent creation. Existing
 // agents keep their chosen bindings; the name is kept for its callers.
+//
+// Crewship Craft must be the bundled skill. The two playbooks it points to
+// are optional: when a workspace already holds a same-named skill from
+// another source, that one is not attached and agent creation goes on.
 func AssignDefaultCraftSkill(ctx context.Context, tx *sql.Tx, agentID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
-	for _, slug := range DefaultAgentSkills {
+	for i, slug := range DefaultAgentSkills {
 		skillID, err := ensureDefaultSkill(ctx, tx, slug, now)
+		if errors.Is(err, errDefaultSkillNotBundled) && i > 0 {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -37,6 +44,10 @@ func AssignDefaultCraftSkill(ctx context.Context, tx *sql.Tx, agentID string) er
 	}
 	return nil
 }
+
+// errDefaultSkillNotBundled: the catalogue entry with a default skill's slug
+// did not come from the bundled set.
+var errDefaultSkillNotBundled = errors.New("default skill is not the bundled one")
 
 // ensureDefaultSkill returns the catalogue id of a bundled Crewship skill,
 // seeding that one entry inside tx when the catalogue installer has not run
@@ -66,7 +77,7 @@ func ensureDefaultSkill(ctx context.Context, tx *sql.Tx, slug, now string) (stri
 		return "", fmt.Errorf("look up default skill %s: %w", slug, err)
 	}
 	if source != "BUNDLED" {
-		return "", fmt.Errorf("default skill %s has unexpected source %q", slug, source)
+		return "", fmt.Errorf("default skill %s has unexpected source %q: %w", slug, source, errDefaultSkillNotBundled)
 	}
 	return skillID, nil
 }

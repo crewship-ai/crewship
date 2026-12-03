@@ -82,7 +82,7 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
   const operation = useRef<{ text: string; id: string } | null>(null)
 
   const onDeleteEntry = useCallback<DeleteMemoryEntry>(async (doc, entry) => {
-    if (!workspaceId) return
+    if (!workspaceId) throw new Error("The entry couldn't be deleted: no workspace is open. Reload the page and try again.")
     await deleteMemoryEntry({ agentId, workspaceId, doc, entry, operationId: newOperationId() })
     setAdded((list) => list.filter((e) => e.entry !== entry))
   }, [agentId, workspaceId])

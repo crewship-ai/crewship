@@ -175,8 +175,8 @@ agent's crew or the `OWNER` / `ADMIN` role.
 
 | Request field | Type | Meaning |
 |---|---|---|
-| `operation_id` | string, required | Idempotency key, at most 128 characters. A retry with the same id answers with the first removal (`idempotent: true`). |
-| `entry` | string, required | The entry's text, with or without its leading `- `. Compared after collapsing whitespace. |
+| `operation_id` | string, required | Idempotency key, at most 128 characters. A retry with the same id and entry answers with the first removal (`idempotent: true`), even after the file changed; the same id with another entry is `409 operation_conflict`. |
+| `entry` | string, required | The entry's text, with or without its leading `- ` (`* ` and a tab after the marker work too). Compared after collapsing whitespace. Any length the file holds; bullets inside fenced code blocks are not entries. |
 | `scope` | string | `agent` (default, `AGENT.md`) or `crew` (`CREW.md`). |
 | `expected_sha256` | string | The file revision you read (`documents[].revision` of the inventory). When the file has changed since, nothing is removed and the answer is `409 memory_conflict`. |
 
@@ -185,12 +185,12 @@ Response `200`: the same shape as the `POST` response, with `entry` the removed 
 | Status | Meaning |
 |---|---|
 | `200` | Entry removed (or a retry answered from the ledger, `idempotent: true`). |
-| `400` | Missing `operation_id`, empty or too long `entry`, unknown `scope`, invalid JSON. |
+| `400` | Missing `operation_id`, empty `entry`, unknown `scope`, invalid JSON. |
 | `401` | Authentication or workspace context is missing. |
 | `403` | Neither the role nor the `memory.write` capability allows it, or the agent left the workspace or its crew during the write. |
 | `404` | The agent does not exist in this workspace, or no bullet matches `entry` (`code: memory_entry_not_found`). |
-| `409` | `memory_conflict`: the file changed since `expected_sha256` or during the removal; the agent is in no crew. |
-| `413` | Request body above 8 KiB. |
+| `409` | `memory_conflict`: the file changed since `expected_sha256` or during the removal; the agent is in no crew. `operation_conflict`: the `operation_id` already removed a different entry. |
+| `413` | Request body above 64 KiB. |
 | `503` | Memory storage or version storage is not configured. |
 
 General member version-history routes reject personal `users/` and `peers/` paths with `403`; use the self-service privacy APIs. Explicit administrator compliance routes retain their separate authorization.

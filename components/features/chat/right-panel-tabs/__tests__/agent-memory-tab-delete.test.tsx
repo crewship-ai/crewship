@@ -26,6 +26,12 @@ describe("memoryEntries", () => {
   it("splits bullets from the rest of a note", () => {
     expect(memoryEntries("# Notes\n- a\n* b \ntext")).toEqual({ entries: ["a", "b"], rest: "# Notes\ntext" })
   })
+
+  it("accepts a tab after the marker and skips bullets inside fenced code", () => {
+    expect(memoryEntries("-\tTabbed\n```\n- in code\n```\n~~~\n* also code\n~~~\n- after")).toEqual({
+      entries: ["Tabbed", "after"], rest: "```\n- in code\n```\n~~~\n* also code\n~~~",
+    })
+  })
 })
 
 describe("AgentMemoryTab delete (P8)", () => {
@@ -60,6 +66,17 @@ describe("AgentMemoryTab delete (P8)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("You don't have permission")
     expect(screen.getByText("Numbers in CZK")).toBeInTheDocument()
+  })
+
+  it("reloads the notes after a refused delete too", async () => {
+    const onDelete = vi.fn(async () => {
+      agentContent = "# Notes\n- Numbers in CZK\n- Added meanwhile\n"
+      throw new Error("The memory changed meanwhile. It has been reloaded; try again.")
+    })
+    render(<AgentMemoryTab agentId="agent-1" workspaceId="ws-1" onDeleteEntry={onDelete} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Delete “Numbers in CZK”" }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(await screen.findByText("Added meanwhile")).toBeInTheDocument()
   })
 })
 
