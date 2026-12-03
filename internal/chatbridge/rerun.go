@@ -182,10 +182,10 @@ func (b *Bridge) planRerun(ctx context.Context, info *ChatInfo, userID, chatID s
 	return plan, nil
 }
 
-// commitRerun runs under the chat's run slot. It checks the plan again
-// against the transcript as it is now, appends the supersede record and
-// reports the admission. Nothing is changed when it returns an error.
-func (b *Bridge) commitRerun(ctx context.Context, info *ChatInfo, userID, chatID string, req *ws.RerunRequest, plan *rerunPlan, triggerMessageID string) error {
+// recheckRerun runs under the chat's run slot. It checks the plan again
+// against the transcript as it is now and picks the rerun's run id. It
+// changes nothing; commitRerun records the result.
+func (b *Bridge) recheckRerun(ctx context.Context, info *ChatInfo, userID, chatID string, req *ws.RerunRequest, plan *rerunPlan) error {
 	recheck := *req
 	planned := plan.revision
 	recheck.ExpectedRevision = &planned
@@ -195,6 +195,13 @@ func (b *Bridge) commitRerun(ctx context.Context, info *ChatInfo, userID, chatID
 	}
 	plan.supersede = fresh.supersede
 	plan.runID = generateMsgID()
+	return nil
+}
+
+// commitRerun marks the older version and admits the rerun. It runs after
+// the new turn is saved (an edit's new message; an "answer again" saves
+// nothing), so a failed save leaves the transcript as it was.
+func (b *Bridge) commitRerun(ctx context.Context, userID, chatID string, req *ws.RerunRequest, plan *rerunPlan, triggerMessageID string) error {
 	if len(plan.supersede) > 0 {
 		reason := conversation.SupersedeAnswerAgain
 		if plan.kind == ws.RerunEditLast {

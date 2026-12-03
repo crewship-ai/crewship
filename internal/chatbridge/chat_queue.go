@@ -876,9 +876,13 @@ func (b *Bridge) endUnattributedWait(ctx context.Context, w chatqueue.Wait) {
 	b.broadcastQueue(w.ChatID)
 }
 
+// credentialWaitPrepTimeout bounds the ledger writes before the replayed run
+// starts. A variable so a test can let it lapse during the run.
+var credentialWaitPrepTimeout = ledgerWriteTimeout
+
 // runCredentialWait replays the saved message through "Send again".
 func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), credentialWaitPrepTimeout)
 	defer cancel()
 	opt := v5ServerRunOptions()
 	opt.Metadata = map[string]any{ResendOfMetadataKey: w.MessageID}
@@ -894,25 +898,39 @@ func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 		b.endRefusedWait(ctx, w, nil)
 		return
 	}
+	cancel()
 	err := b.runServerTurn(w.UserID, w.ChatID, "", opt)
+	// The run can take far longer than a ledger write: settle the row with a
+	// fresh deadline, or it stays "starting" (held in the chat list, and put
+	// back to waiting by the next restart, which would send it again).
+	after, cancelAfter := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancelAfter()
+	b.settleCredentialWait(after, w, err)
+	b.broadcastQueue(w.ChatID)
+}
+
+// settleCredentialWait records how a replayed credential wait ended.
+func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err error) {
 	var notRun *ws.MessageNotRun
 	switch {
 	case errors.Is(err, ErrHumanAuthorityRefused):
 		b.endRefusedWait(ctx, w, err)
-		return
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
 	case errors.Is(err, ws.ErrAgentBusy):
 		// The agent was busy (here or elsewhere): try again on a later
 		// sweep.
-		_ = b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID)
+		if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
+			b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
+		}
 	default:
 		// It ran (answered or failed in its run), or it can no longer run
 		// (already answered, no longer this person's): never again.
-		_ = b.queue.DeleteWait(ctx, w.ChatID, w.MessageID)
+		if derr := b.queue.DeleteWait(ctx, w.ChatID, w.MessageID); derr != nil {
+			b.logger.Warn("cannot end a credential wait that ran", "chat_id", w.ChatID, "message_id", w.MessageID, "error", derr)
+		}
 	}
-	b.broadcastQueue(w.ChatID)
 }
 
 // turnAttachments resolves the files this turn names to stored uploads of

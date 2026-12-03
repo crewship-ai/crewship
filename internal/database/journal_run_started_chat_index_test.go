@@ -82,3 +82,32 @@ func TestJournalRunStartedChatIndex_MalformedPayloadIsWritten(t *testing.T) {
 		t.Fatalf("lookup does not use the chat index: %v", plan)
 	}
 }
+
+// An upgrade builds idx_journal_run_started_chat once: the first migration is
+// a no-op and the second creates the guarded index.
+func TestJournalRunStartedChatIndex_BuiltOnce(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "run-started-once.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := MigrateBefore(ctx, db.DB, logger, "journal_run_started_chat_index_json_valid"); err != nil {
+		t.Fatal(err)
+	}
+	indexSQL := func() string {
+		var sql string
+		_ = db.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'index' AND name = 'idx_journal_run_started_chat'`).Scan(&sql)
+		return sql
+	}
+	if got := indexSQL(); got != "" {
+		t.Fatalf("the first migration built the index: %s", got)
+	}
+	if err := Migrate(ctx, db.DB, logger); err != nil {
+		t.Fatal(err)
+	}
+	if got := indexSQL(); !strings.Contains(got, "json_valid(payload)") || !strings.Contains(got, "json_extract(payload, '$.chat_id')") {
+		t.Fatalf("final index = %q", got)
+	}
+}

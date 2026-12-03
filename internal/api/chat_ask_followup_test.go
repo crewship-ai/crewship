@@ -7,12 +7,12 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth"
 )
 
-type recordedAsk struct{ chat, escalation, user, question, answer string }
+type recordedAsk struct{ chat, escalation, user, answeredBy, question, answer string }
 
 type fakeAskFollowuper struct{ calls []recordedAsk }
 
-func (f *fakeAskFollowuper) AskAnswered(_ context.Context, chatID, escalationID, userID, question, answer string, _ *auth.OriginalCredential) error {
-	f.calls = append(f.calls, recordedAsk{chatID, escalationID, userID, question, answer})
+func (f *fakeAskFollowuper) AskAnswered(_ context.Context, chatID, escalationID, userID, answeredBy, question, answer string, _ *auth.OriginalCredential) error {
+	f.calls = append(f.calls, recordedAsk{chatID, escalationID, userID, answeredBy, question, answer})
 	return nil
 }
 
@@ -63,6 +63,9 @@ func TestAskPersonAnswerByOutsiderIsSentAsChatOwner(t *testing.T) {
 	got := fake.calls[0]
 	if got.user != d.f.user {
 		t.Fatalf("follow-up sent as %q, want the chat owner %q", got.user, d.f.user)
+	}
+	if got.answeredBy != "mgr-1" {
+		t.Fatalf("answered by %q, want the manager (so the owner's authority is not used)", got.answeredBy)
 	}
 	if got.answer != "Tomáš Krejčí (answered by Mara Manager)" {
 		t.Fatalf("answer %q", got.answer)

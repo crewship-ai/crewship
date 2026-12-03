@@ -1376,21 +1376,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// chat's queue continues (B4, afterQueuedTurn).
 	turn.claimed = true
 
-	// A rerun owns the run slot now: check it again against the transcript,
-	// mark the older version and tell the caller the rerun is admitted.
+	// A rerun owns the run slot now: check it again against the transcript.
+	// The older version is marked only once the new turn is saved (below),
+	// so a failed save never hides the last turn.
 	if rerun != nil {
-		if err := b.commitRerun(ctx, info, userID, chatID, msgOpt.Rerun, rerun, triggerMessageID); err != nil {
+		if err := b.recheckRerun(ctx, info, userID, chatID, msgOpt.Rerun, rerun); err != nil {
 			return err
-		}
-		// Every open view of this chat learns which messages became older
-		// versions before the new version streams.
-		if len(rerun.supersede) > 0 {
-			streamFn(ws.ChatEvent{Type: TurnSupersededEventType, Metadata: map[string]any{
-				"message_ids":        rerun.supersede,
-				"reason":             rerun.kind,
-				"by_run_id":          rerun.runID,
-				"trigger_message_id": triggerMessageID,
-			}})
 		}
 	}
 
@@ -1435,6 +1426,25 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		b.logger.Error("failed to persist user message", "error", err)
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
 		return fmt.Errorf("persist user message: %w", err)
+	}
+	// The new turn is saved: mark the older version and tell the caller the
+	// rerun is admitted.
+	if rerun != nil {
+		if err := b.commitRerun(ctx, userID, chatID, msgOpt.Rerun, rerun, triggerMessageID); err != nil {
+			b.logger.Error("rerun saved but its older version not recorded", "chat_id", chatID, "error", err)
+			streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
+			return err
+		}
+		// Every open view of this chat learns which messages became older
+		// versions before the new version streams.
+		if len(rerun.supersede) > 0 {
+			streamFn(ws.ChatEvent{Type: TurnSupersededEventType, Metadata: map[string]any{
+				"message_ids":        rerun.supersede,
+				"reason":             rerun.kind,
+				"by_run_id":          rerun.runID,
+				"trigger_message_id": triggerMessageID,
+			}})
+		}
 	}
 	if !alreadySaved {
 		broadcastUserMsg()

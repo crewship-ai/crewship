@@ -40,16 +40,22 @@ func AskAnswerMessage(question, answer string) string {
 // AskAnswered records the follow-up of a resolved ask_person question and
 // schedules its delivery. Calling it again for the same question is a no-op.
 //
-// credential is the original credential the answer request was
-// authenticated with. When it is the author's, the follow-up resumes fenced on
-// it; otherwise (an answer posted for the chat's owner) the receipt is the
-// author's authority as resolved now. A follow-up without any receipt is
-// queued but waits for the author's "Send now".
-func (b *Bridge) AskAnswered(ctx context.Context, chatID, escalationID, userID, question, answer string, credential *auth.OriginalCredential) error {
+// userID is the follow-up's author; answeredBy is who answered. credential is
+// the original credential the answer request was authenticated with. When the
+// author answered, the follow-up resumes fenced on that credential (or, with
+// none, on the author's authority as resolved now). When someone else answered
+// for the chat's owner (a MANAGER in the Inbox), or the credential is not the
+// author's, nothing of the author's is used: the follow-up is queued without
+// a receipt and waits for the author's own "Send now", so another person's
+// words never run as the owner.
+func (b *Bridge) AskAnswered(ctx context.Context, chatID, escalationID, userID, answeredBy, question, answer string, credential *auth.OriginalCredential) error {
 	if b.queue == nil || strings.TrimSpace(answer) == "" {
 		return nil
 	}
-	authority := encodeAuthority(b.currentAuthority(ctx, userID, chatID, credential))
+	authority := ""
+	if answeredBy == userID && (credential == nil || credential.UserID == userID) {
+		authority = encodeAuthority(b.currentAuthority(ctx, userID, chatID, credential))
+	}
 	added, err := b.queue.AddAskFollowup(ctx, chatqueue.AskFollowup{EscalationID: escalationID, ChatID: chatID, UserID: userID, Content: AskAnswerMessage(question, answer), Authority: authority})
 	if err != nil || !added {
 		return err

@@ -557,7 +557,10 @@ var startCmd = &cobra.Command{
 		// wired here rather than at Bridge construction.
 		// Chat v5: the per-chat message queue (B4), messages waiting for a
 		// model credential (B9) and native turn attachments (B8). A restart
-		// pauses every queued message, so nothing runs on its own after boot.
+		// pauses every queued message, so no queued message runs on its own
+		// after boot. A credential wait is different: one caught "starting"
+		// goes back to waiting, and the sweeper sends it once the credential
+		// is there (its run ends the wait, so a finished one never returns).
 		if deps.DB != nil {
 			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
 			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB))
