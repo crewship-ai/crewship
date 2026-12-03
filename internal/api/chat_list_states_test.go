@@ -17,6 +17,7 @@ type listedChatState struct {
 	PendingApproval *bool   `json:"pending_approval"`
 	Running         *bool   `json:"running"`
 	InterruptedAt   *string `json:"interrupted_at"`
+	Held            *string `json:"held"`
 }
 
 func listChatsAs(t *testing.T, db *sql.DB, wsID, userID, role, query string) map[string]listedChatState {
@@ -190,5 +191,32 @@ func TestChatStartRetention_ExpiresKeysAndRemovesAbandonedChats(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("the abandoned chat's files were not removed: %v", err)
+	}
+}
+
+// A session whose run started while the agent has no model credential is
+// held, not running, and so is a session whose message waits for one (B9).
+func TestListChats_HeldRunIsNotRunning(t *testing.T) {
+	h, _, userID, wsID, _ := newChatStartFixture(t, nil)
+	db := h.db
+	chatStateExec(t, db, `UPDATE agents SET cli_adapter='claude-code', llm_provider='ANTHROPIC', llm_model='claude-sonnet-4-5' WHERE id='agent-st'`)
+	for _, id := range []string{"c-held", "c-wait", "c-idle"} {
+		chatStateExec(t, db, `INSERT INTO chats (id, agent_id, workspace_id, created_by, status, origin) VALUES (?, 'agent-st', ?, ?, 'ACTIVE', 'UI')`, id, wsID, userID)
+	}
+	chatStateExec(t, db, `INSERT INTO chat_run_audits (chat_id, run_id) VALUES ('c-held', 'r-held')`)
+	chatStateExec(t, db, `INSERT INTO journal_entries (id, workspace_id, agent_id, ts, entry_type, severity, actor_type, summary, payload, trace_id)
+		VALUES ('r-held-start', ?, 'agent-st', '2026-12-03T10:00:00.000Z', 'run.started', 'info', 'system', 's', '{}', 'r-held')`, wsID)
+	chatStateExec(t, db, `INSERT INTO chat_credential_waits (chat_id, message_id, user_id, agent_id, provider, state, created_at, updated_at, authority)
+		VALUES ('c-wait', 'm-1', ?, 'agent-st', 'ANTHROPIC', 'waiting', '2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', '')`, userID)
+
+	got := listChatsAs(t, db, wsID, userID, "MANAGER", "states=1")
+	for _, id := range []string{"c-held", "c-wait"} {
+		s := got[id]
+		if s.Running == nil || *s.Running || s.Held == nil || *s.Held != "missing_credential" {
+			t.Fatalf("%s: running %v held %v", id, s.Running, s.Held)
+		}
+	}
+	if s := got["c-idle"]; s.Held != nil || s.Running == nil || *s.Running {
+		t.Fatalf("idle session: running %v held %v", s.Running, s.Held)
 	}
 }

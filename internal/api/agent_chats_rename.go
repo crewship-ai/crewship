@@ -84,6 +84,9 @@ type chatResponse struct {
 	PendingApproval *bool   `json:"pending_approval,omitempty"`
 	Running         *bool   `json:"running,omitempty"`
 	InterruptedAt   *string `json:"interrupted_at,omitempty"`
+	// Held is why the session's run cannot go on ("missing_credential" or
+	// "budget_reached"); running is false then. Absent when nothing holds it.
+	Held *string `json:"held,omitempty"`
 }
 
 // errChatTitleEmpty and errChatTitleTooLong are the two ways a title is

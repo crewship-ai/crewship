@@ -218,6 +218,10 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "read chat live states", err)
 			return
 		}
+		if err := h.holdChatStates(r, workspaceID, agentID, ids, states); err != nil {
+			replyInternalError(w, h.logger, "read held chat runs", err)
+			return
+		}
 		for i := range result {
 			st := states[result[i].ID]
 			if st == nil {
@@ -228,6 +232,10 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 			if st.InterruptedAt != "" {
 				at := st.InterruptedAt
 				result[i].InterruptedAt = &at
+			}
+			if st.Held != "" {
+				held := st.Held
+				result[i].Held = &held
 			}
 		}
 	}
