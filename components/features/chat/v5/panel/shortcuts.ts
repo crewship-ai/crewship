@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react"
 import type { V5PanelTab } from "./types"
 import { V5_PANEL_TABS } from "./types"
 
@@ -14,6 +15,16 @@ export const V5_PANEL_SHORTCUTS = {
 export function isApple(): boolean {
   if (typeof navigator === "undefined") return false
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "")
+}
+
+const noSubscribe = () => () => {}
+
+/**
+ * isApple() for render: false on the server and during hydration, the real answer after it, so a tooltip
+ * never differs between the server's HTML and the first client render.
+ */
+export function useIsApple(): boolean {
+  return useSyncExternalStore(noSubscribe, isApple, () => false)
 }
 
 /** How a shortcut is printed in a tooltip. */

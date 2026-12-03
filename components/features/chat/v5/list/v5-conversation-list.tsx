@@ -20,7 +20,7 @@ import { ConversationIcon, conversationTitle } from "@/components/features/conve
 import type { WorkspaceConversation } from "@/hooks/use-workspace-conversations"
 import { CHAT_SCOPES, threadActivityAt } from "@/components/features/chat/chat-kind"
 import { FavoriteButton, useChatFavorites } from "@/components/features/chat/chat-favorites"
-import { ChatSearchDialog, useChatSearchHotkey } from "@/components/features/chat/search/chat-search-dialog"
+import { ChatSearchDialog, chatSearchKeyShortcuts, chatSearchShortcutLabel, useChatSearchHotkey } from "@/components/features/chat/search/chat-search-dialog"
 import { useSidebarSessionSearch } from "@/components/features/chat/use-sidebar-session-search"
 import { liveThreadIds, buildConversationRows, type Props as SidebarProps } from "@/components/features/chat/conversations-sidebar"
 import type { ChatTreeAgent, ChatTreeThread } from "@/components/features/chat/chat-tree-data"
@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils"
 import { AGENT_STATUS_TEXT, agentStatus, liveSessions, serverThreadState, threadSubtitle, type V5AgentStatus, type V5ThreadState } from "./thread-status"
 import { useRememberedSpace, type V5ListSpace } from "./use-remembered-space"
 import { runHeldText } from "../composer/run-held"
+import { useIsApple } from "../panel/shortcuts"
 
 /** An agent as the v5 list shows it: the roster row plus the crew name when the page has it. */
 export type V5ListAgent = ChatTreeAgent & { crew?: { name: string } | null }
@@ -90,6 +91,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const [liveOnly, setLiveOnly] = useState(false)
   const { favorites, toggle: toggleFavorite } = useChatFavorites(stateKey)
   useChatSearchHotkey(() => setSearchOpen(true))
+  const apple = useIsApple()
   const now = props.now ?? Date.now()
 
   const roster = useMemo(() => (agents ?? []).filter((a) => !a.expired_at), [agents])
@@ -317,7 +319,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     {searchOpen && <ChatSearchDialog open={searchOpen} onOpenChange={setSearchOpen} workspaceId={chat?.workspaceId} roster={roster} current={focused && activeThreadId ? { agentId: focused.id, sessionId: activeThreadId } : null} />}
     <SidebarToolbar>
       <div className="min-w-0 flex-1"><SidebarSearch value={query} onValueChange={setQuery} aria-label={searchLabel.replace("…", "")} placeholder={searchLabel} onKeyDown={(e) => { if (e.key === "Escape") setQuery("") }} /></div>
-      <button type="button" aria-label="Search all chats (Ctrl+Shift+F)" title="Search messages and files" onClick={() => setSearchOpen(true)} className="kit-tap flex size-8 coarse:size-[44px] shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"><Search aria-hidden className="size-3.5" /></button>
+      <button type="button" aria-label="Search all chats" aria-keyshortcuts={chatSearchKeyShortcuts(apple)} title={`Search all chats (${chatSearchShortcutLabel(apple)})`} onClick={() => setSearchOpen(true)} className="kit-tap flex size-8 coarse:size-[44px] shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"><Search aria-hidden className="size-3.5" /></button>
       {space === "agents" && <SidebarFilterPopover label="Filter chats" activeCount={filterCount} onClear={() => { setUnreadOnly(false); setLiveOnly(false); onScopeChange("direct") }}>
         <SidebarFacet label="Session type" resetLabel="Direct conversations" resetActive={scope === "direct"} onReset={() => onScopeChange("direct")} first>
           {CHAT_SCOPES.filter((item) => item.id !== "direct").map((item) => <SidebarFacetOption key={item.id} active={scope === item.id} onToggle={() => onScopeChange(scope === item.id ? "direct" : item.id)}><item.icon className="size-3.5" />{item.id === "all" ? "All sessions" : item.label}</SidebarFacetOption>)}

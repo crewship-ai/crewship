@@ -163,6 +163,16 @@ export function ChatSearchDialog({ workspaceId, roster, current, open, onOpenCha
   )
 }
 
+/** The all-chats search key as a tooltip prints it: ⌘⇧F on a Mac, Ctrl+Shift+F elsewhere. */
+export function chatSearchShortcutLabel(apple: boolean): string {
+  return apple ? "⌘⇧F" : "Ctrl+Shift+F"
+}
+
+/** The same key for `aria-keyshortcuts`. */
+export function chatSearchKeyShortcuts(apple: boolean): string {
+  return apple ? "Meta+Shift+F" : "Control+Shift+F"
+}
+
 /** Opens the dialog from ⌘⇧F (⌘K stays owned by the global palette). */
 export function useChatSearchHotkey(onOpen: () => void) {
   const ref = useRef(onOpen)
