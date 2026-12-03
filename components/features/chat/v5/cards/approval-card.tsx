@@ -20,8 +20,12 @@ export type ApprovalChoice = "once" | "always" | "deny"
 export interface V5ApprovalCardProps {
   model: ApprovalModel
   agentName: string
-  /** What will run if allowed: the request that started this run. */
+  /** What will run if allowed: the source's action_preview, else the request that started this run. */
   preview?: string
+  /** decision.action_summary: completes "Allow <agent> to …?". */
+  actionSummary?: string
+  /** decision.audience: who the action reaches. */
+  audience?: string
   /** "you" when the viewer decided, a display name otherwise. */
   decidedByLabel?: string
   alwaysAllowPlace?: string
@@ -31,7 +35,7 @@ export interface V5ApprovalCardProps {
   onRetry?: () => void
 }
 
-export function V5ApprovalCard({ model, agentName, preview, decidedByLabel, alwaysAllowPlace, submitState = "idle", feedback, onDecide, onRetry }: V5ApprovalCardProps) {
+export function V5ApprovalCard({ model, agentName, preview, actionSummary, audience, decidedByLabel, alwaysAllowPlace, submitState = "idle", feedback, onDecide, onRetry }: V5ApprovalCardProps) {
   const latch = useRef(false)
   if (submitState !== "submitting") latch.current = false
   const busy = submitState === "submitting"
@@ -46,9 +50,9 @@ export function V5ApprovalCard({ model, agentName, preview, decidedByLabel, alwa
 
   const expiry = expiresIn(model.expiresAt)
   const canAct = model.canApprove || model.canReject
-  const subtitle = [`Rule “${model.rule}”`, expiry ? `expires ${expiry}` : null].filter(Boolean).join(" · ")
+  const subtitle = [audience || null, `rule “${model.rule}”`, expiry ? `expires ${expiry}` : null].filter(Boolean).join(" · ").replace(/^rule/, "Rule")
   return <V5CardFrame label="Approval" tone="approval" icon={<ShieldCheck />} testId="v5-approval-card" busy={busy}
-    title={`Allow ${agentName} to run this?`} subtitle={subtitle}
+    title={`Allow ${agentName} to ${actionSummary || "run this"}?`} subtitle={subtitle}
     footer={canAct ? <>
       {model.canApprove && <Button type="button" size="sm" disabled={locked} onClick={() => decide("once")} className="coarse:min-h-[44px]">Allow once</Button>}
       {model.canApprove && alwaysAllowPlace && <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => decide("always")} className="coarse:min-h-[44px]">Always allow in {alwaysAllowPlace}</Button>}

@@ -85,19 +85,30 @@ func journalRunOutcome(ctx context.Context, db *sql.DB, runID string) chatrunsta
 	if runID == "" {
 		return chatrunstate.Outcome{}
 	}
-	var kind, reason string
-	err := db.QueryRowContext(ctx, `SELECT entry_type, COALESCE(json_extract(payload, '$.reason'), '')
+	var kind, reason, origin, ts string
+	err := db.QueryRowContext(ctx, `SELECT entry_type, COALESCE(json_extract(payload, '$.reason'), ''),
+		CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload, '$.metadata.stop_origin'), '') ELSE '' END, COALESCE(ts, '')
 		FROM journal_entries
 		WHERE trace_id = ? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout')
-		ORDER BY ts DESC LIMIT 1`, runID).Scan(&kind, &reason)
+		ORDER BY ts DESC LIMIT 1`, runID).Scan(&kind, &reason, &origin, &ts)
 	switch {
 	case err == nil:
-		return chatrunstate.Outcome{Kind: kind, Reason: reason, Known: true}
+		return chatrunstate.Outcome{Kind: kind, Reason: reason, StopOrigin: origin, At: parseRunStateTS(ts), Known: true}
 	case errors.Is(err, sql.ErrNoRows):
 		return chatrunstate.Outcome{Known: true}
 	default:
 		return chatrunstate.Outcome{}
 	}
+}
+
+// parseRunStateTS reads a journal ts; zero when it does not parse.
+func parseRunStateTS(s string) time.Time {
+	for _, layout := range []string{"2006-01-02T15:04:05.000Z", time.RFC3339Nano, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
 }
 
 // latestChatRun finds the newest run started for chatID since the newest

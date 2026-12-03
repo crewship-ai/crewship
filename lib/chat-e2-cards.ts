@@ -46,6 +46,12 @@ export const DecisionCardSchema = z.strictObject({
     kind: z.literal("routine_gate"), scope_label: text(1, 240), pipeline_slug: text(1, 200),
     step_id: text(1, 200), definition_hash: text(1, 200), prior_approvals: z.number().int().min(0),
   }).optional(),
+  /** K3: what an approval lets the agent do, completing "Allow <agent> to …?". */
+  action_summary: text(1, 240).optional(),
+  /** K3: who the action reaches ("Reply in this chat · 3 people"). */
+  audience: text(1, 240).optional(),
+  /** K3: the payload the action would send or write; never the person's own message. */
+  action_preview: text(1, 4000).optional(),
 }).superRefine((d, ctx) => {
   const approval = d.decision_type === "whole_run_approval"
   const pending = d.status === "pending"
