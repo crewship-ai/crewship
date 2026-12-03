@@ -589,7 +589,17 @@ func (h *MemoryMutationHandler) resolveTarget(w http.ResponseWriter, r *http.Req
 	}
 	t.agentSlug = slug
 	t.crewID = agentCrew.String
+	return h.resolveTargetPaths(w, t, scope, file)
+}
 
+// resolveTargetPaths resolves the HOST path, tier, cap and workspace-unique
+// ledger key for an agent whose identity the caller already proved (the
+// internal route through the token binding, the person-facing entry route
+// through workspace membership and the memory.write gate). It writes its own
+// refusal and returns ok=false.
+func (h *MemoryMutationHandler) resolveTargetPaths(w http.ResponseWriter, t memoryMutationTarget, scope, file string) (memoryMutationTarget, bool) {
+	slug := t.agentSlug
+	var err error
 	if scope == "" {
 		scope = "agent"
 	}
@@ -694,7 +704,7 @@ func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.
 		return
 	}
 	switch {
-	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun):
+	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun), errors.Is(err, errMemoryEntryAgentGone):
 		replyError(w, http.StatusForbidden, err.Error())
 		return
 	case errors.Is(err, memory.ErrProfileUnmet),

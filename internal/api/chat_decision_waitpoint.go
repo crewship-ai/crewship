@@ -119,6 +119,7 @@ func waitpointDecisionProjection(ctx context.Context, q issueOperationQueryer, a
 		return ChatCardProjection{}, sql.ErrNoRows
 	}
 	d := chatentities.DecisionCard{SchemaVersion: 1, Source: chatentities.DecisionSource{Type: "waitpoint", ID: s.ID, Version: s.version()}, DecisionType: "workflow", Status: "pending", Title: inbox.CleanTitle(inbox.RedactSecrets(s.Prompt), 240, "Waitpoint pending approval"), Fields: fields, WorkflowActions: actions, ExpiresAt: &s.Deadline, AllowedActions: []string{"view"}}
+	withHeldAction(&d, s.Prompt)
 	switch s.Status {
 	case "pending":
 		deadline, err := time.Parse(time.RFC3339Nano, s.Deadline)
@@ -209,5 +210,10 @@ func (r *Router) waitpointDecision(ctx context.Context, a chataudience.Receipt, 
 	if err != nil {
 		return ChatCardProjection{}, err
 	}
-	return waitpointDecisionProjection(ctx, r.db, a, s)
+	p, err := waitpointDecisionProjection(ctx, r.db, a, s)
+	if err != nil {
+		return p, err
+	}
+	// K3: a standing approval the viewer may record (chat_decision_always_allow.go).
+	return r.withAlwaysAllow(ctx, a, s, p), nil
 }

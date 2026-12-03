@@ -24,6 +24,9 @@ type ProxyHandler struct {
 	db     *sql.DB
 	logger *slog.Logger
 	client *http.Client
+	// restrictedRuns is the router's restricted run registry; the restricted
+	// history reads its run state from it. Nil in handler-only tests.
+	restrictedRuns *restrictedRunRegistry
 }
 
 // NewProxyHandler creates a ProxyHandler that communicates with the sidecar via the given Unix socket path.
@@ -339,7 +342,7 @@ func (h *ProxyHandler) ChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if restrictedChatHistory(h.db, w, r) {
+	if restrictedChatHistory(h.db, h.restrictedRuns, w, r) {
 		return
 	}
 
@@ -358,9 +361,14 @@ func (h *ProxyHandler) ChatMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := fmt.Sprintf("/chats/%s/messages?offset=%d&limit=%d", url.PathEscape(chatID), offset, limit)
+	// Chat v5: versions=1 also returns replaced answers, flagged superseded.
+	// Without it (older clients) they stay hidden.
+	if r.URL.Query().Get("versions") == "1" {
+		path += "&versions=1"
+	}
 	resp, err := h.ipcGet(r.Context(), path)
 	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to fetch messages")
+		replyHistoryUnavailable(w, h.logger, http.StatusBadGateway, chatID, err)
 		return
 	}
 	// The IPC read may outlive the initial authorization. Recheck the current

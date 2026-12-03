@@ -83,6 +83,12 @@ type compactionStats struct {
 	Summarized bool
 	// SummaryBytes is the size of the rendered summary body (0 when not summarized).
 	SummaryBytes int
+	// HistoryMessages is how many messages the verbatim recent window holds.
+	HistoryMessages int
+	// HistoryChars is the size of the whole rendered history block.
+	HistoryChars int
+	// Summary is the summary body itself ("" when not summarized).
+	Summary string
 }
 
 // buildConversationContext is the string-only convenience wrapper over
@@ -158,7 +164,9 @@ func (o *Orchestrator) buildConversationContextWithStats(ctx context.Context, se
 	if summaryBlock != "" {
 		stats.Summarized = true
 		stats.SummaryBytes = len(summaryBlock)
+		stats.Summary = summaryBlock
 	}
+	stats.HistoryMessages = len(selected)
 
 	if len(selected) == 0 && summaryBlock == "" {
 		return "", stats
@@ -184,7 +192,76 @@ func (o *Orchestrator) buildConversationContextWithStats(ctx context.Context, se
 	}
 	b.WriteString("[END CONVERSATION HISTORY]\n")
 	b.WriteString("The user's new message follows. Continue the conversation naturally, referencing previous context when relevant.")
+	stats.HistoryChars = b.Len()
 	return b.String(), stats
+}
+
+// ContextReport describes the context composed for one run: how much of the
+// conversation went in verbatim, how many older messages were summarised or
+// left out, and token estimates against the model window. Token figures are
+// estimates (tokenutil), made before the CLI runs.
+type ContextReport struct {
+	HistoryMessages     int  `json:"history_messages"`
+	SummarizedMessages  int  `json:"summarized_messages"`
+	DroppedMessages     int  `json:"dropped_messages"`
+	Summarized          bool `json:"summarized"`
+	HistoryTokens       int  `json:"history_tokens"`
+	HistoryBudgetTokens int  `json:"history_budget_tokens"`
+	// PromptTokens estimates the whole first prompt: system prompt plus the
+	// user message with its session context.
+	PromptTokens int `json:"prompt_tokens"`
+	// WindowTokens is the model's context window when Crewship knows it, else 0.
+	WindowTokens int    `json:"window_tokens"`
+	Model        string `json:"model,omitempty"`
+	// Summary is the summary body. It is not part of the event payload; the
+	// chat bridge keeps it for an explicit request.
+	Summary string `json:"-"`
+	// SummaryPersistable is false for runs under strict content privacy.
+	SummaryPersistable bool `json:"-"`
+}
+
+// newContextReport folds the compaction stats of a run into a report.
+func newContextReport(stats compactionStats, historyBudget int) ContextReport {
+	r := ContextReport{
+		HistoryMessages:     stats.HistoryMessages,
+		Summarized:          stats.Summarized,
+		HistoryTokens:       tokensForChars(stats.HistoryChars),
+		HistoryBudgetTokens: historyBudget,
+		Summary:             stats.Summary,
+	}
+	if stats.Summarized {
+		r.SummarizedMessages = stats.OverflowMessages
+	} else {
+		r.DroppedMessages = stats.OverflowMessages
+	}
+	return r
+}
+
+// tokensForChars mirrors tokenutil.EstimateTokens for a known byte length.
+func tokensForChars(n int) int {
+	switch {
+	case n <= 0:
+		return 0
+	case n < 4:
+		return 1
+	}
+	return n / 4
+}
+
+// modelContextWindow returns the context window of model families whose
+// window is documented and stable, else 0 (unknown). An unknown window is
+// reported as 0 rather than guessed.
+func modelContextWindow(model string) int {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case m == "":
+		return 0
+	case strings.Contains(m, "[1m]"):
+		return 1_000_000
+	case strings.HasPrefix(m, "claude-"), m == "opus", m == "sonnet", m == "haiku":
+		return 200_000
+	}
+	return 0
 }
 
 // selectRecentMessages walks backward from the newest message accumulating

@@ -25,7 +25,10 @@ export const ProposalCardSchema = z.strictObject({
 const fieldBase = { id: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/), label: text(1, 240), required: z.boolean() }
 export const DecisionFieldSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...fieldBase, type: z.enum(["text", "textarea", "boolean", "number", "datetime"]) }),
-  z.strictObject({ ...fieldBase, type: z.literal("choice"), options: z.array(z.strictObject({ value: id, label: text(1, 240) })).min(1).max(20) }),
+  // description/recommended are presentation hints (an agent's ask_person
+  // options); allow_other admits a free-text answer outside the options.
+  z.strictObject({ ...fieldBase, type: z.literal("choice"), allow_other: z.boolean().optional(),
+    options: z.array(z.strictObject({ value: id, label: text(1, 240), description: text(0, 240).optional(), recommended: z.boolean().optional() })).min(1).max(20) }),
 ])
 export const DecisionCardSchema = z.strictObject({
   schema_version: z.literal(1), source: z.strictObject({ type: z.enum(["escalation", "waitpoint", "run_approval"]), id, version: text(1, 128) }),
@@ -35,6 +38,20 @@ export const DecisionCardSchema = z.strictObject({
   allowed_actions: z.array(z.enum(["view", "answer", "approve", "reject"])),
   resolution: z.strictObject({ action_id: id.optional(), answered_by: id, answered_at: timestamp,
     values: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/), z.union([text(0, 10000), z.boolean(), z.number()])) }).nullable(),
+  /** True only when the source also has an Inbox item this viewer can see. */
+  in_inbox: z.boolean().optional(),
+  /** K3: a standing approval this viewer may record (only a routine gate today). */
+  can_always_allow: z.boolean().optional(),
+  always_allow: z.strictObject({
+    kind: z.literal("routine_gate"), scope_label: text(1, 240), pipeline_slug: text(1, 200),
+    step_id: text(1, 200), definition_hash: text(1, 200), prior_approvals: z.number().int().min(0),
+  }).optional(),
+  /** K3: what an approval lets the agent do, completing "Allow <agent> to …?". */
+  action_summary: text(1, 240).optional(),
+  /** K3: who the action reaches ("Reply in this chat · 3 people"). */
+  audience: text(1, 240).optional(),
+  /** K3: the payload the action would send or write; never the person's own message. */
+  action_preview: text(1, 4000).optional(),
 }).superRefine((d, ctx) => {
   const approval = d.decision_type === "whole_run_approval"
   const pending = d.status === "pending"
@@ -49,14 +66,14 @@ export const DecisionCardSchema = z.strictObject({
       valid &&= !!action && (d.status === "rejected" ? !action.approved : action.approved)
     }
   } else valid &&= !d.resolution?.action_id
-  for (const f of d.fields) if (f.type === "choice" && !unique(f.options.map((o) => o.value))) valid = false
+  for (const f of d.fields) if (f.type === "choice" && (!unique(f.options.map((o) => o.value)) || f.options.filter((o) => o.recommended).length > 1)) valid = false
   for (const [key, value] of Object.entries(d.resolution?.values ?? {})) {
     const f = d.fields.find((f) => f.id === key)
     if (!f) { valid = false; continue }
     if (f.type === "boolean" || f.type === "number") valid &&= typeof value === f.type
     else {
       valid &&= typeof value === "string" && (!f.required || d.status === "rejected" || value !== "")
-      if (f.type === "choice") valid &&= f.options.some((o) => o.value === value)
+      if (f.type === "choice" && !f.allow_other) valid &&= f.options.some((o) => o.value === value)
       if (f.type === "datetime") valid &&= timestamp.safeParse(value).success
     }
   }

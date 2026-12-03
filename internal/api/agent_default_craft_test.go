@@ -26,6 +26,15 @@ func assertDefaultCraftAssignment(t *testing.T, db *sql.DB, agentID string, want
 	}
 }
 
+func installedSkillBySlug(list []installedSkillResponse, slug string) *installedSkillResponse {
+	for i := range list {
+		if list[i].Slug == slug {
+			return &list[i]
+		}
+	}
+	return nil
+}
+
 func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	r := newCovACRig(t)
 	const body = `{"name":"Analyst","slug":"craft-analyst","crew_id":"crew-ac"}`
@@ -37,7 +46,8 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	}
 	assertDefaultCraftAssignment(t, r.db, agent.ID, 1)
 	var skillID string
-	if err := r.db.QueryRow("SELECT skill_id FROM agent_skills WHERE agent_id = ?", agent.ID).Scan(&skillID); err != nil {
+	if err := r.db.QueryRow(`SELECT a.skill_id FROM agent_skills a JOIN skills s ON s.id = a.skill_id
+		WHERE a.agent_id = ? AND s.slug = 'crewship-craft'`, agent.ID).Scan(&skillID); err != nil {
 		t.Fatal(err)
 	}
 	req := r.req(t, "ADMIN", "")
@@ -45,20 +55,27 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	req.SetPathValue("skillId", skillID)
 	config := &InternalHandler{db: r.db}
 	first, err := config.resolveInstalledSkills(req, agent.ID)
-	if err != nil || len(first) != 1 || !strings.Contains(first[0].Content, `version: "1.4.0"`) ||
-		!strings.Contains(first[0].Content, "read_range") || !strings.Contains(first[0].Content, "formulas: true") ||
-		!strings.Contains(first[0].Content, "formula_not_allowed") {
+	firstCraft := installedSkillBySlug(first, "crewship-craft")
+	if err != nil || len(first) != len(bundled.DefaultAgentSkills) || firstCraft == nil ||
+		!strings.Contains(firstCraft.Content, `version: "1.4.0"`) ||
+		!strings.Contains(firstCraft.Content, "read_range") || !strings.Contains(firstCraft.Content, "formulas: true") ||
+		!strings.Contains(firstCraft.Content, "formula_not_allowed") {
 		t.Fatalf("first-run skills: %v (%v)", first, err)
+	}
+	for _, slug := range bundled.DefaultAgentSkills {
+		if installedSkillBySlug(first, slug) == nil {
+			t.Fatalf("default skill %q missing from first run: %v", slug, first)
+		}
 	}
 
 	source, err := fs.ReadFile(bundled.FS(), "crewship/crewship-craft/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	custom := strings.Replace(string(source), "name: crewship-craft", "name: custom-craft", 1)
-	custom += "\nRead the attached sheet first.\n"
+	customBody := strings.Replace(string(source), "name: crewship-craft", "name: custom-craft", 1)
+	customBody += "\nRead the attached sheet first.\n"
 	importer := skills.NewImporter(r.db, newTestLogger())
-	copy, err := importer.Import(t.Context(), r.wsID, r.userID, skills.ImportRequest{Content: custom})
+	copy, err := importer.Import(t.Context(), r.wsID, r.userID, skills.ImportRequest{Content: customBody})
 	if err != nil || copy.SkillID == skillID || copy.Slug != "custom-craft" {
 		t.Fatalf("import copy: %+v (%v)", copy, err)
 	}
@@ -85,8 +102,9 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	}
 	assertDefaultCraftAssignment(t, r.db, agent.ID, 0)
 	after, err := config.resolveInstalledSkills(req, agent.ID)
-	if err != nil || len(after) != 1 || after[0].Slug != "custom-craft" ||
-		!strings.Contains(after[0].Content, "Read the attached sheet first.") {
+	custom := installedSkillBySlug(after, "custom-craft")
+	if err != nil || len(after) != len(bundled.DefaultAgentSkills) || installedSkillBySlug(after, "crewship-craft") != nil ||
+		custom == nil || !strings.Contains(custom.Content, "Read the attached sheet first.") {
 		t.Fatalf("skills after replacement and upgrade: %v (%v)", after, err)
 	}
 }
@@ -104,7 +122,7 @@ func TestCreateAgent_DefaultCraftFailureRollsBack(t *testing.T) {
 	if err := r.db.QueryRow(`SELECT COUNT(*) FROM agents WHERE slug='craft-rollback'`).Scan(&agents); err != nil || agents != 0 {
 		t.Fatalf("agent persisted after assignment failure: %d, %v", agents, err)
 	}
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM skills WHERE vendor='crewship' AND slug='crewship-craft'`).Scan(&skills); err != nil || skills != 0 {
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM skills WHERE vendor='crewship'`).Scan(&skills); err != nil || skills != 0 {
 		t.Fatalf("catalogue seed persisted after assignment failure: %d, %v", skills, err)
 	}
 }

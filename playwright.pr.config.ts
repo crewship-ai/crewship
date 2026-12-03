@@ -25,11 +25,17 @@ export const HARBOR2_PR_SPECS = [
   "calendar-h2.spec.ts",
 ]
 
+// Chat v5 (PRD crewship-chat-design-2026-12-02, kap. 12): flag on per browser
+// (?chat_v5=1), one fixture chat answered in the browser (REST and its /ws
+// frames), no provider and no writes. In a subdirectory, so the nightly
+// coverage guard (top-level e2e/*.spec.ts) does not need a bucket for it.
+export const CHAT_V5_PR_SPECS = ["chat-v5/chat-v5.spec.ts"]
+
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: ["pr-contract.spec.ts", "shared-issue-search-retry.spec.ts", "known-project-manage.spec.ts", "resource-presets.spec.ts", ...HARBOR2_PR_SPECS],
+  testMatch: ["pr-contract.spec.ts", "shared-issue-search-retry.spec.ts", "known-project-manage.spec.ts", "resource-presets.spec.ts", ...HARBOR2_PR_SPECS, ...CHAT_V5_PR_SPECS],
   globalSetup: "./e2e/global-setup.ts",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
@@ -52,5 +58,6 @@ export default defineConfig({
   grep: [
     /PR browser contract subset|explicit preset consent and stale recovery/,
     new RegExp(`(^|\\s)(${HARBOR2_PR_SPECS.map(escape).join("|")})(\\s|$)`),
+    /Chat v5 browser contract/,
   ],
 })

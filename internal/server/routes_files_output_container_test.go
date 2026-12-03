@@ -17,6 +17,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/localfs"
+	"github.com/crewship-ai/crewship/internal/stagedupload"
 )
 
 // Chat attachments have never worked on a provisioned crew.
@@ -75,17 +76,15 @@ func TestHandleFileSave_AttachmentIntoCrewOwnedOutputTree(t *testing.T) {
 			wantDest:   wantDst,
 		},
 		{
-			name: "stopped crew: 409 naming the attachment and what to do",
+			// Chat v5 V15/B8: the first message of a fresh chat uploads before
+			// the crew container runs. The attachment is staged and delivered
+			// at run start (TestStagedChatAttachment_FirstTurn).
+			name: "stopped crew: a chat attachment is staged, not refused",
 			ctr: func() *recordingContainer {
 				return &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("container not running")}
 			},
-			// The IPC message stays accurate for every writer of this tree
-			// (the file editor and `crewship agent file-write` use the same
-			// route). Naming the ATTACHMENT is the API layer's job, since only
-			// it knows that is what the caller was doing — see
-			// TestAgentChatAttachment_ForwardsIPCErrorLegibly.
-			wantStatus:      http.StatusConflict,
-			wantErrContains: []string{"output directory", "start the crew"},
+			wantStatus:      http.StatusOK,
+			wantErrContains: []string{`"staged"`},
 		},
 		{
 			name: "container write fails: not a false success",
@@ -804,4 +803,149 @@ func TestCrewFileDeleteScript_EscapeStillRefused(t *testing.T) {
 	if _, serr := os.Stat(secret); serr != nil {
 		t.Fatalf("the file outside the fence was removed: %v", serr)
 	}
+}
+
+// A chat attachment uploaded while the crew container is down is staged in
+// server storage, readable, delivered to the same agent path when the next run
+// starts, and removed with the attachment. With the container up nothing is
+// staged.
+//
+// The host refusal comes from agentTreeRefusingStorage rather than a chmod, so
+// the test runs the same as root: the real EACCES from a chmod 0555 tree is
+// pinned by TestHandleFileSave_AttachmentIntoCrewOwnedOutputTree.
+func TestStagedChatAttachment_FirstTurn(t *testing.T) {
+	const (
+		urlPath = "/crews/crewX/files/save?path=crewX%2Falex%2Fattachments%2Fchat-1%2Fa1%2Fshot.png"
+		content = "\x89PNG-bytes"
+		wantDst = "/output/alex/attachments/chat-1/a1/shot.png"
+		staged  = ".staged-uploads/crewX/alex/attachments/chat-1/a1/shot.png"
+	)
+	setup := func(t *testing.T) (string, provider.StorageProvider) {
+		root := t.TempDir()
+		fsys, err := localfs.New(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "crewX", "alex"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return root, &agentTreeRefusingStorage{StorageProvider: fsys, prefix: "crewX/alex/"}
+	}
+
+	t.Run("container down: staged, readable, delivered at run start", func(t *testing.T) {
+		root, base := setup(t)
+		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("no container with name crewship-team-x found")})
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", urlPath, strings.NewReader(content)))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "staged") {
+			t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+		}
+		if b, err := os.ReadFile(filepath.Join(root, staged)); err != nil || string(b) != content {
+			t.Fatalf("staged copy: %q %v", b, err)
+		}
+		rec = httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("GET", "/crews/crewX/files/download?path=crewX%2Falex%2Fattachments%2Fchat-1%2Fa1%2Fshot.png", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != content {
+			t.Fatalf("download before delivery: %d %q", rec.Code, rec.Body.String())
+		}
+
+		ctr := &recordingContainer{mockContainer: &mockContainer{}}
+		d := &stagedupload.Deliverer{Storage: base, Container: ctr}
+		n, err := d.Deliver(context.Background(), "crewX", "crewship-team-x")
+		if err != nil || n != 1 {
+			t.Fatalf("deliver: %d %v", n, err)
+		}
+		env := map[string]string{}
+		for _, e := range ctr.gotCfg.Env {
+			k, v, _ := strings.Cut(e, "=")
+			env[k] = v
+		}
+		if env["DEST"] != wantDst || env["FENCE"] != "/output" || ctr.gotCfg.User != "1001:1001" || string(ctr.gotStdin) != content {
+			t.Fatalf("delivery exec %+v env %v stdin %q", ctr.gotCfg, env, ctr.gotStdin)
+		}
+		if _, err := os.Stat(filepath.Join(root, staged)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("staged copy kept after delivery: %v", err)
+		}
+		if n, _ := d.Deliver(context.Background(), "crewX", "crewship-team-x"); n != 0 {
+			t.Fatalf("delivered twice: %d", n)
+		}
+	})
+
+	t.Run("container write fails at delivery: stays staged", func(t *testing.T) {
+		root, base := setup(t)
+		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", urlPath, strings.NewReader(content)))
+		d := &stagedupload.Deliverer{Storage: base, Container: &recordingContainer{mockContainer: &mockContainer{}, exitCode: 3}}
+		if n, err := d.Deliver(context.Background(), "crewX", "c"); n != 0 || err == nil {
+			t.Fatalf("failed delivery reported %d %v", n, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, staged)); err != nil {
+			t.Fatalf("staged copy lost after a failed delivery: %v", err)
+		}
+	})
+
+	t.Run("deleted before delivery: the staged copy goes too", func(t *testing.T) {
+		root, base := setup(t)
+		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
+		s.ipcMux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PUT", urlPath, strings.NewReader(content)))
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("DELETE", "/crews/crewX/files/delete?path=crewX%2Falex%2Fattachments%2Fchat-1%2Fa1", nil))
+		if _, err := os.Stat(filepath.Join(root, ".staged-uploads/crewX/alex/attachments/chat-1/a1")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("staged copy survived the delete (%d %s): %v", rec.Code, rec.Body.String(), err)
+		}
+	})
+
+	t.Run("container up: written directly, nothing staged", func(t *testing.T) {
+		root, base := setup(t)
+		ctr := &recordingContainer{mockContainer: &mockContainer{}}
+		s := newContainerFallbackServer(t, base, ctr)
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", urlPath, strings.NewReader(content)))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"saved"`) {
+			t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+		}
+		if string(ctr.gotStdin) != content {
+			t.Fatalf("not written through the container: %q", ctr.gotStdin)
+		}
+		if _, err := os.Stat(filepath.Join(root, ".staged-uploads")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("staged with a running container: %v", err)
+		}
+	})
+
+	t.Run("not a chat attachment: still 409", func(t *testing.T) {
+		_, base := setup(t)
+		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fnotes.md", strings.NewReader("x")))
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("non-attachment write while down: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// agentTreeRefusingStorage delegates to a real localfs but answers EACCES to
+// a host write into one agent's /output tree, as the server uid gets once the
+// tree belongs to the agent uid 1001. Unlike a chmod, root sees it too.
+type agentTreeRefusingStorage struct {
+	provider.StorageProvider
+	prefix string
+}
+
+func (p *agentTreeRefusingStorage) refuses(path string) bool {
+	return strings.HasPrefix(path, p.prefix)
+}
+
+func (p *agentTreeRefusingStorage) Write(ctx context.Context, path string, r io.Reader) error {
+	if p.refuses(path) {
+		return &fs.PathError{Op: "mkdirat", Path: path, Err: fs.ErrPermission}
+	}
+	return p.StorageProvider.Write(ctx, path, r)
+}
+
+func (p *agentTreeRefusingStorage) EnsureDir(ctx context.Context, path string) error {
+	if p.refuses(path) {
+		return &fs.PathError{Op: "mkdirat", Path: path, Err: fs.ErrPermission}
+	}
+	return p.StorageProvider.EnsureDir(ctx, path)
 }

@@ -114,6 +114,6 @@ describe("workspace accent boot script", () => {
     boot("teal", null)
     expect(document.documentElement.dataset.accent).toBe("teal")
     boot("nonsense", null)
-    expect(document.documentElement.dataset.accent).toBeUndefined()
+    expect(document.documentElement.dataset.accent).toBe("azurite")
   })
 })

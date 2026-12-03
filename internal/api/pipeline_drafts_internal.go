@@ -88,9 +88,8 @@ func (h *PipelineHandler) internalDraft(w http.ResponseWriter, r *http.Request, 
 			replyError(w, 400, "draft slug and revision required")
 			return
 		}
-		var body userSaveRequest
-		if err = json.Unmarshal(d.Document, &body); err != nil || body.Slug != in.Slug || !draftDefinitionObject(body.Definition) {
-			replyError(w, 400, "draft document slug and definition required")
+		if message := agentDraftDocumentProblem(d.Document, in.Slug); message != "" {
+			replyError(w, 400, message)
 			return
 		}
 		// A save replaces the document; unmarshalling into the ownership-check
@@ -126,6 +125,10 @@ func (h *PipelineHandler) internalDraft(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	if !save && current.BasePipelineID == "" && len(document) == 0 {
+		// A new routine starts from a skeleton the save accepts once filled in.
+		current.Document, _ = json.Marshal(map[string]any{"slug": in.Slug, "definition": map[string]any{}})
+	}
 	// A stable draft id lets the UI reject an old link after discard/recreation.
 	editorURL := "/routines?" + url.Values{"draft": {in.Slug}, "draft_id": {current.ID}, "workspace": {in.WorkspaceID}}.Encode()
 	writeJSON(w, http.StatusOK, map[string]any{"draft": current, "editor_url": editorURL, "published": false})
@@ -135,4 +138,21 @@ func (h *PipelineHandler) InternalGetDraft(w http.ResponseWriter, r *http.Reques
 }
 func (h *PipelineHandler) InternalSaveDraft(w http.ResponseWriter, r *http.Request) {
 	h.internalDraft(w, r, true)
+}
+
+// agentDraftDocumentProblem names the field of an agent's draft document that
+// the save refuses, so the agent can fix it in one retry. Empty when valid.
+func agentDraftDocumentProblem(raw json.RawMessage, slug string) string {
+	var body userSaveRequest
+	switch {
+	case json.Unmarshal(raw, &body) != nil:
+		return "draft.document must be a JSON object with slug and definition"
+	case body.Slug == "":
+		return "draft.document.slug is required and must equal slug"
+	case body.Slug != slug:
+		return "draft.document.slug must equal slug"
+	case !draftDefinitionObject(body.Definition):
+		return "draft.document.definition must be a JSON object (the routine DSL with name and steps)"
+	}
+	return ""
 }

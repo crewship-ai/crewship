@@ -414,6 +414,16 @@
   --chart-cursor: rgb(15 23 51 / 0.05);
   --ease-harbor: cubic-bezier(.2, .7, .2, 1);
   --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  /* ── Conversation thread (Chat v5). The reading column and the composer
+   *    share one centre and one max width; the reply flows on the page ground
+   *    and only the person's own message sits in a raised bubble. ── */
+  --thread-max-width: 48rem;          /* 768px — composer and reading column */
+  --thread-inset: 1.25rem;            /* text inset against the composer edge */
+  --thread-text: 0.9375rem;           /* 15px body in the thread */
+  --thread-leading: 1.4;              /* ≈21px lines */
+  --bubble-radius: 18px;
+  --bubble-user: color-mix(in oklab, var(--foreground) 6%, var(--background));
+  --bubble-user-foreground: var(--foreground);
 }
 
 .dark {
@@ -623,6 +633,9 @@
   --chart-cursor: rgb(255 255 255 / 0.05);
   --ease-harbor: cubic-bezier(.2, .7, .2, 1);
   --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  /* Chat v5 thread: the person's bubble is a step above the ground. */
+  --bubble-user: color-mix(in oklab, var(--foreground) 9%, var(--background));
+  --bubble-user-foreground: var(--foreground);
 }
 
 
@@ -674,6 +687,10 @@
   /* Surface tokens — bg-surface-subtle / bg-surface-raised */
   --color-surface-subtle: var(--surface-subtle);
   --color-surface-raised: var(--surface-raised);
+
+  /* Chat v5 thread — bg-bubble-user, text-bubble-user-foreground */
+  --color-bubble-user: var(--bubble-user);
+  --color-bubble-user-foreground: var(--bubble-user-foreground);
 
   /* Brand hover variant — text-primary-hover, bg-primary-hover */
   --color-primary-hover: var(--primary-hover);

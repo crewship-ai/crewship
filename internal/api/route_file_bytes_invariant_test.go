@@ -56,6 +56,9 @@ var fileBytesFunnelHandlers = map[string]string{
 		"its own pre-IPC isProtectedAgentConfigPath check (#2069)",
 	"ProxyHandler.CrewFileDownload": "proxies to the same funnel; also runs its own pre-IPC " +
 		"IsProtectedCrewConfigPath check (#2142)",
+	"ProxyHandler.DownloadAgentChatAttachment": "proxies to the same funnel with the storage_key of a stored " +
+		"attachment row of a chat the caller can read; also runs its own pre-IPC chatAttachmentKeyInChat check " +
+		"(key under <crew>/.../attachments/<chatId>/, never a protected config path)",
 }
 
 // fileBytesExemptHandlers answer with file bytes from somewhere other than

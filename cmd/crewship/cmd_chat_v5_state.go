@@ -1,0 +1,427 @@
+package main
+
+// `crewship chat state` and `crewship chat queue`: the Chat v5 run state
+// (history run_state: status, interrupt_cause, interrupted_at, stopped_by) and
+// the per-chat message queue (WebSocket queue_list / queue_remove /
+// queue_send_now, internal/ws/chat_queue.go), plus the label `chat list
+// --states` prints.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+
+	"github.com/crewship-ai/crewship/internal/cli"
+)
+
+// chatLiveStateLabel is the STATE cell of `chat list --states`: the one thing
+// a chat waits on, most urgent first. "-" when the server reported nothing.
+func chatLiveStateLabel(approval, ask, running *bool, interruptedAt, held *string) string {
+	switch {
+	case approval != nil && *approval:
+		return "needs approval"
+	case ask != nil && *ask:
+		return "needs answer"
+	case held != nil && *held != "":
+		switch *held {
+		case "missing_credential":
+			return "held: no credential"
+		case "budget_reached":
+			return "held: budget reached"
+		}
+		return "held: " + *held
+	case running != nil && *running:
+		return "running"
+	case interruptedAt != nil && *interruptedAt != "":
+		return "interrupted"
+	}
+	return "-"
+}
+
+// chatRunState is the history response's run_state (internal/chatrunstate).
+type chatRunState struct {
+	Status         string `json:"status" yaml:"status"`
+	RunID          string `json:"run_id,omitempty" yaml:"run_id,omitempty"`
+	Revision       int64  `json:"revision" yaml:"revision"`
+	LastMessageID  string `json:"last_message_id,omitempty" yaml:"last_message_id,omitempty"`
+	PartialSaved   bool   `json:"partial_saved" yaml:"partial_saved"`
+	InterruptCause string `json:"interrupt_cause,omitempty" yaml:"interrupt_cause,omitempty"`
+	InterruptedAt  string `json:"interrupted_at,omitempty" yaml:"interrupted_at,omitempty"`
+	StoppedBy      string `json:"stopped_by,omitempty" yaml:"stopped_by,omitempty"`
+}
+
+// chatStateView is what `chat state --format json` prints.
+type chatStateView struct {
+	ChatID   string        `json:"chat_id" yaml:"chat_id"`
+	RunState *chatRunState `json:"run_state" yaml:"run_state"`
+}
+
+// interruptCauseText completes "Stopped: …" / "Interrupted: …".
+var interruptCauseText = map[string]string{
+	"server_restart":    "the server restarted during the run",
+	"runtime_lost":      "the agent's runtime was lost",
+	"timeout":           "the run timed out",
+	"container_stopped": "the agent's container was stopped",
+}
+
+// describeChatRunState is the human sentence for a run state.
+func describeChatRunState(st *chatRunState) string {
+	if st == nil {
+		return "The server did not report a run state for this chat."
+	}
+	var b strings.Builder
+	switch st.Status {
+	case "running":
+		b.WriteString("An agent run is in progress")
+	case "completed":
+		b.WriteString("The last run finished")
+	case "stopped", "interrupted":
+		if st.Status == "stopped" {
+			b.WriteString("The last run was stopped")
+		} else {
+			b.WriteString("The last run was interrupted")
+		}
+		if why, ok := interruptCauseText[st.InterruptCause]; ok {
+			b.WriteString(": " + why)
+		}
+		if st.StoppedBy != "" {
+			b.WriteString(" by user " + st.StoppedBy)
+		}
+		if st.InterruptedAt != "" {
+			at := st.InterruptedAt
+			if t, err := time.Parse(time.RFC3339, at); err == nil {
+				at = t.Local().Format("2006-01-02 15:04")
+			}
+			b.WriteString(" at " + at)
+		}
+	case "idle", "":
+		b.WriteString("No agent run in this chat yet")
+	default:
+		b.WriteString("Run state: " + st.Status)
+	}
+	if st.RunID != "" {
+		b.WriteString(" (run " + st.RunID + ")")
+	}
+	b.WriteString(".")
+	if st.PartialSaved {
+		b.WriteString(" The partial answer was saved.")
+	}
+	return b.String()
+}
+
+var chatStateCmd = &cobra.Command{
+	Use:   "state <chat-id>",
+	Short: "Show whether the chat's agent run is in progress, finished, stopped or interrupted, and why",
+	Long: `Show the server-confirmed state of the chat's latest agent run — what the
+web chat says above the composer. A stopped or interrupted run names why it
+ended (interrupt_cause: server_restart, runtime_lost, timeout,
+container_stopped or stopped_by_person), when (interrupted_at) and, for a
+person's stop, who stopped it (stopped_by).
+
+Examples:
+  crewship chat state c_abc123
+  crewship chat state c_abc123 --format json`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := requireAuthAndWorkspace()
+		if err != nil {
+			return err
+		}
+		chatID := args[0]
+		var head struct {
+			RunState *chatRunState `json:"run_state" yaml:"run_state"`
+		}
+		if err := getJSON(client, "/api/v1/chats/"+url.PathEscape(chatID)+"/messages", &head); err != nil {
+			return err
+		}
+		view := chatStateView{ChatID: chatID, RunState: head.RunState}
+		f := newFormatter()
+		if !f.RoutesToHuman() {
+			return f.Machine(view)
+		}
+		fmt.Println(describeChatRunState(view.RunState))
+		return nil
+	},
+}
+
+// chatQueueState is the queue_updated payload (internal/chatbridge QueueState).
+type chatQueueState struct {
+	ChatID string `json:"chat_id" yaml:"chat_id"`
+	Items  []struct {
+		ID           string `json:"id" yaml:"id"`
+		UserID       string `json:"user_id" yaml:"user_id"`
+		Content      string `json:"content" yaml:"content"`
+		Attachments  []any  `json:"attachments" yaml:"attachments"`
+		Position     int    `json:"position" yaml:"position"`
+		State        string `json:"state" yaml:"state"`
+		CreatedAt    string `json:"created_at" yaml:"created_at"`
+		NotRunReason string `json:"not_run_reason,omitempty" yaml:"not_run_reason,omitempty"`
+	} `json:"items" yaml:"items"`
+	Paused          bool `json:"paused" yaml:"paused"`
+	CredentialWaits []struct {
+		MessageID string `json:"message_id" yaml:"message_id"`
+		Provider  string `json:"provider,omitempty" yaml:"provider,omitempty"`
+		State     string `json:"state" yaml:"state"`
+		CreatedAt string `json:"created_at" yaml:"created_at"`
+	} `json:"credential_waits" yaml:"credential_waits"`
+}
+
+// chatQueueResult is the queue_action_result payload.
+type chatQueueResult struct {
+	ChatID    string `json:"session_id" yaml:"session_id"`
+	ItemID    string `json:"item_id" yaml:"item_id"`
+	Action    string `json:"action" yaml:"action"`
+	OK        bool   `json:"ok" yaml:"ok"`
+	Started   *bool  `json:"started,omitempty" yaml:"started,omitempty"`
+	Error     string `json:"error,omitempty" yaml:"error,omitempty"`
+	RequestID string `json:"request_id,omitempty" yaml:"request_id,omitempty"`
+}
+
+const chatQueueDefaultWait = 15 * time.Second
+
+var errChatQueueNoAnswer = errors.New("the server did not answer the queue request")
+
+// awaitQueueFrame reads src until the answer to one queue request arrives:
+// the chat's queue_updated (requestID "") or the queue_action_result carrying
+// requestID. An error frame for the chat (access denied, queue not
+// available) or one that closes the connection ends the wait with its reason.
+func awaitQueueFrame(src chatEventSource, chatID, requestID string, timeout time.Duration) (json.RawMessage, error) {
+	type read struct {
+		msg *cli.WSMessage
+		err error
+	}
+	reads := make(chan read, 1)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			msg, err := src.ReadMessage()
+			select {
+			case reads <- read{msg, err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	channel := "session:" + chatID
+	for {
+		select {
+		case <-deadline.C:
+			return nil, fmt.Errorf("%w within %s", errChatQueueNoAnswer, timeout)
+		case r := <-reads:
+			if r.err != nil {
+				return nil, fmt.Errorf("ws read: %w", r.err)
+			}
+			if reason, ok := cli.CloseReason(r.msg); ok {
+				if r.msg.Channel == "" || r.msg.Channel == channel {
+					return nil, fmt.Errorf("server refused the queue request: %s", reason)
+				}
+				continue
+			}
+			switch {
+			case requestID == "" && r.msg.Type == "queue_updated" && r.msg.Channel == channel:
+				return r.msg.Payload, nil
+			case requestID != "" && r.msg.Type == "queue_action_result":
+				var p struct {
+					RequestID string `json:"request_id" yaml:"request_id"`
+				}
+				if json.Unmarshal(r.msg.Payload, &p) == nil && p.RequestID == requestID {
+					return r.msg.Payload, nil
+				}
+			}
+		}
+	}
+}
+
+// openChatQueueSocket connects for one queue request. A restricted member's
+// chat has no socket and so no queue.
+func openChatQueueSocket(client *cli.Client, chatID string) (*cli.WSClient, error) {
+	restricted, err := restrictedChatProfile(client, chatID)
+	if err != nil {
+		return nil, err
+	}
+	if restricted {
+		return nil, fmt.Errorf("chat %s is a restricted member's chat, which has no message queue", chatID)
+	}
+	wsToken, err := cli.WSTokenFromServer(client)
+	if err != nil {
+		return nil, fmt.Errorf("get WS token: %w", err)
+	}
+	return cli.NewWSClient(streamServerURL(), wsToken)
+}
+
+// queueActionErrorText explains a failed queue_action_result.
+func queueActionErrorText(res chatQueueResult) error {
+	switch res.Error {
+	case "not_found":
+		return fmt.Errorf("queued message %s is not in chat %s's queue (already sent or removed?)", res.ItemID, res.ChatID)
+	case "not_author":
+		return fmt.Errorf("only the person who queued message %s can remove it or send it now", res.ItemID)
+	}
+	return fmt.Errorf("the chat queue is not available right now (%s); try again", res.Error)
+}
+
+var chatQueueCmd = &cobra.Command{
+	Use:   "queue",
+	Short: "List, remove or send now the messages queued in a chat while the agent works",
+	Long: `A message sent while the agent is still answering waits in the chat's queue
+and runs when the current run ends. After a stop the queue pauses until
+someone sends a queued message now. These commands are the queue rows above
+the web chat's composer; they speak the WebSocket queue verbs.`,
+}
+
+var chatQueueListCmd = &cobra.Command{
+	Use:   "list <chat-id>",
+	Short: "List the chat's queued messages and the messages waiting for a model credential",
+	Example: `  crewship chat queue list c_abc123
+  crewship chat queue list c_abc123 --format json`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := requireAuthAndWorkspace()
+		if err != nil {
+			return err
+		}
+		chatID := args[0]
+		timeout, _ := cmd.Flags().GetDuration("timeout")
+		ws, err := openChatQueueSocket(client, chatID)
+		if err != nil {
+			return err
+		}
+		defer ws.Close()
+		if err := ws.QueueRequest("queue_list", chatID, "", ""); err != nil {
+			return fmt.Errorf("send queue_list: %w", err)
+		}
+		raw, err := awaitQueueFrame(ws, chatID, "", timeout)
+		if err != nil {
+			return err
+		}
+		var q chatQueueState
+		if err := json.Unmarshal(raw, &q); err != nil {
+			return fmt.Errorf("parse queue: %w", err)
+		}
+		if q.ChatID == "" {
+			q.ChatID = chatID
+		}
+		f := newFormatter()
+		if !f.RoutesToHuman() {
+			return f.Machine(q)
+		}
+		if len(q.Items) == 0 && len(q.CredentialWaits) == 0 {
+			fmt.Printf("Nothing is queued in chat %s.\n", chatID)
+			return nil
+		}
+		if len(q.Items) > 0 {
+			rows := make([][]string, 0, len(q.Items))
+			for _, it := range q.Items {
+				text := strings.Join(strings.Fields(it.Content), " ")
+				if n := len(it.Attachments); n > 0 {
+					text = fmt.Sprintf("%s [+%d file(s)]", text, n)
+				}
+				rows = append(rows, []string{it.ID, fmt.Sprint(it.Position), it.State, it.UserID, truncateString(text, 48)})
+			}
+			if err := f.Auto(q.Items, []string{"ID", "POS", "STATE", "FROM", "MESSAGE"}, rows); err != nil {
+				return err
+			}
+		}
+		if q.Paused {
+			fmt.Printf("The queue is paused. Run `crewship chat queue send-now %s <id>` to continue.\n", chatID)
+		}
+		for _, w := range q.CredentialWaits {
+			provider := w.Provider
+			if provider == "" {
+				provider = "a model"
+			}
+			fmt.Printf("Message %s waits for a %s credential (%s); it runs once one is added.\n", w.MessageID, provider, w.State)
+		}
+		return nil
+	},
+}
+
+// runChatQueueAction is `chat queue remove` and `chat queue send-now`.
+func runChatQueueAction(cmd *cobra.Command, verb, chatID, itemID string) error {
+	client, err := requireAuthAndWorkspace()
+	if err != nil {
+		return err
+	}
+	timeout, _ := cmd.Flags().GetDuration("timeout")
+	ws, err := openChatQueueSocket(client, chatID)
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+	requestID := uuid.NewString()
+	if err := ws.QueueRequest(verb, chatID, itemID, requestID); err != nil {
+		return fmt.Errorf("send %s: %w", verb, err)
+	}
+	raw, err := awaitQueueFrame(ws, chatID, requestID, timeout)
+	if err != nil {
+		return err
+	}
+	var res chatQueueResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return fmt.Errorf("parse queue result: %w", err)
+	}
+	if res.ChatID == "" {
+		res.ChatID = chatID
+	}
+	if res.ItemID == "" {
+		res.ItemID = itemID
+	}
+	if !res.OK {
+		return queueActionErrorText(res)
+	}
+	f := newFormatter()
+	if !f.RoutesToHuman() {
+		return f.Machine(res)
+	}
+	switch {
+	case verb == "queue_remove":
+		cli.PrintSuccess(fmt.Sprintf("Removed queued message %s from chat %s.", itemID, chatID))
+	case res.Started != nil && *res.Started:
+		cli.PrintSuccess(fmt.Sprintf("Sent queued message %s; the agent is answering it. Follow it with `crewship chat stream %s`.", itemID, chatID))
+	default:
+		cli.PrintSuccess(fmt.Sprintf("Queued message %s moved to the front of chat %s; it runs when the current run ends.", itemID, chatID))
+	}
+	return nil
+}
+
+var chatQueueRemoveCmd = &cobra.Command{
+	Use:     "remove <chat-id> <item-id>",
+	Aliases: []string{"rm", "delete"},
+	Short:   "Remove one of your queued messages before it runs",
+	Example: `  crewship chat queue remove c_abc123 cq_0f3a`,
+	Args:    cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runChatQueueAction(cmd, "queue_remove", args[0], args[1])
+	},
+}
+
+var chatQueueSendNowCmd = &cobra.Command{
+	Use:   "send-now <chat-id> <item-id>",
+	Short: "Move one of your queued messages to the front; it starts at once when the chat is idle",
+	Example: `  crewship chat queue send-now c_abc123 cq_0f3a
+  crewship chat queue send-now c_abc123 cq_0f3a --format json`,
+	Args: cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runChatQueueAction(cmd, "queue_send_now", args[0], args[1])
+	},
+}
+
+func init() {
+	for _, c := range []*cobra.Command{chatQueueListCmd, chatQueueRemoveCmd, chatQueueSendNowCmd} {
+		c.Flags().Duration("timeout", chatQueueDefaultWait, "How long to wait for the server's answer")
+	}
+	chatQueueCmd.AddCommand(chatQueueListCmd, chatQueueRemoveCmd, chatQueueSendNowCmd)
+	chatCmd.AddCommand(chatStateCmd, chatQueueCmd)
+}

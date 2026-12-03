@@ -130,6 +130,34 @@ breaker counters, wake telemetry, and the version a fire would use
 saying whether it comes from `target_pipeline_version`. A circuit-breaker
 disable sets `disabled_reason` to `circuit_breaker`.
 
+## Cost estimate
+
+### Routine cost estimate
+
+```
+GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/cost-estimate
+```
+
+Estimates one run of a routine from recorded runs; nothing is run. In order:
+the average of the routine's last 5 finished runs (`recent_runs`); otherwise
+the sum of each agent step's average over that agent's last 10 finished runs
+(`agent_history`); `no_model_steps` when no step calls a model; `unknown`, with
+`unknown_steps`, when a step has no recorded runs or fans out (`foreach`,
+`call_pipeline`).
+
+**Auth:** Authenticated workspace member with `create` (MANAGER+). Callers who
+cannot read costs get the response with the cost fields redacted.
+
+**Request:** No body. Path parameters `workspaceId`, `slug`.
+
+**Response:** `200` with `RoutineCostEstimate`: `{ estimate_usd (number or
+null), method, sample_runs, basis, unknown_steps[]? }`.
+
+**Status:** `401` unauthenticated, `403` below `create`, `500` on a read
+failure.
+
+CLI: `crewship routine cost-estimate <slug>`.
+
 ## Run detail
 
 The routines workspace reads a run's step executions and its artifacts from
