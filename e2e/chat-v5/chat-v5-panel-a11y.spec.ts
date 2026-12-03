@@ -7,7 +7,9 @@ import { FakeChat, fixtureScope, type FixtureScope } from "./fake-chat"
 // Chat v5 right panel, tablet layout and accessibility basics (PRD P1–P5,
 // P10, P11, ch. 8). Same footing as chat-v5.spec.ts: the fixture chat is
 // answered in the browser (fake-chat.ts). The panel width preference is kept
-// by a fake preference store here, so nothing is written to the server.
+// by a fake preference store here, for every test of this file and on the
+// browser context (so a write flushed while the page closes is caught too):
+// no width is ever stored on the server for the next spec to start from.
 
 const thread = (page: Page) => page.getByTestId("v5-thread")
 const replies = (page: Page, text: string) => thread(page).locator('[data-role="assistant"]').filter({ hasText: text })
@@ -18,7 +20,7 @@ const width = async (page: Page) => Number(await handle(page).getAttribute("aria
 /** The user preference API, for the panel keys only: PUT stores, GET returns the server's answer plus what was stored. */
 async function fakePanelPreferences(page: Page): Promise<Record<string, unknown>> {
   const saved: Record<string, unknown> = {}
-  await page.route("**/api/v1/me/preferences**", async route => {
+  await page.context().route("**/api/v1/me/preferences**", async route => {
     const request = route.request()
     const key = decodeURIComponent(new URL(request.url()).pathname.replace(/^\/api\/v1\/me\/preferences\/?/, ""))
     if (request.method() === "PUT" && key.startsWith("chat.v5.panel.")) {
@@ -28,7 +30,9 @@ async function fakePanelPreferences(page: Page): Promise<Record<string, unknown>
     if (request.method() === "GET" && key === "") {
       const response = await route.fetch()
       const body = response.ok() ? await response.json().catch(() => ({})) : {}
-      return route.fulfill({ status: 200, json: { ...(body && typeof body === "object" ? body : {}), ...saved } })
+      // The server's own panel keys are left out: each test starts from the default width.
+      const server = Object.fromEntries(Object.entries(body && typeof body === "object" ? body : {}).filter(([k]) => !k.startsWith("chat.v5.panel.")))
+      return route.fulfill({ status: 200, json: { ...server, ...saved } })
     }
     return route.fallback()
   })
@@ -55,10 +59,12 @@ async function blurTextField(page: Page): Promise<void> {
 }
 
 let scope: FixtureScope
+let saved: Record<string, unknown>
 
 test.describe("Chat v5 browser contract · panel, tablet and accessibility", () => {
   test.beforeEach(async ({ page }) => {
     scope ??= await fixtureScope(page)
+    saved = await fakePanelPreferences(page)
   })
 
   test("Alt+1 to Alt+4 open each tab with aria-current on its rail icon, Alt+0 toggles, a click on the active icon closes", async ({ page }) => {
@@ -74,7 +80,7 @@ test.describe("Chat v5 browser contract · panel, tablet and accessibility", () 
       await expect(page.getByTestId("v5-rail").locator("[aria-current=page]")).toHaveCount(1)
       // P3: the panel header names the open tab and has Close, no row of tabs.
       await expect(panel(page)).toHaveAttribute("aria-label", `${title} panel`)
-      await expect(panel(page).getByRole("tablist")).toHaveCount(0)
+      await expect(panel(page).locator("header").first().getByRole("tablist")).toHaveCount(0)
     }
 
     await page.keyboard.press("Alt+0")
@@ -91,7 +97,6 @@ test.describe("Chat v5 browser contract · panel, tablet and accessibility", () 
   })
 
   test("the handle: a drag resizes, the width is kept after a reload, a double-click steps through presets, below 260 px closes", async ({ page }) => {
-    const saved = await fakePanelPreferences(page)
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
     await closedPanel(page)
@@ -103,10 +108,11 @@ test.describe("Chat v5 browser contract · panel, tablet and accessibility", () 
     const y = box.y + box.height / 2
     await page.mouse.move(box.x + box.width / 2, y)
     await page.mouse.down()
-    await page.mouse.move(box.x + box.width / 2 - 60, y, { steps: 4 })
-    await page.mouse.move(box.x + box.width / 2 - 120, y, { steps: 4 })
+    // Towards the thread would hit the maximum on a 1440 row with the list open; narrower always has room (min 300).
+    await page.mouse.move(box.x + box.width / 2 + 50, y, { steps: 4 })
+    await page.mouse.move(box.x + box.width / 2 + 100, y, { steps: 4 })
     await page.mouse.up()
-    await expect.poll(() => width(page)).toBeGreaterThan(before + 80)
+    await expect.poll(() => width(page)).toBeLessThan(before - 60)
     const dragged = await width(page)
     // P4: the width is the person's preference (chat.v5.panel.width.<user>), sent to the server.
     const storedWidth = () => Object.entries(saved).find(([k]) => k.startsWith("chat.v5.panel.width."))?.[1]

@@ -516,8 +516,11 @@ test.describe("Chat v5 browser contract", () => {
 
     const handle = page.getByRole("separator", { name: "Resize side panel" })
     const width = async () => Number(await handle.getAttribute("aria-valuenow"))
-    const before = await width()
+    // Start from the narrowest width (Home), whatever width this account has stored, so there is room to widen.
     await handle.focus()
+    await page.keyboard.press("Home")
+    await expect.poll(width).toBe(300)
+    const before = await width()
     await page.keyboard.press("ArrowLeft")
     await expect.poll(width).toBeGreaterThan(before)
     await page.keyboard.press("ArrowRight")
