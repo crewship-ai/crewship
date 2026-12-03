@@ -357,6 +357,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           modelLabel={modelLabel}
           isStreaming={runActive}
           queueing={queueing}
+          held={cannotRun}
+          heldMessageKept={cannotRun && runActive && credentialMessageKept}
           sessionId={sessionId}
           panelAvailable={panelAvailable}
           onOpenCommands={onCommands}

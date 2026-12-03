@@ -272,7 +272,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
         {!props.threadsLoaded && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Loading sessions…</p>}
         {shown.map((t) => sessionRow(focused, t))}
         {q && sessionSearch.loading && <p role="status" className="px-3 py-1 text-label text-muted-foreground">Searching session titles…</p>}
-        {props.threadsLoaded && known && !shown.length && !(q && sessionSearch.loading) && <p className="px-3 py-2 text-xs text-muted-foreground">{q || unreadOnly || liveOnly ? "No matching sessions." : canChat ? "No sessions yet. Start one above." : "Ask your administrator for chat access."}</p>}
+        {props.threadsLoaded && known && !shown.length && !(q && sessionSearch.loading) && !(draftConversation?.agent.id === focused.id && !q && !unreadOnly && !liveOnly) && <p className="px-3 py-2 text-xs text-muted-foreground">{q || unreadOnly || liveOnly ? "No matching sessions." : canChat ? "No sessions yet. Start one above." : "Ask your administrator for chat access."}</p>}
         {props.onShowAll && !q && (!known || total > threads.length) && <button type="button" className="kit-tap px-3 py-1 text-label text-muted-foreground hover:text-foreground" onClick={() => { void props.onShowAll?.(focused.id) }}>Load older sessions</button>}
       </SidebarSection>
     </>

@@ -542,7 +542,12 @@ export function ChatComposer({
   const sheetOwnsChips =
     !!renderAskTemplate && !!askForm && askForm.fields.some(isAttachmentField)
 
-  const chatStatus = isStreaming ? ("streaming" as const) : ("ready" as const)
+  // v5, run held (no credential, spent budget): nothing works, so the button is Send
+  // unless a kept message waits, which it then cancels (owner, 3 Dec).
+  const v5Held = v5Host?.held
+  const buttonStreaming = isStreaming && !(v5Held && !v5Held.cancelLabel)
+  const heldCancelProps = isStreaming && v5Held?.cancelLabel ? { "aria-label": v5Held.cancelLabel, title: v5Held.cancelLabel } : {}
+  const chatStatus = buttonStreaming ? ("streaming" as const) : ("ready" as const)
   const placeholder = v5Host?.placeholder ?? (agentName ? `Message ${agentName}...` : "Send a message...")
   // An attachment is content: a photo with no caption is a message, and
   // leaving Send disabled for it is how one used to be silently dropped.
@@ -567,7 +572,7 @@ export function ChatComposer({
   // identity, which would otherwise disable it silently).
   // Same when the only content is a failed or cancelled chip with no caption:
   // `sendBlocked` keeps the button aria-disabled and focusable, with the reason.
-  const submitDisabled = !isStreaming && !sendBlocked && (!hasContent || !canSend)
+  const submitDisabled = !buttonStreaming && !sendBlocked && (!hasContent || !canSend)
   const blockReason = (
     <>
       {sendBlocked && (
@@ -625,7 +630,7 @@ export function ChatComposer({
   const withdrawnNotice = projectWithdrawn ? <span role="status" className="text-xs text-muted-foreground">A workbook opens as a Sheet, so no artifact project is started.</span> : null
   const creationControls = newArtifactKinds.length > 0 ? <>{v5Host ? null : newArtifactMenu}{pickedKindChip}{withdrawnNotice}</> : withdrawnNotice
   // v5: an arrow sends, a filled square stops (the spinner while stopping stays).
-  const v5SubmitIcon = !v5Host ? undefined : isStreaming
+  const v5SubmitIcon = !v5Host ? undefined : buttonStreaming
     ? (stopping ? undefined : <Square aria-hidden className="size-3.5 fill-current" />)
     : <ArrowUp aria-hidden className="size-4" />
   const v5Tools = v5Host?.renderTools({
@@ -681,7 +686,7 @@ export function ChatComposer({
                 <AttachmentButton agentId={agentId} sessionId={sessionId} />
                 {creationControls}
               </div>
-              <PromptInputSubmit disabled={submitDisabled} {...submitBlockProps} status={chatStatus} stopping={stopping} onStop={stopGeneration} />
+              <PromptInputSubmit disabled={submitDisabled} {...submitBlockProps} {...heldCancelProps} status={chatStatus} stopping={stopping} onStop={stopGeneration} />
             </PromptInputFooter>
           </PromptInput>
         </AttachmentZone>
@@ -715,7 +720,7 @@ export function ChatComposer({
               {v5Host ? null : <AttachmentButton agentId={agentId} sessionId={sessionId} />}
               {creationControls}
             </div>
-            <PromptInputSubmit disabled={submitDisabled} {...submitBlockProps} status={chatStatus} stopping={stopping} onStop={stopGeneration}>{v5SubmitIcon}</PromptInputSubmit>
+            <PromptInputSubmit disabled={submitDisabled} {...submitBlockProps} {...heldCancelProps} status={chatStatus} stopping={stopping} onStop={stopGeneration}>{v5SubmitIcon}</PromptInputSubmit>
           </PromptInputFooter>
         </PromptInput>
         {v5Tools}

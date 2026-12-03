@@ -23,10 +23,10 @@ const sendMessage = vi.fn(async () => true)
 const stopGeneration = vi.fn()
 const onOpenCommands = vi.fn()
 
-function mount({ isStreaming = false, panelAvailable = true, artifacts = false }: { isStreaming?: boolean; panelAvailable?: boolean; artifacts?: boolean } = {}) {
+function mount({ isStreaming = false, panelAvailable = true, artifacts = false, held = false, heldMessageKept = false }: { isStreaming?: boolean; panelAvailable?: boolean; artifacts?: boolean; held?: boolean; heldMessageKept?: boolean } = {}) {
   return render(
     <div id="chat-conversation-column">
-      <V5Composer agentName="Scout" modelLabel="Opus 5.5" isStreaming={isStreaming} sessionId="sess-1" panelAvailable={panelAvailable} onOpenCommands={onOpenCommands}>
+      <V5Composer agentName="Scout" modelLabel="Opus 5.5" isStreaming={isStreaming} sessionId="sess-1" panelAvailable={panelAvailable} onOpenCommands={onOpenCommands} held={held} heldMessageKept={heldMessageKept}>
         <ChatComposer agentId="agent-1" sessionId="sess-1" agentName="Scout" variant="desktop" isStreaming={isStreaming} connectionStatus="connected"
           stopGeneration={stopGeneration} ensureSession={ensureSession} sendMessage={sendMessage} artifactCreationEnabled={artifacts}
           mentionMembers={[{ id: "agent-1", slug: "scout", name: "Scout", kind: "agent" }, { id: "u2", slug: "janan", name: "Jana N", kind: "human" }]} />
@@ -89,6 +89,20 @@ describe("V5Composer tools (C2)", () => {
     unmount()
     mount({ isStreaming: true })
     expect(screen.getByRole("button", { name: "Stop" }).querySelector("svg.fill-current")).not.toBeNull()
+  })
+
+  it("a held run (no model credential) is not working: the box says the message will wait and the button stays Send", () => {
+    const { unmount } = mount({ isStreaming: true, held: true })
+    expect(box()).toHaveAttribute("placeholder", "Your message will wait until Scout can run")
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Submit" }).querySelector("svg.lucide-arrow-up")).not.toBeNull()
+    unmount()
+    // With a kept message waiting, the button cancels that message, by name.
+    mount({ isStreaming: true, held: true, heldMessageKept: true })
+    const cancel = screen.getByRole("button", { name: "Cancel waiting message" })
+    expect(cancel).toHaveAttribute("title", "Cancel waiting message")
+    fireEvent.click(cancel)
+    expect(stopGeneration).toHaveBeenCalledOnce()
   })
 
   it("+ lists only what works here: files always, panel entries in a trusted chat, the paste hint", () => {

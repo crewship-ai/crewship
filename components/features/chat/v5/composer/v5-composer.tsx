@@ -9,6 +9,9 @@ import { V5ComposerTools } from "./v5-composer-tools"
 import { V5AttachmentRefusals, type RefusedFile } from "./v5-attachment-refusals"
 import { useComposerModes } from "./v5-modes"
 
+/** The button's name while a held run keeps a message waiting. */
+export const HELD_CANCEL_LABEL = "Cancel waiting message"
+
 /** What a second message during a run does today (C9): it is not sent, and the box says so. */
 export const BUSY_EXPLANATION = "is still answering. Your message stays here — send it when the reply finishes, or press Stop first."
 
@@ -33,6 +36,10 @@ export interface V5ComposerProps {
   trailing?: React.ReactNode
   /** V14: the context meter, beside the model on the footer's right. */
   contextMeter?: React.ReactNode
+  /** The run preflight holds the agent (no model credential, spent budget): nothing is "working". */
+  held?: boolean
+  /** While held, a kept message waits for the agent: the button cancels it. */
+  heldMessageKept?: boolean
 }
 
 let refusalSeq = 0
@@ -50,7 +57,7 @@ let refusalSeq = 0
  * into the footer slot here. Files refused before upload come back through
  * AttachmentRefusalContext and show as chips over the box, not as toasts.
  */
-export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, sessionId, panelAvailable = false, onOpenCommands, trailing, contextMeter }: V5ComposerProps) {
+export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, sessionId, panelAvailable = false, onOpenCommands, trailing, contextMeter, held = false, heldMessageKept = false }: V5ComposerProps) {
   const [busyNote, setBusyNote] = useState(false)
   useEffect(() => { if (!isStreaming) setBusyNote(false) }, [isStreaming])
   const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null)
@@ -64,17 +71,18 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
   }, [])
 
   const onKeyDownCapture = (e: React.KeyboardEvent) => {
-    if (!isStreaming || queueing || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return
+    if (!isStreaming || queueing || held || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return
     const target = e.target as HTMLElement
     if (target instanceof HTMLTextAreaElement && target.value.trim()) setBusyNote(true)
   }
   const who = agentName?.trim() || "The agent"
   const host = useMemo<V5ComposerHost>(() => ({
-    placeholder: isStreaming ? `Reply while ${who} works…` : `Reply to ${who}`,
+    placeholder: held ? `Your message will wait until ${who} can run` : isStreaming ? `Reply while ${who} works…` : `Reply to ${who}`,
+    held: held ? { cancelLabel: heldMessageKept ? HELD_CANCEL_LABEL : null } : undefined,
     renderTools: (api) => (
       <V5ComposerTools api={api} config={{ agentName: who, footerSlot, statusSlot, panelAvailable, onOpenCommands, modesEnabled }} />
     ),
-  }), [isStreaming, who, footerSlot, statusSlot, panelAvailable, onOpenCommands, modesEnabled])
+  }), [isStreaming, held, heldMessageKept, who, footerSlot, statusSlot, panelAvailable, onOpenCommands, modesEnabled])
 
   return (
     // ChatComposer centres itself at max-w-3xl (48rem, = --thread-max-width)
