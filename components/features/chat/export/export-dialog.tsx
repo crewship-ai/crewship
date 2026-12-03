@@ -17,10 +17,13 @@ import {
 import type { ChatTurn } from "@/hooks/use-chat"
 import { chatTurnStatusNote } from "@/lib/chat-turn-status"
 import { stepPhrase } from "@/lib/chat-activity"
+import { splitAttachmentBlock } from "@/lib/attachment-message"
 
 interface ExportDialogProps {
   turns: ChatTurn[]
   agentName?: string
+  /** The chat's own title (renamed or first message); the export's heading and file name. */
+  title?: string | null
   /** Controlled open state. The dialog owned its own until the slash
    *  palette's /export needed a way in — the palette can't press ⌘E, so
    *  ChatPanel holds the state and both entry points write to it. Omit
@@ -31,35 +34,54 @@ interface ExportDialogProps {
 
 // Completed content/parts match CLI Markdown. Local Stop and canonical terminal
 // notes additionally describe browser turn state unavailable in persisted CLI messages.
-export function turnsToMarkdown(turns: ChatTurn[], agentName?: string): string {
+// A person's message is exported as they wrote it: the attachment block the agent
+// reads (paths under attachments/) becomes the file names. Quoted lines (thinking,
+// steps) stand apart from the text around them, so Markdown's lazy continuation
+// never pulls the answer into the quote.
+export function turnsToMarkdown(turns: ChatTurn[], agentName?: string, title?: string | null): string {
   const ts = new Date().toISOString()
-  const out: string[] = [
-    `# ${agentName ? `Conversation with ${agentName}` : "Conversation"}`,
-    `Exported ${ts}`,
-    "",
-  ]
+  const heading = title?.trim() || (agentName ? `Conversation with ${agentName}` : "Conversation")
+  const out: string[] = [`# ${heading}`, `Exported ${ts}`, ""]
   for (const turn of turns) {
     if (turn.role === "user") {
       out.push(`## You`)
-      out.push(turn.parts.find((p) => p.type === "text")?.content ?? "")
+      const { text, files } = splitAttachmentBlock(turn.parts.find((p) => p.type === "text")?.content ?? "")
+      if (text) out.push(text)
+      if (files.length > 0) {
+        if (text) out.push("")
+        out.push(`_Attached: ${files.map((file) => file.name).join(", ")}_`)
+      }
       out.push("")
     } else if (turn.role === "assistant") {
       out.push(`## ${agentName ?? "Assistant"}`)
+      let previous: "text" | "quote" | null = null
+      const block = (kind: "text" | "quote", line: string) => {
+        if (previous === "quote") out.push(kind === "quote" ? ">" : "")
+        else if (previous === "text" && kind === "quote") out.push("")
+        out.push(line)
+        previous = kind
+      }
       for (const p of turn.parts) {
-        if (p.type === "text") out.push(p.content)
-        else if (p.type === "thinking") out.push(`> _Thinking:_ ${p.content}`)
-        else if (p.type === "tool_call")
-          out.push(`> _Step:_ ${stepPhrase({ call: p }, "done")}`)
+        if (p.type === "text") block("text", p.content)
+        else if (p.type === "thinking") block("quote", `> _Thinking:_ ${p.content}`)
+        else if (p.type === "tool_call") block("quote", `> _Step:_ ${stepPhrase({ call: p }, "done")}`)
       }
       const note = chatTurnStatusNote(turn)
-      if (note) out.push(note)
+      if (note) block("text", note)
       out.push("")
     }
   }
   return out.join("\n")
 }
 
-export function ExportDialog({ turns, agentName, open: openProp, onOpenChange }: ExportDialogProps) {
+/** A file name from the chat's title: letters, digits and dashes, never empty. */
+export function exportFileName(title: string | null | undefined, agentName: string | undefined, now: number): string {
+  const base = (title?.trim() || agentName || "conversation").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "conversation"
+  return `${base}-${now}.md`
+}
+
+export function ExportDialog({ turns, agentName, title, open: openProp, onOpenChange }: ExportDialogProps) {
   const [internalOpen, setInternalOpen] = useState(false)
   const open = openProp ?? internalOpen
   const setOpen = (next: boolean) => {
@@ -77,12 +99,12 @@ export function ExportDialog({ turns, agentName, open: openProp, onOpenChange }:
   )
 
   const handleDownload = () => {
-    const md = turnsToMarkdown(turns, agentName)
+    const md = turnsToMarkdown(turns, agentName, title)
     const blob = new Blob([md], { type: "text/markdown" })
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
-    a.download = `${agentName ?? "conversation"}-${Date.now()}.md`
+    a.download = exportFileName(title, agentName, Date.now())
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -92,7 +114,7 @@ export function ExportDialog({ turns, agentName, open: openProp, onOpenChange }:
   }
 
   const handleCopy = async () => {
-    const md = turnsToMarkdown(turns, agentName)
+    const md = turnsToMarkdown(turns, agentName, title)
     try {
       await navigator.clipboard.writeText(md)
       toast.success("Copied to clipboard")

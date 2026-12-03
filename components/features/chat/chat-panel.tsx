@@ -2160,7 +2160,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             shortcutOverrides={v5PaletteShortcuts()} />
           {workspaceId && <SlashActionModal command={slashAction} workspaceId={workspaceId} contextPreFill={slashActionPreFill} onClose={() => setSlashAction(null)} />}
           <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
-          <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />
+          <ExportDialog turns={turns} agentName={agentName} title={sessionTitle} open={exportOpen} onOpenChange={setExportOpen} />
         </>}
       />,
     )
@@ -2309,7 +2309,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           />
         )}
         <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
-        <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />
+        <ExportDialog turns={turns} agentName={agentName} title={sessionTitle} open={exportOpen} onOpenChange={setExportOpen} />
         </div>
         </div>
         <div className="absolute inset-0 z-20 min-h-0 bg-background" hidden={!viewerOpen}>{viewerPanel}</div>
@@ -2493,7 +2493,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         />
       )}
       <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
-      <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />
+      <ExportDialog turns={turns} agentName={agentName} title={sessionTitle} open={exportOpen} onOpenChange={setExportOpen} />
     </div>
   )
 }
