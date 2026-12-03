@@ -73,7 +73,8 @@ var proposeMemoryMCPTool = memoryMCPToolDescriptor{
 		"from this chat (the request says so). List durable facts, decisions and preferences worth keeping for " +
 		"later chats, each with where it belongs. The person reviews, edits and saves them; this tool saves " +
 		"nothing. Leave out anything already in your memory, small talk, one-off details and every secret " +
-		"(passwords, keys, tokens). Call it once, with an empty list when there is nothing new.",
+		"(passwords, keys, tokens). Call it once for every such request, even if you proposed before in this chat; " +
+		"use an empty list only when there is nothing to remember.",
 	InputSchema: proposeMemoryMCPSchema,
 }
 

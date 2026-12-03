@@ -52,7 +52,7 @@ beforeEach(() => {
   vi.mocked(localStorage.getItem).mockImplementation((key: string) => stored.get(key) ?? null)
   vi.mocked(localStorage.setItem).mockImplementation((key: string, value: string) => { stored.set(key, value) })
   vi.mocked(localStorage.removeItem).mockImplementation((key: string) => { stored.delete(key) })
-  useRememberStore.setState({ request: null, justSaved: null })
+  useRememberStore.setState({ request: null, justSaved: null, revision: 0 })
 })
 afterEach(() => { vi.clearAllMocks() })
 
@@ -170,6 +170,35 @@ describe("Remember from this chat · card", () => {
     expect(await screen.findByRole("button", { name: "Save 2 to memory" })).toBeInTheDocument()
     expect(api.fetch.mock.calls.some(([url, init]) => init?.method === "DELETE" && url === "/api/v1/agents/agent-1/chats/chat-1/memory-saves/cms_1?workspace_id=ws")).toBe(true)
     expect(useRememberStore.getState().justSaved).toBeNull()
+    // Save and Undo each tell the Memory tab (and About you) to read memory again.
+    expect(useRememberStore.getState().revision).toBe(2)
+
+    // Saving again after Undo is a new save: a new operation id, so the server writes again.
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 to memory" }))
+    await screen.findByTestId("v5-memory-saved")
+    const posts = api.fetch.mock.calls.filter(([, init]) => init?.method === "POST")
+    expect(posts.map(([, init]) => JSON.parse(init.body).operation_id)).toEqual(["mp_abc", "mp_abc~1"])
+    expect(useRememberStore.getState().revision).toBe(3)
+  })
+
+  it("does not show a save as done unless the server saved it", async () => {
+    api.fetch.mockImplementation((_url: string, init?: RequestInit) => init?.method === "POST"
+      ? respond({ id: "cms_1", operation_id: "mp_abc", state: "undone", idempotent: true, counts: {}, items: [] }, 200)
+      : respond({ saves: [] }, 200))
+    mountCard()
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 to memory" }))
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(screen.queryByTestId("v5-memory-saved")).toBeNull()
+    expect(useRememberStore.getState().revision).toBe(0)
+  })
+
+  it("after a reload, a save after Undo shows as saved and the next save takes the next id", async () => {
+    api.fetch.mockImplementation(() => respond({ last_saved_at: "2026-12-03T10:05:00Z", saves: [
+      { id: "cms_2", operation_id: "mp_abc~1", state: "saved", counts: { agent: 1, you: 0, crew: 0 }, items: [{ destination: "agent", entry: "x", added: true }] },
+      { id: "cms_1", operation_id: "mp_abc", state: "undone", counts: {}, items: [] },
+    ] }, 200))
+    mountCard()
+    expect(await screen.findByTestId("v5-memory-saved")).toHaveTextContent("Saved 1 thing")
   })
 
   it("names the refused line and keeps the card", async () => {
@@ -261,14 +290,14 @@ describe("Remember from this chat · entry points", () => {
     fireEvent.click(screen.getByRole("button", { name: "Suggest from this chat" }))
     expect(run).toHaveBeenCalled()
 
-    act(() => { useRememberStore.getState().setJustSaved({ agentId: "agent-1", chatId: "chat-1", saveId: "cms_1", agentName: "Scout", items: [
+    act(() => { useRememberStore.getState().bump(); useRememberStore.getState().setJustSaved({ agentId: "agent-1", chatId: "chat-1", saveId: "cms_1", agentName: "Scout", items: [
       { destination: "you", entry: "Pavel prefers tables.", added: true },
       { destination: "crew", entry: "Tomáš calls the SME loans.", added: true },
     ] }) })
     const list = await screen.findByRole("list", { name: "Added just now" })
     expect(list).toHaveTextContent("Pavel prefers tables.From this chat · About you · only you see it")
     expect(list).toHaveTextContent("Tomáš calls the SME loans.From this chat · Crew")
-    expect(screen.getByTestId("agent-memory")).toHaveAttribute("data-refresh", "cms_1")
+    expect(screen.getByTestId("agent-memory")).toHaveAttribute("data-refresh", "1")
   })
 
   it("another agent's chat does not offer it in this agent's Memory tab", () => {

@@ -254,7 +254,7 @@ Response `201` (`200` for a retry):
 | `400` | Missing `operation_id`, no lines or more than 12, empty or too long text, unknown `destination` (with `index`). |
 | `403` | A line's destination needs a permission the caller lacks (with `index`). |
 | `404` | Not the caller's private chat with this agent. |
-| `409` | `personal_memory_off`: an About-you line while personal memory is off; `save_in_progress`: the same save is still running; the agent is in no crew. |
+| `409` | `personal_memory_off`: an About-you line while personal memory is off; `save_in_progress`: the same save is still running; `save_undone`: that `operation_id` was saved and undone, so a save after Undo needs a new one; the agent is in no crew. |
 | `422` | A line looks like a password or key, or a file is full (`rejected: true`, `kind`, `index`). |
 
 ### `DELETE /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}`

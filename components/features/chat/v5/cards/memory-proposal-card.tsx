@@ -58,6 +58,19 @@ export interface MemoryRow {
   fresh?: boolean
 }
 
+/**
+ * The save's operation id: the proposal id, then `~1`, `~2`… for each save
+ * after an Undo. A retry of one save keeps its id (idempotent); a save after
+ * Undo must not replay the undone one.
+ */
+export function saveOperationId(proposalId: string, attempt: number): string {
+  return attempt === 0 ? proposalId : `${proposalId.slice(0, 56)}~${attempt}`
+}
+
+export function isSaveOfProposal(operationId: string, proposalId: string): boolean {
+  return operationId === proposalId || operationId.startsWith(`${proposalId.slice(0, 56)}~`)
+}
+
 export type MemoryCardPhase = "proposal" | "saving" | "saved" | "undoing" | "empty" | "closed" | "dismissed"
 
 let rowSeq = 0
@@ -260,6 +273,8 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
     return dismissed ? "dismissed" : "proposal"
   })
   const [save, setSave] = useState<ChatMemorySave | null>(null)
+  // Saves of this proposal so far (any state): each save after an Undo is a new operation.
+  const [attempts, setAttempts] = useState(0)
   const [lastSavedAt, setLastSavedAt] = useState<string>()
   const [error, setError] = useState<{ message: string; index?: number }>()
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -274,8 +289,10 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
     listChatMemorySaves(target, controller.signal).then((list) => {
       if (controller.signal.aborted) return
       setLastSavedAt(list.last_saved_at)
-      const mine = list.saves.find((s) => s.operation_id === proposal.proposalId)
-      if (mine?.state === "saved") { setSave(mine); setPhase("saved") }
+      const mine = list.saves.filter((s) => isSaveOfProposal(s.operation_id, proposal.proposalId))
+      setAttempts((n) => Math.max(n, mine.length))
+      const saved = mine.find((s) => s.state === "saved")
+      if (saved) { setSave(saved); setPhase("saved") }
     }).catch(() => { /* the card still works; Save answers authoritatively */ })
     return () => controller.abort()
   }, [target?.agentId, ctx.chatId, ctx.workspaceId, proposal.proposalId]) // eslint-disable-line react-hooks/exhaustive-deps -- once per proposal
@@ -293,11 +310,16 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
     // The index the server names is of the lines sent; map it back to the row.
     const sent = rows.map((row, i) => ({ row, i })).filter(({ row }) => row.on && !row.secret && row.text.trim())
     try {
-      const result = await saveChatMemory(target, proposal.proposalId, items)
+      const result = await saveChatMemory(target, saveOperationId(proposal.proposalId, attempts), items)
+      if (result.state !== "saved") throw new ChatMemorySaveError("Memory couldn't be saved. Try again.", 409, undefined, "save_undone")
+      setAttempts((n) => n + 1)
       setSave(result); setPhase("saved"); setSheetOpen(false); setLastSavedAt(result.saved_at)
+      useRememberStore.getState().bump()
       useRememberStore.getState().setJustSaved({ agentId: target.agentId, chatId: ctx.chatId, saveId: result.id, agentName, items: result.items })
     } catch (err) {
       setPhase("proposal")
+      // That operation id was undone (another tab, or the list did not load): the next Save takes a new one.
+      if (err instanceof ChatMemorySaveError && err.code === "save_undone") setAttempts((n) => n + 1)
       const index = err instanceof ChatMemorySaveError && err.index !== undefined ? sent[err.index]?.i : undefined
       setError({ message: err instanceof Error ? err.message : "Memory couldn't be saved. Try again.", index })
     }
@@ -310,6 +332,7 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
       setSave(null); setPhase("proposal")
       const store = useRememberStore.getState()
       if (store.justSaved?.saveId === save.id) store.setJustSaved(null)
+      store.bump()
       toast.success("Undone · nothing from this save is in memory")
     } catch (err) {
       setPhase("saved")

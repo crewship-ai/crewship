@@ -110,13 +110,25 @@ func memoryReviewForSend(metadata, rerunMetadata any, private, otherPurpose bool
 
 // memoryReviewExcerpt is the person's and the agent's words the agent reads,
 // oldest first, within the byte budget (the newest messages win). Requests
-// to remember are left out; they are not what to remember.
+// to remember, and the agent's answers to them, are left out: they are not
+// what to remember, and an earlier answer would read as "already done".
 func memoryReviewExcerpt(messages []conversation.Message, triggerID string, since time.Time) (string, int) {
+	reviewAnswer := make([]bool, len(messages))
+	inReview := false
+	for i, msg := range messages {
+		switch msg.Role {
+		case conversation.RoleUser:
+			review, _ := memoryReviewFromMetadata(msg.Metadata)
+			inReview = review != nil
+		case conversation.RoleAssistant:
+			reviewAnswer[i] = inReview
+		}
+	}
 	var lines []string
 	used := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		msg := messages[i]
-		if msg.ID == triggerID || (msg.Role != conversation.RoleUser && msg.Role != conversation.RoleAssistant) {
+		if msg.ID == triggerID || reviewAnswer[i] || (msg.Role != conversation.RoleUser && msg.Role != conversation.RoleAssistant) {
 			continue
 		}
 		if review, _ := memoryReviewFromMetadata(msg.Metadata); review != nil {
@@ -161,7 +173,13 @@ func memoryReviewRunPrompt(content string, review *MemoryReview, excerpt string,
 	}
 	b.WriteString("Pick durable facts, decisions and preferences that will help in later chats. Leave out what your memory already holds, small talk, one-off details, and every password, key, token or other secret. ")
 	b.WriteString("For each line choose where it belongs: \"agent\" for your own memory, \"you\" for something about the person (their preferences), \"crew\" for something every agent of the crew should know. ")
-	b.WriteString("Call the propose_memory tool exactly once with the list, or with an empty list when there is nothing new. Do not save anything to memory yourself, and do not write the list in your reply; the person reviews it in a card and saves what they choose.")
+	b.WriteString("Call the propose_memory tool exactly once now with the list, or with an empty list when there is nothing new. ")
+	if review.Scope == memoryReviewScopeSince {
+		b.WriteString("Only what was said in that part of the chat counts as new. ")
+	} else {
+		b.WriteString("This is a new request: call the tool even if you suggested things earlier in this chat, and include earlier suggestions again when they still matter, since the person may not have saved them. ")
+	}
+	b.WriteString("Never answer this request in text instead of calling the tool. Do not save anything to memory yourself, and do not write the list in your reply; the person reviews it in a card and saves what they choose.")
 	if count == 0 {
 		if read && review.Scope == memoryReviewScopeSince {
 			b.WriteString("\n\nNothing was said since the last memory update, so call propose_memory with an empty list.")

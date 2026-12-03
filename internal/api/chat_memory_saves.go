@@ -280,6 +280,13 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		replyInternalError(w, h.logger, "read chat memory save", err)
 		return
 	}
+	// An undone save is over: its operation id never writes again, and a
+	// replay must not look like a save. Saving the card again after Undo is a
+	// new save with a new operation id.
+	if found && existing.State == "undone" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "this save was undone; save again with a new operation_id", "code": "save_undone"})
+		return
+	}
 	if found && existing.State != "pending" {
 		existing.Idempotent = true
 		writeJSON(w, http.StatusOK, existing)

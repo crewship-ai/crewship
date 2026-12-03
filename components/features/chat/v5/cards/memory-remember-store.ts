@@ -25,6 +25,9 @@ export interface JustSavedMemory {
 interface RememberStore {
   request: RememberRequest | null
   justSaved: JustSavedMemory | null
+  /** Moves on every save and Undo from a card, so the Memory tab reads memory again. */
+  revision: number
+  bump: () => void
   setRequest: (request: RememberRequest | null) => void
   setJustSaved: (saved: JustSavedMemory | null) => void
 }
@@ -32,6 +35,8 @@ interface RememberStore {
 export const useRememberStore = create<RememberStore>((set) => ({
   request: null,
   justSaved: null,
+  revision: 0,
+  bump: () => set((s) => ({ revision: s.revision + 1 })),
   setRequest: (request) => set({ request }),
   setJustSaved: (justSaved) => set({ justSaved }),
 }))

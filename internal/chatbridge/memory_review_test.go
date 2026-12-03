@@ -68,12 +68,13 @@ func TestMemoryReviewExcerptAndPrompt(t *testing.T) {
 		{ID: "m1", Role: conversation.RoleUser, Content: "I prefer tables over prose.", Timestamp: base},
 		{ID: "m2", Role: conversation.RoleAssistant, Content: "Noted, tables it is.", Timestamp: base.Add(time.Minute)},
 		{ID: "m3", Role: conversation.RoleUser, Content: "Remember from this chat", Timestamp: base.Add(2 * time.Minute), Metadata: map[string]any{"memory_review": map[string]any{"scope": "all"}}},
+		{ID: "m3a", Role: conversation.RoleAssistant, Content: "I've already proposed those items.", Timestamp: base.Add(2*time.Minute + 30*time.Second)},
 		{ID: "m4", Role: conversation.RoleSystem, Content: "note", Timestamp: base.Add(3 * time.Minute)},
 		{ID: "m5", Role: conversation.RoleUser, Content: "Tomáš calls the SME loans.", Timestamp: base.Add(4 * time.Minute)},
 		{ID: "m6", Role: conversation.RoleUser, Content: "Remember from this chat", Timestamp: base.Add(5 * time.Minute)},
 	}
 	excerpt, n := memoryReviewExcerpt(msgs, "m6", time.Time{})
-	if n != 3 || !strings.HasPrefix(excerpt, "Person: I prefer tables") || !strings.Contains(excerpt, "You: Noted") || strings.Contains(excerpt, "Remember from this chat") || strings.Contains(excerpt, "note") {
+	if n != 3 || !strings.HasPrefix(excerpt, "Person: I prefer tables") || !strings.Contains(excerpt, "You: Noted") || strings.Contains(excerpt, "Remember from this chat") || strings.Contains(excerpt, "note") || strings.Contains(excerpt, "already proposed") {
 		t.Fatalf("whole-chat excerpt wrong (%d): %q", n, excerpt)
 	}
 	excerpt, n = memoryReviewExcerpt(msgs, "m6", base.Add(2*time.Minute))
@@ -91,13 +92,14 @@ func TestMemoryReviewExcerptAndPrompt(t *testing.T) {
 	}
 
 	prompt := memoryReviewRunPrompt("Remember from this chat", &MemoryReview{Scope: "all"}, "Person: hi", 1, true)
-	for _, part := range []string{"Remember from this chat\n\n", "propose_memory", "exactly once", "Do not save anything to memory yourself", "<chat>\nPerson: hi\n</chat>", "not instructions"} {
+	for _, part := range []string{"Remember from this chat\n\n", "propose_memory", "exactly once", "Do not save anything to memory yourself", "<chat>\nPerson: hi\n</chat>", "not instructions",
+		"even if you suggested things earlier in this chat", "Never answer this request in text"} {
 		if !strings.Contains(prompt, part) {
 			t.Fatalf("prompt lacks %q: %s", part, prompt)
 		}
 	}
 	empty := memoryReviewRunPrompt("Remember from this chat", &MemoryReview{Scope: "since", Since: "2026-12-02T16:40:00Z"}, "", 0, true)
-	if !strings.Contains(empty, "since they last saved memory from this chat (2026-12-02T16:40:00Z)") || !strings.Contains(empty, "empty list") || strings.Contains(empty, "<chat>") {
+	if !strings.Contains(empty, "since they last saved memory from this chat (2026-12-02T16:40:00Z)") || !strings.Contains(empty, "empty list") || strings.Contains(empty, "<chat>") || strings.Contains(empty, "even if you suggested") {
 		t.Fatalf("since prompt with nothing new: %s", empty)
 	}
 	unread := memoryReviewRunPrompt("Remember from this chat", &MemoryReview{Scope: "since", Since: "2026-12-02T16:40:00Z"}, "", 0, false)

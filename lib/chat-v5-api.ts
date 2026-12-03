@@ -933,7 +933,7 @@ export interface ChatMemorySaveList {
 
 /** A refused save, with the line it was about when the server named one. */
 export class ChatMemorySaveError extends Error {
-  constructor(message: string, readonly status: number, readonly index?: number) {
+  constructor(message: string, readonly status: number, readonly index?: number, readonly code?: string) {
     super(message)
     this.name = "ChatMemorySaveError"
   }
@@ -947,6 +947,7 @@ function memorySavesPath(agentId: string, chatId: string, saveId?: string): stri
 /** Why a save or Undo was refused, in words for the person. */
 export function chatMemorySaveMessage(status: number, body: { error?: string; code?: string; kind?: string } | null): string {
   if (status === 409 && body?.code === "personal_memory_off") return "Your personal memory is off, so nothing about you can be saved. Move that line or turn it on in your privacy settings."
+  if (status === 409 && body?.code === "save_undone") return "That save was undone. Save again to write it."
   if (status === 409 && body?.code === "save_in_progress") return "This is still saving. Try again in a moment."
   if (status === 422) return body?.kind === "scrubber" ? "This looks like a password or key. Keep secrets in the Vault." : body?.kind === "cap" ? "That memory is full. Remove something in Manage memory first." : "Memory refused this line."
   if (status === 403) return "You don't have permission to save there. Choose About you instead."
@@ -957,7 +958,7 @@ export function chatMemorySaveMessage(status: number, body: { error?: string; co
 
 async function memorySaveResult(response: Response): Promise<ChatMemorySave> {
   const body = await response.json().catch(() => null) as (ChatMemorySave & { error?: string; code?: string; kind?: string; index?: number }) | null
-  if (!response.ok) throw new ChatMemorySaveError(chatMemorySaveMessage(response.status, body), response.status, typeof body?.index === "number" ? body.index : undefined)
+  if (!response.ok) throw new ChatMemorySaveError(chatMemorySaveMessage(response.status, body), response.status, typeof body?.index === "number" ? body.index : undefined, typeof body?.code === "string" ? body.code : undefined)
   return body as ChatMemorySave
 }
 

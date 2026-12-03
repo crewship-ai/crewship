@@ -90,6 +90,7 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
   // "Remember from this chat": the open chat with this agent can be asked from here, and what its card saved shows below.
   const remember = useRememberStore((s) => s.request?.agentId === agentId ? s.request : null)
   const justSaved = useRememberStore((s) => s.justSaved?.agentId === agentId ? s.justSaved : null)
+  const memoryRevision = useRememberStore((s) => s.revision)
   const phone = useIsMobile()
   const suggest = () => {
     if (!remember) return
@@ -173,6 +174,6 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
         </ul>
       </section>}
     </form>}
-    <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} addedNow={added.length + chatSaved.length} refreshKey={justSaved?.saveId ?? ""} />
+    <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} addedNow={added.length + chatSaved.length} refreshKey={String(memoryRevision)} />
   </div>
 }

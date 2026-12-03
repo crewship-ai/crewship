@@ -162,6 +162,55 @@ func TestChatMemorySave_SavesEachLineWhereChosenAndUndoesExactlyThem(t *testing.
 	}
 }
 
+// Save, Undo, Save again (live on dev3): the undone save never answers as a
+// save, and the next save of the same card writes every line again.
+func TestChatMemorySave_SavingAgainAfterUndoWritesAgain(t *testing.T) {
+	f := newMemMutFixture(t)
+	f.seedChat(memSaveChat, "test-user-id", "private")
+	srv := f.serveChatMemory(memEntryCaller{userID: "test-user-id", role: "OWNER"})
+
+	status, first := chatMemoryCall(t, srv, "POST", memSaveChat+"/memory-saves", threeLines())
+	if status != http.StatusCreated {
+		t.Fatalf("save: %d %v", status, first)
+	}
+	if status, _ := chatMemoryCall(t, srv, "DELETE", memSaveChat+"/memory-saves/"+first["id"].(string), nil); status != http.StatusOK {
+		t.Fatalf("undo: %d", status)
+	}
+
+	status, replay := chatMemoryCall(t, srv, "POST", memSaveChat+"/memory-saves", threeLines())
+	if status != http.StatusConflict || replay["code"] != "save_undone" {
+		t.Fatalf("a replay of the undone save must not report success: %d %v", status, replay)
+	}
+	if strings.Contains(f.agentMemory(), "weekly report") || strings.Contains(f.peerCard("test-user-id"), "tables") {
+		t.Fatal("the refused replay wrote")
+	}
+
+	again := threeLines()
+	again["operation_id"] = "mp_1~1"
+	status, second := chatMemoryCall(t, srv, "POST", memSaveChat+"/memory-saves", again)
+	if status != http.StatusCreated || second["state"] != "saved" || second["id"] == first["id"] {
+		t.Fatalf("save after undo: %d %v", status, second)
+	}
+	if !strings.Contains(f.agentMemory(), "weekly report") || !strings.Contains(f.crewMemory(), "SME loans") || f.peerCard("test-user-id") != "- Pavel prefers tables over prose.\n" {
+		t.Fatalf("save after undo did not write: agent %q crew %q you %q", f.agentMemory(), f.crewMemory(), f.peerCard("test-user-id"))
+	}
+
+	// After a reload the card reads the list: the new save is the saved one.
+	status, list := chatMemoryCall(t, srv, "GET", memSaveChat+"/memory-saves", nil)
+	saves, _ := list["saves"].([]any)
+	if status != http.StatusOK || len(saves) != 2 || list["last_saved_at"] == nil {
+		t.Fatalf("list: %d %v", status, list)
+	}
+	states := map[string]string{}
+	for _, s := range saves {
+		row := s.(map[string]any)
+		states[row["operation_id"].(string)] = row["state"].(string)
+	}
+	if states["mp_1"] != "undone" || states["mp_1~1"] != "saved" {
+		t.Fatalf("states %v", states)
+	}
+}
+
 func TestChatMemorySave_UndoKeepsAnAboutYouLineThatWasThereBefore(t *testing.T) {
 	f := newMemMutFixture(t)
 	f.seedChat(memSaveChat, "test-user-id", "private")
