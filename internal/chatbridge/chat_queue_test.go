@@ -407,7 +407,7 @@ func TestCredentialWait_UnkeepableSendStartsNothing(t *testing.T) {
 	var events []ws.ChatEvent
 	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "hi", func(e ws.ChatEvent) { events = append(events, e) }, ws.ChatMessageOption{DeferOnMissingCredential: true})
 	if !errors.Is(err, ErrModelCredentialMissing) {
-		t.Fatalf("err = %v", err)
+		t.Fatalf("err = %v, events %+v", err, events)
 	}
 	if ctr.starts.Load() != 0 {
 		t.Fatalf("%d runs started without a credential", ctr.starts.Load())
