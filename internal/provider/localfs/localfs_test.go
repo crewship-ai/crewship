@@ -3,6 +3,7 @@ package localfs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -156,7 +157,44 @@ func TestExists(t *testing.T) {
 	}
 }
 
-func TestReadResolvedReportsTheFileALinkNames(t *testing.T) {
+var guardedTestNames = []string{".codex/auth.json", ".mcp.json"}
+
+func TestReadGuardedRefusesAGuardedFileUnderAnyName(t *testing.T) {
+	p := tempProvider(t)
+	ctx := context.Background()
+	if err := p.Write(ctx, "crew1/other/.codex/auth.json", bytes.NewReader([]byte("secret"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Write(ctx, "crew1/agent/report.md", bytes.NewReader([]byte("report"))); err != nil {
+		t.Fatal(err)
+	}
+	agentDir := filepath.Join(p.basePath, "crew1", "agent")
+	if err := os.Symlink("../other/.codex/auth.json", filepath.Join(agentDir, "alias.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(p.basePath, "crew1", "other", ".codex", "auth.json"), filepath.Join(agentDir, "hard.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"crew1/other/.codex/auth.json", "crew1/agent/alias.txt", "crew1/agent/hard.txt"} {
+		r, err := p.ReadGuarded(ctx, name, guardedTestNames)
+		if err == nil {
+			r.Close()
+		}
+		if !errors.Is(err, ErrGuardedFile) {
+			t.Errorf("%s: err = %v, want ErrGuardedFile", name, err)
+		}
+	}
+	r, err := p.ReadGuarded(ctx, "crew1/agent/report.md", guardedTestNames)
+	if err != nil {
+		t.Fatalf("ordinary file: %v", err)
+	}
+	defer r.Close()
+	if b, _ := io.ReadAll(r); string(b) != "report" {
+		t.Fatalf("content = %q", b)
+	}
+}
+
+func TestReadGuardedServesAnOrdinaryFileThroughALink(t *testing.T) {
 	p := tempProvider(t)
 	ctx := context.Background()
 	if err := p.Write(ctx, "crew1/agent/real.txt", bytes.NewReader([]byte("data"))); err != nil {
@@ -165,20 +203,17 @@ func TestReadResolvedReportsTheFileALinkNames(t *testing.T) {
 	if err := os.Symlink("real.txt", filepath.Join(p.basePath, "crew1", "agent", "alias.txt")); err != nil {
 		t.Fatal(err)
 	}
-	r, resolved, err := p.ReadResolved(ctx, "crew1/agent/alias.txt")
+	r, err := p.ReadGuarded(ctx, "crew1/agent/alias.txt", guardedTestNames)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if resolved != "crew1/agent/real.txt" {
-		t.Fatalf("resolved = %q, want the target", resolved)
-	}
 	if b, _ := io.ReadAll(r); string(b) != "data" {
 		t.Fatalf("content = %q", b)
 	}
 }
 
-func TestReadResolvedRefusesALinkOutOfTheCrew(t *testing.T) {
+func TestReadGuardedRefusesALinkOutOfTheCrew(t *testing.T) {
 	p := tempProvider(t)
 	ctx := context.Background()
 	if err := p.Write(ctx, "crew2/agent/secret.txt", bytes.NewReader([]byte("x"))); err != nil {
@@ -190,7 +225,7 @@ func TestReadResolvedRefusesALinkOutOfTheCrew(t *testing.T) {
 	if err := os.Symlink("../../crew2/agent/secret.txt", filepath.Join(p.basePath, "crew1", "agent", "out.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if r, _, err := p.ReadResolved(ctx, "crew1/agent/out.txt"); err == nil {
+	if r, err := p.ReadGuarded(ctx, "crew1/agent/out.txt", guardedTestNames); err == nil {
 		r.Close()
 		t.Fatal("a link into another crew must be refused")
 	}

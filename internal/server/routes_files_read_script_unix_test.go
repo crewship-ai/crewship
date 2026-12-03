@@ -14,7 +14,8 @@ import (
 )
 
 // The container replay runs this script as the agent user, so it must refuse a
-// protected file reached through a link the same way the host read does.
+// protected file reached through a symbolic or hard link the same way the
+// host read does.
 func TestCrewFileReadScriptRefusesProtectedFilesThroughLinks(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
@@ -37,6 +38,16 @@ func TestCrewFileReadScriptRefusesProtectedFilesThroughLinks(t *testing.T) {
 	if err := os.Symlink("report.md", filepath.Join(fence, "riley", "latest.md")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Link(filepath.Join(fence, "riley", ".codex", "auth.json"), filepath.Join(fence, "riley", "hard.txt")); err != nil {
+		t.Fatal(err)
+	}
+	// Another agent's directory reaching riley's login through a link.
+	if err := os.MkdirAll(filepath.Join(fence, "sam"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../riley/.codex/auth.json", filepath.Join(fence, "sam", "copy.txt")); err != nil {
+		t.Fatal(err)
+	}
 	protected := strings.Join(api.ProtectedAgentConfigRelPaths(), "\n")
 
 	run := func(src string) (string, int) {
@@ -57,6 +68,12 @@ func TestCrewFileReadScriptRefusesProtectedFilesThroughLinks(t *testing.T) {
 	}
 	if out, code := run("riley/.codex/auth.json"); code != 5 || out != "" {
 		t.Fatalf("protected file: exit %d, output %q; want exit 5", code, out)
+	}
+	if out, code := run("riley/hard.txt"); code != 5 || out != "" {
+		t.Fatalf("hard link to a protected file: exit %d, output %q; want exit 5", code, out)
+	}
+	if out, code := run("sam/copy.txt"); code != 5 || out != "" {
+		t.Fatalf("link from another agent: exit %d, output %q; want exit 5", code, out)
 	}
 	if out, code := run("riley/latest.md"); code != 0 || out != "report" {
 		t.Fatalf("ordinary link: exit %d, output %q; want the file", code, out)

@@ -206,49 +206,58 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// ReadResolved opens the file like Read and also reports the storage-relative
-// path the open file really is once links inside its crew are followed. A
-// caller that guards particular files by name uses it to guard the file that
-// is actually read, not the name it was asked for.
+// ErrGuardedFile is returned by ReadGuarded when the opened file is one of the
+// guarded files.
+var ErrGuardedFile = errors.New("guarded file")
+
+// ReadGuarded opens the file at path like Read, then refuses it with
+// ErrGuardedFile when it is the same file as <dir>/<name> for any directory
+// <dir> directly inside the path's storage unit and any name in names.
 //
-// The answer is tied to the descriptor: the resolved path is accepted only if
-// it names the very file that was opened, so a link swapped in after the open
-// cannot make the two disagree.
-func (p *Provider) ReadResolved(_ context.Context, path string) (io.ReadCloser, string, error) {
+// The comparison is by file identity (device and inode) of the descriptor
+// that was opened, so it holds whatever name reached the file: the guarded
+// name, a symbolic link, a hard link, or a link swapped in between the path
+// check and the open. A guarded name the server cannot stat is skipped; the
+// opened file could only be that file if the server could reach it.
+func (p *Provider) ReadGuarded(_ context.Context, path string, names []string) (io.ReadCloser, error) {
 	root, rel, err := p.openRoot(path, false)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer root.Close()
 	f, err := root.Open(rel)
 	if err != nil {
-		return nil, "", fmt.Errorf("open %s: %w", path, err)
-	}
-	fail := func(err error) (io.ReadCloser, string, error) {
-		_ = f.Close()
-		return nil, "", err
-	}
-	realBase, err := filepath.EvalSymlinks(p.basePath)
-	if err != nil {
-		return fail(fmt.Errorf("resolve base path: %w", err))
-	}
-	real, err := filepath.EvalSymlinks(filepath.Join(p.basePath, rel))
-	if err != nil {
-		return fail(fmt.Errorf("resolve %s: %w", path, err))
-	}
-	resolved, err := filepath.Rel(realBase, real)
-	if err != nil || resolved == ".." || strings.HasPrefix(resolved, ".."+string(os.PathSeparator)) {
-		return fail(fmt.Errorf("path traversal detected (symlink): %s", path))
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	opened, err := f.Stat()
 	if err != nil {
-		return fail(err)
+		_ = f.Close()
+		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
-	named, err := os.Stat(real)
-	if err != nil || !os.SameFile(opened, named) {
-		return fail(fmt.Errorf("file changed while it was opened: %s", path))
+	dir, err := root.root.Open(".")
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("open storage unit: %w", err)
 	}
-	return f, filepath.ToSlash(resolved), nil
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("list storage unit: %w", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		for _, name := range names {
+			guarded, serr := root.root.Stat(filepath.Join(e.Name(), filepath.FromSlash(name)))
+			if serr == nil && os.SameFile(opened, guarded) {
+				_ = f.Close()
+				return nil, ErrGuardedFile
+			}
+		}
+	}
+	return f, nil
 }
 
 // Write creates or overwrites the file at path with content from r.

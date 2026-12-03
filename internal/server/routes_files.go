@@ -18,6 +18,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/provider/localfs"
 )
 
 // execProbeTimeout bounds waiting for a crew-file exec to report its status.
@@ -148,30 +149,27 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 
 var errProtectedConfig = errors.New("protected agent configuration")
 
-// resolvedReader is implemented by storage that can report which file a path
-// really names after links inside the crew are followed.
-type resolvedReader interface {
-	ReadResolved(ctx context.Context, path string) (io.ReadCloser, string, error)
+// guardedReader is implemented by storage that can refuse a file by identity
+// (localfs.Provider.ReadGuarded).
+type guardedReader interface {
+	ReadGuarded(ctx context.Context, path string, names []string) (io.ReadCloser, error)
 }
 
 // readDownload opens a file for download. The protected-configuration check on
-// the requested name is not enough on its own, because a link inside the crew
-// can name a protected file under another name, so it is repeated on the file
-// that was actually opened.
+// the requested name is not enough on its own: a symbolic or hard link inside
+// the crew can reach a protected file under another name. For the output tree,
+// which holds each agent's generated configuration, the file that was opened
+// is therefore compared with every agent's protected files.
 func (s *Server) readDownload(ctx context.Context, crewID, storageKey string) (io.ReadCloser, error) {
-	rr, ok := s.storage.(resolvedReader)
-	if !ok {
+	gr, ok := s.storage.(guardedReader)
+	if !ok || !strings.HasPrefix(storageKey, crewID+"/") {
 		return s.storage.Read(ctx, storageKey)
 	}
-	reader, resolved, err := rr.ReadResolved(ctx, storageKey)
-	if err != nil {
-		return nil, err
-	}
-	if api.IsProtectedCrewConfigPath(crewID, resolved) {
-		_ = reader.Close()
+	reader, err := gr.ReadGuarded(ctx, storageKey, api.ProtectedAgentConfigRelPaths())
+	if errors.Is(err, localfs.ErrGuardedFile) {
 		return nil, errProtectedConfig
 	}
-	return reader, nil
+	return reader, err
 }
 
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
@@ -299,11 +297,19 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
  * knowable after the stream ends, so streaming straight to the client would
  * mean committing to bytes we cannot yet vouch for.
  */
+// PROTECTED, when set, lists each agent's generated configuration files
+// relative to the agent's directory, one per line. The file is opened first
+// and then compared, by identity, with every such file of every agent under
+// the fence: through the descriptor (/proc/self/fd/3), so a link swapped after
+// the check cannot change what is sent, and through the resolved name, so a
+// missing /proc still refuses a symbolic link. A hard link is the same file
+// and is refused too. Exit 5 is that refusal.
 const crewFileReadScript = `set -eu; f=$(realpath "$FENCE"); rp=$(realpath "$SRC") || exit 4; ` +
 	`case "$rp" in "$f"|"$f"/*) ;; *) exit 3 ;; esac; ` +
-	`if [ -n "${PROTECTED:-}" ]; then rel=${rp#"$f"/}; name=${rel#*/}; ` +
-	`if [ "$name" != "$rel" ] && printf '%s\n' "$PROTECTED" | grep -qxF -- "$name"; then exit 5; fi; fi; ` +
-	`[ -f "$rp" ] || exit 4; exec cat "$rp"`
+	`[ -f "$rp" ] || exit 4; exec 2>/dev/null 3<"$rp"; ` +
+	`if [ -n "${PROTECTED:-}" ]; then for d in "$f"/*/; do for p in $PROTECTED; do ` +
+	`if [ "$rp" -ef "$d$p" ] || [ /proc/self/fd/3 -ef "$d$p" ]; then exit 5; fi; ` +
+	`done; done; fi; exec cat <&3`
 
 // maxCrewFileReadBytes caps the replay. An /output write is uncapped by design
 // — an agent artefact can be arbitrarily large — but this path buffers, so it
@@ -339,7 +345,7 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	defer cancel()
 
 	// The output tree holds each agent's generated configuration; the script
-	// refuses those files once links are resolved, the same as the host read.
+	// refuses those files by identity, the same as the host read.
 	env := []string{"SRC=" + containerPath, "FENCE=" + fence}
 	if fence == containerOutputRoot {
 		env = append(env, "PROTECTED="+strings.Join(api.ProtectedAgentConfigRelPaths(), "\n"))
