@@ -288,3 +288,7 @@ Otherwise `reasons` says why:
 - `too_many_members`: the workspace has more than 500 trusted members, so they weren't counted.
 
 Refetch after `run.completed` and when the listed pages change.
+
+## Chat list `held` (`?states=1`)
+
+`GET /api/v1/agents/{agentId}/chats?states=1` adds `held: "missing_credential" | "budget_reached"` to a session whose run cannot go on: its run started while the agent has no model credential (or a hard budget is exceeded), or its message waits for a model credential (B9). `running` is `false` for a held session. Absent when nothing holds it. A message kept without a run (credential wait, busy agent) also names an untitled session after its text, as a run start does.

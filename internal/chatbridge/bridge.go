@@ -983,6 +983,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Warn("increment message count (not run)", "chat_id", chatID, "error", err)
 			}
 			userTurnSaved = true
+			// A kept message names an untitled session too: the list must
+			// not say "Untitled session" while it waits (credential, busy).
+			b.autoTitle(ctx, chatID, content)
 		}
 		if noteMeta == nil {
 			b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
@@ -1437,14 +1440,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		broadcastUserMsg()
 	}
 
-	// Auto-title: use first user message (truncated) as session title
-	title := content
-	if len([]rune(title)) > 60 {
-		title = string([]rune(title)[:57]) + "..."
-	}
-	if err := b.resolver.UpdateChatTitle(ctx, chatID, title); err != nil {
-		b.logger.Debug("auto-title failed (non-fatal)", "error", err)
-	}
+	b.autoTitle(ctx, chatID, content)
 
 	// Look up cached container ID for this crew (avoids status noise on repeat messages)
 	b.containerMu.RLock()
@@ -2657,5 +2653,20 @@ func savedSheetConsentRefusal(messageID string, refs any) ws.ChatEvent {
 			"reason": ws.SheetConsentStaleReason, "status": "not_run", "message_id": messageID,
 			ArtifactRefsMetadataKey: refs,
 		},
+	}
+}
+
+// autoTitle names an untitled session after its first user message
+// (truncated). The server keeps an existing title.
+func (b *Bridge) autoTitle(ctx context.Context, chatID, content string) {
+	title := content
+	if len([]rune(title)) > 60 {
+		title = string([]rune(title)[:57]) + "..."
+	}
+	if strings.TrimSpace(title) == "" {
+		return
+	}
+	if err := b.resolver.UpdateChatTitle(ctx, chatID, title); err != nil {
+		b.logger.Debug("auto-title failed (non-fatal)", "error", err)
 	}
 }

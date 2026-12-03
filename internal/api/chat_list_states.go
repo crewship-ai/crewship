@@ -2,7 +2,12 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"net/http"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/paymaster"
 )
 
 // chatStartVisibleSQL hides a chat the first-send endpoint created whose
@@ -26,6 +31,104 @@ type chatLiveState struct {
 	PendingApproval bool
 	Running         bool
 	InterruptedAt   string
+	// Held says why a session's run cannot go on (chatRunHeld*): its run
+	// started but the agent cannot run, or its message waits for a model
+	// credential. A held session is not running.
+	Held string
+}
+
+// Why a session's run is held. The same two causes the run preflight reports
+// as blocking (payer missing, hard budget exceeded).
+const (
+	chatRunHeldMissingCredential = "missing_credential"
+	chatRunHeldBudgetReached     = "budget_reached"
+)
+
+// agentRunBlock says whether the agent cannot run at all right now: no model
+// credential it can use, or a hard budget over its scope exceeded. "" when it
+// can run or the answer is unknown.
+func agentRunBlock(r *http.Request, db *sql.DB, workspaceID, agentID string) (string, error) {
+	ready, err := resolveAgentCredentialReadiness(r, db, workspaceID, agentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if ready != nil && ready.ModelCredential.State == "missing" {
+		return chatRunHeldMissingCredential, nil
+	}
+	var crew string
+	err = db.QueryRowContext(r.Context(), `SELECT COALESCE(crew_id,'') FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, agentID, workspaceID).Scan(&crew)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	statuses, err := paymaster.CheckTx(r.Context(), tx, paymaster.Scope{WorkspaceID: workspaceID, CrewID: crew, AgentID: agentID})
+	if err != nil {
+		return "", err
+	}
+	for _, s := range statuses {
+		if s.Budget.Mode == paymaster.ModeHard && s.State == paymaster.StateExceeded {
+			return chatRunHeldBudgetReached, nil
+		}
+	}
+	return "", nil
+}
+
+// holdChatStates marks the sessions whose run cannot go on: a session the
+// list would call running while the agent cannot run, and a session whose
+// message waits for a model credential (B9). Neither is running.
+func (h *AgentHandler) holdChatStates(r *http.Request, workspaceID, agentID string, chatIDs []string, states map[string]*chatLiveState) error {
+	block, err := agentRunBlock(r, h.db, workspaceID, agentID)
+	if err != nil {
+		// Advisory: the list still answers, with the run states as read.
+		h.logger.Warn("chat list: cannot tell whether the agent can run", "agent_id", agentID, "error", err)
+		block = ""
+	}
+	in := strings.TrimSuffix(strings.Repeat("?,", len(chatIDs)), ",")
+	args := make([]any, 0, len(chatIDs))
+	for _, id := range chatIDs {
+		args = append(args, id)
+	}
+	rows, err := h.db.QueryContext(r.Context(), `SELECT DISTINCT chat_id FROM chat_credential_waits WHERE chat_id IN (`+in+`)`, args...)
+	if err != nil {
+		return err
+	}
+	waiting := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		waiting[id] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range chatIDs {
+		s := states[id]
+		switch {
+		case s != nil && s.Running && block != "":
+			s.Running, s.Held = false, block
+		case waiting[id]:
+			if s == nil {
+				s = &chatLiveState{}
+				states[id] = s
+			}
+			s.Running, s.Held = false, chatRunHeldMissingCredential
+		}
+	}
+	return nil
 }
 
 // Stop origins of a run that ended because the host lost it, not because

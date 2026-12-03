@@ -27,6 +27,14 @@ type queueResolver struct {
 	mu      sync.Mutex
 	users   []string
 	revoked map[string]bool
+	titles  []string
+}
+
+func (r *queueResolver) UpdateChatTitle(_ context.Context, _, title string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.titles = append(r.titles, title)
+	return nil
 }
 
 func (r *queueResolver) ResolveHumanChat(ctx context.Context, user, chat string) (*ChatInfo, error) {
@@ -397,9 +405,10 @@ func TestCredentialWait_UnkeepableSendStartsNothing(t *testing.T) {
 	info.Visibility = "group"
 	b, store, _, ctr, _ := queueBridge(t, info)
 	var events []ws.ChatEvent
-	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "hi", func(e ws.ChatEvent) { events = append(events, e) }, ws.ChatMessageOption{DeferOnMissingCredential: true})
+	// A group chat answers only a line that names the agent.
+	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "@"+info.AgentSlug+" hi", func(e ws.ChatEvent) { events = append(events, e) }, ws.ChatMessageOption{DeferOnMissingCredential: true})
 	if !errors.Is(err, ErrModelCredentialMissing) {
-		t.Fatalf("err = %v", err)
+		t.Fatalf("err = %v, events %+v", err, events)
 	}
 	if ctr.starts.Load() != 0 {
 		t.Fatalf("%d runs started without a credential", ctr.starts.Load())
@@ -415,5 +424,22 @@ func TestCredentialWait_UnkeepableSendStartsNothing(t *testing.T) {
 	}
 	if !said {
 		t.Fatalf("no not-started error: %+v", events)
+	}
+}
+
+// A message kept waiting for a model credential names the untitled session,
+// although no run starts.
+func TestCredentialWait_KeptMessageTitlesTheSession(t *testing.T) {
+	info := queueChatInfo()
+	info.Credentials = nil
+	b, _, resolver, ctr, _ := queueBridge(t, info)
+	_ = b.HandleChatMessage(context.Background(), "user-1", queueChat, "Confirm the order review in one sentence", func(ws.ChatEvent) {}, ws.ChatMessageOption{DeferOnMissingCredential: true})
+	if ctr.starts.Load() != 0 {
+		t.Fatal("a run started without a credential")
+	}
+	resolver.mu.Lock()
+	defer resolver.mu.Unlock()
+	if len(resolver.titles) != 1 || resolver.titles[0] != "Confirm the order review in one sentence" {
+		t.Fatalf("titles = %q", resolver.titles)
 	}
 }
