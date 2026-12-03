@@ -13,6 +13,7 @@ import { ChatComposer } from "../../composer/chat-composer"
 import { V5Composer } from "../composer/v5-composer"
 import { SCREEN_CAPTURE_REFUSED } from "../composer/v5-capture"
 import { PLUS_MENU_HINT } from "../composer/v5-plus-menu"
+import { handOffFiles, takeHandedOffFiles } from "../composer/handed-off-files"
 import { useComposerStore } from "@/stores/composer-store"
 import { useDrawerStore } from "@/stores/drawer-store"
 
@@ -159,6 +160,14 @@ describe("V5Composer tools (C2)", () => {
     } finally {
       window.matchMedia = mm
     }
+  })
+
+  it("uploads files handed over from the New chat page once, through the chat's upload path (N5a)", async () => {
+    handOffFiles("agent-1", [sized("picked.txt", 10)])
+    mount()
+    await waitFor(() => expect(useComposerStore.getState().attachments[K]?.[0]?.status).toBe("ready"))
+    expect(useComposerStore.getState().attachments[K]).toHaveLength(1)
+    expect(takeHandedOffFiles("agent-1")).toEqual([])
   })
 
   it("Add files or photos and ⌘U open the file picker; a picked file takes the chat's upload path", async () => {

@@ -3,10 +3,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowRight, Bot, Check, ChevronDown, FileSpreadsheet, Hash, Loader2, Lock, Paperclip, User, Users, X } from "lucide-react"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Combobox } from "@/components/ui/combobox"
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { getModelLabel } from "@/lib/cli-adapters"
 
-import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Segmented } from "@/components/ui/segmented"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -53,10 +54,11 @@ export interface V5NewChatPageProps {
   /**
    * The server refused the one-step start for a restricted member (403
    * `restricted_member`). With this the host takes the message down today's
-   * send path instead (a draft session that sends it); without it the page
-   * says why it cannot start.
+   * path instead (a draft session); without it the page says why it cannot
+   * start. Picked files come along: the host keeps them, with the text, in
+   * that chat's composer (N5a) rather than dropping them.
    */
-  onRestrictedMember?: (draft: { agentId: string; text: string }) => void
+  onRestrictedMember?: (draft: { agentId: string; text: string; files: File[] }) => void
   /** Injected by tests so the greeting is not at the mercy of the clock. */
   now?: Date
   className?: string
@@ -82,17 +84,27 @@ function Token({ label, onRemove }: { label: string; onRemove: () => void }) {
   </span>
 }
 
-function Picker({ label, placeholder, options, onPick, disabledReason }: { label: string; placeholder: string; options: { id: string; name: string }[]; onPick: (id: string) => void; disabledReason?: string }) {
+/** N2: a searchable picker (the kit's Combobox). `value` shows the current pick; add-pickers leave it empty. */
+function Picker({ label, placeholder, options, onPick, disabledReason, value = null }: { label: string; placeholder: string; options: { id: string; name: string; description?: string }[]; onPick: (id: string) => void; disabledReason?: string; value?: string | null }) {
   const reasonId = useId()
-  return <label className="flex min-w-0 flex-1 flex-col gap-1">
-    <span className="sr-only">{label}</span>
-    <select value="" onChange={(e) => { if (e.target.value) onPick(e.target.value) }} aria-label={label} disabled={!!disabledReason} aria-describedby={disabledReason ? reasonId : undefined}
-      className="kit-tap h-9 coarse:h-[44px] min-w-0 rounded-md border border-control-border bg-card px-2 text-body text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60">
-      <option value="">{placeholder}</option>
-      {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-    </select>
+  return <div className="flex min-w-0 flex-1 flex-col gap-1">
+    <Combobox ariaLabel={label} placeholder={placeholder} searchPlaceholder={/agent/i.test(label) ? "Search agents…" : "Search people…"}
+      value={value} onChange={onPick} disabled={!!disabledReason} ariaDescribedBy={disabledReason ? reasonId : undefined}
+      options={options.map((o) => ({ value: o.id, label: o.name, description: o.description }))} className="coarse:h-[44px]" />
     {disabledReason && <span id={reasonId} className="text-micro text-muted-foreground">{disabledReason}</span>}
-  </label>
+  </div>
+}
+
+/** The roster by crew, crews in first-seen order; agents without a crew last. */
+function byCrew(roster: V5NewChatAgent[]): { crew: string; agents: V5NewChatAgent[] }[] {
+  const groups = new Map<string, V5NewChatAgent[]>()
+  for (const a of roster) {
+    const crew = a.crew?.name?.trim() || ""
+    groups.set(crew, [...(groups.get(crew) ?? []), a])
+  }
+  const named = [...groups.entries()].filter(([crew]) => crew).map(([crew, agents]) => ({ crew, agents }))
+  const loose = groups.get("")
+  return loose ? [...named, { crew: named.length ? "Other agents" : "Agents", agents: loose }] : named
 }
 
 /**
@@ -101,8 +113,9 @@ function Picker({ label, placeholder, options, onPick, disabledReason }: { label
  */
 function AgentChip({ agent, roster, onPick }: { agent: V5NewChatAgent | null; roster: V5NewChatAgent[]; onPick: (id: string) => void }) {
   const model = agent?.llm_model ? getModelLabel(agent.llm_model) : null
-  return <DropdownMenu>
-    <DropdownMenuTrigger asChild>
+  const [open, setOpen] = useState(false)
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild>
       <button type="button" data-testid="agent-chip" aria-label={agent ? `Agent: ${agent.name}${model ? `, ${model}` : ""}. Change agent` : "Choose an agent"}
         className="kit-tap inline-flex min-w-0 max-w-[60%] items-center gap-1.5 rounded-md px-2 py-1 text-label text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
         {agent && <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-5 shrink-0 rounded" />}
@@ -110,15 +123,24 @@ function AgentChip({ agent, roster, onPick }: { agent: V5NewChatAgent | null; ro
         {model && <span className="shrink-0 text-muted-foreground">{model}</span>}
         <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="max-h-80 min-w-56 overflow-y-auto">
-      {roster.map((a) => <DropdownMenuItem key={a.id} onSelect={() => onPick(a.id)}>
-        <AgentAvatar seed={a.avatar_seed || a.slug} style={a.avatar_style} avatarUrl={a.avatar_url} alt="" className="size-5 rounded" />
-        <span className="min-w-0 flex-1 truncate">{a.name}{a.crew?.name ? <span className="text-muted-foreground"> · {a.crew.name}</span> : null}</span>
-        {a.id === agent?.id && <Check aria-hidden className="size-3.5" />}
-      </DropdownMenuItem>)}
-    </DropdownMenuContent>
-  </DropdownMenu>
+    </PopoverTrigger>
+    <PopoverContent align="end" side="top" className="w-[min(320px,calc(100vw-24px))] p-0">
+      <Command label="Search agents">
+        <CommandInput placeholder="Search agents…" aria-label="Search agents" className="h-9 text-control" />
+        <CommandList className="max-h-[min(320px,50dvh)]">
+          <CommandEmpty>No matching agents.</CommandEmpty>
+          {byCrew(roster).map((g) => <CommandGroup key={g.crew} heading={g.crew}>
+            {g.agents.map((a) => <CommandItem key={a.id} value={`${a.name} ${a.id}`} keywords={[a.slug, g.crew]} data-testid={`agent-option-${a.slug}`}
+              onSelect={() => { onPick(a.id); setOpen(false) }} className="min-h-9 gap-2 coarse:min-h-[44px]">
+              <AgentAvatar seed={a.avatar_seed || a.slug} style={a.avatar_style} avatarUrl={a.avatar_url} alt="" className="size-5 rounded" />
+              <span className="min-w-0 flex-1 truncate text-control text-foreground">{a.name}</span>
+              {a.id === agent?.id && <Check aria-hidden className="size-3.5 shrink-0 text-primary-hover" />}
+            </CommandItem>)}
+          </CommandGroup>)}
+        </CommandList>
+      </Command>
+    </PopoverContent>
+  </Popover>
 }
 
 /**
@@ -158,9 +180,6 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const [text, setText] = useState("")
   const [files, setFiles] = useState<File[]>([])
   const [error, setError] = useState<string | null>(null)
-  // Restricted member with files picked: today's send path cannot carry them,
-  // so the page says so and offers to send the text alone.
-  const [restrictedWithFiles, setRestrictedWithFiles] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   // A second click lands before React re-renders the disabled button; this latch holds it off.
   const busy = useRef(false)
@@ -237,7 +256,6 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
     busy.current = true
     setSending(true)
     setError(null)
-    setRestrictedWithFiles(null)
     try {
       if (recipient === "agent" && agent) {
         const result = await firstSend.current.send({ workspaceId, agentId: agent.id, text, files, importWorkbook })
@@ -248,8 +266,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       }
     } catch (e) {
       if (recipient === "agent" && agent && props.onRestrictedMember && e instanceof ChatStartError && e.code === "restricted_member") {
-        if (files.length > 0) setRestrictedWithFiles(agent.id)
-        else props.onRestrictedMember({ agentId: agent.id, text })
+        props.onRestrictedMember({ agentId: agent.id, text, files })
         return
       }
       // The text and files stay; the next Send resumes with the same key.
@@ -276,7 +293,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
 
         {recipient === "agent" && roster.length === 0 && <p className="text-label text-muted-foreground">No agents you can chat with yet.</p>}
 
-        {recipient === "person" && <Picker label="Person" placeholder={personId ? nameOf(personId) : "Choose a person"} options={people.filter((p) => p.id !== personId)} onPick={(id) => { setPersonId(id); roomSend.current.reset() }} />}
+        {recipient === "person" && <Picker label="Person" placeholder="Choose a person" value={personId || null} options={people} onPick={(id) => { setPersonId(id); roomSend.current.reset() }} />}
 
         {recipient === "group" && <div className="flex flex-col gap-2" data-testid="group-members">
           {members.length > 0 && <div className="flex flex-wrap gap-1.5" aria-label="Group members" role="list">
@@ -339,15 +356,6 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         </div>
       </form>
       {error && <p role="alert" className="-mt-2 px-1 text-label text-destructive">{error}</p>}
-      {restrictedWithFiles && props.onRestrictedMember && (
-        <div role="alert" data-testid="restricted-files" className="-mt-2 flex flex-col items-start gap-2 px-1 text-label text-foreground">
-          <p>Your files were not sent. Here a new chat starts with the message alone: send it now, then attach {files.length === 1 ? files[0].name : `the ${files.length} files`} again in the chat.</p>
-          <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]"
-            onClick={() => { const agentId = restrictedWithFiles; setRestrictedWithFiles(null); props.onRestrictedMember?.({ agentId, text }) }}>
-            Send without files
-          </Button>
-        </div>
-      )}
       {recipient === "agent" && <p className="-mt-2 flex items-center justify-center gap-1.5 px-1 text-micro text-muted-foreground" data-testid="private-note"><Lock aria-hidden className="size-3" />New private session · you and workspace admins can see it</p>}
 
       {(chips.length > 0 || modeChips.length > 0) && <div className="flex flex-wrap justify-center gap-2" aria-label="Suggestions" data-testid="suggestions">
