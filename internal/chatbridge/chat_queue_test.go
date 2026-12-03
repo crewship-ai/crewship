@@ -387,3 +387,33 @@ func TestCredentialWait_OffWithoutClientOptIn(t *testing.T) {
 		t.Fatalf("a wait was recorded without the opt-in: %+v", waits)
 	}
 }
+
+// A v5 send that cannot be kept for later starts no run while the model
+// credential is missing, so no run approval is asked for a run that cannot
+// start; it is asked when a later send really starts.
+func TestCredentialWait_UnkeepableSendStartsNothing(t *testing.T) {
+	info := queueChatInfo()
+	info.Credentials = nil
+	info.Visibility = "group"
+	b, store, _, ctr, _ := queueBridge(t, info)
+	var events []ws.ChatEvent
+	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "hi", func(e ws.ChatEvent) { events = append(events, e) }, ws.ChatMessageOption{DeferOnMissingCredential: true})
+	if !errors.Is(err, ErrModelCredentialMissing) {
+		t.Fatalf("err = %v", err)
+	}
+	if ctr.starts.Load() != 0 {
+		t.Fatalf("%d runs started without a credential", ctr.starts.Load())
+	}
+	if waits, _ := store.ChatWaits(context.Background(), queueChat); len(waits) != 0 {
+		t.Fatalf("an unkeepable send was kept waiting: %+v", waits)
+	}
+	said := false
+	for _, e := range events {
+		if m, ok := e.Metadata.(map[string]any); ok && e.Type == "error" && e.Content == credentialMissingNotStartedText && m["waiting_for_credential"] == false && m["code"] == notRunCredentialCode {
+			said = true
+		}
+	}
+	if !said {
+		t.Fatalf("no not-started error: %+v", events)
+	}
+}

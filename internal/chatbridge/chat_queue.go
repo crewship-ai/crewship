@@ -649,6 +649,25 @@ func (b *Bridge) keepWaitingForCredential(
 	return refusal
 }
 
+// credentialMissingNotStartedText answers a send that cannot be kept (Answer
+// again, a page or document request) while the model credential is missing.
+const credentialMissingNotStartedText = "This agent can't run yet: no model credential it can use is set up for it. Nothing was started. Try again after the credential is added."
+
+// refuseMissingCredential answers a send that cannot be kept for later: no
+// run starts, so no run approval is requested for it.
+func refuseMissingCredential(info *ChatInfo, provider string, streamFn func(ws.ChatEvent)) error {
+	meta := map[string]any{"reason": notRunCredentialCode, "code": notRunCredentialCode, "waiting_for_credential": false, "agent_slug": info.AgentSlug, "crew_slug": info.CrewSlug}
+	if provider != "" {
+		meta["provider"] = provider
+	}
+	streamFn(ws.ChatEvent{Type: "error", Content: credentialMissingNotStartedText, Metadata: meta})
+	return fmt.Errorf("agent %s has no model credential: %w", info.AgentID, ErrModelCredentialMissing)
+}
+
+// ErrModelCredentialMissing: the send started no run because the agent has
+// no model credential it can use.
+var ErrModelCredentialMissing = errors.New("model credential missing")
+
 // PokeCredentialWaits asks the sweeper to look at waiting messages now
 // (a credential was just added). Never blocks.
 func (b *Bridge) PokeCredentialWaits() {

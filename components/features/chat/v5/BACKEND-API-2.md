@@ -169,6 +169,8 @@ The not-run note in history (`notrun-<id>`) carries the same `waiting_for_creden
 
 Waiting rows also appear in `queue_updated.credential_waits`.
 
+A send with the opt-in that cannot be kept (Answer again, a group chat, a page or document request) starts no run either while the credential is missing. The stream gets the same error event with `waiting_for_credential: false` and the text "… Nothing was started. Try again after the credential is added." No run starts, so no whole-run approval is requested for a run that cannot start (K3). The crew's approval is asked when the run really starts (the wait's replay, or a later send), and it is checked against the sender's receipt at that time. A run approval whose run has already ended reads as `status: "cancelled"` with only `view`.
+
 When the message runs:
 - **Trigger:**
   - any successful credential mutation (routes under `/credentials`, `/agents/{id}/credentials`, `/provider-logins`, `/oauth/`) pokes the sweeper;
