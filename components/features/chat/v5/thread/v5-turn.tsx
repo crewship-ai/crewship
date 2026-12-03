@@ -278,6 +278,8 @@ function AssistantTurn(props: V5TurnProps) {
   const stopped = !interrupted && (isStoppedTurn(turn) || runView?.kind === "stopped")
   const text = replyText({ parts })
   const finished = !streaming && (text.length > 0 || stopped || interrupted || parts.some((p) => p.type === "result"))
+  // A run that failed before any answer (a live error, V7): Answer again is the way on.
+  const failedOnly = !streaming && !finished && parts.some((p) => p.type === "error")
   const working = streaming && isLast
   const createdFile = !streaming && props.onFileClick ? createdFilePath({ parts }) : null
 
@@ -299,6 +301,9 @@ function AssistantTurn(props: V5TurnProps) {
       {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
       {stopped && <V5StoppedLabel />}
       {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} cause={runView?.kind === "interrupted" ? runView.cause : undefined} at={runView?.kind === "interrupted" ? runView.at : undefined} />}
+      {failedOnly && isLast && onAnswerAgain && (
+        <V5TurnActions turn={turn} text="" onCopy={onCopy} onAnswerAgain={onAnswerAgain} chatId={chatId} workspaceId={workspaceId} failed />
+      )}
       {finished && !interrupted && (
         <V5TurnActions
           turn={turn}
@@ -315,7 +320,7 @@ function AssistantTurn(props: V5TurnProps) {
   )
 }
 
-function SystemTurn({ turn, sendAgain }: { turn: ChatTurn; sendAgain?: V5TurnProps["sendAgain"] }) {
+function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceId }: { turn: ChatTurn; sendAgain?: V5TurnProps["sendAgain"]; onAnswerAgain?: () => void; onCopy: V5TurnProps["onCopy"]; chatId: string; workspaceId?: string }) {
   const part = turn.parts[0]
   if (!part || part.type === "system_init" || !part.content) return null
   return (
@@ -330,13 +335,17 @@ function SystemTurn({ turn, sendAgain }: { turn: ChatTurn; sendAgain?: V5TurnPro
           <RefreshCw className="size-3" aria-hidden="true" />{sendAgain.label ?? "Send again"}
         </button>
       )}
+      {/* The saved error of a failed run, last in the thread (V7): Answer again runs the question again. */}
+      {!sendAgain && part.type === "error" && onAnswerAgain && (
+        <V5TurnActions turn={turn} text="" onCopy={onCopy} onAnswerAgain={onAnswerAgain} chatId={chatId} workspaceId={workspaceId} failed />
+      )}
     </div>
   )
 }
 
 function TurnBody(props: V5TurnProps) {
   if (props.turn.role === "user") return <UserTurn {...props} />
-  if (props.turn.role === "system") return <SystemTurn turn={props.turn} sendAgain={props.sendAgain} />
+  if (props.turn.role === "system") return <SystemTurn turn={props.turn} sendAgain={props.sendAgain} onAnswerAgain={props.isLast ? props.onAnswerAgain : undefined} onCopy={props.onCopy} chatId={props.chatId} workspaceId={props.workspaceId} />
   return <AssistantTurn {...props} />
 }
 

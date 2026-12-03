@@ -40,6 +40,8 @@ export interface V5TurnActionsProps {
   workspaceId?: string
   /** ‹ 2 / 2 › (V8). `turn` is the version on screen, so feedback goes to that version's message. */
   versions?: V5VersionSwitchProps
+  /** The run failed before any answer: there is nothing to rate, only Answer again. */
+  failed?: boolean
 }
 
 /**
@@ -48,7 +50,7 @@ export interface V5TurnActionsProps {
  * last finished turn only. Always visible, quiet: muted icons that a pointer,
  * a keyboard and a finger reach the same way.
  */
-export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId, workspaceId: chatWorkspaceId, versions }: V5TurnActionsProps) {
+export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId, workspaceId: chatWorkspaceId, versions, failed = false }: V5TurnActionsProps) {
   // Bind votes to the signed-in person (the store clears on a user switch).
   const session = useSession()
   const setUser = useFeedbackStore((s) => s.setUser)
@@ -89,12 +91,14 @@ export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId,
           {copy === "copied" ? <Check className="size-4 text-success" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}
         </ActionButton>
       )}
+      {!failed && <>
       <ActionButton label="Good response" tooltip={submitted.helpful ? "Marked good · click to undo" : "Good response"} pressed={!!submitted.helpful} onClick={() => vote("helpful")}>
         <ThumbsUp className={cn("size-4", submitted.helpful && "text-success")} aria-hidden="true" />
       </ActionButton>
       <ActionButton label="Bad response" tooltip={submitted.not_helpful ? "Marked bad · click to undo" : "Bad response"} pressed={!!submitted.not_helpful} onClick={() => vote("not_helpful")}>
         <ThumbsDown className={cn("size-4", submitted.not_helpful && "text-destructive")} aria-hidden="true" />
       </ActionButton>
+      </>}
       {onAnswerAgain && (
         <ActionButton label="Answer again" tooltip={ANSWER_AGAIN_TOOLTIP} onClick={onAnswerAgain}>
           <RefreshCw className="size-4" aria-hidden="true" />
