@@ -167,7 +167,9 @@ export class FakeChat {
         return
       }
       for (const chat of group) if (await chat.onRequest(route)) return
-      return route.continue()
+      // fallback, not continue: a route a spec adds for other calls (the
+      // panel preference store) still sees them; without one it goes to the server.
+      return route.fallback()
     })
     await page.routeWebSocket(url => url.pathname === "/ws" || url.pathname.endsWith("/ws"), ws => FakeChat.onGroupSocket(group, ws))
   }
