@@ -53,3 +53,56 @@ func TestRoutinesMCPDraftInjectsIdentityAndNeverPublishes(t *testing.T) {
 		t.Fatalf("response %d %s calls=%d", w.Code, w.Body, calls)
 	}
 }
+
+// The save schema says what the server requires inside draft.document, with an
+// example the server accepts, so a model's first save does not guess.
+func TestRoutinesMCPSaveDraftSchemaRequiresSlugAndDefinition(t *testing.T) {
+	var schema struct {
+		Properties struct {
+			Draft struct {
+				Properties struct {
+					Document struct {
+						Description string   `json:"description"`
+						Required    []string `json:"required"`
+					} `json:"document"`
+				} `json:"properties"`
+			} `json:"draft"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(routineMCPSaveDraftSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	document := schema.Properties.Draft.Properties.Document
+	if strings.Join(document.Required, ",") != "slug,definition" {
+		t.Fatalf("document.required = %v", document.Required)
+	}
+	_, raw, ok := strings.Cut(document.Description, "Example: ")
+	if !ok {
+		t.Fatal("no example in the document description")
+	}
+	var example struct {
+		Slug       string `json:"slug"`
+		Definition struct {
+			Name  string            `json:"name"`
+			Steps []json.RawMessage `json:"steps"`
+		} `json:"definition"`
+		Trigger struct {
+			Kind string `json:"kind"`
+			Cron string `json:"cron"`
+		} `json:"trigger"`
+	}
+	if err := json.Unmarshal([]byte(raw), &example); err != nil {
+		t.Fatalf("example is not JSON: %v", err)
+	}
+	if example.Slug == "" || example.Definition.Name != example.Slug || len(example.Definition.Steps) == 0 || example.Trigger.Kind != "schedule" || example.Trigger.Cron != "0 8 * * 1" {
+		t.Fatalf("example %+v", example)
+	}
+	for _, tool := range routineMCPTools {
+		if tool.Name == "get_routine_draft" && !strings.Contains(tool.Description, "skeleton") {
+			t.Fatal("get_routine_draft does not say how a new routine starts")
+		}
+		if tool.Name == "save_routine_draft" && !strings.Contains(tool.Description, "draft.document must contain slug") {
+			t.Fatal("save_routine_draft does not name the required fields")
+		}
+	}
+}
