@@ -31,6 +31,15 @@ export function roomTargetValid(target: RoomTarget): boolean {
   return !!target.name.trim() && target.name.trim().length <= 120
 }
 
+/** The channel's own agents (public channels only) whose @slug or @name the text names, as the room composer's chips would. */
+export function mentionedChannelAgents(text: string, agents: readonly { id: string; slug?: string | null; name?: string | null }[]): string[] {
+  const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return agents.filter((a) => [a.slug, a.name].some((label) => {
+    const v = label?.trim()
+    return !!v && new RegExp(`(?:^|\\s)@${escape(v)}(?=\\s|$|[.,!?;:])`, "i").test(text)
+  })).map((a) => a.id)
+}
+
 export class RoomSend {
   private key: string | null = null
   private roomId: string | null = null
@@ -53,7 +62,8 @@ export class RoomSend {
     this.done = null
   }
 
-  send(workspaceId: string, target: RoomTarget, text: string): Promise<RoomSendResult> {
+  /** mentionedAgentIds: the channel agents the first message asks; only those added to a public channel are sent. */
+  send(workspaceId: string, target: RoomTarget, text: string, mentionedAgentIds: string[] = []): Promise<RoomSendResult> {
     if (this.done) return Promise.resolve(this.done)
     if (this.inflight) return this.inflight
     const sig = JSON.stringify(target)
@@ -61,14 +71,14 @@ export class RoomSend {
     if (this.targetSig !== null && this.targetSig !== sig && !this.roomId) this.reset()
     this.targetSig ??= sig
     this.key ??= newChatStartKey()
-    this.inflight = this.run(workspaceId, target, text).then(
+    this.inflight = this.run(workspaceId, target, text, mentionedAgentIds).then(
       (r) => { this.done = r; this.inflight = null; return r },
       (e) => { this.inflight = null; throw e },
     )
     return this.inflight
   }
 
-  private async run(workspaceId: string, target: RoomTarget, text: string): Promise<RoomSendResult> {
+  private async run(workspaceId: string, target: RoomTarget, text: string, mentionedAgentIds: string[]): Promise<RoomSendResult> {
     if (!this.roomId) {
       let room: WorkspaceConversation
       if (target.kind === "person") room = await this.request<WorkspaceConversation>(workspaceId, "conversations/direct", { user_id: target.userId })
@@ -86,7 +96,9 @@ export class RoomSend {
       }
     }
     const content = text.trim()
-    if (content) await this.request(workspaceId, `conversations/${encodeURIComponent(roomId)}/messages`, { client_id: this.key, content })
+    // The first message asks the agents it @mentions, as a send from the room does.
+    const asked = target.kind === "channel" && target.visibility === "public" ? [...new Set(mentionedAgentIds)].filter((id) => target.agentIds.includes(id)) : []
+    if (content) await this.request(workspaceId, `conversations/${encodeURIComponent(roomId)}/messages`, { client_id: this.key, content, ...(asked.length ? { mentioned_agent_ids: asked } : {}) })
     return { roomId, sentMessage: !!content }
   }
 }

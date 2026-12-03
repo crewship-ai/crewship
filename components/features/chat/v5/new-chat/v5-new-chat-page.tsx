@@ -20,7 +20,7 @@ import { isWorkbookName } from "@/components/features/chat/artifact-context/shee
 import { FirstSend, firstSendFailure, type FirstSendResult, type WorkbookImporter } from "./first-send"
 import { ChatStartError } from "@/lib/chat-v5-api"
 import { greetingFor, helpLine } from "./greeting"
-import { RoomSend, roomTargetValid, type RoomTarget } from "./room-send"
+import { RoomSend, mentionedChannelAgents, roomTargetValid, type RoomTarget } from "./room-send"
 import { SailsMark } from "./sails-mark"
 import { useNewChatTools } from "./v5-new-chat-tools"
 import { COMPOSER_MODES } from "../composer/v5-modes"
@@ -273,7 +273,8 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         const result = await firstSend.current.send({ workspaceId, agentId: agent.id, text, files, importWorkbook })
         onStarted({ ...result, agentId: agent.id })
       } else if (target) {
-        const result = await roomSend.current.send(workspaceId, target, text)
+        const asked = target.kind === "channel" ? mentionedChannelAgents(text, roster.filter((a) => target.agentIds.includes(a.id))) : []
+        const result = await roomSend.current.send(workspaceId, target, text, asked)
         onOpenRoom(result.roomId)
       }
     } catch (e) {

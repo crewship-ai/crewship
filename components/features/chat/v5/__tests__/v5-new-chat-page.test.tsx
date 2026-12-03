@@ -248,6 +248,42 @@ describe("V5NewChatPage · first send (N5, N5a, N5b)", () => {
     expect(String(vi.mocked(apiFetch).mock.calls[0][0])).toContain("/api/v1/conversations/direct?workspace_id=ws1")
     expect(JSON.parse(String((vi.mocked(apiFetch).mock.calls[1][1] as RequestInit).body))).toMatchObject({ content: "Hi Eli", client_id: expect.stringMatching(/^cs_/) })
   })
+
+  it("the first message of a new public channel asks the added agents it @mentions (checklist 10.1)", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(json({ id: "ch-1" }))
+      .mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ id: "msg-1" }))
+    const { onOpenRoom } = renderPage()
+    fireEvent.click(screen.getByRole("radio", { name: "Channel" }))
+    const form = screen.getByTestId("channel-form")
+    fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "acc-public-3" } })
+    pick("Add an agent", "Atlas", form)
+    // Nova is named but not in the channel, so it is not asked.
+    fireEvent.change(composer(), { target: { value: "@atlas create an issue, cc @Nova" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onOpenRoom).toHaveBeenCalledWith("ch-1"))
+    const calls = vi.mocked(apiFetch).mock.calls
+    expect(String(calls[1][0])).toContain("/conversations/ch-1/agents")
+    expect(String(calls[2][0])).toContain("/conversations/ch-1/messages")
+    expect(JSON.parse(String((calls[2][1] as RequestInit).body))).toMatchObject({ content: "@atlas create an issue, cc @Nova", mentioned_agent_ids: ["a-atlas"] })
+  })
+
+  it("a channel message without an @mention asks no agent", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(json({ id: "ch-2" }))
+      .mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ id: "msg-2" }))
+    const { onOpenRoom } = renderPage()
+    fireEvent.click(screen.getByRole("radio", { name: "Channel" }))
+    const form = screen.getByTestId("channel-form")
+    fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "quiet" } })
+    pick("Add an agent", "Atlas", form)
+    fireEvent.change(composer(), { target: { value: "Welcome, team (email me at a@atlas.dev)" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onOpenRoom).toHaveBeenCalledWith("ch-2"))
+    expect(JSON.parse(String((vi.mocked(apiFetch).mock.calls[2][1] as RequestInit).body))).not.toHaveProperty("mentioned_agent_ids")
+  })
 })
 
 describe("useNewChatHotkey (N6)", () => {

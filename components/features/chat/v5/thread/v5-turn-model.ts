@@ -171,7 +171,7 @@ export function createdFilePath(turn: Pick<ChatTurn, "parts">): string | null {
   return path && !path.includes("..") && !path.startsWith("/") ? path : null
 }
 
-/** The reply text a person reads, joined, for Copy. */
+/** The reply text a person reads, for Copy. Each text part is its own block (a tool call sits between them), so blocks are kept apart by a blank line. */
 export function replyText(turn: Pick<ChatTurn, "parts">): string {
-  return turn.parts.filter((p) => p.type === "text").map((p) => visibleAgentText(p.content)).join("")
+  return turn.parts.filter((p) => p.type === "text").map((p) => visibleAgentText(p.content).trim()).filter(Boolean).join("\n\n")
 }
