@@ -340,3 +340,22 @@ func TestSkillContainerScriptsRefuseSymlinkedDirectory(t *testing.T) {
 		t.Fatalf("file outside the tree was touched: %v", err)
 	}
 }
+
+func TestRemoveStagedRefusesUnsafeNames(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(filepath.Dir(dir), "skill-outside.md")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(outside) })
+	h := &SkillProposedHandler{}
+	for _, name := range []string{"../skill-outside.md", "skill-a/../../skill-outside.md", "notes.md", ""} {
+		removed, err := h.removeStaged(context.Background(), proposedLocation{dir: dir}, name)
+		if err == nil || removed {
+			t.Fatalf("removeStaged(%q) = %v, %v; want a refusal", name, removed, err)
+		}
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("file outside the staging folder was touched: %v", err)
+	}
+}

@@ -187,7 +187,12 @@ func (h *SkillProposedHandler) stageInContainer(ctx context.Context, loc propose
 // removeStaged deletes one staged skill, from the crew container when the
 // host is refused. removed is false when the file was already gone.
 func (h *SkillProposedHandler) removeStaged(ctx context.Context, loc proposedLocation, fileName string) (removed bool, err error) {
-	err = os.Remove(filepath.Join(loc.dir, fileName))
+	// The handlers already refuse unsafe names; check again here so the
+	// removal never depends on every caller doing so.
+	if strings.Contains(fileName, "..") || strings.ContainsAny(fileName, "/\\") || !safeStagingFileName(fileName) {
+		return false, fmt.Errorf("invalid staged skill file name")
+	}
+	err = os.Remove(filepath.Join(loc.dir, filepath.Base(fileName)))
 	if err == nil {
 		return true, nil
 	}
