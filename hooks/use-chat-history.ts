@@ -31,6 +31,26 @@ export type HistoryMessage = {
   // An ask-form submission carries its envelope in message metadata; the
   // renderer reads it through askProvenanceForTurn. See ChatPanel.
   metadata?: Record<string, unknown>
+  /**
+   * The run's result events as saved (model, duration_ms, usage,
+   * total_cost_usd, steps, retries). Folded into `parts` as a "result" part
+   * by withRunResult, so the end-of-reply line (V6) reads them after a reload
+   * the same way it reads the live result event.
+   */
+  run_results?: HistoryPart[]
+}
+
+/**
+ * Chat v5 V6: the saved run result becomes the turn's "result" part. Only the
+ * metadata travels (the result text repeats the reply). A message without
+ * structured parts is left alone; it renders from its content as before.
+ */
+export function withRunResult(message: HistoryMessage): HistoryMessage {
+  const results = Array.isArray(message.run_results) ? message.run_results : []
+  const last = results.findLast((r) => r && typeof r === "object" && r.metadata && typeof r.metadata === "object")
+  if (!last || message.role !== "assistant" || !message.parts?.length) return message
+  if (message.parts.some((part) => part.type === "result")) return message
+  return { ...message, parts: [...message.parts, { type: "result", content: "", metadata: last.metadata }] }
 }
 
 export type ChatHistoryResult =
@@ -74,7 +94,7 @@ async function fetchOnce(req: ChatHistoryRequest): Promise<Attempt> {
     if (messages === null) return { kind: "retry", status: r.status }
     return {
       kind: "ok",
-      messages,
+      messages: messages.map(withRunResult),
       incompleteAudit: r.headers?.get?.("X-Crewship-Chat-Audit-Incomplete") === "true",
       revision: historyRevision(data),
       runState: parseChatRunState(data?.run_state),
