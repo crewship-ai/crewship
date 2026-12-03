@@ -127,7 +127,7 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
     <section aria-labelledby="v5-art-made">
       <h3 id="v5-art-made" className={heading}>Made in this chat</h3>
       {made > 0 ? <ul className="flex flex-col gap-2">
-        {shownDrafts.map(title => <Row key={`draft:${title}`} kind="sheet" title={title} meta={<span className="motion-safe:animate-pulse">Drafting…</span>} busy />)}
+        {shownDrafts.map(title => <Row key={`draft:${title}`} kind="doc" title={title} meta={<span className="motion-safe:animate-pulse">Drafting…</span>} busy />)}
         {workspaceId && sheetIds.map(id => <SheetRow key={id} workspaceId={workspaceId} pageId={id} />)}
       </ul> : nothingYet && <p data-testid="v5-artifacts-empty-made" className={hint}>{ARTIFACTS_EMPTY_MADE}</p>}
     </section>
