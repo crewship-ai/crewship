@@ -25,6 +25,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/credpolicy"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/memory"
+	"github.com/crewship-ai/crewship/internal/phasetime"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -155,6 +156,9 @@ func (o *Orchestrator) SetConversationStore(store *conversation.Store) {
 // to handler. Callers use RunAgent (session_stream.go), which wraps this with
 // the session-channel publication every entry point shares.
 func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handler EventHandler) (err error) {
+	// Logged once as "agent launch timings" right before the CLI exec.
+	spans := phasetime.New()
+	ctx = phasetime.With(ctx, spans)
 	o.mu.RLock()
 	if !o.accepting {
 		o.mu.RUnlock()
@@ -495,6 +499,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		releaseAgent()
 		return fmt.Errorf("reserve run runtime: %w", useErr)
 	}
+	spans.Mark("admission")
 	releaseRunSlot := func() { runtimeUse.Release(); releaseServer(); releaseAgent() }
 	// slotTransferredToHold is set when a detached exec whose stop could not
 	// be confirmed hands the slot to a detached hold (#2626): the watcher
@@ -554,6 +559,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.admitManagedLaunch(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
+	spans.Mark("runtime_checks")
 	defer o.trackStopAdapter(req.RunID, req.CLIAdapter)()
 	runState := RunState{
 		ManagedLaunch:  req.managedLaunch,
@@ -608,6 +614,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	}
 
+	spans.Mark("run_state")
 	if err := o.assembleSystemPrompt(ctx, &req); err != nil {
 		if req.managedLaunch != nil {
 			o.failRun(ctx, req, runState.ID, "error")
@@ -615,10 +622,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 
+	spans.Mark("prompt")
 	env, err := o.ensureSidecar(ctx, &req, cred, runState.ID)
 	if err != nil {
 		return err
 	}
+	spans.Mark("sidecar")
 
 	// Log auth mode for debugging
 	for _, e := range env {
@@ -632,6 +641,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 
 	o.loadClaudeAttachmentBlocks(ctx, &req)
 	cmd := BuildCLICommand(req)
+	spans.Mark("attachments")
 
 	// Post-run secret cleanup (secret lifecycle hardening): every run rewrites
 	// its credential files below, so nothing needs them to outlive the run —
@@ -751,6 +761,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err != nil {
 		return err
 	}
+	spans.Mark("preflight")
 
 	execCfg, err := o.buildExecCommand(ctx, req, cmd, env, workDir)
 	if err != nil {
@@ -785,6 +796,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// place the whole prompt should not be copied to on every run (#2215),
 	// and the sanitised argv keeps the flags and the command shape an operator
 	// is actually reading it for.
+	spans.Mark("exec_setup")
+	spans.Log(o.loggerForRun(req), "agent launch timings", "agent_id", req.AgentID, "container_id", cIDShort)
 	o.loggerForRun(req).Info("exec agent", "agent_id", req.AgentID, "container_id", cIDShort, "cmd", journalCmd.argv)
 
 	// Crow's Nest: emit the command start so the live terminal UI can

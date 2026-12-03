@@ -12,6 +12,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/phasetime"
 )
 
 // CommitClient is the subset of the Docker API needed for image provisioning.
@@ -573,6 +574,10 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	}
 
 	p.logger.Info("provisioning devcontainer image", "base", baseImage, "tag", tag)
+	// One INFO line per build with the time of each phase (provisioning
+	// timings); the scratch container's commit is the phase to watch.
+	spans := phasetime.New()
+	defer func() { spans.Log(p.logger, "provisioning timings", "tag", tag, "rebuild", o.forceRebuild) }()
 
 	// Compute the step plan up front so the UI can render a stable
 	// checklist (done / active / pending). Granularity matches what we
@@ -626,6 +631,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	if err != nil {
 		return fail(ProvStepResolveFeatures, err)
 	}
+	spans.Mark("resolve_features")
 	emitEvt(ProvisionEvent{
 		Step:       ProvStepResolveFeatures,
 		Status:     ProvStatusCompleted,
@@ -650,6 +656,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 			return nil, berr
 		}
 		effectiveBase = featImage
+		spans.Mark("feature_image_build")
 	} else {
 		emit(pullStepLabel(baseImage))
 	}
@@ -667,12 +674,14 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return fail(ProvStepContainerCreate, fmt.Errorf("creating temp container: %w", err))
 	}
 	emitEvt(ProvisionEvent{Step: ProvStepContainerCreate, Status: ProvStatusCompleted, Detail: containerID})
+	spans.Mark("scratch_create")
 
 	// Ensure cleanup on any exit path.
 	defer func() {
 		cleanupCtx := context.Background()
 		_, _ = p.docker.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{})
 		_, _ = p.docker.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
+		spans.Mark("scratch_cleanup")
 	}()
 
 	// 3. Start the container.
@@ -682,6 +691,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		}
 		return fail("container_start", fmt.Errorf("starting temp container: %w", err))
 	}
+	spans.Mark("scratch_start")
 
 	// 4. Install features in the container only when BuildKit didn't already
 	// bake them into effectiveBase. installResolvedFeatures emits per-feature
@@ -692,6 +702,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		}, o.onProvision); err != nil {
 			return fail(ProvStepFeatureInstall, err)
 		}
+		spans.Mark("feature_install")
 	}
 
 	// 4b. Hand /home/agent to the agent user before anything runs as 1001.
@@ -702,6 +713,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	if err := EnsureAgentHomeOwnership(ctx, containerID, p.installer.execInContainerAsUser); err != nil {
 		return fail("agent_home", err)
 	}
+	spans.Mark("agent_home")
 
 	// 5. Handle mise configuration.
 	if miseConfig != "" {
@@ -709,6 +721,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		if err := p.installMise(ctx, containerID, miseConfig, p.installer.execInContainerAsUser); err != nil {
 			return fail("mise", fmt.Errorf("mise provisioning: %w", err))
 		}
+		spans.Mark("mise")
 	}
 
 	// 6a. Run feature-level postCreateCommand hooks. Baked into cached image.
@@ -717,9 +730,11 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	}
 
 	// 6b. Run root-level postCreateCommand as agent user (1001:1001).
+	spans.Mark("feature_post_create")
 	if err := p.runPostCreateCommands(ctx, containerID, cfg, p.installer.execInContainerAsUser); err != nil {
 		return fail("post_create", err)
 	}
+	spans.Mark("post_create")
 
 	// 7. Aggregate containerEnv (features + root-level; root wins on a key
 	// conflict) with the agent's own tool dirs first — see tool_path.go.
@@ -734,6 +749,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	if err := p.verifyRequiredBinaries(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser); err != nil {
 		return fail(ProvStepVerifyBinaries, err)
 	}
+	spans.Mark("verify_binaries")
 
 	// 7b. Write the aggregated containerEnv to /etc/environment.
 	// Append root-level postStartCommand hooks after feature hooks — user
@@ -767,6 +783,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		p.logger.Warn("cache cleanup failed", "error", err)
 	}
 
+	spans.Mark("env_inventory_cleanup")
 	// 9. Commit the container as a cached image.
 	emit(commitStepLabel)
 	// The aggregated env goes into the image config too (`docker commit
@@ -794,8 +811,10 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	}
 	// New crewship-cache:* tag is now present locally — drop cached list.
 	p.invalidateImageListCache()
+	spans.Mark("commit")
 
 	requirements.Toolchain = p.inspectToolchain(ctx, imageID, o.requiredBinaries)
+	spans.Mark("toolchain_inspect")
 	p.logger.Info("provisioned cached image",
 		"tag", tag,
 		"privileged", requirements.Privileged,
