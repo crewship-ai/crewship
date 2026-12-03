@@ -8,7 +8,7 @@ below). This page documents what that means in practice.
 
 **Controller:** Unify Technology, s.r.o. (Czech Republic), Company ID: 17266637.
 **Registered office:** Korunní 2569/108, Vinohrady, 101 00 Praha 10, Czech Republic.
-**Contact:** privacy@unify.cz
+**Contact:** info@unify.cz
 **Supervisory authority:** Úřad pro ochranu osobních údajů (ÚOOÚ), Czech Republic.
 
 ## What the default install does
@@ -119,7 +119,7 @@ do collect:
 - Right to data portability (Art. 20)
 - Right to object (Art. 21)
 
-For requests, email **privacy@unify.cz**. We respond within 30 days.
+For requests, email **info@unify.cz**. We respond within 30 days.
 
 You can also lodge a complaint with the Czech DPA (ÚOOÚ) or your
 local supervisory authority.
