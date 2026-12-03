@@ -7,6 +7,15 @@ vi.mock("@/hooks/use-websocket", async (importOriginal) => {
   return { ...actual, useWebSocket: (options: { onMessage: (value: unknown) => void }) => { socket.message = options.onMessage; return { status: "connected", send, disconnect: vi.fn(), reconnect: vi.fn() } } }
 })
 vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch }))
+const rerun = vi.hoisted(() => ({ reject: null as Error | null }))
+vi.mock("@/lib/chat-v5-api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/chat-v5-api")>()
+  return { ...actual, answerAgain: (...args: Parameters<typeof actual.answerAgain>) => {
+    const error = rerun.reject
+    rerun.reject = null
+    return error ? Promise.reject(error) : actual.answerAgain(...args)
+  } }
+})
 vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args), warning: vi.fn(), success: vi.fn() } }))
 
 import { useChat } from "@/hooks/use-chat"
@@ -58,6 +67,36 @@ describe("chat v5 answer again and edit", () => {
     await waitFor(() => expect(result.current.turns.map(t => t.id)).toEqual(["msg-q"]))
     expect(result.current.isStreaming).toBe(true)
     expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("stops Working and explains when the request fails before it is sent", async () => {
+    const hook = setup()
+    rerun.reject = new Error("history read failed")
+    act(() => hook.result.current.regenerateLastTurn())
+    expect(hook.result.current.isStreaming).toBe(true)
+    await waitFor(() => expect(hook.result.current.isStreaming).toBe(false))
+    expect(toastError).toHaveBeenCalledWith("The new version could not start: history read failed", expect.anything())
+    expect(hook.result.current.turns.map(t => t.id)).toEqual(["msg-q", "msg-a"])
+  })
+
+  it("a 202 without a readable body replaces nothing and reads the history again", async () => {
+    const onStreamReset = vi.fn()
+    const { result } = setup(onStreamReset)
+    apiFetch.mockResolvedValueOnce(new Response("", { status: 202 }))
+    act(() => result.current.regenerateLastTurn())
+    await waitFor(() => expect(onStreamReset).toHaveBeenCalled())
+    expect(result.current.turns.map(t => t.id)).toEqual(["msg-q", "msg-a"])
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("a 202 without superseded ids keeps every turn", async () => {
+    const { result } = setup()
+    apiFetch.mockResolvedValueOnce(json(202, { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-q", revision: 3 }))
+    act(() => result.current.regenerateLastTurn())
+    await waitFor(() => expect(apiFetch).toHaveBeenCalled())
+    await act(async () => { await Promise.resolve() })
+    expect(result.current.turns.map(t => t.id)).toEqual(["msg-q", "msg-a"])
+    expect(result.current.isStreaming).toBe(true)
   })
 
   it("restores the view and explains a 409", async () => {

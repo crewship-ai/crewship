@@ -2293,9 +2293,18 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         if (result.status === 409) onStreamResetRef.current?.()
         return
       }
-      const gone = new Set(result.accepted.superseded_message_ids)
+      // A 202 whose body did not parse still started the run, but names nothing to replace:
+      // read the history under the server's message, and let the run's events (or the
+      // stalled-run check) settle the spinner.
+      const accepted = result.accepted && typeof result.accepted === "object" ? result.accepted : null
+      if (!accepted || typeof accepted.trigger_message_id !== "string") {
+        onStreamResetRef.current?.()
+        return
+      }
+      const superseded = Array.isArray(accepted.superseded_message_ids) ? accepted.superseded_message_ids.filter((id): id is string => typeof id === "string") : []
+      const gone = new Set(superseded)
       const replaced = (t: ChatTurn) => gone.has(t.id) || (!!t.originalMessageId && gone.has(t.originalMessageId))
-      const edited = replacement(result.accepted)
+      const edited = replacement(accepted)
       setTurns((prev) => {
         const kept = prev.filter((t) => !replaced(t))
         if (!edited) return kept
@@ -2303,6 +2312,12 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         const position = at < 0 ? kept.length : prev.slice(0, at).filter((t) => !replaced(t)).length
         return [...kept.slice(0, position), edited, ...kept.slice(position)]
       })
+    }).catch((error: unknown) => {
+      // The request never got an answer (the history read or the path failed before it was sent):
+      // nothing runs, so the composer must not keep saying Working.
+      if (sessionIdRef.current !== requestSession || !isCurrentAuthority()) return
+      setIsStreaming(false)
+      toast.error(error instanceof Error && error.message ? `The new version could not start: ${error.message}` : "The new version could not start.")
     })
   }, [sessionId, isCurrentAuthority])
 
