@@ -144,11 +144,21 @@ describe("<ChatClient> under Chat v5", () => {
     setUrl("/chat", "?new=1&agent=riley")
     render(<ChatClient />)
     await waitFor(() => expect(page.props).not.toBeNull())
-    act(() => { (page.props!.onRestrictedMember as (d: unknown) => void)({ agentId: "a-riley", text: "Summarise Q3" }) })
+    act(() => { (page.props!.onRestrictedMember as (d: unknown) => void)({ agentId: "a-riley", text: "Summarise Q3", files: [] }) })
     const p = await screen.findByTestId("chat-panel")
     expect(p.getAttribute("data-agent")).toBe("riley")
     expect(p.getAttribute("data-initial")).toBe("Summarise Q3")
     expect(p.getAttribute("data-autosend")).toBe("true")
+  })
+
+  it("with files picked the restricted fallback keeps the text unsent beside them (N5a)", async () => {
+    setUrl("/chat", "?new=1&agent=riley")
+    render(<ChatClient />)
+    await waitFor(() => expect(page.props).not.toBeNull())
+    act(() => { (page.props!.onRestrictedMember as (d: unknown) => void)({ agentId: "a-riley", text: "Read this", files: [new File(["a"], "notes.txt")] }) })
+    const p = await screen.findByTestId("chat-panel")
+    expect(p.getAttribute("data-initial")).toBe("Read this")
+    expect(p.getAttribute("data-autosend")).toBe("false")
   })
 
   it("flag off keeps the old sidebar", async () => {

@@ -358,3 +358,15 @@ describe("V5NewChatPage · drop zone and starter modes (C3, C6, 08)", () => {
     }
   })
 })
+
+describe("SailsMark (N1)", () => {
+  it("flies each sail in from the top, staggered, before it sways, and stays still under reduced motion", () => {
+    renderPage()
+    const mark = screen.getByTestId("sails-mark")
+    const css = mark.querySelector("style")?.textContent ?? ""
+    expect(css).toContain("@keyframes v5-sail-in")
+    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{ \.v5-sails path \{ animation: none; \}/)
+    const delays = Array.from(mark.querySelectorAll("path")).map((p) => (p as SVGPathElement).style.animationDelay)
+    expect(delays).toEqual(["0ms, 940ms", "120ms, 1290ms", "240ms, 1640ms"])
+  })
+})
