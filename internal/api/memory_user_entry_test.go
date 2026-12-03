@@ -178,6 +178,39 @@ func TestMemoryEntry_RefusesBadInput(t *testing.T) {
 	}
 }
 
+// Live finding 3. 12.: "my password is hunter2" was stored; the scrubber knows
+// key formats, not a credential said in words.
+func TestMemoryEntry_RefusesACredentialStatedInWords(t *testing.T) {
+	f := newMemMutFixture(t)
+	srv := f.serveEntries(memEntryCaller{userID: "test-user-id", role: "OWNER"}, memMutWS)
+	status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": "pw", "text": "my password is hunter2"})
+	if status != http.StatusUnprocessableEntity || out["rejected"] != true || out["kind"] != "scrubber" {
+		t.Fatalf("password phrase: %d %v", status, out)
+	}
+	if status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": "ok", "text": "Prefers tables over prose"}); status != http.StatusCreated {
+		t.Fatalf("plain entry: %d %v", status, out)
+	}
+}
+
+func TestMemoryEntryStatesCredential(t *testing.T) {
+	for _, text := range []string{
+		"my password is hunter2", "Password: hunter2", "the PIN is 1234", "pin code = 0000", "API key: sk-live-abc",
+		"api_key=abc123", "access token is eyJhbGci", "secret is s3cr3t", "the passcode was 4321", "token: ghp_x",
+	} {
+		if !memoryEntryStatesCredential(text) {
+			t.Errorf("%q: not refused", text)
+		}
+	}
+	for _, text := range []string{
+		"Prefers tables over prose", "The token is valid for a day", "Password rotation is monthly", "The secret is to start with the conclusion",
+		"Pinned notes live in pins.md", "Ask before sharing a password", "Spin is the CFO's word for it",
+	} {
+		if memoryEntryStatesCredential(text) {
+			t.Errorf("%q: refused", text)
+		}
+	}
+}
+
 func TestMemoryEntry_ScrubberBlocksASecret(t *testing.T) {
 	f := newMemMutFixture(t)
 	srv := f.serveEntries(memEntryCaller{userID: "test-user-id", role: "OWNER"}, memMutWS)

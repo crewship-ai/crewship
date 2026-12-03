@@ -23,6 +23,20 @@ function newOperationId(): string {
   }
 }
 
+/**
+ * A credential stated in words ("my password is hunter2", "API key: sk-…", "pin=1234"). The same rule as the
+ * server's `memoryEntryStatesCredential` (internal/api/memory_user_entry.go); keep the two in step.
+ */
+const CREDENTIAL_PHRASE = /\b(pass(?:word|code|phrase)|passwd|pin(?:\s+code)?|secret|api[\s_-]?key|access[\s_-]?key|(?:access|auth|bearer|api)?[\s_-]?token)\s*(?:is\b|was\b|:|=)\s*["'“]?([^\s"'”,;.]+)/gi
+const CREDENTIAL_VALUE_WORDS = new Set(["a", "an", "the", "not", "valid", "invalid", "expired", "required", "missing", "set", "stored", "saved", "kept", "in", "on", "rotated", "changed", "empty", "needed", "wrong", "correct", "to", "that"])
+
+export function statesCredential(text: string): boolean {
+  for (const match of text.matchAll(CREDENTIAL_PHRASE)) {
+    if (!CREDENTIAL_VALUE_WORDS.has(match[2].toLowerCase())) return true
+  }
+  return false
+}
+
 /** Why the server refused, in words for the person who typed the entry. */
 export function memoryEntryError(status: number, body: { error?: string; message?: string; kind?: string } | null): string {
   switch (status) {
@@ -96,6 +110,11 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
       setError(`Keep the entry under ${V5_MEMORY_ENTRY_MAX} characters.`)
       return
     }
+    // A credential said in words never leaves the browser; the server refuses it too.
+    if (statesCredential(value)) {
+      setError(memoryEntryError(422, { kind: "scrubber" }))
+      return
+    }
     if (operation.current?.text !== value) operation.current = { text: value, id: newOperationId() }
     setPending(true)
     setError(null)
@@ -132,10 +151,13 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
         </button>
       </div>
       {error && <p id="v5-memory-add-error" role="alert" className="text-label text-destructive">{error}</p>}
-      {added.length > 0 && <ul aria-label="Added just now" className="space-y-1 pt-1">
-        {added.map((e) => <li key={e.mutation_id} className="rounded-md bg-muted/50 px-2 py-1 text-label">{e.entry}</li>)}
-      </ul>}
+      {added.length > 0 && <section aria-labelledby="v5-memory-added" className="pt-1.5">
+        <h3 id="v5-memory-added" className="mb-1 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground">Added just now</h3>
+        <ul aria-label="Added just now" className="space-y-1">
+          {added.map((e) => <li key={e.mutation_id} className="rounded-md bg-muted/50 px-2 py-1 text-label">{e.entry}</li>)}
+        </ul>
+      </section>}
     </form>}
-    <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} />
+    <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} addedNow={added.length} />
   </div>
 }
