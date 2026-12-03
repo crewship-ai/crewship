@@ -2041,8 +2041,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5Recovery = design === "v5" && recoveryStates && !isDraft && turns.length === 0 && !historyLoading && historyProblem?.sessionId === sessionId
     ? historyProblem.result.kind === "error"
       ? <HistoryLoadError onRetry={() => { setHistoryLoading(true); requestHistoryReload() }} requestId={historyProblem.result.requestId} at={historyProblem.result.at} />
-      : <ConversationUnavailable onBack={onBackToChats} />
+      : <ConversationUnavailable onBack={onBackToChats} onNewChat={onNewConversation} />
     : null
+  // A conversation that is not there has nothing to type into: the notice is the whole page (PRD ch. 7).
+  const v5Unavailable = !!v5Recovery && historyProblem?.result.kind === "not_found"
   // Chat v5 · B4 queue: a trusted chat queues a plain send while the agent answers.
   // Restricted chats send over REST and keep the clear busy refusal (409).
   const v5Queueing = design === "v5" && executionProfile === "trusted" && canChat
@@ -2118,6 +2120,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         verifiedChatReadScope={verifiedChatReadScope}
         incompleteRecord={incompleteAuditScope === chatReadScope && !historyDenied && !isStreaming}
         recovery={v5Recovery}
+        hideComposer={v5Unavailable}
         unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
         threadFooter={<>{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}

@@ -305,3 +305,23 @@ describe("ChatPanel design", () => {
     expect(screen.getByTestId("composer-streaming")).toHaveTextContent("false")
   })
 })
+
+describe("ChatPanel v5 · conversation unavailable (ch. 7)", () => {
+  it("shows only the notice, with New chat and Back to chats, and no composer", async () => {
+    const base = state.fetch.getMockImplementation()!
+    state.fetch.mockImplementation(async (url: string, init?: RequestInit) => url.includes("/messages")
+      ? new Response(JSON.stringify({ error: "Chat not found" }), { status: 404, headers: { "Content-Type": "application/json" } })
+      : base(url, init))
+    const onNew = vi.fn(), onBack = vi.fn()
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
+      <ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" recoveryStates onNewConversation={onNew} onBackToChats={onBack} />
+    </QueryClientProvider>)
+    expect(await screen.findByText("This conversation isn’t available.")).toBeVisible()
+    expect(screen.queryByTestId("v5-composer-footer")).toBeNull()
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }))
+    expect(onNew).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Back to chats" }))
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+})

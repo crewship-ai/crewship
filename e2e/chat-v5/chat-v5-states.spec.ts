@@ -41,6 +41,7 @@ test.describe("Chat v5 browser contract · states and cards", () => {
     await expect(notice).toContainText("It may have been deleted, or you don’t have access.")
     // Never an empty chat that looks new, and no composer to type into a chat that is not there.
     await expect(page.getByTestId("v5-composer")).toHaveCount(0)
+    await expect(notice.getByRole("button", { name: "New chat" })).toBeVisible()
     await notice.getByRole("button", { name: "Back to chats" }).click()
     await expect(notice).toHaveCount(0)
     await expect.poll(() => new URL(page.url()).searchParams.get("session")).not.toBe(missing)
@@ -96,7 +97,7 @@ test.describe("Chat v5 browser contract · states and cards", () => {
     await expect(card).toHaveCount(1, { timeout: 20_000 })
     await expect(card).toContainText(`Allow ${scope.agent.name} to post to #lending?`)
     // Who it reaches and the rule as a person reads it, then the action's preview.
-    await expect(card).toContainText("Workspace channel · 12 people · Rule “Runs in this crew need approval”")
+    await expect(card).toContainText("Workspace channel · 12 people · rule “Runs in this crew need approval”")
     await expect(card.getByLabel("What will run")).toHaveText("Weekly lending summary: 4 new loans, 1 late payment.")
     await expect(card.getByRole("button", { name: "Deny" })).toBeVisible()
     // No internal identifiers (ch. 7): the rule's technical title is never shown.

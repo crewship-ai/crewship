@@ -102,6 +102,8 @@ export interface V5ChatPanelSurfaceProps {
   incompleteRecord: boolean
   /** F0's recovery screen (history load error, conversation unavailable): replaces the empty session. */
   recovery?: ReactNode
+  /** The conversation is not available: no composer, only the recovery notice. */
+  hideComposer?: boolean
   unavailable: ReactNode
   sharedRestrictedChat: boolean
   threadFooter: ReactNode
@@ -154,7 +156,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
-    incompleteRecord, recovery, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
+    incompleteRecord, recovery, hideComposer = false, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
   // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
   const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
@@ -361,7 +363,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       )}
       notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p> : null}
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
-      composer={
+      composer={hideComposer ? null : (
         <V5Composer
           agentName={name}
           modelLabel={modelLabel}
@@ -397,7 +399,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
         >
           {composer}
         </V5Composer>
-      }
+      )}
       rightPanel={rightPanel}
       overlays={<>
         {overlays}
