@@ -92,6 +92,23 @@ Under v5 the slash palette prints ⌥0 for "Toggle right panel" and ⌥1 for Art
 `v5/v5-slots.ts`, passed by ChatPanel as `shortcutOverrides`); the classic palette keeps ⌘B. Whether the panel should
 take ⌘B under v5 is an open owner decision.
 
+## Memory list (P8, built to grow)
+
+`tabs/memory-list.tsx` (`V5MemoryList`, model `memoryModel`) replaces the classic `AgentMemoryTab` under v5 (the
+classic drawer keeps it). Under "Add to memory": collapsible groups with counts, About <agent> (AGENT.md and other
+knowledge notes, open), Pinned (pins.md, open), Recent days (agent `daily/*`, collapsed, newest first, three days then
+"Show older (n)", each day a collapsed row with its count), Shared with the crew (CREW.md and crew notes, collapsed),
+Your preferences (collapsed). Each entry is one truncated line; a click expands it with the note name and file as meta,
+and AGENT.md / CREW.md bullets have Delete with an inline confirm. Headings, fences and rules are not entries. Past 10
+entries a "Filter memory" field filters every group and opens those with matches.
+
+## Files roots
+
+The tab opens in the agent's home folder (`<crew>/<agent-slug>`, the crew files route with `subdir=<slug>`; 404 is an
+empty home). A segmented "<Agent> | Crew" switch widens to the whole crew workspace. Breadcrumb: "<Agent> / home" or
+"<Crew> / workspace". Dot-folders and dot-files stay behind "Show hidden files (n)". A drop on the empty area goes to
+the current root, and the drop line names it ("…in Sam’s folder", "…in the crew folder", "…in the inputs folder").
+
 ## Memory Add (P8)
 
 The Memory tab's input posts to `POST /api/v1/agents/{agentId}/memory/entries` (`{operation_id, text, scope}`,

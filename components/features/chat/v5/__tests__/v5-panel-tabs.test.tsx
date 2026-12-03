@@ -161,8 +161,31 @@ describe("Files (P9)", () => {
     const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
     expect(screen.getByRole("navigation", { name: "Folder" }).textContent).toBe("Research crew/workspace")
     fireEvent.drop(folder, { dataTransfer: { files: [new File(["a"], "rates.csv")], types: ["Files"] } })
-    await waitFor(() => expect(screen.getByTestId("v5-files-status").textContent).toBe("rates.csv is in the crew folder."))
+    await waitFor(() => expect(screen.getByTestId("v5-files-status").textContent).toBe("rates.csv is in the inputs folder."))
     expect(screen.getByTestId("v5-files-status").dataset.state).toBe("done")
+  })
+
+  it("opens in the agent's home folder, hides dot-folders, and switches to the whole crew workspace", async () => {
+    api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return Promise.resolve(new Response("{}", { status: 200 }))
+      if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew", slug: "sam", name: "Sam" })
+      if (url.includes("subdir=sam")) return json([{ path: "c1/sam/.claude", name: ".claude", size: 0, is_dir: true, mod_time: "" }, { path: "c1/sam/report.pdf", name: "report.pdf", size: 1024, is_dir: false, mod_time: "" }])
+      return json([{ path: "c1/sam", name: "sam", size: 0, is_dir: true, mod_time: "" }, { path: "c1/notes.md", name: "notes.md", size: 6144, is_dir: false, mod_time: "" }])
+    })
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    expect(await screen.findByText("report.pdf")).toBeTruthy()
+    expect(screen.getByRole("navigation", { name: "Folder" }).textContent).toBe("Sam/home")
+    expect(screen.getByRole("radio", { name: "Sam" }).getAttribute("aria-checked")).toBe("true")
+    expect(screen.queryByText(".claude")).toBeNull()
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("Drop files here to put them in Sam’s folder.")
+    fireEvent.click(screen.getByRole("checkbox", { name: /Show hidden files/ }))
+    expect(screen.getByText(".claude")).toBeTruthy()
+    fireEvent.drop(screen.getByTestId("v5-files-status").parentElement!, { dataTransfer: { files: [new File(["a"], "x.csv")], types: ["Files"] } })
+    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=sam%2Fx.csv", expect.objectContaining({ method: "PUT" })))
+    fireEvent.click(screen.getByRole("radio", { name: "Crew" }))
+    expect(await screen.findByText("notes.md")).toBeTruthy()
+    expect(screen.getByRole("navigation", { name: "Folder" }).textContent).toBe("Research crew/workspace")
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("Drop files here to put them in the crew folder.")
   })
 
   it("drop status and type icons", () => {
