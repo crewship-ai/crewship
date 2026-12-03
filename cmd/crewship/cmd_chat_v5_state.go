@@ -135,7 +135,7 @@ Examples:
 		}
 		chatID := args[0]
 		var head struct {
-			RunState *chatRunState `json:"run_state"`
+			RunState *chatRunState `json:"run_state" yaml:"run_state"`
 		}
 		if err := getJSON(client, "/api/v1/chats/"+url.PathEscape(chatID)+"/messages", &head); err != nil {
 			return err
@@ -234,7 +234,7 @@ func awaitQueueFrame(src chatEventSource, chatID, requestID string, timeout time
 				return r.msg.Payload, nil
 			case requestID != "" && r.msg.Type == "queue_action_result":
 				var p struct {
-					RequestID string `json:"request_id"`
+					RequestID string `json:"request_id" yaml:"request_id"`
 				}
 				if json.Unmarshal(r.msg.Payload, &p) == nil && p.RequestID == requestID {
 					return r.msg.Payload, nil
