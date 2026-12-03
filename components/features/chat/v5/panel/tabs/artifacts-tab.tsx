@@ -148,7 +148,7 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
         <Lock className="size-3 shrink-0" aria-hidden />{confirmed && crew ? artifactsAudienceFooter(crew) : ARTIFACTS_NEUTRAL_FOOTER}
       </p>
       {workspaceId && chatId && viewerId && <details className="mt-1 pl-[18px]">
-        <summary className="inline-flex min-h-6 cursor-pointer select-none items-center text-primary hover:underline coarse:min-h-[44px]">Who can open what</summary>
+        <summary className="inline-flex min-h-6 cursor-pointer select-none items-center text-foreground underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground coarse:min-h-[44px]">Who can open what</summary>
         <div className="pt-2"><ChatDocumentAccess workspaceId={workspaceId} chatId={chatId} viewerId={viewerId} /></div>
       </details>}
     </div>

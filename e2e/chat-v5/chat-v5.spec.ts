@@ -276,6 +276,7 @@ test.describe("Chat v5 browser contract", () => {
       { name: "screen.png", type: "image/png", size: 1_234 },
       { name: "Loan book.pdf", type: "application/pdf", size: 2_400_000 },
     ], "Both received.")
+    const [imageId, pdfId] = chat.attachmentIds
     await openChat(page, chat)
     await expect(replies(page, "Both received.")).toHaveCount(1, { timeout: 20_000 })
     await page.reload()
@@ -290,13 +291,13 @@ test.describe("Chat v5 browser contract", () => {
     // Read through the session-carrying fetch into an object URL, never the raw API path in <img>.
     expect(await preview.getAttribute("src")).toMatch(/^blob:/)
     await expect(thread(page).locator('img[src^="/api/"]')).toHaveCount(0)
-    expect(chat.previewReads).toContain("att_1")
+    expect(chat.previewReads).toContain(imageId)
     // The PDF's first page is drawn from its bytes, read the same way.
     const pdf = files.getByTestId("v5-attachment-pdf-thumb")
     await expect(pdf).toBeVisible({ timeout: 20_000 })
     await expect(pdf).toHaveAttribute("alt", "First page of Loan book.pdf")
     expect(await pdf.getAttribute("src")).toMatch(/^blob:/)
-    expect(chat.previewReads).toContain("att_2")
+    expect(chat.previewReads).toContain(pdfId)
   })
 
   test("queue: a send during a run waits, starts after the run, and Stop pauses the rest", async ({ page }) => {
