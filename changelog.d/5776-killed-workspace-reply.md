@@ -1,0 +1,1 @@
+- When the agent's workspace is stopped or killed during a reply, the chat keeps the partial reply and the steps already finished, and says plainly that the workspace stopped and that the next message starts it again. Before, the reply and the error disappeared on reload.
