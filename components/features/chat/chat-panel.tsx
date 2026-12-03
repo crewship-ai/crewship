@@ -130,6 +130,7 @@ import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
 import { v5PaletteShortcuts } from "./v5/v5-slots"
 import { skillDraftHref } from "@/components/features/skills/skill-draft-handoff"
 import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
+import { findAttachmentTarget, V5AttachmentPreview, type V5AttachmentTarget } from "./v5/panel/attachment-preview"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
 import { MODEL_CREDENTIAL_MISSING, waitsForCredential } from "@/lib/chat-v5-api"
@@ -394,6 +395,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId])
 
   const executionProfileRef = useRef<"trusted" | "restricted" | "pending">("pending")
+  // Chat v5 · V15: a file the person sent, opened from its tile in the right panel's document host.
+  const [v5Attachment, setV5Attachment] = useState<{ sessionId: string | null | undefined; target: V5AttachmentTarget } | null>(null)
   const openFilePreview = useCallback((path: string) => {
     if (executionProfileRef.current !== "trusted") {
       toast.info("Use Output files to download files from this conversation.")
@@ -1941,6 +1944,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // until done / message_saved moves the run state on.
   const v5RunActive = isStreaming || v5RunView.kind === "working"
   // P6: what the running agent is creating shows as Drafting… in Artifacts.
+  // V15: the saved attachment behind a tile opens on top of the panel; one not saved yet (still uploading) opens Files.
+  const openV5Attachment = useCallback((path: string) => {
+    const target = findAttachmentTarget(turns, path, workspaceId)
+    const drawer = useDrawerStore.getState()
+    if (target) setV5Attachment({ sessionId, target })
+    else drawer.setActiveTab("files")
+    drawer.setOpen(true)
+  }, [sessionId, workspaceId, turns])
   const v5ArtifactDrafts = useMemo(() => (design === "v5" ? artifactDraftsOf(turns, v5RunActive) : []), [design, turns, v5RunActive])
   // The list row's "Working…" follows this chat's run while it is open.
   const reportedRunning = useRef<{ sessionId: string; running: boolean } | null>(null)
@@ -1976,20 +1987,27 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // which keeps them mounted while hidden (P14) and returns focus to the opener without moving the thread (P15).
   const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
     expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => setSheet(null)} opener={sheetOpener.current} /> : null
-  const v5DocumentVisible = viewerOpen || (executionProfile === "trusted" && artifactOpen)
+  // Opening a document, Sheet or artifact from the thread replaces the attachment on top.
+  useEffect(() => { setV5Attachment(null) }, [documentTarget, linkedTarget, projectTarget, sheetTarget?.pageId, artifactOpen])
+  const v5AttachmentShown = design === "v5" && executionProfile === "trusted" && v5Attachment?.sessionId === sessionId ? v5Attachment.target : null
+  const v5DocumentVisible = !!v5AttachmentShown || viewerOpen || (executionProfile === "trusted" && artifactOpen)
   const v5Document: V5PanelDocument | null = design === "v5" && executionProfile === "trusted" && (v5DocumentVisible || v5SheetPanel) ? {
-    id: projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept",
-    title: projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : "Artifact",
+    id: v5AttachmentShown ? `attachment:${v5AttachmentShown.path}` : projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept",
+    title: v5AttachmentShown ? v5AttachmentShown.name : projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : "Artifact",
     visible: v5DocumentVisible,
-    maximized: viewerOpen ? documentExpanded : artifactFocus,
-    onMaximizedChange: viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
-    opener: sheetShown ? sheetOpener.current : viewerOpen ? documentOpener.current : null,
-    memory: sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
+    maximized: v5AttachmentShown ? false : viewerOpen ? documentExpanded : artifactFocus,
+    onMaximizedChange: v5AttachmentShown ? undefined : viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
+    opener: v5AttachmentShown ? null : sheetShown ? sheetOpener.current : viewerOpen ? documentOpener.current : null,
+    memory: !v5AttachmentShown && sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
     content: <>
-      {sheetShown || !viewerOpen ? null : viewerPanel}
-      {v5SheetPanel}
-      <div className={viewerOpen || !artifactOpen ? "hidden" : "flex min-h-0 flex-1 flex-col [&>aside]:!w-full [&>aside]:flex-1 [&>aside]:border-l-0"}>
-        <ArtifactPane scopeKey={artifactScope} onAskSelection={askArtifactSelection} agentId={agentId} />
+      {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
+      {v5AttachmentShown && <V5AttachmentPreview target={v5AttachmentShown} onClose={() => setV5Attachment(null)} />}
+      <div className={v5AttachmentShown ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
+        {sheetShown || !viewerOpen ? null : viewerPanel}
+        {v5SheetPanel}
+        <div className={viewerOpen || !artifactOpen ? "hidden" : "flex min-h-0 flex-1 flex-col [&>aside]:!w-full [&>aside]:flex-1 [&>aside]:border-l-0"}>
+          <ArtifactPane scopeKey={artifactScope} onAskSelection={askArtifactSelection} agentId={agentId} />
+        </div>
       </div>
     </>,
   } : null
@@ -2056,7 +2074,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onEditLast={canChat && !isStreaming && !lastUserIsInstruction && executionProfile === "trusted" ? editAndResendWithPin : undefined}
         onContinue={canChat && !isStreaming ? () => { void (async () => { if (await ensureSessionForSend() && await sendFromComposer("Continue")) setPinNonce((n) => n + 1) })() } : undefined}
         runView={v5RunView}
-        onOpenAttachment={onOpenAttachment}
+        onOpenAttachment={onOpenAttachment ?? openV5Attachment}
         onFileClick={openFilePreview}
         renderEntityCards={renderEntityCards}
         cards={v5CardContext}

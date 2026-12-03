@@ -41,21 +41,37 @@ export function V5RoutineProposalCard({ proposal, cost, onOpen }: {
       <Button type="button" size="sm" variant="outline" onClick={() => onOpen(url, "schedule")} className="coarse:min-h-[44px]">Change time</Button>
     </> : undefined}>
     {cost && <p data-testid="v5-routine-cost" title={cost.basis || undefined} className="mt-2 text-label text-muted-foreground">
-      {cost.text}{cost.basis && <span className="sr-only"> · {cost.basis}</span>}
+      {cost.text}{cost.method && <span data-testid="v5-routine-cost-method"> · {cost.method}</span>}{cost.basis && <span className="sr-only"> · {cost.basis}</span>}
     </p>}
   </V5CardFrame>
 }
 
-export interface RoutineCostLine { text: string; basis: string }
+export interface RoutineCostLine {
+  text: string
+  /** The server's one sentence on how the estimate was computed (tooltip, screen readers). */
+  basis: string
+  /** A short visible label for how it was worked out, e.g. "based on recent runs"; empty when there is none. */
+  method?: string
+}
+
+/** The visible method label of an estimate (K5). An unknown method says nothing rather than guess. */
+export function routineCostMethodLabel(method: string | undefined, sampleRuns?: number): string {
+  switch (method) {
+    case "recent_runs": return sampleRuns && sampleRuns > 0 ? `based on the last ${sampleRuns} ${sampleRuns === 1 ? "run" : "runs"}` : "based on recent runs"
+    case "agent_history": return "based on the agents’ recent runs"
+    case "no_model_steps": return "no step calls a model"
+    default: return ""
+  }
+}
 
 /** What the card says about cost per run; null when it says nothing (no cost visibility). */
 export function routineCostLine(estimate: RoutineCostEstimate | undefined): RoutineCostLine | null {
   if (!estimate || !("estimate_usd" in estimate) || estimate.estimate_usd === undefined) return null
   const basis = typeof estimate.basis === "string" ? estimate.basis : ""
   const usd = estimate.estimate_usd
-  if (estimate.method === "unknown" || usd === null || !Number.isFinite(usd)) return { text: "Cost per run not known yet", basis }
+  if (estimate.method === "unknown" || usd === null || !Number.isFinite(usd)) return { text: "Cost per run not known yet", basis, method: "" }
   const amount = usd > 0 && usd < 0.01 ? "< $0.01" : `≈ $${usd.toFixed(2)}`
-  return { text: `${amount} per run`, basis }
+  return { text: `${amount} per run`, basis, method: routineCostMethodLabel(estimate.method, estimate.sample_runs) }
 }
 
 /** The routine's workspace and draft slug, from the editor link the draft save returned. */
@@ -69,7 +85,10 @@ export function routineDraftRef(editorUrl: string | undefined): { workspaceId: s
 
 export function V5RoutineProposalCardContainer({ proposal, ctx }: { proposal: RoutineProposal; ctx: V5CardContext }) {
   const open = ctx.onOpenRoutineDraft
-  const ref = proposal.state === "proposed" ? routineDraftRef(proposal.editorUrl) : null
+  // Costs are for owners and admins (the server leaves the amount out for anyone else); a known other
+  // role does not ask at all. An unknown role asks, and the server decides.
+  const mayCost = !ctx.viewerRole || ctx.viewerRole === "OWNER" || ctx.viewerRole === "ADMIN"
+  const ref = proposal.state === "proposed" && mayCost ? routineDraftRef(proposal.editorUrl) : null
   // Loading or a failed read says nothing: the cost line is extra, the card stands without it.
   const estimate = useQuery({
     queryKey: ["chat-v5", "routine-cost", ref?.workspaceId, ref?.slug],

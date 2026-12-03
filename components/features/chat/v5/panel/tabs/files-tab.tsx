@@ -1,17 +1,21 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react"
-import { ChevronDown, ChevronRight, FileText, Folder, Plus, Upload, Users } from "lucide-react"
+import { AlertCircle, Check, ChevronDown, ChevronRight, Code2, File, FileImage, FileText, Folder, Grid2x2, Plus, Upload, Users, type LucideIcon } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { apiFetch } from "@/lib/api-fetch"
-import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
 
 import { buildTopLevelTree, findTreeNode, insertTreeChildren, type FileEntry, type TreeNode } from "../../../chat-tree-row"
 import { httpError, scopeErrorMessage, useRetry } from "../../../scope-fetch"
 import type { V5PanelFile } from "../types"
 import { formatFileSize } from "./format"
+
+function FileIcon({ name }: { name: string }) {
+  const Icon = fileKindIcon(name)
+  return <Icon className={cn("size-3.5 shrink-0 text-muted-foreground", Icon === Grid2x2 && "text-sheet")} aria-hidden />
+}
 
 const crewRelative = (crewId: string, path: string) => path.startsWith(`${crewId}/`) ? path.slice(crewId.length + 1) : path
 
@@ -24,6 +28,28 @@ export async function uploadToCrewFolder({ workspaceId, crewId, folder, file }: 
   if (!response.ok) throw httpError(response.status)
 }
 
+/** The icon of a file by its extension (ref 03): sheets, documents, code, images, anything else. */
+export function fileKindIcon(name: string): LucideIcon {
+  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : ""
+  if (["xlsx", "xls", "xlsm", "csv", "tsv", "ods"].includes(ext)) return Grid2x2
+  if (["pdf", "doc", "docx", "md", "txt", "rtf", "odt", "html", "htm"].includes(ext)) return FileText
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return FileImage
+  if (["py", "js", "ts", "tsx", "jsx", "sh", "go", "rb", "sql", "json", "yaml", "yml", "toml", "r", "ipynb"].includes(ext)) return Code2
+  return File
+}
+
+/** What the last drop or folder read did, said once in the tab (no toasts). */
+export type FilesStatus = { kind: "uploading"; text: string } | { kind: "done"; text: string } | { kind: "failed"; text: string } | null
+
+/** The one line a finished drop leaves: every file in, some refused, or none. */
+export function dropStatus(names: string[], failed: number, cause?: string): FilesStatus {
+  const total = names.length
+  if (!failed) return { kind: "done", text: total === 1 ? `${names[0]} is in the crew folder.` : `${total} files are in the crew folder.` }
+  const why = cause ? ` ${cause}` : ""
+  if (failed === total) return { kind: "failed", text: (total === 1 ? `${names[0]} wasn’t uploaded.` : `None of the ${total} files were uploaded.`) + why }
+  return { kind: "failed", text: `${failed} of ${total} files weren’t uploaded.` + why }
+}
+
 type Listing = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; crewId: string | null; crewName?: string | null; tree: TreeNode[] }
 
 /** P9: the crew folder as a tree with collapse and sizes; "+" adds a file to the message; a drop uploads into the folder. */
@@ -34,6 +60,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set())
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [uploading, setUploading] = useState(0)
+  const [status, setStatus] = useState<FilesStatus>(null)
   const generation = useRef(0)
 
   useEffect(() => {
@@ -71,7 +98,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
         if (gen !== generation.current) return
         // Never leave a failed folder open: open-and-empty would say it has nothing in it.
         setOpen(previous => { const next = new Set(previous); next.delete(path); return next })
-        toast.error(`Could not load this folder: ${scopeErrorMessage(error)}`)
+        setStatus({ kind: "failed", text: `This folder couldn’t be loaded: ${scopeErrorMessage(error)}` })
       })
       .finally(() => setLoadingDirs(previous => { const next = new Set(previous); next.delete(path); return next }))
   }, [workspaceId])
@@ -91,11 +118,13 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
     if (!files.length) return
     const crewId = listing.crewId
     setUploading(n => n + files.length)
+    setStatus({ kind: "uploading", text: files.length === 1 ? `Uploading ${files[0].name}…` : `Uploading ${files.length} files…` })
     const results = await Promise.allSettled(files.map(file => uploadToCrewFolder({ workspaceId, crewId, folder, file })))
     setUploading(n => n - files.length)
-    const failed = results.filter(r => r.status === "rejected").length
-    if (failed) toast.error(failed === files.length ? "The upload failed." : `${failed} of ${files.length} files could not be uploaded.`)
-    else toast.success(files.length === 1 ? `${files[0].name} is in the crew folder.` : `${files.length} files are in the crew folder.`)
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+    // One cause, one message: when every refusal has the same reason, say it once.
+    const causes = [...new Set(rejected.map(r => scopeErrorMessage(r.reason)))]
+    setStatus(dropStatus(files.map(f => f.name), rejected.length, causes.length === 1 ? causes[0] : undefined))
     if (folder && listing.tree.some(n => findTreeNode(n, folder))) loadDir(crewId, folder)
     else retry()
   }
@@ -129,7 +158,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
     }
     return <li key={node.path} role="treeitem" aria-selected={false} className="group/file flex items-center gap-1 rounded-md hover:bg-accent">
       <span style={{ paddingLeft: 26 + depth * 14 }} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-body">
-        <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /><span className="min-w-0 flex-1 truncate">{node.name}</span>
+        <FileIcon name={node.name} /><span className="min-w-0 flex-1 truncate">{node.name}</span>
         <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(node.size)}</small>
       </span>
       <button type="button" aria-label={`Add ${node.name} to your message`} title="Add to chat" data-testid="v5-file-add"
@@ -142,11 +171,15 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
 
   return <div className={cn("min-h-full p-3", dropTarget === "" && "bg-primary/5")}
     onDragOver={event => dragOver(event, "")} onDragLeave={() => setDropTarget(t => t === "" ? null : t)} onDrop={event => void drop(event, "")}>
-    <p className="mx-1 mb-2.5 flex items-center gap-1.5 text-label text-muted-foreground"><Users className="size-3.5" aria-hidden />{listing.crewName || "Crew"}<span aria-hidden>/</span>files</p>
+    <nav aria-label="Folder" className="mx-1 mb-2.5"><p className="flex items-center gap-1.5 text-label text-muted-foreground"><Users className="size-3.5" aria-hidden />{listing.crewName || "Crew"}<span aria-hidden className="opacity-60">/</span><span className="text-foreground">workspace</span></p></nav>
     {listing.tree.length === 0 ? <p className="mx-1 text-xs text-muted-foreground">The crew folder is empty.</p>
       : <ul role="tree" aria-label="Crew files">{rows(listing.tree, 0)}</ul>}
-    <p className="mx-1 mt-3 flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
-      {uploading > 0 ? <><Spinner className="size-3" />Uploading…</> : <><Upload className="size-3" aria-hidden />Drop files here to put them in the crew folder.</>}
+    <p data-testid="v5-files-status" data-state={status?.kind ?? "idle"} className={cn("mx-1 mt-3 flex items-start gap-1.5 text-xs", status?.kind === "failed" ? "text-destructive" : "text-muted-foreground")}
+      role={status?.kind === "failed" ? "alert" : "status"}>
+      {uploading > 0 || status?.kind === "uploading" ? <><Spinner className="mt-px size-3 shrink-0" />{status?.text ?? "Uploading…"}</>
+        : status?.kind === "done" ? <><Check className="mt-px size-3 shrink-0 text-success" aria-hidden />{status.text}</>
+        : status?.kind === "failed" ? <><AlertCircle className="mt-px size-3 shrink-0" aria-hidden />{status.text}</>
+        : <><Upload className="mt-px size-3 shrink-0" aria-hidden />Drop files here to put them in the crew folder.</>}
     </p>
   </div>
 }
