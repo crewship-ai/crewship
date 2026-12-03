@@ -189,9 +189,15 @@ func TestChatRerun_ConflictsAre409WithReason(t *testing.T) {
 			if rr.Code != http.StatusConflict || conflict.Reason != reason || conflict.Revision != 7 || conflict.Error == "" {
 				t.Fatalf("%d %s", rr.Code, rr.Body)
 			}
-			// The retry receives the same refusal and starts nothing.
-			if again := f.do(t, h, "answer-again", "agent-r", "key-"+reason, `{"turn_id":"msg-a"}`); again.Code != http.StatusConflict || starter.starts.Load() != 1 {
-				t.Fatalf("retry %d, starts %d", again.Code, starter.starts.Load())
+			// A lasting refusal is the key's answer: the retry receives it and
+			// starts nothing. A run still active is not kept, so the retry
+			// tries again.
+			wantStarts := int32(1)
+			if reason == ws.RerunRunActive {
+				wantStarts = 2
+			}
+			if again := f.do(t, h, "answer-again", "agent-r", "key-"+reason, `{"turn_id":"msg-a"}`); again.Code != http.StatusConflict || starter.starts.Load() != wantStarts {
+				t.Fatalf("retry %d, starts %d, want %d", again.Code, starter.starts.Load(), wantStarts)
 			}
 		})
 	}
