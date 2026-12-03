@@ -202,6 +202,28 @@ func TestRerun_EditLastSupersedesQuestionAndAnswer(t *testing.T) {
 	}
 }
 
+// An edit whose new message cannot be saved changes nothing: the older
+// version is marked only after the new turn is in the transcript, so the
+// last question and answer never vanish.
+func TestRerun_EditThatCannotBeSavedKeepsTheLastTurn(t *testing.T) {
+	b, store, _ := rerunBridge(t, baseInfo())
+	const chat = "chat-edit-fail"
+	answerID, revision := firstTurn(t, b, chat)
+	before, _ := store.ReadTranscript(context.Background(), chat)
+	questionID := before[0].ID
+
+	// Larger than the store accepts for one message.
+	huge := strings.Repeat("x", 16*1024*1024+1)
+	admission, _, err := doRerun(t, b, chat, huge, ws.RerunRequest{Kind: ws.RerunEditLast, TurnID: questionID, ExpectedRevision: revision})
+	if err == nil || admission != nil {
+		t.Fatalf("an unsaved edit was admitted: %v %+v", err, admission)
+	}
+	live, _ := store.ReadTranscript(context.Background(), chat)
+	if len(live) != 2 || live[0].ID != questionID || live[1].ID != answerID {
+		t.Fatalf("live transcript after a failed edit = %+v", live)
+	}
+}
+
 // Chat v5 B2: a stopped reply is saved with Metadata.interrupted and the
 // live view learns its durable id.
 func TestStop_SavesPartialReplyAsInterrupted(t *testing.T) {
