@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -184,15 +185,19 @@ func (h *SkillProposedHandler) stageInContainer(ctx context.Context, loc propose
 	return prepared, nil
 }
 
+// stagedSkillFilePattern is the only shape a staged skill file name can
+// take: one path component, no separators.
+var stagedSkillFilePattern = regexp.MustCompile(`^skill-[A-Za-z0-9._-]+\.md$`)
+
 // removeStaged deletes one staged skill, from the crew container when the
 // host is refused. removed is false when the file was already gone.
 func (h *SkillProposedHandler) removeStaged(ctx context.Context, loc proposedLocation, fileName string) (removed bool, err error) {
 	// The handlers already refuse unsafe names; check again here so the
 	// removal never depends on every caller doing so.
-	if strings.Contains(fileName, "..") || strings.ContainsAny(fileName, "/\\") || !safeStagingFileName(fileName) {
+	if !stagedSkillFilePattern.MatchString(fileName) || strings.Contains(fileName, "..") || !safeStagingFileName(fileName) {
 		return false, fmt.Errorf("invalid staged skill file name")
 	}
-	err = os.Remove(filepath.Join(loc.dir, filepath.Base(fileName)))
+	err = os.Remove(filepath.Join(loc.dir, fileName))
 	if err == nil {
 		return true, nil
 	}
