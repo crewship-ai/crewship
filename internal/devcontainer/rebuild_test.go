@@ -52,24 +52,52 @@ func TestExplicitRebuildRejectsUnsupportedBuilder(t *testing.T) {
 	}
 }
 
-func TestProvision_ExplicitRebuildRefreshesFeatureLayers(t *testing.T) {
+// An explicit rebuild refreshes the agent CLI, not everything: the build runs
+// with the layer cache, and only the layer of the feature that installs the
+// agent CLI (and those after it) sees a new ARG value. common-utils before it
+// stays cached. The image keeps its tag.
+func TestProvision_ExplicitRebuildRefreshesOnlyTheAgentCLILayer(t *testing.T) {
 	cacheDir := t.TempDir()
-	ref := "ghcr.io/devcontainers/features/common-utils:2"
-	covSeedFeature(t, cacheDir, ref, `{"id":"common-utils","version":"2"}`)
+	utils := "ghcr.io/devcontainers/features/common-utils:2"
+	cli := "ghcr.io/devcontainers-extra/features/claude-code:2"
+	covSeedFeature(t, cacheDir, utils, `{"id":"common-utils","version":"2"}`)
+	covSeedFeature(t, cacheDir, cli, `{"id":"claude-code","version":"2"}`)
 	mock := &mockCommitClient{}
 	p := newCovProvisioner(mock, newCovExecClient(nil), cacheDir)
 	b := &freshRecordingBuilder{probingBuilder: probingBuilder{recordingBuilder: recordingBuilder{available: true}}}
 	p.SetImageBuilder(b)
-	cfg := &Config{Image: offlineBaseImage, Features: map[string]map[string]any{ref: nil}}
+	cfg := &Config{Image: offlineBaseImage, Features: map[string]map[string]any{utils: nil, cli: nil}}
 	if _, err := p.Provision(context.Background(), offlineBaseImage, cfg, ""); err != nil {
 		t.Fatal(err)
+	}
+	firstTag, first := b.tag, b.dockerfile
+	if strings.Contains(first, agentCLIRebuildArg) {
+		t.Fatalf("an ordinary build must not carry the rebuild ARG:\n%s", first)
 	}
 	mock.existingImages = []string{offlineBaseImage, b.tag}
 	p.invalidateImageListCache()
 	if _, err := p.Provision(context.Background(), offlineBaseImage, cfg, "", WithForceRebuild(true)); err != nil {
 		t.Fatal(err)
 	}
-	if b.calls != 2 || !b.noCache {
-		t.Fatalf("explicit rebuild reused feature layers: calls=%d noCache=%v", b.calls, b.noCache)
+	if b.calls != 2 || b.noCache {
+		t.Fatalf("explicit rebuild must build once more with the layer cache: calls=%d noCache=%v", b.calls, b.noCache)
+	}
+	if b.tag != firstTag {
+		t.Fatalf("explicit rebuild changed the feature image tag: %q -> %q", firstTag, b.tag)
+	}
+	arg := strings.Index(b.dockerfile, "ARG "+agentCLIRebuildArg+"=")
+	utilsLayer := strings.Index(b.dockerfile, "# feature: common-utils")
+	cliLayer := strings.Index(b.dockerfile, "# feature: claude-code")
+	if arg < 0 || utilsLayer < 0 || cliLayer < 0 || !(utilsLayer < arg && arg < cliLayer) {
+		t.Fatalf("the rebuild ARG must sit between common-utils and the agent CLI feature:\n%s", b.dockerfile)
+	}
+	// Two rebuilds must not share a value, or the second would be cached.
+	previous := b.dockerfile
+	p.invalidateImageListCache()
+	if _, err := p.Provision(context.Background(), offlineBaseImage, cfg, "", WithForceRebuild(true)); err != nil {
+		t.Fatal(err)
+	}
+	if b.dockerfile == previous {
+		t.Fatal("two explicit rebuilds produced the same Dockerfile; the second would reuse the first's layer")
 	}
 }

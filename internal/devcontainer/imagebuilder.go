@@ -3,8 +3,10 @@ package devcontainer
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -79,6 +82,11 @@ type DockerBuildKitBuilder struct {
 	// (#1705). Empty = unpinned, the pre-#1705 behaviour, kept only for the
 	// hand-built case where no provider client is available.
 	host string
+
+	// storeOnce guards zstdExport, probed once per builder from the daemon's
+	// image store (see exportsWithZstd).
+	storeOnce  sync.Once
+	zstdExport bool
 }
 
 // daemonHoster is the one thing this builder needs from the provider's Docker
@@ -185,13 +193,7 @@ func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag strin
 	if !b.Available() {
 		return fmt.Errorf("devcontainer: no BuildKit-capable docker CLI available")
 	}
-	// #nosec G204 — bin is a PATH-resolved docker binary; tag/contextDir are
-	// internally constructed (cache tag + temp dir), not user-controlled shell.
-	args := []string{"build", "--tag", tag, "--file", filepath.Join(contextDir, "Dockerfile")}
-	if noCache {
-		args = append(args, "--no-cache")
-	}
-	args = append(args, contextDir)
+	args := dockerBuildArgs(contextDir, tag, noCache, b.exportsWithZstd(ctx))
 	// #nosec G204 — PATH-resolved binary and discrete build arguments.
 	cmd := exec.CommandContext(ctx, b.bin, args...)
 	cmd.Env = buildEnv(os.Environ(), b.host)
@@ -238,6 +240,59 @@ func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag strin
 	return nil
 }
 
+// dockerBuildArgs is the `docker build` argument list. zstd selects an image
+// export with zstd-compressed new layers instead of the default gzip.
+func dockerBuildArgs(contextDir, tag string, noCache, zstd bool) []string {
+	args := []string{"build"}
+	if zstd {
+		args = append(args, "--output", "type=image,name="+tag+",compression=zstd")
+	} else {
+		args = append(args, "--tag", tag)
+	}
+	args = append(args, "--file", filepath.Join(contextDir, "Dockerfile"))
+	if noCache {
+		args = append(args, "--no-cache")
+	}
+	return append(args, contextDir)
+}
+
+// exportsWithZstd reports whether builds should export with zstd. Only a
+// daemon on the containerd image store compresses at export: on dev1 the
+// default gzip took 20 s and the unpack 4 s for one new 1 GB agent CLI layer,
+// against 4 s and 1 s with zstd. The classic overlay2 store keeps layers
+// uncompressed, so its builds stay unchanged, and anything that does not
+// answer like Docker (a podman-docker shim, an old CLI) keeps the plain
+// `--tag` form it already accepts. Probed once; a failed probe means no.
+func (b *DockerBuildKitBuilder) exportsWithZstd(ctx context.Context) bool {
+	b.storeOnce.Do(func() {
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		// #nosec G204 — PATH-resolved binary and fixed arguments.
+		cmd := exec.CommandContext(probeCtx, b.bin, "info", "--format", "{{json .DriverStatus}}")
+		cmd.Env = buildEnv(os.Environ(), b.host)
+		out, err := cmd.Output()
+		b.zstdExport = err == nil && containerdImageStore(string(out))
+		b.logger.Debug("docker image store probed", "zstd_export", b.zstdExport, "error", err)
+	})
+	return b.zstdExport
+}
+
+// containerdImageStore reads `docker info --format '{{json .DriverStatus}}'`.
+// Docker on the containerd image store reports
+// [["driver-type","io.containerd.snapshotter.v1"]].
+func containerdImageStore(driverStatus string) bool {
+	var pairs [][]string
+	if json.Unmarshal([]byte(strings.TrimSpace(driverStatus)), &pairs) != nil {
+		return false
+	}
+	for _, kv := range pairs {
+		if len(kv) == 2 && kv[0] == "driver-type" && kv[1] == "io.containerd.snapshotter.v1" {
+			return true
+		}
+	}
+	return false
+}
+
 // buildOutputSuffix renders the retained build-output window for attachment to
 // a build error.
 //
@@ -266,7 +321,15 @@ func buildOutputSuffix(tail *boundedLog) string {
 func (p *Provisioner) buildFeatureImage(ctx context.Context, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, emit func(string), sink ProvisionSink, force bool, acquire ...func(context.Context, ...string) error) (string, error) {
 	emit(pullStepLabel(baseImage))
 
-	contextDir, _, featTag, err := stageOwnedBuildContext(p.instanceID, baseImage, features, optionsByRef, rootEnv)
+	// An explicit rebuild exists to pick up the current agent CLI. Only the
+	// layer that installs it (and those after it) is rebuilt; the base image
+	// and features such as common-utils stay cached. Reinstalling all of them
+	// with --no-cache cost about 40 s on Docker for the same result.
+	rebuildToken := ""
+	if force {
+		rebuildToken = newAgentCLIRebuildToken()
+	}
+	contextDir, _, featTag, err := stageFeatureBuildContext(p.instanceID, baseImage, features, optionsByRef, rootEnv, rebuildToken)
 	if err != nil {
 		emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: err.Error()})
 		return "", err
@@ -306,15 +369,16 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, baseImage string, f
 		emit(featureStepLabel(f.Metadata.ID))
 		emitProvision(sink, ProvisionEvent{Step: ProvStepFeatureInstall, Feature: f.Metadata.ID, Status: ProvStatusStarted})
 	}
-	p.logger.Info("building feature image via BuildKit", "tag", featTag, "features", featureRefsSummary(features))
+	p.logger.Info("building feature image via BuildKit", "tag", featTag, "features", featureRefsSummary(features),
+		"rebuild", force, "agent_cli_layer_rebuilt", force && hasAgentCLIFeature(features))
 
 	// Capture a bounded tail of the BuildKit log so a build failure carries the
 	// output of the failing step without flooding the journal/WS on success.
 	logTail := newBoundedLog(buildLogTailLineCap, buildLogTailByteCap)
-	if err := buildProvisionImage(ctx, p.builder, contextDir, featTag, func(line string) {
+	if err := p.builder.Build(ctx, contextDir, featTag, func(line string) {
 		logTail.add(line)
 		p.logger.Debug("buildkit", "line", line)
-	}, force); err != nil {
+	}); err != nil {
 		emitProvision(sink, ProvisionEvent{
 			Step:       ProvStepFailed,
 			Status:     ProvStatusFailed,
@@ -345,6 +409,16 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, baseImage string, f
 	}
 	emitProvision(sink, ProvisionEvent{Step: ProvStepImageBuildDone, Status: ProvStatusCompleted, Tag: featTag, DurationMs: elapsedMs(buildStart)})
 	return featTag, nil
+}
+
+// newAgentCLIRebuildToken returns a value no earlier build used, so the ARG
+// that carries it is a cache miss.
+func newAgentCLIRebuildToken() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("t%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 // buildLogTailLineCap / buildLogTailByteCap bound the trailing BuildKit log we
@@ -424,15 +498,32 @@ func stageBuildContext(baseImage string, features []*ResolvedFeature, optionsByR
 // themselves across installations. An empty instanceID stages the legacy,
 // unowned form.
 func stageOwnedBuildContext(instanceID, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string) (contextDir, dockerfile, tag string, err error) {
-	dockerfile, err = GenerateDockerfile(DockerfileBuild{
+	return stageFeatureBuildContext(instanceID, baseImage, features, optionsByRef, rootEnv, "")
+}
+
+// stageFeatureBuildContext is stageOwnedBuildContext with an optional agent
+// CLI rebuild token (DockerfileBuild.AgentCLIRebuild). The token changes only
+// the Dockerfile written into the context: the tag and the acquisition key are
+// derived from the Dockerfile without it, so an explicit rebuild replaces the
+// image under the same tag instead of leaving one more tag behind per click.
+func stageFeatureBuildContext(instanceID, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, agentCLIRebuild string) (contextDir, dockerfile, tag string, err error) {
+	spec := DockerfileBuild{
 		BaseImage:    baseImage,
 		Features:     features,
 		OptionsByRef: optionsByRef,
 		RootEnv:      rootEnv,
 		Labels:       imageBuildLabels(instanceID, ImageKindFeature, ""),
-	})
+	}
+	dockerfile, err = GenerateDockerfile(spec)
 	if err != nil {
 		return "", "", "", err
+	}
+	built := dockerfile
+	if agentCLIRebuild != "" {
+		spec.AgentCLIRebuild = agentCLIRebuild
+		if built, err = GenerateDockerfile(spec); err != nil {
+			return "", "", "", err
+		}
 	}
 
 	contextDir, err = os.MkdirTemp("", "crewship-build-*")
@@ -478,13 +569,15 @@ func stageOwnedBuildContext(instanceID, baseImage string, features []*ResolvedFe
 	// derived value. The derivation excludes itself; staged bytes and returned
 	// Dockerfile still match exactly. This avoids a self-referential hash.
 	if ImageNamespace(instanceID) != "" {
-		dockerfile += "\nLABEL \"" + ImageAcquisitionKeyLabel + "\"=\"" + contentHash + "\"\n"
+		keyLabel := "\nLABEL \"" + ImageAcquisitionKeyLabel + "\"=\"" + contentHash + "\"\n"
+		dockerfile += keyLabel
+		built += keyLabel
 	}
-	if err = os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
+	if err = os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte(built), 0o644); err != nil {
 		cleanup()
 		return "", "", "", fmt.Errorf("writing Dockerfile: %w", err)
 	}
-	return contextDir, dockerfile, featureImageTag(instanceID, contentHash), nil
+	return contextDir, built, featureImageTag(instanceID, contentHash), nil
 }
 
 // hashBuildInputs returns a hex content hash over the generated Dockerfile and
