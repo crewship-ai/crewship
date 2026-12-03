@@ -7,12 +7,15 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth"
 )
 
-type recordedAsk struct{ chat, escalation, user, answeredBy, question, answer string }
+type recordedAsk struct {
+	chat, escalation, user, answeredBy, question, answer string
+	scoped                                               bool
+}
 
 type fakeAskFollowuper struct{ calls []recordedAsk }
 
-func (f *fakeAskFollowuper) AskAnswered(_ context.Context, chatID, escalationID, userID, answeredBy, question, answer string, _ *auth.OriginalCredential) error {
-	f.calls = append(f.calls, recordedAsk{chatID, escalationID, userID, answeredBy, question, answer})
+func (f *fakeAskFollowuper) AskAnswered(_ context.Context, chatID, escalationID, userID, answeredBy, question, answer string, _ *auth.OriginalCredential, scoped bool) error {
+	f.calls = append(f.calls, recordedAsk{chatID, escalationID, userID, answeredBy, question, answer, scoped})
 	return nil
 }
 
@@ -77,6 +80,43 @@ func TestAskPersonAnswerByOutsiderIsSentAsChatOwner(t *testing.T) {
 	d.router.queryHandler.afterAskPersonAnswered(context.Background(), d.f.workspace, d.id, "approve")
 	if len(fake.calls) != 0 {
 		t.Fatalf("handed off with no author in the chat: %+v", fake.calls)
+	}
+}
+
+// An answer given with a limited token, even one whose scopes include
+// workspace:admin, is handed off as scoped, so the queued follow-up carries
+// none of the token's authority. A session or an unrestricted token is not.
+func TestAskPersonAnswerWithScopedTokenLendsNoAuthority(t *testing.T) {
+	d := newAskPersonRig(t, askPersonTestMetadata)
+	if rr := d.answer(d.get(t).Decision.Source.Version, "scoped-key", "Tomáš Krejčí"); rr.Code != 200 {
+		t.Fatalf("answer %d %s", rr.Code, rr.Body.String())
+	}
+	cases := []struct {
+		name   string
+		scopes stringSet
+		scoped bool
+	}{
+		{"session", nil, false},
+		{"unrestricted token", stringSet{"*": {}}, false},
+		{"admin-scoped token", stringSet{"workspace:admin": {}, "chats:write": {}}, true},
+		{"read-scoped token", stringSet{"chats:read": {}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAskFollowuper{}
+			d.router.SetAskFollowup(fake)
+			ctx := context.Background()
+			if tc.scopes != nil {
+				ctx = context.WithValue(ctx, ctxTokenScopes, tc.scopes)
+			}
+			d.router.queryHandler.afterAskPersonAnswered(ctx, d.f.workspace, d.id, "approve")
+			if len(fake.calls) != 1 {
+				t.Fatalf("%d hand-offs, want 1", len(fake.calls))
+			}
+			if got := fake.calls[0]; got.scoped != tc.scoped || got.user != d.f.user {
+				t.Fatalf("hand-off %+v, want scoped=%v", got, tc.scoped)
+			}
+		})
 	}
 }
 

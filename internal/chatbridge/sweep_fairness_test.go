@@ -81,7 +81,7 @@ func TestAskFollowup_CardSendQueuedIsNotDuplicated(t *testing.T) {
 	if _, err := store.PauseChat(ctx, queueChat); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.AskAnswered(ctx, queueChat, "esc-q", "user-1", "user-1", "Who should call?", "Jana", nil); err != nil {
+	if err := b.AskAnswered(ctx, queueChat, "esc-q", "user-1", "user-1", "Who should call?", "Jana", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(2 * askFollowupGrace)

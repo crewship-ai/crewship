@@ -48,12 +48,17 @@ func AskAnswerMessage(question, answer string) string {
 // author's, nothing of the author's is used: the follow-up is queued without
 // a receipt and waits for the author's own "Send now", so another person's
 // words never run as the owner.
-func (b *Bridge) AskAnswered(ctx context.Context, chatID, escalationID, userID, answeredBy, question, answer string, credential *auth.OriginalCredential) error {
+//
+// scoped reports that the answer was authenticated with a limited (scoped)
+// token. Such a token's authority is never carried into a queued run, as chat
+// start, steering and the socket refuse it, so that follow-up is also queued
+// without a receipt and waits for the author's own "Send now".
+func (b *Bridge) AskAnswered(ctx context.Context, chatID, escalationID, userID, answeredBy, question, answer string, credential *auth.OriginalCredential, scoped bool) error {
 	if b.queue == nil || strings.TrimSpace(answer) == "" {
 		return nil
 	}
 	authority := ""
-	if answeredBy == userID && (credential == nil || credential.UserID == userID) {
+	if !scoped && answeredBy == userID && (credential == nil || credential.UserID == userID) {
 		authority = encodeAuthority(b.currentAuthority(ctx, userID, chatID, credential))
 	}
 	added, err := b.queue.AddAskFollowup(ctx, chatqueue.AskFollowup{EscalationID: escalationID, ChatID: chatID, UserID: userID, Content: AskAnswerMessage(question, answer), Authority: authority})
