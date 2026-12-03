@@ -115,7 +115,7 @@ export function V5AttachmentPreview({ target, onClose }: { target: V5AttachmentT
         onClick={() => { setDownloadFailed(false); downloadAttachment(target).catch(() => setDownloadFailed(true)) }}>
         <Download className="size-3.5" aria-hidden />Download
       </Button>}
-      <Button type="button" size="icon" variant="ghost" aria-label="Close preview" onClick={onClose} className="size-8 coarse:size-11">
+      <Button type="button" size="icon" variant="ghost" aria-label="Close preview" onClick={onClose} className="size-8 coarse:size-[44px]">
         <X className="size-4" aria-hidden />
       </Button>
     </header>
