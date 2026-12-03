@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { useHotkeys } from "react-hotkeys-hook"
-import { Download, FileText, Copy } from "lucide-react"
+import { Download, Copy } from "lucide-react"
 import { toast } from "@/lib/toast"
 
 import { Button } from "@/components/ui/button"
@@ -119,10 +119,6 @@ export function ExportDialog({ turns, agentName, open: openProp, onOpenChange }:
           <Button variant="outline" onClick={handleCopy} className="justify-start gap-2">
             <Copy className="h-4 w-4" />
             Copy to clipboard
-          </Button>
-          <Button variant="outline" disabled className="justify-start gap-2 opacity-60">
-            <FileText className="h-4 w-4" />
-            Download as PDF (coming soon)
           </Button>
         </div>
         <DialogFooter>
