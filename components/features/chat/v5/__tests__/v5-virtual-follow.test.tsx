@@ -26,7 +26,7 @@ afterEach(() => { observers.length = 0 })
 
 const turns = [{ id: "u1", role: "user", parts: [], isStreaming: false, timestamp: new Date() }] as unknown as ChatTurn[]
 function setup() {
-  render(<VirtualConversation turns={turns} sessionId="s" isStreaming renderTurn={() => null} renderJump={({ jump }) => <button type="button" onClick={jump}>Jump</button>} />)
+  render(<VirtualConversation turns={turns} sessionId="s" agentId="a" historyLoading={false} animateAfter={0} onCopy={async () => true} onFileClick={() => {}} resolveAuthorName={() => null} isStreaming renderTurn={() => null} renderJump={({ jump }) => <button type="button" onClick={jump}>Jump</button>} />)
   const scroller = screen.getByTestId("scroller")
   let height = 1000
   Object.defineProperty(scroller, "scrollHeight", { get: () => height })
