@@ -12,6 +12,7 @@ import { NewArtifactPanel } from "../../artifact-context/new-artifact/new-artifa
 import type { V5ComposerToolsApi } from "./composer-host"
 import { SCREEN_CAPTURE_REFUSED, captureScreenshot, coarsePointer, screenCaptureSupported } from "./v5-capture"
 import { useColumnDrop, V5DropOverlay } from "./v5-drop-overlay"
+import { takeHandedOffFiles } from "./handed-off-files"
 import { V5ModeChip, V5ModeMenu, type ComposerMode } from "./v5-modes"
 import { V5PlusMenu } from "./v5-plus-menu"
 import { V5LinkChip, V5LinkForm, withLink, withoutLink } from "./v5-link"
@@ -57,6 +58,11 @@ function useTick(active: boolean): number {
 export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; config: V5ComposerToolsConfig }) {
   const { agentId, sessionId, input, setInput, textareaRef } = api
   const { upload } = useAttachmentUpload(agentId, sessionId)
+  // N5a: files a restricted member picked on the New chat page arrive here once.
+  useEffect(() => {
+    const handed = takeHandedOffFiles(agentId)
+    if (handed.length) void upload(handed, "picker")
+  }, [agentId, sessionId, upload])
   const fileInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
   const anchor = useRef<HTMLDivElement>(null)

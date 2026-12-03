@@ -336,6 +336,13 @@ describe("K5 routine proposal", () => {
     const line = await screen.findByTestId("v5-routine-cost")
     expect(line).toHaveTextContent("≈ $0.42 per run")
     expect(line).toHaveAttribute("title", "Average of the last 5 runs.")
+    expect(screen.getByTestId("v5-routine-cost-method")).toHaveTextContent("based on the last 5 runs")
+  })
+
+  it("a member who may not see costs: no estimate read, no cost line", () => {
+    show(cardCtx({ viewerRole: "MEMBER" }))
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/workspaces/ws/pipelines/ai-digest/cost-estimate")
+    expect(screen.queryByTestId("v5-routine-cost")).toBeNull()
   })
 
   it("method unknown: Cost per run not known yet", async () => {

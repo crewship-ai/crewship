@@ -14,7 +14,7 @@ vi.mock("../../right-panel-tabs/chat-document-access", () => ({ ChatDocumentAcce
 vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ id: "a1", name: "Scout", crewId: "c1", slug: "scout" }) }))
 
 import { V5ArtifactsTab, ARTIFACTS_EMPTY_MADE, ARTIFACTS_NEUTRAL_FOOTER, artifactsEmptyShared } from "../panel/tabs/artifacts-tab"
-import { V5FilesTab } from "../panel/tabs/files-tab"
+import { V5FilesTab, dropStatus, fileKindIcon } from "../panel/tabs/files-tab"
 import { formatFileSize } from "../panel/tabs/format"
 import { v5OpenInPanel, v5PanelAvailable, V5_RESTRICTED_OPEN_REASON } from "../panel/restricted"
 
@@ -153,6 +153,24 @@ describe("Files (P9)", () => {
     const file = new File(["a,b"], "rates.csv", { type: "text/csv" })
     fireEvent.drop(folder, { dataTransfer: { files: [file], types: ["Files"] } })
     await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=inputs%2Frates.csv", expect.objectContaining({ method: "PUT", body: file })))
+  })
+
+  it("says what the drop did in the tab, once, and shows the breadcrumb", async () => {
+    crew()
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
+    expect(screen.getByRole("navigation", { name: "Folder" }).textContent).toBe("Research crew/workspace")
+    fireEvent.drop(folder, { dataTransfer: { files: [new File(["a"], "rates.csv")], types: ["Files"] } })
+    await waitFor(() => expect(screen.getByTestId("v5-files-status").textContent).toBe("rates.csv is in the crew folder."))
+    expect(screen.getByTestId("v5-files-status").dataset.state).toBe("done")
+  })
+
+  it("drop status and type icons", () => {
+    expect(dropStatus(["a.csv", "b.csv"], 0)).toEqual({ kind: "done", text: "2 files are in the crew folder." })
+    expect(dropStatus(["a.csv"], 1, "You don’t have access.")).toEqual({ kind: "failed", text: "a.csv wasn’t uploaded. You don’t have access." })
+    expect(dropStatus(["a", "b", "c"], 2)?.text).toBe("2 of 3 files weren’t uploaded.")
+    expect(fileKindIcon("Loan book.xlsx")).not.toBe(fileKindIcon("overdue.py"))
+    expect(fileKindIcon("report.pdf")).toBe(fileKindIcon("notes.md"))
   })
 })
 

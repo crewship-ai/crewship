@@ -88,8 +88,9 @@ Browser risk, not a product collision: on Linux, Chrome and Firefox use Alt+1–
 not verified whether the page's `preventDefault` wins there. Not checkable on the Mac; check with Linux Chrome and
 Firefox. If the browser wins, ⌥1–⌥4 still work on macOS and Windows and the rail stays the way in on Linux.
 
-The slash palette's "Toggle right panel" still prints ⌘B (`composer/slash-palette.tsx`, composer area) but calls
-`drawer.toggle()`, which drives this panel. Its label should become ⌥0 under v5.
+Under v5 the slash palette prints ⌥0 for "Toggle right panel" and ⌥1 for Artifacts (`v5PaletteShortcuts()` in
+`v5/v5-slots.ts`, passed by ChatPanel as `shortcutOverrides`); the classic palette keeps ⌘B. Whether the panel should
+take ⌘B under v5 is an open owner decision.
 
 ## Memory Add (P8)
 
@@ -100,7 +101,21 @@ text reuses its operation id, so a lost reply does not add the entry twice. The 
 guaranteed memory path as the agent's own memory tool (ledger, versions, scrubber, file cap) and records a
 `memory.entry_added` audit row. Gate: MANAGER and above, or the `memory.write` capability. CLI: `crewship memory add`.
 
+## Attachments (V15)
+
+A tile of a file the person sent opens it on top of the panel (`attachment-preview.tsx`): ChatPanel finds the saved
+message's attachment (`findAttachmentTarget`) and shows its permission-checked `preview_url` (images and PDFs inline,
+anything else Download). The viewers under it stay mounted. A tile whose message is not saved yet opens Files.
+
+## Drafting… (P6)
+
+`artifactDraftsOf` reads the running reply's own tool calls: a pending `artifact_create` or `doc_create`, and a Docs
+document this run created while it goes on with `doc_draft_*`.
+
 ## Not done here
+
+- P8 delete: there is no user route to remove an agent or crew memory entry (only preferences, which Forget here).
+  Needs a backend route before the Memory list can offer Delete.
 
 - P8: the notes list above the preferences does not reload after an Add (it reloads on the next run's end); the
   entry is shown under "Added just now" meanwhile.

@@ -12,7 +12,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { formatElapsed, useDictation } from "../composer/use-dictation"
 
 // The thread composer's tool look (composer/v5-composer-tools.tsx), so both rows match.
-const TOOL = "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]"
+const TOOL = "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 coarse:size-[44px]"
 
 function useTick(active: boolean): number {
   const [now, setNow] = useState(() => Date.now())
@@ -40,7 +40,14 @@ export function useNewChatTools({ text, setText, onFiles, disabled, resetKey }: 
   disabled?: boolean
   /** A different agent stops dictation into the previous draft. */
   resetKey: string
-}): { tools: React.ReactNode; status: React.ReactNode } {
+}): {
+  tools: React.ReactNode
+  status: React.ReactNode
+  /** The composer modes are on (C6 flag): the page offers them as starter chips too (08). */
+  modesEnabled: boolean
+  mode: ComposerMode
+  setMode: (mode: ComposerMode) => void
+} {
   const fileInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
   const modesEnabled = useComposerModes()
@@ -84,6 +91,7 @@ export function useNewChatTools({ text, setText, onFiles, disabled, resetKey }: 
               onArtifacts={() => {}}
               onCrewFiles={() => {}}
               onLink={() => setLinkOpen(true)}
+              disabled={disabled}
             />
           </span>
         </PopoverAnchor>
@@ -94,7 +102,7 @@ export function useNewChatTools({ text, setText, onFiles, disabled, resetKey }: 
       </Popover>
       {modesEnabled && <V5ModeMenu mode={mode} onChange={setMode} disabled={disabled} />}
       {dictation.supported && (
-        <button type="button" onClick={dictation.toggle} aria-pressed={dictation.listening}
+        <button type="button" onClick={dictation.toggle} aria-pressed={dictation.listening} disabled={disabled && !dictation.listening}
           aria-label={dictation.listening ? "Stop dictation" : "Dictate"} title={dictation.listening ? "Stop dictation" : "Dictate"}
           data-testid="v5-dictate"
           className={cn(TOOL, dictation.listening && "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive")}>
@@ -127,5 +135,5 @@ export function useNewChatTools({ text, setText, onFiles, disabled, resetKey }: 
     </div>
   ) : null
 
-  return { tools, status }
+  return { tools, status, modesEnabled, mode, setMode }
 }

@@ -1054,15 +1054,17 @@ function ChatClientBody() {
           tree.retryThreads()
         }}
         onOpenRoom={(roomId) => { setV5NewChat(null); unified?.select(roomId); setV5Step("thread") }}
-        onRestrictedMember={({ agentId, text }) => {
+        onRestrictedMember={({ agentId, text, files }) => {
           // Restricted members cannot use the one-step start: today's path, a
           // draft session whose panel sends the message once it is connected.
+          // With files picked the text stays unsent in that composer, next to
+          // the files it uploads (N5a), and the person sends both.
           const a = roster.find((r) => r.id === agentId)
           if (!a) return
           setV5NewChat(null)
           handoffConsumedRef.current = true
           handoffSessionRef.current = null
-          setHandoff({ prompt: text, draft: false })
+          setHandoff({ prompt: text, draft: files.length > 0 })
           startConversation(a, false)
           setV5Step("thread")
         }}

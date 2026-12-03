@@ -34,7 +34,7 @@ const ICON = "size-4 shrink-0 text-muted-foreground"
  * "Paste a link…" (with `onLink`) asks for one validated web address and adds
  * it to the message, shown as a chip over the box.
  */
-export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtifact, onArtifacts, onCrewFiles, onLink }: {
+export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtifact, onArtifacts, onCrewFiles, onLink, disabled = false }: {
   entries: V5PlusMenuEntries
   onFiles: () => void
   onPhoto: () => void
@@ -43,12 +43,14 @@ export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtif
   onArtifacts: () => void
   onCrewFiles: () => void
   onLink?: () => void
+  /** The box cannot send (no access, a missing credential): nothing can be added either. */
+  disabled?: boolean
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" aria-label="Add files and more" title="Add files and more" data-testid="v5-plus"
-          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground coarse:size-[44px]">
+      <DropdownMenuTrigger asChild disabled={disabled}>
+        <button type="button" disabled={disabled} aria-label="Add files and more" title="Add files and more" data-testid="v5-plus"
+          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground disabled:pointer-events-none disabled:opacity-50 coarse:size-[44px]">
           <Plus className="size-4" aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>

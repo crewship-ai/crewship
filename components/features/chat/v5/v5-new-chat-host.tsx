@@ -2,6 +2,7 @@
 
 import { V5NewChatPage, type V5NewChatPageProps } from "./new-chat/v5-new-chat-page"
 import { useWorkbookImporter } from "./new-chat/use-workbook-importer"
+import { handOffFiles } from "./composer/handed-off-files"
 
 /**
  * The New chat page as the chat page mounts it: with the workbook importer
@@ -12,7 +13,12 @@ export function V5NewChatHost(props: Omit<V5NewChatPageProps, "importWorkbook">)
   const importWorkbook = useWorkbookImporter(props.workspaceId)
   return (
     <div className="h-full overflow-y-auto" data-testid="v5-new-chat-host">
-      <V5NewChatPage {...props} importWorkbook={importWorkbook} />
+      <V5NewChatPage {...props} importWorkbook={importWorkbook}
+        onRestrictedMember={props.onRestrictedMember && ((draft) => {
+          // N5a: the draft chat's composer picks these up and uploads them there.
+          handOffFiles(draft.agentId, draft.files)
+          props.onRestrictedMember?.(draft)
+        })} />
     </div>
   )
 }

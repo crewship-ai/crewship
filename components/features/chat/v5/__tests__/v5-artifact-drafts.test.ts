@@ -30,4 +30,14 @@ describe("P6 Drafting… from the running agent's own calls", () => {
     expect(artifactDraftsOf([user, turn("assistant", [call("c1", "Bash", { command: "ls" })])], true)).toEqual([])
     expect(artifactDraftsOf([user, reply, turn("user", [])], true)).toEqual([])
   })
+
+  it("names a Docs document while doc_create runs, and while the run goes on drafting it", () => {
+    const creating = turn("assistant", [call("d1", "mcp__crewship__doc_create", { title: "Collections memo" })])
+    expect(artifactDraftsOf([user, creating], true)).toEqual(["Collections memo"])
+    const drafting = turn("assistant", [call("d1", "doc_create", { title: "Collections memo" }), result("d1", JSON.stringify({ page_id: "p1" })), call("d2", "doc_draft_apply", {})])
+    expect(artifactDraftsOf([user, drafting], true)).toEqual(["Collections memo"])
+    expect(artifactDraftsOf([user, drafting], false)).toEqual([])
+    const refused = turn("assistant", [call("d1", "doc_create", { title: "Collections memo" }), result("d1", "{\"error\":\"no\"}", true), call("d2", "doc_draft_apply", {})])
+    expect(artifactDraftsOf([user, refused], true)).toEqual([])
+  })
 })
