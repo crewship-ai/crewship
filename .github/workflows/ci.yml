@@ -1726,10 +1726,12 @@ jobs:
         with:
           browser: chromium
       - name: Run isolated partition with complete coverage inventory
-        timeout-minutes: 9
+        # Partition 2 takes ~478 s on hosted runners (3 Dec 2026), right at the
+        # old 8 m limit, so passing runs were killed with exit 124.
+        timeout-minutes: 13
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-        run: timeout --kill-after=30s 8m python3 scripts/ci/vitest-shard.py run "$SHARD_INDEX" 4
+        run: timeout --kill-after=30s 12m python3 scripts/ci/vitest-shard.py run "$SHARD_INDEX" 4
       - name: Preserve partition reports and identity
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
