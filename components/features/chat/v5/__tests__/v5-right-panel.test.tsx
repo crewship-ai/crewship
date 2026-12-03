@@ -324,6 +324,21 @@ describe("panel shortcuts (P10)", () => {
     expect(changes.at(-1)).toEqual([true, "memory"])
   })
 
+  it("never takes ⌥digits while the person is typing (⌥2 is @ and ⌥3 is # on a Spanish Mac)", () => {
+    const changes: [boolean, V5PanelTab][] = []
+    render(<><Controlled document={null} onChange={(open, tab) => changes.push([open, tab])} /><textarea aria-label="Message" /><input aria-label="Search" /><div contentEditable suppressContentEditableWarning aria-label="Rich" /></>)
+    const before = [...changes]
+    for (const label of ["Message", "Search", "Rich"]) {
+      const target = screen.getByLabelText(label)
+      expect(fireEvent.keyDown(target, { code: "Digit2", key: "@", altKey: true })).toBe(true)
+      expect(fireEvent.keyDown(target, { code: "Digit3", key: "#", altKey: true })).toBe(true)
+      expect(fireEvent.keyDown(target, { code: "Digit0", key: "=", altKey: true })).toBe(true)
+    }
+    expect(changes).toEqual(before)
+    fireEvent.keyDown(window, { code: "Digit2", key: "@", altKey: true })
+    expect(changes.at(-1)).toEqual([true, "work"])
+  })
+
   it("switches tabs from the keyboard even though ⌥2 types another character, and leaves an open editor alone", () => {
     const changes: [boolean, V5PanelTab][] = []
     render(<Controlled document={{ id: "sheet:p1", title: "Sheet panel", content: <Editor /> }} onChange={(open, tab) => changes.push([open, tab])} />)

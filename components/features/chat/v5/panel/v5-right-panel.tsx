@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 
 import { snapshotScroll } from "./focus"
 import { v5PanelAvailable } from "./restricted"
-import { shortcutBelongsElsewhere, shortcutLabel, v5PanelShortcut, V5_PANEL_SHORTCUTS } from "./shortcuts"
+import { panelKeysBelongElsewhere, shortcutBelongsElsewhere, shortcutLabel, v5PanelShortcut, V5_PANEL_SHORTCUTS } from "./shortcuts"
 import { V5ArtifactsTab } from "./tabs/artifacts-tab"
 import { V5FilesTab } from "./tabs/files-tab"
 import { V5MemoryTab } from "./tabs/memory-tab"
@@ -80,13 +80,13 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     if (!open) onOpenChange(true)
   }, [open, activeTab, onOpenChange, onTabChange])
 
-  // ⌥1–⌥4 and ⌥0, by physical key.
+  // ⌥1–⌥4 and ⌥0, by physical key, and never while the person is typing.
   const shortcutRef = useRef({ selectTab, open, onOpenChange })
   shortcutRef.current = { selectTab, open, onOpenChange }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const action = v5PanelShortcut(event)
-      if (!action || shortcutBelongsElsewhere(event.target)) return
+      if (!action || panelKeysBelongElsewhere(event.target)) return
       event.preventDefault()
       const current = shortcutRef.current
       if (action.kind === "toggle") current.onOpenChange(!current.open)

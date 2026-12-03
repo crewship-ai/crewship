@@ -41,3 +41,14 @@ export function shortcutBelongsElsewhere(target: EventTarget | null): boolean {
   if (element?.closest("[data-v5-document-host], [contenteditable=''], [contenteditable='true']")) return true
   return Boolean(document.querySelector("[role=dialog][data-state=open], [role=alertdialog][data-state=open]"))
 }
+
+/**
+ * Where the ⌥ digit keys also stay with the element: anything that takes text (the composer, inputs, rich text).
+ * ⌥ plus a digit types a character on many layouts (⌥2 is "@" and ⌥3 "#" on a Spanish Mac), so while typing the
+ * keypress is the person's, never the panel's.
+ */
+export function panelKeysBelongElsewhere(target: EventTarget | null): boolean {
+  const element = typeof Element !== "undefined" && target instanceof Element ? target : null
+  if (element?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role=textbox], [role=combobox]")) return true
+  return shortcutBelongsElsewhere(target)
+}
