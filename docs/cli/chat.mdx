@@ -33,7 +33,7 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | --- | --- |
 | `chat <chat-id>` | Print the full message history of one chat as a rendered transcript. |
 | `chat create <agent-slug-or-id>` | Open an empty chat session on an agent without sending anything to it. Prints the new chat id on stdout. |
-| `chat list <agent-slug-or-id>` | List recent chats for an agent, ordered by last activity. Includes `KIND` (what wrote the chat) and `UNREAD` (replies you haven't seen). `--kind` narrows to one; `--search`/`-q` matches titles, `--chat`/`--routine` pin one chat or one routine's chats, `--with-source` attaches the work source to each row; `--limit` and `--offset` page (the server's default and ceiling are 100), and a cut page ends with `showing 1–10 of 19 · next page: --offset 10`. |
+| `chat list <agent-slug-or-id>` | List recent chats for an agent, ordered by last activity. Includes `KIND` (what wrote the chat) and `UNREAD` (replies you haven't seen). `--kind` narrows to one; `--search`/`-q` matches titles, `--chat`/`--routine` pin one chat or one routine's chats, `--with-source` attaches the work source to each row; `--states` adds a `STATE` column (running, needs answer, needs approval, held, interrupted); `--limit` and `--offset` page (the server's default and ceiling are 100), and a cut page ends with `showing 1–10 of 19 · next page: --offset 10`. |
 | `chat refs <chat-id>` | Read one authorized page of durable Issue cards, with an opaque continuation cursor. |
 | `chat read <chat-id>` | Mark a chat read for you: clears its unread count and the paired "agent replied" inbox notification. |
 | `chat rename <chat-id> <title>` | Give the session a name — what `chat list`, the sidebar and reply notifications call it. Alias: `title`. |
@@ -52,6 +52,10 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat answer-again <chat-id>` | Answer the last message again; the earlier answer stays as a version (Chat v5 Answer again). |
 | `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
 | `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
+| `chat state <chat-id>` | Whether the latest run is in progress, finished, stopped or interrupted, why it ended, when, and who stopped it. |
+| `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused, and messages waiting for a model credential. |
+| `chat queue remove <chat-id> <item-id>` | Remove one of your queued messages before it runs. Aliases: `rm` / `delete`. |
+| `chat queue send-now <chat-id> <item-id>` | Move one of your queued messages to the front; it starts at once when the chat is idle (resumes a paused queue). |
 | `chat start <agent-slug-or-id> --text <text>` | Create a chat, attach files and send the first message as one idempotent step (the New chat page's Send). |
 | `chat steer <chat-id>` | Queue a mid-turn steering message for a chat (applied on the next turn if a run is in flight). |
 | `chat stream <chat-id>` | Watch the session's agent run live over HTTP — no WebSocket client needed. See [Watching agent runs](/guides/watching-agent-runs). |
@@ -190,6 +194,7 @@ crewship chat list daniel --chat c_abc123
 | `--with-source` | bool | `false` | Attach each chat's work source — the routine (with run/step) or issue it belongs to — to every row: a `SOURCE` column in table output, a `source` object in `--format json`. |
 | `--kind <kinds>` | string | all | Narrow to one or more kinds (`direct`, `routine`, `issue`, `agent`); comma-separates. |
 | `--limit <n>` / `--offset <n>` | int | `100` / `0` | Paging; the server's default and ceiling are 100. |
+| `--states` | bool | `false` | Also report each chat's live state (`GET …/chats?states=1`): a `STATE` column — `needs approval`, `needs answer`, `held: no credential`, `held: budget reached`, `running` or `interrupted`, most urgent first — and in `--format json` the fields `running`, `pending_ask`, `pending_approval`, `held` and `interrupted_at`. Without the flag those fields are absent, which means "not asked", never "no". |
 | `--counts` | bool | `false` | Also report the agent's chat totals per kind (`direct`, `routine`, `issue`, `agent`) — the sidebar's tab numbers, over every chat you may see, not just this page. Printed under the table as `totals: direct 3 · routine 150 · …`; `--format json` wraps the output as `{"chats": [...], "kind_counts": {...}}`. |
 
 See [List an agent's recent chats](#list-an-agents-recent-chats) below for what the rows mean and how to read `KIND` first.
@@ -365,6 +370,64 @@ withheld by strict content privacy is reported as not available. With
 
 ```bash
 crewship chat context c_abc123
+```
+
+### `chat state <chat-id>`
+
+Reads `run_state` from `GET /api/v1/chats/{chatId}/messages`, the same
+server-confirmed state the web chat shows above the composer. `status` is
+`running`, `completed`, `stopped`, `interrupted` or `idle`. A stopped or
+interrupted run carries `interrupt_cause` (`server_restart`, `runtime_lost`,
+`timeout`, `container_stopped` or `stopped_by_person`), `interrupted_at` and,
+for a person's stop, `stopped_by` (that person's user id). `partial_saved` is
+`true` when the cut-off answer was kept. `--format json` prints
+`{"chat_id": …, "run_state": {…}}`.
+
+```bash
+crewship chat state c_abc123
+# The last run was stopped by user u_7f2c at 2026-12-03 10:02 (run run_9f2a). The partial answer was saved.
+```
+
+### `chat queue list <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
+
+A message sent while the agent is still answering waits in the chat's queue
+(at most 20) and runs when the current run ends; after a stop the queue pauses
+until someone sends a queued message now. The command sends `queue_list` over
+the WebSocket and prints the `queue_updated` snapshot: `ID`, `POS`, `STATE`
+(`queued` or `paused`), `FROM` (user id) and the message. Messages saved while
+the agent had no usable model credential are listed under it; they run once
+one is added. `--format json` prints the snapshot (`chat_id`, `items`,
+`paused`, `credential_waits`). A restricted member's chat has no queue.
+
+### `chat queue remove <chat-id> <item-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
+
+Sends `queue_remove` and waits for the private `queue_action_result`. Only the
+person who queued a message can remove it; another member's item fails with
+`only the person who queued message … can remove it or send it now`, an item
+already sent or removed with `… is not in chat …'s queue`.
+
+### `chat queue send-now <chat-id> <item-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
+
+Sends `queue_send_now`: the message moves to the front of the queue, and a
+paused queue continues. When the chat is idle it starts at once
+(`"started": true` in `--format json`); otherwise it runs when the current
+run ends. Same author rule and errors as `chat queue remove`.
+
+```bash
+crewship chat queue list c_abc123
+crewship chat queue send-now c_abc123 cq_0f3a --format json
 ```
 
 ### `chat start <agent-slug-or-id>`
