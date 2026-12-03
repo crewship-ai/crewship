@@ -6,7 +6,8 @@ import { Plus } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { apiFetch } from "@/lib/api-fetch"
 
-import { AgentMemoryTab, type DeleteMemoryEntry } from "../../../right-panel-tabs/agent-memory-tab"
+import type { DeleteMemoryEntry } from "../../../right-panel-tabs/agent-memory-tab"
+import { V5MemoryList } from "./memory-list"
 import type { MemoryDocument } from "@/components/features/crews/memory-notes-browser"
 
 /** At most this many characters per entry; the server enforces the same bound. */
@@ -135,6 +136,6 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
         {added.map((e) => <li key={e.mutation_id} className="rounded-md bg-muted/50 px-2 py-1 text-label">{e.entry}</li>)}
       </ul>}
     </form>}
-    <AgentMemoryTab agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} />
+    <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} />
   </div>
 }
