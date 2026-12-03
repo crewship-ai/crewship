@@ -115,6 +115,18 @@ func requestedArtifactRefs(metadata map[string]any) ([]string, bool, error) {
 	return out, true, nil
 }
 
+// AttachedSheetRun applies the host's choice for a message that attaches
+// Sheets. With exactly one Sheet and a run the GridCraft read pilot admits,
+// the run reads through the GridCraft tools; otherwise it uses the
+// craft_sheet tools. It returns the run's message, which names the attached
+// Sheet and explains that path, and whether the run reads through GridCraft.
+func AttachedSheetRun(message string, pageIDs []string, gridCraftAdmitted bool) (string, bool) {
+	if len(pageIDs) == 1 && gridCraftAdmitted {
+		return attachedGridCraftRunPrompt(message, pageIDs[0]), true
+	}
+	return attachedSheetRunPrompt(message, pageIDs), false
+}
+
 // attachedSheetRunPrompt tells the run which attached pages are open beside the chat.
 // The person sees the Sheet next to the conversation; the uploaded file in the working directory
 // is only the copy it was opened from, and changing that copy changes nothing they see.

@@ -9,6 +9,10 @@ import (
 	"strings"
 )
 
+// nativeCraftOperations are the crewship-craft tools of a confirmed native
+// task, served as craft_<op>.
+var nativeCraftOperations = []string{"read", "acquire", "renew", "apply", "propose", "release"}
+
 // A tool cannot select a Page, actor, run, mandate, engine or host URL. The
 // host resolves the authenticated run's one confirmed whole-document grant.
 func (s *Server) handleNativeCraftMCP(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +36,7 @@ func (s *Server) handleNativeCraftMCP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	case "tools/list":
 		tools := []memoryMCPToolDescriptor{}
-		for _, op := range []string{"read", "acquire", "renew", "apply", "propose", "release"} {
+		for _, op := range nativeCraftOperations {
 			tools = append(tools, memoryMCPToolDescriptor{Name: "craft_" + op, Description: nativeCraftToolDescription(op), InputSchema: nativeCraftToolSchema(op)})
 		}
 		writeJSONResponse(w, 200, memoryMCPResponse{JSONRPC: "2.0", ID: req.ID, Result: mustJSON(map[string]any{"tools": tools})})
