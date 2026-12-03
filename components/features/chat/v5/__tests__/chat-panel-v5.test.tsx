@@ -163,6 +163,25 @@ describe("ChatPanel design", () => {
     expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
   })
 
+  it("design=v5 says a stopped run once, on its turn: no 'incomplete record' line for the chat (PRD kap. 7)", async () => {
+    // Live on dev3: Stop leaves the run's archive incomplete, so every later read of the chat carried
+    // X-Crewship-Chat-Audit-Incomplete and v5 added the classic notice under the thread for good.
+    const history = { messages: [{ id: "u1", role: "user", content: "Go", ts: "2026-12-03T20:00:00Z" }, { id: "a1", role: "assistant", content: "Part", ts: "2026-12-03T20:00:05Z", metadata: { interrupted: true } }] }
+    state.fetch.mockImplementation(async (url: string) => {
+      if (url.includes("/messages")) return { ok: true, status: 200, headers: new Headers({ "X-Crewship-Chat-Audit-Incomplete": "true" }), json: async () => history }
+      return { ok: true, status: 200, json: async () => url.includes("execution-profile") ? { mode: "trusted" } : { messages: [], refs: [] } }
+    })
+    chat.turns = [
+      { id: "u1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() },
+      { id: "a1", role: "assistant", parts: [{ id: "q", type: "text", content: "Part", timestamp: new Date() }], isStreaming: false, timestamp: new Date(), metadata: { interrupted: true } },
+    ]
+    setup("v5")
+    await screen.findByTestId("v5-composer-footer")
+    await waitFor(() => expect(state.fetch.mock.calls.some(([url]) => String(url).includes("/messages"))).toBe(true))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    expect(screen.queryByText("A run in this conversation has an incomplete record.")).toBeNull()
+  })
+
   it("design=v5 keeps a queued message in the composer when the socket did not take it", async () => {
     chat.isStreaming = true
     chat.queue.enqueue.mockReturnValueOnce(false)

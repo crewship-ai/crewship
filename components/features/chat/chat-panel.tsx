@@ -2116,7 +2116,6 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         credentialWillAnswerAfter={v5CredentialWait}
         credentialMessageKept={!!v5LastNotRun || v5CredentialWait}
         verifiedChatReadScope={verifiedChatReadScope}
-        incompleteRecord={incompleteAuditScope === chatReadScope && !historyDenied && !isStreaming}
         recovery={v5Recovery}
         unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
