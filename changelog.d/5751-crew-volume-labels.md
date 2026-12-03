@@ -1,0 +1,1 @@
+- **Fixed:** A crew's home and tools volumes now carry its installation and crew labels, so an installation reset removes them instead of leaving several hundred megabytes per crew on disk. Existing volumes keep their old labels.
