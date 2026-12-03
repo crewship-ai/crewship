@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import React from "react"
 import type { ChatTurn } from "@/hooks/use-chat"
 
-// A stand-in for Virtuoso: one scroller with one content box, the callbacks the
+// A stand-in for Virtuoso: a scroller, its fixed viewport box with the list and footer, the callbacks the
 // thread passes, and the handle methods the jump uses.
 const virtuoso = vi.hoisted(() => ({ atBottom: (_: boolean) => {}, scrollToIndex: vi.fn(), scrollTo: vi.fn() }))
 vi.mock("react-virtuoso", async () => {
@@ -12,17 +12,18 @@ vi.mock("react-virtuoso", async () => {
     Virtuoso: React.forwardRef(function FakeVirtuoso(props: { scrollerRef?: (el: HTMLElement | Window | null) => void; atBottomStateChange?: (b: boolean) => void }, ref) {
       React.useImperativeHandle(ref, () => ({ scrollToIndex: virtuoso.scrollToIndex, scrollTo: virtuoso.scrollTo }))
       virtuoso.atBottom = props.atBottomStateChange ?? (() => {})
-      return <div data-testid="scroller" ref={el => props.scrollerRef?.(el)}><div data-testid="content" /></div>
+      return <div data-testid="scroller" ref={el => props.scrollerRef?.(el)}><div data-viewport-type="element" style={{ height: "100%" }}><div data-testid="list" /><div data-testid="footer" /></div></div>
     }),
   }
 })
 
 const observers: Array<() => void> = []
-vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} observe() { observers.push(this.cb) } disconnect() {} })
+const observed: Element[] = []
+vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} observe(el: Element) { observers.push(this.cb); observed.push(el) } disconnect() {} })
 
 import { VirtualConversation } from "../../virtual-conversation"
 
-afterEach(() => { observers.length = 0 })
+afterEach(() => { observers.length = 0; observed.length = 0 })
 
 const turns = [{ id: "u1", role: "user", parts: [], isStreaming: false, timestamp: new Date() }] as unknown as ChatTurn[]
 function setup() {
@@ -39,6 +40,9 @@ function setup() {
 describe("V12 the virtual thread stays at the end after a jump", () => {
   it("follows growth Virtuoso leaves (rows measured after the jump, the footer) until the reader scrolls up", () => {
     const { scroller, grow } = setup()
+    // Virtuoso's viewport box stays 100% of the scroller; the growth is in its
+    // children (the item list, the footer). Those are what is watched.
+    expect(observed).toEqual([screen.getByTestId("list"), screen.getByTestId("footer")])
     act(() => virtuoso.atBottom(false))
     fireEvent.wheel(scroller, { deltaY: -300 })
     scroller.scrollTop = 100

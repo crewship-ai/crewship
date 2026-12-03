@@ -141,6 +141,12 @@ export function VirtualConversation({
   // the footer under the last turn) still keeps the thread at its end.
   const following = useRef(true)
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  const scrollerElement = useRef<HTMLElement | null>(null)
+  scrollerElement.current = scroller
+  const followBottom = useCallback(() => {
+    const el = scrollerElement.current
+    if (following.current && el && el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTop = el.scrollHeight
+  }, [])
   useEffect(() => {
     if (!scroller) return
     const stop = () => { following.current = false }
@@ -149,21 +155,30 @@ export function VirtualConversation({
     scroller.addEventListener("wheel", onWheel, { passive: true })
     scroller.addEventListener("touchmove", stop, { passive: true })
     scroller.addEventListener("keydown", onKey)
+    // Virtuoso's viewport box is height: 100% of the scroller and never
+    // grows; the scroll height comes from its children (the item list with
+    // its padding for unmounted rows, the header, the footer). Watch those.
     let observer: ResizeObserver | undefined
-    const content = scroller.firstElementChild
-    if (content && typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(() => {
-        if (following.current && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 1) scroller.scrollTop = scroller.scrollHeight
-      })
-      observer.observe(content)
+    let children: MutationObserver | undefined
+    const viewport = scroller.firstElementChild
+    if (viewport && typeof ResizeObserver !== "undefined") {
+      const resize = new ResizeObserver(() => followBottom())
+      observer = resize
+      const watch = () => { for (const child of Array.from(viewport.children)) resize.observe(child) }
+      watch()
+      if (typeof MutationObserver !== "undefined") {
+        children = new MutationObserver(watch)
+        children.observe(viewport, { childList: true })
+      }
     }
     return () => {
       scroller.removeEventListener("wheel", onWheel)
       scroller.removeEventListener("touchmove", stop)
       scroller.removeEventListener("keydown", onKey)
       observer?.disconnect()
+      children?.disconnect()
     }
-  }, [scroller])
+  }, [scroller, followBottom])
   const onAtBottom = useCallback((bottom: boolean) => {
     if (bottom) following.current = true
     setAtBottom(bottom)
@@ -240,6 +255,7 @@ export function VirtualConversation({
         followOutput={(isAtBottom) => (isAtBottom ? (isStreaming ? "smooth" : "auto") : false)}
         atBottomStateChange={onAtBottom}
         scrollerRef={scrollerRef}
+        totalListHeightChanged={followBottom}
         initialTopMostItemIndex={Math.max(0, turns.length - 1)}
         increaseViewportBy={{ top: 600, bottom: 600 }}
         className="h-full"
