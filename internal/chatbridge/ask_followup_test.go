@@ -57,7 +57,11 @@ func TestAskFollowup_InboxAnswerRunsOnce(t *testing.T) {
 // When the chat card sends the answer itself, the server does not send it
 // again.
 func TestAskFollowup_SkippedWhenCardSentIt(t *testing.T) {
-	shortAskGrace(t)
+	// The card sends within the grace; a grace a loaded test runner can
+	// overrun would let the server's sweep claim the answer first.
+	prev := askFollowupGrace
+	askFollowupGrace = 300 * time.Millisecond
+	t.Cleanup(func() { askFollowupGrace = prev })
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	want := AskAnswerMessage("Pick one", "A")
@@ -66,7 +70,12 @@ func TestAskFollowup_SkippedWhenCardSentIt(t *testing.T) {
 	}
 	// The card's own send, right after the save.
 	_ = b.HandleChatMessage(ctx, "user-1", queueChat, want, func(ws.ChatEvent) {})
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, "the card's send to mark the answer delivered", func() bool {
+		state, _ := store.AskFollowupState(ctx, "esc-2")
+		return state == chatqueue.AskFollowupDelivered && !b.runInFlight(queueChat)
+	})
+	// Past the grace, the server's own sweep finds nothing left to send.
+	time.Sleep(askFollowupGrace + 50*time.Millisecond)
 	b.SweepAskFollowups(ctx)
 	time.Sleep(100 * time.Millisecond)
 	if n := userTurns(t, conv, want); n != 1 {
