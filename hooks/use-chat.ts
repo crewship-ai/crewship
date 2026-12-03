@@ -1398,6 +1398,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     })
     textBufferRef.current = ""
     thinkingBufferRef.current = ""
+    isStreamingRef.current = false
     setIsStreaming(false)
   }, [])
 
