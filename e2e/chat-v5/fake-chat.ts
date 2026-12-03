@@ -32,6 +32,7 @@ interface Message {
 interface QueueItem { id: string; content: string; state: "queued" | "paused" | "starting"; created_at: string }
 interface CredentialWait { message_id: string; created_at: string }
 interface Run { id: string; question?: string }
+interface Approval { id: string; runId: string; triggerId: string; summary: string; audience: string; preview: string; status: "pending" | "approved" | "rejected"; answeredAt?: string }
 type Frame = { type?: string; channel?: string; payload?: unknown }
 
 const at = () => new Date().toISOString()
@@ -94,6 +95,15 @@ export class FakeChat {
   credentialMissing = false
   /** The next resume finds the run already finished: its answer is saved, nothing is replayed. */
   finishBeforeResume: string | null = null
+  /** What GET …/execution-profile answers (P13: only a trusted chat has the side panel). */
+  executionProfile: "trusted" | "restricted" = "trusted"
+  /** Whole-run approvals the chat's decision route lists (K3). */
+  private approvals: Approval[] = []
+  /** Bodies of POST …/decisions/run_approval/{id}/answer. */
+  readonly approvalAnswers: Record<string, unknown>[] = []
+  /** Every socket the page opened for this chat's group, and whether new ones are refused (connection lost). */
+  private routes = new Map<WebSocketRoute, WebSocketRoute>()
+  private offline = false
 
   constructor(readonly scope: FixtureScope, chatId = `e2e-chat-v5-${randomUUID()}`) {
     this.chatId = chatId
@@ -242,6 +252,55 @@ export class FakeChat {
     }
   }
 
+  /**
+   * The person's message is saved and its run waits for a whole-run approval (K3):
+   * no reply yet, one pending decision anchored to that message and run.
+   */
+  awaitApproval(question: string, card: { summary: string; audience: string; preview: string }): this {
+    const triggerId = this.nextId("u")
+    this.push({ id: triggerId, role: "user", content: question, ts: at(), author_user_id: this.scope.humanId })
+    this.approvals.push({ id: this.nextId("approval"), runId: this.nextId("run"), triggerId, ...card, status: "pending" })
+    return this
+  }
+
+  /** A model_retry event on the running reply (B3), as the runtime adapters send it. */
+  modelRetry(retry: { runtime: string; attempt: number; max_attempts: number; reason: string; status: number; delay_ms: number }): void {
+    const run = this.run
+    if (!run) throw new Error("no run to retry")
+    this.event("model_retry", "", { ...retry, run_id: run.id })
+  }
+
+  /** The connection drops: every open socket closes and new ones are refused until reconnect(). */
+  dropConnection(): void {
+    this.offline = true
+    for (const [ws, server] of this.routes) {
+      try { void ws.close(); void server.close() } catch { /* already closed */ }
+    }
+    this.routes.clear()
+    this.sockets.clear()
+  }
+
+  /** The server is reachable again. */
+  reconnect(): void { this.offline = false }
+
+  private approvalRef(a: Approval) {
+    const pending = a.status === "pending"
+    return {
+      event_id: `decision:${a.id}`, operation_id: "", kind: "decision", verb: "asked",
+      entity: { id: a.id, identifier: "", workspace_id: this.scope.workspaceId },
+      provenance: { actor: { type: "system", id: "crew-whole-run-approval" }, at: at() },
+      anchor: { trigger_message_id: a.triggerId, run_id: a.runId, run_status: pending ? "waiting_for_approval" : "running" },
+      revision_at_action: { revision: this.revision, aggregate_revision: this.revision },
+      decision: {
+        schema_version: 1, source: { type: "run_approval", id: a.id, version: pending ? "v1" : "v2" }, decision_type: "whole_run_approval", status: a.status,
+        title: "crew-whole-run-approval: RequireWhen predicate matched", fields: [], expires_at: null,
+        allowed_actions: pending ? ["view", "approve", "reject"] : ["view"],
+        resolution: pending ? null : { answered_by: this.scope.humanId, answered_at: a.answeredAt ?? at(), values: {} },
+        action_summary: a.summary, audience: a.audience, action_preview: a.preview,
+      },
+    }
+  }
+
   private startRun(question: string | undefined, { echo }: { echo?: boolean }): Run {
     const run: Run = { id: this.nextId("run"), question }
     if (question !== undefined) {
@@ -274,9 +333,23 @@ export class FakeChat {
       const versions = url.searchParams.get("versions") === "1"
       return json(200, { messages: versions ? this.rows : this.live(), revision: this.revision, run_state: this.runState() })
     }
-    if (path === `${chat}/execution-profile`) return json(200, { mode: "trusted", audience: "private" })
+    if (path === `${chat}/execution-profile`) return json(200, { mode: this.executionProfile, audience: "private" })
     if (path === `${chat}/participants`) return json(200, { participants: [] })
     if (path === `${chat}/document-results`) return json(200, { results: [] })
+    if (path === `${chat}/decisions` && method === "GET") {
+      return json(200, { contract_version: 1, reset: true, next_cursor: "", snapshot_id: `snapshot-${this.revision}`, snapshot_complete: true, has_more: false, refs: this.approvals.map(a => this.approvalRef(a)) })
+    }
+    const approval = this.approvals.find(a => path === `${chat}/decisions/run_approval/${a.id}/answer`)
+    if (approval && method === "POST") {
+      const body = (request.postDataJSON() ?? {}) as Record<string, unknown>
+      this.approvalAnswers.push(body)
+      if (approval.status !== "pending") return json(409, { error: "decision_version_conflict", current: this.approvalRef(approval) })
+      approval.status = body.action === "reject" ? "rejected" : "approved"
+      approval.answeredAt = at()
+      // Allowed: the held run starts (no new user message; the trigger is the person's message).
+      if (approval.status === "approved") { this.run = { id: approval.runId }; this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() }); this.event("status", "Thinking…", { run_id: approval.runId }) }
+      return json(200, this.approvalRef(approval))
+    }
     if (path === `${chat}/run-preflight`) {
       return json(200, {
         scope: "configured_chat_agent", agent_id: this.scope.agent.id, model: "fixture-model",
@@ -382,14 +455,17 @@ export class FakeChat {
   private get channel(): string { return `session:${this.chatId}` }
 
   private static onGroupSocket(group: FakeChat[], ws: WebSocketRoute): void {
+    // Connection lost: the page's socket is refused until the test reconnects.
+    if (group.some(chat => chat.offline)) { void ws.close(); return }
     const server = ws.connectToServer()
+    for (const chat of group) chat.routes.set(ws, server)
     ws.onMessage(raw => {
       const frame = group[0].parse(raw)
       const owner = frame ? group.find(chat => chat.owns(frame)) : undefined
       if (frame && owner) { owner.onFrame(ws, frame); return }
       server.send(raw)
     })
-    ws.onClose(() => { for (const chat of group) chat.sockets.delete(ws); void server.close() })
+    ws.onClose(() => { for (const chat of group) { chat.sockets.delete(ws); chat.routes.delete(ws) } void server.close() })
   }
 
   private parse(raw: string | Buffer): Frame | null {

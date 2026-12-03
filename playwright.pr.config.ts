@@ -29,7 +29,7 @@ export const HARBOR2_PR_SPECS = [
 // (?chat_v5=1), one fixture chat answered in the browser (REST and its /ws
 // frames), no provider and no writes. In a subdirectory, so the nightly
 // coverage guard (top-level e2e/*.spec.ts) does not need a bucket for it.
-export const CHAT_V5_PR_SPECS = ["chat-v5/chat-v5.spec.ts"]
+export const CHAT_V5_PR_SPECS = ["chat-v5/*.spec.ts"]
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
