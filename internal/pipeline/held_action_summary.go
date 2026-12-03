@@ -93,7 +93,7 @@ var (
 	secretArgName = regexp.MustCompile(`(?i)(^key$|password|passwd|secret|token|api[_-]?key|private[_-]?key|^auth$|authorization|credential|cookie|session)`)
 	// A quoted key whose name looks secret, and its value: a string (closed
 	// or cut off by truncation) or a bare scalar.
-	secretJSONPair = regexp.MustCompile(`("(?:[^"\\]|\\.)*"\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]+)`)
+	secretJSONPair = regexp.MustCompile(`("(?:[^"\\]|\\.)*"\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s{\["]+)`)
 )
 
 // redactSecretArgs masks, recursively through maps and arrays, every value
