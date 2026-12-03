@@ -97,16 +97,53 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
   }, [textareaRef, pickFiles, config.footerSlot])
 
   // "/" as the first thing typed into an empty box opens the chat commands;
-  // what the person types next goes to the palette's search.
+  // what the person types next goes to the palette's search. The palette
+  // takes focus a frame later, so a fast next key can still land in the box
+  // on top of the "/" (the box then held "/r" after picking /remember): until
+  // the box has focus again, a slash token left in it is cleared, and the
+  // keys typed meanwhile are kept out of it.
   const previous = useRef(input)
+  const slashOpened = useRef(false)
+  const openCommands = config.onOpenCommands
+  // If the palette never took focus (it did not open), the box is the person's again shortly.
+  const armSlash = useCallback(() => {
+    slashOpened.current = true
+    window.setTimeout(() => { if (document.activeElement === textareaRef.current) slashOpened.current = false }, 600)
+  }, [textareaRef])
   useEffect(() => {
     const was = previous.current
     previous.current = input
-    if (input === "/" && was === "" && config.onOpenCommands) {
+    if (input === "/" && was === "" && openCommands) {
+      armSlash()
       setInput("")
-      config.onOpenCommands()
+      openCommands()
+    } else if (slashOpened.current && /^\/\S*$/.test(input)) {
+      setInput("")
     }
-  }, [input, setInput, config])
+  }, [input, setInput, openCommands, armSlash])
+  useEffect(() => {
+    const ta = textareaRef.current
+    if (!ta || !openCommands) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === "/" && ta.value === "") {
+        e.preventDefault()
+        armSlash()
+        openCommands()
+      } else if (slashOpened.current && e.key.length === 1) {
+        e.preventDefault()
+      }
+    }
+    // Back in the box (the palette closed): a stray slash token goes, and typing is the person's again.
+    const onFocus = () => {
+      if (!slashOpened.current) return
+      slashOpened.current = false
+      if (/^\/\S*$/.test(ta.value)) setInput("")
+    }
+    ta.addEventListener("keydown", onKey)
+    ta.addEventListener("focus", onFocus)
+    return () => { ta.removeEventListener("keydown", onKey); ta.removeEventListener("focus", onFocus) }
+  }, [textareaRef, openCommands, setInput, armSlash])
 
   const textRef = useRef(input)
   textRef.current = input
