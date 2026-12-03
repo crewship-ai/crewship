@@ -22,6 +22,7 @@ DELETE /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId} roleCr
 DELETE /api/v1/agents/{agentId}/chats/{chatId}/shares/{shareId} roleSelf
 DELETE /api/v1/agents/{agentId}/credentials/{assignmentId} roleManage
 DELETE /api/v1/agents/{agentId}/integrations/{integrationId} roleCreate
+DELETE /api/v1/agents/{agentId}/memory/entries roleInline
 DELETE /api/v1/agents/{agentId}/peers/{userId} roleSelf
 DELETE /api/v1/agents/{agentId}/persona roleCreate
 DELETE /api/v1/agents/{agentId}/skills/{skillId} roleCreate
@@ -213,10 +214,14 @@ POST /api/v1/agents roleInline
 POST /api/v1/agents/hire roleCreate
 POST /api/v1/agents/{agentId}/approve-hire roleCreate
 POST /api/v1/agents/{agentId}/chats roleSelf
+POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again roleSelf
+POST /api/v1/agents/{agentId}/chats/start roleSelf
 POST /api/v1/agents/{agentId}/chats/{chatId}/attachments roleCreate
+POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last roleSelf
 POST /api/v1/agents/{agentId}/chats/{chatId}/shares roleSelf
 POST /api/v1/agents/{agentId}/credentials roleManage
 POST /api/v1/agents/{agentId}/integrations roleCreate
+POST /api/v1/agents/{agentId}/memory/entries roleInline
 POST /api/v1/agents/{agentId}/persona/suggest roleCreate
 POST /api/v1/agents/{agentId}/rehire roleCreate
 POST /api/v1/agents/{agentId}/release roleCreate
@@ -241,6 +246,7 @@ POST /api/v1/chats/{chatId}/proposals/{sourceId}/discard roleInline
 POST /api/v1/chats/{chatId}/restricted-cli-run roleSelf
 POST /api/v1/chats/{chatId}/restricted-memory roleSelf
 POST /api/v1/chats/{chatId}/restricted-run roleSelf
+POST /api/v1/chats/{chatId}/restricted-run/stop roleSelf
 POST /api/v1/chats/{chatId}/steer roleSelf
 POST /api/v1/checkpoints/{id}/fork roleCreate
 POST /api/v1/checkpoints/{id}/restore roleCreate
@@ -392,13 +398,13 @@ POST /api/v1/pages/{slug}/design/share roleInline
 POST /api/v1/pages/{slug}/design/snapshots roleInline
 POST /api/v1/pages/{slug}/document/comments roleInline
 POST /api/v1/pages/{slug}/document/comments/resolve roleInline
-POST /api/v1/pages/{slug}/document/proposals/{proposal}/accept roleInline
-POST /api/v1/pages/{slug}/document/proposals/{proposal}/reject roleInline
 POST /api/v1/pages/{slug}/document/initialize roleInline
 POST /api/v1/pages/{slug}/document/patch roleInline
 POST /api/v1/pages/{slug}/document/presence roleInline
-POST /api/v1/pages/{slug}/document/upgrade roleInline
+POST /api/v1/pages/{slug}/document/proposals/{proposal}/accept roleInline
+POST /api/v1/pages/{slug}/document/proposals/{proposal}/reject roleInline
 POST /api/v1/pages/{slug}/document/restore roleInline
+POST /api/v1/pages/{slug}/document/upgrade roleInline
 POST /api/v1/pages/{slug}/draft-key roleInline
 POST /api/v1/pages/{slug}/mooring/commands roleInline
 POST /api/v1/pages/{slug}/mooring/mandates roleInline
@@ -491,8 +497,8 @@ POST /api/v1/workspaces/{workspaceId}/skills/bulk-import roleCreate
 POST /api/v1/workspaces/{workspaceId}/skills/generate roleInline
 POST /api/v1/workspaces/{workspaceId}/skills/import roleInline
 POST /api/v1/workspaces/{workspaceId}/skills/{skillId}/archive roleManage
-POST /api/v1/workspaces/{workspaceId}/skills/{skillId}/restore roleManage
 POST /api/v1/workspaces/{workspaceId}/skills/{skillId}/lock roleManage
+POST /api/v1/workspaces/{workspaceId}/skills/{skillId}/restore roleManage
 POST /api/v1/workspaces/{workspaceId}/skills/{skillId}/unlock roleManage
 POST /api/v1/workspaces/{workspaceId}/work-items/{workItemId}/cancel roleCreate
 POST /api/v1/workspaces/{workspaceId}/work-items/{workItemId}/replay roleCreate

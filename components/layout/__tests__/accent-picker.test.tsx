@@ -28,10 +28,11 @@ describe("AccentPicker", () => {
     vi.unstubAllGlobals()
   })
 
-  it("offers every registered accent, Blue pressed by default", () => {
+  it("offers every registered accent; none is pressed while the default style's own accent applies", () => {
     render(<AccentPicker />)
     expect(screen.getAllByRole("radio")).toHaveLength(ACCENTS.length)
-    expect(screen.getByRole("radio", { name: "Blue" }).getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByRole("radio", { name: "Blue" }).getAttribute("aria-checked")).toBe("false")
+    expect(screen.getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toHaveLength(0)
   })
 
   it("shows the stored accent as pressed", () => {

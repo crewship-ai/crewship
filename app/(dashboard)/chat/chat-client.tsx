@@ -10,6 +10,12 @@ import { Brain, LayoutGrid, ListTodo, Menu, MessageSquare } from "lucide-react"
 import { UnifiedConversationPanel, UnifiedNewChatMenu, useUnifiedConversations } from "@/components/features/conversations/unified-chat"
 import { SubBar } from "@/components/layout/sub-bar"
 import { ChatPanel } from "@/components/features/chat/chat-panel"
+import { ChatV5Layout } from "@/components/features/chat/v5/chat-v5-layout"
+import { useChatV5 } from "@/components/features/chat/v5/use-chat-v5"
+import { V5ConversationList } from "@/components/features/chat/v5/list/v5-conversation-list"
+import type { V5ThreadState } from "@/components/features/chat/v5/list/thread-status"
+import { V5NewChatHost, newChatHref, readNewChatRoute } from "@/components/features/chat/v5/v5-new-chat-host"
+import { SESSION_APPROVAL, type SessionAttention } from "@/components/features/chat/v5/cards"
 import {
   useChatCompactLayout,
   useChatTreeData,
@@ -103,6 +109,9 @@ function useAgentSlugFromUrl(): string | null {
 /** Which full-screen panel the phone is showing. ChatPanel has had these
  *  branches since it was written. */
 type MobilePanel = "chat" | "artifacts" | "work" | "memory"
+
+/** How often the list re-reads run states while a chat other than the open one is working. */
+const V5_RUNNING_POLL_MS = 15_000
 
 const MOBILE_PANELS: { value: MobilePanel; label: string; icon: typeof MessageSquare }[] = [
   { value: "chat", label: "Chat", icon: MessageSquare },
@@ -238,6 +247,71 @@ function ChatClientBody() {
   useEffect(() => { setDrawerOpen(false) }, [unified?.selectionVersion])
   const [agentSlug, setAgentSlug] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
+  // Chat v5 (flag): the phone shows the list and the thread as two steps.
+  const v5 = useChatV5()
+  const [v5Step, setV5Step] = useState<"list" | "thread">("thread")
+  useEffect(() => { if (sessionId || humanConversationId) setV5Step("thread") }, [sessionId, humanConversationId])
+  // The New chat page (`?new=1`, `?new=1&agent=<slug>`): nothing is created until its Send.
+  const [v5NewChat, setV5NewChat] = useState<{ agent: string | null } | null>(null)
+  // Asks / approval of the open chat, live from its authorized decision
+  // snapshot (v5/cards sessionAttention). The list's server states
+  // (?states=1) win: a value observed here overrides them only until the next
+  // server read of the list, which clears every observation older than it.
+  const [v5ThreadStates, setV5ThreadStates] = useState<Record<string, V5ThreadState | null>>({})
+  // Whether the open chat's run is working, for its row's "Working…"; the
+  // same rule: the next server read of the list replaces it.
+  const [v5Running, setV5Running] = useState<Record<string, boolean>>({})
+  const v5RunningRef = useRef(v5Running)
+  v5RunningRef.current = v5Running
+  useEffect(() => { setV5ThreadStates({}); setV5Running({}) }, [workspaceId, tree.threadsByAgent])
+  // null: the chat was left; its row follows the server again. A run the panel last saw working is
+  // re-read at once, since it may have ended after the panel stopped watching.
+  const retryThreads = tree.retryThreads
+  const onSessionRunning = useCallback((id: string, running: boolean | null) => {
+    if (running === null) {
+      const wasRunning = v5RunningRef.current[id] === true
+      setV5Running((states) => {
+        if (!(id in states)) return states
+        const next = { ...states }
+        delete next[id]
+        return next
+      })
+      if (wasRunning) retryThreads()
+      return
+    }
+    setV5Running((states) => (states[id] === running ? states : { ...states, [id]: running }))
+  }, [retryThreads])
+  // While a chat other than the open one is working, re-read the list now and then, so its row
+  // leaves "Working…" when the run ends (the open chat reports its own run live).
+  const v5OthersRunning = v5 && Object.values(tree.threadsByAgent).some((threads) => threads.some((t) => t.running === true && t.id !== sessionId))
+  useEffect(() => {
+    if (!v5OthersRunning) return
+    const timer = setInterval(() => { if (document.visibilityState !== "hidden") retryThreads() }, V5_RUNNING_POLL_MS)
+    return () => clearInterval(timer)
+  }, [v5OthersRunning, retryThreads])
+  // A run the preflight holds (no model credential, spent budget): the row says so instead of Working….
+  const onSessionHeld = useCallback((id: string, held: "missing_credential" | "budget_reached" | null) => {
+    setV5ThreadStates((states) => {
+      const cur = states[id]
+      if (held) return cur?.kind === "held" && cur.reason === held ? states : { ...states, [id]: { kind: "held", reason: held } }
+      if (cur?.kind !== "held") return states
+      const next = { ...states }
+      delete next[id]
+      return next
+    })
+  }, [])
+  const onSessionAttention = useCallback((id: string, attention: SessionAttention | null) => {
+    setV5ThreadStates((states) => {
+      const next: V5ThreadState | null = attention === null ? null : attention === SESSION_APPROVAL ? { kind: "approval" } : { kind: "asks" }
+      if (id in states && states[id]?.kind === next?.kind) return states
+      return { ...states, [id]: next }
+    })
+  }, [])
+  useEffect(() => {
+    if (!v5) return
+    const route = readNewChatRoute(window.location.search, pathAgentSlug)
+    setV5NewChat((open) => (route ? (open?.agent === route.agent ? open : route) : null))
+  }, [v5, searchParams, urlRevision, pathAgentSlug])
   useMessageAnchor(sessionId)
   const [draftConversation, setDraftConversation] = useState<{ agent: ChatTreeAgent; id: string } | null>(null)
 
@@ -622,6 +696,7 @@ function ChatClientBody() {
    */
   useEffect(() => {
     if (humanConversationId || sessionId || !tree.threadsLoaded || !agents) return
+    if (v5 && new URLSearchParams(window.location.search).get("new") === "1") return
 
     const freshestOf = (list: ChatTreeThread[]) =>
       list.reduce<ChatTreeThread | null>((best, t) => {
@@ -678,6 +753,7 @@ function ChatClientBody() {
     scope,
     selectThread,
     startConversation,
+    v5,
   ])
 
   /**
@@ -816,15 +892,17 @@ function ChatClientBody() {
       // every bucket carries a count the way /routines' status buckets do.
       kindCounts={tree.kindCounts}
       activeThreadId={humanConversationId ? null : sessionId}
-      onUnifiedSelect={() => setDrawerOpen(false)}
+      onUnifiedSelect={() => { setDrawerOpen(false); setV5Step("thread") }}
       draftConversation={humanConversationId ? null : activeDraft}
       onSelectThread={(a, t) => {
         selectThread(a, t)
         setDrawerOpen(false)
+        setV5Step("thread")
       }}
       onStartConversation={(a) => {
         startConversation(a)
         setDrawerOpen(false)
+        setV5Step("thread")
       }}
       // Same control, same corner, both sizes — it just puts the column away
       // in whichever way the column exists here: folded to a rail on desktop,
@@ -837,7 +915,7 @@ function ChatClientBody() {
   )
 
   const conversation =
-    unified?.selectedId ? <UnifiedConversationPanel onBack={() => setDrawerOpen(true)} /> : agent && sessionId ? (
+    unified?.selectedId ? <UnifiedConversationPanel onBack={() => (v5 ? setV5Step("list") : setDrawerOpen(true))} /> : agent && sessionId ? (
       <ChatAgentProvider agent={chatAgent}>
         <ChatPanel
           key={`${workspaceId}:${agent.id}:${sessionId}`}
@@ -870,8 +948,24 @@ function ChatClientBody() {
           autoSendInitial={handoffForThisSession && !handoff?.draft}
           pageContextSlug={pageHandoffForThisSession ? pageHandoff : undefined}
           proposalRequest={proposalHandoffForThisSession ? proposalHandoff : undefined}
-          mobilePanel={isMobile ? mobilePanel : undefined}
+          mobilePanel={isMobile && !v5 ? mobilePanel : undefined}
           onMobilePanelChange={setMobilePanel}
+          design={v5 ? "v5" : undefined}
+          onSessionAttention={v5 ? onSessionAttention : undefined}
+          onSessionRunning={v5 ? onSessionRunning : undefined}
+          onSessionHeld={v5 ? onSessionHeld : undefined}
+          // F0 recovery screens under v5: "Couldn't load this conversation" / "This conversation isn't available".
+          recoveryStates={v5}
+          onBackToChats={v5 ? () => {
+            clearRoom?.()
+            setSessionId(null)
+            setAgentSlug(null)
+            setV5Step("list")
+            const workspaceParam = new URLSearchParams(window.location.search).get("workspace_id")
+            window.history.pushState(null, "", workspaceParam ? `/chat?${new URLSearchParams({ workspace_id: workspaceParam })}` : "/chat")
+          } : undefined}
+          sessionTitle={activeThread?.title ?? null}
+          onSessionRenamed={() => tree.retryThreads()}
           onNewConversation={() => startConversation(agent)}
           onSend={handleSend}
           onSheetFromFile={handleSheetFromFile}
@@ -940,6 +1034,99 @@ function ChatClientBody() {
    * desktop those panels live side by side in the panel's own right rail, so
    * the strip would be a duplicate there.
    */
+  if (v5) {
+    const openNewChat = (agentRef?: string | null) => {
+      const open = () => {
+        clearRoom?.()
+        setV5NewChat({ agent: agentRef ?? null })
+        setV5Step("thread")
+        window.history.pushState(null, "", newChatHref(agentRef, window.location.search))
+      }
+      if (navigationAllowed(open)) open()
+    }
+    const roster = agents ?? []
+    const list = (
+      <V5ConversationList
+        agents={agents}
+        threadsByAgent={threadsByAgent}
+        loadError={tree.error}
+        threadErrors={tree.threadErrors}
+        onRetryRoster={tree.retryRoster}
+        onRetryThreads={tree.retryThreads}
+        threadsLoaded={tree.threadsLoaded}
+        scope={scope}
+        onScopeChange={chooseScope}
+        totalsByAgent={tree.totalsByAgent}
+        onShowAll={tree.loadAllFor}
+        activeThreadId={humanConversationId || v5NewChat ? null : sessionId}
+        draftConversation={humanConversationId || v5NewChat ? null : activeDraft}
+        onUnifiedSelect={() => { setV5NewChat(null); setV5Step("thread") }}
+        onSelectThread={(a, t) => { setV5NewChat(null); selectThread(a, t); setV5Step("thread") }}
+        onStartConversation={(a) => { setV5NewChat(null); startConversation(a); setV5Step("thread") }}
+        // N8: the focused agent's "New session" opens New chat with that agent chosen.
+        onNewSession={(a) => openNewChat(a.slug)}
+        // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
+        threadStates={v5ThreadStates}
+        sessionRunning={v5Running}
+        // Desktop: the SecondaryPanel around the list folds it and draws the collapse control.
+        collapsed={false}
+        onToggleCollapse={isMobile ? () => setLeftCollapsed((c) => !c) : undefined}
+        layout={isPhone ? "phone" : "desktop"}
+      />
+    )
+    // Wait for the roster: the page preselects the agent the URL names from it.
+    const newChatPage = v5NewChat && workspaceId && agents ? (
+      <V5NewChatHost
+        key={v5NewChat.agent ?? ""}
+        workspaceId={workspaceId}
+        agents={roster}
+        initialAgentId={v5NewChat.agent}
+        onStarted={({ chatId, agentId }) => {
+          const a = roster.find((r) => r.id === agentId)
+          setV5NewChat(null)
+          if (!a) return
+          // The chat exists and its first message is saved: open it as any
+          // other thread, so ChatPanel loads its history (no draft, no resend).
+          setAgentSlug(a.slug)
+          setSessionId(chatId)
+          setV5Step("thread")
+          writeUrl(a.slug, chatId, false)
+          tree.retryThreads()
+        }}
+        onOpenRoom={(roomId) => { setV5NewChat(null); unified?.select(roomId); setV5Step("thread") }}
+        onRestrictedMember={({ agentId, text, files }) => {
+          // Restricted members cannot use the one-step start: today's path, a
+          // draft session whose panel sends the message once it is connected.
+          // With files picked the text stays unsent in that composer, next to
+          // the files it uploads (N5a), and the person sends both.
+          const a = roster.find((r) => r.id === agentId)
+          if (!a) return
+          setV5NewChat(null)
+          handoffConsumedRef.current = true
+          handoffSessionRef.current = null
+          setHandoff({ prompt: text, draft: files.length > 0 })
+          startConversation(a, false)
+          setV5Step("thread")
+        }}
+      />
+    ) : null
+    return (
+      <ChatV5Layout
+        list={list}
+        conversation={newChatPage ?? conversation}
+        onNewChat={() => openNewChat(agent?.slug ?? null)}
+        description={`${agents?.length ?? 0} agents · ${sharedConversations} conversations · ${allSessions} sessions`}
+        compact={isMobile}
+        step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
+        onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
+        collapsed={leftCollapsed}
+        onCollapsedChange={setLeftCollapsed}
+        threadTitle={newChatPage ? "New chat" : agent?.name}
+        phone={isPhone}
+      />
+    )
+  }
+
   if (isMobile) {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden bg-card">

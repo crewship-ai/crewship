@@ -353,6 +353,9 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 		if v, ok := tokens["output"]; ok {
 			usage["output_tokens"] = v
 		}
+		if n := opencodeStepContextTokens(tokens); n > 0 {
+			handler(contextUsageEvent(n, ContextUsageScopeCall))
+		}
 		handler(AgentEvent{
 			Type: "result",
 			Metadata: map[string]interface{}{
@@ -383,6 +386,28 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 			Content:   decodeOpenCodeError(msg.Error),
 			Timestamp: time.Now(),
 		})
+
+	case "retry":
+		// OpenCode 2.x retry progress: {"type":"retry","attempt","nextRetryAt",
+		// "error"}. It used to fall into the default branch below, which kept
+		// only the subtype and dropped attempt and nextRetryAt. Keep the
+		// system event (journal, legacy status line) with the fields, then
+		// emit the normalised model_retry (B3).
+		now := time.Now()
+		retry := opencodeModelRetry(line, now)
+		meta := map[string]interface{}{
+			"subtype":    "retry",
+			"session_id": msg.SessionID,
+			"attempt":    retry.Attempt,
+		}
+		if !retry.RetryAt.IsZero() {
+			meta["next_retry_at"] = retry.RetryAt.UTC().Format(time.RFC3339Nano)
+		}
+		if retry.Message != "" {
+			meta["error"] = retry.Message
+		}
+		handler(AgentEvent{Type: "system", Content: "retry", Metadata: meta, Timestamp: now})
+		handler(retry.Event(now))
 
 	default:
 		// Forward-compat: unknown top-level type preserved as system meta so

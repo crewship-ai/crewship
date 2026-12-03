@@ -54,12 +54,15 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | GET | [/api/v1/agents/{agentId}/credential-readiness](#credential-readiness) | Report whether a delivered credential authenticates the agent's model |
 | GET | [/api/v1/agents/{agentId}/chats](#list-chats) | List chat sessions |
 | POST | [/api/v1/agents/{agentId}/chats](#create-chat) | Create a new chat session |
+| POST | [/api/v1/agents/{agentId}/chats/start](#start-chat) | Create a chat, store its files and send its first message in one idempotent step |
 | PUT | [/api/v1/agents/{agentId}/chats/{chatId}/read](#mark-chat-read) | Mark a chat read |
 | PATCH | [/api/v1/agents/{agentId}/chats/{chatId}](#rename-chat) | Rename a chat session |
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}](#delete-chat) | Delete a chat session |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#chat-attachments) | Upload a chat attachment |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#list-chat-attachments) | List a chat's attachments |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#download-chat-attachment) | Download one chat attachment |
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#delete-chat-attachment) | Delete one chat attachment |
+| GET | [/api/v1/agents/{agentId}/card](#agent-card) | The agent card: runtime, version, tools, memory summary, skills |
 | GET | [/api/v1/agents/{agentId}/runs](#agent-runs) | List execution history |
 | GET | [/api/v1/agents/{agentId}/credential-bindings](#credential-bindings) | List MCP credential bindings |
 | GET, POST, PATCH, DELETE | [/api/v1/agents/{agentId}/integrations](#agent-integrations) | Manage agent MCP integrations |
@@ -1800,6 +1803,50 @@ one of `UI`, `CLI`, `WEBHOOK`, `CRON`, `AGENT` or `ROUTINE`.
 `401` unauthenticated, `403` denied, `404` agent not found, and `409`
 when the requested session conflicts. An unknown `origin` is not a `400`.
 
+### Start Chat
+
+```
+POST /api/v1/agents/{agentId}/chats/start?workspace_id={workspaceId}
+```
+
+The first send of a new chat. Nothing exists until the person sends; this one
+request then creates the chat, stores the files picked before it existed and
+sends the first message. Every request carries the caller's
+`client_request_id` (8–128 letters, digits, `-` or `_`). The first request with
+a key creates the chat; every later request with the same key continues that
+chat, so a double click or a retry after a timeout never creates a second chat
+or a second message.
+
+The step can be split, and the web client does: `send=false` with one `file`
+per request stores the files (a repeat stores nothing twice), the client may
+then import a workbook into a Sheet tied to the chat, and `send=true` with the
+`content` sends the message once. After the message is saved its id is
+recorded, and a repeat answers it instead of sending again.
+
+**Auth:** Authenticated trusted member permitted to chat with the agent. Files
+need the `create` role, like a chat attachment. A restricted member gets `403`
+with code `restricted_member` and keeps the standard chat flow.
+
+**Request:** `multipart/form-data` with `client_request_id`, `content`, `send`
+(`true` or `false`), optional `metadata` (a JSON object, validated like a
+socket send's) and zero or more `file` fields; or a JSON object with
+`client_request_id`, `content`, `send` and `metadata` when there are no files.
+
+**Response:** `{ "chat_id", "message_id", "state", "replayed", "attachments" }`.
+`state` is `prepared` (chat and files ready, no message), `sent`, `not_run`
+(saved, but the agent was busy) or `sending` (still being saved; repeat the
+request). `attachments` lists `{ filename, size, path, agent_path }` for the
+files of this request.
+
+**Status:** `201` created now; `200` an earlier request with the key already
+did it; `202` still sending; `400` invalid key, content or form; `403` denied;
+`404` agent not found; `409` the key belongs to another agent, the first
+message is still being sent (`in_progress`) or the agent is busy
+(`agent_busy`); `413` content or metadata too large; `502` an attachment or
+the message could not be saved; `503` chat unavailable or the agent's
+workspace is being prepared (`provisioning`). Every failure after the chat
+exists carries `chat_id`, and a retry with the same key resumes it.
+
 ### Mark Chat Read
 
 ```
@@ -1999,6 +2046,65 @@ row are unreachable for ever, since no sweep walks this tree.
 denied, `404` for an unknown, mis-nested or cross-tenant chat, `409`/`5xx`
 forwarded from the storage layer when the bytes cannot be removed, `502`
 sidecar failure.
+
+### Download Chat Attachment
+
+```
+GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}?workspace_id={workspaceId}
+```
+
+Streams one stored attachment of the chat (Chat v5 file preview). The chat's
+audience check runs before the read and again before the first byte is sent,
+so access revoked during the download is still refused.
+
+**Auth:** Authenticated workspace member with read access who can open the
+chat.
+
+**Request:** No body. Path parameters `agentId`, `chatId`, `attachmentId`.
+
+**Response:** `200` with the raw bytes. PNG, JPEG, GIF, WebP and PDF are sent
+with their own `Content-Type` and `Content-Disposition: inline`; every other
+type as `application/octet-stream` with `Content-Disposition: attachment`.
+`filename` carries the stored name. Always `X-Content-Type-Options: nosniff`,
+`Content-Security-Policy: sandbox; default-src 'none'` and
+`Cache-Control: private, no-store`.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `403`
+without read access, `404` for an unknown, mis-nested, cross-tenant or not yet
+stored attachment, errors from the storage layer forwarded as-is.
+
+CLI: `crewship chat attachments get <chat-id> <attachment-id> [--out <path>]`.
+
+### Agent Card
+
+```
+GET /api/v1/agents/{agentId}/card?workspace_id={workspaceId}
+```
+
+What the chat's agent card shows, in one read: the runtime, the CLI version
+that last answered, the tools, a memory summary and the skills. Each part is
+readable on its own route already; this only puts them together and leaves
+out contents (no memory text, no tool configuration, no credential names).
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body. Path parameter `agentId`.
+
+**Response:** `200` with `AgentCard`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `agent_id`, `adapter`, `model`, `provider` | string | The agent's runtime |
+| `runtime_version`, `runtime_version_at` | string or null | CLI version the last finished run reported, and when; null before any run reported one |
+| `tool_profile` | string or null | The agent's tool profile |
+| `tools[]` | `{ name, display_name, scope }` | Resolved integrations, sorted by name |
+| `memory` | `{ state, count, last_updated_at }` | `state` is `available`, `empty` or `unavailable` |
+| `skills[]` | `{ name, display_name, slug, enabled }` | Attached skills |
+
+**Status:** `401` unauthenticated, `404` unknown agent or another workspace's,
+`500` on a read failure.
+
+CLI: `crewship agent card <agent>`.
 
 ### Credential Bindings
 

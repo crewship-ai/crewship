@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -391,6 +392,89 @@ func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, 
 	return chatAttachmentScope{crewID: crewID.String, slug: slug.String}, true
 }
 
+// chatAttachmentInlineTypes are the types a browser may show inline from the
+// download route; every other type is served as a download.
+var chatAttachmentInlineTypes = map[string]bool{
+	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "application/pdf": true,
+}
+
+// DownloadAgentChatAttachment serves one attachment's bytes (V15 preview).
+//
+// GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}
+//
+// The same audience check as list and delete, before and again after the
+// storage read: a reader who cannot see this chat gets 404, as for a chat
+// that never existed. The row, not the request, names the bytes.
+func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *http.Request) {
+	agentID := r.PathValue("agentId")
+	chatID := r.PathValue("chatId")
+	attachmentID := r.PathValue("attachmentId")
+	workspaceID := WorkspaceIDFromContext(r.Context())
+	if agentID == "" || chatID == "" || attachmentID == "" {
+		replyError(w, http.StatusBadRequest, "agentId, chatId and attachmentId required")
+		return
+	}
+	if !canRole(RoleFromContext(r.Context()), "read") {
+		replyError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	scope, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID)
+	if !ok {
+		return
+	}
+	var filename, storageKey string
+	var contentType sql.NullString
+	err := h.db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage_key FROM attachments
+		WHERE id = ? AND chat_id = ? AND workspace_id = ? AND owner_type = ? AND state = ?`,
+		attachmentID, chatID, workspaceID, string(attachmentOwnerChat), attachmentStateStored).Scan(&filename, &contentType, &storageKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		replyError(w, http.StatusNotFound, "Attachment not found")
+		return
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "load chat attachment", err)
+		return
+	}
+	// The crewshipd funnel refuses the protected agent config files itself;
+	// this door also refuses, before any IPC, a stored key that does not lie
+	// under this chat's attachment directory in this crew.
+	if !chatAttachmentKeyInChat(storageKey, chatID, scope) {
+		replyError(w, http.StatusNotFound, "Attachment not found")
+		return
+	}
+	resp, err := h.ipcGet(r.Context(), fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(scope.crewID), url.QueryEscape(storageKey)))
+	if err != nil {
+		replyError(w, http.StatusNotFound, "Attachment not found")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		forwardFileDownloadError(w, resp.StatusCode)
+		return
+	}
+	if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
+		return
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType.String, ";", 2)[0]))
+	disposition := "attachment"
+	if chatAttachmentInlineTypes[ct] {
+		disposition = "inline"
+	} else {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Cache-Control", "private, no-store")
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		h.logger.Debug("chat attachment download stream error", "error", err, "chat_id", chatID)
+	}
+}
+
 // ── paths ──────────────────────────────────────────────────────────────────
 
 // chatAttachmentRelPath is the agent-relative location of one attachment:
@@ -434,6 +518,21 @@ func chatAttachmentUnlinkTarget(storageKey, attachmentID string) string {
 		return dir
 	}
 	return storageKey
+}
+
+// chatAttachmentKeyInChat reports whether a stored key names a file inside
+// this chat's attachment directory of this crew: a clean path under the crew,
+// whose agent-relative part starts attachments/<chatId>/, and none of the
+// protected generated config files.
+func chatAttachmentKeyInChat(storageKey, chatID string, scope chatAttachmentScope) bool {
+	if storageKey == "" || chatID == "" || path.Clean(storageKey) != storageKey {
+		return false
+	}
+	if !strings.HasPrefix(storageKey, scope.crewID+"/") || IsProtectedCrewConfigPath(scope.crewID, storageKey) {
+		return false
+	}
+	rel := chatAttachmentRelFromStorageKey(storageKey, scope)
+	return strings.HasPrefix(rel, "attachments/"+chatID+"/")
 }
 
 // chatAttachmentRelFromStorageKey turns a stored key back into the path the

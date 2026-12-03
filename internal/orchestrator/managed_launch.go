@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -117,7 +118,7 @@ func managedExecConfig(req AgentRunRequest, cmd, env []string, workDir string) (
 	args := append([]string{managedlaunch.LauncherPath, "--managed-launch", base64.RawURLEncoding.EncodeToString(raw)}, cmd[1:]...)
 	var stdin io.Reader
 	if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
-		stdin = strings.NewReader(req.UserMessage)
+		stdin = bytes.NewReader(promptStdin(req))
 	}
 	return provider.ExecConfig{ContainerID: req.ContainerID, Cmd: args, Env: values, WorkingDir: workDir, User: "1001:1001", Stdin: stdin}, nil
 }

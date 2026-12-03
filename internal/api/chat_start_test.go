@@ -1,0 +1,458 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/ws"
+)
+
+// fakeChatSubmitter stands in for the hub: it saves the human turn the way the
+// chat bridge does (a conversation_messages row) and answers its id.
+type fakeChatSubmitter struct {
+	h       *ChatStartHandler
+	calls   atomic.Int32
+	err     error // returned instead of saving, when set
+	saveErr error // saved, then returned (the answer was lost)
+	// hold, when set, blocks the send of a message with content holdContent
+	// until it is closed (a slow cold start).
+	hold        chan struct{}
+	holdContent string
+	lastOpt     atomic.Pointer[ws.ChatMessageOption]
+}
+
+func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (ws.SubmitResult, error) {
+	f.lastOpt.Store(&opt)
+	if f.hold != nil && content == f.holdContent {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+			return ws.SubmitResult{}, ctx.Err()
+		}
+	}
+	n := f.calls.Add(1)
+	if f.err != nil {
+		return ws.SubmitResult{}, f.err
+	}
+	id := "msg-" + chatID + "-" + string(rune('0'+n))
+	if _, err := f.h.db.ExecContext(ctx, `INSERT INTO conversation_messages (id, session_id, agent_id, role, content) SELECT ?, ?, agent_id, 'user', ? FROM chats WHERE id = ?`, id, chatID, content, chatID); err != nil {
+		return ws.SubmitResult{}, err
+	}
+	if f.saveErr != nil {
+		return ws.SubmitResult{}, f.saveErr
+	}
+	return ws.SubmitResult{MessageID: id}, nil
+}
+
+func (f *fakeChatSubmitter) ChatRunActive(string, string) bool { return false }
+
+func newChatStartFixture(t *testing.T, ipc http.HandlerFunc) (*ChatStartHandler, *fakeChatSubmitter, string, string, string) {
+	t.Helper()
+	sock := ""
+	if ipc != nil {
+		sock = newUnixIPCServer(t, ipc)
+	}
+	proxy := newProxyHandlerForTest(t, sock)
+	userID := seedTestUser(t, proxy.db)
+	wsID := seedTestWorkspace(t, proxy.db, userID)
+	if _, err := proxy.db.Exec(`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew-st', ?, 'Crew', 'crew-st')`, wsID); err != nil {
+		t.Fatalf("seed crew: %v", err)
+	}
+	if _, err := proxy.db.Exec(`INSERT INTO agents (id, workspace_id, crew_id, name, slug, status) VALUES ('agent-st', ?, 'crew-st', 'Scout', 'scout', 'IDLE'), ('agent-other', ?, 'crew-st', 'Opsy', 'opsy', 'IDLE')`, wsID, wsID); err != nil {
+		t.Fatalf("seed agents: %v", err)
+	}
+	fake := &fakeChatSubmitter{}
+	h := NewChatStartHandler(proxy.db, newTestLogger(), proxy, fake)
+	fake.h = h
+	return h, fake, userID, wsID, "agent-st"
+}
+
+type chatStartReq struct {
+	key, content string
+	send         bool
+	files        map[string]string
+	agentID      string
+	userID       string
+	role         string
+}
+
+func doChatStart(t *testing.T, h *ChatStartHandler, wsID string, in chatStartReq) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	var body bytes.Buffer
+	var contentType string
+	if len(in.files) > 0 {
+		mw := multipart.NewWriter(&body)
+		_ = mw.WriteField("client_request_id", in.key)
+		_ = mw.WriteField("content", in.content)
+		if in.send {
+			_ = mw.WriteField("send", "true")
+		}
+		for name, data := range in.files {
+			fw, err := mw.CreateFormFile("file", name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = fw.Write([]byte(data))
+		}
+		_ = mw.Close()
+		contentType = mw.FormDataContentType()
+	} else {
+		_ = json.NewEncoder(&body).Encode(map[string]any{"client_request_id": in.key, "content": in.content, "send": in.send})
+		contentType = "application/json"
+	}
+	agentID := in.agentID
+	if agentID == "" {
+		agentID = "agent-st"
+	}
+	role := in.role
+	if role == "" {
+		role = "MANAGER"
+	}
+	r := httptest.NewRequest("POST", "/api/v1/agents/"+agentID+"/chats/start", &body)
+	r.Header.Set("Content-Type", contentType)
+	r.SetPathValue("agentId", agentID)
+	if in.userID != "-" {
+		user := in.userID
+		if user == "" {
+			user = "test-user-id"
+		}
+		r = withWorkspaceUser(r, user, wsID, role)
+	}
+	rr := httptest.NewRecorder()
+	h.Start(rr, r)
+	out := map[string]any{}
+	_ = json.Unmarshal(rr.Body.Bytes(), &out)
+	return rr, out
+}
+
+func chatStartCount(t *testing.T, h *ChatStartHandler, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := h.db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("count %q: %v", query, err)
+	}
+	return n
+}
+
+// Same key twice: one chat, one message, the second answer names both.
+func TestChatStart_SameKeyTwiceIsOneChatOneMessage(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	req := chatStartReq{key: "key-double-click", content: "Find overdue loans", send: true}
+
+	first, a := doChatStart(t, h, wsID, req)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first status = %d, want 201; body=%s", first.Code, first.Body.String())
+	}
+	second, b := doChatStart(t, h, wsID, req)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second status = %d, want 200; body=%s", second.Code, second.Body.String())
+	}
+	if a["chat_id"] == "" || a["chat_id"] != b["chat_id"] || a["message_id"] == "" || a["message_id"] != b["message_id"] {
+		t.Fatalf("answers differ: %v vs %v", a, b)
+	}
+	if b["replayed"] != true || b["state"] != "sent" {
+		t.Fatalf("second answer = %v, want replayed sent", b)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message sent %d times, want 1", got)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chats WHERE agent_id = 'agent-st'`); n != 1 {
+		t.Fatalf("chats = %d, want 1", n)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM conversation_messages WHERE session_id = ?`, a["chat_id"]); n != 1 {
+		t.Fatalf("messages = %d, want 1", n)
+	}
+	var origin string
+	_ = h.db.QueryRow(`SELECT origin FROM chats WHERE id = ?`, a["chat_id"]).Scan(&origin)
+	if origin != "UI" {
+		t.Fatalf("origin = %q, want UI", origin)
+	}
+}
+
+// A double click lands two requests at once: still one chat, one message.
+func TestChatStart_ConcurrentSameKey(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	req := chatStartReq{key: "key-concurrent", content: "Hello", send: true}
+	var wg sync.WaitGroup
+	ids := make([]any, 4)
+	for i := range ids {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, out := doChatStart(t, h, wsID, req)
+			ids[i] = out["message_id"]
+		}(i)
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id == nil || id != ids[0] {
+			t.Fatalf("message ids differ: %v", ids)
+		}
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message sent %d times, want 1", got)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chats WHERE agent_id = 'agent-st'`); n != 1 {
+		t.Fatalf("chats = %d, want 1", n)
+	}
+}
+
+// The upload fails after the chat exists: the answer names the chat, the retry
+// with the same key finishes it, and nothing is duplicated.
+func TestChatStart_FailureBetweenCreateAndAttachmentResumes(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	h, fake, _, wsID, _ := newChatStartFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"failed to save file"}`))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+	})
+	prepare := chatStartReq{key: "key-attach-retry", files: map[string]string{"Loan book.xlsx": "PK\x03\x04"}}
+
+	rr, out := doChatStart(t, h, wsID, prepare)
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("failed upload status = %d; body=%s", rr.Code, rr.Body.String())
+	}
+	chatID, _ := out["chat_id"].(string)
+	if chatID == "" {
+		t.Fatalf("failure must name the chat: %s", rr.Body.String())
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM attachments WHERE chat_id = ?`, chatID); n != 0 {
+		t.Fatalf("failed upload left %d attachment rows", n)
+	}
+
+	fail.Store(false)
+	for i := 0; i < 2; i++ { // the retry, and a repeat of it
+		rr, out = doChatStart(t, h, wsID, prepare)
+		if rr.Code != http.StatusOK || out["chat_id"] != chatID {
+			t.Fatalf("retry %d: status=%d chat=%v want %s; body=%s", i, rr.Code, out["chat_id"], chatID, rr.Body.String())
+		}
+		atts, _ := out["attachments"].([]any)
+		if len(atts) != 1 {
+			t.Fatalf("retry %d: attachments = %v", i, out["attachments"])
+		}
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM attachments WHERE chat_id = ? AND state = 'stored'`, chatID); n != 1 {
+		t.Fatalf("stored attachments = %d, want 1", n)
+	}
+
+	rr, out = doChatStart(t, h, wsID, chatStartReq{key: "key-attach-retry", content: "Read the loan book", send: true})
+	if rr.Code != http.StatusOK || out["chat_id"] != chatID || out["state"] != "sent" {
+		t.Fatalf("send: status=%d out=%v", rr.Code, out)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chats WHERE agent_id = 'agent-st'`); n != 1 {
+		t.Fatalf("chats = %d, want 1", n)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message sent %d times, want 1", got)
+	}
+}
+
+// The message was saved but the answer was lost (timeout): the retry finds the
+// saved message and does not send again.
+func TestChatStart_LostAnswerIsNotSentTwice(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.saveErr = context.DeadlineExceeded
+	req := chatStartReq{key: "key-lost-answer", content: "Hi", send: true}
+
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || out["state"] != "sending" {
+		t.Fatalf("first: status=%d out=%v", rr.Code, out)
+	}
+	fake.saveErr = nil
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || again["state"] != "sent" || again["chat_id"] != out["chat_id"] || again["message_id"] == "" {
+		t.Fatalf("retry: status=%d out=%v", rr.Code, again)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message sent %d times, want 1", got)
+	}
+}
+
+// A refusal that saved nothing keeps the chat and lets the retry send.
+func TestChatStart_BusyThenRetrySends(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.err = ws.ErrAgentBusy
+	req := chatStartReq{key: "key-busy-retry", content: "Hi", send: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusConflict || out["code"] != "agent_busy" || out["chat_id"] == "" {
+		t.Fatalf("busy: status=%d out=%v", rr.Code, out)
+	}
+	fake.err = nil
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || again["chat_id"] != out["chat_id"] || again["state"] != "sent" {
+		t.Fatalf("retry: status=%d out=%v", rr.Code, again)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM conversation_messages WHERE session_id = ?`, out["chat_id"]); n != 1 {
+		t.Fatalf("messages = %d, want 1", n)
+	}
+}
+
+func TestChatStart_Auth(t *testing.T) {
+	t.Run("unauthenticated", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "key-anon-0001", content: "x", send: true, userID: "-"})
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rr.Code)
+		}
+	})
+	t.Run("restricted member keeps the standard flow", func(t *testing.T) {
+		h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+		if _, err := h.db.Exec(`INSERT INTO users (id, email, full_name) VALUES ('guest', 'g@example.com', 'G')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.db.Exec(`INSERT INTO workspace_members (id, workspace_id, user_id, role, access_mode) VALUES ('m-guest', ?, 'guest', 'MEMBER', 'restricted')`, wsID); err != nil {
+			t.Fatal(err)
+		}
+		rr, out := doChatStart(t, h, wsID, chatStartReq{key: "key-restricted", content: "x", send: true, userID: "guest", role: "MEMBER"})
+		if rr.Code != http.StatusForbidden || out["code"] != "restricted_member" {
+			t.Fatalf("status=%d out=%v", rr.Code, out)
+		}
+		if fake.calls.Load() != 0 || chatStartCount(t, h, `SELECT COUNT(*) FROM chats`) != 0 {
+			t.Fatal("a refused request created or sent something")
+		}
+	})
+	t.Run("not a workspace member", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		if _, err := h.db.Exec(`INSERT INTO users (id, email, full_name) VALUES ('stranger', 's@example.com', 'S')`); err != nil {
+			t.Fatal(err)
+		}
+		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "key-stranger", content: "x", send: true, userID: "stranger"})
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rr.Code)
+		}
+	})
+	t.Run("files need the create role", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "key-viewer-files", role: "VIEWER", files: map[string]string{"a.txt": "a"}})
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rr.Code)
+		}
+	})
+	t.Run("unknown agent", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "key-unknown-agent", content: "x", send: true, agentID: "nope"})
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rr.Code)
+		}
+	})
+	t.Run("a key reused for another agent is a conflict", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		if rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "key-two-agents", content: "x", send: true}); rr.Code != http.StatusCreated {
+			t.Fatalf("first status = %d", rr.Code)
+		}
+		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "key-two-agents", content: "x", send: true, agentID: "agent-other"})
+		if rr.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409", rr.Code)
+		}
+	})
+	t.Run("another person's key is not shared", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		if _, err := h.db.Exec(`INSERT INTO users (id, email, full_name) VALUES ('u2', 'u2@example.com', 'U2')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.db.Exec(`INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m2', ?, 'u2', 'MEMBER')`, wsID); err != nil {
+			t.Fatal(err)
+		}
+		_, a := doChatStart(t, h, wsID, chatStartReq{key: "key-shared-0001", content: "x", send: true})
+		_, b := doChatStart(t, h, wsID, chatStartReq{key: "key-shared-0001", content: "x", send: true, userID: "u2", role: "MEMBER"})
+		if a["chat_id"] == nil || b["chat_id"] == nil || a["chat_id"] == b["chat_id"] {
+			t.Fatalf("two people with one key must get two chats: %v %v", a, b)
+		}
+	})
+	t.Run("invalid key", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "short", content: "x", send: true})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rr.Code)
+		}
+	})
+}
+
+// A slow first send (cold start) holds only its own key: requests with other
+// keys, which could have shared a lock stripe before, finish meanwhile; the
+// slow one's duplicate waits and then replays its outcome.
+func TestChatStart_SlowSendDoesNotBlockOtherKeys(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.hold, fake.holdContent = make(chan struct{}), "slow"
+	slow := make(chan map[string]any, 2)
+	go func() {
+		_, out := doChatStart(t, h, wsID, chatStartReq{key: "key-slow-0001", content: "slow", send: true})
+		slow <- out
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.inflightMu.Lock()
+		n := len(h.inflight)
+		h.inflightMu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slow request never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	go func() {
+		_, out := doChatStart(t, h, wsID, chatStartReq{key: "key-slow-0001", content: "slow", send: true})
+		slow <- out
+	}()
+	for i := 0; i < 8; i++ {
+		done := make(chan struct{})
+		go func(i int) {
+			defer close(done)
+			rr, out := doChatStart(t, h, wsID, chatStartReq{key: "key-fast-000" + string(rune('0'+i)), content: "fast", send: true})
+			if rr.Code != http.StatusCreated || out["state"] != "sent" {
+				t.Errorf("fast request %d: %d %v", i, rr.Code, out)
+			}
+		}(i)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("request %d with another key waited for the slow send", i)
+		}
+	}
+	close(fake.hold)
+	a, b := <-slow, <-slow
+	if a["message_id"] == nil || a["message_id"] != b["message_id"] {
+		t.Fatalf("slow request and its duplicate answered %v and %v", a, b)
+	}
+	if got := chatStartCount(t, h, `SELECT COUNT(*) FROM conversation_messages WHERE content = 'slow'`); got != 1 {
+		t.Fatalf("slow message saved %d times, want 1", got)
+	}
+}
+
+// The first message is bound to the session that sent it, as on the socket:
+// its run and a credential wait end when that session is revoked.
+func TestChatStart_SendIsBoundToTheSession(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	source := auth.OriginalCredential{UserID: "test-user-id", Kind: "cli_token", ID: "tok-1", Binding: "sha256:" + strings.Repeat("a", 64), UserAuthorityRevision: "1"}
+	var body bytes.Buffer
+	_ = json.NewEncoder(&body).Encode(map[string]any{"client_request_id": "key-bound", "content": "Find overdue loans", "send": true})
+	r := httptest.NewRequest("POST", "/api/v1/agents/agent-st/chats/start", &body)
+	r.Header.Set("Content-Type", "application/json")
+	r.SetPathValue("agentId", "agent-st")
+	r = withWorkspaceUser(r, "test-user-id", wsID, "MANAGER")
+	r = r.WithContext(auth.WithOriginalCredential(r.Context(), source))
+	rr := httptest.NewRecorder()
+	h.Start(rr, r)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := fake.lastOpt.Load(); got == nil || got.OriginalCredential != source {
+		t.Fatalf("send carried %+v, want the session credential %+v", got, source)
+	}
+}

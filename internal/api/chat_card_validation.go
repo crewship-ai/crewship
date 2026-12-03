@@ -109,7 +109,8 @@ func validateDecisionCard(d chatentities.DecisionCard) error {
 		!slices.Contains([]string{"information", "workflow", "whole_run_approval"}, d.DecisionType) ||
 		(d.Source.Type == "run_approval") != (d.DecisionType == "whole_run_approval") ||
 		!slices.Contains([]string{"pending", "answered", "approved", "rejected", "expired", "cancelled"}, d.Status) ||
-		d.Fields == nil || len(d.Fields) > 20 || d.ExpiresAt != nil && !cardTime(*d.ExpiresAt) {
+		d.Fields == nil || len(d.Fields) > 20 || d.ExpiresAt != nil && !cardTime(*d.ExpiresAt) ||
+		!cardText(d.ActionSummary, 0, 240) || !cardText(d.Audience, 0, 240) || !cardText(d.ActionPreview, 0, maxActionPreview) {
 		return errInvalidCard
 	}
 	approval := d.DecisionType == "whole_run_approval"
@@ -149,13 +150,20 @@ func validateDecisionCard(d chatentities.DecisionCard) error {
 				return errInvalidCard
 			}
 			seen := map[string]bool{}
+			recommended := 0
 			for _, option := range f.Options {
-				if seen[option.Value] || !cardText(option.Value, 1, 200) || !cardText(option.Label, 1, 240) {
+				if seen[option.Value] || !cardText(option.Value, 1, 200) || !cardText(option.Label, 1, 240) || !cardText(option.Description, 0, 240) {
 					return errInvalidCard
+				}
+				if option.Recommended {
+					recommended++
 				}
 				seen[option.Value] = true
 			}
-		} else if len(f.Options) != 0 {
+			if recommended > 1 {
+				return errInvalidCard
+			}
+		} else if len(f.Options) != 0 || f.AllowOther {
 			return errInvalidCard
 		}
 		fields[f.ID] = f
@@ -198,7 +206,7 @@ func validateDecisionCard(d chatentities.DecisionCard) error {
 			if !ok || !cardText(s, 0, 10000) || f.Required && d.Status != "rejected" && s == "" || f.Type == "datetime" && !cardTime(s) {
 				return errInvalidCard
 			}
-			if f.Type == "choice" && !slices.ContainsFunc(f.Options, func(o chatentities.DecisionOption) bool { return o.Value == s }) {
+			if f.Type == "choice" && !f.AllowOther && !slices.ContainsFunc(f.Options, func(o chatentities.DecisionOption) bool { return o.Value == s }) {
 				return errInvalidCard
 			}
 		}

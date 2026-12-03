@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/stagedupload"
 	"log/slog"
 	"net/url"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/buildinfo"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/chatnotify"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/crashreport"
@@ -553,6 +555,28 @@ var startCmd = &cobra.Command{
 		// the unified inbox for chat users who aren't watching the
 		// session live (WS presence check). Needs the DB + hub, so it's
 		// wired here rather than at Bridge construction.
+		// Chat v5: the per-chat message queue (B4), messages waiting for a
+		// model credential (B9) and native turn attachments (B8). A restart
+		// pauses every queued message, so no queued message runs on its own
+		// after boot. A credential wait is different: one caught "starting"
+		// goes back to waiting, and the sweeper sends it once the credential
+		// is there (its run ends the wait, so a finished one never returns).
+		if deps.DB != nil {
+			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
+			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB))
+			if deps.Storage != nil && deps.Container != nil {
+				bridge.SetStagedUploadDeliverer(&stagedupload.Deliverer{Storage: deps.Storage, Container: deps.Container, Logger: logger})
+			}
+			if err := bridge.RecoverQueueAfterRestart(ctx); err != nil {
+				logger.Warn("chat queue recovery after restart failed", "error", err)
+			}
+			bridge.StartCredentialWaitSweeper(ctx)
+			if apiRouter := srv.APIRouter(); apiRouter != nil {
+				apiRouter.SetCredentialWaitPoker(bridge.PokeCredentialWaits)
+				apiRouter.SetAskFollowup(bridge)
+			}
+		}
+
 		if deps.DB != nil {
 			bridge.SetReplyNotifier(chatnotify.New(deps.DB, srv.WSHub(), logger))
 		}

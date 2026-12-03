@@ -578,6 +578,12 @@ gains a SOURCE column; --output json gains a "source" object per row.
   crewship chat list casey --search rollback
   crewship chat list casey --routine pipe_abc123 --with-source
   crewship chat list casey --counts          # + per-kind totals (sidebar tabs)
+  crewship chat list casey --states          # + STATE: what each chat waits on
+
+--states adds the live state the web chat list shows under each title: a
+STATE column (running, needs approval, needs answer, held: no credential,
+held: budget reached, interrupted) and, in --output json, the fields
+running, pending_ask, pending_approval, held and interrupted_at.
 
 --counts asks for the per-kind totals the sidebar's tabs show. They describe
 every chat of the agent you may see, not just this page, and print under the
@@ -606,6 +612,13 @@ table; --output json wraps the page as {"chats": [...], "kind_counts": {...}}.`,
 			UnreadCount    int             `json:"unread_count" yaml:"unread_count"`
 			Kind           string          `json:"kind" yaml:"kind"`
 			Source         *chatListSource `json:"source,omitempty" yaml:"source,omitempty"`
+			// --states only (chat v5 list): absent means the server did not
+			// say, never "no", so they stay pointers and omitempty.
+			PendingAsk      *bool   `json:"pending_ask,omitempty" yaml:"pending_ask,omitempty"`
+			PendingApproval *bool   `json:"pending_approval,omitempty" yaml:"pending_approval,omitempty"`
+			Running         *bool   `json:"running,omitempty" yaml:"running,omitempty"`
+			InterruptedAt   *string `json:"interrupted_at,omitempty" yaml:"interrupted_at,omitempty"`
+			Held            *string `json:"held,omitempty" yaml:"held,omitempty"`
 		}
 		path := "/api/v1/agents/" + agentID + "/chats"
 		// Sent only when asked. An empty `kind` and an absent one mean the
@@ -636,6 +649,11 @@ table; --output json wraps the page as {"chats": [...], "kind_counts": {...}}.`,
 		withCounts, _ := cmd.Flags().GetBool("counts")
 		if withCounts {
 			q.Set("counts", "1")
+		}
+		// Same literal-"1" rule again.
+		withStates, _ := cmd.Flags().GetBool("states")
+		if withStates {
+			q.Set("states", "1")
 		}
 		limit, _ := cmd.Flags().GetInt("limit")
 		offset, _ := cmd.Flags().GetInt("offset")
@@ -668,6 +686,9 @@ table; --output json wraps the page as {"chats": [...], "kind_counts": {...}}.`,
 		// server computes it only on request), because "150 routine chats"
 		// becomes navigable the moment the column says WHICH routine.
 		headers := []string{"ID", "TITLE", "KIND", "SOURCE", "STATUS", "MSGS", "UNREAD", "LAST ACTIVITY"}
+		if withStates {
+			headers = append(headers, "STATE")
+		}
 		var rows [][]string
 		for _, c := range chats {
 			title := "-"
@@ -704,11 +725,15 @@ table; --output json wraps the page as {"chats": [...], "kind_counts": {...}}.`,
 			if c.UnreadCount > 0 {
 				unread = fmt.Sprintf("%d", c.UnreadCount)
 			}
-			rows = append(rows, []string{
+			row := []string{
 				c.ID, title, kind, source, c.Status,
 				fmt.Sprintf("%d", c.MessageCount),
 				unread, activity,
-			})
+			}
+			if withStates {
+				row = append(row, chatLiveStateLabel(c.PendingApproval, c.PendingAsk, c.Running, c.InterruptedAt, c.Held))
+			}
+			rows = append(rows, row)
 		}
 		if withCounts && !f.RoutesToHuman() {
 			// The totals live in a response header, so a machine format would
@@ -1257,6 +1282,8 @@ func init() {
 		"Case-insensitive search over chat titles (server-side)")
 	chatListCmd.Flags().String("chat", "", "Only the chat with this id (server-side filter)")
 	chatListCmd.Flags().String("routine", "", "Only chats minted by this routine (pipeline) id (server-side filter)")
+	chatListCmd.Flags().Bool("states", false,
+		"Also report each chat's live state: running, waiting for an answer or approval, held, or interrupted")
 	chatListCmd.Flags().Bool("counts", false,
 		"Also report how many chats the agent has of each kind (direct, routine, issue, agent) — the chat sidebar's tab totals")
 	chatListCmd.Flags().Bool("with-source", false,

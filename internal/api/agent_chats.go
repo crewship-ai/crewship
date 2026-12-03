@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,7 +91,7 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Search runs before pagination, including matches beyond the loaded sidebar.
-	audienceWhere := " AND (" + chataudience.VisibleSQL + ")"
+	audienceWhere := " AND (" + chataudience.VisibleSQL + ") AND " + chatStartVisibleSQL
 	args := append([]any{agentID, workspaceID}, chataudience.Args(userID)...)
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
 		kindWhere += " AND instr(crewship_casefold(c.title), crewship_casefold(?)) > 0"
@@ -203,6 +204,39 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range result {
 			result[i].UnreadCount = unread[result[i].ID]
+		}
+	}
+
+	// The v5 list's subtitles (L3): one batched statement over the page.
+	if r.URL.Query().Get("states") == "1" && len(result) > 0 {
+		ids := make([]string, len(result))
+		for i := range result {
+			ids[i] = result[i].ID
+		}
+		states, err := h.chatLiveStates(r.Context(), workspaceID, userID, RoleFromContext(r.Context()), ids)
+		if err != nil {
+			replyInternalError(w, h.logger, "read chat live states", err)
+			return
+		}
+		if err := h.holdChatStates(r, workspaceID, agentID, ids, states); err != nil {
+			replyInternalError(w, h.logger, "read held chat runs", err)
+			return
+		}
+		for i := range result {
+			st := states[result[i].ID]
+			if st == nil {
+				st = &chatLiveState{}
+			}
+			ask, approval, running := st.PendingAsk, st.PendingApproval, st.Running
+			result[i].PendingAsk, result[i].PendingApproval, result[i].Running = &ask, &approval, &running
+			if st.InterruptedAt != "" {
+				at := st.InterruptedAt
+				result[i].InterruptedAt = &at
+			}
+			if st.Held != "" {
+				held := st.Held
+				result[i].Held = &held
+			}
 		}
 	}
 
@@ -649,25 +683,31 @@ func (h *AgentHandler) DeleteChat(w http.ResponseWriter, r *http.Request) {
 // object, since the interface has no recursive RemoveAll) instead of the
 // filesystem directly. Tracked for the storage-backend generalization.
 func (h *AgentHandler) cleanupChatAttachments(crewID, slug sql.NullString, chatID string) {
-	if h.storagePath == "" || !crewID.Valid || !slug.Valid {
+	removeChatAttachmentDir(h.storagePath, h.logger, crewID, slug, chatID)
+}
+
+// removeChatAttachmentDir is cleanupChatAttachments for callers without a
+// handler (the first-send retention pass). Same rules, same best effort.
+func removeChatAttachmentDir(storagePath string, logger *slog.Logger, crewID, slug sql.NullString, chatID string) {
+	if storagePath == "" || !crewID.Valid || !slug.Valid {
 		return // unwired storage, or an agent with no crew — no attachments possible
 	}
 	if !safeIDPattern.MatchString(crewID.String) ||
 		!safeIDPattern.MatchString(slug.String) ||
 		!safeIDPattern.MatchString(chatID) {
-		h.logger.Warn("skip chat attachment cleanup: unsafe id segment",
+		logger.Warn("skip chat attachment cleanup: unsafe id segment",
 			"crew_id", crewID.String, "slug", slug.String, "chat_id", chatID)
 		return
 	}
-	dir := filepath.Join(h.storagePath, crewID.String, slug.String, "attachments", chatID)
+	dir := filepath.Join(storagePath, crewID.String, slug.String, "attachments", chatID)
 	// The agent can write everything below the crew directory (its /output
 	// mount) and can replace a directory in it with a link. Remove through a
 	// root on the crew directory so no link can carry the removal elsewhere;
 	// a link as the last element is removed as a link.
-	root, err := os.OpenRoot(filepath.Join(h.storagePath, crewID.String))
+	root, err := os.OpenRoot(filepath.Join(storagePath, crewID.String))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			h.logger.Warn("chat attachment cleanup failed", "dir", dir, "error", err)
+			logger.Warn("chat attachment cleanup failed", "dir", dir, "error", err)
 		}
 		return
 	}
@@ -676,7 +716,7 @@ func (h *AgentHandler) cleanupChatAttachments(crewID, slug sql.NullString, chatI
 		// RemoveAll returns nil when the dir never existed, so this is a
 		// genuine unlink failure (perms, I/O) — worth a breadcrumb, not a
 		// failed request.
-		h.logger.Warn("chat attachment cleanup failed", "dir", dir, "error", err)
+		logger.Warn("chat attachment cleanup failed", "dir", dir, "error", err)
 	}
 }
 

@@ -39,6 +39,8 @@ export type SkillEditorTarget =
   | { kind: "new"; method?: "describe" | "write" }
   | { kind: "edit"; skill: SkillDetail; panel?: "icon" }
   | { kind: "duplicate"; skill: SkillDetail }
+  /** A draft from elsewhere (a chat's skill proposal, "Edit first"): a new skill, written out. */
+  | { kind: "prefill"; name: string; description: string; body: string }
 
 type Method = "describe" | "write"
 
@@ -66,6 +68,9 @@ interface Draft {
 function draftFor(target: SkillEditorTarget): Draft {
   if (target.kind === "new") {
     return { method: target.method ?? "describe", name: "", icon: null, category: "CUSTOM", prompt: "", description: "", body: SKILL_BODY_TEMPLATE, credentials: "" }
+  }
+  if (target.kind === "prefill") {
+    return { method: "write", name: target.name, icon: null, category: "CUSTOM", prompt: "", description: target.description, body: target.body || SKILL_BODY_TEMPLATE, credentials: "" }
   }
   const s = target.skill
   return {
@@ -131,7 +136,7 @@ export function SkillEditor({
     category: draft.category,
     icon: draft.icon,
     credential_requirements: creds.list,
-    ...(target && target.kind !== "new"
+    ...(target && (target.kind === "edit" || target.kind === "duplicate")
       ? {
           version: target.kind === "edit" ? target.skill.version : null,
           author: target.skill.author,

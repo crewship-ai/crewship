@@ -4,6 +4,7 @@ package orchestrator
 // All public function signatures are unchanged; this is a pure file move.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -553,6 +554,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.admitManagedLaunch(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
+	defer o.trackStopAdapter(req.RunID, req.CLIAdapter)()
 	runState := RunState{
 		ManagedLaunch:  req.managedLaunch,
 		WorkspaceID:    req.WorkspaceID,
@@ -628,6 +630,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	}
 
+	o.loadClaudeAttachmentBlocks(ctx, &req)
 	cmd := BuildCLICommand(req)
 
 	// Post-run secret cleanup (secret lifecycle hardening): every run rewrites
@@ -1256,7 +1259,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			slotTransferredToHold = true
 			return fmt.Errorf("%w: cancellation did not confirm exact execution stop: %v", ErrDetachedStillRunning, stopErr)
 		}
-		if stoppedExit == 143 || stoppedExit == 137 {
+		if isStopExit(stoppedExit, o.stopInterrupted(req.RunID)) {
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
 			}
@@ -1559,12 +1562,15 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	convTokenBudget := remaining * tokenutil.ConversationBudgetPct / 100
 	memTokenBudget := remaining * tokenutil.MemoryBudgetPct / 100
 
+	var contextReport *ContextReport
 	if o.convStore != nil && req.ChatID != "" && !req.SkipConvHistory {
 		history, compaction := o.buildConversationContextWithStats(ctx, req.ChatID, convTokenBudget)
 		o.emitCompactionEvent(ctx, *req, compaction)
 		if history != "" {
 			volatile.WriteString(history)
 		}
+		report := newContextReport(compaction, convTokenBudget)
+		contextReport = &report
 	}
 
 	// Validate slug BEFORE using it in path construction (memory context, output dirs)
@@ -1693,6 +1699,14 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	// reads it as background rather than as the operator's instruction. Keeping
 	// it out of SystemPrompt is the whole point — see the volatile declaration.
 	req.UserMessage = prependSessionContext(volatile.String(), req.UserMessage)
+
+	if contextReport != nil && req.OnContextReport != nil {
+		contextReport.PromptTokens = tokenutil.EstimateTokens(req.SystemPrompt) + tokenutil.EstimateTokens(req.UserMessage)
+		contextReport.Model = req.LLMModel
+		contextReport.WindowTokens = modelContextWindow(req.LLMModel)
+		contextReport.SummaryPersistable = !req.strictContentPrivacy
+		req.OnContextReport(*contextReport)
+	}
 
 	o.loggerForRun(*req).Info("system prompt assembled",
 		"agent", req.AgentSlug,
@@ -2359,7 +2373,7 @@ func (o *Orchestrator) buildExecCommand(ctx context.Context, req AgentRunRequest
 		}
 		cfg := provider.ExecConfig{ContainerID: req.ContainerID, Cmd: directRunCommand(req.RunID, cmd), Env: env, WorkingDir: workDir, User: "1001:1001"}
 		if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
-			cfg.Stdin = strings.NewReader(req.UserMessage)
+			cfg.Stdin = bytes.NewReader(promptStdin(req))
 		} else if tooLarge, _ := firstOversizedArg(cmd); tooLarge {
 			return provider.ExecConfig{}, ErrPrivateRunUnqualified
 		}
@@ -2371,7 +2385,7 @@ func (o *Orchestrator) buildExecCommand(ctx context.Context, req AgentRunRequest
 		}
 		cfg := provider.ExecConfig{ContainerID: req.ContainerID, Cmd: cmd, Env: env, WorkingDir: workDir, User: "1001:1001"}
 		if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
-			cfg.Stdin = strings.NewReader(req.UserMessage)
+			cfg.Stdin = bytes.NewReader(promptStdin(req))
 		} else if tooLarge, _ := firstOversizedArg(cmd); tooLarge {
 			return provider.ExecConfig{}, fmt.Errorf("agent argument exceeds execve limit")
 		}
@@ -2406,7 +2420,7 @@ func (o *Orchestrator) buildExecCommand(ctx context.Context, req AgentRunRequest
 	var execStdin io.Reader
 	if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
 		execCmd = directRunCommand(req.RunID, cmd)
-		execStdin = strings.NewReader(req.UserMessage)
+		execStdin = bytes.NewReader(promptStdin(req))
 		o.loggerForRun(req).Info("delivering oversized agent prompt via stdin (tmux bypassed)",
 			"agent_id", req.AgentID, "prompt_bytes", len(req.UserMessage))
 	} else {

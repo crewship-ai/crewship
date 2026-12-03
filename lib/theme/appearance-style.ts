@@ -63,11 +63,29 @@ export const HARBOR: StyleInfo = {
   id: "harbor",
   name: "Harbor",
   category: "Crewship",
-  blurb: "The default: neutral grey, white cards, a blue accent.",
+  blurb: "Neutral grey, white cards, a blue accent.",
   schemes: ["light", "dark"],
   accent: "blue",
   swatch: ["#F3F4F6", "#FFFFFF", "#1E7BFE", "#0F1013"],
 }
+
+export const QUARTZ: StyleInfo = {
+  id: "quartz",
+  name: "Quartz",
+  category: "Productivity",
+  blurb: "The default: near black and white, colour only on actions.",
+  schemes: ["light", "dark"],
+  accent: "azurite",
+  swatch: ["#FAFAFA", "#FFFFFF", "#2469E6", "#121214"],
+}
+
+/**
+ * The style for anyone who has not chosen one: new installs, new users and
+ * workspaces without a default look. It has both schemes, so it also stands in
+ * where a stored style is unknown or cannot show the current scheme. Stored
+ * choices are never rewritten.
+ */
+export const DEFAULT_STYLE: StyleInfo = QUARTZ
 
 const BUILT_IN: StyleInfo[] = [
   HARBOR,
@@ -89,7 +107,7 @@ const BUILT_IN: StyleInfo[] = [
   { id: "heather", name: "Heather", category: "Development", blurb: "A hint of violet on tight, square-cornered, data-dense surfaces.", schemes: ["light","dark"], accent: "amethyst", swatch: ["#FBFAFD","#FFFFFF","#6E49CB","#17161B"] },
   { id: "aubergine", name: "Aubergine", category: "Development", blurb: "Deep purple-tinged surfaces that keep errors easy to spot.", schemes: ["light","dark"], accent: "lavender", swatch: ["#FAF9FB","#FFFFFF","#6C5FC7","#19131E"] },
   { id: "lilac", name: "Lilac", category: "Productivity", blurb: "Calm project surfaces with a soft violet.", schemes: ["light","dark"], accent: "hyacinth", swatch: ["#F5F5F7","#FFFFFF","#6B53F7","#151519"] },
-  { id: "quartz", name: "Quartz", category: "Productivity", blurb: "Near black and white, colour only on actions.", schemes: ["light","dark"], accent: "azurite", swatch: ["#FAFAFA","#FFFFFF","#2469E6","#121214"] },
+  QUARTZ,
   { id: "parchment", name: "Parchment", category: "Productivity", blurb: "Warm white paper and ink, hairline borders, quiet.", schemes: ["light","dark"], accent: "cornflower", swatch: ["#F7F7F5","#FFFFFF","#1E72C5","#141414"] },
   { id: "coral", name: "Coral", category: "Productivity", blurb: "Warm white documents with a coral-orange accent.", schemes: ["light","dark"], accent: "vermilion", swatch: ["#F8F7F5","#FFFFFF","#C14921","#171616"] },
   { id: "iris", name: "Iris", category: "Productivity", blurb: "Soft lavender surfaces and a bright violet accent.", schemes: ["light","dark"], accent: "heliotrope", swatch: ["#EDE7FF","#FFFFFF","#7356ED","#181424"] },
@@ -194,18 +212,18 @@ export function setKnobValue(state: StyleState | null, name: string, value: stri
   const knobs = { ...(state?.knobs ?? {}) }
   if (value === KNOBS[name]?.default) delete knobs[name]
   else knobs[name] = value
-  return { v: 1, style: state?.style ?? HARBOR.id, knobs }
+  return { v: 1, style: state?.style ?? DEFAULT_STYLE.id, knobs }
 }
 
-/** Reset style: Harbor, every knob at its default. Written, not deleted, so
+/** Reset style: the default style, every knob at its default. Written, not deleted, so
  *  the reset reaches the account's other devices. */
 export function resetStyleState(): StyleState {
-  return { v: 1, style: HARBOR.id, knobs: {} }
+  return { v: 1, style: DEFAULT_STYLE.id, knobs: {} }
 }
 
 /**
  * Paint a style on an element: `data-style` and one attribute per knob that is
- * off its default. Harbor stands in where the style is unknown or has no
+ * off its default. The default style stands in where the style is unknown or has no
  * palette for the scheme (see renderedStyle); a knob value this build does not
  * know paints nothing. The stored state is never touched.
  */
@@ -255,7 +273,7 @@ export function writeStyleState(s: StyleState): void {
   }
 }
 
-/** Reset style: back to Harbor with default knobs. */
+/** Reset style: back to the default style (DEFAULT_STYLE) with default knobs. */
 export function clearStyleState(): void {
   try {
     localStorage.removeItem(STYLE_STORAGE_KEY)
@@ -269,7 +287,7 @@ function find(id: string, registry: StyleDef[]): StyleDef | undefined {
 }
 
 /**
- * The style actually painted. Harbor stands in for a style this build does not
+ * The style actually painted. The default style stands in for a style this build does not
  * know, and for a style shown in a scheme it has no palette for — the pair a
  * half-finished write on another device can leave behind. Nothing is written:
  * the stored value stays for the device that understands it, or until the
@@ -277,7 +295,7 @@ function find(id: string, registry: StyleDef[]): StyleDef | undefined {
  */
 export function renderedStyle(state: StyleState | null, scheme: Scheme, registry: StyleDef[] = STYLES): string {
   const def = state ? find(state.style, registry) : undefined
-  return def && def.schemes.includes(scheme) ? def.id : HARBOR.id
+  return def && def.schemes.includes(scheme) ? def.id : DEFAULT_STYLE.id
 }
 
 /** The theme choices a style can be shown in; System only when it has both. */
@@ -320,12 +338,12 @@ export function randomStyle(registry: StyleDef[], rng: () => number, knobs: Reco
 
 /**
  * Pre-paint part of APPEARANCE_BOOT_SCRIPT (it defines `d` and `s`). Writes
- * only a known style id and known knob values; anything else paints Harbor
+ * only a known style id and known knob values; anything else paints the default style
  * and the defaults.
  */
 const KNOB_TABLE = Object.fromEntries(Object.entries(KNOBS).map(([name, k]) => [name, k.options.map((o) => o.value).filter((v) => v !== k.default)]))
-export const STYLE_BOOT_SNIPPET = `try{var sv=${JSON.stringify(HARBOR.id)},sr=s.getItem(${JSON.stringify(
+export const STYLE_BOOT_SNIPPET = `try{var sv=${JSON.stringify(DEFAULT_STYLE.id)},sr=s.getItem(${JSON.stringify(
   STYLE_STORAGE_KEY,
 )}),kt=${JSON.stringify(KNOB_TABLE)};if(sr){var so=JSON.parse(sr);if(so&&${JSON.stringify(STYLES.map((x) => x.id))}.indexOf(so.style)>-1)sv=so.style;if(so&&so.knobs)for(var kn in kt)if(kt[kn].indexOf(so.knobs[kn])>-1)d.setAttribute("data-knob-"+kn,so.knobs[kn])}d.setAttribute("data-style",sv)}catch(e){d.setAttribute("data-style",${JSON.stringify(
-  HARBOR.id,
+  DEFAULT_STYLE.id,
 )})}`

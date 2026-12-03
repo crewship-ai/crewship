@@ -160,6 +160,7 @@ var restrictedRoutes = map[string]restrictedRule{
 	"POST /api/v1/agents/{agentId}/restricted-cli-chats": restrictedPass,
 	"GET /api/v1/chats/{chatId}/execution-profile":       restrictedPass,
 	"POST /api/v1/chats/{chatId}/restricted-run":         restrictedPass,
+	"POST /api/v1/chats/{chatId}/restricted-run/stop":    restrictedPass,
 	"POST /api/v1/chats/{chatId}/restricted-cli-run":     restrictedPass,
 	"GET /api/v1/chats/{chatId}/restricted-attempts":     restrictedPass,
 

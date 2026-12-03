@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/stagedupload"
 	"io"
 	"io/fs"
 	"net/http"
@@ -191,6 +192,13 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reader, err := s.storage.Read(r.Context(), storageKey)
+	if err != nil {
+		if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
+			if staged, serr := s.storage.Read(r.Context(), stagedKey); serr == nil {
+				reader, err = staged, nil
+			}
+		}
+	}
 	if err == nil {
 		defer reader.Close()
 		setDownloadHeaders()
@@ -481,6 +489,20 @@ func (s *Server) saveViaContainer(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	if cerr := s.writeCrewFileViaContainer(ctx, crewID, containerPath, fence, body); cerr != nil {
+		// Chat v5 V15/B8: a chat attachment on a crew whose container is not
+		// running (the first message of a fresh chat) waits in server storage
+		// and is written to this same path when the next chat run starts.
+		if errors.Is(cerr, errCrewContainerUnavailable) && fence == containerOutputRoot {
+			if stagedKey, ok := stagedupload.Key(crewID, crewID+"/"+strings.TrimPrefix(containerPath, containerOutputRoot+"/")); ok {
+				serr := s.storage.Write(ctx, stagedKey, bytes.NewReader(body))
+				if serr == nil {
+					s.logger.Info("chat attachment staged until the crew container runs", "path", sanitizeLogPath(filePath))
+					writeJSON(w, http.StatusOK, map[string]string{"status": "staged", "path": filePath})
+					return
+				}
+				s.logger.Error("staging chat attachment failed", "path", sanitizeLogPath(filePath), "error", serr)
+			}
+		}
 		s.logger.Error("file save via container failed", "path", sanitizeLogPath(filePath), "error", cerr)
 		status, msg := containerSaveErrorResponse(cerr, fence)
 		writeJSON(w, status, map[string]string{"error": msg})
@@ -578,6 +600,11 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
+		if serr := s.storage.Delete(r.Context(), stagedKey); serr != nil {
+			s.logger.Warn("remove staged upload failed", "path", sanitizeLogPath(filePath), "error", serr)
+		}
+	}
 	err := s.storage.Delete(r.Context(), storageKey)
 	if err == nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "path": filePath})
@@ -758,11 +785,7 @@ func (s *Server) writeCrewFileViaContainer(ctx context.Context, crewID, containe
 // crewFileWriteScript is the in-container half of the #922 replay: create the
 // destination dir, refuse anything whose realpath leaves $FENCE, then write
 // atomically. Shared by both trees; $FENCE is what tells them apart.
-const crewFileWriteScript = `set -eu; d=$(dirname "$DEST"); mkdir -p "$d"; ` +
-	`rp=$(realpath "$d"); case "$rp" in "$FENCE"|"$FENCE"/*) ;; ` +
-	`*) echo "refuse: destination escapes $FENCE" >&2; exit 3 ;; esac; ` +
-	`tmp=$(mktemp "$d/.crewship-save.XXXXXX"); cat > "$tmp"; ` +
-	`chmod 0664 "$tmp"; mv -f "$tmp" "$DEST"`
+const crewFileWriteScript = stagedupload.WriteScript
 
 // crewFileDeleteScript is the same fence in front of a removal.
 //

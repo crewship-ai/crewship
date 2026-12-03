@@ -56,6 +56,8 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/chats/{chatId}/entity-refs", authed(wsCtx(http.HandlerFunc(r.chatEntityRefs))))
 	// openapi: responses 200,401,403,404,503
 	r.mux.Handle("GET /api/v1/chats/{chatId}/document-access", r.chatDocumentAccessIngress(authed(wsCtx(http.HandlerFunc(r.chatDocumentAccess)))))
+	// Chat v5 P6: whether the Artifacts panel may say only the chat and the crew can open its items.
+	r.mux.Handle("GET /api/v1/chats/{chatId}/artifacts-audience", authed(wsCtx(http.HandlerFunc(NewChatArtifactsAudienceHandler(r.db, r.logger).Audience))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/run-preflight", authed(wsCtx(http.HandlerFunc(r.chatRunPreflight))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/decisions", authed(wsCtx(http.HandlerFunc(r.chatDecisionList))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/decisions/{sourceType}/{sourceId}", authed(wsCtx(http.HandlerFunc(r.chatDecisionGet))))
@@ -66,6 +68,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/run-profile", authed(wsCtx(http.HandlerFunc(r.restrictedRunProfile))))
 	r.authedMut("POST", "/api/v1/agents/{agentId}/restricted-cli-chats", roleSelf, r.createRestrictedCLIContext)
 	r.authedMut("POST", "/api/v1/chats/{chatId}/restricted-run", roleSelf, r.restrictedTextRun)
+	r.authedMut("POST", "/api/v1/chats/{chatId}/restricted-run/stop", roleSelf, r.restrictedRunStop)
 	r.mux.Handle("GET /api/v1/chats/{chatId}/restricted-attempts", authed(wsCtx(http.HandlerFunc(r.restrictedOutcomes))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/restricted-files", authed(wsCtx(http.HandlerFunc(r.restrictedFiles))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/restricted-context", authed(wsCtx(http.HandlerFunc(r.restrictedContext))))
@@ -843,7 +846,14 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 		socketPath = config.DefaultSocketPath()
 	}
 	proxy := NewProxyHandler(r.db, r.logger, socketPath)
+	proxy.restrictedRuns = &r.restrictedRuns
 	chatShares := NewChatSharesHandler(r.db, proxy, r.logger)
+	// The first send of a new agent chat: create the chat, store its files
+	// and send the message as one idempotent step (chat v5, B10). The send
+	// runs on the hub exactly like a socket send.
+	chatStart := NewChatStartHandler(r.db, r.logger, proxy, r.hub)
+	// openapi: responses 200,201,202,400,401,403,404,409,413,500,502,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/start", roleSelf, chatStart.Start)
 	// A share bearer only reaches the read-only transcript handler. This route
 	// intentionally bypasses session authentication and workspace selection;
 	// its own validator binds the token to exactly one live chat.
@@ -851,6 +861,19 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/shares", authed(wsCtx(http.HandlerFunc(chatShares.List))))
 	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/shares", roleSelf, chatShares.Create)
 	r.authedMut("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/shares/{shareId}", roleSelf, chatShares.Revoke)
+	// Chat v5: answer the last turn again or edit the person's last message
+	// (contract: components/features/chat/v5/BACKEND-API.md). The handlers
+	// apply the send-message audience themselves.
+	var rerunStarter ChatRerunStarter
+	if r.hub != nil {
+		rerunStarter = r.hub
+	}
+	chatRerun := NewChatRerunHandler(r.db, rerunStarter, r.logger)
+	// openapi: responses 202,400,401,403,404,409,422,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/answer-again", roleSelf, chatRerun.AnswerAgain)
+	// openapi: responses 202,400,401,403,404,409,422,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/edit-last", roleSelf, chatRerun.EditLast)
+	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary", authed(wsCtx(http.HandlerFunc(chatRerun.ContextSummary))))
 	r.mux.Handle("GET /api/v1/crewshipd", authed(wsCtx(http.HandlerFunc(proxy.CrewshipdHealth))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/debug", authed(wsCtx(http.HandlerFunc(proxy.AgentDebug))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/files", authed(wsCtx(http.HandlerFunc(proxy.AgentFiles))))
@@ -866,6 +889,9 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	// content-addressed sweep by design, so nothing else can collect them.
 	// openapi: responses 200,400,401,403,404,500
 	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/attachments", authed(wsCtx(http.HandlerFunc(proxy.ListAgentChatAttachments))))
+	// Chat v5 V15: one attachment's bytes for the saved message's preview.
+	// openapi: responses 200,400,401,403,404,500,502
+	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}", authed(wsCtx(http.HandlerFunc(proxy.DownloadAgentChatAttachment))))
 	// openapi: responses 204,400,401,403,404,500,502
 	r.authedMut("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}", roleCreate, proxy.DeleteAgentChatAttachment)
 	r.mux.Handle("GET /api/v1/crews/{crewId}/files", authed(wsCtx(http.HandlerFunc(proxy.CrewFiles))))

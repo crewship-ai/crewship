@@ -129,7 +129,7 @@ describe("AppearanceSection", () => {
 
   it("names the current accent in the hint, including an accent only a style carries", () => {
     render(<AppearanceSection />)
-    expect(screen.getByTestId("accent-name")).toHaveTextContent("Blue")
+    expect(screen.getByTestId("accent-name")).toHaveTextContent("Azurite")
     fireEvent.click(screen.getByRole("radio", { name: "Teal" }))
     expect(screen.getByTestId("accent-name")).toHaveTextContent("Teal")
     fireEvent.click(screen.getByRole("button", { name: "Change style" }))
@@ -209,7 +209,7 @@ describe("AppearanceSection autosave and Undo", () => {
 
   it("offers Undo after an accent change and puts the accent and the inherited mark back", () => {
     render(<AppearanceSection />)
-    const before = document.documentElement.dataset.accent ?? "blue"
+    const before = document.documentElement.dataset.accent ?? "azurite"
     fireEvent.click(screen.getByRole("radio", { name: "Teal" }))
     expect(document.documentElement.dataset.accent).toBe("teal")
     expect(readExplicit().has("accent")).toBe(true)
@@ -239,7 +239,7 @@ describe("AppearanceSection autosave and Undo", () => {
 
   it("Undo of a style pick restores the style, its accent and its marks", () => {
     render(<AppearanceSection />)
-    const before = document.documentElement.dataset.accent ?? "blue"
+    const before = document.documentElement.dataset.accent ?? "azurite"
     fireEvent.click(screen.getByRole("button", { name: "Change style" }))
     fireEvent.click(screen.getByRole("radio", { name: /^Plum$/ }))
     expect(readStyleState()?.style).toBe("plum")

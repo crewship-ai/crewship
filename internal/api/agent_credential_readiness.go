@@ -28,6 +28,7 @@ import (
 	"database/sql"
 	"github.com/crewship-ai/crewship/internal/bedrock"
 	"net/http"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
@@ -86,17 +87,49 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 		return nil, err
 	}
 
-	// The delivery set, still encrypted: readiness is decided by type,
-	// provider, variable name and handle-only. Bedrock also validates the
-	// encrypted account policy below; no credential value leaves this process.
+	// The delivery set. Readiness must see each value exactly as the run's
+	// resolve (resolvedDeliveredCredentialEntries) projects it, because the
+	// runtime's selectors read the value too: an API_KEY holding a Claude
+	// subscription token (sk-ant-oat…) is a login to credentialOAuthKind and
+	// never reaches OPENCODE's ANTHROPIC_API_KEY. Judged by type alone this
+	// endpoint said "ready" while every chat run was refused. Values are
+	// opened in-process only; the response carries the verdict, never a value.
 	delivered, slotNotices, err := loadDeliveredCredentials(ctx, db, agentID)
 	if err != nil {
 		return nil, err
 	}
+	// #1032: a privileged crew without the workspace opt-in boots with no
+	// credentials at all, so nothing here can pay for its model either.
+	if data, derr := (&InternalHandler{db: db}).loadAgentData(r, agentID); derr == nil && data.crewIsPrivileged() && data.wsAllowPrivilegedCredentials == 0 {
+		delivered = nil
+	}
 	creds := make([]orchestrator.Credential, 0, len(delivered))
 	byID := make(map[string]deliveredCredential, len(delivered))
+	subscriptionAsKey := false
 	for _, d := range delivered {
 		byID[d.ID] = d
+		plain := ""
+		if !d.HandleOnly {
+			// The value refines the verdict only where the runtime's
+			// selectors read it (Bedrock policy, a subscription token stored
+			// as a key). A value that does not open is judged by its type,
+			// as before: this report is advisory and the run's own resolve
+			// logs a value it cannot decrypt.
+			if dec, derr := decryptCredential(d.EncryptedValue); derr == nil {
+				if isPendingSentinel(dec) {
+					continue
+				}
+				plain = dec
+				if providerNeedsEndpointValue(d.Provider) {
+					if token, _, _, perr := providerEndpointFromValue(d.Provider, dec); perr == nil {
+						plain = token
+					}
+				}
+			}
+			if d.Type == "API_KEY" && strings.HasPrefix(plain, "sk-ant-oat") {
+				subscriptionAsKey = true
+			}
+		}
 		c := orchestrator.Credential{
 			ID: d.ID, EnvVarName: d.EnvVar, Priority: d.Priority, Type: d.Type,
 			OAuthPrimary: d.Type == CredTypeOAuth2,
@@ -111,18 +144,16 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 			}
 			c.Fields = append(c.Fields, orchestrator.CredentialField{Key: f.Key, EnvVar: f.EnvVar, Value: f.Value})
 		}
-		// Bedrock validity includes expiry and its model allowlist, stored
-		// inside the atomic encrypted document. Open it only in-process;
-		// the response contains the verdict and metadata, never the value.
-		if d.Provider == bedrock.Provider && !d.HandleOnly {
-			if plain, err := decryptCredential(d.EncryptedValue); err == nil {
-				c.PlainValue = plain
-			}
-		}
+		// Bedrock validity (expiry, model allowlist) and the login/key split
+		// both read the value, opened only in-process above.
+		c.PlainValue = plain
 		creds = append(creds, c)
 	}
 
 	rep := orchestrator.ModelCredentialReadiness(adapter, llmProvider, llmModel, creds)
+	if rep.State == orchestrator.ModelCredentialMissing && subscriptionAsKey {
+		rep.Notes = append(rep.Notes, "an API key credential delivered to this agent holds a Claude subscription token (sk-ant-oat…); "+adapter+" cannot use it as an API key")
+	}
 	out := &agentCredentialReadinessResponse{
 		AgentID:   agentID,
 		AgentSlug: slug,

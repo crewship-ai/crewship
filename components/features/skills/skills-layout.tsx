@@ -14,6 +14,7 @@ import { useWorkspace } from "@/hooks/use-workspace"
 import { AddSkillDialog } from "./add-skill-dialog"
 import { GiveToPicker } from "./give-to-picker"
 import { SkillEditor, type SkillEditorTarget } from "./skill-editor"
+import { SKILL_DRAFT_PARAM, takeSkillDraft } from "./skill-draft-handoff"
 import { SkillPage } from "./skill-page"
 import { SkillsCliDialog } from "./skills-cli-dialog"
 import { SkillsExplorer, visibleViews } from "./skills-explorer"
@@ -89,6 +90,7 @@ export function SkillsLayout() {
   const [statusParam, setStatusParam] = useUrlSelection("status")
   const [sortParam, setSortParam] = useUrlSelection("sort")
   const [groupParam, setGroupParam] = useUrlSelection("group")
+  const [draftParam, setDraftParam] = useUrlSelection(SKILL_DRAFT_PARAM)
   // `?q=` seeds the search once (links that carry a search); typing stays local.
   const [query, setQuery] = useState(() => (typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("q") ?? "")))
 
@@ -123,6 +125,14 @@ export function SkillsLayout() {
 
   const [giveTo, setGiveTo] = useState<SkillRow[] | null>(null)
   const [editor, setEditor] = useState<SkillEditorTarget | null>(null)
+  // `?draft=<key>`: a draft handed over from a chat's skill proposal ("Edit
+  // first", K4) opens in the editor, written out; the key is used once.
+  useEffect(() => {
+    if (!draftParam) return
+    const draft = takeSkillDraft(draftParam)
+    setDraftParam(null, { replace: true })
+    if (draft) setEditor({ kind: "prefill", name: draft.name, description: draft.description, body: draft.body })
+  }, [draftParam, setDraftParam])
   const [adding, setAdding] = useState(false)
   const [cli, setCli] = useState(false)
   const takenSlugs = useMemo(() => new Set(skills.map((x) => x.slug)), [skills])
