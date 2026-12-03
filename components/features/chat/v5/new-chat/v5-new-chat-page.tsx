@@ -25,6 +25,7 @@ import { SailsMark } from "./sails-mark"
 import { useNewChatTools } from "./v5-new-chat-tools"
 import { COMPOSER_MODES } from "../composer/v5-modes"
 import { V5DropOverlay } from "../composer/v5-drop-overlay"
+import { MentionAutocomplete, type CrewMember } from "../../composer/mention-autocomplete"
 
 export type V5Recipient = "agent" | "person" | "group" | "channel"
 
@@ -198,6 +199,20 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const firstSend = useRef(new FirstSend())
   const roomSend = useRef(new RoomSend())
   const composer = useRef<HTMLTextAreaElement>(null)
+  // A public channel's first message can @mention the agents added to it (C7): the same picker as the room thread.
+  const channelMentionMembers = useMemo<CrewMember[]>(() => recipient === "channel" && visibility === "public"
+    ? roster.filter((a) => channelAgents.includes(a.id)).map((a) => ({ id: a.id, slug: a.slug, name: a.name, kind: "agent" as const }))
+    : [], [recipient, visibility, roster, channelAgents])
+  const pickMention = (member: CrewMember, atIndex: number) => {
+    const ws = text.slice(atIndex).search(/\s/)
+    const end = ws === -1 ? text.length : atIndex + ws
+    setText(text.slice(0, atIndex) + "@" + member.slug + " " + text.slice(end))
+    requestAnimationFrame(() => {
+      const caret = atIndex + member.slug.length + 2
+      composer.current?.focus()
+      composer.current?.setSelectionRange(caret, caret)
+    })
+  }
   useEffect(() => { composer.current?.focus() }, [])
 
   const hour = (props.now ?? new Date()).getHours()
@@ -343,6 +358,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       <form className="flex flex-col gap-1" onSubmit={(e) => { e.preventDefault(); void send() }}>
        {recipient === "agent" && composerTools.status}
        <div className="relative flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring">
+        {channelMentionMembers.length > 0 && <MentionAutocomplete text={text} textareaRef={composer} members={channelMentionMembers} onPick={pickMention} />}
         <label className="sr-only" htmlFor="v5-new-chat-composer">Message</label>
         <textarea id="v5-new-chat-composer" ref={composer} value={text} rows={3} onChange={(e) => setText(e.target.value)}
           placeholder={recipient === "agent" && agent ? `Ask ${agent.name} anything · drop files or paste a screenshot` : "Write a message…"}
