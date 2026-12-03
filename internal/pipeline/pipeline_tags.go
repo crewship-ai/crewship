@@ -28,15 +28,21 @@ func NewPipelineTagStore(db *sql.DB) *PipelineTagStore {
 // Add tags a routine. Tags are normalized + de-duped (PK ignores dups).
 // Rejects the batch if it would push the routine past MaxPipelineTags.
 func (s *PipelineTagStore) Add(ctx context.Context, workspaceID, pipelineID string, tags []string) error {
+	_, err := s.AddWithReceipt(ctx, workspaceID, pipelineID, tags)
+	return err
+}
+
+// AddWithReceipt reports whether the committed transaction inserted a tag.
+func (s *PipelineTagStore) AddWithReceipt(ctx context.Context, workspaceID, pipelineID string, tags []string) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback is best-effort after commit
 	var existing int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM pipeline_tags WHERE pipeline_id = ?`, pipelineID).Scan(&existing); err != nil {
-		return err
+		return false, err
 	}
 	added := 0
 	for _, raw := range tags {
@@ -49,16 +55,19 @@ func (s *PipelineTagStore) Add(ctx context.Context, workspaceID, pipelineID stri
              ON CONFLICT(pipeline_id, tag) DO NOTHING`,
 			pipelineID, workspaceID, t)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			added++
 			if existing+added > MaxPipelineTags {
-				return ErrTooManyTags
+				return false, ErrTooManyTags
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return added > 0, nil
 }
 
 // Remove untags a routine.

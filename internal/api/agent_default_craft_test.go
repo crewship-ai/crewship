@@ -57,7 +57,7 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	first, err := config.resolveInstalledSkills(req, agent.ID)
 	firstCraft := installedSkillBySlug(first, "crewship-craft")
 	if err != nil || len(first) != len(bundled.DefaultAgentSkills) || firstCraft == nil ||
-		!strings.Contains(firstCraft.Content, `version: "1.3.0"`) ||
+		!strings.Contains(firstCraft.Content, `version: "1.4.0"`) ||
 		!strings.Contains(firstCraft.Content, "read_range") || !strings.Contains(firstCraft.Content, "formulas: true") ||
 		!strings.Contains(firstCraft.Content, "formula_not_allowed") {
 		t.Fatalf("first-run skills: %v (%v)", first, err)

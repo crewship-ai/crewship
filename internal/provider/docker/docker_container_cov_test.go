@@ -930,10 +930,11 @@ func TestEnsureCrewRuntime_ExtraMountsAllowlist(t *testing.T) {
 
 	team := covTeam()
 	team.ExtraMounts = []provider.CrewMount{
-		{Source: "/", Target: "/host"},                                   // must be rejected
-		{Source: "/var/run/docker.sock", Target: "/var/run/docker.sock"}, // F3: must be rejected (no longer allowlisted — host-root escape)
-		{Source: "covvol", Target: "/data", Type: "volume"},              // named volume OK
-		{Source: "/etc/shadow", Target: "/secrets-steal", Type: "bind"},  // must be rejected
+		{Source: "/", Target: "/host"},                                                 // must be rejected
+		{Source: "/var/run/docker.sock", Target: "/var/run/docker.sock"},               // F3: must be rejected (no longer allowlisted — host-root escape)
+		{Source: "covvol", Target: "/data", Type: "volume"},                            // named volume OK
+		{Source: "crewship-home-other-crew-id", Target: "/other-home", Type: "volume"}, // managed volume of another crew: rejected
+		{Source: "/etc/shadow", Target: "/secrets-steal", Type: "bind"},                // must be rejected
 	}
 	if _, err := p.EnsureCrewRuntime(context.Background(), team); err != nil {
 		t.Fatalf("EnsureCrewRuntime: %v", err)
@@ -957,6 +958,9 @@ func TestEnsureCrewRuntime_ExtraMountsAllowlist(t *testing.T) {
 	// unsafe bind — even though an operator declared it in ExtraMounts.
 	if _, ok := byTarget["/var/run/docker.sock"]; ok {
 		t.Errorf("docker.sock mount must be rejected (F3), got: %v", byTarget)
+	}
+	if _, ok := byTarget["/other-home"]; ok {
+		t.Errorf("a managed volume must not be mountable from configuration, got: %v", byTarget)
 	}
 	if byTarget["/data"] != "covvol" || byType["/data"] != "volume" {
 		t.Errorf("named volume mount wrong: source=%q type=%q", byTarget["/data"], byType["/data"])

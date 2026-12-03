@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -17,11 +18,17 @@ const (
 	gridCraftMCPWrite
 )
 
+// The host's GridCraft allowlist. A tool outside it is never listed or called.
+var (
+	gridCraftMCPReadTools  = []string{"read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula"}
+	gridCraftMCPWriteTools = []string{"write_range", "set_cell", "clear_range"}
+)
+
 func gridCraftMCPAccess(name string) gridCraftMCPToolAccess {
-	switch name {
-	case "read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula":
+	switch {
+	case slices.Contains(gridCraftMCPReadTools, name):
 		return gridCraftMCPRead
-	case "write_range", "set_cell", "clear_range":
+	case slices.Contains(gridCraftMCPWriteTools, name):
 		return gridCraftMCPWrite
 	default:
 		return gridCraftMCPUnavailable

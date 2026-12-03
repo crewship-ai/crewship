@@ -342,6 +342,32 @@ func gridCraftMCPResource(uri string) bool {
 	return uri == "gridcraft://workbook" || uri == "gridcraft://commands" || uri == "gridcraft://functions"
 }
 
+// gridCraftMCPListedTools is the run's tools/list: the engine's catalog cut to
+// the host allowlist, with the write tools only when this run may write and
+// each of them declaring the read_receipt it must carry.
+func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []json.RawMessage {
+	tools := make([]json.RawMessage, 0, len(catalog))
+	for _, rawTool := range catalog {
+		var tool struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(rawTool, &tool) != nil {
+			continue
+		}
+		switch gridCraftMCPAccess(tool.Name) {
+		case gridCraftMCPRead:
+			tools = append(tools, rawTool)
+		case gridCraftMCPWrite:
+			if writeEnabled {
+				if described := gridCraftMCPDeclareReadReceipt(rawTool); described != nil {
+					tools = append(tools, described)
+				}
+			}
+		}
+	}
+	return tools
+}
+
 func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedReader, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, string) {
 	const maxResult = 1 << 20
 	switch method {
@@ -357,26 +383,7 @@ func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedRead
 		}
 		switch method {
 		case "tools/list":
-			tools := make([]json.RawMessage, 0, len(catalog.Tools))
-			for _, rawTool := range catalog.Tools {
-				var tool struct {
-					Name string `json:"name"`
-				}
-				if json.Unmarshal(rawTool, &tool) != nil {
-					continue
-				}
-				switch gridCraftMCPAccess(tool.Name) {
-				case gridCraftMCPRead:
-					tools = append(tools, rawTool)
-				case gridCraftMCPWrite:
-					if writeEnabled {
-						if described := gridCraftMCPDeclareReadReceipt(rawTool); described != nil {
-							tools = append(tools, described)
-						}
-					}
-				}
-			}
-			return map[string]any{"tools": tools}, ""
+			return map[string]any{"tools": gridCraftMCPListedTools(catalog.Tools, writeEnabled)}, ""
 		case "resources/list":
 			resources := make([]json.RawMessage, 0, len(catalog.Resources))
 			for _, rawResource := range catalog.Resources {

@@ -1122,8 +1122,10 @@ are reported in `warnings`.
 invalid JSON is `400`. A missing pipeline is `404`; exceeding the tag-store
 limit is `400`; other lookup/store failures are `500`.
 
-**Response:** `200 OK` — `{ "tags": ["..."] }` with the routine's complete
-tag set after the add.
+**Response:** `200 OK` — `{ "tags": ["..."], "created": true }` with the
+routine's complete tag set after the add. `created` is `true` when this
+request added at least one tag the routine did not have, and `false` when
+every tag was already there.
 
 #### `DELETE /api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags/{tag}`
 
