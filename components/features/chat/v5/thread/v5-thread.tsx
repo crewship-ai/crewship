@@ -42,6 +42,8 @@ export interface V5ThreadProps {
   historyLoading?: boolean
   /** When the thread saw the current run start (the working line's clock). */
   workingSince?: WorkingClock
+  /** The pending working line's words ("Working on it…" unless the run is a Remember from this chat). */
+  workingLabel?: string
 }
 
 /**
@@ -51,7 +53,7 @@ export interface V5ThreadProps {
  * number of messages they missed. A long thread draws only its newest turns
  * (v5-thread-window), with earlier ones a click away.
  */
-export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, stopping = false, empty, header, footer, pinNonce, pinTurnId, historyLoading = false, workingSince }: V5ThreadProps) {
+export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, stopping = false, empty, header, footer, pinNonce, pinTurnId, historyLoading = false, workingSince, workingLabel = "Working on it…" }: V5ThreadProps) {
   const { start, showFrom } = useThreadWindow(sessionId, turns)
   return (
     <Conversation data-testid="v5-thread">
@@ -65,7 +67,7 @@ export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, 
           const idx = start + offset
           return <div key={turnKeys[idx] ?? turn.id} className="min-w-0">{renderTurn(turn, idx)}</div>
         })}
-        {needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={turns.findLast((turn) => turn.role === "user")?.timestamp} stopping={stopping} clock={workingSince} />}
+        {needsPendingMark(turns, isStreaming) && <V5Working label={workingLabel} startedAt={turns.findLast((turn) => turn.role === "user")?.timestamp} stopping={stopping} clock={workingSince} />}
         {footer}
         <PinToTopSpacer pinNonce={pinNonce} pinTurnId={pinTurnId} sessionId={sessionId} />
       </ConversationContent>

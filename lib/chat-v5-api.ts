@@ -889,3 +889,104 @@ export function parseTurnCounts(metadata: unknown): TurnCounts | undefined {
 // ============================================================================
 // end BACKEND-3
 // ============================================================================
+
+/* ==========================================================================
+ * Remember from this chat
+ * GET, POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves
+ * DELETE   /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}
+ *
+ * The agent proposes with propose_memory (nothing is written); the person
+ * saves the card in one request, idempotent by the proposal id, and Undo
+ * removes exactly those lines.
+ * ======================================================================== */
+
+export type MemoryDestination = "agent" | "you" | "crew"
+
+/** What a send asks for in metadata.memory_review. */
+export type MemoryReviewScope = { scope: "all" } | { scope: "since"; since: string }
+
+export const MEMORY_REVIEW_TEXT = "Remember from this chat"
+
+export interface ChatMemorySaveItem {
+  destination: MemoryDestination
+  entry: string
+  mutation_id?: string
+  /** False for an About-you line the notes already held; Undo leaves it. */
+  added: boolean
+}
+
+export interface ChatMemorySave {
+  id: string
+  operation_id: string
+  state: "saved" | "undone"
+  items: ChatMemorySaveItem[]
+  counts: Record<MemoryDestination, number>
+  saved_at?: string
+  undone_at?: string
+  idempotent?: boolean
+}
+
+export interface ChatMemorySaveList {
+  saves: ChatMemorySave[]
+  last_saved_at?: string
+}
+
+/** A refused save, with the line it was about when the server named one. */
+export class ChatMemorySaveError extends Error {
+  constructor(message: string, readonly status: number, readonly index?: number, readonly code?: string) {
+    super(message)
+    this.name = "ChatMemorySaveError"
+  }
+}
+
+function memorySavesPath(agentId: string, chatId: string, saveId?: string): string {
+  const base = `/api/v1/agents/${requireApiPathSegment(agentId)}/chats/${requireApiPathSegment(chatId)}/memory-saves`
+  return saveId ? `${base}/${requireApiPathSegment(saveId)}` : base
+}
+
+/** Why a save or Undo was refused, in words for the person. */
+export function chatMemorySaveMessage(status: number, body: { error?: string; code?: string; kind?: string } | null): string {
+  if (status === 409 && body?.code === "personal_memory_off") return "Your personal memory is off, so nothing about you can be saved. Move that line or turn it on in your privacy settings."
+  if (status === 409 && body?.code === "save_undone") return "That save was undone. Save again to write it."
+  if (status === 409 && body?.code === "save_in_progress") return "This is still saving. Try again in a moment."
+  if (status === 422) return body?.kind === "scrubber" ? "This looks like a password or key. Keep secrets in the Vault." : body?.kind === "cap" ? "That memory is full. Remove something in Manage memory first." : "Memory refused this line."
+  if (status === 403) return "You don't have permission to save there. Choose About you instead."
+  if (status === 404) return "This chat is no longer available."
+  if (status === 400) return body?.error || "This can't be saved."
+  return "Memory couldn't be saved. Try again."
+}
+
+async function memorySaveResult(response: Response): Promise<ChatMemorySave> {
+  const body = await response.json().catch(() => null) as (ChatMemorySave & { error?: string; code?: string; kind?: string; index?: number }) | null
+  if (!response.ok) throw new ChatMemorySaveError(chatMemorySaveMessage(response.status, body), response.status, typeof body?.index === "number" ? body.index : undefined, typeof body?.code === "string" ? body.code : undefined)
+  return body as ChatMemorySave
+}
+
+export async function listChatMemorySaves(target: { agentId: string; chatId: string; workspaceId: string }, signal?: AbortSignal): Promise<ChatMemorySaveList> {
+  const response = await apiFetch(`${memorySavesPath(target.agentId, target.chatId)}?workspace_id=${encodeURIComponent(target.workspaceId)}`, { signal })
+  if (!response.ok) throw new ChatMemorySaveError(chatMemorySaveMessage(response.status, null), response.status)
+  const body = await response.json() as ChatMemorySaveList
+  return { saves: Array.isArray(body?.saves) ? body.saves : [], last_saved_at: body?.last_saved_at }
+}
+
+export async function saveChatMemory(target: { agentId: string; chatId: string; workspaceId: string }, operationId: string, items: { text: string; destination: MemoryDestination }[]): Promise<ChatMemorySave> {
+  const response = await apiFetch(`${memorySavesPath(target.agentId, target.chatId)}?workspace_id=${encodeURIComponent(target.workspaceId)}`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operation_id: operationId, items }),
+  })
+  return memorySaveResult(response)
+}
+
+export async function undoChatMemorySave(target: { agentId: string; chatId: string; workspaceId: string }, saveId: string): Promise<ChatMemorySave> {
+  const response = await apiFetch(`${memorySavesPath(target.agentId, target.chatId, saveId)}?workspace_id=${encodeURIComponent(target.workspaceId)}`, { method: "DELETE" })
+  return memorySaveResult(response)
+}
+
+/** The intent a remember send carries; undefined for any other message. */
+export function memoryReviewOf(metadata: Record<string, unknown> | undefined): MemoryReviewScope | undefined {
+  const raw = metadata?.memory_review
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const value = raw as { scope?: unknown; since?: unknown }
+  if (value.scope === "since" && typeof value.since === "string") return { scope: "since", since: value.since }
+  return value.scope === undefined || value.scope === "all" ? { scope: "all" } : undefined
+}

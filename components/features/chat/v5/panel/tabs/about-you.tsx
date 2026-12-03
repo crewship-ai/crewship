@@ -44,14 +44,15 @@ export function noteLines(content: string | undefined): string[] {
  *
  * The footer is the person's own switch ("Personal memory on · Turn off and forget"), workspace-wide.
  */
-export function V5AboutYou({ agentId, workspaceId, agentName, agentSlug, query }: { agentId: string; workspaceId: string; agentName: string; agentSlug: string | null; query: string }) {
+export function V5AboutYou({ agentId, workspaceId, agentName, agentSlug, query, refresh = 0 }: { agentId: string; workspaceId: string; agentName: string; agentSlug: string | null; query: string; refresh?: number }) {
   const session = useSession()
   const userId = session.data?.user.id ?? ""
   const { entries, consent, change, setConsent } = useAgentPreferences(workspaceId, userId, agentId)
   const [revision, setRevision] = useState(0)
   const ws = `workspace_id=${encodeURIComponent(workspaceId)}`
-  const model = useWorkspaceResource<UserModel>(userId ? `/api/v1/users/me/user-model?${ws}` : "", revision)
-  const cards = useWorkspaceResource<PeerCards>(userId ? `/api/v1/users/me/peer-cards?${ws}` : "", revision)
+  // `refresh` moves when the chat's Remember card saved or undid something (memory-tab.tsx).
+  const model = useWorkspaceResource<UserModel>(userId ? `/api/v1/users/me/user-model?${ws}` : "", revision + refresh)
+  const cards = useWorkspaceResource<PeerCards>(userId ? `/api/v1/users/me/peer-cards?${ws}` : "", revision + refresh)
   const [confirmOff, setConfirmOff] = useState(false)
   const [switchError, setSwitchError] = useState<string | null>(null)
 

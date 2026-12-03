@@ -271,6 +271,51 @@ describe("V5Composer keyboard, Stop and commands (C1, C8, C9)", () => {
     fireEvent.change(box(), { target: { value: "see /tmp/x" } })
     expect(onOpenCommands).toHaveBeenCalledTimes(1)
   })
+
+  it("a key typed before the palette takes focus does not leave a slash token in the box (any command)", () => {
+    mount()
+    const ta = box()
+    // The "/" key itself opens the commands and never lands in the box.
+    const slash = fireEvent.keyDown(ta, { key: "/" })
+    expect(slash).toBe(false)
+    expect(onOpenCommands).toHaveBeenCalledTimes(1)
+    // A fast next key while the palette is still opening is kept out of the box.
+    expect(fireEvent.keyDown(ta, { key: "r" })).toBe(false)
+    // Live on dev3 the box still received "/r" (stale value under the fast key): it is cleared.
+    fireEvent.change(ta, { target: { value: "/r" } })
+    expect(ta.value).toBe("")
+    // The palette picked a command and focus came back: the box is empty and typing works again.
+    fireEvent.change(ta, { target: { value: "/re" } })
+    fireEvent.focus(ta)
+    expect(ta.value).toBe("")
+    expect(fireEvent.keyDown(ta, { key: "h" })).toBe(true)
+    fireEvent.change(ta, { target: { value: "/tmp is full" } })
+    expect(ta.value).toBe("/tmp is full")
+    expect(onOpenCommands).toHaveBeenCalledTimes(1)
+  })
+
+  it("when the palette does not take focus, typing in the box works again shortly", () => {
+    vi.useFakeTimers()
+    try {
+      mount()
+      const ta = box()
+      ta.focus()
+      fireEvent.keyDown(ta, { key: "/" })
+      expect(fireEvent.keyDown(ta, { key: "r" })).toBe(false)
+      act(() => { vi.advanceTimersByTime(700) })
+      expect(fireEvent.keyDown(ta, { key: "r" })).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("/ in a box that already has text is just a character", () => {
+    mount()
+    const ta = box()
+    fireEvent.change(ta, { target: { value: "see " } })
+    expect(fireEvent.keyDown(ta, { key: "/" })).toBe(true)
+    expect(onOpenCommands).not.toHaveBeenCalled()
+  })
 })
 
 describe("V5Composer @mentions (C7)", () => {

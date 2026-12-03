@@ -218,6 +218,11 @@ var identitySteps = []identityStep{
 	{key: "chat_rerun_requests_removed", deletes: true,
 		sql:  `DELETE FROM chat_rerun_requests WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
+	// "Remember from this chat" saves (Chat v5): the lines the subject chose,
+	// kept for Undo. The lines in memory files are memory, handled above.
+	{key: "chat_memory_saves_removed", deletes: true,
+		sql:  `DELETE FROM chat_memory_saves WHERE workspace_id = ? AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
 	{key: "saved_views_removed", deletes: true,
 		sql:  `DELETE FROM saved_views WHERE workspace_id = ? AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
