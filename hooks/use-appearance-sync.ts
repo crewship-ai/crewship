@@ -5,7 +5,7 @@ import { useTheme } from "next-themes"
 
 import { apiFetch } from "@/lib/api-fetch"
 import { useAppearance } from "@/hooks/use-appearance"
-import { DEFAULT_ACCENT } from "@/lib/theme/accents"
+import { defaultAccentFor } from "@/lib/theme/accents"
 import {
   APPEARANCE_PREFERENCE_KEY,
   DEFAULT_THEME,
@@ -307,7 +307,10 @@ export function useAppearanceSync(enabled: boolean, workspaceDefault?: unknown):
         if (accent !== wsDefault.accent) setAccentChoice(wsDefault.accent)
       } else if (inh.has("accent")) {
         setInherited("accent", false)
-        if (accent !== DEFAULT_ACCENT) setAccentChoice(DEFAULT_ACCENT)
+        // The default for the style this pass leaves painted: an inherited style goes too.
+        const styleAfter = ex.has("style") ? readStyleState()?.style : look.style ? look.style.style : inh.has("style") ? null : readStyleState()?.style
+        const fallback = defaultAccentFor(styleAfter)
+        if (accent !== fallback) setAccentChoice(fallback)
       }
     }
     if (!ex.has("style")) {

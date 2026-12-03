@@ -18,7 +18,7 @@
  * failed and needs-attention, and a brand in the same hue would blur that.
  */
 
-import { DEFAULT_STYLE } from "@/lib/theme/appearance-style"
+import { DEFAULT_STYLE, STYLES, STYLE_STORAGE_KEY, readStyleState } from "@/lib/theme/appearance-style"
 
 export const ACCENTS = [
   { id: "blue", label: "Blue", swatch: "#1E7BFE" },
@@ -87,11 +87,34 @@ export const STYLE_ACCENTS = [
 export type StyleAccentId = (typeof STYLE_ACCENTS)[number]["id"]
 
 /**
- * The accent for a browser with none stored: the default style's own accent,
- * so nothing stored looks exactly like picking the default style. Written
- * accents are never rewritten (applyAccent stores even Blue explicitly).
+ * The accent for a browser with none stored and no other style chosen: the
+ * default style's own accent, so nothing stored looks exactly like picking the
+ * default style. Written accents are never rewritten (applyAccent stores even
+ * Blue explicitly).
  */
 export const DEFAULT_ACCENT = DEFAULT_STYLE.accent as AccentId | StyleAccentId
+
+/** The default accent before Quartz became the default style; it stays the
+ *  default under every other style a person already chose (Harbor among them). */
+export const CHOSEN_STYLE_DEFAULT_ACCENT: AccentId = "blue"
+
+/** Style ids that keep CHOSEN_STYLE_DEFAULT_ACCENT when no accent is stored. */
+const CHOSEN_STYLE_IDS: readonly string[] = STYLES.map((s) => s.id).filter((id) => id !== DEFAULT_STYLE.id)
+
+/**
+ * The accent shown when none is stored, for the style that is painted: the
+ * default style (or none chosen, or one this build does not know, which paints
+ * the default) gives its own accent; any other chosen style keeps Blue, the
+ * default it was chosen under.
+ */
+export function defaultAccentFor(styleId: string | null | undefined): AccentId | StyleAccentId {
+  return styleId && CHOSEN_STYLE_IDS.includes(styleId) ? CHOSEN_STYLE_DEFAULT_ACCENT : DEFAULT_ACCENT
+}
+
+/** defaultAccentFor the style stored in this browser. */
+export function storedDefaultAccent(): AccentId | StyleAccentId {
+  return defaultAccentFor(readStyleState()?.style)
+}
 
 /** localStorage key; per browser, like the light/dark choice. */
 export const ACCENT_STORAGE_KEY = "crewship-accent"
@@ -150,7 +173,7 @@ export function applyAccent(id: AccentChoice): void {
 export function readStoredAccent(): AccentChoice {
   try {
     const stored = localStorage.getItem(ACCENT_STORAGE_KEY)
-    return isAccentChoice(stored) ? stored : DEFAULT_ACCENT
+    return isAccentChoice(stored) ? stored : storedDefaultAccent()
   } catch {
     return DEFAULT_ACCENT
   }
@@ -167,15 +190,18 @@ export const WORKSPACE_ACCENT_CSS_PATTERN = /^:root\[data-accent="workspace"\]\{
  * Inline in <head> (app/layout.tsx) so the stored accent is on <html> before
  * first paint — otherwise every load flashes Blue. Only a registered id is
  * ever written to the attribute; "workspace" also re-injects its cached,
- * pattern-checked stylesheet. Nothing valid stored paints DEFAULT_ACCENT.
+ * pattern-checked stylesheet. Nothing valid stored paints defaultAccentFor the
+ * stored style, so a chosen Harbor keeps Blue and nothing chosen gets Quartz's.
  */
 export const ACCENT_BOOT_SCRIPT = `(function(){try{var s=localStorage,a=s.getItem(${scriptJSON(
   ACCENT_STORAGE_KEY,
 )});if(a===${scriptJSON(WORKSPACE_ACCENT)}){var c=s.getItem(${scriptJSON(WORKSPACE_ACCENT_CSS_KEY)});if(c&&${WORKSPACE_ACCENT_CSS_PATTERN.toString()}.test(c)){var e=document.createElement("style");e.id=${scriptJSON(
   WORKSPACE_ACCENT_STYLE_ID,
-)};e.textContent=c;document.head.appendChild(e)}document.documentElement.setAttribute("data-accent",a)}else if(${scriptJSON([...IDS, ...STYLE_IDS])}.indexOf(a)>-1)document.documentElement.setAttribute("data-accent",a);else document.documentElement.setAttribute("data-accent",${scriptJSON(
+)};e.textContent=c;document.head.appendChild(e)}document.documentElement.setAttribute("data-accent",a)}else if(${scriptJSON([...IDS, ...STYLE_IDS])}.indexOf(a)>-1)document.documentElement.setAttribute("data-accent",a);else{var st=null;try{st=JSON.parse(s.getItem(${scriptJSON(
+  STYLE_STORAGE_KEY,
+)})).style}catch(x){}document.documentElement.setAttribute("data-accent",${scriptJSON(CHOSEN_STYLE_IDS)}.indexOf(st)>-1?${scriptJSON(CHOSEN_STYLE_DEFAULT_ACCENT)}:${scriptJSON(
   DEFAULT_ACCENT,
-)})}catch(e){}})()`
+)})}}catch(e){}})()`
 
 /** JSON that stays inert inside an inline <script>: no "</script>", no line
  *  separators that end a JS string. */

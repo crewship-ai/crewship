@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 
-import { DEFAULT_STYLE } from "../appearance-style"
-import { ACCENTS, ACCENT_BOOT_SCRIPT, ACCENT_STORAGE_KEY, BRAND_TOKENS, DEFAULT_ACCENT, STYLE_ACCENTS, accentBlock, applyAccent, isAccentChoice, isAccentId } from "../accents"
+import { DEFAULT_STYLE, STYLE_STORAGE_KEY } from "../appearance-style"
+import { ACCENTS, ACCENT_BOOT_SCRIPT, ACCENT_STORAGE_KEY, BRAND_TOKENS, DEFAULT_ACCENT, STYLE_ACCENTS, accentBlock, applyAccent, defaultAccentFor, isAccentChoice, isAccentId, readStoredAccent } from "../accents"
 
 const css = readFileSync(path.resolve(__dirname, "../../../app/styles/accents.css"), "utf8")
 
@@ -106,6 +106,28 @@ describe("applying an accent", () => {
     localStorage.setItem(ACCENT_STORAGE_KEY, "blue")
     new Function(ACCENT_BOOT_SCRIPT)()
     expect(document.documentElement.dataset.accent).toBe("blue")
+  })
+
+  it("with no accent stored, the default follows the chosen style: Harbor keeps Blue, Quartz gets Azurite", () => {
+    expect(defaultAccentFor(undefined)).toBe("azurite")
+    expect(defaultAccentFor("quartz")).toBe("azurite")
+    expect(defaultAccentFor("from-the-future")).toBe("azurite")
+    expect(defaultAccentFor("harbor")).toBe("blue")
+    expect(defaultAccentFor("plum")).toBe("blue")
+    const paint = (style: string | null) => {
+      if (style === null) localStorage.removeItem(STYLE_STORAGE_KEY)
+      else localStorage.setItem(STYLE_STORAGE_KEY, style)
+      document.documentElement.removeAttribute("data-accent")
+      new Function(ACCENT_BOOT_SCRIPT)()
+      return [document.documentElement.dataset.accent, readStoredAccent()]
+    }
+    expect(paint(JSON.stringify({ v: 1, style: "harbor", knobs: {} }))).toEqual(["blue", "blue"])
+    expect(paint(JSON.stringify({ v: 1, style: "quartz", knobs: {} }))).toEqual(["azurite", "azurite"])
+    expect(paint(JSON.stringify({ v: 1, style: "from-the-future", knobs: {} }))).toEqual(["azurite", "azurite"])
+    expect(paint("{not json")).toEqual(["azurite", "azurite"])
+    expect(paint(null)).toEqual(["azurite", "azurite"])
+    localStorage.setItem(ACCENT_STORAGE_KEY, "teal")
+    expect(paint(JSON.stringify({ v: 1, style: "harbor", knobs: {} }))).toEqual(["teal", "teal"])
   })
 
   it("boot script cannot close its own <script> tag", () => {

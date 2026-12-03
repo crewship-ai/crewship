@@ -8,7 +8,7 @@
  * default (the default style, the Blue accent, follow the system theme).
  */
 
-import { DEFAULT_ACCENT, isAccentChoice, type AccentChoice } from "@/lib/theme/accents"
+import { defaultAccentFor, isAccentChoice, type AccentChoice } from "@/lib/theme/accents"
 import { DEFAULT_THEME, isThemeChoice, type ThemeChoice } from "@/lib/theme/appearance"
 import { DEFAULT_STYLE, parseStyleState, type StyleState } from "@/lib/theme/appearance-style"
 
@@ -52,7 +52,7 @@ export function inheritedLook(d: WorkspaceAppearanceDefault): InheritedLook {
   const hasStyle = d.style !== undefined || d.knobs !== undefined
   return {
     theme: d.theme ?? DEFAULT_THEME,
-    accent: d.accent ?? DEFAULT_ACCENT,
+    accent: d.accent ?? defaultAccentFor(d.style),
     style: hasStyle ? { v: 1, style: d.style ?? DEFAULT_STYLE.id, knobs: { ...(d.knobs ?? {}) } } : null,
   }
 }
