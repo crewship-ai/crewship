@@ -97,6 +97,8 @@ export const AGENT_STATUS_TEXT: Record<V5AgentStatus, string> = {
  * interruption: the first two wait for the viewer, the last is history.
  */
 export function serverThreadState(thread: ChatTreeThread): V5ThreadState | null {
+  // A held run outranks everything: nothing else can move until it can run.
+  if (thread.held === "missing_credential" || thread.held === "budget_reached") return { kind: "held", reason: thread.held }
   if (thread.pending_approval) return { kind: "approval" }
   if (thread.pending_ask) return { kind: "asks" }
   if (thread.interrupted_at) return { kind: "interrupted", at: thread.interrupted_at }

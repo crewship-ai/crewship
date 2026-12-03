@@ -120,6 +120,17 @@ describe("V5ConversationList · back to all agents and held runs (owner, 3 Dec)"
     expect(screen.queryByTestId("focused-agent")).not.toBeInTheDocument()
   })
 
+  it("the server's held state (?states=1) wins over running, and a held agent is not counted as working", () => {
+    const held = { ...threads, "a-atlas": threads["a-atlas"].map((t) => t.id === "t-live" ? { ...t, running: true, held: "missing_credential" } : t) }
+    renderList({ threadsByAgent: held })
+    const tabs = within(screen.getByRole("tablist", { name: "Chat spaces" })).getAllByRole("tab")
+    expect(tabs[2].textContent).not.toContain("working")
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas, Can't run/ }))
+    expect(screen.getByTestId("focused-agent-status")).toHaveTextContent("Can't run · no model credential")
+    expect(screen.getAllByTestId("session-subtitle")[0]).toHaveTextContent("Can't run · no model credential")
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull()
+  })
+
   it("a held run shows why on the row and the card, with no working pulse", () => {
     renderList({ threadStates: { "t-live": { kind: "held", reason: "missing_credential" } } })
     expect(screen.getByRole("button", { name: /^Atlas, Can't run/ })).toBeInTheDocument()

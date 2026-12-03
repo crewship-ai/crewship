@@ -59,6 +59,8 @@ export interface V5NewChatPageProps {
    * that chat's composer (N5a) rather than dropping them.
    */
   onRestrictedMember?: (draft: { agentId: string; text: string; files: File[] }) => void
+  /** For the note when the agent the URL names is not in this workspace. */
+  workspaceName?: string | null
   /** Injected by tests so the greeting is not at the mercy of the clock. */
   now?: Date
   className?: string
@@ -157,19 +159,29 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const roster = useMemo(() => agents.filter((a) => !a.expired_at && a.current_user_can_chat !== false), [agents])
 
   const [recipient, setRecipient] = useState<V5Recipient>(props.initialRecipient ?? "agent")
-  const initial = roster.find((a) => a.id === props.initialAgentId || a.slug === props.initialAgentId)
-  const [agentId, setAgentId] = useState<string | null>(initial?.id ?? roster[0]?.id ?? null)
+  const wanted = props.initialAgentId || null
+  const isWanted = (a: V5NewChatAgent) => a.id === wanted || a.slug === wanted
+  const initial = wanted ? roster.find(isWanted) : undefined
+  // An agent the URL names is never swapped for another one: a message meant
+  // for it must not reach a different agent (owner, 3 Dec). With no agent
+  // named, the first allowed one is preselected.
+  const [agentId, setAgentId] = useState<string | null>(initial?.id ?? (wanted ? null : roster[0]?.id ?? null))
   // The roster often arrives after the page opens. Until the person picks an
-  // agent, the one the URL names wins as soon as it is in the roster (and the
-  // viewer may chat with it); otherwise the first allowed agent, quietly.
+  // agent, the one the URL names wins as soon as it is in the roster.
   const pickedAgent = useRef(false)
   useEffect(() => {
     if (pickedAgent.current) return
-    const named = roster.find((a) => a.id === props.initialAgentId || a.slug === props.initialAgentId)
-    const next = named?.id ?? (roster.some((a) => a.id === agentId) ? agentId : roster[0]?.id ?? null)
+    const next = wanted ? roster.find(isWanted)?.id ?? null : (roster.some((a) => a.id === agentId) ? agentId : roster[0]?.id ?? null)
     if (next !== agentId) setAgentId(next)
-  }, [roster, props.initialAgentId, agentId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isWanted reads `wanted`
+  }, [roster, wanted, agentId])
   const agent = roster.find((a) => a.id === agentId) ?? null
+  // The named agent is not here (another workspace, or not one this person may chat with): say so.
+  const namedElsewhere = !!wanted && agents.length > 0 && !roster.some(isWanted)
+  const namedLocked = namedElsewhere ? agents.find(isWanted) : undefined
+  const unknownAgentNote = namedElsewhere && !agent
+    ? namedLocked ? `You can't chat with ${namedLocked.name} here. Choose an agent to start.` : `This agent isn't in ${props.workspaceName?.trim() || "this workspace"}. Choose an agent to start.`
+    : null
   const [personId, setPersonId] = useState<string>("")
   const [members, setMembers] = useState<string[]>([])
   const [channelName, setChannelName] = useState("")
@@ -292,6 +304,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         <div className="flex justify-center"><Segmented ariaLabel="Recipient" value={recipient} onChange={changeRecipient} options={RECIPIENTS} /></div>
 
         {recipient === "agent" && roster.length === 0 && <p className="text-label text-muted-foreground">No agents you can chat with yet.</p>}
+        {recipient === "agent" && unknownAgentNote && <p role="status" data-testid="unknown-agent" className="text-center text-label text-chip-warn-fg">{unknownAgentNote}</p>}
 
         {recipient === "person" && <Picker label="Person" placeholder="Choose a person" value={personId || null} options={people} onPick={(id) => { setPersonId(id); roomSend.current.reset() }} />}
 

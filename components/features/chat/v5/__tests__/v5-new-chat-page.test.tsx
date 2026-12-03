@@ -311,10 +311,25 @@ describe("V5NewChatPage · the agent the URL names", () => {
     expect(vi.mocked(apiFetch).mock.calls[0][0]).toBe("/api/v1/agents/a-sam/chats/start?workspace_id=ws1")
   })
 
-  it("an agent the viewer may not chat with falls back to the first allowed one, with no error", () => {
+  it("an agent the viewer may not chat with is never swapped for another: nothing is preselected and the page says why", () => {
     renderPage({ agents: [locked, atlas, nova], initialAgentId: "lock" })
-    expect(screen.getByTestId("help-line")).toHaveTextContent("How can Atlas help?")
-    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByTestId("help-line")).toHaveTextContent("Who do you want to talk to?")
+    expect(screen.getByTestId("unknown-agent")).toHaveTextContent("You can't chat with Lock here.")
+    expect(screen.getByTestId("agent-chip")).toHaveTextContent("Choose an agent")
+    fireEvent.change(composer(), { target: { value: "Hi" } })
+    expect(sendButton()).toBeDisabled()
+  })
+
+  it("an agent from another workspace is not replaced by this workspace's first agent", async () => {
+    renderPage({ initialAgentId: "order-review-clerk", workspaceName: "Acme" })
+    expect(screen.getByTestId("unknown-agent")).toHaveTextContent("This agent isn't in Acme. Choose an agent to start.")
+    fireEvent.change(composer(), { target: { value: "Approve order 12" } })
+    expect(sendButton()).toBeDisabled()
+    fireEvent.click(screen.getByTestId("agent-chip"))
+    fireEvent.click(await screen.findByRole("option", { name: /Nova/ }))
+    expect(screen.getByTestId("help-line")).toHaveTextContent("How can Nova help?")
+    expect(screen.queryByTestId("unknown-agent")).toBeNull()
+    expect(apiFetch).not.toHaveBeenCalled()
   })
 })
 
