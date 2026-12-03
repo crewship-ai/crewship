@@ -570,14 +570,15 @@ func stageFeatureBuildContext(instanceID, baseImage string, features []*Resolved
 	// Dockerfile still match exactly. This avoids a self-referential hash.
 	if ImageNamespace(instanceID) != "" {
 		keyLabel := "\nLABEL \"" + ImageAcquisitionKeyLabel + "\"=\"" + contentHash + "\"\n"
-		dockerfile += keyLabel
 		built += keyLabel
 	}
-	if err = os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte(built), 0o644); err != nil {
+	// From here on the staged Dockerfile is the one with the token and key.
+	dockerfile = built
+	if err = os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
 		cleanup()
 		return "", "", "", fmt.Errorf("writing Dockerfile: %w", err)
 	}
-	return contextDir, built, featureImageTag(instanceID, contentHash), nil
+	return contextDir, dockerfile, featureImageTag(instanceID, contentHash), nil
 }
 
 // hashBuildInputs returns a hex content hash over the generated Dockerfile and
