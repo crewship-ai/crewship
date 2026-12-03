@@ -269,7 +269,8 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
         className={cn("kit-tap mx-3 mb-1 flex w-[calc(100%-1.5rem)] items-center justify-center gap-1.5 rounded-md border border-border text-label text-foreground hover:bg-accent", phone ? "min-h-8 coarse:min-h-[44px]" : "min-h-8")}>
         <Plus aria-hidden className="size-3.5" />New session
       </button>}
-      <SidebarSection label="Sessions" count={known ? total : undefined}>
+      {/* Searching or filtering shows how many of the agent's sessions match: "2 of 8". */}
+      <SidebarSection label="Sessions" count={known ? (q || unreadOnly || liveOnly ? <span data-testid="sessions-count">{shown.length} of {Math.max(total, shown.length)}</span> : total) : undefined}>
         {draftConversation?.agent.id === focused.id && <div role="status" aria-current="page" className="mx-1 rounded-md bg-primary/10 px-2 py-1.5 type-nav">New session<span className="block text-micro text-muted-foreground">Starts when you send</span></div>}
         {props.threadErrors?.[focused.id] && <p role="alert" className="px-3 py-2 text-xs">Sessions unavailable. <button type="button" className="underline" onClick={props.onRetryThreads}>Retry</button></p>}
         {!props.threadsLoaded && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Loading sessions…</p>}
