@@ -67,6 +67,17 @@ interface VirtualConversationProps {
   renderTurn?: (turn: ChatTurn, index: number) => React.ReactNode
   /** Draws the scroll-to-latest control instead of the default round button. */
   renderJump?: (state: { atBottom: boolean; jump: () => void }) => React.ReactNode
+  /**
+   * Incremented on every locally sent message: the list scrolls the sent
+   * message (`pinTurnId`) to the top of the viewport once it is in the list.
+   */
+  pinNonce?: number
+  pinTurnId?: string | null
+  /**
+   * Keep the list mounted when it has no turns (v5: an empty list here is a
+   * history read in flight, never a new chat), so its scroll state survives.
+   */
+  keepListWhenEmpty?: boolean
   /** The list's test id (the v5 thread keeps "v5-thread" in both list modes). */
   testId?: string
   /** Rendered above the first turn (scrolls with the list). */
@@ -117,6 +128,9 @@ export function VirtualConversation({
   renderJump,
   header,
   testId,
+  pinNonce,
+  pinTurnId,
+  keepListWhenEmpty = false,
   rowClassName = "mx-auto w-full max-w-3xl px-4 pb-8",
 }: VirtualConversationProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null)
@@ -136,7 +150,25 @@ export function VirtualConversation({
     if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" })
   }), [])
 
-  if (turns.length === 0 && !historyLoading) {
+  // At send: once the just-sent message is in the list, bring it to the top
+  // of the viewport (the classic thread's pin-to-top). Only a nonce that
+  // changed after mount arms it, so a remount never replays an old send.
+  const pinArmed = useRef<number | undefined>(undefined)
+  const pinSeen = useRef(pinNonce)
+  useEffect(() => {
+    if (pinNonce === undefined || pinNonce === pinSeen.current) return
+    pinSeen.current = pinNonce
+    pinArmed.current = pinNonce
+  }, [pinNonce])
+  useEffect(() => {
+    if (pinArmed.current === undefined || !pinTurnId) return
+    const index = turns.findIndex((turn) => turn.id === pinTurnId)
+    if (index < 0) return
+    pinArmed.current = undefined
+    virtuosoRef.current?.scrollToIndex({ index, align: "start", behavior: "smooth" })
+  }, [pinNonce, pinTurnId, turns])
+
+  if (turns.length === 0 && !historyLoading && !keepListWhenEmpty) {
     return (
       <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" role="log">
         <ConversationEmptyState

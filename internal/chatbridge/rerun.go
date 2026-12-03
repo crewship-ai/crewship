@@ -244,9 +244,11 @@ const (
 //
 // Within one run (meta is that run's own report) the measured size only
 // grows: the conversation does, and a smaller figure comes from a call that
-// did not read all of it.
-func withMeasuredContext(meta map[string]any, tokens int, scope string) (map[string]any, bool) {
-	if prev, _ := meta["measured_tokens"].(int); meta["measured_scope"] == scope && prev >= tokens {
+// did not read all of it. The one exception is the runtime compacting the
+// conversation (allowDrop, after a compaction event): the next figure stands
+// even when it is smaller.
+func withMeasuredContext(meta map[string]any, tokens int, scope string, allowDrop bool) (map[string]any, bool) {
+	if prev, _ := meta["measured_tokens"].(int); meta["measured_scope"] == scope && (prev == tokens || (prev > tokens && !allowDrop)) {
 		return meta, false
 	}
 	next := make(map[string]any, len(meta)+2)

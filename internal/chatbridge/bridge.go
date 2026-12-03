@@ -1746,13 +1746,20 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		originalStream(event)
 	}
 	turnCounts := &turnStepCounter{}
+	contextCompacted := false
 	handler := func(event orchestrator.AgentEvent) {
 		// B5/V14: what the runtime reports the model read replaces nothing in
 		// the estimate; it rides beside it on the context report.
+		// The runtime compacted the conversation: the next measured figure
+		// may be smaller and is real (the event itself flows on).
+		if orchestrator.IsContextCompactionEvent(event) {
+			contextCompacted = true
+		}
 		if tokens, scope, ok := orchestrator.ContextUsageFromEvent(event); ok {
 			if contextMeta != nil {
-				if next, changed := withMeasuredContext(contextMeta, tokens, scope); changed {
+				if next, changed := withMeasuredContext(contextMeta, tokens, scope, contextCompacted); changed {
 					contextMeta = next
+					contextCompacted = false
 					streamFn(ws.ChatEvent{Type: ContextReportEventType, Metadata: contextMeta})
 				}
 			}

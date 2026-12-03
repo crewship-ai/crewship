@@ -107,6 +107,32 @@ export interface V5ChatPanelSurfaceProps {
   overlays: ReactNode
 }
 
+/**
+ * Whether this chat had history when it first loaded (V12). Decided once per
+ * chat, after its own history read: the first render of a newly opened chat
+ * can still carry the previous chat's state, so the choice waits for this
+ * chat's read to start and finish. The list then does not switch when the
+ * first turn appears or a reload clears the turns for a moment, so the
+ * reader's scroll, focus and pin survive. Undecided means V5Thread.
+ */
+export function useStableListChoice(sessionId: string, historyLoading: boolean, turnCount: number): boolean {
+  const [choice, setChoice] = useState<{ key: string; sawLoading: boolean; hadTurns: boolean | null }>({ key: sessionId, sawLoading: historyLoading, hadTurns: null })
+  if (choice.key !== sessionId) {
+    const next = { key: sessionId, sawLoading: historyLoading, hadTurns: null }
+    setChoice(next)
+    return false
+  }
+  if (choice.hadTurns === null) {
+    if (historyLoading && !choice.sawLoading) setChoice({ ...choice, sawLoading: true })
+    else if (!historyLoading && choice.sawLoading) {
+      setChoice({ ...choice, hadTurns: turnCount > 0 })
+      return turnCount > 0
+    }
+    return false
+  }
+  return choice.hadTurns
+}
+
 function VirtualJump({ atBottom, jump, count }: { atBottom: boolean; jump: () => void; count: number }) {
   const newCount = useNewSinceAway(atBottom, count)
   return atBottom ? null : <V5JumpToLatest newCount={newCount} onJump={jump} />
@@ -243,7 +269,10 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     {incompleteRecord && <p role="status" className="text-label text-muted-foreground">A run in this conversation has an incomplete record.</p>}
   </>
 
-  const thread = virtual && turns.length > 0 ? (
+  const hadHistory = useStableListChoice(sessionId, historyLoading, turns.length)
+  const useVirtualList = virtual && hadHistory
+
+  const thread = useVirtualList ? (
     <VirtualConversation
       turns={turns}
       workspaceId={workspaceId}
@@ -259,6 +288,9 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       resolveAuthorName={resolveAuthorName}
       rowClassName={`${V5_COLUMN} pb-6`}
       testId="v5-thread"
+      keepListWhenEmpty
+      pinNonce={pinNonce}
+      pinTurnId={lastUserTurnId}
       header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
