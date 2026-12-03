@@ -10,43 +10,63 @@ import (
 	"github.com/crewship-ai/crewship/internal/skills"
 )
 
-// AssignDefaultCraftSkill attaches the built-in playbook in the same
-// transaction as agent creation. Existing agents keep their chosen bindings.
+// DefaultAgentSkills are the first-party Crewship playbooks every new agent
+// starts with (PRD chat v5, R10). Crewship Craft routes Sheet, Word,
+// artifact and routine requests and points to the other two by name, so an
+// agent can act on the chat composer's "Create a routine" and artifact
+// requests without a manual install. Order is the order they are bound.
+var DefaultAgentSkills = []string{"crewship-craft", "crewship-artifacts", "routine-author"}
+
+// AssignDefaultCraftSkill attaches the default Crewship playbooks
+// (DefaultAgentSkills) in the same transaction as agent creation. Existing
+// agents keep their chosen bindings; the name is kept for its callers.
 func AssignDefaultCraftSkill(ctx context.Context, tx *sql.Tx, agentID string) error {
-	const vendor, slug = "crewship", "crewship-craft"
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, slug := range DefaultAgentSkills {
+		skillID, err := ensureDefaultSkill(ctx, tx, slug, now)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO agent_skills (id, agent_id, skill_id, enabled, created_at)
+			VALUES ('as_' || lower(hex(randomblob(12))), ?, ?, 1, ?)
+			ON CONFLICT(agent_id, skill_id) DO NOTHING`,
+			agentID, skillID, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureDefaultSkill returns the catalogue id of a bundled Crewship skill,
+// seeding that one entry inside tx when the catalogue installer has not run
+// yet (some entry points run against a freshly migrated database).
+func ensureDefaultSkill(ctx context.Context, tx *sql.Tx, slug, now string) (string, error) {
+	const vendor = "crewship"
 	lookup := func() (id, source string, err error) {
 		err = tx.QueryRowContext(ctx, "SELECT id, source FROM skills WHERE vendor = ? AND slug = ?", vendor, slug).Scan(&id, &source)
 		return
 	}
 	skillID, source, err := lookup()
 	if errors.Is(err, sql.ErrNoRows) {
-		// Some entry points run against a freshly migrated database before
-		// the catalogue installer has run. Seed this one entry transactionally.
 		body, readErr := bundledFS.ReadFile(vendor + "/" + slug + "/SKILL.md")
 		if readErr != nil {
-			return readErr
+			return "", readErr
 		}
 		parsed, parseErr := skills.ParseSKILLMD(string(body))
 		if parseErr != nil {
-			return parseErr
+			return "", parseErr
 		}
-		now := time.Now().UTC().Format(time.RFC3339)
 		if err := upsert(ctx, tx, parsed, vendor, slug, vendors[vendor], manifests[vendor+"/"+slug], now); err != nil {
-			return err
+			return "", err
 		}
 		skillID, source, err = lookup()
 	}
 	if err != nil {
-		return fmt.Errorf("look up default Craft skill: %w", err)
+		return "", fmt.Errorf("look up default skill %s: %w", slug, err)
 	}
 	if source != "BUNDLED" {
-		return fmt.Errorf("default Craft skill has unexpected source %q", source)
+		return "", fmt.Errorf("default skill %s has unexpected source %q", slug, source)
 	}
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO agent_skills (id, agent_id, skill_id, enabled, created_at)
-		VALUES ('as_' || lower(hex(randomblob(12))), ?, ?, 1, ?)
-		ON CONFLICT(agent_id, skill_id) DO NOTHING`,
-		agentID, skillID, time.Now().UTC().Format(time.RFC3339))
-	return err
+	return skillID, nil
 }
