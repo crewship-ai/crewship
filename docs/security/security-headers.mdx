@@ -28,14 +28,14 @@ Code of record:
 | `X-Frame-Options` | `DENY` | Forbid rendering the UI inside a frame/iframe (clickjacking defence). |
 | `X-XSS-Protection` | `0` | Disable the legacy XSS auditor (known to introduce bugs; CSP is the modern path). |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | Leak only origin — not path — to cross-origin navigations. |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Explicitly deny powerful features the UI does not use. |
+| `Permissions-Policy` | App pages (the bundled UI): `camera=(self), microphone=(self), geolocation=()`. Everything else (API, uploaded files, `/exposed/`, `/openapi`, probes): `camera=(), microphone=(), geolocation=()` | The UI may ask for the microphone (chat dictation) and the camera (capture) for its own origin only; the browser still asks the person. Untrusted content never gets them: the API (which also serves uploaded files), exposed user apps, the workbook editor origin and the page runtime deny both. |
 | `Cross-Origin-Opener-Policy` | `same-origin` | Isolate the browsing context so a top-level cross-origin opener cannot access `window` references (Spectre / XS-Leak hardening). |
 | `Cross-Origin-Embedder-Policy` | `credentialless` | Opt the page into cross-origin isolation while stripping credentials from cross-origin `no-cors` fetches — keeps CDN images / third-party badges that lack CORP headers working. Not set on `/exposed/`. |
 | `Cross-Origin-Resource-Policy` | `same-origin` | This origin's own resources must never be embedded from a different origin. Not set on `/exposed/`. |
 | `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | Force HTTPS for a year, including subdomains. `preload` is deliberately omitted (opting into Chrome's preload list is a one-way door). Not set on `/exposed/`. |
 | `Content-Security-Policy` | path-aware (see below) | Lockdown for API / health / WS surfaces; SPA-friendly policy for the bundled Next.js UI. |
 
-`X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Referrer-Policy`, and `Permissions-Policy` are stamped by both `api.SecurityHeaders` (API router) and `server.securityHeadersMiddleware` (outer wrapper). `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, `Cross-Origin-Resource-Policy`, and `Strict-Transport-Security` are set only by the outer `server.securityHeadersMiddleware`.
+`X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Referrer-Policy`, and `Permissions-Policy` (always the deny value there) are stamped by both `api.SecurityHeaders` (API router) and `server.securityHeadersMiddleware` (outer wrapper). `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, `Cross-Origin-Resource-Policy`, and `Strict-Transport-Security` are set only by the outer `server.securityHeadersMiddleware`.
 
 ### Path-aware CSP
 
