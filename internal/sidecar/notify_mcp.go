@@ -69,6 +69,8 @@ var notifyMCPTools = []memoryMCPToolDescriptor{
 	},
 	// B6: questions with options for every runtime. See ask_person_mcp.go.
 	askPersonMCPTool,
+	// Chat v5: Remember from this chat. See propose_memory_mcp.go.
+	proposeMemoryMCPTool,
 }
 
 type notifySendArgs struct {
@@ -181,6 +183,8 @@ func (s *Server) respondNotifyMCPToolsCall(w http.ResponseWriter, r *http.Reques
 		status, bodyBytes = s.sendNotification(r.Context(), args, actingAgentID)
 	case askPersonToolName:
 		status, bodyBytes = s.askPerson(r, params.Arguments)
+	case proposeMemoryToolName:
+		status, bodyBytes = s.proposeMemory(params.Arguments)
 	default:
 		s.writeNotifyMCPToolResult(w, req, http.StatusBadRequest,
 			mustJSON(map[string]string{"error": "unknown tool: " + params.Name}))

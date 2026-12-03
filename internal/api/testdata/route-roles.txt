@@ -19,6 +19,7 @@ DELETE /api/v1/agents/{agentId} roleInline
 DELETE /api/v1/agents/{agentId}/avatar roleInline
 DELETE /api/v1/agents/{agentId}/chats/{chatId} roleSelf
 DELETE /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId} roleCreate
+DELETE /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId} roleInline
 DELETE /api/v1/agents/{agentId}/chats/{chatId}/shares/{shareId} roleSelf
 DELETE /api/v1/agents/{agentId}/credentials/{assignmentId} roleManage
 DELETE /api/v1/agents/{agentId}/integrations/{integrationId} roleCreate
@@ -214,10 +215,11 @@ POST /api/v1/agents roleInline
 POST /api/v1/agents/hire roleCreate
 POST /api/v1/agents/{agentId}/approve-hire roleCreate
 POST /api/v1/agents/{agentId}/chats roleSelf
-POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again roleSelf
 POST /api/v1/agents/{agentId}/chats/start roleSelf
+POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again roleSelf
 POST /api/v1/agents/{agentId}/chats/{chatId}/attachments roleCreate
 POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last roleSelf
+POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves roleInline
 POST /api/v1/agents/{agentId}/chats/{chatId}/shares roleSelf
 POST /api/v1/agents/{agentId}/credentials roleManage
 POST /api/v1/agents/{agentId}/integrations roleCreate

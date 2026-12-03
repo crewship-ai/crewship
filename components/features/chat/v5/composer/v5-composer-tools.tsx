@@ -28,6 +28,8 @@ export interface V5ComposerToolsConfig {
   panelAvailable: boolean
   /** "/" typed into an empty box opens the chat commands (C8). */
   onOpenCommands?: () => void
+  /** "Remember from this chat" in the + menu; absent where it cannot be sent. */
+  onRemember?: () => void
   /** C6, behind its own flag. */
   modesEnabled: boolean
 }
@@ -143,6 +145,7 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
               onLink={() => { setPopover("link"); setArtifactOpen(true) }}
               onArtifacts={() => openPanel("artifacts")}
               onCrewFiles={() => openPanel("files")}
+              onRemember={config.onRemember}
             />
           </span>
         </PopoverAnchor>

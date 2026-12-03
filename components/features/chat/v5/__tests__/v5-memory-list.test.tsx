@@ -6,7 +6,7 @@ const apiFetch = vi.fn()
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...args: unknown[]) => apiFetch(...args) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ name: "Sam", slug: "sam", crewId: "crew-1" }) }))
-vi.mock("../panel/tabs/about-you", () => ({ V5AboutYou: () => <section aria-label="About you" /> }))
+vi.mock("../panel/tabs/about-you", () => ({ V5AboutYou: ({ refresh }: { refresh?: number }) => <section aria-label="About you" data-refresh={refresh} /> }))
 
 import { memoryModel, plainMemoryText, V5MemoryList } from "../panel/tabs/memory-list"
 
@@ -82,5 +82,16 @@ describe("V5MemoryList", () => {
     fireEvent.change(await screen.findByRole("searchbox", { name: "Filter memory" }), { target: { value: "sme" } })
     expect(screen.getByText("Asked who calls SME loans")).toBeTruthy()
     expect(screen.queryByText("Numbers in CZK")).toBeNull()
+  })
+
+  it("a save or Undo from the chat reads memory and About you again", async () => {
+    const { rerender } = render(<V5MemoryList agentId="a1" workspaceId="ws" refreshKey="0" />)
+    await screen.findByRole("region", { name: "About Sam" })
+    const reads = () => apiFetch.mock.calls.filter(([url]) => String(url).includes("/memory?")).length
+    const before = reads()
+    expect(screen.getByRole("region", { name: "About you" })).toHaveAttribute("data-refresh", "0")
+    rerender(<V5MemoryList agentId="a1" workspaceId="ws" refreshKey="1" />)
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    expect(screen.getByRole("region", { name: "About you" })).toHaveAttribute("data-refresh", "1")
   })
 })

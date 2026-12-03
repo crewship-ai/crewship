@@ -292,3 +292,16 @@ Refetch after `run.completed` and when the listed pages change.
 ## Chat list `held` (`?states=1`)
 
 `GET /api/v1/agents/{agentId}/chats?states=1` adds `held: "missing_credential" | "budget_reached"` to a session whose run cannot go on: its run started while the agent has no model credential (or a hard budget is exceeded), or its message waits for a model credential (B9). `running` is `false` for a held session. Absent when nothing holds it. A message kept without a run (credential wait, busy agent) also names an untitled session after its text, as a run start does.
+
+## Remember from this chat
+
+The action is a user message `Remember from this chat` with `metadata.memory_review`: `{ scope: "all" }` or `{ scope: "since", since: <last_saved_at> }`. Send it with `useChat().sendMessage` directly, never through the Page or artifact send path; the server refuses a review mixed with a Page, a document, an artifact project or artifact references, and outside a private agent chat (`error`, `reason: memory_review_unavailable`). The saved message keeps the intent, so the thread shows it as a tag after a reload.
+
+The server gives the agent the recent chat (whole chat or since the marker) and asks it to call `propose_memory` once. That tool is on the `crewship-notify` MCP server every adapter loads (Claude Code, Codex, OpenCode). It writes nothing and returns `{ status: "proposed" | "nothing", proposal_id, items: [{ text, destination: "agent" | "you" | "crew", secret }] }`. The card renders from that call (`cards/memory-proposal-model.ts`).
+
+Saving, Undo and the marker (`lib/chat-v5-api.ts`):
+- `saveChatMemory(target, proposal_id, items)`: `POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves`. One request; `operation_id` = proposal id, so a retry is one save. A line that looks like a password or key is refused (`422`, `kind: "scrubber"`, `index`). A failed line rolls back the lines before it and the error names its `index`.
+- `undoChatMemorySave(target, saveId)`: `DELETE …/memory-saves/{saveId}` removes exactly those lines.
+- `listChatMemorySaves(target)`: `GET …/memory-saves` returns the saves (a reloaded card finds its own by `operation_id`) and `last_saved_at`, the "Since last memory update" marker.
+
+Destinations: `agent` is AGENT.md and `crew` is CREW.md, both through the memory entry route with its permission (`memory.write` or MANAGER+, crew membership for CREW.md). `you` is the person's own notes for this agent (the peer card), read only in chats they open, and refused with `409 personal_memory_off` while their personal memory is off. Restricted members never reach these routes. See `docs/api-reference/memory.mdx`.

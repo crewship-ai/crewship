@@ -43,6 +43,7 @@ import (
 // either add it to BackupTables (FK-safe order, plus BackupTableIntent) or
 // write its reason here. "It is not important" is not a reason; see #1437.
 var workspaceTablesNotBundled = map[string]string{
+	"chat_memory_saves":                "the Undo record of a Remember-from-this-chat save; the saved lines ride the memory tree, and Undo starts fresh after a restore",
 	"chat_start_requests":              "first-send idempotency keys protect a request in flight; a restored copy must not answer an old retry",
 	"artifact_storage_pages":           "derived Page-to-workspace accounting scope; rebuilt by triggers when payload rows are restored",
 	"artifact_storage_reservations":    "in-flight upload reservations expire within minutes and never survive a restore",
