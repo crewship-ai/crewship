@@ -32,6 +32,15 @@ const pnpmDir = "node_modules/.pnpm";
 // Adding an entry requires citing where the declaration is observable and a
 // review note; versions not listed here fail hard.
 const EXCEPTIONS = {
+  // Combined dependency bump (2026-12-02): exact registry tarballs fetched,
+  // SHA-512 matched to pnpm-lock.yaml; none ships a package-level license file.
+  "@ai-sdk/provider-utils@5.0.87": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.87.tgz",
+  "@rolldown/binding-linux-x64-gnu@1.3.4": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.4.tgz",
+  "@rolldown/binding-linux-x64-musl@1.3.4": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-x64-musl/-/binding-linux-x64-musl-1.3.4.tgz",
+  "@napi-rs/canvas-linux-x64-gnu@1.2.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.2.1.tgz",
+  "@napi-rs/canvas-linux-x64-musl@1.2.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.2.1.tgz",
+  "@img/sharp-libvips-linux-x64@1.3.5": "package.json declares LGPL-3.0-or-later; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.5.tgz",
+  "@img/sharp-libvips-linuxmusl-x64@1.3.5": "package.json declares LGPL-3.0-or-later; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.3.5.tgz",
   // Dependabot integration: exact registry tarballs inspected and matched to
   // pnpm-lock.yaml. These releases ship no package-level license file.
   "@ai-sdk/provider-utils@5.0.83": "package.json declares Apache-2.0; exact locked tarball inspected: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.83.tgz",
