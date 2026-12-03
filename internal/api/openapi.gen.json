@@ -4997,6 +4997,144 @@
         ],
         "type": "object"
       },
+      "ChatMemorySave": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "properties": {
+                "added": {
+                  "description": "False for an About-you line the notes already held; Undo leaves it.",
+                  "type": "boolean"
+                },
+                "destination": {
+                  "description": "agent: the agent's AGENT.md; crew: the crew's CREW.md; you: the caller's own notes for this agent (peer card), read only in chats the caller opens.",
+                  "enum": [
+                    "agent",
+                    "you",
+                    "crew"
+                  ],
+                  "type": "string"
+                },
+                "entry": {
+                  "type": "string"
+                },
+                "mutation_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "destination",
+                "entry",
+                "added"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "saved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "saved",
+              "undone"
+            ],
+            "type": "string"
+          },
+          "undone_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "operation_id",
+          "state",
+          "items",
+          "counts"
+        ],
+        "type": "object"
+      },
+      "ChatMemorySaveList": {
+        "properties": {
+          "last_saved_at": {
+            "description": "The newest save still in effect: the \"Since last memory update\" marker.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "saves": {
+            "items": {
+              "$ref": "#/components/schemas/ChatMemorySave"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "saves"
+        ],
+        "type": "object"
+      },
+      "ChatMemorySaveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "destination": {
+                  "description": "agent: the agent's AGENT.md; crew: the crew's CREW.md; you: the caller's own notes for this agent (peer card), read only in chats the caller opens.",
+                  "enum": [
+                    "agent",
+                    "you",
+                    "crew"
+                  ],
+                  "type": "string"
+                },
+                "text": {
+                  "description": "One line, at most 500 characters. A line that looks like a password or key is refused (422, kind scrubber, with its index).",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "destination"
+              ],
+              "type": "object"
+            },
+            "maxItems": 12,
+            "minItems": 1,
+            "type": "array"
+          },
+          "operation_id": {
+            "description": "Idempotency key, the proposal id of the suggestion card; a retry answers with the first save.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "items"
+        ],
+        "type": "object"
+      },
       "ChatProposal": {
         "additionalProperties": false,
         "properties": {
@@ -62702,6 +62840,431 @@
           }
         ],
         "summary": "Edit last message",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/agents/{agentId}/chats/{chatId}/memory-saves": {
+      "get": {
+        "description": "List agent chat memory saves (GET /api/v1/agents/{agentId}/chats/{chatId}/memory-saves).",
+        "operationId": "get_api_v1_agents_agentId_chats_chatId_memory-saves",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMemorySaveList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List agent chat memory saves",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": true
+      },
+      "post": {
+        "description": "Create agent chat memory saves (POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves).",
+        "operationId": "post_api_v1_agents_agentId_chats_chatId_memory-saves",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatMemorySaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMemorySave"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMemorySave"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Create agent chat memory saves",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}": {
+      "delete": {
+        "description": "Delete agent chat memory save (DELETE /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}).",
+        "operationId": "delete_api_v1_agents_agentId_chats_chatId_memory-saves_saveId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "saveId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMemorySave"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Delete agent chat memory save",
         "tags": [
           "agents"
         ],

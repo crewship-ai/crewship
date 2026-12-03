@@ -33,6 +33,7 @@ import { useChatRunPreflight } from "../run-preflight"
 import { V5RunHeldContext, type V5RunHeld } from "./composer/run-held"
 import type { V5AgentCardAgent } from "./thread/v5-agent-card"
 import { V5TurnCards, type V5CardContext } from "./cards"
+import { memoryReviewOf } from "@/lib/chat-v5-api"
 
 export interface V5ChatPanelSurfaceProps {
   agentId: string
@@ -245,6 +246,17 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       </div>
     : null
   const lastUserId = turns.findLast((t) => t.role === "user")?.id
+  // "Remember from this chat": while the agent reads the chat, the working line says so.
+  const rememberLabel = `${name} is reading this chat for things to remember…`
+  const reviewRun: boolean[] = []
+  let inReview = false
+  for (const turn of turns) {
+    if (turn.role === "user") inReview = !!memoryReviewOf(turn.metadata)
+    reviewRun.push(inReview)
+  }
+  const lastIsReview = !!memoryReviewOf(turns.findLast((t) => t.role === "user")?.metadata)
+  const remember = chatCards?.memoryReview?.request
+  const onRemember = useMemo(() => remember ? () => { void remember() } : undefined, [remember])
   const renderTurn = (live: ChatTurn, idx: number) => {
     const earlier = live.role === "assistant" && live.runId && !live.isStreaming ? versionChains.get(live.runId) : undefined
     const count = earlier ? earlier.length + 1 : 1
@@ -258,6 +270,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       cards={cards}
       exchangeEnd={endsExchange(turn, idx)}
       triggerMessageId={triggers[idx]}
+      workingLabel={reviewRun[idx] ? rememberLabel : undefined}
       cardsRunId={turn.role === "user" ? runOfTrigger(triggers[idx]) : undefined}
       turn={turn}
       isLast={idx === turns.length - 1}
@@ -316,7 +329,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -333,6 +346,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       pinTurnId={lastUserTurnId}
       historyLoading={historyLoading}
       workingSince={workingSince}
+      workingLabel={lastIsReview ? rememberLabel : undefined}
     />
   )
 
@@ -372,6 +386,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           sessionId={sessionId}
           panelAvailable={panelAvailable}
           onOpenCommands={onCommands}
+          onRemember={onRemember}
           contextMeter={<V5ContextMeter report={contextReport} />}
           above={<>
             <V5ConnectionLost status={connectionStatus} reason={connectionReason ?? null} onRetry={retryConnection} />

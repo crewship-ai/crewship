@@ -107,6 +107,9 @@ export const CLIENT_ACTION_CONTRACT: Record<string, SlashActionClassification> =
     state: "hidden",
     reason: "No alternate-reply path exists in the client or the API",
   },
+  // Chat v5: the agent suggests what to remember from the chat; the host
+  // disables it with a reason outside a private v5 agent chat.
+  remember: { state: "enabled" },
   search: { state: "enabled" },
   export: { state: "enabled" },
   "open-artifacts": { state: "enabled" },
@@ -256,6 +259,18 @@ const COMMANDS: SlashCommand[] = [
     run: ({ onCommand, close }) => {
       onCommand?.("regenerate")
       close()
+    },
+  },
+  {
+    id: "remember",
+    label: "Remember from this chat",
+    hint: "/remember",
+    icon: Brain,
+    group: "chat",
+    handledBy: "panel",
+    run: ({ onCommand, close }) => {
+      close()
+      onCommand?.("remember")
     },
   },
   {

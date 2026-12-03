@@ -151,6 +151,27 @@ the behaviour described above, unchanged.
             "defer_on_missing_credential":true,"native_attachments":true,"stream_reasoning":true}}
 ```
 
+#### Remember from this chat (Chat v5)
+
+`metadata.memory_review` asks the agent to suggest what to remember from the
+chat. It is `{"scope": "all"}` for the whole chat, or `{"scope": "since",
+"since": "<RFC 3339>"}` for what was said after the last save (the
+`last_saved_at` of [`GET …/memory-saves`](/api-reference/memory#remember-from-this-chat)).
+The message is saved and shown like any other, with the intent in its
+metadata. The agent receives the recent chat as material to read and is asked
+to call the `propose_memory` tool once; that tool returns the suggestion
+(`status`, `proposal_id`, `items` of `{text, destination, secret}`) and saves
+nothing. The client renders the tool call as the suggestion card. It works only
+in a private chat, on its own: a malformed value, a group chat, or a send that
+also carries a Page, a document, an artifact project or artifact references is
+answered with an `error` (`reason: memory_review_unavailable`) and nothing runs.
+
+```json
+{"type":"send_message","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","content":"Remember from this chat",
+            "metadata":{"memory_review":{"scope":"all"}}}}
+```
+
 A queued send is answered privately:
 
 ```json

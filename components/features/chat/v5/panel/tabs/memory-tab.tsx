@@ -1,13 +1,18 @@
 "use client"
 
 import { useCallback, useRef, useState, type FormEvent } from "react"
-import { Plus } from "lucide-react"
+import { Plus, Sparkles } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { apiFetch } from "@/lib/api-fetch"
+import { statesCredential } from "@/lib/memory-credential"
 
 import type { DeleteMemoryEntry } from "../../../right-panel-tabs/agent-memory-tab"
 import { V5MemoryList } from "./memory-list"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { useDrawerStore } from "@/stores/drawer-store"
+import { useRememberStore } from "../../cards/memory-remember-store"
+import { memoryDestinationLabel } from "../../cards/memory-proposal-card"
 import type { MemoryDocument } from "@/components/features/crews/memory-notes-browser"
 
 /** At most this many characters per entry; the server enforces the same bound. */
@@ -23,19 +28,8 @@ function newOperationId(): string {
   }
 }
 
-/**
- * A credential stated in words ("my password is hunter2", "API key: sk-…", "pin=1234"). The same rule as the
- * server's `memoryEntryStatesCredential` (internal/api/memory_user_entry.go); keep the two in step.
- */
-const CREDENTIAL_PHRASE = /\b(pass(?:word|code|phrase)|passwd|pin(?:\s+code)?|secret|api[\s_-]?key|access[\s_-]?key|(?:access|auth|bearer|api)?[\s_-]?token)\s*(?:is\b|was\b|:|=)\s*["'“]?([^\s"'”,;.]+)/gi
-const CREDENTIAL_VALUE_WORDS = new Set(["a", "an", "the", "not", "valid", "invalid", "expired", "required", "missing", "set", "stored", "saved", "kept", "in", "on", "rotated", "changed", "empty", "needed", "wrong", "correct", "to", "that"])
-
-export function statesCredential(text: string): boolean {
-  for (const match of text.matchAll(CREDENTIAL_PHRASE)) {
-    if (!CREDENTIAL_VALUE_WORDS.has(match[2].toLowerCase())) return true
-  }
-  return false
-}
+// The same rule as the server's memory.StatesCredential; lib/memory-credential.ts keeps the two in step.
+export { statesCredential } from "@/lib/memory-credential"
 
 /** Why the server refused, in words for the person who typed the entry. */
 export function memoryEntryError(status: number, body: { error?: string; message?: string; kind?: string } | null): string {
@@ -93,6 +87,18 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [added, setAdded] = useState<V5MemoryEntry[]>([])
+  // "Remember from this chat": the open chat with this agent can be asked from here, and what its card saved shows below.
+  const remember = useRememberStore((s) => s.request?.agentId === agentId ? s.request : null)
+  const justSaved = useRememberStore((s) => s.justSaved?.agentId === agentId ? s.justSaved : null)
+  const memoryRevision = useRememberStore((s) => s.revision)
+  const phone = useIsMobile()
+  const suggest = () => {
+    if (!remember) return
+    // On a phone the panel covers the chat, where the suggestion appears.
+    if (phone) useDrawerStore.getState().setOpen(false)
+    void remember.run()
+  }
+  const chatSaved = justSaved?.items ?? []
   // One operation id per typed entry: a retry of the same text after a lost reply stays one entry.
   const operation = useRef<{ text: string; id: string } | null>(null)
 
@@ -131,6 +137,12 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
   }
 
   return <div>
+    {remember && <div className="border-b px-3 pt-3 pb-2">
+      <button type="button" onClick={suggest} data-testid="v5-memory-suggest"
+        className="inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2.5 text-label font-medium text-foreground hover:bg-accent coarse:min-h-[44px]">
+        <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />Suggest from this chat
+      </button>
+    </div>}
     {workspaceId && <form onSubmit={submit} className="space-y-1.5 border-b p-3" aria-label="Add to memory">
       <label htmlFor="v5-memory-add" className="eyebrow block">Add to memory</label>
       <div className="flex items-center gap-1.5">
@@ -151,13 +163,17 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
         </button>
       </div>
       {error && <p id="v5-memory-add-error" role="alert" className="text-label text-destructive">{error}</p>}
-      {added.length > 0 && <section aria-labelledby="v5-memory-added" className="pt-1.5">
+      {(added.length > 0 || chatSaved.length > 0) && <section aria-labelledby="v5-memory-added" className="pt-1.5">
         <h3 id="v5-memory-added" className="mb-1 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground">Added just now</h3>
         <ul aria-label="Added just now" className="space-y-1">
           {added.map((e) => <li key={e.mutation_id} className="rounded-md bg-muted/50 px-2 py-1 text-label">{e.entry}</li>)}
+          {chatSaved.map((e, i) => <li key={`chat-${i}-${e.entry}`} className="rounded-md bg-muted/50 px-2 py-1 text-label">
+            <span className="block">{e.entry}</span>
+            <span className="block text-micro text-muted-foreground">From this chat · {memoryDestinationLabel(e.destination, justSaved?.agentName ?? "the agent")}{e.destination === "you" ? " · only you see it" : ""}</span>
+          </li>)}
         </ul>
       </section>}
     </form>}
-    <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} addedNow={added.length} />
+    <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} addedNow={added.length + chatSaved.length} refreshKey={String(memoryRevision)} />
   </div>
 }

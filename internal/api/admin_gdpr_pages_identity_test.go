@@ -132,6 +132,7 @@ var identityShapes = map[string]struct {
 	"chat_credential_waits_removed":          {"chat_credential_waits", 1},
 	"chat_ask_followups_removed":             {"chat_ask_followups", 1},
 	"chat_rerun_requests_removed":            {"chat_rerun_requests", 1},
+	"chat_memory_saves_removed":              {"chat_memory_saves", 1},
 	"saved_views_removed":                    {"saved_views", 1},
 	"user_notification_prefs_removed":        {"user_notification_prefs", 1},
 	"notification_deliveries_removed":        {"notification_deliveries", 1},
@@ -315,6 +316,9 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 	pidExec(t, r.db, `INSERT INTO chat_rerun_requests (user_id, chat_id, idempotency_key, request_hash, status_code, response)
 		VALUES (?,?,'k','h',202,'{}'), (?,?,'k','h',202,'{}')`,
 		u, id("cs-chat"), o, id("cs-chat"))
+	pidExec(t, r.db, `INSERT INTO chat_memory_saves (id, workspace_id, chat_id, agent_id, user_id, operation_id, state, items, created_at, saved_at)
+		VALUES (?,?,?,?,?,'mp_1','saved','[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'), (?,?,?,?,?,'mp_1','saved','[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		id("cms"), wsID, id("cs-chat"), id("ag-o"), u, id("cms-o"), wsID, id("cs-chat"), id("ag-o"), o)
 	pidExec(t, r.db, `INSERT INTO gate_reward_history (id, workspace_id, tool_name, args_hash, outcome, decided_by)
 		VALUES (?,?,'bash','h','approved',?)`, id("gr"), wsID, u)
 	pidExec(t, r.db, `INSERT INTO keeper_governance_settings (workspace_id, security_contact_user_id, updated_by) VALUES (?,?,?)`,
@@ -533,13 +537,14 @@ func TestGDPRErasure_PageTableCountsInAuditScope(t *testing.T) {
 
 	// Anonymising is not deleting: rows_deleted counts rows that went away,
 	// and a version whose author was cleared did not. 4 from the Pages
-	// tables, plus the fourteen rows seedIdentityShapes plants that the
+	// tables, plus the fifteen rows seedIdentityShapes plants that the
 	// identity step DELETES (their own five records, an invitation, a trust
 	// grant, the operator-model evidence row of #1693, a workbook editor
-	// session, a first-send key and four rows of pending chat work); the
+	// session, a first-send key, four rows of pending chat work and a
+	// Remember-from-this-chat save); the
 	// thirty-odd anonymised and the re-attributed credential are not in it.
-	if got, _ := body["rows_deleted"].(float64); got != 18 {
-		t.Errorf("rows_deleted = %v, want 18 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work; anonymised rows are not deletions)", got)
+	if got, _ := body["rows_deleted"].(float64); got != 19 {
+		t.Errorf("rows_deleted = %v, want 19 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work + 1 memory save; anonymised rows are not deletions)", got)
 	}
 }
 

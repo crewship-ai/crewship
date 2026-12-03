@@ -220,6 +220,14 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	r.authedMut("POST", "/api/v1/agents/{agentId}/memory/entries", roleInline, memMut.AddUserEntry)
 	// ... and takes one back out (Chat v5 P8), under the same gate.
 	r.authedMut("DELETE", "/api/v1/agents/{agentId}/memory/entries", roleInline, memMut.DeleteUserEntry)
+	// Chat v5 "Remember from this chat": the suggestion card's save, its Undo
+	// and the chat's saves. roleInline: each agent or crew line runs the entry
+	// route's own gate; an About-you line is the caller's own card.
+	authed := r.authMw.RequireAuth
+	wsCtx := func(h http.Handler) http.Handler { return r.authMw.RequireWorkspace(r.providerAccountPolicy(h)) }
+	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/memory-saves", authed(wsCtx(http.HandlerFunc(memMut.ListChatMemorySaves))))
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/memory-saves", roleInline, memMut.SaveChatMemory)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}", roleInline, memMut.UndoChatMemorySave)
 	r.mux.Handle("GET /api/v1/internal/crew-connections", internalAuth(http.HandlerFunc(internal.ListCrewConnections)))
 	r.mux.Handle("POST /api/v1/internal/mcp-tool-calls", internalAuth(http.HandlerFunc(internal.RecordMCPToolCall)))
 	// Sidecar-emitted Crow's Nest journal events (network.egress, file.written).
