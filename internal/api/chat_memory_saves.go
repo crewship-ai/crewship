@@ -1,0 +1,584 @@
+package api
+
+// Chat v5 "Remember from this chat": saving the suggestion card.
+//
+//	GET    /api/v1/agents/{agentId}/chats/{chatId}/memory-saves           the caller's saves from this chat
+//	POST   /api/v1/agents/{agentId}/chats/{chatId}/memory-saves           save the chosen lines, one request
+//	DELETE /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}  Undo: remove exactly those lines
+//
+// The agent proposes with propose_memory (internal/sidecar), which writes
+// nothing. The person edits the card and saves it here. Each line goes where
+// the person chose:
+//
+//   - agent: the agent's AGENT.md, through AddUserEntry, the guaranteed path
+//     the Memory panel's "Add to memory" takes (ledger, versions, scrubber,
+//     caps, the memory.write gate);
+//   - crew: the crew's CREW.md, the same path; it also needs membership of
+//     that crew or the workspace manage role (AddUserEntry's crew rule);
+//   - you: the person's own card for this agent (peers/<slug>.md), which the
+//     agent reads only in chats this person opens (buildPeerCardBlock), and
+//     only while their personal memory is on. Nobody else's role reaches it.
+//
+// Every line is checked for a password or key first; one is refused (422,
+// kind "scrubber", with its index) before anything is written. A save is all
+// or nothing: when a later line fails, the lines already written are taken
+// back out and the error names the line. The operation id (the proposal id)
+// makes a retry answer with the first result. Restricted members never reach
+// these routes (restricted_access.go denies unclassified routes).
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/consolidate"
+	"github.com/crewship-ai/crewship/internal/memory"
+)
+
+const (
+	chatMemorySaveMaxItems       = 12
+	chatMemorySaveMaxOperationID = 64
+	chatMemorySaveListLimit      = 20
+	maxChatMemorySaveBodyBytes   = 64 * 1024
+
+	chatMemoryDestAgent = "agent"
+	chatMemoryDestYou   = "you"
+	chatMemoryDestCrew  = "crew"
+)
+
+// ChatMemorySaveItem is one line to save.
+type ChatMemorySaveItem struct {
+	Text        string `json:"text"`
+	Destination string `json:"destination"`
+}
+
+// ChatMemorySaveRequest is the body of POST …/memory-saves.
+type ChatMemorySaveRequest struct {
+	// OperationID is the idempotency key: the proposal id of the card.
+	OperationID string               `json:"operation_id"`
+	Items       []ChatMemorySaveItem `json:"items"`
+}
+
+// chatMemorySavedItem is what one line became, kept on the save row so Undo
+// removes exactly it.
+type chatMemorySavedItem struct {
+	Destination string `json:"destination"`
+	Entry       string `json:"entry"`
+	MutationID  string `json:"mutation_id,omitempty"`
+	// Added is false for an About-you line the card already held: Undo then
+	// leaves that line alone.
+	Added bool `json:"added"`
+}
+
+// ChatMemorySave is one save, as every route answers it.
+type ChatMemorySave struct {
+	ID          string                `json:"id"`
+	OperationID string                `json:"operation_id"`
+	State       string                `json:"state"`
+	Items       []chatMemorySavedItem `json:"items"`
+	Counts      map[string]int        `json:"counts"`
+	SavedAt     string                `json:"saved_at,omitempty"`
+	UndoneAt    string                `json:"undone_at,omitempty"`
+	Idempotent  bool                  `json:"idempotent,omitempty"`
+
+	createdAt string
+}
+
+// chatMemorySaveStale is how long an unfinished save is left to its own
+// request before a retry takes it over.
+const chatMemorySaveStale = 2 * time.Minute
+
+// ChatMemorySaveList is GET …/memory-saves.
+type ChatMemorySaveList struct {
+	Saves []ChatMemorySave `json:"saves"`
+	// LastSavedAt is the newest save still in effect, the card's "Since last
+	// memory update" marker.
+	LastSavedAt string `json:"last_saved_at,omitempty"`
+}
+
+// chatMemoryFailure is a refusal with the index of the line that caused it.
+type chatMemoryFailure struct {
+	status int
+	body   map[string]any
+}
+
+func (f *chatMemoryFailure) write(w http.ResponseWriter) { writeJSON(w, f.status, f.body) }
+
+// chatMemoryChat is the resolved, authorized chat.
+type chatMemoryChat struct {
+	wsID, userID, chatID string
+	agent                memoryMutationTarget
+}
+
+// resolveChatMemoryChat authorizes the caller for this chat's memory saves:
+// their own private chat with this agent, in the selected workspace. Anything
+// else is a 404, so the route does not confirm a chat exists elsewhere.
+func (h *MemoryMutationHandler) resolveChatMemoryChat(w http.ResponseWriter, r *http.Request) (chatMemoryChat, bool) {
+	wsID := WorkspaceIDFromContext(r.Context())
+	user := UserFromContext(r.Context())
+	if wsID == "" || user == nil || user.ID == "" {
+		replyError(w, http.StatusUnauthorized, "Unauthorized")
+		return chatMemoryChat{}, false
+	}
+	c := chatMemoryChat{wsID: wsID, userID: user.ID, chatID: r.PathValue("chatId")}
+	var crew sql.NullString
+	err := h.db.QueryRowContext(r.Context(), `SELECT a.id, a.slug, a.crew_id FROM chats c JOIN agents a ON a.id = c.agent_id
+		WHERE c.id = ? AND c.workspace_id = ? AND c.agent_id = ? AND c.created_by = ? AND c.visibility = 'private'
+		  AND a.workspace_id = ? AND a.deleted_at IS NULL`,
+		c.chatID, wsID, r.PathValue("agentId"), user.ID, wsID).Scan(&c.agent.agentID, &c.agent.agentSlug, &crew)
+	if errors.Is(err, sql.ErrNoRows) {
+		replyError(w, http.StatusNotFound, "Chat not found")
+		return chatMemoryChat{}, false
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve chat for memory save", err)
+		return chatMemoryChat{}, false
+	}
+	ok, err := chataudience.CanReadInWorkspace(r.Context(), h.db, c.chatID, user.ID, wsID)
+	if err != nil {
+		replyInternalError(w, h.logger, "check chat audience for memory save", err)
+		return chatMemoryChat{}, false
+	}
+	if !ok {
+		replyError(w, http.StatusNotFound, "Chat not found")
+		return chatMemoryChat{}, false
+	}
+	c.agent.crewID = crew.String
+	return c, true
+}
+
+// ListChatMemorySaves serves GET …/memory-saves: the caller's finished saves
+// from this chat, newest first. The newest `saved` one is the card's "Since
+// last memory update" marker, and a card whose proposal was saved shows as
+// saved after a reload.
+func (h *MemoryMutationHandler) ListChatMemorySaves(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.resolveChatMemoryChat(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.db.QueryContext(r.Context(), `SELECT id, operation_id, state, items, COALESCE(saved_at, ''), COALESCE(undone_at, '')
+		FROM chat_memory_saves WHERE chat_id = ? AND user_id = ? AND state IN ('saved', 'undone')
+		ORDER BY saved_at DESC LIMIT ?`, c.chatID, c.userID, chatMemorySaveListLimit)
+	if err != nil {
+		replyInternalError(w, h.logger, "list chat memory saves", err)
+		return
+	}
+	defer rows.Close()
+	out := []ChatMemorySave{}
+	lastSaved := ""
+	for rows.Next() {
+		var s ChatMemorySave
+		var items string
+		if err := rows.Scan(&s.ID, &s.OperationID, &s.State, &items, &s.SavedAt, &s.UndoneAt); err != nil {
+			replyInternalError(w, h.logger, "read chat memory save", err)
+			return
+		}
+		_ = json.Unmarshal([]byte(items), &s.Items)
+		s.Counts = chatMemoryCounts(s.Items)
+		if s.State == "saved" && lastSaved == "" {
+			lastSaved = s.SavedAt
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		replyInternalError(w, h.logger, "list chat memory saves", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ChatMemorySaveList{Saves: out, LastSavedAt: lastSaved})
+}
+
+func chatMemoryCounts(items []chatMemorySavedItem) map[string]int {
+	counts := map[string]int{chatMemoryDestAgent: 0, chatMemoryDestYou: 0, chatMemoryDestCrew: 0}
+	for _, item := range items {
+		counts[item.Destination]++
+	}
+	return counts
+}
+
+func newChatMemorySaveID() (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "cms_" + hex.EncodeToString(b[:]), nil
+}
+
+// SaveChatMemory serves POST …/memory-saves.
+func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxChatMemorySaveBodyBytes)
+	c, ok := h.resolveChatMemoryChat(w, r)
+	if !ok {
+		return
+	}
+	var req ChatMemorySaveRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			replyError(w, http.StatusRequestEntityTooLarge, "request body exceeds size limit")
+			return
+		}
+		replyError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	opID := strings.TrimSpace(req.OperationID)
+	if opID == "" || len(opID) > chatMemorySaveMaxOperationID {
+		replyError(w, http.StatusBadRequest, fmt.Sprintf("operation_id required (at most %d characters): a retry needs it to stay one save", chatMemorySaveMaxOperationID))
+		return
+	}
+	if len(req.Items) == 0 || len(req.Items) > chatMemorySaveMaxItems {
+		replyError(w, http.StatusBadRequest, fmt.Sprintf("items: give between 1 and %d lines", chatMemorySaveMaxItems))
+		return
+	}
+	items := make([]ChatMemorySaveItem, len(req.Items))
+	for i, item := range req.Items {
+		entry, reason := normaliseMemoryEntry(item.Text)
+		if reason != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": reason, "index": i})
+			return
+		}
+		switch item.Destination {
+		case chatMemoryDestAgent, chatMemoryDestYou, chatMemoryDestCrew:
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "destination must be agent, you or crew", "index": i})
+			return
+		}
+		// The same guard for every destination, before anything is written:
+		// a credential said in words, or a key format the scrubber knows.
+		if memoryEntryStatesCredential(entry) || h.scrub.ContainsSecret(entry) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"rejected": true, "kind": "scrubber", "index": i,
+				"detail":  map[string]any{"rule": "credential_phrase"},
+				"message": "scrubber policy rejected this entry: it looks like a password or key",
+			})
+			return
+		}
+		items[i] = ChatMemorySaveItem{Text: entry, Destination: item.Destination}
+	}
+	if c.agent.crewID == "" {
+		replyError(w, http.StatusConflict, "this agent is in no crew, so it has no memory to add to")
+		return
+	}
+
+	// A retry of a finished save answers with it; a retry of an unfinished
+	// one resumes it under the same row id, so its per-line operation ids
+	// make the lines already written idempotent.
+	existing, found, err := h.loadChatMemorySave(r.Context(), c, "operation_id = ?", opID)
+	if err != nil {
+		replyInternalError(w, h.logger, "read chat memory save", err)
+		return
+	}
+	if found && existing.State != "pending" {
+		existing.Idempotent = true
+		writeJSON(w, http.StatusOK, existing)
+		return
+	}
+	if found {
+		started, _ := time.Parse(time.RFC3339Nano, existing.createdAt)
+		if time.Since(started) < chatMemorySaveStale {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "this save is already in progress; try again in a moment", "code": "save_in_progress"})
+			return
+		}
+	}
+	saveID := existing.ID
+	if !found {
+		if saveID, err = newChatMemorySaveID(); err != nil {
+			replyInternalError(w, h.logger, "create chat memory save id", err)
+			return
+		}
+		_, err = h.db.ExecContext(r.Context(), `INSERT INTO chat_memory_saves (id, workspace_id, chat_id, agent_id, user_id, operation_id, state, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`, saveID, c.wsID, c.chatID, c.agent.agentID, c.userID, opID, time.Now().UTC().Format(time.RFC3339Nano))
+		if err != nil {
+			// Another request with this operation id got there first.
+			if again, foundAgain, rerr := h.loadChatMemorySave(r.Context(), c, "operation_id = ?", opID); rerr == nil && foundAgain && again.State != "pending" {
+				again.Idempotent = true
+				writeJSON(w, http.StatusOK, again)
+				return
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "this save is already in progress; try again in a moment", "code": "save_in_progress"})
+			return
+		}
+	}
+
+	saved := make([]chatMemorySavedItem, 0, len(items))
+	for i, item := range items {
+		got, failure := h.saveChatMemoryItem(r, c, saveID, i, item)
+		if failure != nil {
+			h.rollbackChatMemoryItems(r, c, saveID, saved)
+			if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()), `DELETE FROM chat_memory_saves WHERE id = ? AND state = 'pending'`, saveID); err != nil {
+				h.logger.Warn("chat memory save: could not drop the failed save", "save_id", saveID, "error", err)
+			}
+			failure.body["index"] = i
+			failure.write(w)
+			return
+		}
+		saved = append(saved, got)
+	}
+	encoded, err := json.Marshal(saved)
+	if err != nil {
+		replyInternalError(w, h.logger, "encode chat memory save", err)
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()), `UPDATE chat_memory_saves SET state = 'saved', items = ?, saved_at = ? WHERE id = ? AND state = 'pending'`,
+		string(encoded), now, saveID); err != nil {
+		replyInternalError(w, h.logger, "finish chat memory save", err)
+		return
+	}
+	WriteAuditLog(r.Context(), h.db, nil, "memory.chat_saved", "chat", c.chatID, c.userID, c.wsID, map[string]interface{}{
+		"agent_id": c.agent.agentID, "save_id": saveID, "counts": chatMemoryCounts(saved),
+	})
+	writeJSON(w, http.StatusCreated, ChatMemorySave{ID: saveID, OperationID: opID, State: "saved", Items: saved, Counts: chatMemoryCounts(saved), SavedAt: now})
+}
+
+// UndoChatMemorySave serves DELETE …/memory-saves/{saveId}.
+func (h *MemoryMutationHandler) UndoChatMemorySave(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.resolveChatMemoryChat(w, r)
+	if !ok {
+		return
+	}
+	save, found, err := h.loadChatMemorySave(r.Context(), c, "id = ?", r.PathValue("saveId"))
+	if err != nil {
+		replyInternalError(w, h.logger, "read chat memory save", err)
+		return
+	}
+	if !found || save.State == "pending" {
+		replyError(w, http.StatusNotFound, "save not found")
+		return
+	}
+	if save.State == "undone" {
+		save.Idempotent = true
+		writeJSON(w, http.StatusOK, save)
+		return
+	}
+	for i := len(save.Items) - 1; i >= 0; i-- {
+		if failure := h.removeChatMemoryItem(r, c, save.ID, "undo", i, save.Items[i]); failure != nil {
+			failure.body["index"] = i
+			failure.write(w)
+			return
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()), `UPDATE chat_memory_saves SET state = 'undone', undone_at = ? WHERE id = ? AND state = 'saved'`, now, save.ID); err != nil {
+		replyInternalError(w, h.logger, "finish chat memory undo", err)
+		return
+	}
+	WriteAuditLog(r.Context(), h.db, nil, "memory.chat_save_undone", "chat", c.chatID, c.userID, c.wsID, map[string]interface{}{
+		"agent_id": c.agent.agentID, "save_id": save.ID, "counts": save.Counts,
+	})
+	save.State, save.UndoneAt = "undone", now
+	writeJSON(w, http.StatusOK, save)
+}
+
+func (h *MemoryMutationHandler) loadChatMemorySave(ctx context.Context, c chatMemoryChat, where string, arg string) (ChatMemorySave, bool, error) {
+	var s ChatMemorySave
+	var items string
+	err := h.db.QueryRowContext(ctx, `SELECT id, operation_id, state, items, COALESCE(saved_at, ''), COALESCE(undone_at, ''), created_at
+		FROM chat_memory_saves WHERE chat_id = ? AND user_id = ? AND `+where, c.chatID, c.userID, arg).
+		Scan(&s.ID, &s.OperationID, &s.State, &items, &s.SavedAt, &s.UndoneAt, &s.createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatMemorySave{}, false, nil
+	}
+	if err != nil {
+		return ChatMemorySave{}, false, err
+	}
+	if err := json.Unmarshal([]byte(items), &s.Items); err != nil {
+		return ChatMemorySave{}, false, fmt.Errorf("decode saved items: %w", err)
+	}
+	s.Counts = chatMemoryCounts(s.Items)
+	return s, true, nil
+}
+
+// saveChatMemoryItem writes one line where the person chose.
+func (h *MemoryMutationHandler) saveChatMemoryItem(r *http.Request, c chatMemoryChat, saveID string, i int, item ChatMemorySaveItem) (chatMemorySavedItem, *chatMemoryFailure) {
+	if item.Destination == chatMemoryDestYou {
+		added, failure := h.editOwnPeerCard(r.Context(), c, func(current string) (string, bool) {
+			next, added := memory.AddPeerEntries(current, []string{item.Text})
+			return next, added[0]
+		})
+		if failure != nil {
+			return chatMemorySavedItem{}, failure
+		}
+		return chatMemorySavedItem{Destination: chatMemoryDestYou, Entry: item.Text, Added: added}, nil
+	}
+	body, _ := json.Marshal(MemoryEntryRequest{OperationID: fmt.Sprintf("%s:%d", saveID, i), Text: item.Text, Scope: item.Destination})
+	status, out := h.subRequest(r, body, h.AddUserEntry)
+	if status != http.StatusCreated {
+		return chatMemorySavedItem{}, &chatMemoryFailure{status: status, body: out}
+	}
+	var entry MemoryEntryResponse
+	raw, _ := json.Marshal(out)
+	_ = json.Unmarshal(raw, &entry)
+	return chatMemorySavedItem{Destination: item.Destination, Entry: entry.Entry, MutationID: entry.MutationID, Added: true}, nil
+}
+
+// rollbackChatMemoryItems takes back what a failed save wrote, newest first.
+// A failure here is logged: the save is reported as failed either way, and
+// the lines that stayed show in the Memory panel to delete by hand.
+func (h *MemoryMutationHandler) rollbackChatMemoryItems(r *http.Request, c chatMemoryChat, saveID string, saved []chatMemorySavedItem) {
+	for i := len(saved) - 1; i >= 0; i-- {
+		if failure := h.removeChatMemoryItem(r, c, saveID, "rollback", i, saved[i]); failure != nil {
+			h.logger.Warn("chat memory save: a written line could not be taken back", "save_id", saveID, "index", i, "status", failure.status)
+		}
+	}
+}
+
+// removeChatMemoryItem takes one saved line back out. A line that is already
+// gone counts as removed.
+func (h *MemoryMutationHandler) removeChatMemoryItem(r *http.Request, c chatMemoryChat, saveID, purpose string, i int, item chatMemorySavedItem) *chatMemoryFailure {
+	if item.Destination == chatMemoryDestYou {
+		if !item.Added {
+			return nil
+		}
+		_, failure := h.editOwnPeerCard(r.Context(), c, func(current string) (string, bool) {
+			next, removed := memory.RemovePeerEntries(current, []string{item.Entry})
+			return next, removed > 0
+		})
+		return failure
+	}
+	body, _ := json.Marshal(MemoryEntryDeleteRequest{OperationID: fmt.Sprintf("%s:%s:%d", saveID, purpose, i), Entry: item.Entry, Scope: item.Destination})
+	status, out := h.subRequest(r, body, h.DeleteUserEntry)
+	if status == http.StatusOK || (status == http.StatusNotFound && out["code"] == "memory_entry_not_found") {
+		return nil
+	}
+	return &chatMemoryFailure{status: status, body: out}
+}
+
+// subRequest runs one single-entry memory route for a line of the save, as
+// the caller, so each line takes exactly that route's gates, scrubber, caps,
+// ledger and audit.
+func (h *MemoryMutationHandler) subRequest(r *http.Request, body []byte, handler http.HandlerFunc) (int, map[string]any) {
+	sub := r.Clone(r.Context())
+	sub.Body = http.NoBody
+	if len(body) > 0 {
+		sub.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	sub.ContentLength = int64(len(body))
+	rec := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+	handler(rec, sub)
+	out := map[string]any{}
+	if err := json.Unmarshal(rec.body.Bytes(), &out); err != nil {
+		out = map[string]any{"error": strings.TrimSpace(rec.body.String())}
+	}
+	return rec.status, out
+}
+
+// bufferedResponse captures one sub-request's answer.
+type bufferedResponse struct {
+	header http.Header
+	status int
+	wrote  bool
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.header }
+func (b *bufferedResponse) Write(p []byte) (int, error) {
+	b.wrote = true
+	return b.body.Write(p)
+}
+func (b *bufferedResponse) WriteHeader(status int) {
+	if !b.wrote {
+		b.status = status
+		b.wrote = true
+	}
+}
+
+// editOwnPeerCard edits the caller's card for this chat's agent. It refuses
+// while the person's personal memory is off. The index row the Memory panel
+// lists cards from follows the file. On rootless Podman the host may not
+// write the memory tree; the edit is then published from the crew container,
+// as AddUserEntry does.
+func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemoryChat, edit func(string) (string, bool)) (bool, *chatMemoryFailure) {
+	optedOut, err := consolidate.IsOptedOut(ctx, h.db, c.userID, c.wsID)
+	if err != nil {
+		h.logger.Error("chat memory save: consent probe failed", "error", err)
+		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "internal server error"}}
+	}
+	if optedOut {
+		return false, &chatMemoryFailure{status: http.StatusConflict, body: map[string]any{
+			"error": "personal memory is off, so nothing about you can be saved", "code": "personal_memory_off"}}
+	}
+	if h.storagePath == "" {
+		return false, &chatMemoryFailure{status: http.StatusServiceUnavailable, body: map[string]any{"error": "storage base path is not configured"}}
+	}
+	root, err := memory.HostAgentMemoryRoot(h.storagePath, c.agent.crewID, c.agent.agentSlug)
+	if err != nil {
+		h.logger.Error("chat memory save: resolve agent memory root", "error", err)
+		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "internal server error"}}
+	}
+	paths := memory.PeerPaths{AgentDir: root}
+	slug := memory.UserSlug(c.userID, c.wsID)
+	changed := false
+	content, err := memory.EditPeerCard(paths, c.userID, c.wsID, func(current string) (string, error) {
+		next, did := edit(current)
+		changed = did
+		return next, nil
+	})
+	if errors.Is(err, fs.ErrPermission) {
+		content, changed, err = h.editPeerCardInContainer(ctx, c, paths.CardPath(slug), slug, edit)
+	}
+	if errors.Is(err, memory.ErrPeerCardFull) {
+		return false, &chatMemoryFailure{status: http.StatusUnprocessableEntity, body: map[string]any{
+			"rejected": true, "kind": "cap", "message": "cap policy rejected this entry: your notes for this agent are full"}}
+	}
+	if err != nil {
+		h.logger.Error("chat memory save: edit peer card", "agent_id", c.agent.agentID, "error", err)
+		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
+	}
+	if !changed {
+		return false, nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(content) == "" {
+		_, err = h.db.ExecContext(ctx, `DELETE FROM peer_cards WHERE agent_id = ? AND user_slug = ?`, c.agent.agentID, slug)
+	} else {
+		_, err = h.db.ExecContext(ctx, `INSERT INTO peer_cards (id, workspace_id, agent_id, user_id, user_slug, path, bytes, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(agent_id, user_slug) DO UPDATE SET bytes = excluded.bytes, updated_at = excluded.updated_at`,
+			consolidate.PeerCardIndexID(c.agent.agentID, slug), c.wsID, c.agent.agentID, c.userID, slug, paths.CardPath(slug), len(content), now, now)
+	}
+	if err != nil {
+		h.logger.Error("chat memory save: peer card index", "agent_id", c.agent.agentID, "error", err)
+		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
+	}
+	insertPeerAudit(ctx, h.db, h.logger, peerAuditInsert{
+		WorkspaceID: c.wsID, ActorUserID: c.userID, ActorKind: "user", Action: "write", TargetUserID: c.userID, AgentID: c.agent.agentID,
+		Metadata: `{"source":"chat_memory_save"}`,
+	})
+	return true, nil
+}
+
+// editPeerCardInContainer is the rootless fallback: read the card on the
+// host (the tree stays readable), publish the edit from the crew container.
+func (h *MemoryMutationHandler) editPeerCardInContainer(ctx context.Context, c chatMemoryChat, path, slug string, edit func(string) (string, bool)) (string, bool, error) {
+	publish := h.deniedWrite(memoryMutationTarget{agentID: c.agent.agentID, agentSlug: c.agent.agentSlug, crewID: c.agent.crewID, scope: "agent", rel: "peers/" + slug + ".md"})
+	if publish == nil {
+		return "", false, fs.ErrPermission
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", false, err
+	}
+	next, changed := edit(string(raw))
+	if !changed {
+		return string(raw), false, nil
+	}
+	if len(next) > memory.PeerCapBytes {
+		return "", false, memory.ErrPeerCardFull
+	}
+	if err := publish(ctx, []byte(next)); err != nil {
+		return "", false, err
+	}
+	return next, true, nil
+}

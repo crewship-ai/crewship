@@ -24,6 +24,9 @@ The Memory API exposes the read surfaces over an agent's episodic and markdown m
 | GET | `/api/v1/crews/{crewId}/memory` | Current crew and workspace knowledge |
 | POST | [`/api/v1/agents/{agentId}/memory/entries`](#post-apiv1agentsagentidmemoryentries) | Add one entry to an agent's or its crew's memory |
 | DELETE | [`/api/v1/agents/{agentId}/memory/entries`](#delete-apiv1agentsagentidmemoryentries) | Remove one entry from an agent's or its crew's memory |
+| GET | [`/api/v1/agents/{agentId}/chats/{chatId}/memory-saves`](#remember-from-this-chat) | Your saves from one chat, newest first |
+| POST | [`/api/v1/agents/{agentId}/chats/{chatId}/memory-saves`](#remember-from-this-chat) | Save the lines chosen on a chat's suggestion card |
+| DELETE | [`/api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}`](#remember-from-this-chat) | Undo one save |
 | GET | [`/api/v1/memory/health`](#get-health-snapshot) | Memory health snapshot (five metrics + composite) |
 | POST | [`/api/v1/memory/search/hybrid`](#hybrid-search) | Fused FTS5 + episodic memory recall |
 | GET | [`/api/v1/memory/versions`](#get-apiv1memoryversions) | Audit chain for one canonical memory path |
@@ -192,6 +195,101 @@ Response `200`: the same shape as the `POST` response, with `entry` the removed 
 | `409` | `memory_conflict`: the file changed since `expected_sha256` or during the removal; the agent is in no crew. `operation_conflict`: the `operation_id` already removed a different entry. |
 | `413` | Request body above 64 KiB. |
 | `503` | Memory storage or version storage is not configured. |
+
+## Remember from this chat
+
+Chat v5's **Remember from this chat** (the `+` menu, the `/remember` command,
+or **Suggest from this chat** in the Memory panel) sends a user message with
+`metadata.memory_review` (see [WebSocket](/api-reference/websocket#remember-from-this-chat-chat-v5)). The
+agent reads the chat and answers with one call of the `propose_memory` tool,
+which only returns the suggestion; nothing is written. The person edits the
+card and saves it with these routes.
+
+Authentication and workspace context are required. They serve only the
+caller's own private chat with this agent; any other chat is `404`.
+Restricted members cannot reach them.
+
+### `POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves`
+
+Saves the chosen lines in one request (request body below; authentication and
+workspace context required). Each line goes where the person chose:
+
+- `agent`: the agent's `AGENT.md`, exactly as [`POST …/memory/entries`](#post-apiv1agentsagentidmemoryentries) (same permission, scrubber, cap, ledger and audit);
+- `crew`: the crew's `CREW.md`, the same route with `scope: "crew"`;
+- `you`: the caller's own notes for this agent (their peer card). The agent reads them only in chats the caller opens, and only while the caller's personal memory is on. Any member may keep notes about themselves.
+
+```json
+{"operation_id": "mp_5f0c…", "items": [
+  {"text": "The weekly report goes out on Mondays at 8:00.", "destination": "agent"},
+  {"text": "Prefers tables over prose.", "destination": "you"}
+]}
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `operation_id` | string, required | Idempotency key, at most 64 characters: the card's proposal id. A retry answers with the first save (`idempotent: true`). |
+| `items` | array, required | 1 to 12 lines of `{text, destination}`. `text` is one line of at most 500 characters; `destination` is `agent`, `you` or `crew`. |
+
+Every line is checked for a password or key before anything is written; one
+is refused with `422` (`kind: "scrubber"`, `index` of the line). A save is all
+or nothing: when a later line fails, the lines already written are taken back
+out and the error carries the failing line's `index`. The workspace audit log
+gets one `memory.chat_saved` row with the counts (not the text).
+
+Response `201` (`200` for a retry):
+
+```json
+{"id": "cms_…", "operation_id": "mp_5f0c…", "state": "saved",
+ "items": [{"destination": "agent", "entry": "The weekly report goes out on Mondays at 8:00.", "mutation_id": "…", "added": true},
+           {"destination": "you", "entry": "Prefers tables over prose.", "added": true}],
+ "counts": {"agent": 1, "you": 1, "crew": 0}, "saved_at": "2026-12-03T13:40:59Z"}
+```
+
+`added: false` marks an About-you line your notes already held; Undo leaves it.
+
+| Status | Meaning |
+|---|---|
+| `201` | Saved. `200` answers a retry of a finished save. |
+| `401` | Authentication or workspace context is missing. |
+| `400` | Missing `operation_id`, no lines or more than 12, empty or too long text, unknown `destination` (with `index`). |
+| `403` | A line's destination needs a permission the caller lacks (with `index`). |
+| `404` | Not the caller's private chat with this agent. |
+| `409` | `personal_memory_off`: an About-you line while personal memory is off; `save_in_progress`: the same save is still running; the agent is in no crew. |
+| `422` | A line looks like a password or key, or a file is full (`rejected: true`, `kind`, `index`). |
+
+### `DELETE /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}`
+
+Undo: removes exactly the lines that save wrote, from each file it wrote to.
+A line already deleted by hand counts as removed. Authentication and workspace
+context are required; each agent or crew line is removed under the same
+permission as [`DELETE …/memory/entries`](#delete-apiv1agentsagentidmemoryentries).
+No request body. The audit log gets `memory.chat_save_undone`.
+
+Response `200`: the save with `state: "undone"` and `undone_at`; a repeat
+answers the same with `idempotent: true`.
+
+| Status | Meaning |
+|---|---|
+| `200` | Undone, or already undone (`idempotent: true`). |
+| `401` | Authentication or workspace context is missing. |
+| `403` | A line's file needs a permission the caller no longer has (with `index`). |
+| `404` | Not the caller's private chat with this agent, or the save is not the caller's or not in this chat. |
+
+### `GET /api/v1/agents/{agentId}/chats/{chatId}/memory-saves`
+
+Your saves from this chat, newest first (at most 20). Authentication and
+workspace context are required. No request body.
+
+Response `200`: `{"saves": [...], "last_saved_at": "…"}`, each save in the
+`POST` response shape. `last_saved_at` is the newest save still in effect: the
+card's **Since last memory update** scope sends it as `memory_review.since`. A
+card whose proposal was saved finds its save by `operation_id`.
+
+| Status | Meaning |
+|---|---|
+| `200` | The saves (an empty list when there are none). |
+| `401` | Authentication or workspace context is missing. |
+| `404` | Not the caller's private chat with this agent. |
 
 General member version-history routes reject personal `users/` and `peers/` paths with `403`; use the self-service privacy APIs. Explicit administrator compliance routes retain their separate authorization.
 

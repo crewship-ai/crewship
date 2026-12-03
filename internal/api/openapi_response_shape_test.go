@@ -59,6 +59,9 @@ var responseShapeContracts = []struct {
 	{name: "CrewMiseResolvedTool", pointer: "/components/schemas/CrewMiseLockProposal/properties/tools/items", value: devcontainer.MiseResolvedTool{}},
 
 	{name: "MemoryEntryResponse", pointer: "/components/schemas/MemoryEntryResponse", value: MemoryEntryResponse{}},
+	{name: "ChatMemorySave", pointer: "/components/schemas/ChatMemorySave", value: ChatMemorySave{}},
+	{name: "ChatMemorySaveItem", pointer: "/components/schemas/ChatMemorySave/properties/items/items", value: chatMemorySavedItem{}},
+	{name: "ChatMemorySaveList", pointer: "/components/schemas/ChatMemorySaveList", value: ChatMemorySaveList{}},
 
 	{name: "BedrockAssignmentResponse", pointer: "/components/schemas/BedrockAssignmentResponse", value: bedrockAssignmentResponse{}},
 	{name: "DesignCreateResponse", pointer: "/components/schemas/DesignCreateResponse", value: designCreateResponse{}},

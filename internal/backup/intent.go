@@ -449,6 +449,10 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// New-chat first-send idempotency keys (Chat v5 B10): retry protection for
 	// a request in flight; a restored copy starts fresh.
 	"chat_start_requests": IntentExcludeRuntime,
+	// "Remember from this chat" saves (Chat v5): the Undo record of lines
+	// written to memory files. The lines themselves are in the backed-up
+	// memory tree; Undo is a just-saved affordance and starts fresh.
+	"chat_memory_saves": IntentExcludeRuntime,
 
 	// The memory revision anchor and mutation ledger. Excluded, and the cost is
 	// worth stating because it is not zero.
