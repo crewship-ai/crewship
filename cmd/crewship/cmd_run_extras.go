@@ -404,7 +404,7 @@ func composeMessageWithAttachments(text string, paths []string) string {
 // raw flags.
 func buildAskSubmission(ctx context.Context, client *cli.Client, agentID, chatID, formID string, vars, messagePaths []string) (string, askforms.Envelope, error) {
 	var env askforms.Envelope
-	var agent agentDetailResponse
+	var agent AgentDetailResponse
 	if err := getJSON(client, "/api/v1/agents/"+url.PathEscape(agentID), &agent); err != nil {
 		return "", env, err
 	}

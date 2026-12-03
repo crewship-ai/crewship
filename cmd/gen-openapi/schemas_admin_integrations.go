@@ -5,6 +5,8 @@ package main
 // evolve their wire types without making the route scanner grow a second,
 // domain-specific parser.
 type DomainSchema struct {
+	// StatusResponses supplies content and headers that differ by HTTP status.
+	StatusResponses map[string]map[string]any
 	// NoRequest marks audited operations whose handler never consumes a body.
 	NoRequest bool
 	Request   map[string]any

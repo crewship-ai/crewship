@@ -135,7 +135,7 @@ func remapConversationMetadata(dump *DBDump, idMap map[string]map[string]string)
 			continue
 		}
 		user, _ := row["target_user_id"].(string)
-		row["source_id"] = "conversation_" + mapped + "_" + user
+		row["source_id"] = groupchat.InboxSource(mapped, user, payload["subkind"] == "mention")
 		payload["conversation_id"] = mapped
 		payload["chat_url"] = groupchat.URL(mapped)
 		encoded, err := json.Marshal(payload)
@@ -193,7 +193,7 @@ func reconcileConversationInboxSources(dump *DBDump) {
 		if user == "" || workspace == "" || workspaces[id] != workspace {
 			continue
 		}
-		row["source_id"] = "conversation_" + id + "_" + user
+		row["source_id"] = groupchat.InboxSource(id, user, payload["subkind"] == "mention")
 	}
 }
 

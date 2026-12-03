@@ -103,6 +103,9 @@ const scopeSelf = "self"
 // enumeration test fails the build, and requireRoleScopeMW denies scoped
 // tokens at runtime.
 func scopeForRoute(pattern string) string {
+	if pattern == demoScenarioPath {
+		return "workspace:admin"
+	}
 	if pattern == "/api/v1/pages/{slug}/draft-key" || pattern == "/api/v1/pages/{slug}/document/presence" {
 		return "pages:read"
 	}

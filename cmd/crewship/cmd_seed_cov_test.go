@@ -434,6 +434,7 @@ func covSeedStub(t *testing.T) *clitest.StubServer {
 		"workspace_id": covSeedWSID,
 		"cli_token":    "tok-seeded-123",
 	}))
+	s.OnGet("/api/v1/memory/export", clitest.JSONResponse(200, map[string]any{"documents": []seedMemoryDocument{}}))
 	s.OnPost("/api/v1/memory/initialize", func(r *http.Request, b []byte) (int, []byte, string) {
 		var request struct {
 			Documents []seedMemoryDocument `json:"documents"`

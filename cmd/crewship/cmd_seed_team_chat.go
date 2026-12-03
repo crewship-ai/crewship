@@ -47,6 +47,7 @@ type teamSeedPersonResult struct {
 	DirectID string `json:"direct_conversation_id" yaml:"direct_conversation_id"`
 }
 type teamSeedResult struct {
+	channelCreated bool
 	WorkspaceID    string                 `json:"workspace_id" yaml:"workspace_id"`
 	ChannelID      string                 `json:"channel_id" yaml:"channel_id"`
 	ProtectedState string                 `json:"protected_state" yaml:"protected_state"`
@@ -226,7 +227,12 @@ func teamSeedLogin(ctx context.Context, owner *cli.Client, account *teamSeedAcco
 	if err != nil {
 		return nil, fmt.Errorf("team-chat account login failed; no password changes attempted")
 	}
-	return cli.NewClient(owner.BaseURL, token, owner.WorkspaceID).WithContext(ctx).WithTimeout(30 * time.Second), nil
+	client := cli.NewClient(owner.BaseURL, token, owner.WorkspaceID).WithContext(ctx).WithTimeout(30 * time.Second)
+	email, password := account.Email, account.Password
+	client.HTTPClient.Transport = newSeedSessionTransport(client.HTTPClient.Transport, token, func() (string, error) {
+		return exchangeCredentialsForSession(teamSeedAuthClient(ctx, owner.BaseURL), owner.BaseURL, email, password)
+	})
+	return client, nil
 }
 func teamSeedAvatar(ctx context.Context, client *cli.Client, key string) error {
 	image, err := seeddata.TeamChatAvatar(key)
@@ -262,6 +268,10 @@ func teamSeedAvatar(ctx context.Context, client *cli.Client, key string) error {
 }
 
 func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSeedResult, error) {
+	return seedTeamChatRoster(ctx, caller, base, "")
+}
+
+func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, recipient string) (teamSeedResult, error) {
 	result := teamSeedResult{}
 	owner := caller.WithContext(ctx).WithTimeout(30 * time.Second)
 	owner.Verbose = false
@@ -353,6 +363,19 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 			}
 		}
 		restoreMembership := account.UserID != "" && teamSeedFindMember(members, person.Email) == nil
+		if restoreMembership {
+			if _, loginErr := teamSeedLogin(ctx, owner, account); loginErr != nil {
+				// The server no longer knows the saved account (a restored or
+				// rebuilt instance). Provisioning below is create-only and
+				// refuses any existing user, so this never takes over an
+				// account the seed does not own.
+				account.UserID, account.SetupToken, account.SetupComplete = "", "", false
+				restoreMembership = false
+				if err = teamSeedSave(path, &state); err != nil {
+					return result, err
+				}
+			}
+		}
 		justProvisioned := false
 		if account.UserID == "" {
 			var provision struct {
@@ -489,7 +512,7 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 				return result, err
 			}
 			for _, room := range page.Rooms {
-				if room.Title == "Team lounge · demo" {
+				if room.Title == "Team lounge" {
 					return result, fmt.Errorf("Team lounge demo already exists without this seed's owned state")
 				}
 			}
@@ -504,7 +527,7 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 		var room struct {
 			ID string `json:"id" yaml:"id"`
 		}
-		if err = teamSeedJSON(owner, http.MethodPost, "/api/v1/conversations", map[string]any{"title": "Team lounge · demo", "kind": "channel", "member_ids": []string{}}, &room); err != nil {
+		if err = teamSeedJSON(owner, http.MethodPost, "/api/v1/conversations", map[string]any{"title": "Team lounge", "kind": "channel", "member_ids": []string{}}, &room); err != nil {
 			var status *teamSeedStatusError
 			if errors.As(err, &status) {
 				switch status.status {
@@ -520,6 +543,7 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 		if room.ID == "" {
 			return result, fmt.Errorf("team-chat channel creation returned no ID")
 		}
+		result.channelCreated = true
 		state.ChannelID = room.ID
 		state.ChannelPending = false
 		if err = teamSeedSave(path, &state); err != nil {
@@ -540,8 +564,12 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 	send := func(actor *cli.Client, room, id, content string) error {
 		return teamSeedJSON(actor, http.MethodPost, "/api/v1/conversations/"+url.PathEscape(room)+"/messages", map[string]any{"client_id": id, "content": content, "mentioned_agent_ids": []string{}}, nil)
 	}
-	if err = send(owner, state.ChannelID, "team-chat-demo-owner-v1", "DEMO: This channel contains fictional colleagues and example planning messages. No real tasks or agent work are created. Workspace roles are real; OWNER remains unchanged."); err != nil {
+	if err = send(owner, state.ChannelID, "team-chat-demo-owner-v1", "Welcome to the team lounge. This is where the Harbor Goods team shares news about orders, suppliers and deliveries."); err != nil {
 		return result, err
+	}
+	directRecipient := me.ID
+	if recipient != "" {
+		directRecipient = recipient
 	}
 	for _, person := range people {
 		account := state.Accounts[person.Key]
@@ -549,20 +577,35 @@ func seedTeamChat(ctx context.Context, caller *cli.Client, base string) (teamSee
 		var direct struct {
 			ID string `json:"id" yaml:"id"`
 		}
-		if err = teamSeedJSON(actor, http.MethodPost, "/api/v1/conversations/direct", map[string]string{"user_id": me.ID}, &direct); err != nil {
+		if err = teamSeedJSON(actor, http.MethodPost, "/api/v1/conversations/direct", map[string]string{"user_id": directRecipient}, &direct); err != nil {
 			return result, err
 		}
 		account.DirectID = direct.ID
 		if err = teamSeedSave(path, &state); err != nil {
 			return result, err
 		}
-		if err = send(actor, direct.ID, "team-chat-demo-greeting-v1", "Hi! I’m "+person.FullName+", a fictional "+person.JobTitle+" for this Chat demonstration. This is an example direct message, not a real work request."); err != nil {
+		if err = send(actor, direct.ID, "team-chat-demo-greeting-v1", "Hi! I’m "+person.FullName+" and I work as "+person.JobTitle+" at Harbor Goods. Message me here if you have a question about my area."); err != nil {
 			return result, err
 		}
 		if err = send(actor, state.ChannelID, "team-chat-demo-planning-v1", person.Message); err != nil {
 			return result, err
 		}
 		result.People = append(result.People, teamSeedPersonResult{Key: person.Key, Email: person.Email, UserID: account.UserID, Role: person.Role, DirectID: direct.ID})
+	}
+	if recipient != "" && len(people) > 0 {
+		email := ""
+		for _, member := range members {
+			if member.UserID == recipient && member.Role == "OWNER" {
+				email = member.email()
+				break
+			}
+		}
+		if email == "" {
+			return result, fmt.Errorf("demo mention recipient is unavailable")
+		}
+		if err := send(actors[people[0].Key], state.ChannelID, "team-chat-demo-mention-"+recipient, "@"+email+" could you please confirm that you will take over the Birchwood Timber quote? I need an answer before Friday."); err != nil {
+			return result, err
+		}
 	}
 	result.WorkspaceID = w
 	result.ChannelID = state.ChannelID

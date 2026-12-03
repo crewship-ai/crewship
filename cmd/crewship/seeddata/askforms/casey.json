@@ -2,7 +2,7 @@
   {
     "id": "check-form",
     "label": "Investigate a missing inquiry",
-    "template": "Investigate this demo form delivery.\nRecord: {{record}}\nExpected destination: {{destination}}\nObserved problem: {{problem}}\nUse the local marketing fixture. Explain the evidence and propose the smallest repair; do not contact external systems.\nOptional screenshot: {{screenshot}}",
+    "template": "Investigate this website form delivery.\nRecord: {{record}}\nExpected destination: {{destination}}\nObserved problem: {{problem}}\nUse the local marketing records. Explain the evidence and propose the smallest repair; do not contact external systems.\nOptional screenshot: {{screenshot}}",
     "attachment": "optional",
     "fields": [
       {
@@ -17,7 +17,7 @@
         "label": "Expected destination",
         "type": "text",
         "required": true,
-        "default": "Demo sales inbox"
+        "default": "Sales inbox"
       },
       {
         "name": "problem",

@@ -137,7 +137,7 @@ func (e *BehaviorEvaluator) Evaluate(ctx context.Context, req BehaviorReviewRequ
 			ID:                fmt.Sprintf("behavior_%s_%d", req.AgentName, e.now().UnixNano()),
 			RequestingAgentID: req.AgentName,
 			RequestingCrewID:  req.CrewID,
-			Intent:            fmt.Sprintf("F4.2 behavior check on tool %q", req.ToolName),
+			Intent:            fmt.Sprintf("Behavior check on tool %q", req.ToolName),
 			WorkspaceID:       req.WorkspaceID,
 			CreatedAt:         e.now(),
 			RequestType:       keeper.RequestTypeBehavior,

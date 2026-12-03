@@ -62,6 +62,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/memory/memdiff"
 	"github.com/crewship-ai/crewship/internal/safepath"
@@ -81,6 +82,18 @@ type MemoryMutationHandler struct {
 	storagePath string
 	blobRoot    string
 	scrub       *scrubber.Scrubber
+
+	// dockerOps and findContainer let a write the host is refused (rootless
+	// Podman: the tree belongs to the container's mapped uid) be published
+	// from inside the crew container. Nil keeps such a write a 500.
+	dockerOps     backup.DockerOps
+	findContainer func(ctx context.Context, crewID, slug string) (string, error)
+}
+
+// SetContainerWriter wires the container-side publication used when the
+// host may not write the memory tree.
+func (h *MemoryMutationHandler) SetContainerWriter(ops backup.DockerOps, find func(ctx context.Context, crewID, slug string) (string, error)) {
+	h.dockerOps, h.findContainer = ops, find
 }
 
 // NewMemoryMutationHandler builds the handler. Either path being empty leaves
@@ -283,6 +296,8 @@ type MemoryCanonicalProvenance struct {
 // bytes live on the host, and the workspace-unique key the ledger anchors them
 // under.
 type memoryMutationTarget struct {
+	// rel is the document path inside the memory root (AGENT.md, daily/x.md).
+	rel       string
 	agentID   string
 	agentSlug string
 	crewID    string
@@ -428,7 +443,8 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 		// I4. Not a closure that returns nil — see authorizeRun.
 		Authorize: h.authorizeRun(wsID, target.agentID, req.RunID, generation),
 
-		BlobRoot: h.blobRoot,
+		BlobRoot:    h.blobRoot,
+		DeniedWrite: h.deniedWrite(target),
 		Cfg: memory.WriteConfig{
 			MaxBytes:     target.byteCap,
 			Scrubber:     h.scrub,
@@ -582,6 +598,7 @@ func (h *MemoryMutationHandler) resolveTarget(w http.ResponseWriter, r *http.Req
 		return t, false
 	}
 	t.scope = scope
+	t.rel = filepath.ToSlash(filepath.Clean(file))
 
 	byteCap, known := memoryMutationFileCap(file)
 	if !known {

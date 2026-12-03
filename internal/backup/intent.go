@@ -526,6 +526,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// (audit-like, retry counters, telemetry) is excluded explicitly.
 	"agent_config_history": IntentInclude,
 	"approvals_queue":      IntentInclude,
+	"demo_release_samples": IntentInclude,
 	// automations are user-authored rules: "when this happens, run that".
 	// Same class as pipelines — configuration a person wrote and would have to
 	// write again, not derived state. A restore that silently comes back with

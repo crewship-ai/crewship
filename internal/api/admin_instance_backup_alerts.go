@@ -122,6 +122,10 @@ func (a backupIncidentAlerter) Raised(ctx context.Context, inc *backupplan.Incid
 		a.logger.Warn("backup incident: list instance admins", "incident", inc.ID, "error", err)
 		return
 	}
+	a.deliverToAdmins(ctx, inc, detail, admins)
+}
+
+func (a backupIncidentAlerter) deliverToAdmins(ctx context.Context, inc *backupplan.Incident, detail string, admins []instanceAdminRef) {
 	body := inc.Message
 	if detail != "" {
 		body += "\n\n" + detail

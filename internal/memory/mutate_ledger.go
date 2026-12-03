@@ -373,6 +373,10 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 			if file.missing {
 				return recovered, conflicted, fmt.Errorf("memory recovery parent is missing for %s under storage root", k.auditPath)
 			}
+			// A mutation the host was refused (rootless Podman) held the
+			// host-owned sentinel instead of the in-tree lock; recovery
+			// contends on the same one.
+			file.deniedLock = deniedLockPath(storageRoot, k.canonical)
 		}
 		lk := file.lock()
 		if lerr := lk.Lock(); lerr != nil {
@@ -385,6 +389,14 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 		if rerr != nil {
 			if errors.Is(rerr, ErrMemoryConflict) {
 				conflicted++
+				continue
+			}
+			if confined && HostAccessDenied(rerr) {
+				// The host may not redo this write, and the crew container
+				// that publishes such writes is not reachable from here.
+				// The intent stays recorded; the next mutation of this file
+				// completes it inline through the container. Refusing to
+				// serve would make that impossible.
 				continue
 			}
 			return recovered, conflicted, rerr
