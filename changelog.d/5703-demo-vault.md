@@ -1,0 +1,1 @@
+- **Full demo seeds can verify scoped development accounts for GitHub, Google Drive and Linear.** Missing credentials skip only the affected account.

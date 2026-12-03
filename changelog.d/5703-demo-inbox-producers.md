@@ -1,0 +1,1 @@
+- **The full demo dataset now exercises the board, operational workflows and inbox producers together.** The command verifies active and resolved inbox examples and reports unavailable server scenarios.

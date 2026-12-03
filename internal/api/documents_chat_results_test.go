@@ -62,8 +62,12 @@ func TestDocumentChatResultsDurableProvenanceAndCurrentReach(t *testing.T) {
 	read := func(user string) *httptest.ResponseRecorder {
 		return documentResultsCall(h, documentResultsRequest(t, h, workspace, user))
 	}
+	var submission string
+	if err := h.db.QueryRow(`SELECT submission_id FROM document_creations WHERE run_id=? AND page_id=?`, "principal-run", saved.PageID).Scan(&submission); err != nil || submission == "" {
+		t.Fatalf("missing source submission: %v", err)
+	}
 	cards := documentResultsDecode(t, read(owner))
-	if len(cards) != 1 || cards[0].Type != "document" || cards[0].PageID != saved.PageID || cards[0].Revision != 0 || cards[0].OnBehalfOfUserID != owner {
+	if len(cards) != 1 || cards[0].SubmissionID != submission || cards[0].Type != "document" || cards[0].PageID != saved.PageID || cards[0].Revision != 0 || cards[0].OnBehalfOfUserID != owner {
 		t.Fatalf("durable card: %+v", cards)
 	}
 	// Durable provenance remains useful after run completion, expiry and restore.
@@ -75,14 +79,14 @@ func TestDocumentChatResultsDurableProvenanceAndCurrentReach(t *testing.T) {
 		t.Fatal("result depends on transient admission")
 	}
 	mustExec(t, h.db, `UPDATE document_creations SET human_user_id=NULL`)
-	if rows := documentResultsDecode(t, read(owner)); len(rows) != 1 || rows[0].OnBehalfOfUserID != "" {
+	if rows := documentResultsDecode(t, read(owner)); len(rows) != 1 || rows[0].SubmissionID != "" || rows[0].OnBehalfOfUserID != "" {
 		t.Fatal("unavailable former human erased durable result")
 	}
 	pagesSeedUser(t, h, workspace, "result-reader", "result-reader@example.invalid", "MEMBER")
 	mustExec(t, h.db, `INSERT INTO chat_participants(chat_id,user_id,role) VALUES('principal-chat','result-reader','member')`)
 	hidden := read("result-reader")
 	creationExpect(t, hidden, 404)
-	if strings.Contains(hidden.Body.String(), saved.PageID) || strings.Contains(hidden.Body.String(), saved.Title) {
+	if strings.Contains(hidden.Body.String(), submission) || strings.Contains(hidden.Body.String(), saved.PageID) || strings.Contains(hidden.Body.String(), saved.Title) {
 		t.Fatal("chat reach disclosed private Document")
 	}
 	mustExec(t, h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'user','result-reader','read',?)`, saved.PageID, owner)

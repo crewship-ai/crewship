@@ -19,6 +19,7 @@ type DocumentChatResult struct {
 	AgentID          string `json:"agent_id"`
 	AgentName        string `json:"agent_name"`
 	RunID            string `json:"run_id"`
+	SubmissionID     string `json:"submission_id,omitempty"`
 	OnBehalfOfUserID string `json:"on_behalf_of_user_id"`
 }
 
@@ -83,11 +84,11 @@ func (h *PageHandler) ListChatDocumentResults(w http.ResponseWriter, r *http.Req
 	}
 	// Bound work before per-Page ACL resolution. Inaccessible results are omitted
 	// entirely, with no hidden count, title, source ID or inferred placeholder.
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.slug,p.name,c.revision,c.created_at,c.agent_id,COALESCE(a.name,''),c.run_id,COALESCE(c.human_user_id,''),'document'
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.slug,p.name,c.revision,c.created_at,c.agent_id,COALESCE(a.name,''),c.run_id,COALESCE(c.human_user_id,''),'document',CASE WHEN c.human_user_id=? THEN COALESCE(c.submission_id,'') ELSE '' END
  FROM document_creations c JOIN pages p ON p.id=c.page_id AND p.workspace_id=c.workspace_id JOIN documents d ON d.page_id=p.id AND d.workspace_id=p.workspace_id
  LEFT JOIN agents a ON a.id=c.agent_id AND a.workspace_id=p.workspace_id
  WHERE p.workspace_id=? AND c.agent_id=? AND c.source_chat_id=?
- ORDER BY c.created_at DESC,c.revision DESC,p.id LIMIT 100`, workspace, chatAgent, chat)
+ ORDER BY c.created_at DESC,c.revision DESC,p.id LIMIT 100`, user.ID, workspace, chatAgent, chat)
 	if err != nil {
 		replyInternalError(w, h.logger, "load chat Document results", err)
 		return
@@ -99,7 +100,7 @@ func (h *PageHandler) ListChatDocumentResults(w http.ResponseWriter, r *http.Req
 	candidates := make([]candidate, 0)
 	for rows.Next() {
 		var v candidate
-		if err = rows.Scan(&v.pageID, &v.result.PageSlug, &v.result.Title, &v.result.Revision, &v.result.CreatedAt, &v.result.AgentID, &v.result.AgentName, &v.result.RunID, &v.result.OnBehalfOfUserID, &v.result.Type); err != nil {
+		if err = rows.Scan(&v.pageID, &v.result.PageSlug, &v.result.Title, &v.result.Revision, &v.result.CreatedAt, &v.result.AgentID, &v.result.AgentName, &v.result.RunID, &v.result.OnBehalfOfUserID, &v.result.Type, &v.result.SubmissionID); err != nil {
 			rows.Close()
 			replyInternalError(w, h.logger, "read chat Document result", err)
 			return

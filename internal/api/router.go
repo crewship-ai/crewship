@@ -138,6 +138,9 @@ type Router struct {
 	// (authedInstance / authedInstanceMut, instance_admin.go), so the
 	// invariants can enumerate what only an instance admin may call.
 	instanceRoutes []instanceRoute
+	demoWorkspace  string
+	demoScenarioMu sync.Mutex
+
 	// e2eFixtures registers the browser-test seed surface under
 	// /api/v1/e2e/ (e2e_fixtures.go). Set only by WithE2EFixtures, which the
 	// server passes only when E2EFixturesEnabled says so; a router built

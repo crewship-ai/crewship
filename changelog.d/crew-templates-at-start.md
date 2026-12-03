@@ -1,0 +1,1 @@
+- **The builtin crew template catalog is filled when the server starts.** It was written only when someone listed the templates or went through onboarding, so an installation set up through the CLI or the API kept an empty catalog and `GET /api/v1/crew-templates/{slug}` and hiring from a template answered `404` for templates the binary ships.

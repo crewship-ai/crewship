@@ -108,7 +108,7 @@ var agentGetCmd = &cobra.Command{
 			return err
 		}
 
-		var agent agentDetailResponse
+		var agent AgentDetailResponse
 		if err := cli.ReadJSON(resp, &agent); err != nil {
 			return err
 		}
@@ -319,7 +319,7 @@ type agentCrewShort struct {
 	Slug string `json:"slug" yaml:"slug"`
 }
 
-type agentDetailResponse struct {
+type AgentDetailResponse struct {
 	LLMProvider    string          `json:"llm_provider" yaml:"llm_provider"`
 	LLMModel       string          `json:"llm_model" yaml:"llm_model"`
 	ID             string          `json:"id" yaml:"id"`

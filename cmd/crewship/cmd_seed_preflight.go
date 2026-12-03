@@ -29,6 +29,9 @@ func seedPreflightMode(cmd *cobra.Command, accountsOnly bool) error {
 	}
 	flagServer = strings.TrimRight(server, "/")
 	if !accountsOnly {
+		if err := checkDatasetFlags(cmd, u); err != nil {
+			return err
+		}
 		offline, _ := cmd.Flags().GetBool("offline-demo")
 		// The UI tour only saves agentless routines and plain records: it never
 		// needs a provider credential.

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -143,7 +144,7 @@ func newTeamSeedRig(t *testing.T) *teamSeedRig {
 		case r.URL.Path == "/api/v1/conversations" && r.Method == "GET":
 			rows := []map[string]string{}
 			for id := range rig.rooms {
-				rows = append(rows, map[string]string{"id": id, "title": "Team lounge · demo"})
+				rows = append(rows, map[string]string{"id": id, "title": "Team lounge"})
 			}
 			respond(200, map[string]any{"conversations": rows, "next_offset": nil})
 		case r.URL.Path == "/api/v1/conversations" && r.Method == "POST":
@@ -203,7 +204,7 @@ func TestSeedTeamChatIndependentActorsIdempotentPrivateStateAndNoOwnerChanges(t 
 		if rig.users[person.Key].Role != person.Role {
 			t.Error("role mismatch")
 		}
-		if !strings.Contains(rig.messages[person.Key+":/api/v1/conversations/dm-"+person.Key+"/messages:team-chat-demo-greeting-v1"], person.Key[:1]) {
+		if !strings.Contains(rig.messages[person.Key+":/api/v1/conversations/dm-"+person.Key+"/messages:team-chat-demo-greeting-v1"], seeddata.TeamChatPeople[personIndex(person.Key)].FullName) {
 			t.Error("missing human DM")
 		}
 	}
@@ -381,5 +382,43 @@ func TestSeedTeamChatRecoversLostSetupAcknowledgementWithoutReset(t *testing.T) 
 	}
 	if rig.resets != 6 {
 		t.Fatal("successful owned login still reset password")
+	}
+}
+
+func personIndex(key string) int {
+	for i, p := range seeddata.TeamChatPeople {
+		if p.Key == key {
+			return i
+		}
+	}
+	return 0
+}
+
+func TestSeedTeamChatReprovisionsAccountsAForgottenServerNoLongerKnows(t *testing.T) {
+	rig := newTeamSeedRig(t)
+	client := cli.NewClient(rig.server.URL, "owner", covWS)
+	dir := teamSeedTempDir(t)
+	if _, err := seedTeamChat(t.Context(), client, dir); err != nil {
+		t.Fatal(err)
+	}
+	// A restored database no longer has the account the private state saved.
+	delete(rig.users, "thomas")
+	delete(rig.member, "thomas")
+	if _, err := seedTeamChat(t.Context(), client, dir); err != nil {
+		t.Fatalf("forgotten account was not provisioned again: %v", err)
+	}
+	if rig.provisions != 7 || rig.resets != 7 || !rig.member["thomas"] {
+		t.Fatalf("provisions=%d resets=%d", rig.provisions, rig.resets)
+	}
+
+	// An account that still exists but no longer accepts the saved password
+	// is never taken over: create-only provisioning refuses it.
+	rig.users["thomas"].Password = "changed by account owner"
+	delete(rig.member, "thomas")
+	if _, err := seedTeamChat(t.Context(), client, dir); err == nil {
+		t.Fatal("took over an existing account")
+	}
+	if rig.provisions != 7 || rig.resets != 7 || rig.member["thomas"] {
+		t.Fatal("existing account was reset or re-added")
 	}
 }
