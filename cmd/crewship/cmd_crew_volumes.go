@@ -70,10 +70,10 @@ the question).`,
 			return fmt.Errorf("--orphaned is required: it is the only selection prune has")
 		}
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
-		client, err := requireInstanceAdminClient()
-		if err != nil {
+		if err := requireAuth(); err != nil {
 			return err
 		}
+		client := newAPIClient()
 		var preview crewVolumePruneResult
 		if err := postJSON(client, crewVolumesPrunePath, map[string]any{"orphaned": true, "dry_run": true}, &preview); err != nil {
 			return err
