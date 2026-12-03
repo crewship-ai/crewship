@@ -1,0 +1,41 @@
+name: Merge Queue Supersede
+
+# When an entry ahead in the merge queue fails, GitHub rebuilds every later
+# entry as a new group but lets the abandoned group's CI, Security and CodeQL
+# runs execute to the end. Measured on 37 merge_group CI runs (2026-11-25 to
+# 2026-12-03): 8 runs kept executing after their group was rebuilt, 1,211
+# runner-minutes in total, up to 574 for a single run, all of it on the shared
+# runner pool the live groups were queued for.
+#
+# The first run of each new group cancels the still-active runs of the same
+# PR's older groups, and only once the old queue ref is gone (HTTP 404). It is
+# housekeeping, not a gate: it is not part of CI Result or the required
+# inventory, and it always exits 0.
+
+on:
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: Cancel abandoned merge-queue runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: Cancel this PR's abandoned merge-group runs
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 scripts/ci/merge-queue-supersede.py

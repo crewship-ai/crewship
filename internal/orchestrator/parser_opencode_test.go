@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -161,5 +162,61 @@ func TestParseOpenCode_UnknownType(t *testing.T) {
 
 	if len(got) != 1 || got[0].Type != "system" {
 		t.Errorf("unknown type should surface as system event: %+v", got)
+	}
+}
+
+// OpenCode 2.3.0 `run --format json` prints one tool_use per tool, only once
+// it finished (captured from the real CLI). Without the call the chat showed a
+// nameless "Finished a step" row and no card could read the tool's input.
+func TestParseOpenCode_V2FinishedToolEmitsItsCall(t *testing.T) {
+	line := []byte(`{"type":"tool_use","timestamp":1796327286416,"sessionID":"ses_1","part":{"partID":"prt_1","sessionID":"ses_1","messageID":"msg_1","type":"tool","id":"toolu_1","tool":"shell","state":{"status":"completed","input":{"command":"echo hi","description":"say hi"},"output":"hi\n","title":"shell","metadata":{"metadata":{"status":"completed","truncated":false,"exit":0}},"time":{"start":1,"end":2}}}}`)
+	var got []AgentEvent
+	newOpenCodeV2StreamParser().parseLine(line, func(e AgentEvent) { got = append(got, e) })
+	if len(got) != 2 || got[0].Type != "tool_call" || got[1].Type != "tool_result" {
+		t.Fatalf("want tool_call then tool_result, got %+v", got)
+	}
+	call := got[0].Metadata.(map[string]interface{})
+	if got[0].Content != "shell" || call["tool_name"] != "shell" || call["tool_id"] != "toolu_1" {
+		t.Errorf("call wrong: %+v", got[0])
+	}
+	if input, _ := call["input"].(map[string]interface{}); input["command"] != "echo hi" {
+		t.Errorf("call input lost: %v", call["input"])
+	}
+	result := got[1].Metadata.(map[string]interface{})
+	if got[1].Content != "hi\n" || result["tool_use_id"] != "toolu_1" || result["is_error"] != false {
+		t.Errorf("result wrong: %+v", got[1])
+	}
+}
+
+// A failed OpenCode 2 tool carries its reason in state.error and no output.
+func TestParseOpenCode_V2FailedToolReportsTheError(t *testing.T) {
+	line := []byte(`{"type":"tool_use","sessionID":"ses_1","part":{"partID":"prt_2","type":"tool","id":"toolu_2","tool":"question","state":{"status":"error","input":{"questions":[{"question":"Pick one"}]},"error":"This non-interactive run cannot ask the user questions, so the question was cancelled."}}}`)
+	var got []AgentEvent
+	newOpenCodeV2StreamParser().parseLine(line, func(e AgentEvent) { got = append(got, e) })
+	if len(got) != 2 || got[0].Type != "tool_call" || got[1].Type != "tool_result" {
+		t.Fatalf("want tool_call then tool_result, got %+v", got)
+	}
+	result := got[1].Metadata.(map[string]interface{})
+	if result["is_error"] != true || !strings.Contains(got[1].Content, "cannot ask the user") {
+		t.Errorf("failed result wrong: %+v", got[1])
+	}
+}
+
+// A part that reported running first (OpenCode 1.x) keeps one call.
+func TestParseOpenCode_RunningThenCompletedKeepsOneCall(t *testing.T) {
+	p := newOpenCodeStreamParser()
+	var calls int
+	for _, line := range []string{
+		`{"type":"tool_use","sessionID":"s","part":{"id":"tu-1","tool":"bash","state":{"status":"running","input":{"cmd":"ls"}}}}`,
+		`{"type":"tool_use","sessionID":"s","part":{"id":"tu-1","tool":"bash","state":{"status":"completed","input":{"cmd":"ls"},"output":"file.txt"}}}`,
+	} {
+		p.parseLine([]byte(line), func(e AgentEvent) {
+			if e.Type == "tool_call" {
+				calls++
+			}
+		})
+	}
+	if calls != 1 {
+		t.Fatalf("%d tool_call events, want 1", calls)
 	}
 }

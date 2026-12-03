@@ -54,3 +54,33 @@ it("does not trust a receipt from a different workspace or run anchor",async()=>
  await act(async()=>expect(await hook.result.current.answer(body,"foreign-receipt-key")).toBe("unknown"))
  expect(sessionStorage.length).toBe(1)
 })
+it("hands an answer still on the wire to a remounted card instead of calling it unconfirmed", async () => {
+ let respond!: (r: Response) => void
+ fetch.mockReturnValueOnce(new Promise<Response>(resolve => { respond = resolve }))
+ const first = setup()
+ let sent!: Promise<unknown>
+ act(() => { sent = first.result.current.answer(body, "wire-key") })
+ // The card moves (its run started) while the request is in flight.
+ first.unmount()
+ const onChanged = vi.fn()
+ const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+ const wrapper = ({ children }: {children: React.ReactNode}) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+ const next = renderHook(() => useChatDecisionAnswer({ workspaceId: reference.entity.workspace_id, userId: "viewer", chatId: "chat", reference, onChanged, onUnauthorized: vi.fn() }), { wrapper })
+ expect(next.result.current.recovery).toMatchObject({ key: "wire-key" })
+ expect(next.result.current.handoff).toBe("waiting")
+ await act(async () => {
+  respond(new Response(JSON.stringify({...answered,decision:{...answered.decision,resolution:{...answered.decision.resolution,answered_by:"viewer"}}}), {status:200}))
+  await sent
+ })
+ expect(next.result.current.handoff).toBe("saved")
+ expect(onChanged).toHaveBeenCalledTimes(1)
+ expect(fetch).toHaveBeenCalledTimes(1)
+ expect(sessionStorage.length).toBe(0)
+})
+it("a reload (no request on the wire) still shows a stored answer as unconfirmed", async () => {
+ sessionStorage.setItem(`chat-decision:${JSON.stringify([reference.entity.workspace_id, "viewer", "chat", reference.decision.source.type, reference.decision.source.id])}`, JSON.stringify({ answer: body, key: "old" }))
+ const hook = setup()
+ expect(hook.result.current.recovery).toMatchObject({ key: "old" })
+ expect(hook.result.current.handoff).toBeNull()
+ expect(fetch).not.toHaveBeenCalled()
+})

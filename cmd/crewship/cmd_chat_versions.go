@@ -261,7 +261,7 @@ Examples:
 		}
 		if available, _ := view.Summary["available"].(bool); available {
 			summary, _ := view.Summary["summary"].(string)
-			fmt.Printf("\nOlder messages are summarised for the agent:\n%s\n", summary)
+			fmt.Printf("\nOlder messages are summarised for the agent:\n%s\n", sanitizeTerminal(summary))
 		} else if summarized, _ := view.Report["summarized"].(bool); summarized {
 			fmt.Println("\nOlder messages are summarised for the agent; the summary is not available.")
 		}

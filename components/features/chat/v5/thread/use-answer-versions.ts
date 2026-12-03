@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import { encodeApiPathSegment } from "@/lib/api-path-segment"
 import { messagesToTurns, type ChatTurn } from "@/hooks/use-chat"
@@ -16,13 +16,16 @@ export type VersionedMessage = HistoryMessage & { superseded?: SupersededInfo }
  * run. Answers replaced by an edit are left out: their question is gone, so
  * showing them under the new question would misstate what they answered.
  */
-export function answerVersionChains(messages: VersionedMessage[]): Map<string, VersionedMessage[]> {
+export function answerVersionChains(messages: VersionedMessage[], live: Iterable<string> = []): Map<string, VersionedMessage[]> {
   const replacedBy = new Map<string, VersionedMessage>()
-  const liveRuns: string[] = []
+  // The live answers' runs: from the messages themselves (a ?versions=1 read)
+  // and from `live`, the runs of the thread already shown (a
+  // ?versions=superseded read carries only the replaced answers).
+  const liveRuns = new Set(live)
   for (const m of messages) {
     if (m.role !== "assistant" || !m.run_id) continue
     const by = m.superseded?.by_run_id
-    if (!m.superseded) { liveRuns.push(m.run_id); continue }
+    if (!m.superseded) { liveRuns.add(m.run_id); continue }
     if (by && m.superseded.reason === "answer_again") replacedBy.set(by, m) // the last answer of that run wins
   }
   const chains = new Map<string, VersionedMessage[]>()
@@ -53,7 +56,7 @@ function versionTurn(m: VersionedMessage): ChatTurn | undefined {
 }
 
 /**
- * What makes a fresh `?versions=1` read worth it: the chat was opened, or the
+ * What makes a fresh versions read worth it: the chat was opened, or the
  * newest answer was replaced without a new question (answer again, edit).
  * A plain new exchange adds a question too, so it does not re-read.
  */
@@ -68,8 +71,10 @@ export function versionsReadKey(turns: ChatTurn[]): { questions: number; lastRun
 }
 
 /**
- * Reads the chat's answer versions (`GET …/messages?versions=1`) when the chat
- * opens and after a rerun replaced its newest answer, never during a stream.
+ * Reads the chat's earlier answers (`GET …/messages?versions=superseded`, only
+ * the replaced messages: the thread already holds the live transcript) when
+ * the chat opens and after a rerun replaced its newest answer, never during a
+ * stream. The chains hang off the live answers of `turns`.
  */
 export function useAnswerVersions({ sessionId, workspaceId, turns, isStreaming, enabled }: {
   sessionId: string
@@ -78,9 +83,12 @@ export function useAnswerVersions({ sessionId, workspaceId, turns, isStreaming, 
   isStreaming: boolean
   enabled: boolean
 }): Map<string, ChatTurn[]> {
-  const [versions, setVersions] = useState<{ sid: string; chains: Map<string, ChatTurn[]> }>({ sid: "", chains: new Map() })
+  const [versions, setVersions] = useState<{ sid: string; replaced: VersionedMessage[] }>({ sid: "", replaced: [] })
   const read = useRef<{ sid: string; questions: number; lastRun?: string } | null>(null)
   const { questions, lastRun } = versionsReadKey(turns)
+  // The live answers' runs, as one string so the chains are rebuilt only when
+  // they change (not on every streamed token).
+  const liveKey = turns.flatMap((t) => (t.role === "assistant" && t.runId ? [t.runId] : [])).join("\n")
 
   useEffect(() => {
     if (!enabled || isStreaming || !workspaceId || !lastRun) return
@@ -95,23 +103,27 @@ export function useAnswerVersions({ sessionId, workspaceId, turns, isStreaming, 
     let cancelled = false
     void (async () => {
       try {
-        const r = await apiFetch(`/api/v1/chats/${segment}/messages?workspace_id=${encodeURIComponent(workspaceId)}&versions=1`)
+        const r = await apiFetch(`/api/v1/chats/${segment}/messages?workspace_id=${encodeURIComponent(workspaceId)}&versions=superseded`)
         if (!r.ok || cancelled) return
         const data = await r.json() as { messages?: VersionedMessage[] } | null
         if (cancelled || !Array.isArray(data?.messages)) return
-        const chains = new Map<string, ChatTurn[]>()
-        for (const [run, chain] of answerVersionChains(data.messages)) {
-          const turns = chain.map(versionTurn).filter((t): t is ChatTurn => !!t)
-          if (turns.length) chains.set(run, turns)
-        }
         read.current = key
-        setVersions({ sid: sessionId, chains })
+        setVersions({ sid: sessionId, replaced: data.messages.filter((m) => !!m?.superseded) })
       } catch { /* versions are an extra: the thread works without them */ }
     })()
     return () => { cancelled = true }
   }, [enabled, isStreaming, sessionId, workspaceId, questions, lastRun])
 
-  return versions.sid === sessionId ? versions.chains : EMPTY
+  const replaced = versions.sid === sessionId ? versions.replaced : null
+  return useMemo(() => {
+    if (!replaced?.length) return EMPTY
+    const chains = new Map<string, ChatTurn[]>()
+    for (const [run, chain] of answerVersionChains(replaced, liveKey ? liveKey.split("\n") : [])) {
+      const turns = chain.map(versionTurn).filter((t): t is ChatTurn => !!t)
+      if (turns.length) chains.set(run, turns)
+    }
+    return chains
+  }, [replaced, liveKey])
 }
 
 const EMPTY = new Map<string, ChatTurn[]>()

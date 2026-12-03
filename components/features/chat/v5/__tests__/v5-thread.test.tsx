@@ -20,7 +20,7 @@ import { RESTRICTED_ATTACHMENT_NOTE, V5Attachments, attachmentType, formatBytes 
 import { V5JumpToLatest } from "../thread/v5-jump-to-latest"
 import { V5RunAnnouncer } from "../thread/v5-run-announcer"
 import { V5AgentCard } from "../thread/v5-agent-card"
-import { V5ThreadHeader } from "../thread/v5-thread-header"
+import { V5ThreadHeader, sessionLink } from "../thread/v5-thread-header"
 import { needsPendingMark } from "../thread/v5-thread"
 import { liveMeta, reportedTokens } from "../thread/v5-turn-model"
 
@@ -178,6 +178,18 @@ describe("V5 activity", () => {
     const thought = screen.getByRole("button", { name: /Thought for 3 seconds/ })
     fireEvent.click(thought)
     expect(screen.getByText("Plan the read")).toBeInTheDocument()
+  })
+
+  it("folds a one-step run into the same row, with \"1 step\"", () => {
+    render(<V5Activity rows={[{ id: "1", kind: "tool", label: "Ran a command", state: "succeeded", detail: "done" }]} />)
+    const fold = screen.getByRole("button", { name: /Ran a command · 1 step/ })
+    expect(fold).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByTestId("v5-activity")).toContainElement(fold)
+    fireEvent.click(fold)
+    const steps = screen.getByRole("list", { name: "Steps" })
+    expect(steps.querySelectorAll("li")).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: /^Ran a command$/ }))
+    expect(screen.getByText("done")).toBeInTheDocument()
   })
 
   it("renders nothing without steps", () => {
@@ -354,5 +366,13 @@ describe("V2 header and V3 agent card", () => {
     expect(screen.getByText("4 things Ledger remembers")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "New session" }))
     expect(onNew).toHaveBeenCalledOnce()
+  })
+})
+
+describe("M2 Copy link", () => {
+  it("keeps the session, workspace and preview opt-in, and drops what only this tab needs", () => {
+    expect(sessionLink("https://crew.example/chat/sam?session=c1&prompt=Send%20this&new=1&chat_v5=1&workspace_id=w1&draft=1"))
+      .toBe("https://crew.example/chat/sam?session=c1&workspace_id=w1&chat_v5=1")
+    expect(sessionLink("https://crew.example/chat/sam?session=c1")).toBe("https://crew.example/chat/sam?session=c1")
   })
 })

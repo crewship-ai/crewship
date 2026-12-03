@@ -283,3 +283,41 @@ describe("V5ConversationList · fold and phone (L7)", () => {
     expect(onSelectThread).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("V5ConversationList · all chats search key", () => {
+  const platform = Object.getOwnPropertyDescriptor(navigator, "platform")
+  afterEach(() => { if (platform) Object.defineProperty(navigator, "platform", platform); else delete (navigator as { platform?: string }).platform })
+  const onPlatform = (value: string) => Object.defineProperty(navigator, "platform", { configurable: true, get: () => value })
+
+  it("prints ⌘⇧F on a Mac", () => {
+    onPlatform("MacIntel")
+    renderList()
+    const button = screen.getByRole("button", { name: "Search all chats" })
+    expect(button).toHaveAttribute("title", "Search all chats (⌘⇧F)")
+    expect(button).toHaveAttribute("aria-keyshortcuts", "Meta+Shift+F")
+  })
+
+  it("prints Ctrl+Shift+F elsewhere", () => {
+    onPlatform("Win32")
+    renderList()
+    const button = screen.getByRole("button", { name: "Search all chats" })
+    expect(button).toHaveAttribute("title", "Search all chats (Ctrl+Shift+F)")
+    expect(button).toHaveAttribute("aria-keyshortcuts", "Control+Shift+F")
+  })
+})
+
+describe("V5ConversationList · sessions count while searching", () => {
+  it("shows how many of the agent's sessions match, and the total again when the search is cleared", () => {
+    renderList()
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.queryByTestId("sessions-count")).toBeNull()
+    const search = screen.getByRole("textbox", { name: "Search Atlas’s sessions" })
+    fireEvent.change(search, { target: { value: "vendor" } })
+    expect(screen.getByTestId("sessions-count")).toHaveTextContent("1 of 5")
+    fireEvent.change(search, { target: { value: "zzz" } })
+    expect(screen.getByTestId("sessions-count")).toHaveTextContent("0 of 5")
+    fireEvent.change(search, { target: { value: "" } })
+    expect(screen.queryByTestId("sessions-count")).toBeNull()
+    expect(screen.getByText("Sessions").parentElement).toHaveTextContent("5")
+  })
+})

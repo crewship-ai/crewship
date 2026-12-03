@@ -26,6 +26,7 @@ type mockCommitClient struct {
 	createdContainers []mockCreateCall
 	startedIDs        []string
 	stoppedIDs        []string
+	stopTimeouts      []*int
 	removedIDs        []string
 	committedIDs      []string
 	commitRefs        []string
@@ -66,8 +67,9 @@ func (m *mockCommitClient) ContainerStart(_ context.Context, containerID string,
 	return client.ContainerStartResult{}, m.startErr
 }
 
-func (m *mockCommitClient) ContainerStop(_ context.Context, containerID string, _ client.ContainerStopOptions) (client.ContainerStopResult, error) {
+func (m *mockCommitClient) ContainerStop(_ context.Context, containerID string, options client.ContainerStopOptions) (client.ContainerStopResult, error) {
 	m.stoppedIDs = append(m.stoppedIDs, containerID)
+	m.stopTimeouts = append(m.stopTimeouts, options.Timeout)
 	return client.ContainerStopResult{}, nil
 }
 
@@ -364,6 +366,13 @@ func TestProvision_NoFeatures(t *testing.T) {
 	// Cleanup should have been called.
 	if len(commitMock.stoppedIDs) == 0 {
 		t.Error("expected container stop on cleanup")
+	}
+	// Without an explicit zero timeout the runtime waits its default 10 s
+	// for `sleep infinity`, which never reacts to SIGTERM.
+	for i, timeout := range commitMock.stopTimeouts {
+		if timeout == nil || *timeout != 0 {
+			t.Errorf("stop %d of the scratch container has a grace period (%v); it must be an immediate kill", i, timeout)
+		}
 	}
 	if len(commitMock.removedIDs) == 0 {
 		t.Error("expected container remove on cleanup")

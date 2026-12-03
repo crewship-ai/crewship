@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatTurn } from "@/hooks/use-chat"
 import type { ContextReport } from "@/lib/chat-v5-api"
@@ -6,7 +6,7 @@ import type { ContextReport } from "@/lib/chat-v5-api"
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch }))
 
-import { answerVersionChains, versionsReadKey, type VersionedMessage } from "../thread/use-answer-versions"
+import { answerVersionChains, useAnswerVersions, versionsReadKey, type VersionedMessage } from "../thread/use-answer-versions"
 import { V5VersionSwitch } from "../thread/v5-version-switch"
 import { SUMMARY_DIVIDER_TEXT, V5SummaryDivider, summaryDividerIndex } from "../thread/v5-summary-divider"
 import { V5ContextMeter, contextMeterText, formatTokens } from "../composer/v5-context-meter"
@@ -44,6 +44,26 @@ describe("answer versions (V8)", () => {
       msg("a2", "assistant", "r2"),
     ])
     expect(chains.size).toBe(0)
+  })
+
+  it("chains the replaced answers alone onto the live runs of the thread", () => {
+    // A ?versions=superseded read: the live a3 is not in it, the thread has it.
+    const chains = answerVersionChains([
+      msg("a1", "assistant", "r1", { reason: "answer_again", by_run_id: "r2" }),
+      msg("a2", "assistant", "r2", { reason: "answer_again", by_run_id: "r3" }),
+    ], ["r3", "r9"])
+    expect(chains.get("r3")?.map((m) => m.id)).toEqual(["a1", "a2"])
+    expect(chains.size).toBe(1)
+    expect(answerVersionChains([msg("a1", "assistant", "r1", { reason: "answer_again", by_run_id: "r2" })]).size).toBe(0)
+  })
+
+  it("reads only the replaced answers, not the whole conversation again", async () => {
+    apiFetch.mockResolvedValueOnce(json(200, { messages: [msg("a1", "assistant", "r1", { reason: "answer_again", by_run_id: "r2" })] }))
+    const turns = [turn("q", "user"), turn("a2", "assistant", "r2")]
+    const { result } = renderHook(() => useAnswerVersions({ sessionId: "c1", workspaceId: "w1", turns, isStreaming: false, enabled: true }))
+    await waitFor(() => expect(result.current.get("r2")?.map((t) => t.id)).toEqual(["a1"]))
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    expect(apiFetch).toHaveBeenCalledWith("/api/v1/chats/c1/messages?workspace_id=w1&versions=superseded")
   })
 
   it("re-reads only on open and when the newest answer was replaced without a new question", () => {

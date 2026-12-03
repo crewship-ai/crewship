@@ -81,7 +81,7 @@ Examples:
 			return err
 		}
 		return resolvedFormatter(cmd).AutoHuman(card, func() {
-			fmt.Printf("Runtime:  %s · %s · %s\n", orDash(card.Adapter), orDash(card.Model), orDash(card.Provider))
+			fmt.Printf("Runtime:  %s · %s · %s\n", sanitizeTerminal(orDash(card.Adapter)), sanitizeTerminal(orDash(card.Model)), sanitizeTerminal(orDash(card.Provider)))
 			version := "not reported yet"
 			if card.RuntimeVersion != nil && *card.RuntimeVersion != "" {
 				version = *card.RuntimeVersion
@@ -89,15 +89,15 @@ Examples:
 					version += " (" + *card.RuntimeVersionAt + ")"
 				}
 			}
-			fmt.Printf("Version:  %s\n", version)
+			fmt.Printf("Version:  %s\n", sanitizeTerminal(version))
 			if card.ToolProfile != nil && *card.ToolProfile != "" {
-				fmt.Printf("Profile:  %s\n", *card.ToolProfile)
+				fmt.Printf("Profile:  %s\n", sanitizeTerminal(*card.ToolProfile))
 			}
 			tools := make([]string, 0, len(card.Tools))
 			for _, t := range card.Tools {
 				tools = append(tools, t.Name)
 			}
-			fmt.Printf("Tools:    %s\n", orDash(strings.Join(tools, ", ")))
+			fmt.Printf("Tools:    %s\n", sanitizeTerminal(orDash(strings.Join(tools, ", "))))
 			memory := card.Memory.State
 			if card.Memory.State == "available" {
 				memory = fmt.Sprintf("%d entries", card.Memory.Count)
@@ -105,7 +105,7 @@ Examples:
 					memory += ", last updated " + *card.Memory.LastUpdatedAt
 				}
 			}
-			fmt.Printf("Memory:   %s\n", orDash(memory))
+			fmt.Printf("Memory:   %s\n", sanitizeTerminal(orDash(memory)))
 			skills := make([]string, 0, len(card.Skills))
 			for _, s := range card.Skills {
 				name := s.Name
@@ -114,7 +114,7 @@ Examples:
 				}
 				skills = append(skills, name)
 			}
-			fmt.Printf("Skills:   %s\n", orDash(strings.Join(skills, ", ")))
+			fmt.Printf("Skills:   %s\n", sanitizeTerminal(orDash(strings.Join(skills, ", "))))
 		})
 	},
 }
@@ -264,9 +264,9 @@ Examples:
 			} else {
 				fmt.Printf("Estimate: $%.4f per run\n", *est.EstimateUSD)
 			}
-			fmt.Printf("Basis:    %s\n", orDash(est.Basis))
+			fmt.Printf("Basis:    %s\n", sanitizeTerminal(orDash(est.Basis)))
 			if len(est.UnknownSteps) > 0 {
-				fmt.Printf("No data:  %s\n", strings.Join(est.UnknownSteps, ", "))
+				fmt.Printf("No data:  %s\n", sanitizeTerminal(strings.Join(est.UnknownSteps, ", ")))
 			}
 		})
 	},
@@ -336,7 +336,7 @@ Examples:
 				fmt.Println("Not confirmed: people outside this chat may read what the agent makes here.")
 			}
 			if audience.CrewName != "" {
-				fmt.Printf("Crew:     %s\n", audience.CrewName)
+				fmt.Printf("Crew:     %s\n", sanitizeTerminal(audience.CrewName))
 			}
 			if audience.OutsideReaders != nil {
 				fmt.Printf("Outside readers: %d\n", *audience.OutsideReaders)
@@ -346,7 +346,7 @@ Examples:
 				if text == "" {
 					text = reason
 				}
-				fmt.Printf("  - %s\n", text)
+				fmt.Printf("  - %s\n", sanitizeTerminal(text))
 			}
 		})
 	},

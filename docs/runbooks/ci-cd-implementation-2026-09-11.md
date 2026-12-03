@@ -20,10 +20,14 @@ the existing pragmas and cleanup. An invalid import fails rather than falling
 back to local migration. The aggregate verifies the original successful bootstrap
 test events and adds its whole package duration exactly once to the six worker
 package durations. That combined metric has its own measured baseline (median
-4166 s over 46 main push runs, 2026-11-03 to 2026-11-05) and an explicit
-erosion alarm (`RACE_COMBINED_ALARM_SECONDS`) that fails pull requests, merge
-groups and main pushes. The alarm was 5200 s; on 2026-11-14 the owner raised it
-temporarily to 6000 s because identical content measured 4262–5667 s (#4761).
+5359 s over 37 green push and merge_group runs, 2026-11-29 to 2026-12-03) and an
+explicit erosion alarm (`RACE_COMBINED_ALARM_SECONDS`) that fails pull requests,
+merge groups and main pushes. The alarm is 8575 s, 1.6 x the baseline. The first
+baseline, 4166 s (2026-11-03 to 2026-11-05), came from a fast window and fell
+behind a suite that grew from about 9100 to 10200 tests; its 5200 s and then
+temporary 6000 s alarms ejected merge groups whose tests all passed (#4761).
+To re-measure, take the median of the summed metric from every run with all
+partitions green on the current suite, and keep the alarm at 1.6 x.
 The 2300-second unsplit package runtime from 2026-09-14 now only sets the per-partition 4600-second hang
 deadline and the bootstrap deadline (`RACE_API_TIMEOUT_BASIS_SECONDS`); the
 alarm never feeds a timeout. All migration work and package setup/cleanup remain

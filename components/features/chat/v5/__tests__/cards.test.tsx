@@ -15,7 +15,7 @@ vi.mock("@/lib/api-fetch", async importOriginal => ({ ...(await importOriginal<t
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { renderV5Card, V5TurnCards } from "../cards/render"
-import { routineCostLine, routineDraftRef } from "../cards/routine-proposal-card"
+import { routineCostLine, routineCostMethodLabel, routineDraftRef } from "../cards/routine-proposal-card"
 import { V5PlanCard } from "../cards/plan-card"
 import { V5ApprovalCard } from "../cards/approval-card"
 import { approvalModel } from "../cards/decision-model"
@@ -337,6 +337,19 @@ describe("K5 routine proposal", () => {
     expect(line).toHaveTextContent("≈ $0.42 per run")
     expect(line).toHaveAttribute("title", "Average of the last 5 runs.")
     expect(screen.getByTestId("v5-routine-cost-method")).toHaveTextContent("based on the last 5 runs")
+  })
+
+  it("routine cost wording reads naturally for one run or one agent step", async () => {
+    expect(routineCostMethodLabel("recent_runs", 1)).toBe("based on the last run")
+    expect(routineCostMethodLabel("recent_runs", 3)).toBe("based on the last 3 runs")
+    expect(routineCostMethodLabel("agent_history", 4)).toBe("based on recent agent runs")
+    const basis = "The usual cost of the routine's agent step, from that agent's recent runs."
+    fetchMock.mockResolvedValue(json({ estimate_usd: 0.05, method: "agent_history", sample_runs: 4, basis }))
+    show()
+    const line = await screen.findByTestId("v5-routine-cost")
+    expect(line).toHaveAttribute("title", basis)
+    expect(line).toHaveTextContent("≈ $0.05 per run · based on recent agent runs")
+    expect(line.textContent).not.toMatch(/Sum over|1 agent steps|agents’/)
   })
 
   it("a member who may not see costs: no estimate read, no cost line", () => {

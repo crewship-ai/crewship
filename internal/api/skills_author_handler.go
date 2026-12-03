@@ -86,15 +86,23 @@ func (h *SkillProposedHandler) Author(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dir, err := h.proposedDirForCrew(r.Context(), wsID, crewID)
+	loc, err := h.locateProposed(r.Context(), wsID, crewID)
 	if err != nil {
 		h.mapDirError(w, err)
 		return
 	}
 
-	staged, err := skills.StageAuthoredSkillGuarded(r.Context(), h.db, dir, body.Content)
+	staged, err := h.stageSkill(r.Context(), loc, body.Content)
 	if err != nil {
 		if refuseLockedSkill(w, r, h.journal, wsID, crewID, journal.ActorAgent, "", "author", err) {
+			return
+		}
+		// A storage failure says what happened without the host path or
+		// OS error, which reach only the server log. Anything else is a
+		// problem with the document itself.
+		var failure *skillStageFailure
+		if errors.As(err, &failure) {
+			replyError(w, failure.status, failure.message)
 			return
 		}
 		replyError(w, http.StatusBadRequest, err.Error())
@@ -172,11 +180,11 @@ func (h *SkillProposedHandler) Author(w http.ResponseWriter, r *http.Request) {
 // land its LLM output in the same review queue instead of writing straight
 // into the live skills registry. Returns the staged file name and slug.
 func (h *SkillProposedHandler) stageProposedSkill(ctx context.Context, wsID, crewID, content, origin string) (fileName, slug, scanStatus, scanReason string, err error) {
-	dir, derr := h.proposedDirForCrew(ctx, wsID, crewID)
+	loc, derr := h.locateProposed(ctx, wsID, crewID)
 	if derr != nil {
 		return "", "", "", "", derr
 	}
-	staged, serr := skills.StageAuthoredSkillGuarded(ctx, h.db, dir, content)
+	staged, serr := h.stageSkill(ctx, loc, content)
 	if serr != nil {
 		var le *skills.LockedError
 		if errors.As(serr, &le) {

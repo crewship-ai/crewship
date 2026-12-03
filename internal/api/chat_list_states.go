@@ -66,7 +66,12 @@ func agentRunBlock(r *http.Request, db *sql.DB, workspaceID, agentID string) (st
 	if err != nil {
 		return "", err
 	}
-	tx, err := db.BeginTx(r.Context(), nil)
+	// ReadOnly matters: the database runs with _txlock=immediate, so a
+	// default BeginTx takes the database-wide write lock. The chat list asks
+	// this once per agent, and the page asks for every agent at once: with
+	// the write lock those reads queued behind each other and behind any
+	// writer (busy-wait included).
+	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return "", err
 	}

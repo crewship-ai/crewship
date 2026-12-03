@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useChatDecisionAnswer } from "@/hooks/use-chat-decision-answer"
 import { E2CommandSchemas, type DecisionRef } from "@/lib/chat-e2-cards"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -27,9 +27,19 @@ export function useV5DecisionAnswer(reference: DecisionRef, ctx: Pick<V5CardCont
     onChanged: ctx.reconcileDecisions,
     onUnauthorized: () => ctx.evictDecision(source.type, source.id),
   })
-  const [state, setState] = useState<DecisionSubmitState>(reply.recovery ? "unknown" : "idle")
+  const [state, setState] = useState<DecisionSubmitState>(reply.handoff === "waiting" ? "submitting" : reply.recovery ? "unknown" : "idle")
   const inFlight = useRef(false)
   const last = useRef<{ answer: Answer; key: string } | null>(reply.recovery ? { answer: reply.recovery.answer, key: reply.recovery.key } : null)
+  // This card remounted while its answer was on the wire: show that request's outcome.
+  const handoff = reply.handoff
+  useEffect(() => {
+    if (!handoff || handoff === "waiting") return
+    if (handoff === "saved" || handoff === "refused" || handoff === "conflict") last.current = null
+    if (handoff === "conflict") { reply.reviewConflict(); ctx.reconcileDecisions() }
+    setState(handoff === "saved" || handoff === "refused" || handoff === "conflict" ? handoff : "unknown")
+    // Once, when the earlier request settles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff])
 
   const send = useCallback(async (intent: { answer: Answer; key: string }): Promise<DecisionSubmitState> => {
     if (inFlight.current) return "submitting"
