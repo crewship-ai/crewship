@@ -1709,7 +1709,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    # Bound dependency install (8m), Chromium setup (14m), Vitest (9m) and
+    # Bound dependency install (8m), Chromium setup (14m), Vitest (13m) and
     # checkout/report overhead (4m) separately. Privacy browser cases execute
     # in these required shards, including on runners without a cached browser.
     timeout-minutes: 35

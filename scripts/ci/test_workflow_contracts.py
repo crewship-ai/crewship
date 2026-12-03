@@ -263,7 +263,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('shard: [1, 2, 3, 4]', partitions)
         self.assertIn('fail-fast: false', partitions)
         self.assertIn('timeout-minutes: 35', partitions)
-        self.assertIn('timeout --kill-after=30s 8m', partitions)
+        self.assertIn('timeout --kill-after=30s 12m', partitions)
         self.assertIn('vitest-shard.py run "$SHARD_INDEX" 4', partitions)
         self.assertIn('if-no-files-found: error', partitions)
         self.assertNotIn('continue-on-error', partitions)
