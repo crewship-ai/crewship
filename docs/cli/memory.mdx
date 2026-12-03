@@ -205,6 +205,29 @@ crewship memory add --agent martin --scope crew "Report amounts in CZK"
 The text is one line of at most 500 characters. Text that looks like a secret
 is refused with exit code 1.
 
+### delete (server API)
+
+Remove one entry from what an agent remembers, the same write as **Delete** in
+the chat Memory panel, over `DELETE /api/v1/agents/{agentId}/memory/entries`.
+The newest bullet of the agent's `AGENT.md` (or its crew's `CREW.md` with
+`--scope crew`) that matches the text is removed; `memory versions` keeps the
+earlier version and the workspace audit log records the removal. Same
+permission as `add`.
+
+```bash
+crewship memory delete --agent martin "Loan book lives in Finance / Lending"
+crewship memory delete --agent martin --scope crew "Report amounts in CZK"
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--agent` | — | Agent slug or id. Required. |
+| `--scope` | `agent` | `agent` (`AGENT.md`) or `crew` (`CREW.md`). |
+| `--operation-id` | generated | Idempotency key. A retry with the same id removes the entry once. |
+| `--expected-sha256` | — | Refuse the removal when the file no longer has this revision (`documents[].revision` from `memory inventory`). |
+
+No matching entry is exit code 1 with `memory entry not found`.
+
 ### inventory (server API)
 
 List the **current** knowledge documents of one agent or one crew, as the

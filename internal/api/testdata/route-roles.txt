@@ -22,6 +22,7 @@ DELETE /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId} roleCr
 DELETE /api/v1/agents/{agentId}/chats/{chatId}/shares/{shareId} roleSelf
 DELETE /api/v1/agents/{agentId}/credentials/{assignmentId} roleManage
 DELETE /api/v1/agents/{agentId}/integrations/{integrationId} roleCreate
+DELETE /api/v1/agents/{agentId}/memory/entries roleInline
 DELETE /api/v1/agents/{agentId}/peers/{userId} roleSelf
 DELETE /api/v1/agents/{agentId}/persona roleCreate
 DELETE /api/v1/agents/{agentId}/skills/{skillId} roleCreate

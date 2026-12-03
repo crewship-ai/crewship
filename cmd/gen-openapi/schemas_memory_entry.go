@@ -1,6 +1,6 @@
 package main
 
-// POST /api/v1/agents/{agentId}/memory/entries (internal/api/memory_user_entry.go).
+// POST and DELETE /api/v1/agents/{agentId}/memory/entries (internal/api/memory_user_entry*.go).
 func memoryEntrySchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	ref := func(name string) map[string]any { return map[string]any{"$ref": "#/components/schemas/" + name} }
@@ -27,8 +27,23 @@ func memoryEntrySchemaCatalog() (map[string]DomainSchema, map[string]any) {
 				"idempotent":  map[string]any{"type": "boolean"},
 			},
 		},
+		"MemoryEntryDeleteRequest": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"operation_id", "entry"},
+			"properties": map[string]any{
+				"operation_id":    map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Idempotency key; a retry with the same id answers with the first removal."},
+				"entry":           map[string]any{"type": "string", "minLength": 1, "description": "The entry's text, with or without its leading '- '. The newest matching bullet is removed."},
+				"scope":           map[string]any{"type": "string", "enum": []string{"agent", "crew"}, "default": "agent"},
+				"expected_sha256": map[string]any{"type": "string", "description": "The file revision the client read (memory inventory document revision); a changed file is a 409 memory_conflict."},
+			},
+		},
 	}
 	routes := map[string]DomainSchema{
+		"DELETE /api/v1/agents/{agentId}/memory/entries": {
+			Request: ref("MemoryEntryDeleteRequest"), RequestRequired: true,
+			Response: ref("MemoryEntryResponse"), SuccessStatuses: []string{"200"},
+		},
 		"POST /api/v1/agents/{agentId}/memory/entries": {
 			Request: ref("MemoryEntryRequest"), RequestRequired: true,
 			Response: ref("MemoryEntryResponse"), SuccessStatuses: []string{"201"},

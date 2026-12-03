@@ -218,6 +218,8 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// guaranteed write path; roleInline because the handler runs the
 	// role-or-memory.write-capability gate (a MEMBER with the capability passes).
 	r.authedMut("POST", "/api/v1/agents/{agentId}/memory/entries", roleInline, memMut.AddUserEntry)
+	// ... and takes one back out (Chat v5 P8), under the same gate.
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/memory/entries", roleInline, memMut.DeleteUserEntry)
 	r.mux.Handle("GET /api/v1/internal/crew-connections", internalAuth(http.HandlerFunc(internal.ListCrewConnections)))
 	r.mux.Handle("POST /api/v1/internal/mcp-tool-calls", internalAuth(http.HandlerFunc(internal.RecordMCPToolCall)))
 	// Sidecar-emitted Crow's Nest journal events (network.egress, file.written).
