@@ -28,6 +28,12 @@ export interface V5ComposerHost {
   /** Replaces ChatComposer's own paperclip and "+ New artifact" button. */
   renderTools: (api: V5ComposerToolsApi) => ReactNode
   placeholder?: string
+  /**
+   * The agent cannot run here (no model credential, a spent budget): the
+   * button stays Send (a send waits) unless a kept message waits, which it
+   * then cancels under `cancelLabel` instead of "Stop".
+   */
+  held?: { cancelLabel: string | null }
 }
 
 /** Provided by V5Composer. Absent (every classic chat) means ChatComposer renders as before. */

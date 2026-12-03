@@ -130,6 +130,15 @@ describe("V5ConversationList · back to all agents and held runs (owner, 3 Dec)"
   })
 })
 
+describe("V5ConversationList · a fresh agent's draft session", () => {
+  it("shows the draft row alone, without the empty-state line", () => {
+    renderList({ threadsByAgent: { ...threads, "a-nova": [] }, draftConversation: { agent: nova } as never })
+    expect(screen.getByTestId("focused-agent")).toHaveTextContent("Nova")
+    expect(screen.getByText("Starts when you send")).toBeInTheDocument()
+    expect(screen.queryByText("No sessions yet. Start one above.")).toBeNull()
+  })
+})
+
 describe("V5ConversationList · focused agent (L2–L5)", () => {
   it("focuses an agent, shows its card and status subtitles, and goes back to all agents", () => {
     const onNewSession = vi.fn()

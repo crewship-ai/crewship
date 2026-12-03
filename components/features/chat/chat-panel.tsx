@@ -1973,7 +1973,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     </div>
   ) : null
 
-  const prepareProjectInputs = !conversationUnavailable && executionProfile === "pending" && sessionKind === "direct" && currentUserId && sessionId && workspaceId ? (
+  // Classic chat only: the v5 PRD has no such control (owner, 3 Dec).
+  const prepareProjectInputs = design !== "v5" && !conversationUnavailable && executionProfile === "pending" && sessionKind === "direct" && currentUserId && sessionId && workspaceId ? (
     <div className="px-4 pb-2">
       <Button variant="outline" size="sm" className="coarse:min-h-[44px]" disabled={preparingProjectInputs || isStreaming} onClick={async () => {
         setPreparingProjectInputs(true)
