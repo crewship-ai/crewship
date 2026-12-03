@@ -273,3 +273,20 @@ func TestWithMeasuredContext(t *testing.T) {
 		t.Fatalf("new figure %v", again)
 	}
 }
+
+// dev3: within a run the measured context never drops. A later call that
+// reports less (it did not read the whole conversation) leaves the figure.
+func TestWithMeasuredContext_MonotonicWithinRun(t *testing.T) {
+	run := map[string]any{"prompt_tokens": 30000}
+	full, _ := withMeasuredContext(run, 34000, "call")
+	if same, changed := withMeasuredContext(full, 4100, "call"); changed || same["measured_tokens"] != 34000 {
+		t.Fatalf("measured context fell to %v", same["measured_tokens"])
+	}
+	if grown, changed := withMeasuredContext(full, 36000, "call"); !changed || grown["measured_tokens"] != 36000 {
+		t.Fatalf("growth not reported: %v", grown)
+	}
+	// A new run starts from its own report: its first figure stands.
+	if fresh, changed := withMeasuredContext(map[string]any{"prompt_tokens": 31000}, 35000, "call"); !changed || fresh["measured_tokens"] != 35000 {
+		t.Fatalf("new run %v", fresh)
+	}
+}

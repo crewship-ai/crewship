@@ -36,6 +36,20 @@ func TestContextUsage_Claude(t *testing.T) {
 	}
 }
 
+// dev3: an early main-agent line whose usage carries only a small
+// input_tokens (no cached prompt counted) is not the context; it reports
+// nothing, so the chat keeps its estimate until the full call arrives.
+func TestContextUsage_ClaudeIgnoresUsageWithoutCache(t *testing.T) {
+	got, _ := contextUsages(t, "CLAUDE_CODE",
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"a"}],"usage":{"input_tokens":4100,"output_tokens":1}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"b"}],"usage":{"input_tokens":4100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"c"}],"usage":{"input_tokens":20,"cache_creation_input_tokens":1500,"cache_read_input_tokens":33000}}}`,
+	)
+	if len(got) != 1 || got[0][0] != 34520 {
+		t.Fatalf("claude usage %v, want only the call that read the cached prompt", got)
+	}
+}
+
 // Codex reports the turn's summed input before its terminal result, which
 // stays the last event.
 func TestContextUsage_Codex(t *testing.T) {
