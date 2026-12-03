@@ -348,7 +348,9 @@ func (h *ChatRerunHandler) settle(userID, chatID, key, slot, kind string, attemp
 }
 
 // rerunOutcome maps a start result to an HTTP status and body. keep is true
-// for outcomes a retry must receive again: an admission and a refusal.
+// for outcomes a retry must receive again: an admission and a refusal that
+// stays true. A run still active or a busy agent is not kept: once it is
+// free, the same key must be able to start.
 func rerunOutcome(kind string, res ws.RerunResult) (int, any, bool) {
 	if res.Admission != nil {
 		a := *res.Admission
@@ -359,10 +361,11 @@ func rerunOutcome(kind string, res ws.RerunResult) (int, any, bool) {
 	}
 	var refusal *ws.RerunRefusal
 	if errors.As(res.Err, &refusal) {
-		return http.StatusConflict, RerunConflict{Error: refusal.Message, Reason: refusal.Reason, Revision: refusal.Revision}, true
+		transient := refusal.Reason == ws.RerunRunActive || refusal.Reason == ws.RerunAgentBusy
+		return http.StatusConflict, RerunConflict{Error: refusal.Message, Reason: refusal.Reason, Revision: refusal.Revision}, !transient
 	}
 	if errors.Is(res.Err, ws.ErrAgentBusy) {
-		return http.StatusConflict, RerunConflict{Error: "The agent is busy. Try again once it is free.", Reason: ws.RerunAgentBusy}, true
+		return http.StatusConflict, RerunConflict{Error: "The agent is busy. Try again once it is free.", Reason: ws.RerunAgentBusy}, false
 	}
 	return http.StatusInternalServerError, map[string]string{"error": "The new version could not start."}, false
 }

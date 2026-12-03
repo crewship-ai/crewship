@@ -318,3 +318,23 @@ func TestChatRerun_SlowStartDoesNotBlockOtherKeys(t *testing.T) {
 		t.Fatalf("slow key: %d", code)
 	}
 }
+
+// A rerun refused because a run is active or the agent is busy is not the
+// key's answer: once the agent is free the same key starts. A lasting
+// refusal (not the last turn) is kept.
+func TestRerunOutcome_BusyIsNotKept(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		keep bool
+	}{
+		{&ws.RerunRefusal{Reason: ws.RerunRunActive, Message: "running"}, false},
+		{&ws.RerunRefusal{Reason: ws.RerunAgentBusy, Message: "busy"}, false},
+		{ws.ErrAgentBusy, false},
+		{&ws.RerunRefusal{Reason: ws.RerunNotLastTurn, Message: "not last"}, true},
+	} {
+		status, _, keep := rerunOutcome(ws.RerunAnswerAgain, ws.RerunResult{Err: c.err})
+		if status != http.StatusConflict || keep != c.keep {
+			t.Errorf("%v: status %d keep %v, want 409 keep %v", c.err, status, keep, c.keep)
+		}
+	}
+}
