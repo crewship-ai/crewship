@@ -1069,9 +1069,15 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// B9: an agent whose model credential is missing cannot answer. Keep the
 	// message, mark it as waiting, and run it once a credential appears
 	// (chat_queue.go) instead of starting a run that fails at its first
-	// model call.
-	if keepable && b.queue != nil && msgOpt.DeferOnMissingCredential {
+	// model call. A send that cannot be kept (Answer again, a page or
+	// document request) starts nothing either: no run means no run
+	// approval is asked for a run that cannot start (K3); the approval is
+	// asked when the run really starts, on the sender's receipt then.
+	if b.queue != nil && msgOpt.DeferOnMissingCredential {
 		if report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials); report.State == orchestrator.ModelCredentialMissing {
+			if !keepable {
+				return refuseMissingCredential(info, report.Provider, streamFn)
+			}
 			return b.keepWaitingForCredential(ctx, info, userID, chatID, triggerMessageID, report.Provider, streamFn, keepNotRunWith)
 		}
 	}

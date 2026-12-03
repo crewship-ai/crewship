@@ -439,3 +439,18 @@ func TestChatDecisionApprovalRealGateBlocksOnlyActualSync(t *testing.T) {
 		})
 	}
 }
+
+// A pending run approval whose run already ended (it failed without a model
+// credential, for example) is no longer a question: the card says so and
+// offers neither Allow nor Deny.
+func TestChatDecisionApprovalOfAnEndedRunIsCancelled(t *testing.T) {
+	d := newApprovalDecisionRig(t)
+	if got := d.read(t).Ref.Decision; got.Status != "pending" || !strings.Contains(strings.Join(got.AllowedActions, ","), "approve") {
+		t.Fatalf("live run: %+v", got)
+	}
+	execOrFatal(t, d.f.h.db, `INSERT INTO journal_entries(id,workspace_id,trace_id,agent_id,entry_type,severity,actor_type,actor_id,summary,payload,refs,ts) VALUES('ended',?,?,?,'run.failed','error','orchestrator','host','no credential','{}','{}',?)`, d.f.workspace, d.f.run, d.f.agent, time.Now().UTC().Format(time.RFC3339))
+	got := d.read(t).Ref.Decision
+	if got.Status != "cancelled" || len(got.AllowedActions) != 1 || got.AllowedActions[0] != "view" {
+		t.Fatalf("ended run: status %q actions %v", got.Status, got.AllowedActions)
+	}
+}

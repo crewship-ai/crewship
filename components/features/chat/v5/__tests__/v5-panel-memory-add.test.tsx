@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
-vi.mock("../../right-panel-tabs/agent-memory-tab", () => ({ AgentMemoryTab: () => <div data-testid="agent-memory" /> }))
+vi.mock("../panel/tabs/memory-list", () => ({ V5MemoryList: () => <div data-testid="agent-memory" /> }))
 
 import { V5MemoryTab, memoryEntryError } from "../panel/tabs/memory-tab"
 

@@ -54,7 +54,7 @@ export function memoryEntries(content: string): { entries: string[]; rest: strin
   return { entries, rest: rest.join("\n").trim() }
 }
 
-function deletable(doc: MemoryDocument) {
+export function deletable(doc: MemoryDocument) {
   return doc.state === "available" && ((doc.scope === "agent" && doc.name === "AGENT.md") || (doc.scope === "crew" && doc.name === "CREW.md"))
 }
 
@@ -122,20 +122,15 @@ function Note({ doc, onDelete }: { doc: MemoryDocument; onDelete?: DeleteMemoryE
  * Read-only unless onDeleteEntry is passed (Chat v5 P8): then each entry of
  * AGENT.md and CREW.md has a Delete with a confirm step.
  */
-export function AgentMemoryTab({ agentId, workspaceId, onDeleteEntry }: { agentId: string; workspaceId: string | null; onDeleteEntry?: DeleteMemoryEntry }) {
-  const agent = useChatAgent()
-  const name = agent?.name || "This agent"
+/**
+ * The agent's and its crew's memory documents for this reader, read again after
+ * the agent's runs and a reconnect. `docs` is null until the first read; the
+ * last good read stays while a refresh is in flight.
+ */
+export function useAgentMemoryDocs(agentId: string, workspaceId: string | null) {
   const [revision, setRevision] = useState(0)
   // Memory is written during and at the end of a run; there is no memory event.
   const reload = useCallback(() => setRevision((n) => n + 1), [])
-  const onDelete = useMemo<DeleteMemoryEntry | undefined>(() => onDeleteEntry && (async (doc, entry) => {
-    try {
-      await onDeleteEntry(doc, entry)
-    } finally {
-      // Also after a refusal: a conflict or a vanished entry means the shown note is stale.
-      reload()
-    }
-  }), [onDeleteEntry, reload])
   // Only this agent's finished run can have written its memory. A failed,
   // cancelled or timed-out run (run.failed) may have written it too.
   const reloadForAgent = useCallback((event: { payload: Record<string, unknown> }) => { if (event.payload?.agent_id === agentId) reload() }, [agentId, reload])
@@ -156,6 +151,21 @@ export function AgentMemoryTab({ agentId, workspaceId, onDeleteEntry }: { agentI
   if (inventory.data && (shown?.url !== url || shown.data !== inventory.data)) setShown({ url, data: inventory.data })
   const shownDocs = shown?.url === url ? shown.data?.documents : undefined
   const docs = shown?.url !== url ? null : Array.isArray(shownDocs) ? shownDocs : []
+  return { docs, failed: !!inventory.error && !docs, memoryOff, reload }
+}
+
+export function AgentMemoryTab({ agentId, workspaceId, onDeleteEntry }: { agentId: string; workspaceId: string | null; onDeleteEntry?: DeleteMemoryEntry }) {
+  const agent = useChatAgent()
+  const name = agent?.name || "This agent"
+  const { docs, failed, memoryOff, reload } = useAgentMemoryDocs(agentId, workspaceId)
+  const onDelete = useMemo<DeleteMemoryEntry | undefined>(() => onDeleteEntry && (async (doc, entry) => {
+    try {
+      await onDeleteEntry(doc, entry)
+    } finally {
+      // Also after a refusal: a conflict or a vanished entry means the shown note is stale.
+      reload()
+    }
+  }), [onDeleteEntry, reload])
   const agentDocs = docs ? ordered(docs.filter((doc) => doc.scope === "agent")) : []
   const crewDocs = docs ? ordered(docs.filter((doc) => doc.scope === "crew" && !doc.name.startsWith("daily/"))) : []
 
@@ -166,7 +176,7 @@ export function AgentMemoryTab({ agentId, workspaceId, onDeleteEntry }: { agentI
         <h3 className="eyebrow">What {name} remembers</h3>
         {agent?.slug && <Link href={entityHref({ kind: "agent", slug: agent.slug, tab: "memory" })} className="text-micro text-primary hover:underline">Manage memory</Link>}
       </div>
-      {inventory.error && !docs ? <p role="alert" className="text-muted-foreground">Memory could not be loaded.</p>
+      {failed ? <p role="alert" className="text-muted-foreground">Memory could not be loaded.</p>
         : !docs ? <p role="status" className="text-muted-foreground">Loading memory…</p>
           : memoryOff && !agentDocs.length ? <p className="flex items-center gap-2 text-muted-foreground"><Brain className="size-4" aria-hidden />Memory is off for {name}. Turn on Remember between runs in Manage memory.</p>
             : !agentDocs.length && !crewDocs.length ? <p className="flex items-center gap-2 text-muted-foreground"><Brain className="size-4" aria-hidden />{name} has not saved anything yet.</p>
