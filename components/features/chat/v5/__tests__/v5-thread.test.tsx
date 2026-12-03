@@ -180,6 +180,18 @@ describe("V5 activity", () => {
     expect(screen.getByText("Plan the read")).toBeInTheDocument()
   })
 
+  it("folds a one-step run into the same row, with \"1 step\"", () => {
+    render(<V5Activity rows={[{ id: "1", kind: "tool", label: "Ran a command", state: "succeeded", detail: "done" }]} />)
+    const fold = screen.getByRole("button", { name: /Ran a command · 1 step/ })
+    expect(fold).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByTestId("v5-activity")).toContainElement(fold)
+    fireEvent.click(fold)
+    const steps = screen.getByRole("list", { name: "Steps" })
+    expect(steps.querySelectorAll("li")).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: /^Ran a command$/ }))
+    expect(screen.getByText("done")).toBeInTheDocument()
+  })
+
   it("renders nothing without steps", () => {
     const { container } = render(<V5Activity rows={[]} />)
     expect(container).toBeEmptyDOMElement()
