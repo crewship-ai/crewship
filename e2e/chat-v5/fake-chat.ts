@@ -26,6 +26,7 @@ interface Message {
   run_id?: string
   author_user_id?: string
   metadata?: Record<string, unknown>
+  parts?: Array<{ type: string; content: string }>
   superseded?: Superseded
 }
 interface QueueItem { id: string; content: string; state: "queued" | "paused" | "starting"; created_at: string }
@@ -216,7 +217,9 @@ export class FakeChat {
     const run = this.run
     if (!run) throw new Error("no run to fail")
     const id = this.nextId("err")
-    this.push({ id, role: "system", content: error, ts: at(), run_id: run.id })
+    // Every system row the server saves for a failed run carries its error part
+    // (internal/chatbridge/bridge.go, internal/server/server_lifecycle.go).
+    this.push({ id, role: "system", content: error, ts: at(), run_id: run.id, parts: [{ type: "error", content: error }] })
     this.run = null
     this.partial = ""
     this.lastStatus = "completed"
