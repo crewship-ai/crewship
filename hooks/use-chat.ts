@@ -24,6 +24,9 @@ import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSend
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
  *  A run is turn-capped so a healthy stream never approaches this. */
 const MAX_PENDING_EVENTS = 1000
+// A run that shows as active with no stream progress for this long is checked with the server.
+const STALLED_RUN_CHECK_MS = 8000
+const STALLED_RUN_POLL_MS = 2000
 
 /** Copy shown when a run ends without the agent producing any reply (issue
  *  #545). The backend streams the same copy as an explicit error event; this
@@ -591,6 +594,9 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   // Refs so the stable onConnect callback (passed to useWebSocket before `send`
   // exists) can resubscribe/resume without being re-created.
   const sendRef = useRef<((msg: WSMessage) => void) | null>(null)
+  // When the stream last moved on (an event applied, a send, a run_state answer):
+  // the stalled-run check below asks the server only after a quiet spell.
+  const streamProgressAtRef = useRef(Date.now())
   const sessionIdRef = useRef(sessionId)
   sessionIdRef.current = sessionId
   // Chat v5 message queue (BACKEND-2); see useChatQueue below.
@@ -1408,6 +1414,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   // followed on the wire.
   const applyChatEvent = useCallback(
     (eventType: StreamEventType | undefined, content: string, metadata?: Record<string, unknown>) => {
+      streamProgressAtRef.current = Date.now()
       const controlRun = typeof metadata?.run_id === "string" ? metadata.run_id : undefined
       if (((eventType === "result" || eventType === "done") && (canonicalActiveRef.current || metadata?.event_contract_version === 1))
         || (eventType === "system" && (metadata?.event_contract_version === 1 || (controlRun && canonicalRef.current.has(controlRun))))) {
@@ -1684,6 +1691,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       // run_state answers every resume, also when nothing was replayed (O2/O5).
       if (msg.type === "run_state") {
         if (channelSessionId !== sessionId) return
+        streamProgressAtRef.current = Date.now()
         const state = parseChatRunState(msg.payload)
         if (state) applyServerRunState(state)
         return
@@ -1939,6 +1947,22 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     onConnect: handleConnect,
   })
   sendRef.current = send
+  // A run whose live stream stopped moving (a lost or unapplied frame, e.g. the
+  // run that ended on an ask_person question) would otherwise show "Working"
+  // until a reload. After a quiet spell, ask the server where the run stands:
+  // the resume replays what this page missed while the run is active, and its
+  // run_state answer reloads the transcript once the run has ended.
+  const runLooksActive = isStreaming || runState?.status === "running"
+  useEffect(() => {
+    if (!runLooksActive || status !== "connected" || !sessionId) return
+    streamProgressAtRef.current = Date.now()
+    const timer = setInterval(() => {
+      if (Date.now() - streamProgressAtRef.current < STALLED_RUN_CHECK_MS) return
+      streamProgressAtRef.current = Date.now()
+      sendRef.current?.({ type: "resume", payload: JSON.stringify({ session_id: sessionId, last_seq: lastSeqRef.current }) })
+    }, STALLED_RUN_POLL_MS)
+    return () => clearInterval(timer)
+  }, [runLooksActive, status, sessionId])
   useEffect(() => {
     if (status !== "connected") {
       rejectPendingAsks("The connection was lost before this form was confirmed. Check the conversation before sending again.")
