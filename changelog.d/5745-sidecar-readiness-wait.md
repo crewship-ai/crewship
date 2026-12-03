@@ -1,0 +1,1 @@
+- **Fixed:** On rootful Podman under AppArmor (Debian), an agent no longer waits about 10 seconds for its credential sidecar after the sidecar is already ready.
