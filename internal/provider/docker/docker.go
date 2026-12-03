@@ -1901,6 +1901,47 @@ func volumeLabels(extra map[string]string) map[string]string {
 	return out
 }
 
+// ensureCrewPersistentVolumes creates the crew's /home/agent and
+// /opt/crew-tools volumes if they are missing and returns their names.
+func (p *Provider) ensureCrewPersistentVolumes(ctx context.Context, id, slug string) ([]string, error) {
+	if slug == "" {
+		return nil, nil
+	}
+	var names []string
+	for _, v := range []struct{ name, kind string }{
+		{p.homeVolumeName(id, slug), crewHomeVolumeKind},
+		{p.toolsVolumeName(id, slug), crewToolsVolumeKind},
+	} {
+		if err := p.ensureVolumeLabeled(ctx, v.name, crewPersistentVolumeLabels(id, slug, v.kind, p.cfg.InstanceID)); err != nil {
+			return nil, err
+		}
+		names = append(names, v.name)
+	}
+	return names, nil
+}
+
+// crewPersistentVolumeLabels names the owner of a crew's home or tools volume:
+// the installation, the crew id and slug, and which of the two it is.
+//
+// These are the largest things a crew leaves on disk: a fresh home volume is
+// initialised from the image's /home/agent, about 850 MB with the agent CLI.
+// Carrying only managed-by=crewship, they could be matched by name alone.
+// Every cleanup in this package works from labels (installation reset, the
+// bind-volume reaper, sidecar teardown) or from live crews rows, so a volume
+// whose crew row was gone, after a database restore or a reset, stayed on
+// disk for good: about 150 of them, 54 GB, filled dev1 in nine days. With the
+// installation label, an installation reset removes them with the rest of
+// its resources, and the crew id lets a reconciler prove which crew one
+// belonged to. Docker cannot relabel a volume, so this applies to volumes
+// created from now on.
+func crewPersistentVolumeLabels(id, slug, kind, instance string) map[string]string {
+	return resourcelifecycle.WithInstanceLabel(map[string]string{
+		crewKindLabel:   kind,
+		crewCrewIDLabel: id,
+		crewCrewLabel:   slug,
+	}, instance)
+}
+
 // RemoveCrewVolumes removes persistent named volumes for a crew (home + tools).
 // Names are namespaced by the globally-unique crew id (audit C1) so a tenant
 // can only ever target its own volumes.

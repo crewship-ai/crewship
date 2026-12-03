@@ -668,14 +668,9 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	}
 
 	// Ensure persistent named volumes for home directory and crew tools.
-	var crewVolumes []string
-	if team.Slug != "" {
-		for _, name := range []string{p.homeVolumeName(team.ID, team.Slug), p.toolsVolumeName(team.ID, team.Slug)} {
-			if err := p.ensureVolume(ctx, name); err != nil {
-				return "", err
-			}
-			crewVolumes = append(crewVolumes, name)
-		}
+	crewVolumes, err := p.ensureCrewPersistentVolumes(ctx, team.ID, team.Slug)
+	if err != nil {
+		return "", err
 	}
 
 	if err := p.fixBindMountOwnership(ctx, runtimeImage, dirs, crewVolumes); err != nil {
