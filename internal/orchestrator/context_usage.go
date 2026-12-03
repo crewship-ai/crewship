@@ -68,7 +68,12 @@ func usageInt(v any) int {
 	return 0
 }
 
-// claudeCallContextTokens reads the usage of one assistant message line.
+// claudeCallContextTokens reads the usage of one assistant message line. Only
+// a call whose usage counts the cached prompt (cache read or creation above
+// zero) is the main model call that read the whole conversation: Claude Code
+// caches its system prompt on every such call. A usage without them (an early
+// partial message, a call that did not carry the prompt) reports a fraction
+// of the context and is ignored, so the chat keeps its estimate.
 func claudeCallContextTokens(message json.RawMessage) int {
 	if len(message) == 0 {
 		return 0
@@ -79,7 +84,11 @@ func claudeCallContextTokens(message json.RawMessage) int {
 	if json.Unmarshal(message, &m) != nil || m.Usage == nil {
 		return 0
 	}
-	return usageInt(m.Usage["input_tokens"]) + usageInt(m.Usage["cache_creation_input_tokens"]) + usageInt(m.Usage["cache_read_input_tokens"])
+	cached := usageInt(m.Usage["cache_creation_input_tokens"]) + usageInt(m.Usage["cache_read_input_tokens"])
+	if cached == 0 {
+		return 0
+	}
+	return usageInt(m.Usage["input_tokens"]) + cached
 }
 
 // opencodeStepContextTokens reads a step_finish tokens map.

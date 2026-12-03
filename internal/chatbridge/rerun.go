@@ -241,8 +241,12 @@ const (
 // withMeasuredContext returns the report with the runtime-reported context
 // size (measured_tokens, measured_scope), and whether it changed. The map is
 // copied so a report already handed to the stream is never mutated.
+//
+// Within one run (meta is that run's own report) the measured size only
+// grows: the conversation does, and a smaller figure comes from a call that
+// did not read all of it.
 func withMeasuredContext(meta map[string]any, tokens int, scope string) (map[string]any, bool) {
-	if prev, _ := meta["measured_tokens"].(int); prev == tokens && meta["measured_scope"] == scope {
+	if prev, _ := meta["measured_tokens"].(int); meta["measured_scope"] == scope && prev >= tokens {
 		return meta, false
 	}
 	next := make(map[string]any, len(meta)+2)
