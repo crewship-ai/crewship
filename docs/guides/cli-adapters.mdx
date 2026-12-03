@@ -51,10 +51,10 @@ The per-profile built-in sets (single source of truth: `builtinToolAllowlist` in
 | Profile | Built-in tools | Posture |
 |---|---|---|
 | `MINIMAL` | `Read, Glob, Grep, ToolSearch` | Read-only — inspection, review, grading. |
-| `CODING` (default) | `+ Write, Edit, Bash, WebFetch, WebSearch, TodoWrite` | Write + execute + network, and a visible plan. The workhorse. |
+| `CODING` (default) | `+ Write, Edit, Bash, WebFetch, WebSearch` and the plan tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet`) | Write + execute + network, and a visible plan. The workhorse. |
 | `FULL` | `+ NotebookEdit` | Everything useful. |
 
-`TodoWrite` is in `CODING` and `FULL` (not `MINIMAL`) because Crewship backs it: the chat shows the run's TodoWrite calls as the plan card in the thread and in the Work tab. The plan is the TodoWrite input kept with the run's tool events and the saved reply, so the person sees it and it is rebuilt after a reload. Other adapters (Codex, OpenCode, …) have no such tool and are unaffected.
+The plan tools are in `CODING` and `FULL` (not `MINIMAL`) because Crewship backs them: the chat shows the run's plan as the plan card in the thread and in the Work tab. Older CLI versions plan with `TodoWrite`; newer ones replaced it with `TaskCreate`/`TaskUpdate` (and `TaskList`/`TaskGet` to read the list), so both are listed and the CLI ignores names it does not have. The task tools are on only for some models by default, so runs set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (not for `MINIMAL` or document runs). The plan is rebuilt from the calls' inputs and the create results kept with the run's tool events and the saved reply, so the person sees it and it survives a reload. Other adapters (Codex, OpenCode, …) have no such tools and are unaffected.
 
 `ToolSearch` is in **every** profile on purpose. Claude Code defers MCP tools by default (tool search enabled) and the model discovers them via the built-in `ToolSearch` tool — drop it and the agent can no longer see or call **any** MCP tool (`crewship-memory`, Composio/YouTube, everything). Verified: with `ToolSearch` allowed, MCP tools load on demand while a builtin that's *not* in the allowlist (e.g. `TaskCreate`) stays unreachable even via `ToolSearch`. Keeping deferral also scales to large MCP catalogs (e.g. GitHub's ~846 tools) without bloating context.
 

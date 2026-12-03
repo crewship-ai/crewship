@@ -17,7 +17,7 @@ func TestBuiltinToolAllowlist(t *testing.T) {
 	// NOTE: ToolSearch is intentionally NOT forbidden — it's required so the
 	// agent can still discover deferred MCP tools (see required-tools check).
 	forbidden := []string{
-		"Task", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskStop",
+		"Task", "TaskStop",
 		"TaskOutput", "Agent", "Workflow",
 		"CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",
 		"EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "Artifact",
@@ -28,12 +28,14 @@ func TestBuiltinToolAllowlist(t *testing.T) {
 	// it from the run's tool events): offered where the agent works, not in
 	// read-only MINIMAL.
 	for profile, want := range map[string]bool{"MINIMAL": false, "CODING": true, "FULL": true, "": true} {
-		has := false
+		set := map[string]bool{}
 		for _, name := range builtinToolAllowlist(profile) {
-			has = has || name == "TodoWrite"
+			set[name] = true
 		}
-		if has != want {
-			t.Errorf("profile %q: TodoWrite allowed = %v, want %v", profile, has, want)
+		for _, plan := range []string{"TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"} {
+			if set[plan] != want {
+				t.Errorf("profile %q: %s allowed = %v, want %v", profile, plan, set[plan], want)
+			}
 		}
 	}
 

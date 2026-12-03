@@ -171,12 +171,12 @@ func TestBuildCLICommand(t *testing.T) {
 			// are NOT in the list, so the agent can't reach for them.
 			"claude code default",
 			AgentRunRequest{CLIAdapter: "CLAUDE_CODE", UserMessage: "hello"},
-			[]string{"claude", "--print", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", crewshipSystemPreamble, "--tools", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,TodoWrite,ToolSearch", "--max-turns", "50", "--mcp-config", "/crew/runs/.mcp.json", "--", "hello"},
+			[]string{"claude", "--print", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", crewshipSystemPreamble, "--tools", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet,ToolSearch", "--max-turns", "50", "--mcp-config", "/crew/runs/.mcp.json", "--", "hello"},
 		},
 		{
 			"claude code with system prompt",
 			AgentRunRequest{CLIAdapter: "CLAUDE_CODE", SystemPrompt: "be helpful", UserMessage: "hello"},
-			[]string{"claude", "--print", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", crewshipSystemPreamble + "be helpful", "--tools", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,TodoWrite,ToolSearch", "--max-turns", "50", "--mcp-config", "/crew/runs/.mcp.json", "--", "hello"},
+			[]string{"claude", "--print", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", crewshipSystemPreamble + "be helpful", "--tools", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet,ToolSearch", "--max-turns", "50", "--mcp-config", "/crew/runs/.mcp.json", "--", "hello"},
 		},
 		{
 			// MINIMAL is read-only: Read,Glob,Grep (the old value listed a

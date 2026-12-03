@@ -1799,6 +1799,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5Plan = v5PlanPart ? planFromPart(v5PlanPart.parts.findLast(isPlanPart)!, {
     waitingForYou: !!v5PlanPart.runId && decisionRefs.some((ref) => ref.anchor.run_id === v5PlanPart.runId && ref.decision.status === "pending"),
     streaming: v5PlanPart.isStreaming,
+    turnParts: v5PlanPart.parts,
   }) : null
   const v5WorkHeader = v5Plan || waitingForYou ? <>{v5Plan && <section aria-label="Plan" className="px-3 pt-3"><V5PlanCard plan={v5Plan} /></section>}{waitingForYou}</> : null
   const mobileDecisionPanel = isMobile ? <Sheet open={!!decisionTarget && !decisions.unavailable} onOpenChange={open => { if (!open) closeDecision() }}>
