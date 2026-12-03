@@ -15,10 +15,13 @@ import { V5Composer } from "../composer/v5-composer"
 const base = { list: <nav>List</nav>, conversation: <main>Thread</main>, onNewChat: vi.fn(), collapsed: false, onStepChange: vi.fn(), step: "thread" as const }
 
 describe("ChatV5Layout", () => {
-  it("has a primary New chat button and ⇧⌘O", () => {
+  it("has a primary New chat button without a shortcut label, and ⇧⌘O still works", () => {
     const onNewChat = vi.fn()
     render(<ChatV5Layout {...base} compact={false} onNewChat={onNewChat} />)
-    fireEvent.click(screen.getByTestId("v5-new-chat"))
+    const button = screen.getByTestId("v5-new-chat")
+    expect(button).toHaveTextContent(/^New chat$/)
+    expect(button).toHaveAttribute("title", "New chat")
+    fireEvent.click(button)
     fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true, metaKey: true })
     fireEvent.keyDown(window, { key: "o", code: "KeyO", metaKey: true })
     fireEvent.keyDown(window, { key: "o", shiftKey: true, ctrlKey: true })
