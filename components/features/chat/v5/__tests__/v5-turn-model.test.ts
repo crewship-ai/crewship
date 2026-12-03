@@ -57,6 +57,6 @@ describe("v5 turn model", () => {
   })
 
   it("copies only the reply text", () => {
-    expect(replyText(turn([part({ id: "a", type: "text", content: "One " }), ...read("b", "x.md"), part({ id: "c", type: "text", content: "two" })]))).toBe("One two")
+    expect(replyText(turn([part({ id: "a", type: "text", content: "One " }), ...read("b", "x.md"), part({ id: "c", type: "text", content: "two" })]))).toBe("One\n\ntwo")
   })
 })
