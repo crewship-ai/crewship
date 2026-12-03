@@ -269,6 +269,32 @@ describe("V5NewChatPage · first send (N5, N5a, N5b)", () => {
     expect(JSON.parse(String((calls[2][1] as RequestInit).body))).toMatchObject({ content: "@atlas create an issue, cc @Nova", mentioned_agent_ids: ["a-atlas"] })
   })
 
+  it("the first message of a new public channel offers its agents as @mentions and Enter picks one without sending (C7)", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(json({ id: "ch-3" }))
+      .mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ id: "msg-3" }))
+    const { onOpenRoom } = renderPage()
+    fireEvent.click(screen.getByRole("radio", { name: "Channel" }))
+    const form = screen.getByTestId("channel-form")
+    fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "launch" } })
+    fireEvent.input(composer(), { target: { value: "@" } })
+    // No agent added yet: nothing to mention.
+    expect(screen.queryByRole("listbox", { name: "Mention suggestions" })).toBeNull()
+    pick("Add an agent", "Atlas", form)
+    fireEvent.input(composer(), { target: { value: "Hi @at" } })
+    const list = await screen.findByRole("listbox", { name: "Mention suggestions" })
+    // Only the channel's agents: Nova is not in it.
+    expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual(["@atlas · Atlas"])
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    await waitFor(() => expect(composer()).toHaveValue("Hi @atlas "))
+    expect(apiFetch).not.toHaveBeenCalled()
+    fireEvent.change(composer(), { target: { value: "Hi @atlas plan the launch" } })
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(onOpenRoom).toHaveBeenCalledWith("ch-3"))
+    expect(JSON.parse(String((vi.mocked(apiFetch).mock.calls[2][1] as RequestInit).body))).toMatchObject({ mentioned_agent_ids: ["a-atlas"] })
+  })
+
   it("a channel message without an @mention asks no agent", async () => {
     vi.mocked(apiFetch)
       .mockResolvedValueOnce(json({ id: "ch-2" }))

@@ -1,0 +1,1 @@
+- **A queued chat v5 message can be edited before it runs.** Messages sent while the agent works could only be removed or sent now. Edit takes the message out of the queue and puts its text back in the composer.

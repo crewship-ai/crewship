@@ -3,6 +3,7 @@ import type { TurnPart } from "@/hooks/use-chat"
 import { approvalModel, expiresIn, questionModel, ruleLabel, sessionAttention, SESSION_APPROVAL, SESSION_ASKS } from "../cards/decision-model"
 import { latestPlanPartId, planFromPart } from "../cards/plan-model"
 import { parseSkillDocument, routineProposalFromPart, skillProposalFromPart } from "../cards/proposal-model"
+import { isTool } from "../cards/tool-part"
 import { approvalRef, askRef } from "./card-fixtures"
 
 const part = (over: Partial<TurnPart>): TurnPart => ({ id: "p", type: "tool_call", content: "", timestamp: new Date(), ...over } as TurnPart)
@@ -152,6 +153,15 @@ describe("proposal models", () => {
     expect(skillProposalFromPart(skillCall, ok)).toMatchObject({ state: "proposed", name: "Weekly digest", fileName: "weekly.md", body: "# Weekly digest\n1. Collect links\n2. Write summary" })
     const refused = part({ type: "tool_result", content: "{\"error\":\"blocked\"}" })
     expect(skillProposalFromPart(skillCall, refused)!.state).toBe("failed")
+    expect(skillProposalFromPart(skillCall, refused)!.reason).toBe("blocked")
+  })
+
+  it("never shows a server path as the reason a skill failed", () => {
+    const raw = part({ type: "tool_result", content: JSON.stringify({ error: "stage authored skill: mkdir proposed dir: mkdir /var/lib/crewship/output/crews/c1/shared/.memory/eng: permission denied" }) })
+    expect(skillProposalFromPart(skillCall, raw)).toMatchObject({ state: "failed", reason: undefined })
+    const said = "The skill couldn't be saved for review because the crew isn't running. Start the crew and try again."
+    const friendly = part({ type: "tool_result", content: JSON.stringify({ error: said }) })
+    expect(skillProposalFromPart(skillCall, friendly)!.reason).toBe(said)
   })
 
   it("offers a routine only with a same-origin editor link", () => {
@@ -163,5 +173,14 @@ describe("proposal models", () => {
     expect(r.when).toMatch(/Monday/)
     const evil = part({ type: "tool_result", content: JSON.stringify({ editor_url: "https://evil.example/routines?x" }) })
     expect(routineProposalFromPart(call, evil)!.state).toBe("failed")
+  })
+})
+
+describe("OpenCode tool names", () => {
+  // OpenCode names an MCP tool <server>_<tool>; its server ids are crewship-*.
+  it("reads the Crewship tools behind OpenCode's server prefix", () => {
+    expect(isTool("crewship-memory_propose_memory", "propose_memory")).toBe(true)
+    expect(isTool("crewship-notify_ask_person", "ask_person")).toBe(true)
+    expect(isTool("shell", "propose_memory")).toBe(false)
   })
 })

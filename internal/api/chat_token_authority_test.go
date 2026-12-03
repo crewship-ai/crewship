@@ -95,3 +95,36 @@ func TestChatTokenAuthoritySteeringNeverDropsLimitedScope(t *testing.T) {
 		})
 	}
 }
+
+// The first send of a new chat runs the agent through the hub's server-side
+// send, which carries the person's identity and not the token's scope fence,
+// exactly like a socket ticket. A limited token creates, stores and sends
+// nothing there.
+func TestChatTokenAuthorityChatStartNeverDropsLimitedScope(t *testing.T) {
+	for _, tc := range chatTokenScopeCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+			var body strings.Builder
+			_ = json.NewEncoder(&body).Encode(map[string]any{"client_request_id": "key-scope-0001", "content": "Find overdue loans", "send": true})
+			r := httptest.NewRequest("POST", "/api/v1/agents/agent-st/chats/start", strings.NewReader(body.String()))
+			r.Header.Set("Content-Type", "application/json")
+			r.SetPathValue("agentId", "agent-st")
+			r = withWorkspaceUser(r, "test-user-id", wsID, "MANAGER")
+			if tc.scopes != nil {
+				r = r.WithContext(context.WithValue(r.Context(), ctxTokenScopes, tc.scopes))
+			}
+			rr := httptest.NewRecorder()
+			h.Start(rr, r)
+			if !tc.allow {
+				if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "scoped_token_chat_unavailable") ||
+					fake.calls.Load() != 0 || chatStartCount(t, h, `SELECT COUNT(*) FROM chats`) != 0 {
+					t.Fatalf("limited token reached chat start: %d calls=%d %s", rr.Code, fake.calls.Load(), rr.Body.String())
+				}
+				return
+			}
+			if rr.Code != http.StatusCreated || fake.calls.Load() != 1 {
+				t.Fatalf("unrestricted chat start refused: %d calls=%d %s", rr.Code, fake.calls.Load(), rr.Body.String())
+			}
+		})
+	}
+}

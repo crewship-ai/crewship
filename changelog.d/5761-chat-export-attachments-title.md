@@ -1,0 +1,1 @@
+- **Chat exports show what you wrote and the chat's title.** A message with files used to export the hidden instruction the agent reads, with internal file paths; it now exports your text and the file names. The heading and file name follow the chat's title, and text after a step no longer ends up inside the step's quote.

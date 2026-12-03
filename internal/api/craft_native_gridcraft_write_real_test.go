@@ -82,6 +82,7 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 	}
 	digest := sha256.Sum256(module)
 	var rejectOpen atomic.Bool
+	var budget craftsession.WorkerBudget
 	launch := craftsession.ExecLauncher("gridcraft", path, hex.EncodeToString(digest[:]), 1024)
 	manager := craftsession.NewManager(craftsession.Config{
 		Launch: func(ctx context.Context, dir string, args []string) (*craftengine.Worker, error) {
@@ -91,6 +92,7 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 			return launch(ctx, dir, args)
 		},
 		HostedGridcraft: true,
+		WorkerBudget:    &budget,
 	})
 	defer manager.Close()
 	legacy := newRealSheetEngine(t)
@@ -269,6 +271,11 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		checkContents(4, "8", "19")
 		return
 	}
+	drain, err := manager.ReserveHostedExclusive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain()
 	rejectOpen.Store(true)
 	if _, reason := receive(1001, receipt, values); reason != CraftSheetReasonEngineFailed || s.head() != 1 {
 		t.Fatal("open failure changed the workbook", reason)
@@ -289,6 +296,7 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		t.Fatal("new write lease admitted while draining", reason)
 	}
 	setPolicy(craftapps.Enabled, 0)
+	receipt = read(19)
 	var revokeAtPublication atomic.Bool
 	revokeAtPublication.Store(true)
 	var publicationCheck atomic.Bool
@@ -301,7 +309,7 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		}
 		return writeEnabled.Load()
 	}
-	if _, reason := receive(12, receipt, values); reason != CraftSheetReasonFeatureOff || writeEnabled.Load() || !publicationCheck.Load() || s.head() != 1 || len(s.opsRows()) != 0 {
+	if _, reason := receive(12, receipt, values); reason != CraftSheetReasonFeatureOff || writeEnabled.Load() || !publicationCheck.Load() || s.head() != 1 || len(s.opsRows()) != 0 || manager.Len() != 0 {
 		t.Fatal("selector removal after preparation did not prevent publication", reason)
 	}
 	writeEnabled.Store(true)

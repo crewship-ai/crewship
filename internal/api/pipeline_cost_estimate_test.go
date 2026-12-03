@@ -46,6 +46,9 @@ func TestRoutineCostEstimate_DraftFromAgentHistory(t *testing.T) {
 	if code != 200 || est.Method != "agent_history" || est.EstimateUSD == nil || *est.EstimateUSD != 0.2 || est.SampleRuns != 2 {
 		t.Fatalf("agent history estimate %d %s", code, body)
 	}
+	if est.Basis != "The usual cost of the routine's agent step, from that agent's recent runs." {
+		t.Fatalf("one agent step basis %q", est.Basis)
+	}
 
 	saveDraftFor(t, h, user, ws, "two", `{"name":"two","steps":[{"id":"write","type":"agent_run","agent_slug":"writer","prompt":"x"},{"id":"new","type":"agent_run","agent_slug":"fresh","prompt":"y"}]}`)
 	_, est, body = costEstimateFor(t, h, user, ws, "two", "OWNER")
@@ -80,5 +83,25 @@ func TestRoutineCostEstimate_RecentRoutineRuns(t *testing.T) {
 	_, est, body := costEstimateFor(t, h, user, ws, "weekly", "ADMIN")
 	if est.Method != "recent_runs" || est.EstimateUSD == nil || *est.EstimateUSD != 2 || est.SampleRuns != 3 {
 		t.Fatalf("recent runs %s", body)
+	}
+	if est.Basis != "The average cost of this routine's last 3 finished runs." {
+		t.Fatalf("recent runs basis %q", est.Basis)
+	}
+}
+
+// The basis sentence is read as a tooltip: singular for one, natural wording.
+func TestRoutineCostEstimate_BasisWording(t *testing.T) {
+	for _, tc := range []struct{ got, want string }{
+		{recentRunsBasis(1), "The cost of this routine's last finished run."},
+		{recentRunsBasis(5), "The average cost of this routine's last 5 finished runs."},
+		{agentHistoryBasis(1), "The usual cost of the routine's agent step, from that agent's recent runs."},
+		{agentHistoryBasis(3), "The usual cost of the routine's 3 agent steps added together, each from its agent's recent runs."},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("basis %q, want %q", tc.got, tc.want)
+		}
+		if strings.Contains(tc.got, "Sum over") || strings.Contains(tc.got, " 1 ") {
+			t.Errorf("clunky basis %q", tc.got)
+		}
 	}
 }

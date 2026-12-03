@@ -62,10 +62,8 @@ export function V5Activity({ rows, defaultOpen = false }: { rows: ActivityRow[];
   const [open, setOpen] = useState(defaultOpen)
   const listId = useId()
   if (rows.length === 0) return null
-  // A single step needs no fold: it is its own row.
-  if (rows.length === 1) {
-    return <ul className="flex flex-col" data-testid="v5-activity"><ActivityItem row={rows[0]} /></ul>
-  }
+  // One step is folded too (PRD V5: always one row with the step count), so a
+  // one-step run reads like any other: "Read Loan book.xlsx · 1 step".
   // The step running now is the working line's sentence; the fold names the
   // last finished one, so the two never say the same thing twice.
   const finished = rows.filter((r) => r.state !== "running")

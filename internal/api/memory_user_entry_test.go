@@ -8,6 +8,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -189,6 +190,33 @@ func TestMemoryEntry_RefusesACredentialStatedInWords(t *testing.T) {
 	}
 	if status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": "ok", "text": "Prefers tables over prose"}); status != http.StatusCreated {
 		t.Fatalf("plain entry: %d %v", status, out)
+	}
+}
+
+// A credential hidden with characters a reader does not see (zero-width
+// joiners, soft hyphens, bidi controls) or spelled in compatibility forms
+// (full-width letters and colons) is still a credential.
+func TestMemoryEntry_RefusesAHiddenCredential(t *testing.T) {
+	f := newMemMutFixture(t)
+	srv := f.serveEntries(memEntryCaller{userID: "test-user-id", role: "OWNER"}, memMutWS)
+	for i, text := range []string{
+		"my pass​word is hunter2",
+		"my pass­word is hunter2",
+		"Password： hunter2",
+		"ｍｙ ｐａｓｓｗｏｒｄ ｉｓ ｈｕｎｔｅｒ２",
+		"The key is AKIA­IOSFODNN7EXAMPLE",
+		"The key is AKIAIOSFODNN7⁣EXAMPLE",
+	} {
+		status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": fmt.Sprintf("hidden-%d", i), "text": text})
+		if status != http.StatusUnprocessableEntity || out["rejected"] != true || out["kind"] != "scrubber" {
+			t.Errorf("%q: %d %v", text, status, out)
+		}
+	}
+	// Ordinary text that uses those characters on purpose still saves.
+	for i, text := range []string{"Signs off with \U0001F469‍\U0001F4BB", "Píše česky, díky za tabulky", "Calls the project ＡＢＣ"} {
+		if status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": fmt.Sprintf("plain-%d", i), "text": text}); status != http.StatusCreated {
+			t.Errorf("%q: %d %v", text, status, out)
+		}
 	}
 }
 

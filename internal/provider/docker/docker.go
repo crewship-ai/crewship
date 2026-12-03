@@ -1380,6 +1380,16 @@ const (
 // 10 s, which is short for a container that may be flushing an agent run.
 const crewStopTimeoutSeconds = 30
 
+// idleCrewStopTimeoutSeconds is the grace period for a runtime the controller
+// has just confirmed idle while holding the crew's gate exclusively: no agent
+// run is in flight and none can start, so there is no run to flush. It stays
+// at Docker's own default rather than zero so background processes still get
+// a normal SIGTERM window. Where the runtime cannot deliver SIGTERM at all
+// (rootful Podman under Debian's AppArmor profile denies podman-init's
+// forwarding), every stop runs to the full timeout, and the 30 s window held a
+// chat behind a rebuild for half a minute.
+const idleCrewStopTimeoutSeconds = 10
+
 // crewShmSizeBytes is the CEILING for /dev/shm. Docker's default is 64 MB
 // (verified live on dev1), which is below what Chromium needs for its renderer
 // shared memory — headless Chrome/Playwright aborts with "Target closed"/bus

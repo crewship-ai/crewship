@@ -175,6 +175,8 @@ func gridCraftMCPWriteReply(isError bool, payload any) any {
 }
 
 func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *craftNativeAgentEntry, store *mooring.NativeStore, profile CraftNativeDocumentProfile, manager *craftsession.Manager, call gridCraftMCPToolCall, base int64, requestID string, audit sheetApplyAudit) (craftNativeChatApplyResult, error) {
+	ctx = craftsession.WithWriteTiming(ctx)
+	started := time.Now()
 	var zero craftNativeChatApplyResult
 	if base < 1 {
 		return zero, artifacts.ErrVersionConflict
@@ -205,12 +207,17 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	active, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
 	defer cancel()
 	key := craftsession.HostedWorkbookKey{WorkspaceID: e.grant.Scope.WorkspaceID, PageID: e.grant.Scope.ArtifactID, Version: base, EnginePin: store.EnginePin()}
-	session, closeSession, err := manager.OpenHostedWrite(active, key, func() ([]byte, error) { return native, nil })
+	craftsession.RecordWritePhase(active, "hosted_prep", 1, time.Since(started))
+	started = time.Now()
+	session, closeSession, err := manager.OpenHostedWriteFromRead(active, key, func() ([]byte, error) { return native, nil })
+	craftsession.RecordWritePhase(active, "wasi_open", 1, time.Since(started))
 	if err != nil {
 		return zero, sheetApplyPhase(active, sheetApplyOpen, err)
 	}
 	defer closeSession()
+	started = time.Now()
 	plan, err := gridCraftMCPPlan(active, session, call)
+	craftsession.RecordWritePhase(active, "hosted_plan", 1, time.Since(started))
 	if err != nil {
 		return zero, sheetApplyPhase(active, sheetApplyPlan, err)
 	}
@@ -330,7 +337,7 @@ func gridCraftMCPWorkerResult(raw []byte, err error) (gridCraftMCPWorkerReply, e
 	}
 }
 
-func gridCraftMCPPlan(ctx context.Context, reader *craftsession.Session, call gridCraftMCPToolCall) (gridCraftMCPPreparedWrite, error) {
+func gridCraftMCPPlan(ctx context.Context, reader *craftsession.HostedWriter, call gridCraftMCPToolCall) (gridCraftMCPPreparedWrite, error) {
 	info, err := reader.HostedCall(ctx, "crewship.info", struct{}{})
 	var worker struct {
 		DefaultSheet string `json:"defaultSheet"`
@@ -453,8 +460,10 @@ func gridCraftMCPMatchingJSON(left, right []byte) bool {
 	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
-func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.Session, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite) ([]byte, error) {
+func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite) ([]byte, error) {
+	started := time.Now()
 	raw, err := session.HostedCall(ctx, "crewship.apply", map[string]any{"name": call.Name, "arguments": call.Arguments, "plan": plan.worker})
+	craftsession.RecordWritePhase(ctx, "wasi_apply_and_recalc", 1, time.Since(started))
 	reply, err := gridCraftMCPWorkerResult(raw, err)
 	var result struct {
 		IsError *bool `json:"isError"`
@@ -468,7 +477,9 @@ func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.Session, c
 	if *result.IsError {
 		return nil, sheetApplyPhase(ctx, sheetApplyWrite, craftsession.ErrRefused)
 	}
+	started = time.Now()
 	candidate, err := session.Snapshot(ctx)
+	craftsession.RecordWritePhase(ctx, "export", 1, time.Since(started))
 	closeSession()
 	if err != nil {
 		return nil, sheetApplyPhase(ctx, sheetApplySnapshot, err)
@@ -477,13 +488,21 @@ func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.Session, c
 	if !edits.add(plan.address) {
 		return nil, sheetApplyPhase(ctx, sheetApplyVerify, craftsession.ErrInvalidOutput)
 	}
-	if lost := craftWorkbookPartsLost(ctx, base, candidate, edits); len(lost) != 0 {
+	started = time.Now()
+	lost := craftWorkbookPartsLost(ctx, base, candidate, edits)
+	craftsession.RecordWritePhase(ctx, "package_fidelity", 1, time.Since(started))
+	if len(lost) != 0 {
 		return nil, sheetApplyPhase(ctx, sheetApplyVerify, &craftsession.FidelityLossError{Parts: lost})
 	}
 	return candidate, nil
 }
 
-type gridCraftMCPUndoReader struct{ session *craftsession.Session }
+type gridCraftMCPUndoReader struct {
+	session interface {
+		GetCell(context.Context, string) (*craftsession.Cell, error)
+		ReadRangeWith(context.Context, string, craftsession.ReadOptions) (*craftsession.Values, error)
+	}
+}
 
 func (r gridCraftMCPUndoReader) GetCell(ctx context.Context, address string) (CraftNativeSheetCell, error) {
 	cell, err := r.session.GetCell(ctx, address)

@@ -669,9 +669,19 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	emitEvt(ProvisionEvent{Step: ProvStepContainerCreate, Status: ProvStatusCompleted, Detail: containerID})
 
 	// Ensure cleanup on any exit path.
+	//
+	// No grace period: the scratch container's PID 1 is `sleep infinity`,
+	// which ignores SIGTERM, and whatever it held is either committed by now
+	// or being thrown away. A default stop waited the runtime's full 10
+	// seconds on every provisioning run before the job could report done,
+	// on Docker and on Podman alike ("failed to exit within 10s of signal
+	// 15"). A zero timeout is an immediate kill on both; the force removal
+	// alone is not, because Podman's force removal still stops with the
+	// container's own timeout first.
 	defer func() {
 		cleanupCtx := context.Background()
-		_, _ = p.docker.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{})
+		noGrace := 0
+		_, _ = p.docker.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{Timeout: &noGrace})
 		_, _ = p.docker.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
 	}()
 

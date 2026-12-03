@@ -44,7 +44,7 @@ import { useComposerStore } from "@/stores/composer-store"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { emitChatEvent } from "@/lib/telemetry"
 import { useAppStore } from "@/lib/store"
-import { chatBreadcrumbs } from "@/components/features/chat/chat-breadcrumbs"
+import { chatBreadcrumbs, chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
 import { cn } from "@/lib/utils"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
@@ -685,6 +685,7 @@ function ChatClientBody() {
    *
    *  · `/chat` — the freshest conversation anywhere. The reader wants to pick
    *    up where they left off, and the newest thread is where that was.
+   *    Except Chat v5 on a phone, where `/chat` is the list step.
    *  · `/chat/<slug>` with no `?session=` — that agent's freshest, and a
    *    DRAFT when they have none. This is the shape `crewship open <agent>`
    *    and every crews/dashboard link produce, and landing them on "pick a
@@ -734,6 +735,11 @@ function ChatClientBody() {
       return
     }
 
+    // Chat v5 in the compact (phone) layout: `/chat` is the list step (PRD L7,
+    // Harbor 4 frame 09). The list and the thread are two steps there, and
+    // opening the freshest thread would skip the list the person came for.
+    if (v5 && isMobile) return
+
     let best: { agent: ChatTreeAgent; thread: ChatTreeThread; at: number } | null = null
     for (const a of agents) {
       for (const t of threadsByAgent[a.id] ?? []) {
@@ -754,6 +760,7 @@ function ChatClientBody() {
     selectThread,
     startConversation,
     v5,
+    isMobile,
   ])
 
   /**
@@ -1006,7 +1013,6 @@ function ChatClientBody() {
       </div>
     )
 
-  const sharedConversations = unified?.list.data?.pages.flatMap((page) => page.conversations).length ?? 0
   const allSessions = tree.kindCounts
     ? Object.values(tree.kindCounts).reduce((sum, count) => sum + count, 0)
     : Object.values(threadsByAgent).reduce((sum, threads) => sum + threads.length, 0)
@@ -1015,7 +1021,7 @@ function ChatClientBody() {
     // On a phone the Crews path gives way to this title, so it names who
     // you are talking to (#3871); the desktop keeps the path above it.
     title={isPhone && agent ? agent.name : "Chat"}
-    description={`${agents?.length ?? 0} agents · ${sharedConversations} conversations · ${allSessions} sessions`}
+    description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
     ariaLabel="Chat"
     leading={isMobile ? <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Show conversations" className="rounded p-1.5 text-muted-foreground hover:text-foreground"><Menu className="size-4" /></button> : undefined}
     actions={<>
@@ -1115,7 +1121,7 @@ function ChatClientBody() {
         list={list}
         conversation={newChatPage ?? conversation}
         onNewChat={() => openNewChat(agent?.slug ?? null)}
-        description={`${agents?.length ?? 0} agents · ${sharedConversations} conversations · ${allSessions} sessions`}
+        description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
         compact={isMobile}
         step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
         onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}

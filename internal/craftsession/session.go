@@ -78,9 +78,9 @@ type Session struct {
 	// computed records a snapshot taken in automatic calculation (Manager.Computed).
 	computed func([]byte)
 	// format is "xlsx" or "xlsm" when the engine opened the Sheet's workbook file.
-	format         string
-	hosted         bool
-	hostedWritable bool
+	format       string
+	hosted       bool
+	openedDigest [32]byte
 }
 
 // InputPolicy decides whether the content of one cell may be entered. It
@@ -521,11 +521,14 @@ func (s *Session) Apply(ctx context.Context, ops []WriteOp) (applied int, err er
 	// Measured equal to a full recalculation on every cell (TestIncrementalRecalc).
 	if mode == "automatic" && len(ops) == 1 {
 		op := ops[0]
+		started := time.Now()
 		if op.Cell != "" {
 			_, err = s.callLocked(ctx, "set_cell", map[string]any{"cell": op.Cell, "input": op.Input})
 		} else {
 			_, err = s.callLocked(ctx, "write_range", map[string]any{"range": op.Range, "values": op.Values})
 		}
+		// Automatic recalculation happens within this same WASI call.
+		RecordWritePhase(ctx, "wasi_apply_and_recalc", cells, time.Since(started))
 		if err != nil {
 			s.broken.Store(true)
 			return 0, err
@@ -548,6 +551,7 @@ func (s *Session) Apply(ctx context.Context, ops []WriteOp) (applied int, err er
 		s.broken.Store(true)
 		return applied, e
 	}
+	started := time.Now()
 	for _, op := range ops {
 		var e error
 		if op.Cell != "" {
@@ -560,6 +564,8 @@ func (s *Session) Apply(ctx context.Context, ops []WriteOp) (applied int, err er
 		}
 		applied++
 	}
+	RecordWritePhase(ctx, "wasi_apply", cells, time.Since(started))
+	started = time.Now()
 	switch {
 	case !deferred: // a workbook kept in manual: recalculated once so the agent reads correct values
 		_, err = s.callLocked(ctx, "execute_command", map[string]any{"command": "formulas.calculateNow", "params": map[string]any{}})
@@ -570,6 +576,7 @@ func (s *Session) Apply(ctx context.Context, ops []WriteOp) (applied int, err er
 			_, err = s.callLocked(ctx, "execute_command", map[string]any{"command": "formulas.calculateNow", "params": map[string]any{}})
 		}
 	}
+	RecordWritePhase(ctx, "recalc", cells, time.Since(started))
 	if err != nil {
 		return fail(err)
 	}

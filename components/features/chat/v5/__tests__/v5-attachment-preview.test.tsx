@@ -4,6 +4,8 @@ import type { ChatTurn } from "@/hooks/use-chat"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
+const pdf = vi.hoisted(() => ({ getDocument: vi.fn(), getPage: vi.fn(), worker: { workerSrc: "" } }))
+vi.mock("pdfjs-dist", () => ({ GlobalWorkerOptions: pdf.worker, getDocument: pdf.getDocument }))
 
 import { findAttachmentTarget, V5AttachmentPreview } from "../panel/attachment-preview"
 
@@ -43,6 +45,19 @@ describe("V15 · an attachment opens in the panel", () => {
     fireEvent.click(screen.getByRole("button", { name: /Download/ }))
     await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalled())
     expect(api.fetch).toHaveBeenCalledWith("/api/v1/z")
+  })
+
+  it("draws a PDF with pdf.js, never in a frame the CSP blocks (live on dev3: a broken page icon)", async () => {
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:pdf"), revokeObjectURL: vi.fn() })
+    pdf.getPage.mockResolvedValue({ getViewport: ({ scale }: { scale: number }) => ({ width: 300 * scale, height: 400 * scale }), render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }) })
+    pdf.getDocument.mockReturnValue({ promise: Promise.resolve({ numPages: 2, getPage: pdf.getPage }), destroy: vi.fn() })
+    const bytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55])
+    api.fetch.mockResolvedValue(new Response(new Blob([bytes], { type: "application/pdf" }), { status: 200 }))
+    const { container } = render(<V5AttachmentPreview target={{ path: "a/p.pdf", name: "p.pdf", contentType: "application/pdf", src: "/api/v1/p" }} onClose={vi.fn()} />)
+    await vi.waitFor(() => expect(pdf.getDocument).toHaveBeenCalled())
+    expect(Array.from(pdf.getDocument.mock.calls[0][0].data as Uint8Array)).toEqual(Array.from(bytes))
+    expect(container.querySelector("iframe")).toBeNull()
+    expect(screen.getByRole("link", { name: /Download/ })).toBeTruthy()
   })
 
   it("says plainly when the file can't be read", async () => {

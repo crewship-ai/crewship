@@ -2036,8 +2036,17 @@ func buildChownInitCmd(allDirs []string, crewPath string, volumeTargets []string
 
 // StopCrewRuntime gracefully stops a crew container with a 30-second timeout.
 func (p *Provider) StopCrewRuntime(ctx context.Context, containerID string) error {
+	return p.stopCrewRuntime(ctx, containerID, crewStopTimeoutSeconds)
+}
+
+// stopIdleCrewRuntime stops a runtime whose idleness the caller confirmed
+// under the crew's exclusive gate; see idleCrewStopTimeoutSeconds.
+func (p *Provider) stopIdleCrewRuntime(ctx context.Context, containerID string) error {
+	return p.stopCrewRuntime(ctx, containerID, idleCrewStopTimeoutSeconds)
+}
+
+func (p *Provider) stopCrewRuntime(ctx context.Context, containerID string, timeout int) error {
 	p.evictWarmContainer(containerID)
-	timeout := 30
 	if _, err := p.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		return fmt.Errorf("stop crew runtime %s: %w", provider.ShortID(containerID), err)
 	}

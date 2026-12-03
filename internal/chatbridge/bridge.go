@@ -1906,9 +1906,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	runCtx, chatWork := b.bindHostChatWork(ctx, &req, runID)
 	defer chatWork.Close()
 	auditEnabled, auditErr := b.convStore.BeginRunAuditWithPrivacy(runCtx, chatID, runID, req.StrictContentPrivacyEnabled())
+	auditIncomplete := false
 	if auditEnabled {
 		req.RecordChatAudit = func(ctx context.Context, status string, wire []byte) error {
-			return b.convStore.FinishRunAudit(ctx, chatID, runID, status, wire)
+			err := b.convStore.FinishRunAudit(ctx, chatID, runID, status, wire)
+			auditIncomplete = status == conversation.RunAuditIncomplete || err != nil
+			return err
 		}
 	}
 	var runErr error
@@ -1982,6 +1985,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 	}
 	if runErr != nil {
+		var outputErr *orchestrator.RunOutputError
+		_ = errors.As(runErr, &outputErr)
 		if errors.Is(runErr, orchestrator.ErrHostCaptureUnconfirmed) || errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || (errors.Is(runErr, orchestrator.ErrDetachedExecStopped) && ctx.Err() != context.Canceled) {
 			// Preserve partial replies when the observer or execution detaches. An
 			// unconfirmed outcome remains nonterminal; a confirmed stop falls
@@ -2012,9 +2017,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				}
 				if chatWork != nil {
 					message := "host observer ended without confirmed process exit"
+					meta := terminalRunMeta(startedAt, acc, nil)
+					if outputErr != nil {
+						meta["observer_reason"] = outputErr.Reason
+					}
 					// This parks custody for protected retained-output recovery; the
 					// API refuses terminal projection until actual exit is recovered.
-					_ = updateRun(cleanCtx, runID, "FAILED", nil, &message, terminalRunMeta(startedAt, acc, nil))
+					_ = updateRun(cleanCtx, runID, "FAILED", nil, &message, meta)
 				}
 				b.logger.Warn("chat observer ended without a confirmed execution outcome; leaving the run nonterminal",
 					"chat_id", chatID, "run_id", runID, "error", runErr)
@@ -2027,11 +2036,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// If context was cancelled (user pressed stop), don't emit error -- the hub
 		// sends a clean "done" event. Emitting error here would cause an error flash.
 		if ctx.Err() == context.Canceled || errors.Is(runErr, orchestrator.ErrAgentStopped) {
-			b.logger.Info("run cancelled by user", "chat_id", chatID, "duration_ms", time.Since(startedAt).Milliseconds())
+			b.logger.Info("run cancelled", "run_id", runID, "chat_id", chatID, "duration_ms", time.Since(startedAt).Milliseconds())
 			cancelMsg := "cancelled"
 			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 			defer cleanCancel()
-			meta := terminalRunMeta(startedAt, acc, nil)
+			meta := terminalRunMeta(startedAt, acc, map[string]any{"reason": orchestrator.RunOutputCanceled})
 			if errors.Is(runErr, orchestrator.ErrAgentStopped) {
 				meta["stop_origin"] = "agent_stop"
 			}
@@ -2089,6 +2098,27 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			if terminalErr == nil && confirmedStatus == "CANCELLED" && errors.Is(runErr, orchestrator.ErrExecutionStopConfirmed) {
 				return fmt.Errorf("run agent: %w", errors.Join(ws.ErrRunCancelled, runErr))
 			}
+			return fmt.Errorf("run agent: %w", runErr)
+		}
+
+		if outputErr != nil && !outputErr.FinishedAt.IsZero() {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
+			defer cancel()
+			status, message, fields := chatOutputFailure(outputErr, info.PreferredLanguage)
+			if auditIncomplete || logErr != nil || errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
+				fields["audit_incomplete"] = true
+			}
+			if capturedCompletedAt == "" {
+				if _, ok := b.resolver.(CompletionTimeUpdater); ok {
+					capturedCompletedAt = outputErr.FinishedAt.Format(time.RFC3339Nano)
+				}
+			}
+			if err := updateRun(cleanCtx, runID, status, outputErr.ExitCode, &message, terminalRunMeta(startedAt, acc, fields)); err != nil {
+				b.logger.Warn("failed to update run status", "run_id", runID, "reason", outputErr.Reason, "error", err)
+			}
+			b.persistInBandFailureTurn(cleanCtx, chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), message, alreadySaved)
+			fields["run_id"] = runID
+			streamFn(ws.ChatEvent{Type: "error", Content: message, Metadata: fields})
 			return fmt.Errorf("run agent: %w", runErr)
 		}
 
@@ -2182,6 +2212,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	completedMeta := map[string]interface{}{
 		"duration_ms": time.Since(startedAt).Milliseconds(),
 	}
+	if auditIncomplete {
+		completedMeta["audit_incomplete"] = true
+	}
 	// The ledger was billed right after the run (see above), so this only has
 	// to stamp the record.
 	orchestrator.MergeRunAccumulator(completedMeta, acc, info.LLMModel)
@@ -2231,7 +2264,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return orchestrator.ErrRunOutputIncomplete
 	}
 	commitErr := b.convStore.SyncSession(ctx, chatID)
-	if commitErr == nil && auditEnabled {
+	if commitErr == nil && auditEnabled && !auditIncomplete {
 		commitErr = b.convStore.PublishRunAudit(ctx, chatID, runID)
 	}
 	if commitErr != nil {

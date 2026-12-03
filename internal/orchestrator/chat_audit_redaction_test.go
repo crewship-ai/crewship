@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -222,5 +223,51 @@ func TestRedactChatAuditKeepsUnknownEnvelopesInOrderWithoutPayload(t *testing.T)
 	}
 	if frames[7].SessionID != "eight" || !frames[7].PayloadOmitted || !frames[7].Event.PayloadOmitted {
 		t.Fatal("invalid outer stream metadata was not omitted independently of the event")
+	}
+}
+
+// A large capture can take seconds to redact on a loaded host. That time must
+// not be charged to the audit write: a complete run used to fail as "run
+// record is incomplete" because the write deadline had expired before the
+// database was asked.
+func TestStreamOutputStartsAuditWriteBudgetAfterRedaction(t *testing.T) {
+	var redactedAt time.Time
+	redact := redactChatAuditCapture
+	redactChatAuditCapture = func(raw []byte, secrets []string) ([]byte, error) {
+		wire, err := redact(raw, secrets)
+		// Stand-in for slow redaction; any delay works because the check
+		// below compares the deadline with the moment redaction returned.
+		time.Sleep(20 * time.Millisecond)
+		redactedAt = time.Now()
+		return wire, err
+	}
+	t.Cleanup(func() { redactChatAuditCapture = redact })
+
+	o := New(nil, newMemState(), slog.New(slog.DiscardHandler))
+	o.SetJournal(&chunkRecorder{})
+	const content = `{"type":"result","result":"synthetic chat content"}` + "\n"
+	recorded := false
+	req := AgentRunRequest{
+		ChatID: "audit-chat", RunID: "audit-run", CLIAdapter: "CLAUDE_CODE",
+		RecordChatAudit: func(ctx context.Context, status string, _ []byte) error {
+			recorded = true
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("audit write has no deadline")
+			}
+			if status != "staged" {
+				t.Errorf("status %s, want staged", status)
+			}
+			if budget := deadline.Sub(redactedAt); budget < endOfStreamEmitTimeout {
+				t.Errorf("audit write got %v after redaction, want the full %v", budget, endOfStreamEmitTimeout)
+			}
+			return ctx.Err()
+		},
+	}
+	if _, err := o.streamOutput(t.Context(), &provider.ExecResult{Reader: io.NopCloser(strings.NewReader(content))}, req, func(AgentEvent) {}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !recorded || redactedAt.IsZero() {
+		t.Fatal("capture was not redacted and recorded")
 	}
 }

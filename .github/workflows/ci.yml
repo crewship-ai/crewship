@@ -171,10 +171,20 @@ jobs:
   # actual Mooring cases) skip: the merge queue runs them before anything
   # reaches main, and CI Result rejects a reduced plan on any other event.
   # To opt a PR in, add `full-ci` and push (re-runs reuse the old payload).
+  #
+  # A push to main reuses the merge queue's full matrix: when the successful
+  # merge_group CI run of the same commit exists, the push plans full=false
+  # and names that run in `queue_run`; CI Result accepts a reduced plan on a
+  # push only with it. The queue fast-forwards main to the commit it judged, so
+  # the expensive lanes would repeat identical work (about 414 runner-minutes
+  # per merge). Race-budget baselines are re-measured from merge_group runs.
   changes:
     name: CI change plan
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code: ${{ steps.plan.outputs.code }}
       go: ${{ steps.plan.outputs.go }}
@@ -184,12 +194,17 @@ jobs:
       frontend_parity: ${{ steps.plan.outputs.frontend_parity }}
       docs_inventory: ${{ steps.plan.outputs.docs_inventory }}
       full: ${{ steps.plan.outputs.full }}
+      queue_run: ${{ steps.plan.outputs.queue_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: plan
+        env:
+          # Only a push looks up queue evidence; other events get no token here.
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          PLAN_QUEUE_EVIDENCE: '1'
         run: python3 scripts/ci/plan.py
 
   # ── Sentinel: reject leaked git merge-conflict markers ──
@@ -1709,7 +1724,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    # Bound dependency install (8m), Chromium setup (14m), Vitest (9m) and
+    # Bound dependency install (8m), Chromium setup (14m), Vitest (13m) and
     # checkout/report overhead (4m) separately. Privacy browser cases execute
     # in these required shards, including on runners without a cached browser.
     timeout-minutes: 35
@@ -1726,10 +1741,12 @@ jobs:
         with:
           browser: chromium
       - name: Run isolated partition with complete coverage inventory
-        timeout-minutes: 9
+        # Partition 2 takes ~478 s on hosted runners (3 Dec 2026), right at the
+        # old 8 m limit, so passing runs were killed with exit 124.
+        timeout-minutes: 13
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-        run: timeout --kill-after=30s 8m python3 scripts/ci/vitest-shard.py run "$SHARD_INDEX" 4
+        run: timeout --kill-after=30s 12m python3 scripts/ci/vitest-shard.py run "$SHARD_INDEX" 4
       - name: Preserve partition reports and identity
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2594,19 +2611,23 @@ jobs:
         # The combined metric (six partition package durations, each with its
         # own setup/cleanup, plus the genuine migration bootstrap exactly once)
         # is not the unsplit 2026-09-14 package runtime (2291–2358 s) that the
-        # partition timeout still uses. Measured baseline of this metric: median
-        # 4166 s over 46 main push runs 41633012332..41979975587 (2026-11-03
-        # 12:07 to 2026-11-05 06:22 UTC, 6 shards + bootstrap in every run);
-        # mean 4183 s, sd 280 s, p95 4581 s, max 4876 s.
-        # Alarm 6000 s (temporary, owner decision 2026-11-14, #4761): the
-        # earlier 5200 s alarm failed identical content on one run and passed
-        # it on the next (4262–5667 s on 2026-11-13/14), ejecting every third
-        # merge group. It is not a timeout: partition timeouts, the bootstrap
-        # deadline and job caps are unchanged. The same alarm fails PRs, merge
-        # groups and main pushes.
+        # partition timeout still uses. Measured baseline of this metric
+        # (re-measured 2026-12-03, #4761): median 5359 s over all 37 runs with
+        # every partition green on the current suite, 9 main push and 28
+        # merge_group runs 46301799909..47184510005 (2026-11-29 19:35 to
+        # 2026-12-03 19:23 UTC, 10124–10237 tests, 6 shards + bootstrap);
+        # mean 5443 s, sd 394 s, p95 6163 s, max 6300 s. The same commit
+        # measured 4528 s and 5909 s in two runs. The previous 4166 s median
+        # (2026-11-03/05, 9091–9164 tests) came from a fast window: the same
+        # suite measured 4981 s on 2026-11-01.
+        # Alarm 8575 s = 1.6 x baseline, the script's own erosion ratio
+        # (replaces the temporary 6000 s owner decision of 2026-11-14). It is
+        # not a timeout: partition timeouts, the bootstrap deadline and job
+        # caps are unchanged. The same alarm fails PRs, merge groups and main
+        # pushes.
         env:
-          RACE_COMBINED_ALARM_SECONDS: "6000"
-        run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 6 4166 .ci-api-template
+          RACE_COMBINED_ALARM_SECONDS: "8575"
+        run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 6 5359 .ci-api-template
 
 
   # ── Go: cross-platform test matrix ──
@@ -3004,7 +3025,7 @@ jobs:
         timeout-minutes: 4
         run: command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
       - name: Install cosign for historical WordCraft verification
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3
       - name: Fetch the retained WordCraft release for the two-profile gate

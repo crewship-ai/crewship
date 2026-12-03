@@ -155,9 +155,16 @@ func sidecarLaunchScript(credsB64 string) string {
 			// binary the flag exits non-zero as an unknown flag.
 			// One elapsed-time deadline covers all probes, including a stuck one.
 			// Counting polling sleeps also counts fork and scheduler delays.
+			//
+			// The exit trap only asks the timer to stop; it never waits for
+			// it. A runtime may refuse the signal: rootful Podman on Debian
+			// confines exec'd processes so that this shell's SIGTERM to its own
+			// background sleep is denied by AppArmor. Waiting there held every
+			// ready sidecar for the full 10 seconds. The timer writes nowhere,
+			// so a leftover one keeps no exec stream open and ends by itself.
 			`sleep 10 </dev/null >/dev/null 2>&1 &
 deadline_pid=$!
-trap 'kill "$deadline_pid" 2>/dev/null; wait "$deadline_pid" 2>/dev/null' 0
+trap 'kill "$deadline_pid" 2>/dev/null' 0
 pause() {
   kill -0 "$deadline_pid" 2>/dev/null && kill -0 "$SIDECAR_PID" 2>/dev/null || return 1
   sleep 0.1

@@ -186,7 +186,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
       data-closing={closing || undefined}
       onKeyDown={onHandleKey} onDoubleClick={() => commit(nextV5Preset(width, rowWidth()))}
       onPointerDown={onHandleDown} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={() => setDrag(null)}
-      className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center outline-none">
+      className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <span aria-hidden className="h-full w-px bg-border transition-colors group-hover:bg-primary group-focus-visible:bg-primary group-data-[closing]:bg-destructive" />
       <span aria-hidden className="absolute h-9 w-1 rounded-full bg-primary opacity-0 transition-opacity coarse:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100" />
     </div>

@@ -1,7 +1,7 @@
 "use client"
 
 import { useContext } from "react"
-import { Clock, Pause, Send, X } from "lucide-react"
+import { Clock, Pause, Pencil, Send, X } from "lucide-react"
 import { V5RunHeldContext } from "./run-held"
 import type { ChatQueueItem, ChatQueueState } from "@/lib/chat-v5-api"
 import { cn } from "@/lib/utils"
@@ -13,6 +13,8 @@ export interface V5QueueProps {
   agentName?: string
   onRemove: (itemId: string) => void
   onSendNow: (itemId: string) => void
+  /** Takes the item out of the queue and puts its text back in the composer (text-only items). */
+  onEdit?: (item: ChatQueueItem) => void
 }
 
 function firstLine(text: string): string {
@@ -31,7 +33,7 @@ function stateLabel(item: ChatQueueItem): string {
  * order. Each runs after the current reply. After a Stop or a failed run they
  * wait (paused) until their author sends one now or removes it.
  */
-export function V5Queue({ state, userId, agentName, onRemove, onSendNow }: V5QueueProps) {
+export function V5Queue({ state, userId, agentName, onRemove, onSendNow, onEdit }: V5QueueProps) {
   const held = useContext(V5RunHeldContext)
   if (state.items.length === 0) return null
   const who = agentName?.trim() || "the agent"
@@ -57,6 +59,12 @@ export function V5Queue({ state, userId, agentName, onRemove, onSendNow }: V5Que
                 <button type="button" onClick={() => onSendNow(item.id)}
                   className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-label text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
                   <Send className="size-3" aria-hidden="true" />Send now
+                </button>
+              )}
+              {canAct && onEdit && item.attachments.length === 0 && (
+                <button type="button" onClick={() => onEdit(item)} aria-label={`Edit queued message: ${firstLine(item.content)}`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-label text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
+                  <Pencil className="size-3" aria-hidden="true" />Edit
                 </button>
               )}
               {canAct && (

@@ -74,7 +74,7 @@ func (h *PipelineHandler) estimateRoutineCost(ctx context.Context, workspaceID, 
 	}
 	if n > 0 && avg.Valid {
 		return routineCostEstimate{EstimateUSD: roundCents4(avg.Float64), Method: "recent_runs", SampleRuns: n,
-			Basis: fmt.Sprintf("Average of the last %d finished runs of this routine.", n)}, nil
+			Basis: recentRunsBasis(n)}, nil
 	}
 
 	definition, authorCrew, err := h.routineDefinitionForEstimate(ctx, workspaceID, slug)
@@ -122,7 +122,24 @@ func (h *PipelineHandler) estimateRoutineCost(ctx context.Context, workspaceID, 
 		return routineCostEstimate{EstimateUSD: &zero, Method: "no_model_steps", Basis: "No step in this routine calls a model."}, nil
 	}
 	return routineCostEstimate{EstimateUSD: roundCents4(total), Method: "agent_history", SampleRuns: samples,
-		Basis: fmt.Sprintf("Sum over %d agent steps of each agent's average cost over its last finished runs.", modelSteps)}, nil
+		Basis: agentHistoryBasis(modelSteps)}, nil
+}
+
+// recentRunsBasis is the "recent_runs" basis sentence, singular for one run.
+func recentRunsBasis(runs int) string {
+	if runs == 1 {
+		return "The cost of this routine's last finished run."
+	}
+	return fmt.Sprintf("The average cost of this routine's last %d finished runs.", runs)
+}
+
+// agentHistoryBasis is the "agent_history" basis sentence, singular for one
+// agent step.
+func agentHistoryBasis(steps int) string {
+	if steps == 1 {
+		return "The usual cost of the routine's agent step, from that agent's recent runs."
+	}
+	return fmt.Sprintf("The usual cost of the routine's %d agent steps added together, each from its agent's recent runs.", steps)
 }
 
 // routineDefinitionForEstimate is the draft's definition when there is one,
