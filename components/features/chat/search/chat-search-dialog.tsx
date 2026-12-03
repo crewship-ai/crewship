@@ -29,6 +29,11 @@ interface Props {
   onOpenChange: (open: boolean) => void
 }
 
+/** "1 result", "3 results". */
+export function resultCount(n: number): string {
+  return `${n} ${n === 1 ? "result" : "results"}`
+}
+
 /** Chat search (CH-25): This chat / All chats / Files with from:/in:/has:/after:/before: filters. */
 export function ChatSearchDialog({ workspaceId, roster, current, open, onOpenChange }: Props) {
   const router = useRouter()
@@ -127,7 +132,7 @@ export function ChatSearchDialog({ workspaceId, roster, current, open, onOpenCha
               {scope !== "files" && fresh && (status === "complete" || status === "partial") && rows.length === 0 && (
                 <p className="px-3 py-2 text-xs text-muted-foreground">{status === "partial" ? "No matches among the results checked." : "No matches."}</p>
               )}
-              {scope !== "files" && fresh && rows.length > 0 && <p className="sr-only">{rows.length} results</p>}
+              {scope !== "files" && fresh && rows.length > 0 && <p className="sr-only">{resultCount(rows.length)}</p>}
             </div>
             {scope !== "files" && rows.length > 0 && (
               <ul id={listId} role="listbox" aria-label="Results" className={cn(!fresh && "opacity-60")}>
