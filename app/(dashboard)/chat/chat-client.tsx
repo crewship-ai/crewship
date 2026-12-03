@@ -44,7 +44,7 @@ import { useComposerStore } from "@/stores/composer-store"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { emitChatEvent } from "@/lib/telemetry"
 import { useAppStore } from "@/lib/store"
-import { chatBreadcrumbs } from "@/components/features/chat/chat-breadcrumbs"
+import { chatBreadcrumbs, chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
 import { cn } from "@/lib/utils"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
@@ -1006,7 +1006,6 @@ function ChatClientBody() {
       </div>
     )
 
-  const sharedConversations = unified?.list.data?.pages.flatMap((page) => page.conversations).length ?? 0
   const allSessions = tree.kindCounts
     ? Object.values(tree.kindCounts).reduce((sum, count) => sum + count, 0)
     : Object.values(threadsByAgent).reduce((sum, threads) => sum + threads.length, 0)
@@ -1015,7 +1014,7 @@ function ChatClientBody() {
     // On a phone the Crews path gives way to this title, so it names who
     // you are talking to (#3871); the desktop keeps the path above it.
     title={isPhone && agent ? agent.name : "Chat"}
-    description={`${agents?.length ?? 0} agents · ${sharedConversations} conversations · ${allSessions} sessions`}
+    description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
     ariaLabel="Chat"
     leading={isMobile ? <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Show conversations" className="rounded p-1.5 text-muted-foreground hover:text-foreground"><Menu className="size-4" /></button> : undefined}
     actions={<>
@@ -1115,7 +1114,7 @@ function ChatClientBody() {
         list={list}
         conversation={newChatPage ?? conversation}
         onNewChat={() => openNewChat(agent?.slug ?? null)}
-        description={`${agents?.length ?? 0} agents · ${sharedConversations} conversations · ${allSessions} sessions`}
+        description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
         compact={isMobile}
         step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
         onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}

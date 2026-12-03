@@ -594,6 +594,15 @@ test.describe("Chat v5 browser contract", () => {
     await expect.poll(() => shadow(scroller)).not.toBe("none")
   })
 
+  test("the sub-bar line counts agents and sessions only", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    const line = page.getByTestId("chat-v5-layout").getByText(/^\d+ agents? · \d+ sessions?$/).first()
+    await expect(line).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId("chat-v5-layout").getByText(/\d+ conversations? ·/)).toHaveCount(0)
+  })
+
   test("flag off: the classic chat renders", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await chat.install(page)
