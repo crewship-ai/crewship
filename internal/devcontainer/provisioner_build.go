@@ -408,6 +408,12 @@ func (p *Provisioner) recordProvisionSteps(
 	if err := p.verifyRequiredBinaries(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
 		return fmt.Errorf("verify adapter binaries: %w", err)
 	}
+	if err := relocateHomeAgentCLIs(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
+		return err
+	}
+	if err := p.verifyRequiredBinaries(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
+		return fmt.Errorf("verify adapter binaries: %w", err)
+	}
 	if err := p.writeAggregatedContainerEnv(ctx, noContainer, containerEnv, rec.exec); err != nil {
 		return fmt.Errorf("containerEnv: %w", err)
 	}

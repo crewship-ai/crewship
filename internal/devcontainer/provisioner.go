@@ -734,6 +734,13 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	if err := p.verifyRequiredBinaries(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser); err != nil {
 		return fail(ProvStepVerifyBinaries, err)
 	}
+	if err := relocateHomeAgentCLIs(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser); err != nil {
+		return fail(ProvStepVerifyBinaries, err)
+	}
+	// The moved binaries must still resolve from the agent's PATH.
+	if err := p.verifyRequiredBinaries(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser); err != nil {
+		return fail(ProvStepVerifyBinaries, err)
+	}
 
 	// 7b. Write the aggregated containerEnv to /etc/environment.
 	// Append root-level postStartCommand hooks after feature hooks — user
