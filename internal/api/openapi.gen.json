@@ -15909,6 +15909,39 @@
         ],
         "type": "object"
       },
+      "MemoryEntryDeleteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "description": "The entry's text, with or without its leading '- '. The newest matching bullet is removed.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "expected_sha256": {
+            "description": "The file revision the client read (memory inventory document revision); a changed file is a 409 memory_conflict.",
+            "type": "string"
+          },
+          "operation_id": {
+            "description": "Idempotency key; a retry with the same id answers with the first removal.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "default": "agent",
+            "enum": [
+              "agent",
+              "crew"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "entry"
+        ],
+        "type": "object"
+      },
       "MemoryEntryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -66514,6 +66547,184 @@
       }
     },
     "/api/v1/agents/{agentId}/memory/entries": {
+      "delete": {
+        "description": "Delete agent memory entries (DELETE /api/v1/agents/{agentId}/memory/entries).",
+        "operationId": "delete_api_v1_agents_agentId_memory_entries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryEntryDeleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Delete agent memory entries",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      },
       "post": {
         "description": "Create agent memory entries (POST /api/v1/agents/{agentId}/memory/entries).",
         "operationId": "post_api_v1_agents_agentId_memory_entries",

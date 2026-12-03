@@ -1,8 +1,8 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import Link from "next/link"
-import { Brain } from "lucide-react"
+import { Brain, Trash2 } from "lucide-react"
 import { MarkdownContent } from "@/components/features/issues/markdown-content"
 import { useWorkspaceResource } from "@/components/features/crews/memory-workspace"
 import { memoryNoteLabel, type MemoryDocument } from "@/components/features/crews/memory-notes-browser"
@@ -23,7 +23,75 @@ function ordered(docs: MemoryDocument[]) {
   return [...knowledge, ...daily]
 }
 
-function Note({ doc }: { doc: MemoryDocument }) {
+/** Removes one entry; rejects with an Error whose message is for the person. */
+export type DeleteMemoryEntry = (doc: MemoryDocument, entry: string) => Promise<void>
+
+const BULLET = /^\s*[-*]\s+(.*\S)\s*$/
+
+/** The "- entry" bullets of a note, in file order, and the rest of its text. */
+export function memoryEntries(content: string): { entries: string[]; rest: string } {
+  const entries: string[] = []
+  const rest: string[] = []
+  for (const line of content.split("\n")) {
+    const match = BULLET.exec(line)
+    if (match) entries.push(match[1])
+    else rest.push(line)
+  }
+  return { entries, rest: rest.join("\n").trim() }
+}
+
+function deletable(doc: MemoryDocument) {
+  return doc.state === "available" && ((doc.scope === "agent" && doc.name === "AGENT.md") || (doc.scope === "crew" && doc.name === "CREW.md"))
+}
+
+function EntryRow({ doc, entry, onDelete }: { doc: MemoryDocument; entry: string; onDelete: DeleteMemoryEntry }) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const remove = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      await onDelete(doc, entry)
+      setConfirming(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The entry couldn't be deleted. Try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <li className="group rounded-md px-1 py-0.5 hover:bg-muted/50">
+    <div className="flex items-start gap-1.5">
+      <span className="min-w-0 flex-1 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{entry}</span>
+      {!confirming && <button type="button" aria-label={`Delete “${entry}”`} onClick={() => setConfirming(true)}
+        className="inline-flex size-6 coarse:size-[44px] shrink-0 items-center justify-center rounded text-muted-foreground opacity-70 hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <Trash2 className="size-3.5" aria-hidden />
+      </button>}
+    </div>
+    {confirming && <div role="group" aria-label="Confirm delete" className="mt-1 flex flex-wrap items-center gap-1.5 text-label">
+      <span className="text-foreground">Delete this from memory?</span>
+      <button type="button" onClick={() => void remove()} disabled={busy}
+        className="rounded-md bg-destructive px-2 py-0.5 coarse:min-h-[44px] text-destructive-foreground disabled:opacity-60">{busy ? "Deleting…" : "Delete"}</button>
+      <button type="button" onClick={() => { setConfirming(false); setError(null) }} disabled={busy}
+        className="rounded-md border px-2 py-0.5 coarse:min-h-[44px] disabled:opacity-60">Cancel</button>
+    </div>}
+    {error && <p role="alert" className="mt-1 text-label text-destructive">{error}</p>}
+  </li>
+}
+
+function Note({ doc, onDelete }: { doc: MemoryDocument; onDelete?: DeleteMemoryEntry }) {
+  if (onDelete && deletable(doc) && doc.content) {
+    const { entries, rest } = memoryEntries(doc.content)
+    if (entries.length > 0) return <li className="rounded-lg border border-border/60 bg-card p-2.5">
+      <p className="mb-1 text-micro font-medium text-foreground">{memoryNoteLabel(doc)}</p>
+      <div tabIndex={0} role="region" aria-label={`${memoryNoteLabel(doc)} note`} className="max-h-64 overflow-y-auto rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        {rest && <MarkdownContent className="mb-1 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{rest}</MarkdownContent>}
+        <ul aria-label={`${memoryNoteLabel(doc)} entries`} className="space-y-0.5">
+          {entries.map((entry, i) => <EntryRow key={`${i}:${entry}`} doc={doc} entry={entry} onDelete={onDelete} />)}
+        </ul>
+      </div>
+    </li>
+  }
   return <li className="rounded-lg border border-border/60 bg-card p-2.5">
     <p className="mb-1 text-micro font-medium text-foreground">{memoryNoteLabel(doc)}</p>
     {doc.state === "available"
@@ -35,13 +103,21 @@ function Note({ doc }: { doc: MemoryDocument }) {
   </li>
 }
 
-/** Read-only projection of what the agent and its crew remember, plus the viewer's own preferences. */
-export function AgentMemoryTab({ agentId, workspaceId }: { agentId: string; workspaceId: string | null }) {
+/**
+ * What the agent and its crew remember, plus the viewer's own preferences.
+ * Read-only unless onDeleteEntry is passed (Chat v5 P8): then each entry of
+ * AGENT.md and CREW.md has a Delete with a confirm step.
+ */
+export function AgentMemoryTab({ agentId, workspaceId, onDeleteEntry }: { agentId: string; workspaceId: string | null; onDeleteEntry?: DeleteMemoryEntry }) {
   const agent = useChatAgent()
   const name = agent?.name || "This agent"
   const [revision, setRevision] = useState(0)
   // Memory is written during and at the end of a run; there is no memory event.
   const reload = useCallback(() => setRevision((n) => n + 1), [])
+  const onDelete = useMemo<DeleteMemoryEntry | undefined>(() => onDeleteEntry && (async (doc, entry) => {
+    await onDeleteEntry(doc, entry)
+    reload()
+  }), [onDeleteEntry, reload])
   // Only this agent's finished run can have written its memory. A failed,
   // cancelled or timed-out run (run.failed) may have written it too.
   const reloadForAgent = useCallback((event: { payload: Record<string, unknown> }) => { if (event.payload?.agent_id === agentId) reload() }, [agentId, reload])
@@ -76,10 +152,10 @@ export function AgentMemoryTab({ agentId, workspaceId }: { agentId: string; work
         : !docs ? <p role="status" className="text-muted-foreground">Loading memory…</p>
           : memoryOff && !agentDocs.length ? <p className="flex items-center gap-2 text-muted-foreground"><Brain className="size-4" aria-hidden />Memory is off for {name}. Turn on Remember between runs in Manage memory.</p>
             : !agentDocs.length && !crewDocs.length ? <p className="flex items-center gap-2 text-muted-foreground"><Brain className="size-4" aria-hidden />{name} has not saved anything yet.</p>
-              : agentDocs.length > 0 && <ul className="space-y-1.5">{agentDocs.map((doc) => <Note key={doc.id} doc={doc} />)}</ul>}
+              : agentDocs.length > 0 && <ul className="space-y-1.5">{agentDocs.map((doc) => <Note key={doc.id} doc={doc} onDelete={onDelete} />)}</ul>}
       {crewDocs.length > 0 && <>
         <h4 className="pt-2 text-micro font-medium uppercase tracking-wider text-muted-foreground">Shared with the crew</h4>
-        <ul className="space-y-1.5">{crewDocs.map((doc) => <Note key={doc.id} doc={doc} />)}</ul>
+        <ul className="space-y-1.5">{crewDocs.map((doc) => <Note key={doc.id} doc={doc} onDelete={onDelete} />)}</ul>
       </>}
     </section>
     <div className="border-t pt-3"><PreferencesTab agentId={agentId} workspaceId={workspaceId} /></div>

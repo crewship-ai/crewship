@@ -101,6 +101,14 @@ text reuses its operation id, so a lost reply does not add the entry twice. The 
 guaranteed memory path as the agent's own memory tool (ledger, versions, scrubber, file cap) and records a
 `memory.entry_added` audit row. Gate: MANAGER and above, or the `memory.write` capability. CLI: `crewship memory add`.
 
+## Memory Delete (P8)
+
+Each bullet of `AGENT.md` and `CREW.md` in the Memory tab has a Delete with an inline confirm ("Delete this from
+memory?"). Confirming sends `DELETE /api/v1/agents/{agentId}/memory/entries` (`{operation_id, entry, scope,
+expected_sha256}`, the last being the inventory revision the panel shows), then reloads the inventory. A changed
+file is a 409 ("The memory changed meanwhile…"), a refusal shows under the entry and keeps it. Same gate as Add;
+audit row `memory.entry_removed`. CLI: `crewship memory delete`. The classic chat's memory tab stays read-only.
+
 ## Attachments (V15)
 
 A tile of a file the person sent opens it on top of the panel (`attachment-preview.tsx`): ChatPanel finds the saved
