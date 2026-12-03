@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 
 import { useChatAgent } from "../../../chat-agent-context"
 import { deletable, memoryEntries, useAgentMemoryDocs, type DeleteMemoryEntry } from "../../../right-panel-tabs/agent-memory-tab"
-import { PreferencesTab } from "../../../right-panel-tabs/preferences-tab"
+import { V5AboutYou } from "./about-you"
 
 /** Days of the journal shown before "Show older". */
 export const V5_MEMORY_RECENT_DAYS = 3
@@ -90,7 +90,11 @@ function matches(item: V5MemoryItem, query: string) {
 
 const fileOf = (doc: MemoryDocument) => (doc.scope === "crew" ? `crew/${doc.name}` : doc.name)
 
-function Entry({ item, onDelete }: { item: V5MemoryItem; onDelete?: DeleteMemoryEntry }) {
+/**
+ * One remembered line: truncated, a click expands it with where it is kept
+ * (`meta`), and with `onDelete` a Delete that asks first. Shared by every group.
+ */
+export function MemoryRow({ text, meta, onDelete, confirmText = "Delete this from memory?" }: { text: string; meta: ReactNode; onDelete?: () => Promise<void>; confirmText?: string }) {
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -100,7 +104,7 @@ function Entry({ item, onDelete }: { item: V5MemoryItem; onDelete?: DeleteMemory
     setBusy(true)
     setError(null)
     try {
-      await onDelete(item.doc, item.raw)
+      await onDelete()
       setConfirming(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : "The entry couldn't be deleted. Try again.")
@@ -113,16 +117,16 @@ function Entry({ item, onDelete }: { item: V5MemoryItem; onDelete?: DeleteMemory
       <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}
         className="flex min-w-0 flex-1 items-start gap-2 rounded-md px-1.5 py-1 text-left text-xs text-foreground/90 outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
         <span aria-hidden className="mt-[7px] size-1 shrink-0 rounded-full bg-muted-foreground/60" />
-        <span className={cn("min-w-0 flex-1", open ? "whitespace-normal break-words [overflow-wrap:anywhere]" : "truncate")}>{item.text}</span>
+        <span className={cn("min-w-0 flex-1", open ? "whitespace-normal break-words [overflow-wrap:anywhere]" : "truncate")}>{text}</span>
       </button>
-      {item.deletable && onDelete && !confirming && <button type="button" aria-label={`Delete “${item.text}”`} onClick={() => { setOpen(true); setConfirming(true) }}
+      {onDelete && !confirming && <button type="button" aria-label={`Delete “${text}”`} onClick={() => { setOpen(true); setConfirming(true) }}
         className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 outline-none hover:bg-background hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/entry:opacity-100 coarse:size-[44px] coarse:opacity-100">
         <Trash2 className="size-3.5" aria-hidden />
       </button>}
     </div>
-    {open && <p className="pb-1 pl-[22px] text-micro text-muted-foreground">{memoryNoteLabel(item.doc)} · {fileOf(item.doc)}</p>}
+    {open && <p className="pb-1 pl-[22px] text-micro text-muted-foreground">{meta}</p>}
     {confirming && <div role="group" aria-label="Confirm delete" className="flex flex-wrap items-center gap-1.5 pb-1.5 pl-[22px] text-label">
-      <span className="text-foreground">Delete this from memory?</span>
+      <span className="text-foreground">{confirmText}</span>
       <button type="button" onClick={() => void remove()} disabled={busy}
         className="rounded-md bg-destructive px-2 py-0.5 text-destructive-foreground disabled:opacity-60 coarse:min-h-[44px]">{busy ? "Deleting…" : "Delete"}</button>
       <button type="button" onClick={() => { setConfirming(false); setError(null) }} disabled={busy}
@@ -132,7 +136,12 @@ function Entry({ item, onDelete }: { item: V5MemoryItem; onDelete?: DeleteMemory
   </li>
 }
 
-function Group({ id, title, count, defaultOpen, forceOpen, children }: { id: string; title: string; count?: number; defaultOpen: boolean; forceOpen?: boolean; children: ReactNode }) {
+function Entry({ item, onDelete }: { item: V5MemoryItem; onDelete?: DeleteMemoryEntry }) {
+  return <MemoryRow text={item.text} meta={`${memoryNoteLabel(item.doc)} · ${fileOf(item.doc)}`}
+    onDelete={item.deletable && onDelete ? () => onDelete(item.doc, item.raw) : undefined} />
+}
+
+export function Group({ id, title, count, defaultOpen, forceOpen, children }: { id: string; title: string; count?: number; defaultOpen: boolean; forceOpen?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen)
   const shown = forceOpen || open
   const bodyId = useId()
@@ -171,7 +180,7 @@ function Entries({ items, query, onDelete, empty }: { items: V5MemoryItem[]; que
 
 /**
  * P8, built to grow: plain-language groups with counts (About <agent>, Pinned,
- * Recent days, Shared with the crew, Your preferences), each entry one line
+ * About you, Recent days, Shared with the crew), each entry one line
  * that expands on click, file names only as meta. The journal is collapsed,
  * newest first, three days and then "Show older". Past ten entries a filter
  * field appears; a query opens every group it matches in.
@@ -209,6 +218,7 @@ export function V5MemoryList({ agentId, workspaceId, onDeleteEntry }: { agentId:
     {model.about.length > 0 && <Group id="about" title={`About ${name}`} count={count(model.about)} defaultOpen forceOpen={!!query && count(model.about) > 0}>
       <Entries items={model.about} query={query} onDelete={onDelete} empty="Nothing yet." />
     </Group>}
+    <V5AboutYou agentId={agentId} workspaceId={workspaceId} agentName={name} agentSlug={agent?.slug ?? null} query={query} />
     {model.pinned.length > 0 && <Group id="pinned" title="Pinned" count={count(model.pinned)} defaultOpen forceOpen={!!query && count(model.pinned) > 0}>
       <Entries items={model.pinned} query={query} onDelete={onDelete} empty="Nothing pinned." />
     </Group>}
@@ -220,9 +230,7 @@ export function V5MemoryList({ agentId, workspaceId, onDeleteEntry }: { agentId:
     {model.crew.length > 0 && <Group id="crew" title="Shared with the crew" count={count(model.crew)} defaultOpen={false} forceOpen={!!query && count(model.crew) > 0}>
       <Entries items={model.crew} query={query} onDelete={onDelete} empty="Nothing shared yet." />
     </Group>}
-    <Group id="preferences" title="Your preferences" defaultOpen={false}>
-      <div className="[&>section]:p-1.5">{workspaceId && <PreferencesTab agentId={agentId} workspaceId={workspaceId} />}</div>
-    </Group>
+
     {model.unavailable.length > 0 && <p className="px-1.5 pt-2 text-micro text-muted-foreground">{model.unavailable.length === 1 ? "One note" : `${model.unavailable.length} notes`} can’t be read right now.</p>}
     {agent?.slug && <p className="px-1.5 pt-2"><Link href={entityHref({ kind: "agent", slug: agent.slug, tab: "memory" })} className="text-micro text-primary hover:underline">Manage memory</Link></p>}
   </div>
