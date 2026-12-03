@@ -56,7 +56,7 @@ func channelIssueCount(t *testing.T, h *AssignmentHandler) int {
 
 func TestChannelMentionCarriesMemberAuthorityForIssueCreate(t *testing.T) {
 	h, s, c, u, agent, _ := conversationJobFixture(t)
-	execOrFatal(t, h.db, `UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
+	execOrFatal(t, h.db, `UPDATE workspace_members SET role='MEMBER',capabilities='["issue.create"]' WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
 	channelMentionRun(t, h, s, c, u, agent, "channel-member-run")
 	rr := channelIssueCreate(t, h, c.WorkspaceID, agent, "channel-member-run")
 	if rr.Code != http.StatusCreated {
@@ -95,7 +95,7 @@ func TestChannelMentionRefusedAfterRequesterRevocation(t *testing.T) {
 	for _, scenario := range []string{"removed_from_workspace", "downgraded_to_viewer", "channel_deleted"} {
 		t.Run(scenario, func(t *testing.T) {
 			h, s, c, u, agent, _ := conversationJobFixture(t)
-			execOrFatal(t, h.db, `UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
+			execOrFatal(t, h.db, `UPDATE workspace_members SET role='MEMBER',capabilities='["issue.create"]' WHERE workspace_id=? AND user_id=?`, c.WorkspaceID, u)
 			run := "channel-revoked-" + scenario
 			channelMentionRun(t, h, s, c, u, agent, run)
 			switch scenario {
