@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso"
 import { ArrowDownIcon, Bot } from "lucide-react"
 
@@ -135,6 +135,40 @@ export function VirtualConversation({
 }: VirtualConversationProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const [atBottom, setAtBottom] = useState(true)
+  // Following the bottom: on while the reader is at the bottom or jumped there,
+  // off once they scroll up or the sent message is pinned to the top. While on,
+  // growth Virtuoso does not follow by itself (a row measured after the jump,
+  // the footer under the last turn) still keeps the thread at its end.
+  const following = useRef(true)
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!scroller) return
+    const stop = () => { following.current = false }
+    const onWheel = (event: WheelEvent) => { if (event.deltaY < 0) stop() }
+    const onKey = (event: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(event.key)) stop() }
+    scroller.addEventListener("wheel", onWheel, { passive: true })
+    scroller.addEventListener("touchmove", stop, { passive: true })
+    scroller.addEventListener("keydown", onKey)
+    let observer: ResizeObserver | undefined
+    const content = scroller.firstElementChild
+    if (content && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        if (following.current && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 1) scroller.scrollTop = scroller.scrollHeight
+      })
+      observer.observe(content)
+    }
+    return () => {
+      scroller.removeEventListener("wheel", onWheel)
+      scroller.removeEventListener("touchmove", stop)
+      scroller.removeEventListener("keydown", onKey)
+      observer?.disconnect()
+    }
+  }, [scroller])
+  const onAtBottom = useCallback((bottom: boolean) => {
+    if (bottom) following.current = true
+    setAtBottom(bottom)
+  }, [])
+  const scrollerRef = useCallback((el: HTMLElement | Window | null) => setScroller(el instanceof HTMLElement ? el : null), [])
 
   // Key rows by turn id so session swaps and history reloads never recycle
   // a row's measured height for a different turn.
@@ -156,6 +190,7 @@ export function VirtualConversation({
   const jumpToEnd = () => {
     const list = virtuosoRef.current
     if (!list) return
+    following.current = true
     list.scrollToIndex({ index: turnsRef.current.length - 1, align: "end" })
     requestAnimationFrame(() => requestAnimationFrame(() => list.scrollTo({ top: Number.MAX_SAFE_INTEGER })))
   }
@@ -175,6 +210,7 @@ export function VirtualConversation({
     const index = turns.findIndex((turn) => turn.id === pinTurnId)
     if (index < 0) return
     pinArmed.current = undefined
+    following.current = false
     virtuosoRef.current?.scrollToIndex({ index, align: "start", behavior: "smooth" })
   }, [pinNonce, pinTurnId, turns])
 
@@ -202,7 +238,8 @@ export function VirtualConversation({
         // Keep following new output only when already at the bottom; smooth
         // while streaming so token growth doesn't judder.
         followOutput={(isAtBottom) => (isAtBottom ? (isStreaming ? "smooth" : "auto") : false)}
-        atBottomStateChange={setAtBottom}
+        atBottomStateChange={onAtBottom}
+        scrollerRef={scrollerRef}
         initialTopMostItemIndex={Math.max(0, turns.length - 1)}
         increaseViewportBy={{ top: 600, bottom: 600 }}
         className="h-full"
