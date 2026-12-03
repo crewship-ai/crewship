@@ -70,9 +70,9 @@ func TestClaudeAdapter_ToolAllowlistIsDeliverable(t *testing.T) {
 		want    string
 	}{
 		{"MINIMAL", "Read,Glob,Grep,ToolSearch"},
-		{"CODING", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,ToolSearch"},
-		{"FULL", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,NotebookEdit,ToolSearch"},
-		{"", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,ToolSearch"},
+		{"CODING", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,TodoWrite,ToolSearch"},
+		{"FULL", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,NotebookEdit,TodoWrite,ToolSearch"},
+		{"", "Read,Glob,Grep,Write,Edit,Bash,WebFetch,WebSearch,TodoWrite,ToolSearch"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.profile, func(t *testing.T) {

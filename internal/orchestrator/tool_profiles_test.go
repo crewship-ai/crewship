@@ -18,10 +18,23 @@ func TestBuiltinToolAllowlist(t *testing.T) {
 	// agent can still discover deferred MCP tools (see required-tools check).
 	forbidden := []string{
 		"Task", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskStop",
-		"TaskOutput", "TodoWrite", "Agent", "Workflow",
+		"TaskOutput", "Agent", "Workflow",
 		"CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",
 		"EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "Artifact",
 		"SendMessage", "Skill", "Monitor", "PushNotification",
+	}
+
+	// TodoWrite is backed by Chat v5 (the plan card and the Work tab render
+	// it from the run's tool events): offered where the agent works, not in
+	// read-only MINIMAL.
+	for profile, want := range map[string]bool{"MINIMAL": false, "CODING": true, "FULL": true, "": true} {
+		has := false
+		for _, name := range builtinToolAllowlist(profile) {
+			has = has || name == "TodoWrite"
+		}
+		if has != want {
+			t.Errorf("profile %q: TodoWrite allowed = %v, want %v", profile, has, want)
+		}
 	}
 
 	for _, profile := range []string{"MINIMAL", "CODING", "FULL", "", "BOGUS"} {

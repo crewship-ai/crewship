@@ -8,7 +8,7 @@ import "strings"
 // Why an allowlist (not a denylist): a headless agent driven by Claude Code
 // otherwise inherits the CLI's ENTIRE default tool catalog, including
 // harness-internal tools — TaskCreate/TaskUpdate/TaskList/TaskGet/TaskStop,
-// TodoWrite, ToolSearch, Agent, Workflow, Cron*, ScheduleWakeup, RemoteTrigger,
+// ToolSearch, Agent, Workflow, Cron*, ScheduleWakeup, RemoteTrigger,
 // EnterPlanMode, AskUserQuestion, Artifact, … — that have NO Crewship backing.
 // An agent that reaches for one (e.g. TaskCreate to "create a task") writes to
 // ephemeral in-process CLI state that persists nowhere the user can see, then
@@ -25,6 +25,13 @@ import "strings"
 // ToolSearch is included in EVERY profile so that large MCP catalogues (e.g.
 // GitHub's ~846 tools) stay reachable if the CLI decides to defer them rather
 // than list them all in context.
+//
+// TodoWrite is included in CODING and FULL (not MINIMAL, which is read-only
+// review): Chat v5 is its backing. The thread's plan card and the Work tab
+// render the run's TodoWrite calls, and the plan's state is the TodoWrite
+// tool_use input kept in the run's tool events and the saved reply, so it is
+// visible to the person and rebuilt after a reload. Other adapters have no
+// such tool and never read this list.
 //
 // It is NOT the lifeline the original comment here claimed — that dropping it
 // left the agent unable to see any MCP tool at all. Measured on 2.1.226 with a
@@ -43,12 +50,12 @@ func builtinToolAllowlist(profile string) []string {
 		return []string{"Read", "Glob", "Grep", "ToolSearch"}
 	case "FULL":
 		// Everything useful: write/exec + network + notebooks (+ MCP discovery).
-		return []string{"Read", "Glob", "Grep", "Write", "Edit", "Bash", "WebFetch", "WebSearch", "NotebookEdit", "ToolSearch"}
+		return []string{"Read", "Glob", "Grep", "Write", "Edit", "Bash", "WebFetch", "WebSearch", "NotebookEdit", "TodoWrite", "ToolSearch"}
 	case "CODING":
 		fallthrough
 	default:
 		// The workhorse default: write/exec + network (+ MCP discovery), no notebooks.
-		return []string{"Read", "Glob", "Grep", "Write", "Edit", "Bash", "WebFetch", "WebSearch", "ToolSearch"}
+		return []string{"Read", "Glob", "Grep", "Write", "Edit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch"}
 	}
 }
 
