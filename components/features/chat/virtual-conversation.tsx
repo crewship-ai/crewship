@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso"
 import { ArrowDownIcon, Bot } from "lucide-react"
 
@@ -8,31 +8,37 @@ import { Button } from "@/components/ui/button"
 import { ConversationEmptyState } from "@/components/ai-elements/conversation"
 import type { ChatTurn } from "@/hooks/use-chat"
 import { TurnRenderer } from "./turn-renderer"
+import { chatV5 } from "@/lib/feature-flags"
+import { onRevealThreadTurn } from "./v5/thread/v5-thread-window"
 
-/** Opt-in flag for the virtualized chat list. The classic path renders every
+/** The virtualized chat list switch. The classic path renders every
  *  turn inside StickToBottom + AnimatePresence, which keeps hundreds of
  *  animated nodes mounted on long conversations; the virtual path mounts
- *  only the viewport. Off by default until the streaming/scroll UX has
- *  soaked — enable with `localStorage.setItem("crewship.virtualChat", "1")`.
+ *  only the viewport.
  *
- *  Known tradeoffs vs the classic path (why this is flagged):
+ *  - Chat v5 (PRD V12): on by default. `localStorage["crewship.virtualChat"]
+ *    = "0"` turns it off in one browser. The v5 surface keeps its own thread
+ *    for the empty page and the first history read, and search reaches
+ *    off-screen turns through `revealThreadTurn` (scrollToIndex here).
+ *  - Classic chat: off by default; `"1"` turns it on.
+ *
+ *  Known tradeoffs vs the classic path:
  *  - no pin-to-top spacer (the just-sent question doesn't anchor to the
  *    viewport top while the reply streams; follow-bottom is used instead),
  *  - no popLayout exit animations for removed turns,
- *  - conversation-search jump (data-turn-id querySelector + scrollIntoView)
- *    can't reach unmounted off-window turns — needs virtuoso scrollToIndex
- *    threading before the flag defaults on,
- *  - scroll restore after a session switch relies on followOutput; a
- *    history *replace* may land mid-list (wire scrollToIndex on
- *    historyLoading→false before defaulting on).
+ *  - classic path: a history *replace* after mount may land mid-list (v5
+ *    mounts the list only once turns are loaded).
  */
-export function virtualChatEnabled(): boolean {
+export function virtualChatEnabled(defaultOn = false): boolean {
   if (typeof window === "undefined") return false
   try {
-    return window.localStorage.getItem("crewship.virtualChat") === "1"
+    const value = window.localStorage.getItem("crewship.virtualChat")
+    if (value === "1") return true
+    if (value === "0") return false
   } catch {
-    return false
+    // Storage blocked: the default stands.
   }
+  return defaultOn || chatV5()
 }
 
 interface VirtualConversationProps {
@@ -61,6 +67,10 @@ interface VirtualConversationProps {
   renderTurn?: (turn: ChatTurn, index: number) => React.ReactNode
   /** Draws the scroll-to-latest control instead of the default round button. */
   renderJump?: (state: { atBottom: boolean; jump: () => void }) => React.ReactNode
+  /** The list's test id (the v5 thread keeps "v5-thread" in both list modes). */
+  testId?: string
+  /** Rendered above the first turn (scrolls with the list). */
+  header?: React.ReactNode
   /** Classes for each row's centred column. */
   rowClassName?: string
 }
@@ -77,11 +87,12 @@ interface VirtualConversationProps {
 // per token batch while streaming (StreamingIndicator's fade-in replayed —
 // visible flicker). The footer node travels through Virtuoso's `context`
 // prop instead; the type stays referentially stable.
-type VirtuosoCtx = { footer: React.ReactNode }
+type VirtuosoCtx = { footer: React.ReactNode; header?: React.ReactNode }
 const VirtuosoFooter = ({ context }: { context?: VirtuosoCtx }) => (
   <div className="mx-auto w-full max-w-3xl px-4">{context?.footer}</div>
 )
-const VIRTUOSO_COMPONENTS = { Footer: VirtuosoFooter }
+const VirtuosoHeader = ({ context }: { context?: VirtuosoCtx }) => <>{context?.header}</>
+const VIRTUOSO_COMPONENTS = { Footer: VirtuosoFooter, Header: VirtuosoHeader }
 
 export function VirtualConversation({
   canChat = true,
@@ -104,6 +115,8 @@ export function VirtualConversation({
   footer,
   renderTurn,
   renderJump,
+  header,
+  testId,
   rowClassName = "mx-auto w-full max-w-3xl px-4 pb-8",
 }: VirtualConversationProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null)
@@ -114,6 +127,14 @@ export function VirtualConversation({
   const computeItemKey = useMemo(() => {
     return (index: number) => turns[index]?.id ?? index
   }, [turns])
+
+  // Search asks the thread for a turn it does not draw (V12): scroll it into the viewport.
+  const turnsRef = useRef(turns)
+  turnsRef.current = turns
+  useEffect(() => onRevealThreadTurn((turnId) => {
+    const index = turnsRef.current.findIndex((turn) => turn.id === turnId)
+    if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" })
+  }), [])
 
   if (turns.length === 0 && !historyLoading) {
     return (
@@ -130,7 +151,7 @@ export function VirtualConversation({
   }
 
   return (
-    <div className="relative flex-1 min-h-0" role="log">
+    <div className="relative flex-1 min-h-0" role="log" data-testid={testId}>
       <Virtuoso
         key={sessionId}
         ref={virtuosoRef}
@@ -143,7 +164,7 @@ export function VirtualConversation({
         initialTopMostItemIndex={Math.max(0, turns.length - 1)}
         increaseViewportBy={{ top: 600, bottom: 600 }}
         className="h-full"
-        context={{ footer }}
+        context={{ footer, header }}
         components={VIRTUOSO_COMPONENTS}
         itemContent={(idx, turn) => (
           <div className={rowClassName}>

@@ -8,6 +8,11 @@ import { cn } from "@/lib/utils"
 
 export const SUMMARY_DIVIDER_TEXT = "Older messages are summarised for the agent"
 
+/** The divider's second sentence (reference 04): nothing is lost, and why the agent reads a summary. */
+export function summaryDividerNote(agentName?: string): string {
+  return `The full messages stay in the history. ${agentName?.trim() || "The agent"} works from this summary to keep each reply fast and cheap.`
+}
+
 /**
  * Where the divider goes: before the first message the agent still reads in
  * full. The report counts the oldest messages it summarised or dropped; the
@@ -34,7 +39,7 @@ type SummaryState = { kind: "closed" } | { kind: "loading" } | { kind: "shown"; 
  * summary. When the server kept that summary, the divider opens it (read on
  * request, GET …/context-summary).
  */
-export function V5SummaryDivider({ target, report }: { target: ChatTarget; report: ContextReport }) {
+export function V5SummaryDivider({ target, report, agentName }: { target: ChatTarget; report: ContextReport; agentName?: string }) {
   const [state, setState] = useState<SummaryState>({ kind: "closed" })
   const open = state.kind !== "closed"
   const toggle = async () => {
@@ -61,6 +66,7 @@ export function V5SummaryDivider({ target, report }: { target: ChatTarget; repor
         ) : label}
         <span className="h-px flex-1 bg-border" aria-hidden="true" />
       </div>
+      <p className="text-center text-label text-muted-foreground" data-testid="v5-summary-note">{summaryDividerNote(agentName)}</p>
       {state.kind === "loading" && <p role="status" className="text-center text-label text-muted-foreground">Loading the summary…</p>}
       {state.kind === "shown" && (
         <div className="rounded-lg bg-muted/50 px-3 py-2 text-label whitespace-pre-wrap text-muted-foreground" data-testid="v5-summary-text">{state.text}</div>

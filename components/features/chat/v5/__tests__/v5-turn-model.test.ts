@@ -40,6 +40,13 @@ describe("v5 turn model", () => {
     expect(endOfTurnMeta(turn([]))).toBeNull()
   })
 
+  it("adds steps and model retries the run reports, and hides them when absent or zero", () => {
+    const meta = { duration_ms: 15_000, total_cost_usd: 0.04 }
+    expect(endOfTurnMeta(turn([part({ id: "r", type: "result", metadata: { ...meta, steps: 3, retries: 2 } })]))).toBe("15 s · 3 steps · 2 retries · $0.04")
+    expect(endOfTurnMeta(turn([part({ id: "r", type: "result", metadata: { ...meta, steps: 1, retries: 1 } })]))).toBe("15 s · 1 step · 1 retry · $0.04")
+    expect(endOfTurnMeta(turn([part({ id: "r", type: "result", metadata: { ...meta, steps: 0, retries: "x" } })]))).toBe("15 s · $0.04")
+  })
+
   it("tells Stopped (metadata.interrupted or cancelled) from Interrupted (restart)", () => {
     expect(isStoppedTurn(turn([], { metadata: { interrupted: true } }))).toBe(true)
     expect(isStoppedTurn(turn([], { turnState: "cancelled" }))).toBe(true)

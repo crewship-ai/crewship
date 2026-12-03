@@ -122,7 +122,15 @@ export function liveMeta(elapsedMs: number, tokens?: number): string {
   return [formatElapsed(elapsedMs), tokens ? formatTokenCount(tokens) : ""].filter(Boolean).join(" · ")
 }
 
-/** End-of-turn line (V6): model · time · tokens · cost, each only when reported. */
+function positiveCount(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0
+}
+
+/**
+ * End-of-turn line (V6, references 06 and 09): model · time · steps ·
+ * retries · tokens · cost, each only when reported. Steps and model retries
+ * come from the run result (`steps`, `retries`); none is shown as nothing.
+ */
 export function endOfTurnMeta(turn: Pick<ChatTurn, "parts">): string | null {
   const result = [...turn.parts].reverse().find((p) => p.type === "result")
   if (!result) return null
@@ -131,7 +139,16 @@ export function endOfTurnMeta(turn: Pick<ChatTurn, "parts">): string | null {
   const duration = typeof meta.duration_ms === "number" && meta.duration_ms > 0 ? formatElapsed(meta.duration_ms) : ""
   const tokens = reportedTokens({ parts: [result] })
   const cost = typeof meta.total_cost_usd === "number" && meta.total_cost_usd > 0 ? formatCost(meta.total_cost_usd, true) : ""
-  const line = [model, duration, tokens ? formatTokenCount(tokens) : "", cost].filter(Boolean).join(" · ")
+  const steps = positiveCount(meta.steps)
+  const retries = positiveCount(meta.retries)
+  const line = [
+    model,
+    duration,
+    steps ? `${steps} ${steps === 1 ? "step" : "steps"}` : "",
+    retries ? `${retries} ${retries === 1 ? "retry" : "retries"}` : "",
+    tokens ? formatTokenCount(tokens) : "",
+    cost,
+  ].filter(Boolean).join(" · ")
   return line || null
 }
 

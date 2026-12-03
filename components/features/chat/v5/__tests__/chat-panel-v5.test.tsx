@@ -93,9 +93,9 @@ describe("ChatPanel design", () => {
   it("design=v5 says a missing credential once, with the member's action", async () => {
     state.payer = "missing"
     setup("v5")
-    expect(await screen.findByText("Native can’t run yet · Finance has no model credential.")).toBeInTheDocument()
+    expect(await screen.findByText("Native can’t run yet")).toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Add credential" })).toBeNull()
-    expect(screen.getByText("Ask a workspace admin to add one.")).toBeInTheDocument()
+    expect(screen.getByText("Finance has no model credential. Ask a workspace admin to add one.")).toBeInTheDocument()
     expect(screen.queryByText(/This agent has no model credential/)).toBeNull()
   })
 

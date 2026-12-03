@@ -298,7 +298,7 @@ function AssistantTurn(props: V5TurnProps) {
       {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
       {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
       {stopped && <V5StoppedLabel />}
-      {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} />}
+      {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} cause={runView?.kind === "interrupted" ? runView.cause : undefined} at={runView?.kind === "interrupted" ? runView.at : undefined} />}
       {finished && !interrupted && (
         <V5TurnActions
           turn={turn}

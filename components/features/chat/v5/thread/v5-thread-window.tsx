@@ -21,6 +21,16 @@ export function revealThreadTurn(turnId: string): void {
   window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: { turnId } }))
 }
 
+/** Subscribes to reveal requests (the virtual list scrolls to the turn); returns the unsubscribe. */
+export function onRevealThreadTurn(handler: (turnId: string) => void): () => void {
+  const listener = (event: Event) => {
+    const id = (event as CustomEvent<{ turnId?: string }>).detail?.turnId
+    if (id) handler(id)
+  }
+  window.addEventListener(REVEAL_EVENT, listener)
+  return () => window.removeEventListener(REVEAL_EVENT, listener)
+}
+
 /** The first turn index the thread draws, for this session. */
 export function useThreadWindow(sessionId: string, turns: ChatTurn[]) {
   // The window is held by the id of its first turn, so it stays put while

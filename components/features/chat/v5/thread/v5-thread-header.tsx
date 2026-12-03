@@ -54,6 +54,8 @@ export interface V5ThreadHeaderProps {
   leading?: React.ReactNode
   /** The agent is answering in this chat: the status line says Working with a live dot. */
   running?: boolean
+  /** A missing credential or a spent budget holds every run (reference 07): the status line says Can't run in red. */
+  cannotRun?: boolean
 }
 
 /**
@@ -61,7 +63,8 @@ export interface V5ThreadHeaderProps {
  * the agent card, V3), its crew, the session name with a lock for a private
  * session, then Copy link, More and the right-panel toggle.
  */
-export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSession, onRename, onCommands, onExport, rightPanelOpen, onToggleRightPanel, onOpenMemory, leading, running = false }: V5ThreadHeaderProps) {
+export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSession, onRename, onCommands, onExport, rightPanelOpen, onToggleRightPanel, onOpenMemory, leading, running = false, cannotRun = false }: V5ThreadHeaderProps) {
+  const blocked = cannotRun && !running
   const [cardOpen, setCardOpen] = useState(false)
   const title = sessionTitle?.trim() || "New session"
   return (
@@ -75,14 +78,15 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
           <button type="button" aria-label={`About ${agent.name}`} data-testid="v5-header-agent" className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 max-sm:max-w-none max-sm:shrink coarse:min-h-[44px]">
             <span className="relative shrink-0">
               <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-7 rounded-md" />
+              {blocked && <span aria-hidden data-testid="v5-header-blocked-dot" className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
               {running && <span aria-hidden className="agent-active-dot absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background motion-reduce:[animation:none]" />}
             </span>
             {/* Name over a live status line (01): Working while the agent answers, otherwise its crew. */}
             <span className="flex min-w-[2.5rem] flex-col leading-tight">
               <span className="truncate text-body font-semibold text-foreground">{agent.name}</span>
-              <span className="flex min-w-0 items-center gap-1 text-micro text-muted-foreground" data-testid="v5-header-status">
+              <span className={cn("flex min-w-0 items-center gap-1 text-micro", blocked ? "text-destructive" : "text-muted-foreground")} data-testid="v5-header-status">
                 {running && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />}
-                <span className="truncate">{running ? "Working" : agent.crew?.name || "Idle"}</span>
+                <span className="truncate">{running ? "Working" : blocked ? "Can’t run" : agent.crew?.name || "Idle"}</span>
               </span>
             </span>
             <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />

@@ -12,6 +12,22 @@ import type { V5CardContext } from "./types"
  * agent's `doc_create` call is still running the card says "Drafting…".
  * Sheets keep their own existing card (SheetChatCard via ArtifactToolCard).
  */
+/**
+ * The card's thumbnail (reference 09): a small page drawn from tokens, cut by
+ * the card's bottom edge, with content lines while saved and a pulse while
+ * drafting. Decorative: the title and meta carry the meaning.
+ */
+export function V5ResultThumb({ drafting = false }: { drafting?: boolean }) {
+  return (
+    <span aria-hidden="true" data-testid="v5-result-thumb"
+      className="relative -mb-5 ml-auto flex h-16 w-14 shrink-0 rotate-3 flex-col gap-1 self-end rounded-md border border-border bg-muted/60 p-1.5 shadow-sm">
+      {[100, 80, 92, 64, 86].map((width, i) => (
+        <span key={i} className={cn("h-1 rounded-full bg-muted-foreground/30", drafting && "motion-safe:animate-pulse")} style={{ width: `${width}%` }} />
+      ))}
+    </span>
+  )
+}
+
 export function V5ResultCard({ title, version, madeBy, drafting, onOpen }: {
   title: string
   version?: number
@@ -26,8 +42,9 @@ export function V5ResultCard({ title, version, madeBy, drafting, onOpen }: {
       <span className="truncate font-semibold text-foreground">{title || "Untitled document"}</span>
       <span className={cn("text-label text-muted-foreground", drafting && "motion-safe:animate-pulse")}>{meta}</span>
     </span>
+    <V5ResultThumb drafting={drafting} />
   </>
-  const frame = "my-1.5 flex w-full max-w-[520px] items-center gap-3 rounded-xl border border-border bg-background px-3.5 py-3 text-sm"
+  const frame = "my-1.5 flex w-full max-w-[520px] items-center gap-3 overflow-hidden rounded-xl border border-border bg-background px-3.5 py-3 text-sm"
   if (drafting || !onOpen) return <div role="group" aria-label="Document" aria-busy={drafting || undefined} data-testid="v5-result-card" data-state={drafting ? "drafting" : "saved"} className={frame}>{body}</div>
   return <button type="button" data-testid="v5-result-card" data-state="saved" aria-label={`Open ${title || "document"}`}
     onClick={event => onOpen(event.currentTarget)}

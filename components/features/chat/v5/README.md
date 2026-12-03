@@ -12,6 +12,15 @@ chat is unchanged.
 - Code: `chatV5()` in `lib/feature-flags.ts`; components use `useChatV5()`
   (`v5/use-chat-v5.ts`), which reads the browser opt-in after mount so the
   static export hydrates cleanly.
+- Long threads (V12): under v5 the thread is the react-virtuoso list
+  (`virtual-conversation.tsx`) once history has turns; the empty page and the
+  first history read stay on `V5Thread`. `localStorage["crewship.virtualChat"]="0"`
+  turns the list off in one browser (V5Thread with its 80-turn window).
+- Optional server fields the thread reads: `run_state.interrupt_cause` and
+  `run_state.interrupted_at` (interrupted block), result-part `steps` and
+  `retries` (end-of-turn line), and a list row's `routine_name` /
+  `routine_started_at` (or `source.kind === "routine"`) for "Started by the
+  routine …". Missing fields are left out.
 
 ## Where it plugs in
 

@@ -19,7 +19,7 @@ import { V5ContextMeter } from "./composer/v5-context-meter"
 import { useAnswerVersions } from "./thread/use-answer-versions"
 import { V5SummaryDivider, summaryDividerIndex } from "./thread/v5-summary-divider"
 import type { RunStateView } from "@/hooks/use-run-state"
-import { V5RunPreflight } from "./states/v5-run-preflight"
+import { V5RunPreflight, v5RunBlock } from "./states/v5-run-preflight"
 import { V5JumpToLatest, useNewSinceAway } from "./thread/v5-jump-to-latest"
 import { V5RenameDialog } from "./thread/v5-rename-dialog"
 import { V5RunAnnouncer } from "./thread/v5-run-announcer"
@@ -28,6 +28,8 @@ import { V5ThreadHeader } from "./thread/v5-thread-header"
 import { V5Turn } from "./thread/v5-turn"
 import { V5Working, useWorkingSince } from "./thread/v5-working"
 import { isStoppedTurn } from "./thread/v5-turn-model"
+import { V5RoutineOrigin } from "./thread/v5-routine-origin"
+import { useChatRunPreflight } from "../run-preflight"
 import type { V5AgentCardAgent } from "./thread/v5-agent-card"
 import { V5TurnCards, type V5CardContext } from "./cards"
 
@@ -139,6 +141,10 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const dividerAt = summaryDividerIndex(turns, contextReport)
 
   const name = agentName ?? agentMeta?.name ?? "Agent"
+  // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
+  const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
+  const runBlock = v5RunBlock(preflight.data)
+  const cannotRun = runBlock === "missing_credential" || runBlock === "budget_reached"
   const panelAvailable = !!rightPanel && executionProfile === "trusted"
   const openAttachment = useCallback((path: string) => {
     if (onOpenAttachment) { onOpenAttachment(path); return }
@@ -157,7 +163,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   // A run that ended before any reply: its state goes under the person's message.
   const orphanRunState = !!lastTurn && lastTurn.role === "user" && !isStreaming
     ? runView.kind === "stopped" ? <V5StoppedLabel />
-      : runView.kind === "interrupted" ? <V5InterruptedBlock agentName={name} partialSaved={!!runView.savedNote} onContinue={runView.canContinue ? onContinue : undefined} />
+      : runView.kind === "interrupted" ? <V5InterruptedBlock agentName={name} partialSaved={!!runView.savedNote} onContinue={runView.canContinue ? onContinue : undefined} cause={runView.cause} at={runView.at} />
       : null
     : null
   // The person's message that opened each exchange, for the cards anchored to it.
@@ -198,7 +204,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     const turn = earlier && index < count - 1 ? earlier[index] : live
     const newest = turn === live
     return <>
-    {dividerAt === idx && contextReport && <V5SummaryDivider target={{ agentId, chatId: sessionId, workspaceId }} report={contextReport} />}
+    {dividerAt === idx && contextReport && <V5SummaryDivider target={{ agentId, chatId: sessionId, workspaceId }} report={contextReport} agentName={name} />}
     <V5Turn
       versions={earlier && live.runId ? { index, count, onSelect: (i) => pickVersion(live.runId as string, i) } : undefined}
       cards={cards}
@@ -232,11 +238,12 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const empty = recovery ? recovery : agentMeta && canChat && sessionKind === "direct"
     ? <V5EmptySession agent={agentMeta as V5AgentCardAgent} suggestions={suggestions} disabled={suggestionsDisabled} onPick={onPickSuggestion} />
     : <p className="py-12 text-center text-body text-muted-foreground">{canChat ? "Nothing has been written here yet." : "Chat has not been shared with you."}</p>
+  const routineOrigin = sessionKind === "direct" ? <V5RoutineOrigin workspaceId={workspaceId} agentId={agentId} sessionId={sessionId} /> : null
   const header = <>
     {incompleteRecord && <p role="status" className="text-label text-muted-foreground">A run in this conversation has an incomplete record.</p>}
   </>
 
-  const thread = virtual ? (
+  const thread = virtual && turns.length > 0 ? (
     <VirtualConversation
       turns={turns}
       workspaceId={workspaceId}
@@ -251,6 +258,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       onFileClick={onFileClick}
       resolveAuthorName={resolveAuthorName}
       rowClassName={`${V5_COLUMN} pb-6`}
+      testId="v5-thread"
+      header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
       footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
@@ -264,7 +273,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       isStreaming={isStreaming}
       stopping={stopping}
       empty={empty}
-      header={header}
+      header={<>{routineOrigin}{header}</>}
       footer={<>{orphanRunState}{strayCards}{threadFooter}</>}
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
@@ -284,6 +293,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           sessionTitle={title}
           isPrivate={isPrivate}
           running={isStreaming}
+          cannotRun={cannotRun}
           onNewSession={canChat ? onNewConversation : undefined}
           onRename={canChat && sessionKind === "direct" && turns.length > 0 ? () => setRenameOpen(true) : undefined}
           onCommands={onCommands}
