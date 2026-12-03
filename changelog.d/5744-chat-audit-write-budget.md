@@ -1,0 +1,1 @@
+- **A chat run with large tool inputs is no longer reported as incomplete on a busy host.** Storing the run audit now gets its full time budget after the capture is redacted, so slow redaction no longer turns a complete run into "The run record is incomplete."
