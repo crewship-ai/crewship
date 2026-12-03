@@ -49,9 +49,6 @@ GET /api/v1/chats/{chatId}/runs/{runId}/audit     sensitive run diagnostics addr
 /api/v1/templates/{templateId}                     legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
 
 /api/v1/pages/{slug}/mooring/command-session     default-off native browser session transport with opaque identity-fenced views and exact-origin HTTP; no dedicated CLI command or MCP surface is registered
-GET /api/v1/agents/{agentId}/chats/{chatId}/memory-saves  Chat v5 suggestion card state; the CLI adds and removes entries directly with `crewship memory add` / `memory delete`
-POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves  Chat v5 suggestion card save of an agent's propose_memory proposal, a web chat interaction; the CLI adds entries with `crewship memory add`
-DELETE /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}  Undo of a Chat v5 suggestion card save; the CLI removes entries with `crewship memory delete`
 
 # --- In flight on another branch: the line goes when that branch lands.
 POST /api/v1/memory/initialize                     CLI in flight on feat/cli-fidelity-oct
