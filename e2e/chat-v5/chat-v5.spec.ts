@@ -20,6 +20,9 @@ import { FakeChat, fixtureScope, type FixtureScope } from "./fake-chat"
 const thread = (page: Page) => page.getByTestId("v5-thread")
 const replies = (page: Page, text: string) => thread(page).locator('[data-role="assistant"]').filter({ hasText: text })
 const questions = (page: Page, text: string) => thread(page).locator('[data-role="user"]').filter({ hasText: text })
+// The new chat page is the <main> labelled by its greeting. (`v5-new-chat` is the New chat button of the layout.)
+const NEW_CHAT_PAGE = "main[aria-labelledby=v5-new-chat-greeting]"
+const newChatPage = (page: Page) => page.locator(NEW_CHAT_PAGE)
 const stop = (page: Page) => page.getByRole("button", { name: "Stop", exact: true })
 // The 409's reason as the product words it (lib/chat-v5-api REASON_TEXT), shown as an error toast.
 const staleNotice = (page: Page) => page.locator("[data-sonner-toast]").filter({ hasText: "This conversation changed in the meantime. The latest version is shown." })
@@ -353,7 +356,7 @@ test.describe("Chat v5 browser contract", () => {
     const chat = new FakeChat(scope)
     await chat.install(page)
     await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
-    await expect(page.getByTestId("v5-new-chat")).toBeVisible({ timeout: 20_000 })
+    await expect(newChatPage(page)).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId("agent-chip")).toHaveAttribute("aria-label", new RegExp(`^Agent: ${escape(scope.agent.name)}`))
     expect(chat.startPosts).toBe(0)
   })
@@ -388,7 +391,7 @@ test.describe("Chat v5 browser contract", () => {
     chat.acceptStart = true
     await chat.install(page)
     await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
-    const form = page.getByTestId("v5-new-chat")
+    const form = newChatPage(page)
     await expect(form).toBeVisible({ timeout: 20_000 })
     expect(chat.startPosts).toBe(0)
 
@@ -411,10 +414,10 @@ test.describe("Chat v5 browser contract", () => {
     chat.acceptStart = true
     await chat.install(page)
     await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
-    const form = page.getByTestId("v5-new-chat")
+    const form = newChatPage(page)
     await expect(form).toBeVisible({ timeout: 20_000 })
 
-    await dropFile(page, "main", "loans.csv", "id,amount\n1,10\n")
+    await dropFile(page, NEW_CHAT_PAGE, "loans.csv", "id,amount\n1,10\n")
     await expect(form.getByText("loans.csv")).toBeVisible()
     expect(chat.startPosts).toBe(0)
     await form.getByRole("textbox").first().fill("Summarise this file")
@@ -505,7 +508,8 @@ test.describe("Chat v5 browser contract", () => {
     await page.keyboard.press("Alt+0")
     await expect(panel).toBeVisible()
     await page.keyboard.press("Alt+2")
-    await expect(page.getByTestId("v5-chip-work")).toHaveAttribute("aria-selected", "true")
+    // Desktop names the tabs in the rail; the header only says which one is open.
+    await expect(page.getByTestId("v5-rail-work")).toHaveAttribute("aria-current", "page")
 
     const handle = page.getByRole("separator", { name: "Resize side panel" })
     const width = async () => Number(await handle.getAttribute("aria-valuenow"))
@@ -516,7 +520,7 @@ test.describe("Chat v5 browser contract", () => {
     await page.keyboard.press("ArrowRight")
     await expect.poll(width).toBe(before)
 
-    await page.getByTestId("v5-chip-work").focus()
+    await panel.getByRole("button", { name: "Close side panel" }).focus()
     await page.keyboard.press("Escape")
     await expect(panel).toBeHidden()
   })
@@ -530,9 +534,9 @@ test.describe("Chat v5 browser contract", () => {
     expect(await overflow()).toBeLessThanOrEqual(0)
 
     await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
-    await expect(page.getByTestId("v5-new-chat")).toBeVisible({ timeout: 20_000 })
+    await expect(newChatPage(page)).toBeVisible({ timeout: 20_000 })
     expect(await overflow()).toBeLessThanOrEqual(0)
-    const box = await page.getByTestId("v5-new-chat").getByRole("button", { name: "Send", exact: true }).boundingBox()
+    const box = await newChatPage(page).getByRole("button", { name: "Send", exact: true }).boundingBox()
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(40)
   })
 
@@ -549,13 +553,13 @@ test.describe("Chat v5 browser contract", () => {
         await expect(page.getByTestId("v5-right-panel")).toBeVisible()
       } else {
         await page.goto(`/chat?new=1&agent=${encodeURIComponent(scope.agent.slug)}&chat_v5=1`)
-        await expect(page.getByTestId("v5-new-chat")).toBeVisible({ timeout: 20_000 })
+        await expect(newChatPage(page)).toBeVisible({ timeout: 20_000 })
       }
       // Contrast is a property of the settled page: let finite animations end (looping pulses never do).
       await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))))
       const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze()
       const serious = results.violations.filter(v => v.impact === "critical" || v.impact === "serious")
-      expect(serious.map(v => `${v.id}: ${v.nodes.map(n => n.target.join(" ")).join(" | ")}`)).toEqual([])
+      expect(serious.map(v => `${v.id}: ${v.nodes.map(n => `${n.target.join(" ")} <${n.html.slice(0, 120)}>`).join(" | ")}`)).toEqual([])
     })
   }
 
