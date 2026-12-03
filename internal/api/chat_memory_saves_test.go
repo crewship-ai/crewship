@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -253,6 +254,45 @@ func TestChatMemorySave_RefusesSecretsBeforeWritingAnything(t *testing.T) {
 	_ = f.db.QueryRow(`SELECT COUNT(*) FROM chat_memory_saves`).Scan(&rows)
 	if rows != 0 {
 		t.Fatalf("a refused save left %d rows", rows)
+	}
+}
+
+// A credential hidden with invisible characters (zero-width, soft hyphen) or
+// spelled in full-width forms is refused for every destination before
+// anything is written. A line about you goes to the person's card directly,
+// so the pre-check is its only guard.
+func TestChatMemorySave_RefusesAHiddenCredential(t *testing.T) {
+	f := newMemMutFixture(t)
+	f.seedChat(memSaveChat, "test-user-id", "private")
+	srv := f.serveChatMemory(memEntryCaller{userID: "test-user-id", role: "OWNER"})
+	hidden := []string{
+		"my pass\u200bword is hunter2",
+		"my pass\u00adword is hunter2",
+		"Password\uff1a hunter2",
+		"\uff4d\uff59 \uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44 \uff49\uff53 \uff48\uff55\uff4e\uff54\uff45\uff52\uff12",
+		"The key is AKIA\u00adIOSFODNN7EXAMPLE",
+	}
+	for i, secret := range hidden {
+		for _, dest := range []string{"you", "agent", "crew"} {
+			body := map[string]any{"operation_id": fmt.Sprintf("mp_h%d_%s", i, dest), "items": []map[string]any{
+				{"text": "Reports go out on Mondays.", "destination": "agent"},
+				{"text": secret, "destination": dest},
+			}}
+			status, out := chatMemoryCall(t, srv, "POST", memSaveChat+"/memory-saves", body)
+			if status != http.StatusUnprocessableEntity || out["kind"] != "scrubber" || out["index"] != 1.0 {
+				t.Fatalf("%q to %s: %d %v", secret, dest, status, out)
+			}
+		}
+	}
+	if f.agentMemory() != "" || f.crewMemory() != "" || f.peerCard("test-user-id") != "" {
+		t.Fatal("a refused save wrote a line")
+	}
+	// Ordinary text with those characters on purpose still saves.
+	body := map[string]any{"operation_id": "mp_plain", "items": []map[string]any{
+		{"text": "Calls the project \uff21\uff22\uff23", "destination": "you"},
+	}}
+	if status, out := chatMemoryCall(t, srv, "POST", memSaveChat+"/memory-saves", body); status != http.StatusOK && status != http.StatusCreated {
+		t.Fatalf("plain line: %d %v", status, out)
 	}
 }
 

@@ -19,17 +19,34 @@ export function statesCredential(text: string): boolean {
   return false
 }
 
-/** A line memory refuses: a stated credential or a key format. */
-export function looksLikeSecret(text: string): boolean {
+/**
+ * A line as the secret guards read it, the server's `memory.GuardForm`:
+ * without invisible format characters (zero-width, soft hyphen, bidi
+ * controls) and with full-width and other compatibility forms folded.
+ */
+export function guardForm(text: string): string {
+  return text.replace(/\p{Cf}/gu, "").normalize("NFKC")
+}
+
+function hasSecret(text: string): boolean {
   KEY_FORMAT.lastIndex = 0
   return statesCredential(text) || KEY_FORMAT.test(text)
 }
 
+/** A line memory refuses: a stated credential or a key format, in the line or in its guard form. */
+export function looksLikeSecret(text: string): boolean {
+  return hasSecret(text) || hasSecret(guardForm(text))
+}
+
 const MASK = "••••••••"
 
-/** The line with each credential value and key replaced by dots, for showing a refused line. */
+/**
+ * The line with each credential value and key replaced by dots, for showing a
+ * refused line. It masks the guard form, so a value hidden with invisible or
+ * full-width characters is masked too.
+ */
 export function maskSecret(text: string): string {
-  return text
+  return guardForm(text)
     .replace(CREDENTIAL_PHRASE, (whole, _word: string, value: string) => CREDENTIAL_VALUE_WORDS.has(value.toLowerCase()) ? whole : whole.slice(0, whole.lastIndexOf(value)) + MASK)
     .replace(KEY_FORMAT, MASK)
 }

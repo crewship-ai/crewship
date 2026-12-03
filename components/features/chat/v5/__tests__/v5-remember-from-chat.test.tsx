@@ -75,6 +75,16 @@ describe("Remember from this chat · model", () => {
     expect(maskSecret("VPN password is Kr8-lending-2026")).toBe("VPN password is ••••••••")
   })
 
+  it("marks a credential hidden with invisible or full-width characters as a secret and masks it", () => {
+    for (const text of ["my pass\u200bword is hunter2", "my pass\u00adword is hunter2", "Password\uff1a hunter2", "The key is AKIA\u00adIOSFODNN7EXAMPLE"]) {
+      expect(looksLikeSecret(text), JSON.stringify(text)).toBe(true)
+    }
+    const proposal = memoryProposalFromPart(call("c", { ...proposed, items: [{ text: "my pass\u200bword is hunter2", destination: "you", secret: false }] }), undefined, false)
+    expect(proposal?.items[0].secret).toBe(true)
+    expect(maskSecret("my pass\u200bword is hunter2")).toBe("my password is ••••••••")
+    expect(looksLikeSecret("Calls the project \uff21\uff22\uff23")).toBe(false)
+  })
+
   it("finds the newest proposal, words the saved line and reads the send intent", () => {
     expect(latestMemoryProposalPartId([{ parts: [call("a", proposed)] }, { parts: [call("b", proposed)] }])).toBe("b")
     expect(savedBreakdown({ agent: 1, you: 1, crew: 1 }, "Scout")).toBe("1 about Scout, 1 about you, 1 for the crew")

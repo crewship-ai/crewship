@@ -481,13 +481,15 @@ Examples:
 				fmt.Println("Nothing new to remember from this chat.")
 				return
 			}
-			fmt.Printf("Suggestion %s:\n", prop.ProposalID)
+			// The lines are the agent's words: they reach the terminal
+			// without control characters.
+			fmt.Printf("Suggestion %s:\n", sanitizeTerminal(prop.ProposalID))
 			for i, item := range prop.Items {
-				text := item.Text
+				text := sanitizeTerminal(item.Text)
 				if item.Secret {
 					text = "(looks like a secret; never saved)"
 				}
-				fmt.Printf("  %d. [%s] %s\n", i+1, item.Destination, text)
+				fmt.Printf("  %d. [%s] %s\n", i+1, sanitizeTerminal(item.Destination), text)
 			}
 		})
 	},
@@ -527,7 +529,7 @@ var chatMemorySavesCmd = &cobra.Command{
 				if s.State == "undone" && s.UndoneAt != "" {
 					when = s.UndoneAt
 				}
-				rows = append(rows, []string{s.ID, s.State, describeChatMemorySave(s), orDash(when)})
+				rows = append(rows, []string{sanitizeTerminal(s.ID), sanitizeTerminal(s.State), sanitizeTerminal(describeChatMemorySave(s)), sanitizeTerminal(orDash(when))})
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "SAVE\tSTATE\tWHAT\tWHEN")
@@ -604,7 +606,8 @@ Examples:
 			return fmt.Errorf("the server did not save it (state %q); try again", saved.State)
 		}
 		return resolvedFormatter(cmd).AutoHuman(saved, func() {
-			fmt.Printf("Saved %s (save %s). Undo with 'crewship chat memory undo %s %s'.\n", describeChatMemorySave(saved), saved.ID, chatID, saved.ID)
+			id := sanitizeTerminal(saved.ID)
+			fmt.Printf("Saved %s (save %s). Undo with 'crewship chat memory undo %s %s'.\n", sanitizeTerminal(describeChatMemorySave(saved)), id, sanitizeTerminal(chatID), id)
 		})
 	},
 }
@@ -640,7 +643,7 @@ Examples:
 			return err
 		}
 		return resolvedFormatter(cmd).AutoHuman(undone, func() {
-			fmt.Println("Undone · nothing from save " + undone.ID + " is in memory.")
+			fmt.Println("Undone · nothing from save " + sanitizeTerminal(undone.ID) + " is in memory.")
 		})
 	},
 }
