@@ -25,6 +25,18 @@ import (
 //     exposed user apps — the upstream owns its own policy. api.SecurityHeaders
 //     also matches this path and skips CSP so the API router doesn't re-stamp
 //     the lockdown after this middleware bowed out.
+//
+// Permissions-Policy: the app's own pages may ask for the camera and the
+// microphone (chat dictation, camera capture), so those two are allowed for
+// this origin only; the browser still asks the person. Everything else (the
+// API, which also serves uploaded files, /exposed/ user apps, the OpenAPI
+// rendering, probes) denies them, and so do the editor origin and the page
+// runtime, which serve untrusted content on their own origins.
+const (
+	uiPermissionsPolicy     = "camera=(self), microphone=(self), geolocation=()"
+	deniedPermissionsPolicy = "camera=(), microphone=(), geolocation=()"
+)
+
 func securityHeadersMiddleware(next http.Handler, pageRuntimeOrigin ...string) http.Handler {
 	var o securityHeaderOptions
 	if len(pageRuntimeOrigin) > 0 {
@@ -81,7 +93,7 @@ func securityHeadersMiddlewareWith(next http.Handler, o securityHeaderOptions) h
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		w.Header().Set("Permissions-Policy", deniedPermissionsPolicy)
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 
 		// Audit M5: Content-Security-Policy. The SPA bundle from Next.js
@@ -108,6 +120,9 @@ func securityHeadersMiddlewareWith(next http.Handler, o securityHeaderOptions) h
 		// (API, /exposed/, probes, WebSockets) share one predicate with
 		// combinedHandler so the two lists can't drift.
 		isUI := !isMuxRoutedPath(path)
+		if isUI {
+			w.Header().Set("Permissions-Policy", uiPermissionsPolicy)
+		}
 
 		if !isExposed {
 			// Audit 2026-05-23: ZAP flagged missing HSTS, COEP, CORP.

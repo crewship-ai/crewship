@@ -93,6 +93,14 @@ func fixture(t *testing.T) (*Store, *sql.DB, string) {
 		t.Fatal(err)
 	}
 
+	visibilityMigration, err := os.ReadFile("../database/migrations/20261202220850_workspace_conversation_visibility.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(string(visibilityMigration)); err != nil {
+		t.Fatal(err)
+	}
+
 	inboxMigrations, err := filepath.Glob("../database/migrations/*_agent_inbox_receipts.sql")
 	if err != nil {
 		t.Fatal(err)

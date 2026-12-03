@@ -589,3 +589,71 @@ export function SidebarRow({
     </ListRow>
   )
 }
+
+/* ---------------------------------------------------------------- spaces */
+
+export interface SidebarSpace<T extends string> {
+  key: T
+  label: string
+  icon: LucideIcon
+  /** Trailing count or short status ("2", "1 working"). Omit to show none. */
+  count?: React.ReactNode
+  /** Accessible addition to the count, e.g. "unread". */
+  countLabel?: string
+}
+
+/**
+ * The stacked space switch at the top of a sidebar: Inbox's To handle ·
+ * Updates · History, Chat's Channels · People · Agents. One element on both
+ * pages (chat v5, R3), so a reader learns it once.
+ *
+ * `value` may be null when none of the spaces is the current view (Inbox's
+ * Overview row sits beside them).
+ */
+export function SidebarSpaces<T extends string>({
+  spaces,
+  value,
+  onChange,
+  label,
+  className,
+}: {
+  spaces: readonly SidebarSpace<T>[]
+  value: T | null
+  onChange: (key: T) => void
+  /** The tablist's accessible name ("Inbox spaces", "Chat spaces"). */
+  label: string
+  className?: string
+}) {
+  return (
+    <div className={cn("shrink-0 px-2 pt-2", className)}>
+      <div role="tablist" aria-label={label} className="grid gap-0.5 rounded-lg bg-muted p-0.5 ring-1 ring-border ring-inset">
+        {spaces.map((s, index) => {
+          const on = value === s.key
+          return (
+            <button
+              key={s.key}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              title={`${s.label} · ${index + 1}`}
+              onClick={() => onChange(s.key)}
+              className={cn(
+                "kit-tap group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                on ? "bg-card font-semibold text-foreground shadow-[var(--shadow-sel)]" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <s.icon className={cn("h-3.5 w-3.5 shrink-0", on ? "text-primary-hover" : "text-muted-foreground-soft")} aria-hidden />
+              <span className="min-w-0 flex-1 truncate">{s.label}</span>
+              {s.count !== undefined && s.count !== null && s.count !== "" && (
+                <span className="text-micro tabular-nums text-muted-foreground">
+                  {s.count}
+                  {s.countLabel && <span className="sr-only"> {s.countLabel}</span>}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

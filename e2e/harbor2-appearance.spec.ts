@@ -70,10 +70,10 @@ test.describe("Style gallery (STY-01, APR-03, APR-11)", () => {
     await page.getByRole("button", { name: "Change style" }).click()
     const gallery = page.getByRole("radiogroup", { name: "Style" })
     await expect(gallery).toBeVisible()
-    await expect(gallery.getByRole("radio", { name: "Harbor", exact: true })).toHaveAttribute("aria-checked", "true")
-    // Plum and Harbor share a white page; the rail is what differs.
+    await expect(gallery.getByRole("radio", { name: "Quartz", exact: true })).toHaveAttribute("aria-checked", "true")
+    // Plum and Quartz (the default) share a white page; the rail is what differs.
     const ground = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--sidebar").trim())
-    const harborGround = await ground()
+    const defaultGround = await ground()
 
     await gallery.getByRole("radio", { name: "Plum", exact: true }).click()
     await expect.poll(() => attr(page, "data-style")).toBe("plum")
@@ -85,10 +85,10 @@ test.describe("Style gallery (STY-01, APR-03, APR-11)", () => {
     await page.getByRole("button", { name: "Change style" }).click()
     await expect(page.getByRole("radiogroup", { name: "Style" }).getByRole("radio", { name: "Plum", exact: true })).toHaveAttribute("aria-checked", "true")
     const plumGround = await ground()
-    expect(plumGround).not.toBe(harborGround)
+    expect(plumGround).not.toBe(defaultGround)
 
     await page.getByRole("button", { name: "Reset to default" }).click()
-    await expect.poll(() => attr(page, "data-style")).toBe("harbor")
+    await expect.poll(() => attr(page, "data-style")).toBe("quartz")
   })
 
   test("a corner knob changes the radius tokens and nothing else", async ({ page }) => {
@@ -102,11 +102,11 @@ test.describe("Style gallery (STY-01, APR-03, APR-11)", () => {
     await page.getByRole("group", { name: "Corners" }).getByRole("button", { name: "Sharp" }).click()
     await expect.poll(() => attr(page, "data-knob-radius")).toBe("sharp")
     expect(await radius()).toBeLessThan(before)
-    expect(await attr(page, "data-style")).toBe("harbor")
+    expect(await attr(page, "data-style")).toBe("quartz")
     expect(await attr(page, "data-knob-cards")).toBeNull()
   })
 
-  test("a dark-only style sets Dark, disables Light and System, and Switch to Harbor undoes it", async ({ page }) => {
+  test("a dark-only style sets Dark, disables Light and System, and Switch to Quartz undoes it", async ({ page }) => {
     await seed(page, "light")
     await page.goto("/settings?tab=appearance")
     await page.getByRole("button", { name: "Change style" }).click()
@@ -121,8 +121,8 @@ test.describe("Style gallery (STY-01, APR-03, APR-11)", () => {
     await page.emulateMedia({ colorScheme: "light" })
     expect(await isDark(page)).toBe(true)
 
-    await page.getByRole("button", { name: "Switch to Harbor" }).click()
-    await expect.poll(() => attr(page, "data-style")).toBe("harbor")
+    await page.getByRole("button", { name: "Switch to Quartz" }).click()
+    await expect.poll(() => attr(page, "data-style")).toBe("quartz")
     await expect(themes.getByRole("radio", { name: "Light" })).toBeEnabled()
   })
 })

@@ -226,3 +226,28 @@ export function artifactsDesignExport(): boolean {
 export function artifactDesignSystem(): boolean {
   return process.env.NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM === "true"
 }
+
+/** localStorage key of the per-browser Chat v5 preview opt-in. */
+export const CHAT_V5_PREVIEW_KEY = "crewship.chatV5"
+
+/**
+ * Chat v5 (PRD chat, 2 Dec 2026): the new chat layout, thread and states.
+ *
+ * On when the build says so (`NEXT_PUBLIC_CHAT_V5=true`), or when this browser
+ * opted into the preview: `?chat_v5=1` in the address stores the opt-in,
+ * `?chat_v5=0` clears it. Storage can be blocked (private window, embedded
+ * frame), so every read and write is guarded and a refusal means off.
+ * Default OFF: with it off the chat behaves exactly as before.
+ */
+export function chatV5(): boolean {
+  if (process.env.NEXT_PUBLIC_CHAT_V5 === "true") return true
+  if (typeof window === "undefined") return false
+  try {
+    const param = new URLSearchParams(window.location.search).get("chat_v5")
+    if (param === "1") window.localStorage.setItem(CHAT_V5_PREVIEW_KEY, "1")
+    else if (param === "0") window.localStorage.removeItem(CHAT_V5_PREVIEW_KEY)
+    return window.localStorage.getItem(CHAT_V5_PREVIEW_KEY) === "1"
+  } catch {
+    return false
+  }
+}

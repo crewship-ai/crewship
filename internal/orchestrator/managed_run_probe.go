@@ -44,6 +44,16 @@ func (o *Orchestrator) knownManagedRunLocation(location RunLocation) bool {
 // with host-mode routing. A second read could change the launch mode between
 // classification and signalling, or erase the original durable-read refusal.
 func (o *Orchestrator) managedRunProbeFromState(location RunLocation, state RunState, stateErr error, stop bool) (string, error) {
+	sig := ""
+	if stop {
+		sig = "TERM"
+	}
+	return o.managedRunProbeFromStateSignal(location, state, stateErr, sig)
+}
+
+// managedRunProbeFromStateSignal is managedRunProbeFromState with the stop
+// signal chosen by the caller ("" probes without signalling).
+func (o *Orchestrator) managedRunProbeFromStateSignal(location RunLocation, state RunState, stateErr error, sig string) (string, error) {
 	denied := errors.New("managed launch: durable run identity unavailable; runtime absence unconfirmed")
 	if stateErr != nil {
 		return "", denied
@@ -52,12 +62,12 @@ func (o *Orchestrator) managedRunProbeFromState(location RunLocation, state RunS
 		if o.knownManagedRunLocation(location) {
 			return "", denied
 		}
-		return directRunProbe(location.RunID, stop), nil
+		return managedDirectRunProbeAtSignal(directRunPIDFile(location.RunID), sig), nil
 	}
 	if state.ID != location.RunID || state.ContainerID != location.ContainerID || state.AgentSlug != location.AgentSlug {
 		return "", denied
 	}
-	return managedDirectRunProbe(location.RunID, stop) + "echo UNKNOWN; exit; ", nil
+	return managedDirectRunProbeAtSignal(directRunPIDFile(location.RunID), sig) + "echo UNKNOWN; exit; ", nil
 }
 
 // Only legacy lifecycle probes opt into a durable read. Creation gates retain

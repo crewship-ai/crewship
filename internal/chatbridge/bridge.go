@@ -17,6 +17,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/askforms"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -325,6 +326,17 @@ type Bridge struct {
 	documentIterationRecorder     DocumentIterationRecorder
 	artifactProjectIntentRecorder ArtifactProjectIntentRecorder
 	artifactRefRecorder           ArtifactRefRecorder
+
+	// Chat v5 (chat_queue.go): the per-chat message queue (B4), credential
+	// waits (B9) and the attachment lookup for native file arguments (B8).
+	// All optional; nil keeps the behaviour from before they existed.
+	queue            *chatqueue.Store
+	queueHost        QueueRunHost
+	attachmentLookup *chatqueue.AttachmentLookup
+	keyRetryMu       sync.Mutex
+	keyRetries       map[string]int
+	stagedUploads    StagedUploadDeliverer
+	credentialWake   chan struct{}
 }
 
 // SetPageChatContextResolver enables server-verified Page references in chat.
@@ -385,6 +397,7 @@ func New(
 		containerCache: make(map[string]string),
 		activeRuns:     make(map[string]int),
 		agentRunLock:   NewAgentRunLock(),
+		credentialWake: make(chan struct{}, 1),
 	}
 }
 
@@ -518,6 +531,17 @@ func terminalRunMeta(startedAt time.Time, acc *orchestrator.Accumulator, extra m
 // ensuring the container is running, persisting the message, and streaming the
 // agent's response back to the client.
 func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), opts ...ws.ChatMessageOption) error {
+	turn := &chatTurn{}
+	err := b.handleChatMessage(ctx, userID, chatID, content, streamFn, turn, opts...)
+	// The run slot is free again here: the deferred releases inside ran.
+	// A turn that owned the slot decides what the chat's queue does next.
+	if turn.claimed {
+		b.afterQueuedTurn(chatID, err)
+	}
+	return err
+}
+
+func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) error {
 	b.logger.Debug("HandleChatMessage", "chat_id", chatID, "content_len", len(content))
 
 	// Per-message run overrides (currently just MaxTurns from the `--max-turns`
@@ -550,12 +574,44 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	if err != nil {
 		b.logger.Debug("ResolveChat failed", "error", err)
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to resolve chat"})
+		if msgOpt.HumanAuthority != nil && authorityRefusal(err) {
+			return fmt.Errorf("resolve chat: %w: %v", ErrHumanAuthorityRefused, err)
+		}
 		return fmt.Errorf("resolve chat: %w", err)
 	}
 	if msgOpt.HumanAuthority != nil && (info.HumanAuthority == nil || *msgOpt.HumanAuthority != *info.HumanAuthority) {
-		return fmt.Errorf("resolve chat: queued human authority changed")
+		return fmt.Errorf("resolve chat: queued human authority changed: %w", ErrHumanAuthorityRefused)
 	}
 	msgOpt.HumanAuthority = info.HumanAuthority
+	// "Answer again" / edit of the last message (chat v5, B1): validated now,
+	// committed below once this send holds the chat's run slot.
+	var rerun *rerunPlan
+	if msgOpt.Rerun != nil {
+		if msgOpt.HumanResume || len(msgOpt.Metadata) > 0 {
+			return fmt.Errorf("rerun: unexpected send options")
+		}
+		rerun, err = b.planRerun(ctx, info, userID, chatID, msgOpt.Rerun)
+		if err != nil {
+			return err
+		}
+		if rerun.kind == ws.RerunAnswerAgain {
+			content = rerun.question
+		} else {
+			// An edit replaces the person's words; the files the message was
+			// sent with stay with it unless the edit names files itself.
+			content = keepAttachmentBlock(content, rerun.question)
+		}
+		// A message sent with the Chat v5 attachment opt-in (it recorded its
+		// files, V15) is replayed with them natively, whatever the rerun
+		// request said.
+		if messageRecordedAttachments(rerun.user.Metadata) {
+			msgOpt.NativeAttachments = true
+		}
+		if rerun.pageSlug != "" {
+			// Resolved again below with a new send's access checks.
+			msgOpt.Metadata = map[string]any{"page_context": map[string]any{"slug": rerun.pageSlug}}
+		}
+	}
 	// "Send again" of a message saved as not run (agent busy elsewhere): the saved turn runs, with
 	// only its Sheet references from the client, which are checked again below.
 	resendOf, resend, staleRefs, err := b.resendNotRun(ctx, info, userID, chatID, msgOpt.Metadata)
@@ -630,6 +686,11 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	triggerMessageID := generateMsgID()
 	if (msgOpt.HumanResume || resend) && msgOpt.OriginalTriggerMessageID != "" {
 		triggerMessageID = msgOpt.OriginalTriggerMessageID
+	}
+	// Answer again runs the person's saved message again: same id, no new turn.
+	answerAgain := rerun != nil && rerun.kind == ws.RerunAnswerAgain
+	if answerAgain {
+		triggerMessageID = rerun.user.ID
 	}
 	documentCreation, err := documentCreationForSend(b.cfg.DocumentCreationEnabled, msgOpt, info, userID, chatID, content, hasPage, triggerMessageID)
 	if err != nil {
@@ -741,6 +802,26 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		userMsgMetadata.(map[string]any)["document_iteration_intent"] = *documentIteration
 	}
+	// An edit records which message it replaces, on the saved copy and on the
+	// live echo, so every open view can swap the versions.
+	editOf := ""
+	if rerun != nil && rerun.kind == ws.RerunEditLast {
+		editOf = rerun.user.ID
+		if userMsgMetadata == nil {
+			userMsgMetadata = map[string]any{}
+		}
+		userMsgMetadata.(map[string]any)["edit_of"] = editOf
+	}
+	// V15: the files this message carries, so a reload shows them again.
+	// Only with the Chat v5 opt-in; a classic send is saved as before.
+	if msgOpt.NativeAttachments {
+		if refs := b.messageAttachments(ctx, info, chatID, originalContent); len(refs) > 0 {
+			if userMsgMetadata == nil {
+				userMsgMetadata = map[string]any{}
+			}
+			userMsgMetadata.(map[string]any)["attachments"] = refs
+		}
+	}
 	// Reject a retained submission before container provisioning. A successful
 	// check grants nothing; the append rechecks live authority under its writer
 	// transaction, including races with another connection or revocation.
@@ -762,7 +843,7 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// The human turn is recorded and emitted regardless of whether the agent
 	// will respond. The sender also receives the event, which acknowledges
 	// persistence; its UI suppresses the duplicate optimistic turn.
-	persistUserMsg := func() error {
+	persistUserMsgOnce := func() error {
 		message := conversation.Message{
 			ID:                     triggerMessageID,
 			AgentID:                info.AgentID,
@@ -798,8 +879,28 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		return nil
 	}
-	broadcastUserMsg := func() {
+	// A queued message (B4) leaves the queue the moment it is a transcript
+	// message, whatever happens to its run afterwards.
+	persistUserMsg := func() error {
+		err := persistUserMsgOnce()
+		if err == nil && msgOpt.QueuedItemID != "" {
+			b.dequeueSaved(chatID, msgOpt.QueuedItemID)
+		}
+		if err == nil {
+			// The chat card delivered an ask_person answer itself, directly
+			// or through the queue; the server's follow-up for it must not
+			// send it again. The server's own queued follow-up is already
+			// past pending, so this does not touch it.
+			b.askAnswerSent(chatID, originalContent)
+		}
+		return err
+	}
+	broadcastUserMsgAs := func(keptNotRun bool) {
 		metadata := map[string]any{"author_user_id": userID, "message_id": triggerMessageID}
+		if msgOpt.QueuedItemID != "" {
+			// Lets every client replace the queued chip with this message.
+			metadata["queue_item_id"] = msgOpt.QueuedItemID
+		}
 		if instructionOnly {
 			metadata[NativeCraftInstructionMetadataKey] = true
 		}
@@ -813,6 +914,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			// The recorder accepted this typed purpose before the saved echo.
 			metadata[artifacts.ProjectIntentMetadataKey] = *artifactProject
 		}
+		if editOf != "" {
+			metadata["edit_of"] = editOf
+		}
 		if pageContext != nil {
 			// This event is emitted only after Append succeeds. Echo the
 			// server-derived Page identity so the sender can consume its
@@ -820,11 +924,13 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			metadata["page_context"] = *pageContext
 		}
 		streamFn(ws.ChatEvent{
-			Type:     "user_message",
-			Content:  content,
-			Metadata: metadata,
+			Type:       "user_message",
+			Content:    content,
+			Metadata:   metadata,
+			KeptNotRun: keptNotRun,
 		})
 	}
+	broadcastUserMsg := func() { broadcastUserMsgAs(false) }
 
 	reportSavedSheetConsent := func() error {
 		// The original message is already synced. Finish its recovery note
@@ -851,10 +957,16 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// is checked again on run (Ask, Page, document and project intents) keep the refusal that
 	// saves nothing; their client puts the message back into the composer. The answer's metadata
 	// (nil when not kept) goes on the refusal's error event.
-	keepable := info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly &&
+	keepable := info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
 		askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil
 	userTurnSaved := msgOpt.UserMessagePersisted
+	// keepNotRunWith is keepNotRun whose note carries noteMeta (B9 marks a
+	// message that waits for a model credential); nil keeps the plain note.
+	var keepNotRunWith func(refusal error, code, reason string, noteMeta map[string]any) (error, map[string]any)
 	keepNotRun := func(refusal error, code, reason string) (error, map[string]any) {
+		return keepNotRunWith(refusal, code, reason, nil)
+	}
+	keepNotRunWith = func(refusal error, code, reason string, noteMeta map[string]any) (error, map[string]any) {
 		if !keepable {
 			return refusal, nil
 		}
@@ -866,13 +978,23 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Error("failed to save the refused user message", "error", err, "chat_id", chatID, "code", code)
 				return refusal, nil
 			}
-			broadcastUserMsg()
+			broadcastUserMsgAs(true)
 			if err := b.resolver.IncrementMessageCount(ctx, chatID, 1); err != nil {
 				b.logger.Warn("increment message count (not run)", "chat_id", chatID, "error", err)
 			}
 			userTurnSaved = true
+			// A kept message names an untitled session too: the list must
+			// not say "Untitled session" while it waits (credential, busy).
+			b.autoTitle(ctx, chatID, content)
 		}
-		b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+		if noteMeta == nil {
+			b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+		} else if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, noteMeta); err != nil {
+			// A second refusal of the same saved message (an automatic
+			// resend that found the credential still missing) already has
+			// its note.
+			b.logger.Debug("not-run note with metadata not written", "chat_id", chatID, "error", err)
+		}
 		return &ws.MessageNotRun{MessageID: triggerMessageID, Code: code, Err: refusal},
 			map[string]any{"message_id": triggerMessageID, "status": "not_run", "not_run_reason": code}
 	}
@@ -947,6 +1069,22 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 	}
 
+	// B9: an agent whose model credential is missing cannot answer. Keep the
+	// message, mark it as waiting, and run it once a credential appears
+	// (chat_queue.go) instead of starting a run that fails at its first
+	// model call. A send that cannot be kept (Answer again, a page or
+	// document request) starts nothing either: no run means no run
+	// approval is asked for a run that cannot start (K3); the approval is
+	// asked when the run really starts, on the sender's receipt then.
+	if b.queue != nil && msgOpt.DeferOnMissingCredential {
+		if report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials); report.State == orchestrator.ModelCredentialMissing {
+			if !keepable {
+				return refuseMissingCredential(info, report.Provider, streamFn)
+			}
+			return b.keepWaitingForCredential(ctx, info, userID, chatID, triggerMessageID, report.Provider, streamFn, keepNotRunWith)
+		}
+	}
+
 	containerKey := info.CrewID
 
 	// If the crew has a devcontainer config that actually needs provisioning
@@ -992,6 +1130,11 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	adapterUncovered := b.provisioning != nil && needsProvision && info.CachedImage != "" && !cachedImageMissing &&
 		!devcontainer.ImageCoversAdapter(info.CachedRequirements, info.CLIAdapter)
 	if needsProvision && (info.CachedImage == "" || cachedImageMissing || adapterUncovered) {
+		if rerun != nil {
+			// A rerun is never queued behind a build: the older version
+			// must stay in place until the new one can actually start.
+			return rerunRefusal(ws.RerunEnvironmentNotReady, "The agent's environment is not ready yet. Send a message to start it, then try again.", rerun.revision)
+		}
 		if cachedImageMissing {
 			b.logger.Info("cached image missing locally; re-provisioning",
 				"crew_slug", info.CrewSlug, "crew_id", info.CrewID, "cached_image", info.CachedImage)
@@ -1175,7 +1318,22 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// SAME user double-sending concurrently, so by the time we get here the
 	// only remaining race is a DIFFERENT user hitting the same chat.
 	if !b.tryMarkRunStart(chatID) {
+		if rerun != nil {
+			return rerunRefusal(ws.RerunRunActive, "A reply is still running in this chat.", rerun.revision)
+		}
 		b.logger.Info("rejecting send: agent already running for chat", "chat_id", chatID, "user_id", userID)
+		// B4: a server run of a queued message goes back to the queue; a
+		// queue_if_busy send that lost the race to another sender is queued.
+		if msgOpt.QueuedItemID != "" {
+			return fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy)
+		}
+		if msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
+			if queued, err := b.enqueueMessage(ctx, userID, chatID, originalContent, msgOpt); err == nil {
+				return queued
+			} else {
+				b.logger.Info("queue_if_busy could not queue", "chat_id", chatID, "error", err)
+			}
+		}
 		refusal, _ := keepNotRun(fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy), "agent_busy_chat", notRunBusyChatReason)
 		return refusal
 	}
@@ -1193,6 +1351,9 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// leaves the SAME no-trace guarantee bridge.go documents for the
 	// per-chat case.
 	if !b.agentRunLock.TryStart(info.AgentID) {
+		if rerun != nil {
+			return rerunRefusal(ws.RerunAgentBusy, "The agent is busy with another run. Try again once it is free.", rerun.revision)
+		}
 		b.logger.Info("rejecting send: agent already running (cross-surface)",
 			"chat_id", chatID, "agent_id", info.AgentID, "user_id", userID)
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
@@ -1211,12 +1372,24 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			b.assignmentPumper.PumpForAgent(context.Background(), info.AgentID)
 		}
 	}()
+	// This turn owns the chat's run slot: its outcome decides whether the
+	// chat's queue continues (B4, afterQueuedTurn).
+	turn.claimed = true
+
+	// A rerun owns the run slot now: check it again against the transcript.
+	// The older version is marked only once the new turn is saved (below),
+	// so a failed save never hides the last turn.
+	if rerun != nil {
+		if err := b.recheckRerun(ctx, info, userID, chatID, msgOpt.Rerun, rerun); err != nil {
+			return err
+		}
+	}
 
 	// Agent IS responding (private chat, or @mentioned in a group) and this
 	// send owns the run slot. Persist + broadcast the human turn now that
 	// provisioning has cleared — unless the deferral above already saved and
 	// acknowledged this exact turn before the build ran (#5559).
-	alreadySaved := (msgOpt.HumanResume || resend) && msgOpt.UserMessagePersisted && msgOpt.OriginalTriggerMessageID == triggerMessageID
+	alreadySaved := ((msgOpt.HumanResume || resend) && msgOpt.UserMessagePersisted && msgOpt.OriginalTriggerMessageID == triggerMessageID) || answerAgain
 	// A turn saved at deferral was already counted then (below); the run's
 	// own bookkeeping adds only what it writes itself (#5571).
 	countTurn := func(c context.Context, delta int) error {
@@ -1254,18 +1427,30 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
 		return fmt.Errorf("persist user message: %w", err)
 	}
+	// The new turn is saved: mark the older version and tell the caller the
+	// rerun is admitted.
+	if rerun != nil {
+		if err := b.commitRerun(ctx, userID, chatID, msgOpt.Rerun, rerun, triggerMessageID); err != nil {
+			b.logger.Error("rerun saved but its older version not recorded", "chat_id", chatID, "error", err)
+			streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
+			return err
+		}
+		// Every open view of this chat learns which messages became older
+		// versions before the new version streams.
+		if len(rerun.supersede) > 0 {
+			streamFn(ws.ChatEvent{Type: TurnSupersededEventType, Metadata: map[string]any{
+				"message_ids":        rerun.supersede,
+				"reason":             rerun.kind,
+				"by_run_id":          rerun.runID,
+				"trigger_message_id": triggerMessageID,
+			}})
+		}
+	}
 	if !alreadySaved {
 		broadcastUserMsg()
 	}
 
-	// Auto-title: use first user message (truncated) as session title
-	title := content
-	if len([]rune(title)) > 60 {
-		title = string([]rune(title)[:57]) + "..."
-	}
-	if err := b.resolver.UpdateChatTitle(ctx, chatID, title); err != nil {
-		b.logger.Debug("auto-title failed (non-fatal)", "error", err)
-	}
+	b.autoTitle(ctx, chatID, content)
 
 	// Look up cached container ID for this crew (avoids status noise on repeat messages)
 	b.containerMu.RLock()
@@ -1303,6 +1488,10 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 
 	runID := generateMsgID()
+	if rerun != nil {
+		// The supersede record already names this run as the new version.
+		runID = rerun.runID
+	}
 	var runtimeUse *provider.RuntimeUse
 	defer func() { runtimeUse.Release() }()
 	if b.container != nil {
@@ -1475,6 +1664,7 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		streamFn(ws.ChatEvent{Type: "error", Content: "container provider not configured", Metadata: withNotRun(nil, kept)})
 		return refusal
 	}
+	b.deliverStagedUploads(ctx, info.CrewID, containerID)
 
 	var toolSummaries []string
 	// partAcc assembles the ordered, structured parts (text / thinking / tool
@@ -1487,13 +1677,19 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	req := info.ToAgentRunRequest(AgentRunOverrides{
 		ChatID:      chatID,
 		ContainerID: containerID,
-		UserMessage: content,
+		UserMessage: agentTurnContent(content, originalContent, info.AgentSlug),
 		LLMModel:    info.LLMModel,
 		TimeoutSecs: info.TimeoutSecs,
 		MemoryMB:    memoryMB,
 		CPUs:        cpuVal,
 		MaxTurns:    msgOpt.MaxTurns,
 	})
+	// B8: the files this turn names, verified against the chat's stored
+	// uploads, for adapters that take them as native arguments.
+	if msgOpt.NativeAttachments {
+		req.Attachments = b.turnAttachments(ctx, info, chatID, originalContent)
+	}
+	req.StreamReasoning = msgOpt.StreamReasoning
 	// This path's caller (ws.Client.handleSendMessage) already records the
 	// whole turn on `session:{chatID}` — container-start status events, the
 	// agent's output via streamFn, and the terminal error/done pair AFTER
@@ -1505,6 +1701,23 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	req.SuppressSessionStream = true
 	req = withoutMemoryForArtifacts(req, hasArtifactRefs)
 	req.RequireCompleteChatOutput = true
+	// Chat v5 B5: tell the chat what the composed context holds and keep the
+	// latest summary for an explicit request. The figures also go on the saved
+	// answer so a reload shows them.
+	var contextMeta map[string]any
+	req.OnContextReport = func(report orchestrator.ContextReport) {
+		contextMeta = contextReportMetadata(report)
+		streamFn(ws.ChatEvent{Type: ContextReportEventType, Metadata: contextMeta})
+		summary := ""
+		if report.SummaryPersistable {
+			summary = report.Summary
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := b.convStore.RecordContextSummary(saveCtx, chatID, runID, report.SummarizedMessages, summary); err != nil {
+			b.logger.Warn("record context summary failed", "chat_id", chatID, "run_id", runID, "error", err)
+		}
+	}
 
 	// Only show "Starting agent..." on cold start (first message, container freshly created).
 	// On subsequent messages the container is warm — no progress noise.
@@ -1544,7 +1757,26 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		event.Metadata = metadata
 		originalStream(event)
 	}
+	turnCounts := &turnStepCounter{}
+	contextCompacted := false
 	handler := func(event orchestrator.AgentEvent) {
+		// B5/V14: what the runtime reports the model read replaces nothing in
+		// the estimate; it rides beside it on the context report.
+		// The runtime compacted the conversation: the next measured figure
+		// may be smaller and is real (the event itself flows on).
+		if orchestrator.IsContextCompactionEvent(event) {
+			contextCompacted = true
+		}
+		if tokens, scope, ok := orchestrator.ContextUsageFromEvent(event); ok {
+			if contextMeta != nil {
+				if next, changed := withMeasuredContext(contextMeta, tokens, scope, contextCompacted); changed {
+					contextMeta = next
+					contextCompacted = false
+					streamFn(ws.ChatEvent{Type: ContextReportEventType, Metadata: contextMeta})
+				}
+			}
+			return
+		}
 		// Stamp the RESOLVED model onto the terminal result event.
 		//
 		// The result event carries `model_usage`, a map keyed by every model
@@ -1562,11 +1794,16 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 		// MergeRunAccumulator already writes that same value to the durable
 		// run row — so this makes the live badge agree with the record instead
 		// of disagreeing with it.
+		turnCounts.observe(event)
 		if event.Type == "result" {
 			if meta, ok := event.Metadata.(map[string]interface{}); ok {
 				if resolved := acc.ResolvedModel(); resolved != "" {
 					meta["model"] = resolved
 				}
+				// Chat v5 V6: the end-of-reply line "time · steps · retries
+				// · cost". The same map is kept in run_results, so a reload
+				// shows the counts too.
+				turnCounts.stamp(meta)
 			}
 		}
 		streamFn(ws.ChatEvent{
@@ -1821,16 +2058,31 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			// text-only gate discarded those, leaving the chat looking empty).
 			if acc.Text() != "" || len(partAcc.Parts()) > 0 {
 				repliedAt := time.Now().UTC()
-				_ = b.convStore.Append(cleanCtx, chatID, conversation.Message{
+				partialID := generateMsgID()
+				// Chat v5 B2: the person stopped this reply. The flag lets every
+				// view label it "Stopped" after a reload, not only the live one.
+				partialMeta := map[string]any{InterruptedMetadataKey: true}
+				if contextMeta != nil {
+					partialMeta["context"] = contextMeta
+				}
+				appendErr := b.convStore.Append(cleanCtx, chatID, conversation.Message{
 					RunID:      runID,
-					ID:         generateMsgID(),
+					ID:         partialID,
 					AgentID:    info.AgentID,
 					Role:       conversation.RoleAssistant,
 					Content:    acc.Text(),
 					Parts:      partAcc.Parts(),
 					RunResults: partAcc.Results(),
+					Metadata:   partialMeta,
 					Timestamp:  repliedAt,
 				})
+				if appendErr == nil {
+					saved := map[string]any{"message_id": partialID, InterruptedMetadataKey: true, "replied_at": repliedAt.Format("2006-01-02T15:04:05.000Z")}
+					if rev, err := b.convStore.Revision(cleanCtx, chatID); err == nil {
+						saved["revision"] = rev
+					}
+					streamFn(ws.ChatEvent{Type: MessageSavedEventType, Metadata: saved})
+				}
 				_ = countTurn(cleanCtx, 2)
 				// The partial reply is persisted — it counts as "a reply
 				// landed" for the never-miss-a-reply projection too.
@@ -1957,6 +2209,12 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// timing-dependent. Ordinary agents can never emit this metadata: the
 	// extractor is additionally pinned to the reserved setup-agent slug.
 	assistantMetadata := onboardingProposalMetadata(info.AgentSlug, acc.Text())
+	if contextMeta != nil {
+		if assistantMetadata == nil {
+			assistantMetadata = map[string]any{}
+		}
+		assistantMetadata["context"] = contextMeta
+	}
 	if err := b.convStore.Append(ctx, chatID, conversation.Message{
 		RunID:       runID,
 		ID:          assistantMessageID,
@@ -2010,6 +2268,11 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	doneMeta := map[string]any{"message_id": assistantMessageID, "replied_at": repliedAt.UTC().Format("2006-01-02T15:04:05.000Z")}
 	for key, value := range assistantMetadata {
 		doneMeta[key] = value
+	}
+	// The transcript revision after this answer, for "Answer again" and
+	// edit requests made from this view (chat v5, B1).
+	if rev, err := b.convStore.Revision(ctx, chatID); err == nil {
+		doneMeta["revision"] = rev
 	}
 	if traceID, _, ok := telemetry.ResolveTrace(ctx); ok {
 		doneMeta["trace_id"] = traceID
@@ -2400,5 +2663,20 @@ func savedSheetConsentRefusal(messageID string, refs any) ws.ChatEvent {
 			"reason": ws.SheetConsentStaleReason, "status": "not_run", "message_id": messageID,
 			ArtifactRefsMetadataKey: refs,
 		},
+	}
+}
+
+// autoTitle names an untitled session after its first user message
+// (truncated). The server keeps an existing title.
+func (b *Bridge) autoTitle(ctx context.Context, chatID, content string) {
+	title := content
+	if len([]rune(title)) > 60 {
+		title = string([]rune(title)[:57]) + "..."
+	}
+	if strings.TrimSpace(title) == "" {
+		return
+	}
+	if err := b.resolver.UpdateChatTitle(ctx, chatID, title); err != nil {
+		b.logger.Debug("auto-title failed (non-fatal)", "error", err)
 	}
 }

@@ -67,6 +67,8 @@ var notifyMCPTools = []memoryMCPToolDescriptor{
 			"call this tool directly.",
 		InputSchema: notifyMCPSendSchema,
 	},
+	// B6: questions with options for every runtime. See ask_person_mcp.go.
+	askPersonMCPTool,
 }
 
 type notifySendArgs struct {
@@ -177,6 +179,8 @@ func (s *Server) respondNotifyMCPToolsCall(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		status, bodyBytes = s.sendNotification(r.Context(), args, actingAgentID)
+	case askPersonToolName:
+		status, bodyBytes = s.askPerson(r, params.Arguments)
 	default:
 		s.writeNotifyMCPToolResult(w, req, http.StatusBadRequest,
 			mustJSON(map[string]string{"error": "unknown tool: " + params.Name}))

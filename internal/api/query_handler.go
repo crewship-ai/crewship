@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
@@ -24,13 +25,16 @@ import (
 // QueryHandler handles peer query, standup, and escalation API requests.
 type QueryHandler struct {
 	loginRefresher runStartRefresher
-	db             *sql.DB
-	orch           *orchestrator.Orchestrator
-	hub            *ws.Hub
-	logger         *slog.Logger
-	internalToken  string
-	journal        journal.Emitter
-	provisioner    crewProvisioner
+	// askFollowup (Chat v5) turns an answered ask_person question into the
+	// agent's next turn; see chat_ask_followup.go.
+	askFollowup   atomic.Pointer[AskFollowuper]
+	db            *sql.DB
+	orch          *orchestrator.Orchestrator
+	hub           *ws.Hub
+	logger        *slog.Logger
+	internalToken string
+	journal       journal.Emitter
+	provisioner   crewProvisioner
 	// resolver funnels the peer-query run through the one request-builder
 	// (#810). nil → the legacy raw-SQL build (system_prompt_legacy, no MCP).
 	resolver agentConfigResolver

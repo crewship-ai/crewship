@@ -41,6 +41,7 @@ Migration v57 (`add_chat_extras`) added the `message_reactions`, `chat_attachmen
 | GET | [`/api/v1/agents/{agentId}/chats/{chatId}/attachments`](/api-reference/agents#list-chat-attachments) | List a chat's attachments |
 | DELETE | [`/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`](/api-reference/agents#delete-chat-attachment) | Delete one chat attachment |
 | GET | [`/api/v1/chats/{chatId}/stream`](#stream-a-run) | Watch a session's agent run as newline-delimited JSON |
+| GET | [`/api/v1/chats/{chatId}/artifacts-audience`](#artifacts-audience) | Who besides the chat can read what the agent makes in it |
 | POST | [`/api/v1/conversations/search`](#search-conversations) | Search conversation history — one agent, or the whole workspace |
 | GET | [`/api/v1/conversations`](#list-workspace-rooms) | List the workspace rooms the caller can reach |
 | POST | [`/api/v1/conversations`](#create-a-workspace-room) | Create a private group or a workspace channel |
@@ -400,6 +401,38 @@ The `path` is relative — the agent reads it from `/output/<agentSlug>/<path>`.
 
 ---
 
+## Artifacts audience
+
+### Artifacts audience
+
+```
+GET /api/v1/chats/{chatId}/artifacts-audience?workspace_id={workspaceId}&page_id={pageId}
+```
+
+Whether what the agent makes in this chat stays with the people in it (Chat
+v5 Artifacts tab). The agent's files are readable to the agent's crew and to
+every trusted workspace member; a page has its own audience.
+
+**Auth:** Authenticated caller who can read the chat.
+
+**Request:** No body. Query parameters: `page_id`, repeatable up to 10, each
+matching `^[A-Za-z0-9_-]{1,128}$`, for the pages the agent made in this chat.
+
+**Response:** `200` with `ChatArtifactsAudience`, `Cache-Control: private, no-store`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `audience_confirmed` | boolean | True when `reasons` is empty |
+| `crew_name` | string | The agent's crew |
+| `outside_readers` | integer or null | Trusted workspace members outside the chat and the crew; null when not counted (`too_many_members`) |
+| `reasons[]` | string | `no_crew`, `too_many_members`, `agent_files_workspace_readable`, `page_unknown`, `page_shared_beyond_chat` |
+
+**Status:** `400` more than 10 `page_id` values or an invalid one, `401`
+unauthenticated, `404` unknown chat or one the caller cannot read, `500` on a
+read failure.
+
+CLI: `crewship chat artifacts-audience <chat-id> [--page <id>]`.
+
 ## Run stream
 
 Watching an agent run used to require a WebSocket client: mint a short-lived JWT at `GET /api/v1/ws-token`, upgrade `/ws`, subscribe to the `session:{chatId}` channel. That is right for the browser and wrong for a script or an agent working from a shell. This endpoint streams the **same** frames over ordinary authenticated HTTP as newline-delimited JSON, so `curl -N` is a sufficient client.
@@ -537,9 +570,12 @@ notice, not prior private messages. Existing direct-pair reuse is unchanged.
 
 These rooms back Chat's human DMs, private groups and workspace channels. Their
 IDs and message sequences are separate from legacy agent `chats` sessions above.
-A DM is a `group` with `is_direct=true` and a fixed pair of humans. A channel is
-visible to current workspace members; removing someone from its explicit roster
-does not revoke workspace visibility.
+A DM is a `group` with `is_direct=true` and a fixed pair of humans. A public
+channel (`visibility=public`, the default) is visible to current workspace members;
+removing someone from its explicit roster does not revoke workspace visibility. A
+private channel (`visibility=private`) is listed, read, sent to and notified only
+for its roster. The creator adds and removes members, and a removed member loses
+access at once. Private channels take no agents.
 
 ### Workspace room authentication and error contract
 
@@ -574,9 +610,12 @@ offset; follow it until `null`. Only accessible rooms are included.
 
 **Request body:** `{"kind":"group","title":"Planning","member_ids":["USER_ID"]}`.
 `kind` is `group` or `channel`; title is required (1–120 characters). Members must
-belong to this workspace; the creator is included automatically. **Response:**
-`201` with the conversation object. Creating a channel exposes its history to the
-workspace; it does not invoke an agent.
+belong to this workspace; the creator is included automatically. `visibility` is
+optional and applies to channels only: `public` (default) or `private`. A group
+with a `visibility` returns `400`. Visibility is fixed at creation. **Response:**
+`201` with the conversation object. Creating a public channel exposes its history
+to the workspace, and a private channel only to its members. Creating a room never
+invokes an agent.
 
 ### Open or reuse a human DM
 
@@ -592,9 +631,10 @@ does not create a second DM or change its participants.
 `GET /api/v1/conversations/{conversationId}`
 
 **Path parameters:** `conversationId`. **Response:** `200` with a conversation
-object: `id`, `workspace_id`, `kind`, `title`, `created_by`, timestamps,
-`last_sequence`, the caller's `last_read_sequence`, `unread_count`, `muted`,
-`access_scope` and `is_direct`. A DM additionally exposes optional peer identity
+object: `id`, `workspace_id`, `kind`, `visibility` (`public` or `private`), `title`,
+`created_by`, timestamps, `last_sequence`, the caller's `last_read_sequence`,
+`unread_count`, `muted`, `access_scope` and `is_direct`. `access_scope` is
+`workspace` for a public channel and `participants` for everything else. A DM additionally exposes optional peer identity
 fields `direct_user_id`, `direct_user_name` and `direct_avatar_url`.
 
 ### Read room messages
@@ -662,7 +702,7 @@ endpoint to create a separate group without exposing the private DM history.
 `DELETE /api/v1/conversations/{conversationId}/participants/{userId}`
 
 **Auth:** room creator only. **Path parameters:** `conversationId`, `userId`.
-**Response:** `204 No Content`. Supported for groups and channels, excluding the creator; fixed-pair DMs reject removal (`400`). Removing a channel member changes the roster, not workspace-wide access, read cursors or mute preferences. Reading, sending and muting do not enroll a user in the channel.
+**Response:** `204 No Content`. Supported for groups and channels, excluding the creator; fixed-pair DMs reject removal (`400`). Removing a public-channel member changes the roster, not workspace-wide access, read cursors or mute preferences. Removing a private-channel member ends their access. Reading, sending and muting do not enroll a user in the channel.
 
 ### List joined room agents
 
@@ -677,8 +717,9 @@ style and seed. Deleted or foreign-workspace agents are excluded.
 `POST /api/v1/conversations/{conversationId}/agents`
 
 **Auth:** room creator only. **Request body:** `{"agent_id":"WORKSPACE_AGENT_ID"}`.
-**Response:** `204 No Content`. Only workspace channels support agents; private
-rooms return `400`. Joining records a visible history-access notice but does not
+**Response:** `204 No Content`. Only public workspace channels support agents.
+Private groups and private channels return `400`, because an agent's reply runs as
+a workspace-readable assignment that carries the conversation. Joining records a visible history-access notice but does not
 start work. A later structured mention can supply the channel history to the agent.
 
 ### Remove an agent from a channel
@@ -781,6 +822,76 @@ an in-flight read can finish, and previously downloaded copies remain.
 
 **Statuses:** 401 missing login; 403 insufficient token scope; 404 missing,
 mis-nested or unauthorized share/chat; 500 storage failure.
+
+### Answer again
+
+```http
+POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again?workspace_id={workspaceId}
+Idempotency-Key: <1-128 visible ASCII characters>
+```
+
+**Auth:** Normal session or unscoped CLI bearer of a person who can read the
+chat in the selected workspace (the same audience as sending a message).
+Scoped CLI tokens are refused with 403; restricted members are not served (404).
+Only the author of the chat's last message can answer it again.
+
+**Request:** `agentId` and `chatId` identify the chat. JSON body
+`{"turn_id":"…","expected_revision":12}`: `turn_id` is the last answer's
+message id or run id (or the person's last message id when it has no answer);
+`expected_revision` is the integer `revision` of the history the client shows. Unknown
+fields are rejected. The `Idempotency-Key` header is required: a retry with the
+same key and body returns the first outcome and starts no second run (24 hours);
+the same key with a different body answers 422.
+
+**Response:** `202 Accepted` with `{"status":"accepted","kind":"answer_again",
+"run_id":"…","trigger_message_id":"…","superseded_message_ids":["…"],
+"revision":"…"}`. The new answer streams on the chat's live channel like any
+reply. The previous answer stays in the transcript flagged as superseded; files
+and actions of the previous run are not reverted.
+
+**Statuses:** 400 invalid input or missing key; 401 missing login; 403 scoped
+token; 404 missing or unauthorized chat; 409 refused with `reason`
+`not_last_turn`, `conversation_changed`, `run_active`, `agent_busy`,
+`unsupported_chat`, `unsupported_turn` or `environment_not_ready` (nothing
+changed); 422 key reused with another body; 503 no chat runtime, or the run is
+still starting (retry with the same key).
+
+### Edit the last message
+
+```http
+POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last?workspace_id={workspaceId}
+Idempotency-Key: <1-128 visible ASCII characters>
+```
+
+**Auth:** As for answer again; only the caller's own last message can be edited.
+
+**Request:** JSON body `{"message_id":"…","content":"…","expected_revision":12}`.
+`message_id` must be the chat's last person message; `content` is the new text.
+Idempotency rules as above.
+
+**Response:** `202 Accepted` with the answer-again body and `"kind":"edit_last"`.
+The edited message and its answer become superseded; the new message carries
+`metadata.edit_of` with the replaced message id.
+
+**Statuses:** As for answer again.
+
+### Read the context summary
+
+```http
+GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary?workspace_id={workspaceId}
+```
+
+**Auth:** Normal session or unscoped CLI bearer that can read the chat.
+
+**Request:** `agentId` and `chatId` path parameters. No body.
+
+**Response:** `200 OK` with `{"available":true,"run_id":"…",
+"summarized_messages":12,"summary":"…","created_at":"…"}`, or
+`{"available":false}` when the last run summarised nothing or the summary is
+withheld under strict content privacy.
+
+**Statuses:** 401 missing login; 403 scoped token; 404 missing or unauthorized
+chat; 500 storage failure.
 
 ### Read a shared transcript
 

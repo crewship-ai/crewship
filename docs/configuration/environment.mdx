@@ -726,6 +726,8 @@ Cache-Control: no-store                                  (index.html)
 Cache-Control: public, max-age=31536000, immutable      (other files, with Access-Control-Allow-Origin: *; same-host mode: private)
 ```
 
+The editor origin keeps camera and microphone denied even though Studio's own pages allow them for dictation and capture (`camera=(self), microphone=(self)`): a workbook bundle is untrusted content.
+
 WebRTC is a network channel that `connect-src` does not govern, and the iframe
 sandbox does not block `RTCPeerConnection`. The policy carries
 `webrtc 'block'`, but Chromium does not enforce that directive yet, so a

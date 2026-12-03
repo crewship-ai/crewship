@@ -31,7 +31,7 @@ type AgentInboxMessage struct {
 
 // Sender provenance is captured by Send in the accepting transaction. A new
 // membership or account epoch cannot revive old requests after revocation.
-const liveInboxJob = `c.kind='channel' AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
+const liveInboxJob = `c.kind='channel' AND c.visibility='public' AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
  AND EXISTS(SELECT 1 FROM crews cr WHERE cr.id=a.crew_id AND cr.workspace_id=c.workspace_id AND cr.deleted_at IS NULL)
  AND EXISTS(SELECT 1 FROM workspace_conversation_agents ca WHERE ca.conversation_id=c.id AND ca.agent_id=a.id)
  AND EXISTS(SELECT 1 FROM workspace_members original JOIN users usr ON usr.id=original.user_id

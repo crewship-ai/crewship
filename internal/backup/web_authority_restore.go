@@ -24,7 +24,7 @@ func webAuthorityEpoch(ctx context.Context, tx *sql.Tx) (int64, error) {
 		return epoch, err
 	}
 	var archived int64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CASE WHEN json_valid(human_authority) THEN CASE WHEN json_extract(human_authority,'$.kind') IN ('web_issue','web_recurring') AND json_type(human_authority,'$.member_revision')='integer' THEN json_extract(human_authority,'$.member_revision') ELSE 0 END ELSE 0 END),0) FROM execution_origins`).Scan(&archived)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CASE WHEN json_valid(human_authority) THEN CASE WHEN json_extract(human_authority,'$.kind') IN ('web_issue','web_recurring','web_channel') AND json_type(human_authority,'$.member_revision')='integer' THEN json_extract(human_authority,'$.member_revision') ELSE 0 END ELSE 0 END),0) FROM execution_origins`).Scan(&archived)
 	if archived > epoch {
 		epoch = archived
 	}

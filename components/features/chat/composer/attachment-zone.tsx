@@ -33,6 +33,7 @@ import {
   refusalMessage,
   uploadFailureLabel,
   validateAttachmentBatch,
+  type RejectedFile,
 } from "@/lib/chat-attachment-queue"
 
 /** Where the bytes came from. Four controls, one upload path. */
@@ -146,6 +147,15 @@ export function EnsureChatSessionProvider({
 }
 
 /**
+ * Who answers a file refused before upload (too large, empty, over the
+ * count). Without a provider it is a toast, as it always was. Chat v5 shows
+ * the refusal inline next to the composer instead (PRD ch. 7, one cause, one
+ * manifestation), so it provides a handler here.
+ */
+export type AttachmentRefusalHandler = (rejected: RejectedFile[]) => void
+export const AttachmentRefusalContext = createContext<AttachmentRefusalHandler | null>(null)
+
+/**
  * Upload a single file to the session's attachment store. The endpoint
  * lives at POST /api/v1/agents/{agentId}/chats/{chatId}/attachments —
  * file lands at /output/<slug>/attachments/<chatId>/<filename> on the
@@ -210,6 +220,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
   const ensureChatSession = useContext(EnsureChatSessionContext)
   const { key: storeKey, ready } = useAttachmentScope(sessionId)
   const sheetIntake = useSheetIntake()
+  const onRefused = useContext(AttachmentRefusalContext)
 
   /** One file, start to finish. The chip already exists in the store and is
    *  patched IN PLACE — never removed and re-added, which would move it to the
@@ -323,8 +334,9 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         (a) => a.status !== "cancelled" && a.status !== "error",
       ).length
       const { accepted, rejected } = validateAttachmentBatch(counted, files)
+      if (rejected.length > 0) onRefused?.(rejected)
       for (const { file: f, reason } of rejected) {
-        toast.error(refusalMessage(f.name, reason, PROVISIONAL_ATTACHMENT_LIMITS))
+        if (!onRefused) toast.error(refusalMessage(f.name, reason, PROVISIONAL_ATTACHMENT_LIMITS))
         // A refusal that never reached the network is still a failed
         // attachment to the person holding the phone, and it is the one the
         // server-side logs can never show.
@@ -355,7 +367,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         queued.map(({ att, file }) => queueFor(storeKey).enqueue(att.id, () => runUpload(att, file, workspaceId, epoch, source))),
       )
     },
-    [sessionId, storeKey, workspaceId, ready, addAttachments, runUpload, sheetIntake],
+    [sessionId, storeKey, workspaceId, ready, addAttachments, runUpload, sheetIntake, onRefused],
   )
 
   /** Re-send a chip whose upload was refused, keeping its id and its place in
@@ -385,13 +397,14 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         (a) => a.id !== id && a.status !== "cancelled" && a.status !== "error",
       ).length
       if (others >= PROVISIONAL_ATTACHMENT_LIMITS.maxCount) {
-        toast.error(refusalMessage(att.name, "too_many", PROVISIONAL_ATTACHMENT_LIMITS))
+        if (onRefused && att.file) onRefused([{ file: att.file, reason: "too_many" }])
+        else toast.error(refusalMessage(att.name, "too_many", PROVISIONAL_ATTACHMENT_LIMITS))
         return
       }
       updateAttachment(storeKey, id, { status: "validating", error: undefined, failureLabel: undefined })
       await queueFor(storeKey).enqueue(id, () => runUpload(att, att.file as File, workspaceId, epoch))
     },
-    [storeKey, workspaceId, ready, updateAttachment, runUpload],
+    [storeKey, workspaceId, ready, updateAttachment, runUpload, onRefused],
   )
 
   /** Stop a queued or running upload but keep the chip (as cancelled) so the

@@ -379,7 +379,10 @@ func (o *Orchestrator) StopRunAt(ctx context.Context, location RunLocation) (boo
 		return stopped, err
 	}
 	session := TmuxSessionName(agentSlug, runID)
-	directProbe, err := o.managedRunProbeFromState(location, run, stateErr, true)
+	// Codex closes its turn only on SIGINT; its stop escalates to TERM and
+	// KILL (stop_signal.go). Other adapters get TERM as before.
+	sig := o.stopSignal(runID)
+	directProbe, err := o.managedRunProbeFromStateSignal(location, run, stateErr, sig)
 	if err != nil {
 		absent, inspectErr := o.containerRuntimeAbsent(ctx, containerID)
 		if inspectErr == nil && absent {
@@ -387,7 +390,18 @@ func (o *Orchestrator) StopRunAt(ctx context.Context, location RunLocation) (boo
 		}
 		return false, errors.Join(err, inspectErr)
 	}
-	probe := directProbe + "tmux kill-session -t '=" + session + "' >/dev/null 2>&1; " + o.runTmuxSessionProbe(location)
+	probe := directProbe
+	if sig == "INT" {
+		// Interrupt the tmux pane's own process group instead of killing the
+		// session, so the CLI can close its turn. The probe answers and exits
+		// when the pane identity is known; without it the session is killed.
+		paneFile := tmuxPaneIdentityFile(agentSlug, runID)
+		if o.tmuxProbePaths != nil {
+			paneFile, _ = o.tmuxProbePaths(location)
+		}
+		probe += managedDirectRunProbeAtSignal(paneFile, "INT")
+	}
+	probe += "tmux kill-session -t '=" + session + "' >/dev/null 2>&1; " + o.runTmuxSessionProbe(location)
 	out, err := o.probeExec(ctx, containerID, probe)
 	if err != nil {
 		// Exec cannot enter a removed/stopped container. Confirm that

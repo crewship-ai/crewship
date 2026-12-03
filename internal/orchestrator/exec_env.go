@@ -40,6 +40,9 @@ func baseAgentEnv(req AgentRunRequest) []string {
 		"CREWSHIP_CHAT_ID=" + req.ChatID,
 		"CREWSHIP_CREW_SHARED=/crew/shared",
 	}
+	if req.CLIAdapter == "CLAUDE_CODE" && req.ToolProfile != "MINIMAL" && !req.mooringDocumentTools && !req.nativeCraftTools {
+		env = append(env, planToolEnv)
+	}
 	if req.CLIAdapter == "OPENCODE" {
 		env = append(env, "XDG_DATA_HOME="+agentHomeDir(req.AgentSlug, req.RunID)+"/.local/share", "OPENCODE_DISABLE_AUTOUPDATE=1")
 	}

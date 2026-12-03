@@ -59,7 +59,7 @@ func resolveMaxTurns(req AgentRunRequest) int {
 // claudePromptViaStdin is the shared predicate behind PromptViaStdin and the
 // arg-omission branch in BuildCommand so the two never disagree.
 func claudePromptViaStdin(req AgentRunRequest) bool {
-	return (req.mooringDocumentTools || req.nativeCraftTools) || len(req.UserMessage) > promptArgMaxBytes
+	return (req.mooringDocumentTools || req.nativeCraftTools) || len(req.UserMessage) > promptArgMaxBytes || len(req.claudeBlocks) > 0
 }
 
 // PromptViaStdin routes oversized prompts through stdin to dodge E2BIG. Normal
@@ -152,6 +152,10 @@ func (claudeCodeAdapter) BuildCommand(req AgentRunRequest) []string {
 	// it is omitted here and delivered over stdin by the orchestrator (see
 	// PromptViaStdin). `claude --print` reads the prompt from stdin when no
 	// positional prompt is given.
+	// Native attachments (B8) make the stdin a stream-json user message.
+	if len(req.claudeBlocks) > 0 {
+		cmd = append(cmd, "--input-format", "stream-json")
+	}
 	if !claudePromptViaStdin(req) {
 		cmd = append(cmd, "--", req.UserMessage)
 	}
@@ -458,6 +462,11 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 		}
 
 	case "assistant":
+		if parentID == "" {
+			if tokens := claudeCallContextTokens(msg.Message); tokens > 0 {
+				handler(contextUsageEvent(tokens, ContextUsageScopeCall))
+			}
+		}
 		var streamed string
 		if p := pending[parentID]; p != nil {
 			streamed = p.String()
@@ -667,12 +676,21 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 				meta["error"] = msg.ErrorMessage
 			}
 		}
+		// A subagent's system line (its own compaction) says so, so it never
+		// counts as the main conversation's.
+		if parentID != "" {
+			meta["parent_tool_use_id"] = parentID
+		}
 		handler(AgentEvent{
 			Type:      "system",
 			Content:   subtype,
 			Metadata:  meta,
 			Timestamp: time.Now(),
 		})
+		if subtype == "api_retry" {
+			// B3: the normalised retry event every runtime shares.
+			handler(claudeModelRetry(msg).Event(time.Now()))
+		}
 
 	default:
 		for _, block := range msg.Content {

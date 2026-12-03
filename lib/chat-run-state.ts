@@ -1,0 +1,86 @@
+/**
+ * Chat recovery (PRD 6.0, O1–O5): the server-confirmed facts about a chat that
+ * both the history response and the WebSocket `run_state` frame carry.
+ *
+ * - `revision` grows with every persisted transcript line. A client that
+ *   rendered revision N and hears about N+k reloads history; a history
+ *   response older than what is on screen is stale and is ignored.
+ * - `status` is the latest run's state as the server knows it. The chat must
+ *   not guess it: "Agent is working", "Stopped" and "This reply was
+ *   interrupted…" are each backed by one of these values.
+ * - `partial_saved` is true only when the partial reply is confirmed saved;
+ *   only then may the UI say "Everything above is saved."
+ */
+import { apiFetch } from "@/lib/api-fetch"
+import { requireApiPathSegment } from "@/lib/api-path-segment"
+
+export type ChatRunStatus = "running" | "completed" | "stopped" | "interrupted" | "idle"
+
+export interface ChatRunState {
+  status: ChatRunStatus
+  runId?: string
+  /** Transcript revision the state was derived at. Undefined from a server that does not report one. */
+  revision?: number
+  lastMessageId?: string
+  partialSaved: boolean
+  /** Why an interrupted run ended (server_restart, runtime_lost, timeout, container_stopped …), when the server says. */
+  interruptCause?: string
+  /** When the run was cut off, when the server says (ISO 8601). */
+  interruptedAt?: string
+}
+
+/** Stable code of a history read that failed on the server (never an empty chat). */
+export const HISTORY_UNAVAILABLE_CODE = "chat_history_unavailable"
+
+const STATUSES: ReadonlySet<string> = new Set<ChatRunStatus>(["running", "completed", "stopped", "interrupted", "idle"])
+
+function finiteRevision(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+/** Parse a `run_state` object from the history response or a WS frame payload. Unknown shapes yield null. */
+export function parseChatRunState(raw: unknown): ChatRunState | null {
+  if (!raw || typeof raw !== "object") return null
+  const value = raw as Record<string, unknown>
+  if (typeof value.status !== "string" || !STATUSES.has(value.status)) return null
+  return {
+    status: value.status as ChatRunStatus,
+    runId: typeof value.run_id === "string" && value.run_id ? value.run_id : undefined,
+    revision: finiteRevision(value.revision),
+    lastMessageId: typeof value.last_message_id === "string" && value.last_message_id ? value.last_message_id : undefined,
+    partialSaved: value.partial_saved === true,
+    ...(typeof value.interrupt_cause === "string" && value.interrupt_cause ? { interruptCause: value.interrupt_cause } : {}),
+    ...(typeof value.interrupted_at === "string" && !Number.isNaN(Date.parse(value.interrupted_at)) ? { interruptedAt: value.interrupted_at } : {}),
+  }
+}
+
+/** The revision a history response was read at (top-level `revision`, else the run state's). */
+export function historyRevision(body: unknown): number | undefined {
+  if (!body || typeof body !== "object") return undefined
+  const value = body as Record<string, unknown>
+  return finiteRevision(value.revision) ?? parseChatRunState(value.run_state)?.revision
+}
+
+/** Is `incoming` strictly newer than `known`? Unknown revisions are never "newer". */
+export function isNewerRevision(incoming: number | undefined, known: number | undefined): boolean {
+  return incoming !== undefined && known !== undefined && incoming > known
+}
+
+/** Is a history response at `incoming` older than what is already rendered? */
+export function isStaleRevision(incoming: number | undefined, rendered: number | undefined): boolean {
+  return incoming !== undefined && rendered !== undefined && incoming < rendered
+}
+
+/**
+ * Explicit Stop of the caller's own restricted run (O4). Leaving the chat never
+ * stops a restricted run; this does. Resolves true when a run was stopped,
+ * false when there was none (or the request failed).
+ */
+export async function stopRestrictedRun(sessionId: string, workspaceId: string): Promise<boolean> {
+  try {
+    const response = await apiFetch(`/api/v1/chats/${requireApiPathSegment(sessionId)}/restricted-run/stop?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "POST" })
+    return response.status === 204
+  } catch {
+    return false
+  }
+}

@@ -673,7 +673,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 
 	if resp.StatusCode != http.StatusOK {
 		r.logger.Error("resolve failed", "url", resolveURL, "status", resp.StatusCode)
-		return nil, fmt.Errorf("resolve returned %d", resp.StatusCode)
+		return nil, &ResolveStatusError{Status: resp.StatusCode}
 	}
 
 	var data chatResolveResponse
@@ -922,3 +922,8 @@ func convertInstalledSkills(in []installedSkillEntry) []orchestrator.SkillBundle
 	}
 	return out
 }
+
+// ResolveStatusError is a resolve the host answered with a non-200 status.
+type ResolveStatusError struct{ Status int }
+
+func (e *ResolveStatusError) Error() string { return fmt.Sprintf("resolve returned %d", e.Status) }

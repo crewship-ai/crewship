@@ -152,7 +152,7 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 		{"X-Frame-Options", "DENY"},
 		{"X-Content-Type-Options", "nosniff"},
 		{"Referrer-Policy", "strict-origin-when-cross-origin"},
-		{"Permissions-Policy", "camera=(), microphone=(), geolocation=()"},
+		{"Permissions-Policy", "camera=(self), microphone=(self), geolocation=()"},
 		{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
 		{"Cross-Origin-Embedder-Policy", "credentialless"},
 		{"Cross-Origin-Resource-Policy", "same-origin"},
@@ -161,6 +161,29 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 		got := rec.Header().Get(h.k)
 		if got != h.want {
 			t.Errorf("%s = %q, want %q", h.k, got, h.want)
+		}
+	}
+}
+
+// The app's own pages may ask for the microphone (dictation) and the camera;
+// the API (which also serves uploaded files), exposed user apps and the
+// OpenAPI rendering deny both, so untrusted content never gets them.
+func TestSecurityHeadersMiddleware_MicrophoneAndCameraOnlyForAppPages(t *testing.T) {
+	t.Parallel()
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	wrapped := securityHeadersMiddleware(inner)
+	for path, want := range map[string]string{
+		"/":                                     "camera=(self), microphone=(self), geolocation=()",
+		"/chat/abc":                             "camera=(self), microphone=(self), geolocation=()",
+		"/api/v1/chats/c/attachments/a/preview": "camera=(), microphone=(), geolocation=()",
+		"/exposed/app/":                         "camera=(), microphone=(), geolocation=()",
+		"/openapi":                              "camera=(), microphone=(), geolocation=()",
+		"/healthz":                              "camera=(), microphone=(), geolocation=()",
+	} {
+		rec := httptest.NewRecorder()
+		wrapped.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if got := rec.Header().Get("Permissions-Policy"); got != want {
+			t.Errorf("%s: Permissions-Policy = %q, want %q", path, got, want)
 		}
 	}
 }

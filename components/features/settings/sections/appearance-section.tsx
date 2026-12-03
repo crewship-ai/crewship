@@ -12,7 +12,7 @@ import { useUndoableAppearance } from "@/hooks/use-appearance-undo"
 import { retryAppearanceSync, useAppearanceSyncStatus } from "@/hooks/use-appearance-sync"
 import type { Density, MotionChoice, SidebarChoice, TextSize, ThemeChoice } from "@/lib/theme/appearance"
 import { ACCENTS, STYLE_ACCENTS, WORKSPACE_ACCENT, type AccentChoice } from "@/lib/theme/accents"
-import { HARBOR, KNOBS, STYLES, allowedSchemes, knobValue, renderedStyle, type Scheme } from "@/lib/theme/appearance-style"
+import { DEFAULT_STYLE, KNOBS, STYLES, allowedSchemes, knobValue, renderedStyle, type Scheme } from "@/lib/theme/appearance-style"
 import { useWorkspaceAccentHex } from "@/components/layout/workspace-accent"
 import { SettingsCard, SettingsRow, SettingsSegmented } from "../shared"
 import { accentName, themeName } from "./appearance-names"
@@ -201,7 +201,7 @@ function accentHexOf(id: AccentChoice, teamHex: string | null | undefined): stri
 
 /**
  * Why Light and System are off while a single-scheme style is active, and the
- * way out. Harbor is the style that always has both.
+ * way out. The default style always has both.
  */
 function SchemeHint({ styleId, onSwitch }: { styleId: string; onSwitch: () => void }) {
   const def = STYLES.find((s) => s.id === styleId)
@@ -213,7 +213,7 @@ function SchemeHint({ styleId, onSwitch }: { styleId: string; onSwitch: () => vo
         {def.name} is a {only} style, so {only === "dark" ? "Light" : "Dark"} and System are off.
       </p>
       <Button size="sm" variant="outline" onClick={onSwitch} className="coarse:h-[44px]">
-        Switch to {HARBOR.name}
+        Switch to {DEFAULT_STYLE.name}
       </Button>
     </div>
   )
@@ -229,9 +229,9 @@ export function AppearanceSection() {
   const workspaceDefault = useWorkspaceAppearanceDefault()
   const [galleryOpen, setGalleryOpen] = useState(false)
   const scheme: Scheme = resolvedTheme === "light" || (resolvedTheme !== "dark" && theme === "light") ? "light" : "dark"
-  const styleId = style?.style ?? HARBOR.id
-  const rendered = STYLES.find((s) => s.id === renderedStyle(style, scheme)) ?? HARBOR
-  const current = STYLES.find((s) => s.id === styleId) ?? HARBOR
+  const styleId = style?.style ?? DEFAULT_STYLE.id
+  const rendered = STYLES.find((s) => s.id === renderedStyle(style, scheme)) ?? DEFAULT_STYLE
+  const current = STYLES.find((s) => s.id === styleId) ?? DEFAULT_STYLE
   const hasDefault = Object.keys(workspaceDefault).length > 0
   const ownCount = (["theme", "accent", "style"] as const).filter((f) => explicit.has(f)).length
   const lookSentence =
@@ -270,7 +270,7 @@ export function AppearanceSection() {
       <SettingsCard icon={Palette} title="Colours" description="Light or dark, the accent, and the overall style">
         <div className="px-4 pt-3 text-control font-medium text-foreground">Theme</div>
         <ThemeTiles value={theme} onChange={undoable("Theme changed", setTheme)} allowed={allowedSchemes(styleId)} />
-        <SchemeHint styleId={styleId} onSwitch={() => undoable("Style changed", pickStyle)(HARBOR.id)} />
+        <SchemeHint styleId={styleId} onSwitch={() => undoable("Style changed", pickStyle)(DEFAULT_STYLE.id)} />
         <SettingsRow
           label="Accent"
           description={

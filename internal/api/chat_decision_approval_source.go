@@ -96,6 +96,7 @@ func (r *Router) runApprovalDecision(ctx context.Context, a chataudience.Receipt
 		value := tsformat.Format(*row.TimeoutAt)
 		d.ExpiresAt = &value
 	}
+	r.withRunApprovalAction(ctx, &d, a.ChatID)
 	switch row.Status {
 	case harbormaster.StatusPending:
 		origin, e := runauthority.Resolve(ctx, r.db, s.Run, a.AgentID, a.WorkspaceID)
@@ -103,7 +104,16 @@ func (r *Router) runApprovalDecision(ctx context.Context, a chataudience.Receipt
 			return ChatCardProjection{}, e
 		}
 		requesterLive := e == nil && origin.HumanAuthority != nil && *origin.HumanAuthority == s.Requester && origin.TriggerType == "USER"
-		if row.TimeoutAt != nil && !row.TimeoutAt.After(time.Now()) {
+		var ended int
+		if err = r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM journal_entries WHERE trace_id=? AND workspace_id=? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')`, s.Run, a.WorkspaceID).Scan(&ended); err != nil {
+			return ChatCardProjection{}, err
+		}
+		if ended != 0 {
+			// The run this approval was for already ended (for example it
+			// failed without a model credential): there is nothing left to
+			// allow or deny. A new send asks again when its run starts.
+			d.Status = "cancelled"
+		} else if row.TimeoutAt != nil && !row.TimeoutAt.After(time.Now()) {
 			d.Status = "expired"
 		} else if (role == "OWNER" || role == "ADMIN") && canScope(ctx, "workspace:admin") {
 			if requesterLive {

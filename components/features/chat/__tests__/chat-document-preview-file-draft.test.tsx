@@ -30,6 +30,7 @@ vi.mock("../composer/chat-composer", () => ({ ChatComposer: () => <textarea aria
 vi.mock("../turn-renderer", () => ({ TurnRenderer: () => null }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ChatPanel } from "../chat-panel"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { useDrawerStore } from "@/stores/drawer-store"
@@ -69,6 +70,23 @@ it.each(["File draft", "Context draft"])("retains the same unsaved %s input acro
   expect(input).toHaveValue("Unsaved work stays in this mounted child")
 })
 
+
+it("flag off: the saved Document link survives a refetch of the chat's results", async () => {
+  // ChatPanel also reads saved Documents for the v5 cards. With the flag off
+  // that read is disabled and must not share the classic cards' query: as the
+  // query's last observer it would answer an invalidation with "unavailable"
+  // and the link would go (e2e pr-contract "Open document …").
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const tree = () => <QueryClientProvider client={client}><ChatPanel agentId="agent-1" agentSlug="riley" sessionId="sess-1" askForms={null} /></QueryClientProvider>
+  const view = render(tree())
+  expect(await screen.findByRole("link", { name: "Open document Creation title" })).toBeInTheDocument()
+  view.rerender(tree())
+  await act(async () => { await client.invalidateQueries({ queryKey: ["document-chat-results"] }) })
+  view.rerender(tree())
+  expect(await screen.findByRole("link", { name: "Open document Creation title" })).toBeInTheDocument()
+  expect(client.getQueryData(["document-chat-results", "ws-test", "sess-1", "user-1"])).toMatchObject({ results: [expect.objectContaining({ title: "Creation title" })] })
+  client.clear()
+})
 
 it("removes cached source titles and the open saved preview immediately after source denial", async () => {
   const props = { agentId: "agent-1", agentSlug: "riley", sessionId: "sess-1", askForms: null }
