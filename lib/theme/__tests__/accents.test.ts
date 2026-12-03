@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 
+import { DEFAULT_STYLE } from "../appearance-style"
 import { ACCENTS, ACCENT_BOOT_SCRIPT, ACCENT_STORAGE_KEY, BRAND_TOKENS, DEFAULT_ACCENT, STYLE_ACCENTS, accentBlock, applyAccent, isAccentChoice, isAccentId } from "../accents"
 
 const css = readFileSync(path.resolve(__dirname, "../../../app/styles/accents.css"), "utf8")
@@ -10,8 +11,10 @@ const css = readFileSync(path.resolve(__dirname, "../../../app/styles/accents.cs
 // paints. They must name the same accents, and every accent must define every
 // brand token in both modes — a missing one would silently inherit Blue.
 describe("accent registry and stylesheet", () => {
-  it("has blue as the default, listed first", () => {
-    expect(DEFAULT_ACCENT).toBe("blue")
+  it("lists blue first; the default is the default style's own accent", () => {
+    expect(DEFAULT_ACCENT).toBe(DEFAULT_STYLE.accent)
+    expect(DEFAULT_ACCENT).toBe("azurite")
+    expect(isAccentChoice(DEFAULT_ACCENT)).toBe(true)
     expect(ACCENTS[0].id).toBe("blue")
   })
 
@@ -94,7 +97,15 @@ describe("applying an accent", () => {
     document.documentElement.removeAttribute("data-accent")
     localStorage.setItem(ACCENT_STORAGE_KEY, "url(javascript:alert(1))")
     new Function(ACCENT_BOOT_SCRIPT)()
-    expect(document.documentElement.hasAttribute("data-accent")).toBe(false)
+    expect(document.documentElement.dataset.accent).toBe(DEFAULT_ACCENT)
+  })
+
+  it("boot script paints the default style's accent when nothing is stored, and keeps a stored Blue", () => {
+    new Function(ACCENT_BOOT_SCRIPT)()
+    expect(document.documentElement.dataset.accent).toBe("azurite")
+    localStorage.setItem(ACCENT_STORAGE_KEY, "blue")
+    new Function(ACCENT_BOOT_SCRIPT)()
+    expect(document.documentElement.dataset.accent).toBe("blue")
   })
 
   it("boot script cannot close its own <script> tag", () => {

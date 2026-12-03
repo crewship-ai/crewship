@@ -18,6 +18,8 @@
  * failed and needs-attention, and a brand in the same hue would blur that.
  */
 
+import { DEFAULT_STYLE } from "@/lib/theme/appearance-style"
+
 export const ACCENTS = [
   { id: "blue", label: "Blue", swatch: "#1E7BFE" },
   { id: "sky", label: "Sky", swatch: "#38BDF8" },
@@ -84,7 +86,12 @@ export const STYLE_ACCENTS = [
 
 export type StyleAccentId = (typeof STYLE_ACCENTS)[number]["id"]
 
-export const DEFAULT_ACCENT: AccentId = "blue"
+/**
+ * The accent for a browser with none stored: the default style's own accent,
+ * so nothing stored looks exactly like picking the default style. Written
+ * accents are never rewritten (applyAccent stores even Blue explicitly).
+ */
+export const DEFAULT_ACCENT = DEFAULT_STYLE.accent as AccentId | StyleAccentId
 
 /** localStorage key; per browser, like the light/dark choice. */
 export const ACCENT_STORAGE_KEY = "crewship-accent"
@@ -160,13 +167,15 @@ export const WORKSPACE_ACCENT_CSS_PATTERN = /^:root\[data-accent="workspace"\]\{
  * Inline in <head> (app/layout.tsx) so the stored accent is on <html> before
  * first paint — otherwise every load flashes Blue. Only a registered id is
  * ever written to the attribute; "workspace" also re-injects its cached,
- * pattern-checked stylesheet.
+ * pattern-checked stylesheet. Nothing valid stored paints DEFAULT_ACCENT.
  */
 export const ACCENT_BOOT_SCRIPT = `(function(){try{var s=localStorage,a=s.getItem(${scriptJSON(
   ACCENT_STORAGE_KEY,
 )});if(a===${scriptJSON(WORKSPACE_ACCENT)}){var c=s.getItem(${scriptJSON(WORKSPACE_ACCENT_CSS_KEY)});if(c&&${WORKSPACE_ACCENT_CSS_PATTERN.toString()}.test(c)){var e=document.createElement("style");e.id=${scriptJSON(
   WORKSPACE_ACCENT_STYLE_ID,
-)};e.textContent=c;document.head.appendChild(e)}document.documentElement.setAttribute("data-accent",a)}else if(${scriptJSON([...IDS, ...STYLE_IDS])}.indexOf(a)>-1)document.documentElement.setAttribute("data-accent",a)}catch(e){}})()`
+)};e.textContent=c;document.head.appendChild(e)}document.documentElement.setAttribute("data-accent",a)}else if(${scriptJSON([...IDS, ...STYLE_IDS])}.indexOf(a)>-1)document.documentElement.setAttribute("data-accent",a);else document.documentElement.setAttribute("data-accent",${scriptJSON(
+  DEFAULT_ACCENT,
+)})}catch(e){}})()`
 
 /** JSON that stays inert inside an inline <script>: no "</script>", no line
  *  separators that end a JS string. */

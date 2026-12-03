@@ -18,7 +18,7 @@ describe("parseWorkspaceAppearanceDefault", () => {
 
 describe("inheritedLook", () => {
   it("falls back to the built-in look", () => {
-    expect(inheritedLook({})).toEqual({ theme: "system", accent: "blue", style: null })
+    expect(inheritedLook({})).toEqual({ theme: "system", accent: "azurite", style: null })
   })
   it("takes the default's values, knobs on the default style (Quartz) when no style", () => {
     expect(inheritedLook({ knobs: { radius: "round" }, accent: "teal", theme: "dark" })).toEqual({

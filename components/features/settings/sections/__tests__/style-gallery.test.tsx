@@ -117,7 +117,7 @@ describe("the gallery (STY-01)", () => {
     expect(screen.getByRole("radio", { name: "Harbor" }).getAttribute("aria-checked")).toBe("false")
     expect(screen.getAllByTestId("style-preview")).toHaveLength(1)
     expect(preview().getAttribute("data-style")).toBe("quartz")
-    expect(screen.getByTestId("look-summary")).toHaveTextContent(/^Quartz · Blue · /)
+    expect(screen.getByTestId("look-summary")).toHaveTextContent(/^Quartz · Azurite · /)
   })
 
   it("the preview shows the stored style; a dark-only style previews dark, others follow the page", () => {
