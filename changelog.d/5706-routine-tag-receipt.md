@@ -1,0 +1,1 @@
+- **Tagging a routine says whether the tag was new.** `PUT /api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags` now returns `created` beside the final `tags`: `true` when the request added at least one tag, `false` when every tag was already on the routine. The demo dataset uses it to count the routines it filed, even for a routine outside the first page of the list.
