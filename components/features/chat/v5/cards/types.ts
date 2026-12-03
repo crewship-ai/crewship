@@ -33,6 +33,12 @@ export interface V5CardContext {
   /** `useDocumentChatResults(...).data?.results` — server-verified saved documents. */
   documents?: readonly DocumentChatResult[]
 
+  /**
+   * What holds every run in this chat (the run preflight): a pending approval
+   * cannot start a run until this is fixed, so it is not offered yet.
+   */
+  runBlocked?: "missing_credential" | "budget_reached" | null
+
   /** True while the assistant turn being rendered is streaming. */
   turnStreaming?: boolean
 

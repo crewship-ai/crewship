@@ -99,6 +99,18 @@ describe("ChatPanel design", () => {
     expect(screen.queryByText(/This agent has no model credential/)).toBeNull()
   })
 
+  it("design=v5: a run held by a missing credential is said once, never as Working", async () => {
+    state.payer = "missing"
+    chat.isStreaming = true
+    chat.turns = [{ id: "u1", role: "user", parts: [{ id: "p", type: "text", content: "co to je", timestamp: new Date() }], timestamp: new Date(), isStreaming: false }]
+    setup("v5")
+    expect(await screen.findByText("Native can’t run yet")).toBeInTheDocument()
+    expect(screen.getByTestId("v5-header-status")).toHaveTextContent("Can’t run")
+    expect(screen.queryByText("Working on it…")).toBeNull()
+    // The composer keeps the server's run state (Stop, queueing).
+    expect(screen.getByTestId("composer-streaming")).toHaveTextContent("true")
+  })
+
   it("without design PANEL's region never mounts", async () => {
     setup()
     await screen.findByText(/wait for approval before they start/)

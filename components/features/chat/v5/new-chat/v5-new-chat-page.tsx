@@ -336,7 +336,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
           onPaste={recipient === "agent" ? (e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files) } } : undefined}
           className="min-h-[72px] w-full resize-none bg-transparent py-1 pl-2 pr-11 text-body text-foreground placeholder:text-muted-foreground focus:outline-none" />
         <button type="submit" disabled={!ready || sending} aria-busy={sending} aria-label={sending ? "Sending…" : sendLabel} title={sendLabel}
-          className="kit-tap absolute right-2 top-2 inline-flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-transparent disabled:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
+          className="kit-tap absolute right-2 top-2 inline-flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-transparent disabled:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-[44px] coarse:size-[44px]">
           {sending ? <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" /> : <ArrowRight aria-hidden className="size-4" />}
         </button>
         {files.length > 0 && <ul className="flex flex-wrap gap-1.5 px-1" aria-label="Attached files">
