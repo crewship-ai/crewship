@@ -6,6 +6,9 @@ vi.mock("@/components/layout/sub-bar", () => ({
   SubBarBack: ({ label, onClick }: { label: string; onClick: () => void }) => <button type="button" aria-label={label} onClick={onClick} />,
 }))
 
+// The SecondaryPanel remembers its fold per user; the layout passes it explicitly here.
+vi.mock("@/hooks/use-user-preference", () => ({ useUserPreference: (_k: string, d: unknown) => [d, () => {}] }))
+
 import { ChatV5Layout } from "../chat-v5-layout"
 import { V5Composer } from "../composer/v5-composer"
 
@@ -22,12 +25,18 @@ describe("ChatV5Layout", () => {
     expect(onNewChat).toHaveBeenCalledTimes(3)
   })
 
-  it("shows the list beside the thread on desktop; folded, the list draws its own rail", () => {
-    const { rerender } = render(<ChatV5Layout {...base} compact={false} />)
-    expect(screen.getByText("List")).toBeInTheDocument()
+  it("on desktop the list is the section's SecondaryPanel (full height, like Issues); folded, the panel draws its rail", () => {
+    const onCollapsedChange = vi.fn()
+    const { rerender } = render(<ChatV5Layout {...base} compact={false} onCollapsedChange={onCollapsedChange} />)
+    const panel = screen.getByText("List").closest("aside")!
+    expect(panel).toHaveAttribute("data-slot", "secondary-panel")
+    expect(panel).toHaveAttribute("data-panel-id", "chat")
+    expect(panel).toHaveAttribute("data-collapsed", "false")
     expect(screen.getByText("Thread")).toBeInTheDocument()
-    rerender(<ChatV5Layout {...base} compact={false} collapsed />)
-    expect(screen.getByText("List").closest("aside")).toHaveAttribute("data-collapsed", "true")
+    rerender(<ChatV5Layout {...base} compact={false} collapsed onCollapsedChange={onCollapsedChange} />)
+    expect(document.querySelector('[data-panel-id="chat"]')).toHaveAttribute("data-collapsed", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Show Conversations" }))
+    expect(onCollapsedChange).toHaveBeenCalledWith(false)
   })
 
   it("on a phone the list and the thread are two steps with a back control", () => {

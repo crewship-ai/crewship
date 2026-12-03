@@ -1041,8 +1041,9 @@ function ChatClientBody() {
         // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
         threadStates={v5ThreadStates}
         sessionRunning={v5Running}
-        collapsed={!isMobile && leftCollapsed}
-        onToggleCollapse={() => setLeftCollapsed((c) => !c)}
+        // Desktop: the SecondaryPanel around the list folds it and draws the collapse control.
+        collapsed={false}
+        onToggleCollapse={isMobile ? () => setLeftCollapsed((c) => !c) : undefined}
         layout={isPhone ? "phone" : "desktop"}
       />
     )
@@ -1092,6 +1093,7 @@ function ChatClientBody() {
         step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
         onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
         collapsed={leftCollapsed}
+        onCollapsedChange={setLeftCollapsed}
         threadTitle={newChatPage ? "New chat" : agent?.name}
         phone={isPhone}
       />
