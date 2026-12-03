@@ -45,7 +45,7 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	req.SetPathValue("skillId", skillID)
 	config := &InternalHandler{db: r.db}
 	first, err := config.resolveInstalledSkills(req, agent.ID)
-	if err != nil || len(first) != 1 || !strings.Contains(first[0].Content, `version: "1.3.0"`) ||
+	if err != nil || len(first) != 1 || !strings.Contains(first[0].Content, `version: "1.4.0"`) ||
 		!strings.Contains(first[0].Content, "read_range") || !strings.Contains(first[0].Content, "formulas: true") ||
 		!strings.Contains(first[0].Content, "formula_not_allowed") {
 		t.Fatalf("first-run skills: %v (%v)", first, err)
