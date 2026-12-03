@@ -566,6 +566,34 @@ test.describe("Chat v5 browser contract", () => {
     })
   }
 
+  test("focus is visible: the session search, the thread scroller and the panel handle draw a ring", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    // A ring is a box-shadow in --ring; none of the three has one at rest.
+    const shadow = (el: Locator) => el.evaluate((node) => getComputedStyle(node).boxShadow)
+
+    const search = page.getByRole("navigation", { name: "Conversations" }).getByRole("textbox").first()
+    const field = search.locator("xpath=..")
+    expect(await shadow(field)).toBe("none")
+    await search.focus()
+    await expect.poll(() => shadow(field)).not.toBe("none")
+
+    const panel = page.getByTestId("v5-right-panel")
+    if (!(await panel.isVisible())) await page.getByRole("button", { name: "Show side panel" }).click()
+    const handle = page.getByRole("separator", { name: "Resize side panel" })
+    // Keyboard modality first, so :focus-visible applies as it does for a Tab.
+    await page.keyboard.press("Shift")
+    await handle.focus()
+    await expect.poll(() => shadow(handle)).not.toBe("none")
+
+    const scroller = thread(page).locator("> div").first()
+    await scroller.evaluate((node) => { (node as HTMLElement).tabIndex = 0 })
+    await page.keyboard.press("Shift")
+    await scroller.focus()
+    await expect.poll(() => shadow(scroller)).not.toBe("none")
+  })
+
   test("flag off: the classic chat renders", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await chat.install(page)
