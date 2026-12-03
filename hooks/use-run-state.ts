@@ -12,7 +12,7 @@ export type RunStateView =
   | { kind: "none" }
   | { kind: "working"; label: string }
   | { kind: "stopped"; label: string }
-  | { kind: "interrupted"; label: string; savedNote?: string; canContinue: boolean }
+  | { kind: "interrupted"; label: string; savedNote?: string; canContinue: boolean; cause?: string; at?: string }
 
 export interface RunStateViewInput {
   runState: ChatRunState | null
@@ -36,6 +36,8 @@ export function runStateView({ runState, isStreaming = false, agentName, canSend
         // Only a server-confirmed saved partial may claim it is saved.
         savedNote: runState.partialSaved ? "Everything above is saved." : undefined,
         canContinue: canSend,
+        ...(runState.interruptCause ? { cause: runState.interruptCause } : {}),
+        ...(runState.interruptedAt ? { at: runState.interruptedAt } : {}),
       }
     default:
       return { kind: "none" }

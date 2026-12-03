@@ -43,13 +43,13 @@ export function V5MissingCredential({ agentName, crewName, messageKept = false, 
     <V5StateBlock
       icon={KeyRound}
       testId="v5-missing-credential"
-      title={`${agentName} can’t run yet · ${crew} has no model credential.`}
+      title={`${agentName} can’t run yet`}
       actions={canManage
         ? <Button size="sm" asChild className="coarse:min-h-[44px]"><Link href={credentialsHref}>Add credential</Link></Button>
         : <AskAdmin onAskAdmin={onAskAdmin} />}
     >
-      {kept}
-      {!canManage && !onAskAdmin && <span className="block">Ask a workspace admin to add one.</span>}
+      <span className="block">{crew} has no model credential. {canManage ? "Add one, or ask an admin." : onAskAdmin ? "Ask an admin to add one." : "Ask a workspace admin to add one."}</span>
+      {kept && <span className="block">{kept}</span>}
     </V5StateBlock>
   )
 }

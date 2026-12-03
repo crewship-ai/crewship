@@ -23,6 +23,10 @@ export interface ChatRunState {
   revision?: number
   lastMessageId?: string
   partialSaved: boolean
+  /** Why an interrupted run ended (server_restart, runtime_lost, timeout, container_stopped …), when the server says. */
+  interruptCause?: string
+  /** When the run was cut off, when the server says (ISO 8601). */
+  interruptedAt?: string
 }
 
 /** Stable code of a history read that failed on the server (never an empty chat). */
@@ -45,6 +49,8 @@ export function parseChatRunState(raw: unknown): ChatRunState | null {
     revision: finiteRevision(value.revision),
     lastMessageId: typeof value.last_message_id === "string" && value.last_message_id ? value.last_message_id : undefined,
     partialSaved: value.partial_saved === true,
+    ...(typeof value.interrupt_cause === "string" && value.interrupt_cause ? { interruptCause: value.interrupt_cause } : {}),
+    ...(typeof value.interrupted_at === "string" && !Number.isNaN(Date.parse(value.interrupted_at)) ? { interruptedAt: value.interrupted_at } : {}),
   }
 }
 

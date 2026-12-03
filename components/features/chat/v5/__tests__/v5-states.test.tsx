@@ -34,7 +34,9 @@ describe("v5 run states", () => {
 
   it("missing credential: neutral kept sentence by default, the 'answered' one only behind the prop; actions by role", () => {
     const { rerender } = render(<V5MissingCredential agentName="Ledger" crewName="Finance" messageKept canManage />)
-    expect(screen.getByText("Ledger can’t run yet · Finance has no model credential.")).toBeInTheDocument()
+    // Title and body on separate lines (reference 07).
+    expect(screen.getByText("Ledger can’t run yet")).toBeInTheDocument()
+    expect(screen.getByText("Finance has no model credential. Add one, or ask an admin.")).toBeInTheDocument()
     expect(screen.getByText(CREDENTIAL_KEPT_SEND_AGAIN)).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Add credential" })).toBeInTheDocument()
     rerender(<V5MissingCredential agentName="Ledger" crewName="Finance" messageKept willAnswerAfter canManage={false} onAskAdmin={() => {}} />)

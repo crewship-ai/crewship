@@ -14,22 +14,54 @@ export function V5StoppedLabel() {
   )
 }
 
+/** "10:14" today, "2 Dec, 10:14" on another day; null for no or a bad time. */
+export function interruptedClock(at: string | undefined, now: Date = new Date()): string | null {
+  if (!at) return null
+  const when = new Date(at)
+  if (Number.isNaN(when.getTime())) return null
+  const time = when.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+  if (when.toDateString() === now.toDateString()) return time
+  return `${when.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${time}`
+}
+
 /**
- * A reply cut off by a restart or an outage (V11). "Everything above is
- * saved." is a claim about the server, so it appears only when the server
- * confirmed the partial reply was saved (O5) — never by default.
+ * What happened to an interrupted reply (V11, reference 04), from the server's
+ * cause and time when it reports them; null when it reports neither, and the
+ * block keeps its one generic sentence.
  */
-export function V5InterruptedBlock({ agentName, partialSaved = false, onContinue }: { agentName?: string; partialSaved?: boolean; onContinue?: () => void }) {
+export function interruptedCauseText({ cause, at, agentName, now }: { cause?: string; at?: string; agentName?: string; now?: Date }): string | null {
+  const name = agentName?.trim()
+  const who = name || "the agent"
+  const clock = interruptedClock(at, now)
+  const when = clock ? ` at ${clock}` : ""
+  switch (cause) {
+    case "server_restart": return `Crewship restarted${when} before ${who} finished.`
+    case "runtime_lost": return `The connection to ${name ? `${name}'s` : "the agent's"} runtime was lost${when}.`
+    case "container_stopped": return `${name ? `${name}'s` : "The agent's"} workspace stopped${when}.`
+    case "timeout": return `The run reached its time limit${when}.`
+    default: return clock ? `The run stopped${when} before ${who} finished.` : null
+  }
+}
+
+/**
+ * A reply cut off by a restart or an outage (V11). It says what happened and
+ * when, when the server reports it. "Everything above is saved." is a claim
+ * about the server, so it appears only when the server confirmed the partial
+ * reply was saved (O5) — never by default.
+ */
+export function V5InterruptedBlock({ agentName, partialSaved = false, onContinue, cause, at }: { agentName?: string; partialSaved?: boolean; onContinue?: () => void; cause?: string; at?: string }) {
   const who = agentName?.trim() || "the agent"
+  const what = interruptedCauseText({ cause, at, agentName })
+  const body = [what, partialSaved ? "Everything above is saved." : null].filter(Boolean).join(" ")
   return (
     <V5StateBlock
       icon={AlertTriangle}
       tone="warn"
       testId="v5-interrupted"
-      title={`This reply was interrupted before ${who} finished.`}
+      title={what ? "This reply was interrupted." : `This reply was interrupted before ${who} finished.`}
       actions={onContinue ? <Button size="sm" className="coarse:min-h-[44px]" onClick={onContinue}>Continue</Button> : undefined}
     >
-      {partialSaved ? "Everything above is saved." : null}
+      {body || null}
     </V5StateBlock>
   )
 }
