@@ -224,7 +224,7 @@ function AssistantTurn(props: V5TurnProps) {
     node.kind === "part" ? [{ call: node.part }] : node.kind === "activity" ? node.tools : []), streaming) : undefined
   const cardFor = (part: TurnPart, result?: TurnPart) => {
     if (!cardCtx || isArtifactCardTool(part)) return undefined
-    const card = renderV5Card(part, cardCtx, { result, latestPlanId, runId: turn.runId, folded })
+    const card = renderV5Card(part, cardCtx, { result, latestPlanId, runId: turn.runId, folded, turnParts: parts })
     if (card !== undefined) { taken.add(part); if (result) taken.add(result) }
     return card
   }

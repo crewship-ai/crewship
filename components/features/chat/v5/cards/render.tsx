@@ -28,6 +28,8 @@ export interface RenderV5CardOptions {
   runId?: string
   /** Failed proposal attempts the agent retried (foldedProposalAttempts): they stay activity rows. */
   folded?: ReadonlySet<string>
+  /** The turn's parts, to fold a task-list plan (TaskCreate/TaskUpdate) from its calls. */
+  turnParts?: readonly TurnPart[]
 }
 
 /**
@@ -45,7 +47,7 @@ export function renderV5Card(part: TurnPart, ctx: V5CardContext, opts: RenderV5C
     if (opts.latestPlanId && opts.latestPlanId !== part.id) return null
     const runId = opts.runId ?? part.run_id
     const waitingForYou = !!runId && ctx.decisions.some(ref => ref.anchor.run_id === runId && ref.decision.status === "pending")
-    const plan = planFromPart(part, { waitingForYou, streaming: ctx.turnStreaming })
+    const plan = planFromPart(part, { waitingForYou, streaming: ctx.turnStreaming, turnParts: opts.turnParts })
     return plan ? <V5PlanCard key={part.id} plan={plan} /> : undefined
   }
   if (part.type !== "tool_call" && part.type !== "activity") return undefined

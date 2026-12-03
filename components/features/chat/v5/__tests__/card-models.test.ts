@@ -38,6 +38,44 @@ describe("plan model", () => {
   it("keeps only the newest plan of a turn live", () => {
     expect(latestPlanPartId([todo(["pending"]), { ...todo(["completed"]), id: "newer" }, part({ id: "x", content: "Read" })])).toBe("newer")
   })
+
+  // Newer agent CLIs plan with TaskCreate/TaskUpdate instead of TodoWrite.
+  describe("task-list plan", () => {
+    const call = (id: string, name: string, input: Record<string, unknown>) => part({ id, content: name, metadata: { tool_name: name, tool_id: id, input } })
+    const result = (id: string, content: string) => part({ id: `${id}-r`, type: "tool_result", content, metadata: { tool_use_id: id } } as Partial<TurnPart>)
+    const turn = [
+      call("c1", "TaskCreate", { subject: "Read the order", activeForm: "Reading the order" }), result("c1", "Task #7 created successfully: Read the order"),
+      call("c2", "TaskCreate", { subject: "Confirm the review" }), result("c2", "Task #8 created successfully: Confirm the review"),
+      call("c3", "TaskCreate", { subject: "Drop me" }), result("c3", "Task #9 created successfully: Drop me"),
+      call("u1", "TaskUpdate", { taskId: "7", status: "completed" }), result("u1", "Updated task #7 status"),
+      call("u2", "TaskUpdate", { taskId: "8", status: "in_progress" }),
+      call("u3", "TaskUpdate", { taskId: "9", status: "deleted" }),
+      part({ id: "l1", content: "TaskList", metadata: { tool_name: "TaskList", input: {} } }),
+    ]
+
+    it("folds the calls into one plan at the newest task call", () => {
+      expect(latestPlanPartId(turn)).toBe("u3")
+      const plan = planFromPart(turn.find(p => p.id === "u3")!, { turnParts: turn })!
+      expect(plan.steps).toEqual([{ text: "Read the order", state: "done" }, { text: "Confirm the review", state: "current" }])
+      expect([plan.done, plan.total]).toEqual([1, 2])
+    })
+
+    it("shows the plan as it stood at an earlier call", () => {
+      const plan = planFromPart(turn.find(p => p.id === "u1")!, { turnParts: turn })!
+      expect(plan.steps.map(s => s.state)).toEqual(["done", "pending", "pending"])
+    })
+
+    it("numbers tasks by creation order when no result names them (reload of a cut-off turn)", () => {
+      const bare = [call("a", "TaskCreate", { subject: "One" }), call("b", "TaskCreate", { subject: "Two" }), call("c", "TaskUpdate", { taskId: "2", status: "completed" })]
+      expect(planFromPart(bare[2], { turnParts: bare })!.steps.map(s => s.state)).toEqual(["pending", "done"])
+    })
+
+    it("reads typed activity calls and their output", () => {
+      const created = part({ id: "t1", type: "activity", activity: { kind: "tool", name: "TaskCreate", state: "succeeded", parameters: { subject: "Ship it" }, output: "Task #3 created successfully: Ship it" } } as Partial<TurnPart>)
+      const updated = part({ id: "t2", type: "activity", activity: { kind: "tool", name: "TaskUpdate", state: "succeeded", parameters: { taskId: "3", status: "in_progress" } } } as Partial<TurnPart>)
+      expect(planFromPart(updated, { turnParts: [created, updated] })!.steps).toEqual([{ text: "Ship it", state: "current" }])
+    })
+  })
 })
 
 describe("decision models", () => {

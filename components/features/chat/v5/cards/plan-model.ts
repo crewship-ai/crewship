@@ -1,4 +1,5 @@
 import type { TurnPart } from "@/hooks/use-chat"
+import { toolIdOf } from "@/lib/chat-activity"
 import { isTool, toolInputOf, toolNameOf } from "./tool-part"
 
 /** One step of the agent's plan as the card shows it. */
@@ -14,11 +15,70 @@ function clip(text: string): string {
   return trimmed.length > MAX_TEXT ? `${trimmed.slice(0, MAX_TEXT - 1)}…` : trimmed
 }
 
-/** Is this part a plan update the card renders (Claude Code `TodoWrite`, or a
- *  Codex `todo_list` item surfaced as a system/status part)? */
+const isCall = (part: TurnPart) => part.type === "tool_call" || part.type === "activity"
+
+/** A task-list call of newer agent CLIs, which plan with TaskCreate/TaskUpdate
+ *  instead of one TodoWrite snapshot. The plan is folded from every such call. */
+function isTaskPlanCall(part: TurnPart): boolean {
+  if (!isCall(part)) return false
+  const name = toolNameOf(part)
+  return isTool(name, "TaskCreate") || isTool(name, "TaskUpdate")
+}
+
+/** Is this part a plan update the card renders (a `TodoWrite` snapshot, a
+ *  `TaskCreate`/`TaskUpdate` call, or a Codex `todo_list` item surfaced as a
+ *  system/status part)? */
 export function isPlanPart(part: TurnPart): boolean {
   if (part.metadata?.subtype === "todo_list") return true
-  return (part.type === "tool_call" || part.type === "activity") && isTool(toolNameOf(part), "TodoWrite")
+  return isCall(part) && (isTool(toolNameOf(part), "TodoWrite") || isTaskPlanCall(part))
+}
+
+const CREATED = /Task #(\S+) created successfully/
+
+/** What a call's result said: a separate tool_result part or the activity's output. */
+function resultText(call: TurnPart, parts: readonly TurnPart[]): string {
+  if (call.activity?.output) return call.activity.output
+  const id = toolIdOf(call)
+  if (!id) return ""
+  const result = parts.find(p => p.type === "tool_result" && toolIdOf(p) === id)
+  return result?.content ?? ""
+}
+
+/**
+ * The task list as it stands after `upTo`, folded the way the agent CLI folds
+ * it: a TaskCreate adds a pending task (its id is in the create result, else
+ * the order of creation), a TaskUpdate changes a task's status or subject, and
+ * status "deleted" removes it. Updates to a task this turn never created keep
+ * only what they name.
+ */
+function taskPlanSteps(parts: readonly TurnPart[], upTo: TurnPart): PlanStep[] {
+  const tasks = new Map<string, { text: string; status: string }>()
+  let created = 0
+  const end = parts.indexOf(upTo)
+  const calls = end >= 0 ? parts.slice(0, end + 1) : [...parts, upTo]
+  for (const part of calls) {
+    if (!isTaskPlanCall(part)) continue
+    const input = toolInputOf(part)
+    if (isTool(toolNameOf(part), "TaskCreate")) {
+      created++
+      const subject = typeof input.subject === "string" ? clip(input.subject) : ""
+      if (!subject) continue
+      const id = CREATED.exec(resultText(part, parts))?.[1] ?? String(created)
+      tasks.set(id, { text: subject, status: "pending" })
+      continue
+    }
+    const id = typeof input.taskId === "string" ? input.taskId : typeof input.taskId === "number" ? String(input.taskId) : ""
+    if (!id) continue
+    if (input.status === "deleted") { tasks.delete(id); continue }
+    const known = tasks.get(id)
+    const subject = typeof input.subject === "string" ? clip(input.subject) : ""
+    const text = subject || known?.text
+    if (!text) continue
+    tasks.set(id, { text, status: typeof input.status === "string" ? input.status : known?.status ?? "pending" })
+  }
+  return [...tasks.values()].slice(0, MAX_STEPS).map(({ text, status }) => ({
+    text, state: status === "completed" ? "done" : status === "in_progress" ? "current" : "pending",
+  }))
 }
 
 /**
@@ -29,9 +89,11 @@ export function isPlanPart(part: TurnPart): boolean {
  * done/not-done only, so its current step is the first unfinished one while the
  * turn is still running and none once it has stopped.
  */
-export function planFromPart(part: TurnPart, opts: { waitingForYou?: boolean; streaming?: boolean } = {}): Plan | null {
+export function planFromPart(part: TurnPart, opts: { waitingForYou?: boolean; streaming?: boolean; turnParts?: readonly TurnPart[] } = {}): Plan | null {
   let steps: PlanStep[] = []
-  if (part.metadata?.subtype === "todo_list") {
+  if (isTaskPlanCall(part)) {
+    steps = taskPlanSteps(opts.turnParts ?? [part], part)
+  } else if (part.metadata?.subtype === "todo_list") {
     const items = Array.isArray(part.metadata.items) ? part.metadata.items : []
     let current = false
     for (const item of items.slice(0, MAX_STEPS)) {
