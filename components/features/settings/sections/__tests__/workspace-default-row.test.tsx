@@ -55,7 +55,7 @@ describe("WorkspaceDefaultRow", () => {
     const [url, init] = apiFetch.mock.calls[0]
     expect(url).toContain("/api/v1/workspaces/w1")
     expect(init.method).toBe("PATCH")
-    expect(JSON.parse(init.body)).toEqual({ appearance_default: { style: "harbor", knobs: {}, accent: "blue", theme: "dark" } })
+    expect(JSON.parse(init.body)).toEqual({ appearance_default: { style: "quartz", knobs: {}, accent: "azurite", theme: "dark" } })
     await waitFor(() => expect(ws.refresh).toHaveBeenCalled())
   })
 
@@ -85,7 +85,7 @@ describe("WorkspaceDefaultRow", () => {
   it("keeps Clear off while the workspace has no default, and says so", () => {
     render(<WorkspaceDefaultRow />)
     expect((screen.getByRole("button", { name: "Clear" }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByText(/None set, so they get Harbor/)).toBeTruthy()
+    expect(screen.getByText(/None set, so they get Quartz/)).toBeTruthy()
   })
 
   it.each(["OWNER", "ADMIN"])("%s sees both buttons", (role) => {

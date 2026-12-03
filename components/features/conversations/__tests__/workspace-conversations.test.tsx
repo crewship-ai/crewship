@@ -125,6 +125,20 @@ describe("workspace conversations transport", () => {
     const [, options] = fetcher.mock.calls.find(([url, options]) => url.includes("/messages") && options?.method === "POST")!
     expect(JSON.parse(options.body)).toMatchObject({ content: "Review this", mentioned_agent_ids: ["agent-1"] })
   })
+  it("a private channel is members-only: no agent surfaces, and it says agents can't join (N4)", async () => {
+    const normal = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url.includes("/conversations/room?")) return Response.json({ ...room, kind: "channel", visibility: "private", access_scope: "participants" })
+      if (url.includes("/conversations?")) return Response.json({ conversations: [{ ...room, kind: "channel", visibility: "private", access_scope: "participants" }], next_offset: null })
+      return normal(url, options)
+    })
+    setup()
+    const box = await screen.findByRole("textbox", { name: "Message Engineering" })
+    expect(box.getAttribute("placeholder")).not.toContain("ask an agent")
+    expect(screen.getByText(/Private channel · Only channel members can access this channel/)).toBeInTheDocument()
+    expect(fetcher.mock.calls.some(([url]) => url.includes("/agent-jobs") || url.includes("/room/agents?"))).toBe(false)
+  })
+
   it("does not request agent execution surfaces for a private group", async () => {
     setup()
     await screen.findByRole("textbox", { name: "Message Engineering" })

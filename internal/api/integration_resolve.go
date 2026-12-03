@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -86,16 +88,27 @@ func (h *IntegrationHandler) ResolveAgentIntegrations(w http.ResponseWriter, r *
 		return
 	}
 
+	result, err := h.resolveIntegrations(r.Context(), workspaceID, crewID, agentID)
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve agent integrations", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// resolveIntegrations is the effective MCP server set for one agent:
+// workspace servers, overridden by crew servers of the same name, with the
+// agent's bindings applied. The agent's own row was checked by the caller.
+func (h *IntegrationHandler) resolveIntegrations(ctx context.Context, workspaceID string, crewID sql.NullString, agentID string) ([]ResolvedIntegration, error) {
 	// Step 1: Workspace MCP servers
 	wsServers := make(map[string]*ResolvedIntegration)
-	wsRows, err := h.db.QueryContext(r.Context(), `
+	wsRows, err := h.db.QueryContext(ctx, `
 		SELECT id, name, display_name, transport, endpoint, command,
 			args_json, env_json, config_json, icon, enabled, default_access
 		FROM workspace_mcp_servers
 		WHERE workspace_id = ? AND enabled = 1 AND deleted_at IS NULL`, workspaceID)
 	if err != nil {
-		replyInternalError(w, h.logger, "query workspace MCP servers", err)
-		return
+		return nil, fmt.Errorf("query workspace MCP servers: %w", err)
 	}
 	for wsRows.Next() {
 		var s ResolvedIntegration
@@ -122,15 +135,14 @@ func (h *IntegrationHandler) ResolveAgentIntegrations(w http.ResponseWriter, r *
 	}
 
 	if crewID.Valid {
-		crewRows, err := h.db.QueryContext(r.Context(), `
+		crewRows, err := h.db.QueryContext(ctx, `
 			SELECT id, workspace_mcp_server_id, name, display_name, transport,
 				endpoint, command, args_json, env_json, config_json, icon, enabled,
 				default_access
 			FROM crew_mcp_servers
 			WHERE crew_id = ? AND enabled = 1 AND deleted_at IS NULL`, crewID.String)
 		if err != nil {
-			replyInternalError(w, h.logger, "query crew MCP servers", err)
-			return
+			return nil, fmt.Errorf("query crew MCP servers: %w", err)
 		}
 		for crewRows.Next() {
 			var s ResolvedIntegration
@@ -160,15 +172,14 @@ func (h *IntegrationHandler) ResolveAgentIntegrations(w http.ResponseWriter, r *
 		configJSON   *string
 	}
 	bindings := make(map[string]*bindingInfo)
-	bindingRows, err := h.db.QueryContext(r.Context(), `
+	bindingRows, err := h.db.QueryContext(ctx, `
 		SELECT b.mcp_server_id, b.mcp_server_scope, b.credential_id, b.enabled, b.config_override_json,
 			c.name AS cred_name
 		FROM agent_mcp_bindings b
 		LEFT JOIN credentials c ON b.credential_id = c.id
 		WHERE b.agent_id = ?`, agentID)
 	if err != nil {
-		replyInternalError(w, h.logger, "query agent MCP bindings", err)
-		return
+		return nil, fmt.Errorf("query agent MCP bindings: %w", err)
 	}
 	for bindingRows.Next() {
 		var serverID, scope string
@@ -226,5 +237,5 @@ func (h *IntegrationHandler) ResolveAgentIntegrations(w http.ResponseWriter, r *
 	if result == nil {
 		result = []ResolvedIntegration{}
 	}
-	writeJSON(w, http.StatusOK, result)
+	return result, nil
 }

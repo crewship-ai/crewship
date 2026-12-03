@@ -220,12 +220,17 @@ func TestChannelJobAdmissionRetainsHumanMutationFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var missing bool
-	var requester string
-	if err = h.db.QueryRow(`SELECT COALESCE(json_extract(payload,'$.requester_authority_missing'),0)<>0,COALESCE(json_extract(payload,'$.created_by_user_id'),'') FROM journal_entries WHERE entry_type='run.started' AND json_extract(payload,'$.assignment_id')=?`, assignment).Scan(&missing, &requester); err != nil {
+	var requester, runOrigin, assignmentOrigin string
+	if err = h.db.QueryRow(`SELECT COALESCE(json_extract(payload,'$.requester_authority_missing'),0)<>0,COALESCE(json_extract(payload,'$.created_by_user_id'),''),COALESCE(json_extract(payload,'$.chat_origin_id'),'') FROM journal_entries WHERE entry_type='run.started' AND json_extract(payload,'$.assignment_id')=?`, assignment).Scan(&missing, &requester, &runOrigin); err != nil {
 		t.Fatalf("no durable run.started for owned channel work: %v", err)
 	}
-	if !missing || requester != user {
-		t.Fatalf("real channel requester lost: missing=%v requester=%q want %q", missing, requester, user)
+	if err = h.db.QueryRow(`SELECT COALESCE(chat_origin_id,'') FROM assignments WHERE id=?`, assignment).Scan(&assignmentOrigin); err != nil {
+		t.Fatal(err)
+	}
+	// The run carries the asking person's channel receipt, so its mutations
+	// are fenced by that person's live authority rather than refused outright.
+	if missing || requester != user || runOrigin == "" || runOrigin != assignmentOrigin {
+		t.Fatalf("real channel requester lost: missing=%v requester=%q want %q origin=%q assignment origin=%q", missing, requester, user, runOrigin, assignmentOrigin)
 	}
 }
 

@@ -353,6 +353,9 @@ func (s *Server) Start(ctx context.Context) error {
 	// what it collects and what it deliberately does not.
 	if s.db != nil {
 		goapi.StartAttachmentBlobGC(ctx, s.db, s.logger, s.cfg.Storage.BasePath, 0)
+		// First-send keys of new chats expire after a week; an abandoned,
+		// never-sent chat goes with its key (internal/api/chat_start_retention.go).
+		goapi.StartChatStartRetention(ctx, s.db, s.logger, s.cfg.Storage.BasePath, 0)
 	}
 
 	// Crew Journal background workers. Each is a small goroutine that

@@ -17,11 +17,26 @@ func TestBuiltinToolAllowlist(t *testing.T) {
 	// NOTE: ToolSearch is intentionally NOT forbidden — it's required so the
 	// agent can still discover deferred MCP tools (see required-tools check).
 	forbidden := []string{
-		"Task", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskStop",
-		"TaskOutput", "TodoWrite", "Agent", "Workflow",
+		"Task", "TaskStop",
+		"TaskOutput", "Agent", "Workflow",
 		"CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",
 		"EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "Artifact",
 		"SendMessage", "Skill", "Monitor", "PushNotification",
+	}
+
+	// TodoWrite is backed by Chat v5 (the plan card and the Work tab render
+	// it from the run's tool events): offered where the agent works, not in
+	// read-only MINIMAL.
+	for profile, want := range map[string]bool{"MINIMAL": false, "CODING": true, "FULL": true, "": true} {
+		set := map[string]bool{}
+		for _, name := range builtinToolAllowlist(profile) {
+			set[name] = true
+		}
+		for _, plan := range []string{"TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"} {
+			if set[plan] != want {
+				t.Errorf("profile %q: %s allowed = %v, want %v", profile, plan, set[plan], want)
+			}
+		}
 	}
 
 	for _, profile := range []string{"MINIMAL", "CODING", "FULL", "", "BOGUS"} {
@@ -100,4 +115,22 @@ func toSet(in []string) map[string]bool {
 		m[s] = true
 	}
 	return m
+}
+
+// The task (plan) tools are offered for every model, only where they are allowed.
+func TestPlanToolEnvOnlyForPlanningRuns(t *testing.T) {
+	has := func(req AgentRunRequest) bool {
+		for _, e := range baseAgentEnv(req) {
+			if e == planToolEnv {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", ToolProfile: "CODING"}) || !has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE"}) {
+		t.Fatal("a coding run must offer the plan tools")
+	}
+	if has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", ToolProfile: "MINIMAL"}) || has(AgentRunRequest{CLIAdapter: "OPENCODE"}) || has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", mooringDocumentTools: true}) {
+		t.Fatal("read-only, document and other-adapter runs must not")
+	}
 }

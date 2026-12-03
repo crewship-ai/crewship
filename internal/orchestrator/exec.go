@@ -55,6 +55,9 @@ FILESYSTEM (paths are per-RUN; prefer the environment variables over literal pat
   now; the memory API serialises that, direct shell writes to it are not serialised.
 - Working dir = this run's own directory under /output/{your-slug}/ — visible in Files panel.
   Files you create here are attributed to this run.
+- Chat attachments = /output/{your-slug}/attachments/ — a message that names a file as
+  attachments/<chat>/<id>/<name> means /output/{your-slug}/attachments/<chat>/<id>/<name>;
+  that relative path does not resolve from your working directory.
 - Shared crew space = /crew/shared/ — all crew members can read/write
 - Secrets = $CREWSHIP_SECRETS_DIR (under /secrets/{your-slug}/) — run-scoped credential
   files, one per credential, named by env var

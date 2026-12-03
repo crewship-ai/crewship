@@ -182,6 +182,52 @@ crewship memory hybrid "API key rotation" --limit 5 --scope crew_shared --crew b
 | `--scope` | _(all visible)_ | `own` (agent-only) or `crew_shared` (crew-bound). |
 | `--crew` | | Crew slug or id for `crew_shared` scope. |
 
+### add (server API)
+
+Add one entry to what an agent remembers, the same write as **Add** in the chat
+Memory panel, over `POST /api/v1/agents/{agentId}/memory/entries`. The text
+becomes one bullet at the end of the agent's `AGENT.md`, or of its crew's
+`CREW.md` with `--scope crew`, recorded in `memory versions` with you as the
+author and in the workspace audit log. Requires `MANAGER` or above, or the
+`memory.write` capability.
+
+```bash
+crewship memory add --agent martin "Loan book lives in Finance / Lending"
+crewship memory add --agent martin --scope crew "Report amounts in CZK"
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--agent` | — | Agent slug or id. Required. |
+| `--scope` | `agent` | `agent` (`AGENT.md`) or `crew` (`CREW.md`). |
+| `--operation-id` | generated | Idempotency key. The same id with the same text adds the entry once. |
+
+The text is one line of at most 500 characters. Text that looks like a secret
+is refused with exit code 1.
+
+### delete (server API)
+
+Remove one entry from what an agent remembers, the same write as **Delete** in
+the chat Memory panel, over `DELETE /api/v1/agents/{agentId}/memory/entries`.
+The newest bullet of the agent's `AGENT.md` (or its crew's `CREW.md` with
+`--scope crew`) that matches the text is removed; `memory versions` keeps the
+earlier version and the workspace audit log records the removal. Same
+permission as `add`.
+
+```bash
+crewship memory delete --agent martin "Loan book lives in Finance / Lending"
+crewship memory delete --agent martin --scope crew "Report amounts in CZK"
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--agent` | — | Agent slug or id. Required. |
+| `--scope` | `agent` | `agent` (`AGENT.md`) or `crew` (`CREW.md`). |
+| `--operation-id` | generated | Idempotency key. A retry with the same id removes the entry once. |
+| `--expected-sha256` | — | Refuse the removal when the file no longer has this revision (`documents[].revision` from `memory inventory`). |
+
+No matching entry is exit code 1 with `memory entry not found`.
+
 ### inventory (server API)
 
 List the **current** knowledge documents of one agent or one crew, as the

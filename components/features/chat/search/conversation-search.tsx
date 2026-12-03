@@ -8,6 +8,7 @@ import { useHotkeys } from "react-hotkeys-hook"
 import { Button } from "@/components/ui/button"
 import { spring } from "@/lib/motion"
 import type { ChatTurn } from "@/hooks/use-chat"
+import { revealThreadTurn } from "../v5/thread/v5-thread-window"
 
 interface SearchHit {
   turnId: string
@@ -92,8 +93,14 @@ export function ConversationSearch({ turns, open: openProp, onOpenChange }: Conv
     if (!open || !hits.length) return
     if (cursor < 0 || cursor >= hits.length) return
     const hit = hits[cursor]
-    const node = document.querySelector(`[data-turn-id="${hit.turnId}"]`)
-    node?.scrollIntoView({ behavior: "smooth", block: "center" })
+    const find = () => document.querySelector(`[data-turn-id="${hit.turnId}"]`)
+    const node = find()
+    if (node) { node.scrollIntoView({ behavior: "smooth", block: "center" }); return }
+    // The v5 thread draws a long chat's newest turns only: ask it for this one, then scroll once it is drawn.
+    revealThreadTurn(hit.turnId)
+    let inner = 0
+    const outer = requestAnimationFrame(() => { inner = requestAnimationFrame(() => find()?.scrollIntoView({ behavior: "smooth", block: "center" })) })
+    return () => { cancelAnimationFrame(outer); cancelAnimationFrame(inner) }
   }, [open, hits, cursor])
 
   return (

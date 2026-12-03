@@ -44,15 +44,17 @@ Each adapter execs one binary in the crew container (`claude`, `codex`, `gemini`
 
 An agent's `tool_profile` (`FULL` | `CODING` | `MINIMAL`, default `CODING`) curates which of the CLI's **built-in** tools the agent may use. This is an **allowlist**, not a denylist: tools not on the list are removed from the model's context entirely.
 
-Why an allowlist matters: a headless Claude Code agent otherwise inherits the CLI's *entire* default tool catalog — including harness-internal tools (`TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`/`TaskStop`, `TodoWrite`, `ToolSearch`, `Agent`, `Workflow`, `Cron*`, `ScheduleWakeup`, `RemoteTrigger`, `EnterPlanMode`, `AskUserQuestion`, …) that have **no Crewship backing**. An agent that calls one (e.g. `TaskCreate` to "create a task") writes to ephemeral in-process CLI state that persists nowhere the user can see, then can't explain where the data went. A denylist would let any newly-added builtin leak back in on the next CLI upgrade; the allowlist is closed by default.
+Why an allowlist matters: a headless Claude Code agent otherwise inherits the CLI's *entire* default tool catalog — including harness-internal tools (`TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`/`TaskStop`, `ToolSearch`, `Agent`, `Workflow`, `Cron*`, `ScheduleWakeup`, `RemoteTrigger`, `EnterPlanMode`, `AskUserQuestion`, …) that have **no Crewship backing**. An agent that calls one (e.g. `TaskCreate` to "create a task") writes to ephemeral in-process CLI state that persists nowhere the user can see, then can't explain where the data went. A denylist would let any newly-added builtin leak back in on the next CLI upgrade; the allowlist is closed by default.
 
 The per-profile built-in sets (single source of truth: `builtinToolAllowlist` in `internal/orchestrator/tool_profiles.go`):
 
 | Profile | Built-in tools | Posture |
 |---|---|---|
 | `MINIMAL` | `Read, Glob, Grep, ToolSearch` | Read-only — inspection, review, grading. |
-| `CODING` (default) | `+ Write, Edit, Bash, WebFetch, WebSearch` | Write + execute + network. The workhorse. |
+| `CODING` (default) | `+ Write, Edit, Bash, WebFetch, WebSearch` and the plan tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet`) | Write + execute + network, and a visible plan. The workhorse. |
 | `FULL` | `+ NotebookEdit` | Everything useful. |
+
+The plan tools are in `CODING` and `FULL` (not `MINIMAL`) because Crewship backs them: the chat shows the run's plan as the plan card in the thread and in the Work tab. Older CLI versions plan with `TodoWrite`; newer ones replaced it with `TaskCreate`/`TaskUpdate` (and `TaskList`/`TaskGet` to read the list), so both are listed and the CLI ignores names it does not have. The task tools are on only for some models by default, so runs set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (not for `MINIMAL` or document runs). The plan is rebuilt from the calls' inputs and the create results kept with the run's tool events and the saved reply, so the person sees it and it survives a reload. Other adapters (Codex, OpenCode, …) have no such tools and are unaffected.
 
 `ToolSearch` is in **every** profile on purpose. Claude Code defers MCP tools by default (tool search enabled) and the model discovers them via the built-in `ToolSearch` tool — drop it and the agent can no longer see or call **any** MCP tool (`crewship-memory`, Composio/YouTube, everything). Verified: with `ToolSearch` allowed, MCP tools load on demand while a builtin that's *not* in the allowlist (e.g. `TaskCreate`) stays unreachable even via `ToolSearch`. Keeping deferral also scales to large MCP catalogs (e.g. GitHub's ~846 tools) without bloating context.
 

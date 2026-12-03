@@ -133,6 +133,78 @@ Send a chat message to an agent session.
 
 The server processes the message through the ChatHandler, which streams responses back on the same session channel.
 
+#### Opt-in fields (Chat v5)
+
+A client may add these booleans to the payload. A client that omits them gets
+the behaviour described above, unchanged.
+
+| Field | Effect |
+| --- | --- |
+| `queue_if_busy` | When the chat already has a live run, the message is stored in the chat's queue instead of being refused, and the sender alone receives `message_queued`. The queued message runs automatically after the current run ends successfully (see [Chat queue](#chat-queue)). Ignored when the chat is idle, and for sends that carry `metadata`, which keep the busy refusal. |
+| `defer_on_missing_credential` | In a private chat whose agent has no model credential, the message is saved, marked not run and recorded as waiting; it runs once, automatically, after a credential that pays for the agent's model is added. The `error` event and the not-run note carry `metadata.waiting_for_credential: true` only when that wait was recorded. |
+| `native_attachments` | Files named in the message's attachment block also go to the runtime as native arguments where it supports them (Codex `--image` for images, OpenCode `--file` up to 10 MiB). The paths stay in the text either way. |
+| `stream_reasoning` | Runtimes that stream reasoning only behind a flag (OpenCode `--thinking`) get it. |
+
+```json
+{"type":"send_message","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","content":"And the Q3 numbers?","queue_if_busy":true,
+            "defer_on_missing_credential":true,"native_attachments":true,"stream_reasoning":true}}
+```
+
+A queued send is answered privately:
+
+```json
+{"type":"message_queued","channel":"session:chat_abc123","payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","position":2,"receipt_id":"optional"}}
+```
+
+A queue that is full (20 messages per chat) answers with an ordinary `error`
+frame on the session channel and saves nothing.
+
+### queue_list, queue_remove, queue_send_now
+
+Read and manage a chat's queue. Each needs the same access as subscribing to
+`session:{chatId}`; without it the answer is an `error` frame (`access denied`).
+
+```json
+{"type":"queue_list","payload":{"session_id":"chat_abc123"}}
+{"type":"queue_remove","payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","request_id":"r1"}}
+{"type":"queue_send_now","payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","request_id":"r2"}}
+```
+
+`queue_list` is answered with a `queue_updated` frame (the snapshot) on the
+requesting socket. `queue_remove` and `queue_send_now` are answered there with:
+
+```json
+{"type":"queue_action_result","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","action":"queue_send_now","ok":true,"started":true,"request_id":"r2"}}
+```
+
+Only a message's author may remove it or send it now. On failure `ok` is
+`false` and `error` is `not_found`, `not_author` or `unavailable`.
+`queue_send_now` moves the message to the front; `started` is `true` when the
+chat was idle and it started at once.
+
+### resume
+
+Replays the buffered frames of a run in flight after a (re)connect, then
+answers with exactly one `run_state` frame describing the chat:
+
+```json
+{"type":"resume","channel":"session:chat_abc123","payload":{"session_id":"chat_abc123","last_seq":41}}
+```
+
+```json
+{"type":"run_state","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","status":"completed","run_id":"run_…","revision":57,"last_message_id":"msg_…","partial_saved":false}}
+```
+
+`status` is `running`, `completed`, `stopped`, `interrupted` or `idle`.
+`revision` is the transcript revision the state was derived at: a client that
+rendered an older revision reloads history; a current one does nothing.
+`partial_saved` is `true` only when a stopped or interrupted run's partial
+answer is confirmed saved. Without a run-state provider (early boot) the
+payload carries only `session_id` and `running`/`idle`.
+
 ### cancel_message
 
 Cancel an in-progress agent chat response.
@@ -502,6 +574,43 @@ owner named and the workspace OWNER.
 | `error` | Error occurred |
 | `result` | Final result (includes metadata: `total_cost_usd`, `num_turns`, `usage`) |
 | `system` | System message |
+| `model_retry` | The runtime is retrying a failed call to the model API. Live only, never stored in history. `metadata`: `runtime` (`claude_code`, `codex`, `opencode`), `attempt`, `max_attempts` (0 when unknown), `reason` (e.g. `overloaded`, `rate_limit`, `server_error`, `unreachable`, `no_response`, `reconnecting`, `retrying`), `status` (HTTP status, 0 when none), and when known `delay_ms`, `retry_at` (RFC3339 UTC) and `message`. Claude supplies every field, Codex only attempt and maximum, OpenCode attempt, retry time and status. A client renders e.g. "Claude Code can't reach the model API (503 · overloaded). Retrying in 4 s · attempt 2 of 5". The runtime's own `system` event is still sent next to it. |
+
+#### Chat queue
+
+Sent on `session:{chatId}` to every subscriber whenever the chat's queue or its
+credential waits change, and as the answer to `queue_list`:
+
+```json
+{"type":"queue_updated","channel":"session:chat_abc123","payload":{
+  "chat_id":"chat_abc123","paused":false,
+  "items":[{"id":"cq_0f3a…","chat_id":"chat_abc123","user_id":"usr_…","content":"…",
+            "attachments":[{"name":"q3.xlsx","path":"attachments/chat_abc123/att_…/q3.xlsx"}],
+            "position":1,"state":"queued","created_at":"2026-12-02T10:00:00.000Z"}],
+  "credential_waits":[{"chat_id":"chat_abc123","message_id":"msg_…","user_id":"usr_…","agent_id":"agt_…",
+                       "provider":"ANTHROPIC","state":"waiting","created_at":"2026-12-02T10:00:00.000Z"}]}}
+```
+
+- `state` is `queued` (starts automatically), `paused` (waits for
+  `queue_send_now` or removal) or `starting` (being handed to the run; it
+  leaves the queue once saved as a message).
+- When a run ends successfully, the first `queued` message starts as its
+  author. A Stop, a failed run, or a queued run that was refused pauses every
+  `queued` message. A server restart pauses every message; nothing runs on
+  its own after boot.
+- Each message keeps its author (`user_id`). In a group chat it runs as that
+  person.
+- A run started from the queue is stopped with the author's ordinary
+  `cancel_message`. `origin_only: true` does not match it, since no socket
+  started it.
+- An answer to an agent's `ask_person` question, given in the chat card or
+  the Inbox, is delivered once as `<question> — <answer>` from the person who
+  answered. When the chat card does not send it itself within a few seconds,
+  the server puts it in this queue.
+- A **restricted** chat has no socket, so it has no queue: a second message
+  while the agent is answering is refused by `POST /api/v1/chats/{chatId}/restricted-run`
+  with HTTP 409 (`code: run_in_progress`), which the web client shows as "The
+  agent is still answering your previous message. Try again when it finishes."
 
 #### Session-scoped lifecycle events
 

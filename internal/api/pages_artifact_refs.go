@@ -326,6 +326,12 @@ func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, workspace, m
 	return featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag)
 }
 
+// MessageHasArtifactRefs reports whether a chat message holds recorded
+// references (an edit of it would drop them, so the bridge refuses it).
+func (h *PageHandler) MessageHasArtifactRefs(ctx context.Context, workspaceID, messageID string) (bool, error) {
+	return messageHasArtifactRefs(ctx, h.db, workspaceID, messageID)
+}
+
 // admitArtifactRefsRun is CreateRun's branch for a referenced human message.
 // It reports admitted=false, with no error, when the message has no
 // references or the flag is off, and the caller starts the run normally.

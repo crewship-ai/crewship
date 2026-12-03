@@ -1,0 +1,127 @@
+import { fireEvent, render, screen } from "@testing-library/react"
+import { describe, expect, it, vi } from "vitest"
+import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
+
+vi.mock("@/components/ai-elements/message", () => ({ MessageResponse: ({ children }: { children: string }) => <div data-testid="md">{children}</div> }))
+vi.mock("@/hooks/use-smooth-text", () => ({ useSmoothText: (text: string) => text }))
+vi.mock("../../artifact-context/sheet/sheet-run-audit", () => ({ useSheetRunAudit: () => [] }))
+vi.mock("../../artifact/inline-run-images", () => ({ InlineRunImages: () => null }))
+vi.mock("../../messages/message-sheets", () => ({ MessageSheets: () => null }))
+vi.mock("@/hooks/use-chat-decision-answer", () => ({ useChatDecisionAnswer: () => ({ answer: vi.fn(), recovery: null, reviewConflict: vi.fn(), message: "" }) }))
+vi.mock("../thread/v5-turn-actions", () => ({ V5TurnActions: ({ onAnswerAgain, meta }: { onAnswerAgain?: () => void; meta?: string | null }) => <div data-testid="actions">{onAnswerAgain && <button type="button" onClick={onAnswerAgain}>Answer again</button>}{meta}</div> }))
+
+import { V5Turn } from "../thread/v5-turn"
+import { composeMessageWithAttachments } from "@/lib/attachment-message"
+import { askRef, cardCtx } from "./card-fixtures"
+
+const at = new Date("2026-12-02T10:00:00Z")
+const part = (p: Partial<TurnPart> & Pick<TurnPart, "id" | "type">): TurnPart => ({ content: "", timestamp: at, ...p })
+const base = { isLast: true, agentId: "a1", agentName: "Ledger", chatId: "c1", workspaceId: "w1", executionProfile: "trusted" as const, onCopy: async () => true }
+const t = (extra: Partial<ChatTurn>): ChatTurn => ({ id: "t1", role: "assistant", parts: [], timestamp: at, ...extra } as ChatTurn)
+
+describe("V5Turn", () => {
+  it("draws the person's message as a right bubble with its attachment card", () => {
+    const content = composeMessageWithAttachments("Check this", [{ name: "Loan book.xlsx", status: "ready", path: "attachments/Loan book.xlsx" }])
+    const onOpen = vi.fn()
+    render(<V5Turn {...base} turn={t({ role: "user", parts: [part({ id: "u", type: "text", content })] })} onOpenAttachment={onOpen} />)
+    expect(screen.getByTestId("v5-user-bubble")).toHaveTextContent(/^Check this$/)
+    expect(screen.getByTestId("v5-user-bubble").className).toContain("rounded-[var(--bubble-radius)]")
+    fireEvent.click(screen.getByRole("button", { name: /^Open Loan book\.xlsx · XLSX/ }))
+    expect(onOpen).toHaveBeenCalledWith("attachments/Loan book.xlsx")
+  })
+
+  it("flows the answer on the page with its actions and the end-of-turn line", () => {
+    const onAnswerAgain = vi.fn()
+    render(<V5Turn {...base} onAnswerAgain={onAnswerAgain} turn={t({ parts: [
+      part({ id: "x", type: "text", content: "Here is the summary." }),
+      part({ id: "r", type: "result", metadata: { duration_ms: 4000 } }),
+    ] })} />)
+    expect(screen.getByTestId("md")).toHaveTextContent("Here is the summary.")
+    expect(screen.getByTestId("md").closest("[class*=bubble-user]")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Answer again" }))
+    expect(onAnswerAgain).toHaveBeenCalledOnce()
+    expect(screen.getByTestId("actions")).toHaveTextContent("4 s")
+  })
+
+  it("shows the working mark on the live turn instead of actions", () => {
+    render(<V5Turn {...base} turn={t({ isStreaming: true, parts: [part({ id: "x", type: "text", content: "Partial", isStreaming: true })] })} />)
+    expect(screen.getByTestId("v5-working")).toBeInTheDocument()
+    expect(screen.queryByTestId("actions")).toBeNull()
+  })
+
+  it("labels a stopped reply (metadata.interrupted) and keeps its actions", () => {
+    render(<V5Turn {...base} turn={t({ metadata: { interrupted: true }, parts: [part({ id: "x", type: "text", content: "Half" })] })} />)
+    expect(screen.getByTestId("v5-stopped")).toBeInTheDocument()
+    expect(screen.getByTestId("actions")).toBeInTheDocument()
+  })
+
+  it("offers Continue on a reply cut off by a restart", () => {
+    const onContinue = vi.fn()
+    render(<V5Turn {...base} onContinue={onContinue} turn={t({ turnState: "interrupted", parts: [part({ id: "x", type: "text", content: "Half" })] })} />)
+    expect(screen.getByText("This reply was interrupted before Ledger finished.")).toBeInTheDocument()
+    expect(screen.queryByText("Everything above is saved.")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    expect(onContinue).toHaveBeenCalledOnce()
+  })
+
+  it("offers a file the agent created through onFileClick", () => {
+    const onFileClick = vi.fn()
+    render(<V5Turn {...base} onFileClick={onFileClick} turn={t({ parts: [part({ id: "x", type: "text", content: "File created: `reports/q3.pdf`" })] })} />)
+    fireEvent.click(screen.getByRole("button", { name: /File created: reports\/q3\.pdf/ }))
+    expect(onFileClick).toHaveBeenCalledWith("reports/q3.pdf")
+  })
+
+  it("follows the server's run state on the last turn: interrupted, saved, Continue only when the person may send", () => {
+    const onContinue = vi.fn()
+    const turn = t({ parts: [part({ id: "x", type: "text", content: "Half" })] })
+    const { rerender } = render(<V5Turn {...base} onContinue={onContinue} runView={{ kind: "interrupted", label: "", savedNote: "Everything above is saved.", canContinue: true }} turn={turn} />)
+    expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    expect(onContinue).toHaveBeenCalledOnce()
+    rerender(<V5Turn {...base} onContinue={onContinue} runView={{ kind: "interrupted", label: "", canContinue: false }} turn={turn} />)
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull()
+    expect(screen.queryByText("Everything above is saved.")).toBeNull()
+    rerender(<V5Turn {...base} runView={{ kind: "stopped", label: "Stopped" }} turn={turn} />)
+    expect(screen.getByTestId("v5-stopped")).toBeInTheDocument()
+    rerender(<V5Turn {...base} isLast={false} runView={{ kind: "stopped", label: "Stopped" }} turn={turn} />)
+    expect(screen.queryByTestId("v5-stopped")).toBeNull()
+  })
+
+  it("puts Send again under a not-run note", () => {
+    const run = vi.fn()
+    render(<V5Turn {...base} sendAgain={{ run }} turn={t({ role: "system", parts: [part({ id: "s", type: "status", content: "Not run: the agent was busy." })] })} />)
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }))
+    expect(run).toHaveBeenCalledOnce()
+  })
+
+  describe("v5 cards", () => {
+    const todo = (id: string, steps: string[]) => part({ id, type: "tool_call", content: "TodoWrite", metadata: { tool_name: "TodoWrite", tool_call_id: id, input: { todos: steps.map((content) => ({ content, status: "pending" })) } } })
+
+    it("draws the newest plan as a card and keeps it out of the activity row", () => {
+      render(<V5Turn {...base} cards={cardCtx()} turn={t({ runId: "run-1", parts: [todo("p1", ["Old"]), todo("p2", ["Read the book", "Write the summary"]), part({ id: "x", type: "text", content: "Done." })] })} />)
+      expect(screen.getAllByTestId("v5-plan-card")).toHaveLength(1)
+      expect(screen.getByTestId("v5-plan-card")).toHaveTextContent("Write the summary")
+      expect(screen.queryByText("Old")).toBeNull()
+    })
+
+    it("mounts the exchange's question after the last turn only", () => {
+      const ctx = cardCtx({ decisions: [askRef()] })
+      const turn = t({ runId: "run-1", parts: [part({ id: "x", type: "text", content: "One question first." })] })
+      const { rerender } = render(<V5Turn {...base} cards={ctx} turn={turn} />)
+      expect(screen.queryByTestId("v5-question-card")).toBeNull()
+      rerender(<V5Turn {...base} cards={ctx} turn={turn} exchangeEnd triggerMessageId="trigger-1" />)
+      expect(screen.getByTestId("v5-question-card")).toBeInTheDocument()
+    })
+
+    it("renders nothing for ask_person and leaves other tools to the activity row", () => {
+      render(<V5Turn {...base} cards={cardCtx()} turn={t({ parts: [part({ id: "a", type: "tool_call", content: "ask_person", metadata: { tool_name: "mcp__crewship-notify__ask_person" } }), part({ id: "x", type: "text", content: "Asked." })] })} />)
+      expect(screen.queryByText(/ask_person/)).toBeNull()
+      expect(screen.getByTestId("md")).toHaveTextContent("Asked.")
+    })
+
+    it("without a card context the turn renders as before", () => {
+      render(<V5Turn {...base} turn={t({ parts: [todo("p2", ["Read the book"]), part({ id: "x", type: "text", content: "Done." })] })} />)
+      expect(screen.queryByTestId("v5-plan-card")).toBeNull()
+    })
+  })
+})

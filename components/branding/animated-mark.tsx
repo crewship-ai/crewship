@@ -24,8 +24,9 @@ import { MARK_SAILS, MARK_GEOMETRY } from "@/lib/brand-mark"
 
 export type MarkMotion = "swell" | "assemble" | "drift"
 
-/** Per-sail periods in ms. Coprime-ish on purpose — see the note above. */
-const SAILS = [
+/** Per-sail periods in ms. Coprime-ish on purpose — see the note above.
+ *  Exported so the small chat working mark moves with the same wind. */
+export const SAILS = [
   { bob: 5400, swell: 7800, heel: 9100, phase: 0 },
   { bob: 6900, swell: 9400, heel: 11600, phase: 2.1 },
   { bob: 8100, swell: 11200, heel: 13700, phase: 4.2 },

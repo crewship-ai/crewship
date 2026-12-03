@@ -50,7 +50,7 @@ func loadOrigin(ctx context.Context, q Queryer, id, workspaceID string) (Origin,
 	}
 	r := origin.HumanAuthority
 	if r.Kind != "" {
-		if (r.Kind != "web_issue" && r.Kind != "web_recurring") || origin.RootRunID == "" || origin.ChatID != "" || origin.TriggerMessageID != "" || r.ChatID != "" || r.AgentID != "" || r.ResourceID == "" || r.CrewID == "" || r.UserID == "" || r.WorkspaceID != workspaceID {
+		if (r.Kind != "web_issue" && r.Kind != "web_recurring" && r.Kind != "web_channel") || origin.RootRunID == "" || origin.ChatID != "" || origin.TriggerMessageID != "" || r.ChatID != "" || r.AgentID != "" || r.ResourceID == "" || r.CrewID == "" || r.UserID == "" || r.WorkspaceID != workspaceID {
 			return origin, ErrIdentityMismatch
 		}
 		return origin, nil

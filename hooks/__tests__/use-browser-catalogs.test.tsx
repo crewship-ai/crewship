@@ -41,7 +41,7 @@ describe("browser accent", () => {
     const { result, unmount } = renderHook(useAccent)
     for (const event of [new StorageEvent("storage", { key: "unrelated", newValue: "violet" }), new StorageEvent("storage", { key: ACCENT_STORAGE_KEY, newValue: "invalid" }), new StorageEvent("storage", { key: ACCENT_STORAGE_KEY, newValue: null })]) {
       act(() => window.dispatchEvent(event))
-      expect(result.current[0]).toBe("blue")
+      expect(result.current[0]).toBe("azurite")
     }
     // A real cross-tab event arrives after the other tab wrote storage, and
     // the shared appearance store re-reads storage rather than trusting the

@@ -25,6 +25,11 @@ vi.mock("../artifact/artifact-pane", () => ({ ArtifactPane: () => null }))
 vi.mock("../composer/slash-palette", () => ({ SlashPalette: () => null }))
 vi.mock("../composer/chat-composer", () => ({ ChatComposer: () => null }))
 vi.mock("../turn-renderer", () => ({ TurnRenderer: ({ entityCards }: { entityCards: React.ReactNode }) => <div>{entityCards}</div> }))
+vi.mock("../v5/thread/v5-turn", () => ({
+  V5Turn: ({ entityCards, cards, exchangeEnd, triggerMessageId }: { entityCards: React.ReactNode; cards?: { decisions: unknown[] }; exchangeEnd?: boolean; triggerMessageId?: string }) =>
+    <div data-testid="v5-turn" data-card-decisions={cards ? String(cards.decisions.length) : "none"} data-exchange-end={String(!!exchangeEnd)} data-trigger={triggerMessageId ?? ""}>{entityCards}</div>,
+}))
+vi.mock("../v5/panel/chat-panel-region", () => ({ V5ChatPanelRegion: ({ workHeader }: { workHeader?: React.ReactNode }) => <div data-testid="v5-region">{workHeader}</div> }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
 
 import answeredFixture from "@/internal/api/testdata/chat-e2/decision-escalation-answered.json"
@@ -183,4 +188,18 @@ it("keeps the phone Memory tab within the restricted conversation surface", asyn
   await screen.findByText("Conversation memory")
   expect(screen.queryByText("Canonical Memory")).not.toBeInTheDocument()
   await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("restricted-context") && String(url).includes("kind=memory"))).toBe(true))
+})
+
+it("under v5 the decision is one v5 card (not the old chat card) and the list hears what the chat waits on", async () => {
+  const onSessionAttention = vi.fn()
+  const client = new QueryClient()
+  render(<QueryClientProvider client={client}><ChatPanel {...props} design="v5" onSessionAttention={onSessionAttention} /></QueryClientProvider>)
+  await waitFor(() => expect(screen.getAllByTestId("v5-turn").at(-1)).toHaveAttribute("data-card-decisions", "1"))
+  const reply = screen.getAllByTestId("v5-turn").at(-1)!
+  expect(reply).toHaveAttribute("data-exchange-end", "true")
+  expect(reply).toHaveAttribute("data-trigger", "trigger-message")
+  expect(screen.queryByRole("region", { name: "Decision in chat" })).toBeNull()
+  // Work keeps the "Waiting for you" list; it is not a second card in the thread.
+  expect(within(screen.getByTestId("v5-region")).getByRole("region", { name: "Waiting for you" })).toBeInTheDocument()
+  await waitFor(() => expect(onSessionAttention).toHaveBeenLastCalledWith("chat", "Asks you a question"))
 })
