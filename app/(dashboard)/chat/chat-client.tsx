@@ -685,6 +685,7 @@ function ChatClientBody() {
    *
    *  · `/chat` — the freshest conversation anywhere. The reader wants to pick
    *    up where they left off, and the newest thread is where that was.
+   *    Except Chat v5 on a phone, where `/chat` is the list step.
    *  · `/chat/<slug>` with no `?session=` — that agent's freshest, and a
    *    DRAFT when they have none. This is the shape `crewship open <agent>`
    *    and every crews/dashboard link produce, and landing them on "pick a
@@ -734,6 +735,11 @@ function ChatClientBody() {
       return
     }
 
+    // Chat v5 in the compact (phone) layout: `/chat` is the list step (PRD L7,
+    // Harbor 4 frame 09). The list and the thread are two steps there, and
+    // opening the freshest thread would skip the list the person came for.
+    if (v5 && isMobile) return
+
     let best: { agent: ChatTreeAgent; thread: ChatTreeThread; at: number } | null = null
     for (const a of agents) {
       for (const t of threadsByAgent[a.id] ?? []) {
@@ -754,6 +760,7 @@ function ChatClientBody() {
     selectThread,
     startConversation,
     v5,
+    isMobile,
   ])
 
   /**

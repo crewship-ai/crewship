@@ -243,3 +243,36 @@ describe("<ChatClient> under Chat v5", () => {
     expect((page.props!.agents as unknown[]).length).toBe(2)
   })
 })
+
+describe("<ChatClient> under Chat v5 · /chat on a phone", () => {
+  const phone = () => {
+    Object.defineProperty(window, "innerWidth", { value: 390, writable: true, configurable: true })
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} })))
+  }
+
+  it("shows the list, not the freshest session", async () => {
+    phone()
+    setUrl("/chat", "")
+    render(<ChatClient />)
+    await listLoaded()
+    await waitFor(() => expect(screen.getByTestId("chat-v5-layout").getAttribute("data-step")).toBe("list"))
+    // Give the auto-open a chance to run: it must not pick a thread.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    expect(screen.getByTestId("v5-step-list")).toBeInTheDocument()
+    expect(screen.queryByTestId("chat-panel")).toBeNull()
+    expect(window.history.replaceState).not.toHaveBeenCalledWith(expect.anything(), "", expect.stringContaining("session="))
+  })
+
+  it("still opens the session a phone URL names", async () => {
+    phone()
+    setUrl("/chat/riley", "?session=riley-1")
+    render(<ChatClient />)
+    await waitFor(() => expect(screen.getByTestId("chat-panel").getAttribute("data-session")).toBe("riley-1"))
+  })
+
+  it("on a desktop /chat still opens the freshest session", async () => {
+    setUrl("/chat", "")
+    render(<ChatClient />)
+    await waitFor(() => expect(screen.getByTestId("chat-panel").getAttribute("data-session")).toBe("riley-1"))
+  })
+})

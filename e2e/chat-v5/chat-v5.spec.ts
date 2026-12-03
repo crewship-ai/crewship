@@ -603,6 +603,19 @@ test.describe("Chat v5 browser contract", () => {
     await expect(page.getByTestId("chat-v5-layout").getByText(/\d+ conversations? ·/)).toHaveCount(0)
   })
 
+  test("phone 390: /chat opens on the list, not on the last session", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await chat.install(page)
+    await page.goto("/chat?chat_v5=1")
+    await expect(page.getByTestId("chat-v5-layout")).toHaveAttribute("data-step", "list", { timeout: 20_000 })
+    await expect(page.getByTestId("v5-step-list")).toBeVisible()
+    // The list stays the step once the sessions have loaded.
+    await page.waitForTimeout(1_000)
+    await expect(page.getByTestId("chat-v5-layout")).toHaveAttribute("data-step", "list")
+    await expect(page).not.toHaveURL(/session=/)
+  })
+
   test("flag off: the classic chat renders", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await chat.install(page)
