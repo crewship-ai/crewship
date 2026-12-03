@@ -158,6 +158,9 @@ import { isPlanPart, planFromPart } from "./v5/cards/plan-model"
 import { useDocumentChatResults } from "@/hooks/use-document-chat-results"
 import type { V5PanelDocument } from "./v5/panel/types"
 
+const NOT_CONNECTED_KEPT = "Not connected — your message is still here. Try again when chat reconnects."
+const NOT_CONNECTED_QUEUE = "Not connected — the queue is unchanged. Try again when chat reconnects."
+
 function getWsUrl(): string {
   const base = resolveWsBase()
   return base === "" ? "" : `${base}/ws`
@@ -663,7 +666,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       }, (error: unknown) => { clearPending(); throw error })
       if (sent === false) {
         clearPending()
-        toast.error("Not connected — your message is still here. Try again when chat reconnects.")
+        toast.error(NOT_CONNECTED_KEPT)
         return false
       }
       return true
@@ -673,12 +676,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       const id = held && held.text === text ? held.id : randomUUIDv4()
       proposalSubmission.current = { text, id }
       const sent = sendMessage(text, { ...metadata, document_iteration_intent: proposalIntent(proposalRequest, id) })
-      const settle = (accepted: boolean) => { if (accepted) setProposalRemoved(true); else toast.error("Not connected — your message is still here. Try again when chat reconnects."); return accepted }
+      const settle = (accepted: boolean) => { if (accepted) setProposalRemoved(true); else toast.error(NOT_CONNECTED_KEPT); return accepted }
       if (sent instanceof Promise) return sent.then(settle)
       return settle(sent !== false)
     } else {
       const sent = metadata ? sendMessage(text, metadata) : sendMessage(text)
-      if (sent === false) toast.error("Not connected — your message is still here. Try again when chat reconnects.")
+      if (sent === false) toast.error(NOT_CONNECTED_KEPT)
       return sent
     }
   }, [canChat, waitingForSignIn, sendMessage, pageContextSlug, pageContextRemoved, pageContextError, sessionId, selectedProjectInputs, proposalRequest, proposalActive])
@@ -2035,12 +2038,15 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5Queueing = design === "v5" && executionProfile === "trusted" && canChat
   const v5Send = (text: string, metadata?: Record<string, unknown>): boolean | Promise<boolean> => {
     if (v5Queueing && v5RunActive && (!metadata || Object.keys(metadata).length === 0)) {
-      return !!queue?.enqueue(text)
+      // Not handed to the socket (reconnecting): the composer keeps the text.
+      if (queue?.enqueue(text)) return true
+      toast.error(NOT_CONNECTED_KEPT)
+      return false
     }
     return sendFromComposer(text, metadata)
   }
   const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName}
-    onRemove={(id) => { queue.remove(id) }} onSendNow={(id) => { queue.sendNow(id) }} /> : null
+    onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }} /> : null
   // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.
   const v5LastNotRun = design === "v5" ? turns.findLast((turn) => turn.parts.some((part) => part.metadata?.not_run_reason === MODEL_CREDENTIAL_MISSING || part.metadata?.reason === MODEL_CREDENTIAL_MISSING)) : undefined
   const v5CredentialWait = !!v5LastNotRun?.parts.some((part) => waitsForCredential(part.metadata))

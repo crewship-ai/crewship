@@ -35,6 +35,17 @@ describe("useChatQueue", () => {
     expect(hook.result.current.surface.enqueue("   ")).toBe(false)
   })
 
+  it("reports every verb as not sent while the socket is not open", () => {
+    const sendRef = { current: (_msg: unknown) => false }
+    const hook = renderHook(() => useChatQueue("c1", sendRef))
+    expect(hook.result.current.surface.enqueue("next question")).toBe(false)
+    expect(hook.result.current.surface.remove("cq_1")).toBe(false)
+    expect(hook.result.current.surface.sendNow("cq_1")).toBe(false)
+    expect(hook.result.current.surface.refresh()).toBe(false)
+    sendRef.current = () => true
+    expect(hook.result.current.surface.enqueue("next question")).toBe(true)
+  })
+
   it("keeps the queue the server announces for this session only", () => {
     const { hook } = setup()
     act(() => {

@@ -593,7 +593,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
   // Refs so the stable onConnect callback (passed to useWebSocket before `send`
   // exists) can resubscribe/resume without being re-created.
-  const sendRef = useRef<((msg: WSMessage) => void) | null>(null)
+  const sendRef = useRef<((msg: WSMessage) => boolean | void) | null>(null)
   // When the stream last moved on (an event applied, a send, a run_state answer):
   // the stalled-run check below asks the server only after a quiet spell.
   const streamProgressAtRef = useRef(Date.now())
@@ -2711,7 +2711,7 @@ export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your pre
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })
 
 /** Queue state and verbs for one session. handleFrame consumes queue frames and reports whether it did. */
-export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => void) | null }) {
+export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }) {
   const [state, setState] = useState<ChatQueueState>(() => emptyQueue(sessionId))
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
@@ -2720,8 +2720,9 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   const sendFrame = useCallback((frame: WSMessage): boolean => {
     const send = sendRef.current
     if (!send || !sessionRef.current) return false
-    send(frame)
-    return true
+    // The socket answers false when it is not open (use-websocket send): the
+    // frame never left, so the caller keeps the text and says so.
+    return send(frame) !== false
   }, [sendRef])
 
   const enqueue = useCallback((content: string) => !!content.trim() && sendFrame(queuedSendFrame(sessionRef.current, content)), [sendFrame])

@@ -21,7 +21,9 @@ vi.mock("../../search/conversation-search", () => ({ ConversationSearch: () => n
 vi.mock("../../export/export-dialog", () => ({ ExportDialog: () => null }))
 vi.mock("../../files/restricted-files", () => ({ RestrictedFiles: () => null }))
 vi.mock("../../restricted-memory", () => ({ RestrictedMemory: () => null }))
-vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming }: { isStreaming: boolean }) => <><textarea aria-label="Message" /><span data-testid="composer-streaming">{String(isStreaming)}</span></> }))
+const composer = vi.hoisted(() => ({ send: null as null | ((text: string, metadata?: Record<string, unknown>) => unknown) }))
+vi.mock("sonner", () => ({ Toaster: () => null, toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn(), message: vi.fn(), dismiss: vi.fn() }) }))
+vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming, sendMessage }: { isStreaming: boolean; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown }) => { composer.send = sendMessage; return <><textarea aria-label="Message" /><span data-testid="composer-streaming">{String(isStreaming)}</span></> } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("../panel/chat-panel-region", async () => {
   const { useDrawerStore } = await import("@/stores/drawer-store")
@@ -35,6 +37,7 @@ vi.mock("../panel/chat-panel-region", async () => {
 import { ChatPanel } from "../../chat-panel"
 import { askRef } from "./card-fixtures"
 import { useDrawerStore } from "@/stores/drawer-store"
+import { toast } from "sonner"
 
 const agentMeta = { id: "agent", name: "Native", slug: "native", status: "IDLE", llm_model: "claude-sonnet-4-5", crew: { name: "Finance", slug: "finance", color: null }, current_user_can_chat: true }
 
@@ -158,6 +161,34 @@ describe("ChatPanel design", () => {
     setup("v5")
     expect(await screen.findByText("This reply was interrupted before Native finished.")).toBeInTheDocument()
     expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
+  })
+
+  it("design=v5 keeps a queued message in the composer when the socket did not take it", async () => {
+    chat.isStreaming = true
+    chat.queue.enqueue.mockReturnValueOnce(false)
+    setup("v5")
+    await screen.findByTestId("v5-composer-footer")
+    await waitFor(() => expect(screen.getByTestId("composer-streaming")).toHaveTextContent("true"))
+    let result: unknown
+    act(() => { result = composer.send!("Also check Q2") })
+    expect(chat.queue.enqueue).toHaveBeenCalledWith("Also check Q2")
+    expect(result).toBe(false)
+    expect(toast.error).toHaveBeenCalledWith("Not connected — your message is still here. Try again when chat reconnects.")
+  })
+
+  it("design=v5 says so when Remove or Send now could not reach the server", async () => {
+    chat.isStreaming = true
+    chat.queue.remove.mockReturnValueOnce(false)
+    chat.queue.sendNow.mockReturnValueOnce(false)
+    chat.queue.state = { chatId: "chat1", paused: true, credentialWaits: [], items: [
+      { id: "q1", chatId: "chat1", userId: "h1", content: "Also check Q2", attachments: [], position: 1, state: "paused", createdAt: new Date() },
+    ] }
+    setup("v5")
+    fireEvent.click(await screen.findByRole("button", { name: "Remove queued message: Also check Q2" }))
+    expect(toast.error).toHaveBeenLastCalledWith("Not connected — the queue is unchanged. Try again when chat reconnects.")
+    vi.mocked(toast.error).mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "Send now" }))
+    expect(toast.error).toHaveBeenLastCalledWith("Not connected — the queue is unchanged. Try again when chat reconnects.")
   })
 
   it("flag off never reads the queue", async () => {
