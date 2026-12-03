@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import type { ChatTurn } from "@/hooks/use-chat"
 import type { WSReason } from "@/hooks/use-websocket"
 import { getModelLabel } from "@/lib/cli-adapters"
@@ -169,6 +169,16 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   useEffect(() => { if (sessionId && onRunHeld && preflight.data) onRunHeld(sessionId, held) }, [sessionId, onRunHeld, held, preflight.data])
   // Approvals wait for the run to be able to start (render.tsx).
   const cards = useMemo(() => chatCards ? { ...chatCards, runBlocked: cannotRun ? runBlock : null } : undefined, [chatCards, cannotRun, runBlock])
+  // A run that ends on a question (ask_person) or an approval leaves a decision
+  // behind: read the chat's decisions again when the run ends, so its card shows
+  // without waiting for a hint that may not reach this page.
+  const reconcileDecisions = chatCards?.reconcileDecisions
+  const runWasActive = useRef(runActive)
+  useEffect(() => {
+    const ended = runWasActive.current && !runActive
+    runWasActive.current = runActive
+    if (ended) reconcileDecisions?.()
+  }, [runActive, reconcileDecisions])
   // One source of truth for the panel: the drawer store PANEL's region reads.
   const rightOpen = useDrawerStore((s) => s.open)
   const [renameOpen, setRenameOpen] = useState(false)
