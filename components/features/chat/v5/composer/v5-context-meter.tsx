@@ -55,7 +55,8 @@ export function V5ContextMeter({ report }: { report: ContextReport | null | unde
                   strokeDasharray={`${CIRC * share} ${CIRC}`} transform="rotate(-90 8 8)" />
               )}
             </svg>
-            <span>{share !== null ? `${Math.round(share * 100)}%` : formatTokens(tokens)}</span>
+            {/* 04: "78% of memory used"; a phone keeps the figure only. */}
+            <span data-testid="v5-context-meter-label">{share !== null ? <>{Math.round(share * 100)}%<span className="max-sm:hidden"> of memory used</span></> : formatTokens(tokens)}</span>
           </button>
         </TooltipTrigger>
         <TooltipContent className="max-w-64">{text}</TooltipContent>

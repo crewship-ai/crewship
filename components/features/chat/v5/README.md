@@ -36,8 +36,9 @@ the New chat page through `v5-new-chat-host.tsx` (with `useWorkbookImporter`).
   ChatPanel loads its history). `onOpenRoom` selects the room.
 - A restricted member's 403 `restricted_member` goes to `onRestrictedMember`:
   a draft session whose ChatPanel sends the text (today's path). With files
-  picked, the page says they were not sent and offers "Send without files";
-  the person attaches them again in the chat.
+  picked (N5a), the host hands them over (`composer/handed-off-files.ts`) and
+  keeps the text unsent: that chat's composer tools upload the files through
+  the chat's one upload path and the person sends text and files together.
 - Phone: list and thread (or the New chat page) are two steps with a back
   control; the old Chat/Artifacts/Work/Memory tab row and the old New chat
   dropdown are not rendered under v5.

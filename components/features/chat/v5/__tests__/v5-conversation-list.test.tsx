@@ -112,7 +112,7 @@ describe("V5ConversationList · focused agent (L2–L5)", () => {
 
     const card = screen.getByTestId("focused-agent")
     expect(card).toHaveTextContent("Atlas")
-    expect(card).toHaveTextContent("Working…")
+    expect(screen.getByTestId("focused-agent-status")).toHaveTextContent("Working on “Quarterly numbers”")
     const subtitles = screen.getAllByTestId("session-subtitle").map((el) => el.textContent)
     expect(subtitles).toEqual(["Working…", "Asks you a question", "Waiting for your approval", "Interrupted · Mon", "Nov 12 · from a routine"])
     expect(screen.getByRole("img", { name: "Working" })).toHaveClass("agent-active-dot")

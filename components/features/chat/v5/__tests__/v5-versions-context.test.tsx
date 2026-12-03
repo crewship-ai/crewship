@@ -101,7 +101,7 @@ describe("context meter (V14)", () => {
   it("shows the share of the window and spells it out", () => {
     render(<V5ContextMeter report={report()} />)
     const meter = screen.getByTestId("v5-context-meter")
-    expect(meter).toHaveTextContent("5%")
+    expect(meter).toHaveTextContent("5% of memory used")
     expect(meter).toHaveAccessibleName("About 9.2k of 200k tokens of context (5%). Older messages are summarised for the agent. Estimated from the last run.")
   })
 

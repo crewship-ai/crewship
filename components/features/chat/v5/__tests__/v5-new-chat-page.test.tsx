@@ -21,7 +21,22 @@ function renderPage(props: Partial<V5NewChatPageProps> = {}) {
 const composer = () => screen.getByRole("textbox", { name: "Message" })
 const sendButton = () => screen.getByRole("button", { name: /^(Send|Sending…|Create channel)$/ })
 
-beforeEach(() => { vi.mocked(apiFetch).mockReset() })
+beforeEach(() => {
+  vi.mocked(apiFetch).mockReset()
+  // jsdom lacks what cmdk's list calls; environment only.
+  Element.prototype.scrollIntoView ??= vi.fn()
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
+})
+
+/** Opens a searchable picker (N2) and returns its option names. */
+function openPicker(name: string, scope: HTMLElement = document.body) {
+  fireEvent.click(within(scope).getByRole("combobox", { name }))
+  return within(screen.getByRole("listbox")).getAllByRole("option").map((o) => o.textContent)
+}
+function pick(name: string, option: string, scope: HTMLElement = document.body) {
+  openPicker(name, scope)
+  fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: option }))
+}
 
 describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
   it("greets by local time and first name and names the agent", () => {
@@ -46,8 +61,11 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     // The private line carries a lock and the send control is an icon button.
     expect(screen.getByTestId("private-note").querySelector("svg")).not.toBeNull()
     expect(sendButton()).toHaveAccessibleName("Send")
-    fireEvent.pointerDown(chip, { button: 0, ctrlKey: false, pointerType: "mouse" })
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Nova/ }))
+    fireEvent.click(chip)
+    const search = await screen.findByRole("combobox", { name: "Search agents" })
+    fireEvent.change(search, { target: { value: "nov" } })
+    expect(within(screen.getByRole("listbox")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Nova"])
+    fireEvent.click(screen.getByRole("option", { name: /Nova/ }))
     expect(screen.getByTestId("help-line")).toHaveTextContent("How can Nova help?")
     expect(screen.getByTestId("agent-chip")).toHaveTextContent("Nova")
   })
@@ -106,23 +124,23 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     expect(screen.queryByTestId("private-note")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument()
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Add a member" }), { target: { value: "u2" } })
-    fireEvent.change(screen.getByRole("combobox", { name: "Add a member" }), { target: { value: "u3" } })
+    pick("Add a member", "Dana Novak")
+    pick("Add a member", "Eli Park")
     const tokens = within(screen.getByRole("list", { name: "Group members" })).getAllByRole("listitem")
     expect(tokens.map((t) => t.textContent)).toEqual(["Dana Novak", "Eli Park"])
 
     fireEvent.click(screen.getByRole("button", { name: "Remove Dana Novak" }))
     expect(within(screen.getByRole("list", { name: "Group members" })).getAllByRole("listitem").map((t) => t.textContent)).toEqual(["Eli Park"])
     // The removed person can be added again.
-    expect(within(screen.getByRole("combobox", { name: "Add a member" })).getByRole("option", { name: "Dana Novak" })).toBeInTheDocument()
+    expect(openPicker("Add a member")).toEqual(["Dana Novak"])
   })
 
   it("a group says plainly that it holds people only (N3)", () => {
     renderPage()
     fireEvent.click(screen.getByRole("radio", { name: "Group" }))
     expect(screen.getByTestId("group-people-only")).toHaveTextContent("Groups are for people only.")
-    const options = within(screen.getByRole("combobox", { name: "Add a member" })).getAllByRole("option").map((o) => o.textContent)
-    expect(options).not.toContain("Atlas")
+    const options = openPicker("Add a member")
+    expect(options).toEqual(["Dana Novak", "Eli Park"])
   })
 
   it("shows the channel form with name, Public/Private, members for private and agents only for public", () => {
@@ -130,7 +148,7 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Channel" }))
     const form = screen.getByTestId("channel-form")
     expect(within(form).getByRole("textbox", { name: "Name" })).toBeInTheDocument()
-    fireEvent.change(within(form).getByRole("combobox", { name: "Add an agent" }), { target: { value: "a-atlas" } })
+    pick("Add an agent", "Atlas", form)
     expect(within(form).getByRole("list", { name: "Channel agents" })).toHaveTextContent("Atlas")
     fireEvent.click(within(form).getByRole("radio", { name: "Private" }))
     // Agents can't be picked for a private channel, and the reason is said next to the disabled picker.
@@ -138,7 +156,7 @@ describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
     expect(agents).toBeDisabled()
     expect(agents).toHaveAccessibleDescription("Agents can't join a private channel yet. Use a public channel to work with an agent.")
     expect(within(form).queryByRole("list", { name: "Channel agents" })).not.toBeInTheDocument()
-    fireEvent.change(within(form).getByRole("combobox", { name: "Add a member" }), { target: { value: "u2" } })
+    pick("Add a member", "Dana Novak", form)
     expect(within(form).getByRole("list", { name: "Channel members" })).toHaveTextContent("Dana Novak")
     expect(sendButton()).toBeDisabled()
     fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "board" } })
@@ -222,7 +240,8 @@ describe("V5NewChatPage · first send (N5, N5a, N5b)", () => {
       .mockResolvedValueOnce(json({ id: "msg-1" }))
     const { onOpenRoom } = renderPage()
     fireEvent.click(screen.getByRole("radio", { name: "Person" }))
-    fireEvent.change(screen.getByRole("combobox", { name: "Person" }), { target: { value: "u3" } })
+    pick("Person", "Eli Park")
+    expect(screen.getByRole("combobox", { name: "Person" })).toHaveTextContent("Eli Park")
     fireEvent.change(composer(), { target: { value: "Hi Eli" } })
     fireEvent.click(sendButton())
     await waitFor(() => expect(onOpenRoom).toHaveBeenCalledWith("dm-1"))
@@ -250,28 +269,22 @@ describe("V5NewChatPage · restricted member (403 restricted_member)", () => {
     const { onStarted } = renderPage({ onRestrictedMember })
     fireEvent.change(composer(), { target: { value: "Summarise Q3" } })
     fireEvent.click(sendButton())
-    await waitFor(() => expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Summarise Q3" }))
+    await waitFor(() => expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Summarise Q3", files: [] }))
     expect(vi.mocked(apiFetch).mock.calls[0][0]).toBe("/api/v1/agents/a-atlas/chats/start?workspace_id=ws1")
     expect(onStarted).not.toHaveBeenCalled()
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  it("with files picked it says they were not sent and sends the text only on request", async () => {
+  it("with files picked it hands the files over with the text instead of dropping them (N5a)", async () => {
     refuse()
     const onRestrictedMember = vi.fn()
     renderPage({ onRestrictedMember })
     fireEvent.change(composer(), { target: { value: "Read this" } })
-    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "notes.txt")] } })
+    const notes = new File(["a"], "notes.txt")
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [notes] } })
     fireEvent.click(sendButton())
-    const notice = await screen.findByTestId("restricted-files")
-    expect(notice).toHaveTextContent("Your files were not sent.")
-    expect(notice).toHaveTextContent("attach notes.txt again in the chat")
-    expect(onRestrictedMember).not.toHaveBeenCalled()
-    // Nothing is lost while the person decides.
-    expect(composer()).toHaveValue("Read this")
-    expect(within(screen.getByRole("list", { name: "Attached files" })).getByText("notes.txt")).toBeInTheDocument()
-    fireEvent.click(within(notice).getByRole("button", { name: "Send without files" }))
-    expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Read this" })
+    await waitFor(() => expect(onRestrictedMember).toHaveBeenCalledWith({ agentId: "a-atlas", text: "Read this", files: [notes] }))
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("without a host fallback it says why it cannot start", async () => {
@@ -280,7 +293,6 @@ describe("V5NewChatPage · restricted member (403 restricted_member)", () => {
     fireEvent.change(composer(), { target: { value: "Hi" } })
     fireEvent.click(sendButton())
     expect(await screen.findByRole("alert")).toBeInTheDocument()
-    expect(screen.queryByTestId("restricted-files")).toBeNull()
   })
 })
 
@@ -303,5 +315,58 @@ describe("V5NewChatPage · the agent the URL names", () => {
     renderPage({ agents: [locked, atlas, nova], initialAgentId: "lock" })
     expect(screen.getByTestId("help-line")).toHaveTextContent("How can Atlas help?")
     expect(screen.queryByRole("alert")).toBeNull()
+  })
+})
+
+describe("V5NewChatPage · drop zone and starter modes (C3, C6, 08)", () => {
+  it("shows the drop overlay while a file is dragged over the page and adds it on drop", () => {
+    renderPage()
+    const page = screen.getByRole("main")
+    fireEvent.dragEnter(page, { dataTransfer: { types: ["Files"], files: [] } })
+    expect(screen.getByTestId("v5-drop-overlay")).toHaveTextContent("Drop to add to the chat")
+    expect(screen.getByTestId("v5-drop-overlay")).toHaveTextContent("Atlas gets them with your next message")
+    fireEvent.drop(page, { dataTransfer: { types: ["Files"], files: [new File(["x"], "plan.pdf")] } })
+    expect(screen.queryByTestId("v5-drop-overlay")).not.toBeInTheDocument()
+    expect(within(screen.getByLabelText("Attached files")).getByText("plan.pdf")).toBeInTheDocument()
+  })
+
+  it("ignores a drag without files", () => {
+    renderPage()
+    fireEvent.dragEnter(screen.getByRole("main"), { dataTransfer: { types: ["text/plain"], files: [] } })
+    expect(screen.queryByTestId("v5-drop-overlay")).not.toBeInTheDocument()
+  })
+
+  it("offers no mode starters while the modes flag is off", () => {
+    renderPage()
+    expect(screen.queryByTestId("starter-mode-skill")).not.toBeInTheDocument()
+  })
+
+  it("offers the three modes as starters behind the flag and selects one", () => {
+    vi.stubEnv("NEXT_PUBLIC_CHAT_V5_MODES", "true")
+    try {
+      renderPage({ initialAgentId: "nova" })
+      const skill = screen.getByTestId("starter-mode-skill")
+      expect(screen.getByTestId("starter-mode-routine")).toHaveTextContent("Create a routine")
+      expect(screen.getByTestId("starter-mode-design")).toHaveTextContent("Use design system")
+      fireEvent.click(skill)
+      expect(skill).toHaveAttribute("aria-pressed", "true")
+      expect(screen.getByTestId("v5-mode-chip")).toHaveTextContent("Teach a skill")
+      fireEvent.click(skill)
+      expect(screen.queryByTestId("v5-mode-chip")).not.toBeInTheDocument()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
+describe("SailsMark (N1)", () => {
+  it("flies each sail in from the top, staggered, before it sways, and stays still under reduced motion", () => {
+    renderPage()
+    const mark = screen.getByTestId("sails-mark")
+    const css = mark.querySelector("style")?.textContent ?? ""
+    expect(css).toContain("@keyframes v5-sail-in")
+    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{ \.v5-sails path \{ animation: none; \}/)
+    const delays = Array.from(mark.querySelectorAll("path")).map((p) => (p as SVGPathElement).style.animationDelay)
+    expect(delays).toEqual(["0ms, 940ms", "120ms, 1290ms", "240ms, 1640ms"])
   })
 })

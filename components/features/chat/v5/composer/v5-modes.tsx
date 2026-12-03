@@ -50,8 +50,8 @@ export function V5ModeMenu({ mode, onChange, disabled }: { mode: ComposerMode; o
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
-        <button type="button" aria-label={`Mode: ${current.label}`} data-testid="v5-mode-button"
-          className={cn("inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]",
+        <button type="button" disabled={disabled} aria-label={`Mode: ${current.label}`} data-testid="v5-mode-button"
+          className={cn("inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 coarse:min-h-[44px]",
             mode !== "chat" && "bg-muted text-foreground")}>
           <current.icon className="size-3.5" aria-hidden="true" />
           <span className="max-sm:sr-only">{mode === "chat" ? "Chat" : current.label}</span>
