@@ -16,7 +16,10 @@ export function artifactProjectDocument(files: ArtifactFile[], path: string, tok
  const purifier = DOMPurify(window)
  purifier.addHook("uponSanitizeAttribute", (_node, attr) => { if (attr.attrName === "style" && !staticCSS(attr.attrValue)) attr.keepAttr = false })
  purifier.addHook("uponSanitizeElement", node => { if (node.nodeName === "STYLE" && !staticCSS(node.textContent ?? "")) node.textContent = "" })
- const fragment = purifier.sanitize(file.content, { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, USE_PROFILES: { html: true }, ADD_TAGS: ["style"], ...(dashboard ? { ADD_ATTR: ["data-source", "data-row", "data-field"] } : {}), FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "form", "input", "textarea", "select", "svg", "math", "video", "audio", "source", "template"], FORBID_ATTR: ["src", "srcset", "action", "formaction", "target", "download", "ping", "background", "poster"], ALLOW_DATA_ATTR: false })
+ const sanitized = purifier.sanitize(file.content, { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, USE_PROFILES: { html: true }, ADD_TAGS: ["style"], ...(dashboard ? { ADD_ATTR: ["data-source", "data-row", "data-field"] } : {}), FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "form", "input", "textarea", "select", "svg", "math", "video", "audio", "source", "template"], FORBID_ATTR: ["src", "srcset", "action", "formaction", "target", "download", "ping", "background", "poster"], ALLOW_DATA_ATTR: false })
+ // DOMPurify 3.5.1 types the fragment as nullable; a null result fails closed.
+ if (!sanitized) return "<!doctype html><p>Preview unavailable.</p>"
+ const fragment = sanitized
  if (dashboard) for (const element of fragment.querySelectorAll("[data-source],[data-row],[data-field]")) {
   for (const attribute of ["data-source", "data-row", "data-field"]) {
    const value = element.getAttribute(attribute)
