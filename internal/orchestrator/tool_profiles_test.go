@@ -116,3 +116,21 @@ func toSet(in []string) map[string]bool {
 	}
 	return m
 }
+
+// The task (plan) tools are offered for every model, only where they are allowed.
+func TestPlanToolEnvOnlyForPlanningRuns(t *testing.T) {
+	has := func(req AgentRunRequest) bool {
+		for _, e := range baseAgentEnv(req) {
+			if e == planToolEnv {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", ToolProfile: "CODING"}) || !has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE"}) {
+		t.Fatal("a coding run must offer the plan tools")
+	}
+	if has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", ToolProfile: "MINIMAL"}) || has(AgentRunRequest{CLIAdapter: "OPENCODE"}) || has(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", mooringDocumentTools: true}) {
+		t.Fatal("read-only, document and other-adapter runs must not")
+	}
+}
