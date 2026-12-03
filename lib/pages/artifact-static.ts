@@ -26,7 +26,7 @@ export async function staticArtifactDocument(html: string, signal?: AbortSignal)
     purifier.addHook('uponSanitizeElement', node => {
       if (node.nodeName === 'STYLE' && !staticCSS(node.textContent ?? '')) node.textContent = ''
     })
-    const fragment = purifier.sanitize(html, {
+    const sanitized = purifier.sanitize(html, {
       RETURN_DOM_FRAGMENT: true,
       FORCE_BODY: true,
       USE_PROFILES: { html: true },
@@ -35,6 +35,8 @@ export async function staticArtifactDocument(html: string, signal?: AbortSignal)
       FORBID_ATTR: ["href", "xlink:href", "srcset", "action", "formaction", "target", "download", "ping", "background", "poster"],
       ALLOW_DATA_ATTR: false,
     })
+    // DOMPurify 3.5.1 types the fragment as nullable; a null result fails closed to an empty, inert fragment.
+    const fragment = sanitized ?? document.createDocumentFragment()
     // Header/container validation bounds memory before the native decoder sees
     // compressed bytes. Never publish an IMG src based on metadata alone.
     for (const node of fragment.querySelectorAll('img[src]')) {
