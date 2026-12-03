@@ -2056,7 +2056,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     return sendFromComposer(text, metadata)
   }
   const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName}
-    onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }} /> : null
+    onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
+    // Edit = take it out of the queue, then hand its text to the composer (appended to anything typed, never sent).
+    onEdit={(item) => {
+      if (!queue.remove(item.id)) { toast.error(NOT_CONNECTED_QUEUE); return }
+      setArtifactContext({ id: ++artifactContextNonce.current, text: item.content, scope: artifactScope })
+      focusComposer()
+    }} /> : null
   // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.
   const v5LastNotRun = design === "v5" ? turns.findLast((turn) => turn.parts.some((part) => part.metadata?.not_run_reason === MODEL_CREDENTIAL_MISSING || part.metadata?.reason === MODEL_CREDENTIAL_MISSING)) : undefined
   const v5CredentialWait = !!v5LastNotRun?.parts.some((part) => waitsForCredential(part.metadata))

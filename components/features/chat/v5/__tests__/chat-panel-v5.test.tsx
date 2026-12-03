@@ -23,7 +23,7 @@ vi.mock("../../files/restricted-files", () => ({ RestrictedFiles: () => null }))
 vi.mock("../../restricted-memory", () => ({ RestrictedMemory: () => null }))
 const composer = vi.hoisted(() => ({ send: null as null | ((text: string, metadata?: Record<string, unknown>) => unknown) }))
 vi.mock("sonner", () => ({ Toaster: () => null, toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn(), message: vi.fn(), dismiss: vi.fn() }) }))
-vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming, sendMessage }: { isStreaming: boolean; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown }) => { composer.send = sendMessage; return <><textarea aria-label="Message" /><span data-testid="composer-streaming">{String(isStreaming)}</span></> } }))
+vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming, sendMessage, contextRequest }: { isStreaming: boolean; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown; contextRequest?: { text: string } }) => { composer.send = sendMessage; return <><textarea aria-label="Message" data-context={contextRequest?.text ?? ""} /><span data-testid="composer-streaming">{String(isStreaming)}</span></> } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("../panel/chat-panel-region", async () => {
   const { useDrawerStore } = await import("@/stores/drawer-store")
@@ -174,6 +174,32 @@ describe("ChatPanel design", () => {
     expect(chat.queue.enqueue).toHaveBeenCalledWith("Also check Q2")
     expect(result).toBe(false)
     expect(toast.error).toHaveBeenCalledWith("Not connected — your message is still here. Try again when chat reconnects.")
+  })
+
+  it("design=v5 Edit takes a queued message out of the queue and back into the composer (live on dev3: only Remove existed)", async () => {
+    chat.isStreaming = true
+    chat.queue.state = { chatId: "chat1", paused: false, credentialWaits: [], items: [
+      { id: "q1", chatId: "chat1", userId: "h1", content: "Also check Q2", attachments: [], position: 1, state: "queued", createdAt: new Date() },
+      { id: "q2", chatId: "chat1", userId: "h1", content: "With a file", attachments: [{ name: "a.pdf", path: "attachments/c/a/a.pdf" }], position: 2, state: "queued", createdAt: new Date() },
+      { id: "q3", chatId: "chat1", userId: "someone-else", content: "Theirs", attachments: [], position: 3, state: "queued", createdAt: new Date() },
+    ] }
+    setup("v5")
+    expect(await screen.findAllByRole("button", { name: /^Edit queued message/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: "Edit queued message: Also check Q2" }))
+    expect(chat.queue.remove).toHaveBeenCalledWith("q1")
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("data-context", "Also check Q2"))
+  })
+
+  it("design=v5 Edit leaves the composer alone when the queue could not be reached", async () => {
+    chat.isStreaming = true
+    chat.queue.remove.mockReturnValueOnce(false)
+    chat.queue.state = { chatId: "chat1", paused: false, credentialWaits: [], items: [
+      { id: "q1", chatId: "chat1", userId: "h1", content: "Also check Q2", attachments: [], position: 1, state: "queued", createdAt: new Date() },
+    ] }
+    setup("v5")
+    fireEvent.click(await screen.findByRole("button", { name: "Edit queued message: Also check Q2" }))
+    expect(toast.error).toHaveBeenLastCalledWith("Not connected — the queue is unchanged. Try again when chat reconnects.")
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("data-context", "")
   })
 
   it("design=v5 says so when Remove or Send now could not reach the server", async () => {
