@@ -3,6 +3,7 @@ import type { TurnPart } from "@/hooks/use-chat"
 import { approvalModel, expiresIn, questionModel, ruleLabel, sessionAttention, SESSION_APPROVAL, SESSION_ASKS } from "../cards/decision-model"
 import { latestPlanPartId, planFromPart } from "../cards/plan-model"
 import { parseSkillDocument, routineProposalFromPart, skillProposalFromPart } from "../cards/proposal-model"
+import { isTool } from "../cards/tool-part"
 import { approvalRef, askRef } from "./card-fixtures"
 
 const part = (over: Partial<TurnPart>): TurnPart => ({ id: "p", type: "tool_call", content: "", timestamp: new Date(), ...over } as TurnPart)
@@ -163,5 +164,14 @@ describe("proposal models", () => {
     expect(r.when).toMatch(/Monday/)
     const evil = part({ type: "tool_result", content: JSON.stringify({ editor_url: "https://evil.example/routines?x" }) })
     expect(routineProposalFromPart(call, evil)!.state).toBe("failed")
+  })
+})
+
+describe("OpenCode tool names", () => {
+  // OpenCode names an MCP tool <server>_<tool>; its server ids are crewship-*.
+  it("reads the Crewship tools behind OpenCode's server prefix", () => {
+    expect(isTool("crewship-memory_propose_memory", "propose_memory")).toBe(true)
+    expect(isTool("crewship-notify_ask_person", "ask_person")).toBe(true)
+    expect(isTool("shell", "propose_memory")).toBe(false)
   })
 })
