@@ -1127,13 +1127,17 @@ jobs:
           done
           tail -300 /tmp/crewship-pr-playwright.log >&2
           exit 1
+      # The subset is one browser on one IP, about 150 tests in five minutes.
+      # 1000 req/min was headroom over the old 120 default; it is now below the
+      # shipped 12000 (internal/ratelimitcfg), and the last specs of a run got
+      # 429 on every read (runs 47137769770, 47196651103). Pin the shipped value.
       - name: Give browser fixture deterministic API headroom
         env:
           CREWSHIP_SERVER: http://localhost:8080
         run: |
           set -euo pipefail
           ws="$(./crewship whoami --format json --server "$CREWSHIP_SERVER" | jq -r '.workspace.id')"
-          CREWSHIP_WORKSPACE="$ws" ./crewship admin ratelimits set http.api_per_min 1000 --server "$CREWSHIP_SERVER"
+          CREWSHIP_WORKSPACE="$ws" ./crewship admin ratelimits set http.api_per_min 12000 --server "$CREWSHIP_SERVER"
       - name: Run named Playwright PR subset
         # Five deterministic checks with retries: 0. Twelve minutes is ~10x
         # their observed cost and still 28 minutes clear of the job budget, so
