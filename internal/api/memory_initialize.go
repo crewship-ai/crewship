@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -30,7 +32,7 @@ func (h *MemoryPortabilityHandler) Initialize(w http.ResponseWriter, r *http.Req
 		replyError(w, http.StatusBadRequest, "provide between 1 and 8 memory documents")
 		return
 	}
-	dir, ok := h.resolveMemoryScope(w, r, body.CrewID, body.AgentSlug)
+	dir, safeCrewID, crewSlug, ok := h.resolveMemoryScopeFull(w, r, body.CrewID, body.AgentSlug)
 	if !ok {
 		return
 	}
@@ -38,7 +40,7 @@ func (h *MemoryPortabilityHandler) Initialize(w http.ResponseWriter, r *http.Req
 	seen := map[string]bool{}
 	for _, doc := range body.Documents {
 		cap := initialMemoryCap(doc.Path, body.AgentSlug != "")
-		if cap == 0 || seen[doc.Path] || len(doc.Body) > cap || strings.TrimSpace(doc.Body) == "" {
+		if cap == 0 || seen[doc.Path] || len(doc.Body) > cap || strings.TrimSpace(doc.Body) == "" || strings.IndexByte(doc.Body, 0) >= 0 {
 			replyError(w, http.StatusBadRequest, "invalid, duplicate or oversized initial memory document")
 			return
 		}
@@ -60,9 +62,20 @@ func (h *MemoryPortabilityHandler) Initialize(w http.ResponseWriter, r *http.Req
 			return
 		}
 		created, err := memory.InitializeFile(r.Context(), h.outputBasePath, target, []byte(doc.Body))
+		if err != nil && hostMemoryAccessDenied(err) && h.dockerOps != nil {
+			// A rootless Podman installation maps the crew user to a
+			// subordinate uid the server cannot write as. The crew
+			// container can, so the document is created from there.
+			hostErr := err
+			created, err = h.initializeInContainer(r.Context(), safeCrewID, crewSlug, body.AgentSlug, doc.Path, []byte(doc.Body))
+			if err != nil {
+				err = errors.Join(hostErr, err)
+			}
+		}
 		if err != nil {
-			h.logger.Error("memory initialization failed", "err", err, "crew_id", body.CrewID, "agent_slug", body.AgentSlug, "document", doc.Path)
-			replyError(w, http.StatusConflict, fmt.Sprintf("could not initialize memory document %s; existing memory was preserved", doc.Path))
+			h.logger.Error("memory initialization failed", "err", err, "crew_id", safeCrewID, "agent_slug", body.AgentSlug, "document", doc.Path)
+			status, msg := initializeFailure(err, crewSlug, doc.Path)
+			replyError(w, status, msg)
 			return
 		}
 		if created {
@@ -72,6 +85,25 @@ func (h *MemoryPortabilityHandler) Initialize(w http.ResponseWriter, r *http.Req
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"written": written, "existing": existing})
+}
+
+// initializeFailure maps a failed document write to a response. Only an
+// entry the server deliberately refused to touch (a symlink or another
+// non-regular file where the document belongs) is a conflict; a stopped
+// crew is a temporary condition; everything else, including a memory tree
+// the server cannot write, is a server-side storage failure and must not
+// read as "already initialized".
+func initializeFailure(err error, crewSlug, docPath string) (int, string) {
+	switch {
+	case errors.Is(err, errMemoryCrewStopped):
+		return http.StatusServiceUnavailable, fmt.Sprintf("could not initialize memory document %s: the server cannot write crew %q memory directly and the crew has no running container; start the crew and retry", docPath, crewSlug)
+	case errors.Is(err, os.ErrPermission) && !hostMemoryAccessDenied(err):
+		return http.StatusConflict, fmt.Sprintf("could not initialize memory document %s: an entry that is not a regular memory file already holds that path; it was left unchanged", docPath)
+	case hostMemoryAccessDenied(err):
+		return http.StatusInternalServerError, fmt.Sprintf("could not initialize memory document %s: the memory storage is not writable by the server", docPath)
+	default:
+		return http.StatusInternalServerError, fmt.Sprintf("could not initialize memory document %s: storage write failed", docPath)
+	}
 }
 
 func initialMemoryCap(path string, agent bool) int {

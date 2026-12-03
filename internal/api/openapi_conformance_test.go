@@ -49,6 +49,8 @@ var specWildcard = regexp.MustCompile(`\{([A-Za-z0-9_]+)(\.\.\.)?\}`)
 // operation appears (real drift to fix), so the list cannot quietly grow into
 // a blanket exemption.
 var conditionalSpecRoutes = map[string][]string{
+	// TestDemoScenarioAuthority verifies registration only for an explicitly enabled development workspace.
+	demoScenarioPath: {"POST"},
 	// router_orchestration.go: registered only when the orchestrator, keeper
 	// container provider, log writer AND internal token are all wired —
 	// i.e. a real server boot, never a bare NewRouter.

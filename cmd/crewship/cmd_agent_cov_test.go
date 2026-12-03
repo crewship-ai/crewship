@@ -82,7 +82,7 @@ func TestAgentGetRunE_DetailWithRoleTitle(t *testing.T) {
 	defer s.Close()
 	agentID := "cagent7890abcdefghijklm"
 	roleTitle := "Staff Engineer"
-	detail := agentDetailResponse{
+	detail := AgentDetailResponse{
 		ID: agentID, Name: "Viktor", Slug: "viktor", AgentRole: "LEAD",
 		RoleTitle: &roleTitle, Status: "IDLE", CLIAdapter: "CLAUDE_CODE",
 		ToolProfile: "CODING", MemoryEnabled: true, TimeoutSeconds: 600,
@@ -115,7 +115,7 @@ func TestAgentGetRunE_ScheduleFields(t *testing.T) {
 	prompt := "check the queue"
 	last := "2026-07-01T10:00:00Z"
 	next := "2026-07-02T10:05:00Z"
-	detail := agentDetailResponse{
+	detail := AgentDetailResponse{
 		ID: agentID, Name: "Riley", Slug: "riley", AgentRole: "AGENT",
 		Status: "IDLE", CLIAdapter: "CLAUDE_CODE", ToolProfile: "CODING",
 		MemoryEnabled: true, TimeoutSeconds: 600, CreatedAt: "2026-06-01T00:00:00Z",
@@ -147,7 +147,7 @@ func TestAgentGetRunE_NoScheduleHidesRows(t *testing.T) {
 	s := clitest.NewStubServer()
 	defer s.Close()
 	agentID := "cagent7890abcdefghijklm"
-	detail := agentDetailResponse{
+	detail := AgentDetailResponse{
 		ID: agentID, Name: "Riley", Slug: "riley", AgentRole: "AGENT",
 		Status: "IDLE", CLIAdapter: "CLAUDE_CODE", ToolProfile: "CODING",
 		MemoryEnabled: true, TimeoutSeconds: 600, CreatedAt: "2026-06-01T00:00:00Z",

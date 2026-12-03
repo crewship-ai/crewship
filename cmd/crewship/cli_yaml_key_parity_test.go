@@ -37,6 +37,8 @@ import (
 func yamlParityTypes() []any {
 	return []any{
 		SharedRoutineRun{}, sharedRoutineRunResult{},
+		// cmd_seed_dataset_*.go
+		inboxReviewIssue{}, datasetAgentDetail{}, datasetDispatchIssue{},
 		sharedProjectMilestone{}, sharedProjectDetails{}, sharedIssue{}, sharedIssueProject{}, sharedIssueComment{}, projectGuestIntake{}, issueComment{},
 		// cmd_artifacts_kind_guide.go
 		KindGuideSummary{}, kindGuide{}, kindGuideCapabilities{},

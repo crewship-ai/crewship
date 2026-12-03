@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
@@ -382,6 +383,10 @@ func (h *QueryHandler) CreateEscalation(w http.ResponseWriter, r *http.Request) 
 	// For CREDENTIAL escalations, lead with an explicit note that the
 	// secret is handled in the credential flow, not shown here.
 	inboxBody := inbox.RedactSecrets(body.Context)
+	if strings.TrimSpace(inboxBody) == "" {
+		// An escalation without context still tells the reader what is asked.
+		inboxBody = inbox.RedactSecrets(body.Reason)
+	}
 	if escalationType == "CREDENTIAL" {
 		inboxBody = "🔒 A credential is being requested — the secret is handled in the credential flow and is not shown here.\n\n" + inboxBody
 		if credentialRequested {

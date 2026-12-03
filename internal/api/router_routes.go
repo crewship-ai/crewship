@@ -38,6 +38,10 @@ func (r *Router) registerRoutes() {
 		r.assignmentHandler.SetProvisioner(r.provisioning)
 	}
 
+	if r.demoWorkspace != "" {
+		r.authedMut("POST", "/api/v1/demo/scenarios", roleManage, r.demoScenario)
+	}
+
 	// Browser-test fixtures (#2403) — only on an instance built with
 	// WithE2EFixtures. After the orchestration registrar because the card
 	// is written through its AssignmentHandler.

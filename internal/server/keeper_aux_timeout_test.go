@@ -31,7 +31,7 @@ func TestBuildAuxGatekeeper_UsesTheSlotBudgetAndFollowsAnEdit(t *testing.T) {
 	slot := string(llm.SlotBehavior)
 
 	gk := buildAuxGatekeeper(llm.DefaultAuxiliaryModels(), llm.SlotBehavior, nil,
-		auxCallTimeout(store, slot), "http://localhost:11434", "qwen2.5:3b-instruct",
+		auxCallTimeout(store, slot), false, "http://localhost:11434", "qwen2.5:3b-instruct",
 		nil, nil, slog.Default())
 	if gk == nil {
 		t.Fatal("no gatekeeper built")
@@ -115,8 +115,7 @@ func TestAuxCallTimeout_NilStoreKeepsTheBuiltInBound(t *testing.T) {
 		t.Errorf("got a resolver for a nil store: %s", budget())
 	}
 
-	gk := buildAuxGatekeeper(llm.DefaultAuxiliaryModels(), llm.SlotBehavior, nil, nil,
-		"http://localhost:11434", "qwen2.5:3b-instruct", nil, nil, slog.Default())
+	gk := buildAuxGatekeeper(llm.DefaultAuxiliaryModels(), llm.SlotBehavior, nil, nil, false, "http://localhost:11434", "qwen2.5:3b-instruct", nil, nil, slog.Default())
 	if gk == nil {
 		t.Fatal("no gatekeeper built")
 	}

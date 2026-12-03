@@ -208,7 +208,7 @@ func seedTourRoutines(ctx context.Context, client *cli.Client, wsID string, crew
 			fmt.Fprintf(os.Stderr, "  = Routine exists: %s\n", r.Name)
 		}
 		if r.Folder != "" {
-			added, err := seedTourTag(client, path, r.Folder)
+			added, err := seedTourTag(client, base+"/pipelines", r.Slug, r.Folder)
 			if err != nil {
 				return nil, fmt.Errorf("routine %s folder: %w", r.Slug, err)
 			}
@@ -248,40 +248,22 @@ func seedTourRoutines(ctx context.Context, client *cli.Client, wsID string, crew
 }
 
 // seedTourTag files a routine in its folder unless it is already there.
-func seedTourTag(client *cli.Client, routinePath, tag string) (bool, error) {
-	resp, err := client.Get(routinePath)
-	if err != nil {
+func seedTourTag(client *cli.Client, routinesPath, slug, tag string) (bool, error) {
+	// The membership is confirmed by the write route itself. Older servers
+	// return only the final tags and cannot attribute an insertion to this call.
+	var after struct {
+		Tags    []string `json:"tags" yaml:"tags"`
+		Created bool     `json:"created" yaml:"created"`
+	}
+	if err := teamSeedJSON(client, "PUT", routinesPath+"/"+url.PathEscape(slug)+"/tags", map[string]any{"tags": []string{tag}}, &after); err != nil {
 		return false, err
 	}
-	if err := cli.CheckError(resp); err != nil {
-		return false, err
-	}
-	var routine struct {
-		Tags []string `json:"tags" yaml:"tags"`
-	}
-	if err := cli.ReadJSON(resp, &routine); err != nil {
-		return false, err
-	}
-	for _, t := range routine.Tags {
-		if t == tag {
-			return false, nil
+	for _, value := range after.Tags {
+		if value == tag {
+			return after.Created, nil
 		}
 	}
-	put, err := client.Put(routinePath+"/tags", map[string]any{"tags": []string{tag}})
-	if err != nil {
-		return false, err
-	}
-	defer put.Body.Close()
-	if err := cli.CheckError(put); err != nil {
-		return false, err
-	}
-	var after struct {
-		Tags []string `json:"tags" yaml:"tags"`
-	}
-	_ = cli.ReadJSON(put, &after)
-	// The routine read may not carry tags; only count a tag the PUT reports
-	// as new relative to what the routine had.
-	return len(after.Tags) > len(routine.Tags), nil
+	return false, fmt.Errorf("tag %s not confirmed", tag)
 }
 
 // seedTourFolders creates the tour's routine folders by name and files each

@@ -15,7 +15,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
@@ -775,31 +774,8 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	// the bytes are (#1741). Wire the container path when Docker is
 	// available; without it the handler falls back to writing as this
 	// process, which is correct only where it owns the tree.
-	if r.dockerClient != nil {
-		dcl := r.dockerClient
-		mpH.SetContainerWriter(r.backupDockerOps(dcl),
-			func(ctx context.Context, crewID, slug string) (string, error) {
-				suffix := "-team-" + slug + "-" + crewID
-				listed, err := dcl.ContainerList(ctx, client.ContainerListOptions{All: true})
-				if err != nil {
-					return "", err
-				}
-				for _, c := range listed.Items {
-					// Only a RUNNING container can be exec'd into. A
-					// stopped one matched the name and then failed the
-					// tar with "container is not running", which told the
-					// operator nothing about what to do (#1741).
-					if c.State != "running" {
-						continue
-					}
-					for _, n := range c.Names {
-						if strings.HasSuffix(strings.TrimPrefix(n, "/"), suffix) {
-							return c.ID, nil
-						}
-					}
-				}
-				return "", nil
-			})
+	if find := r.memoryContainerFinder(); find != nil {
+		mpH.SetContainerWriter(r.backupDockerOps(r.dockerClient), find)
 	}
 	r.authedMut("GET", "/api/v1/memory/export", roleManage, mpH.Export)
 	r.authedMut("POST", "/api/v1/memory/import", roleManage, mpH.Import)

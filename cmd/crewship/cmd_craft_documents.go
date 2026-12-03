@@ -132,7 +132,10 @@ func craftReadOnlyAdmission(cmd *cobra.Command, page string) (*cli.Client, strin
 	if e != nil {
 		return nil, "", e
 	}
-	c = c.WithContext(cmd.Context())
+	return craftReadAdmission(c.WithContext(cmd.Context()), page)
+}
+
+func craftReadAdmission(c *cli.Client, page string) (*cli.Client, string, error) {
 	httpClient := *c.HTTPClient
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c.HTTPClient = &httpClient
