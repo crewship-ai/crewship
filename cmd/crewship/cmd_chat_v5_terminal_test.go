@@ -75,3 +75,22 @@ func TestRoutineCostEstimateCmd_StepsReachTheTerminalWithoutControls(t *testing.
 	out := humanOut(t, func() error { return routineCostEstimateCmd.RunE(routineCostEstimateCmd, []string{"weekly"}) })
 	assertNoTerminalControls(t, out, "no runs yet", "summarise")
 }
+
+func TestChatQueueRows_ReachTheTerminalWithoutControls(t *testing.T) {
+	var q chatQueueState
+	q.Items = append(q.Items, struct {
+		ID           string `json:"id" yaml:"id"`
+		UserID       string `json:"user_id" yaml:"user_id"`
+		Content      string `json:"content" yaml:"content"`
+		Attachments  []any  `json:"attachments" yaml:"attachments"`
+		Position     int    `json:"position" yaml:"position"`
+		State        string `json:"state" yaml:"state"`
+		CreatedAt    string `json:"created_at" yaml:"created_at"`
+		NotRunReason string `json:"not_run_reason,omitempty" yaml:"not_run_reason,omitempty"`
+	}{ID: "q_1", UserID: "user_2" + terminalEscapes, Content: "ship it" + terminalEscapes + " today", Position: 1, State: "queued"})
+	rows := chatQueueRows(q)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %v", rows)
+	}
+	assertNoTerminalControls(t, strings.Join(rows[0], "|"), "q_1", "user_2", "ship it")
+}
