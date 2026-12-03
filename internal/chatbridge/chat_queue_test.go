@@ -405,7 +405,8 @@ func TestCredentialWait_UnkeepableSendStartsNothing(t *testing.T) {
 	info.Visibility = "group"
 	b, store, _, ctr, _ := queueBridge(t, info)
 	var events []ws.ChatEvent
-	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "hi", func(e ws.ChatEvent) { events = append(events, e) }, ws.ChatMessageOption{DeferOnMissingCredential: true})
+	// A group chat answers only a line that names the agent.
+	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "@"+info.AgentSlug+" hi", func(e ws.ChatEvent) { events = append(events, e) }, ws.ChatMessageOption{DeferOnMissingCredential: true})
 	if !errors.Is(err, ErrModelCredentialMissing) {
 		t.Fatalf("err = %v, events %+v", err, events)
 	}
