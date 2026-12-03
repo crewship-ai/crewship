@@ -152,6 +152,15 @@ describe("proposal models", () => {
     expect(skillProposalFromPart(skillCall, ok)).toMatchObject({ state: "proposed", name: "Weekly digest", fileName: "weekly.md", body: "# Weekly digest\n1. Collect links\n2. Write summary" })
     const refused = part({ type: "tool_result", content: "{\"error\":\"blocked\"}" })
     expect(skillProposalFromPart(skillCall, refused)!.state).toBe("failed")
+    expect(skillProposalFromPart(skillCall, refused)!.reason).toBe("blocked")
+  })
+
+  it("never shows a server path as the reason a skill failed", () => {
+    const raw = part({ type: "tool_result", content: JSON.stringify({ error: "stage authored skill: mkdir proposed dir: mkdir /var/lib/crewship/output/crews/c1/shared/.memory/eng: permission denied" }) })
+    expect(skillProposalFromPart(skillCall, raw)).toMatchObject({ state: "failed", reason: undefined })
+    const said = "The skill couldn't be saved for review because the crew isn't running. Start the crew and try again."
+    const friendly = part({ type: "tool_result", content: JSON.stringify({ error: said }) })
+    expect(skillProposalFromPart(skillCall, friendly)!.reason).toBe(said)
   })
 
   it("offers a routine only with a same-origin editor link", () => {

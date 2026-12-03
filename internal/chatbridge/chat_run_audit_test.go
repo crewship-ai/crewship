@@ -401,3 +401,40 @@ func TestChatRunAuditChecksToolStartAgainstLateResult(t *testing.T) {
 		})
 	}
 }
+
+// The agent CLI reports a refused tool call with a system/permission_denied
+// frame whose "message" is the refusal text, not a turn envelope. A run that
+// recovers from such a refusal is complete; only a turn frame whose message
+// cannot be read loses content.
+func TestChatRunAuditAcceptsPermissionDeniedNotice(t *testing.T) {
+	const start = `{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"denied-tool","name":"Bash","input":{}}}}` + "\n"
+	const call = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"denied-tool","name":"Bash","input":{"command":"curl"}}]}}` + "\n"
+	const denied = `{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"denied-tool","decision_reason_type":"other","message":"The command needs explicit approval.","uuid":"denied-notice","session_id":"s"}` + "\n"
+	const receipt = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"denied-tool","is_error":true,"content":"The command needs explicit approval."}]}}` + "\n"
+	const answer = `{"type":"assistant","message":{"content":[{"type":"text","text":"I could not run that command."}]}}` + "\n"
+	const brokenTurn = `{"type":"assistant","message":"lost turn"}` + "\n"
+	const terminal = `{"type":"result","subtype":"success","result":"I could not run that command."}` + "\n"
+	for _, tc := range []struct {
+		name, stream string
+		wantErr      error
+	}{
+		{"permission_denied_notice", start + call + denied + receipt + answer + terminal, nil},
+		{"unreadable_turn", start + call + receipt + brokenTurn + answer + terminal, orchestrator.ErrRunOutputIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &capResolver{info: baseInfo()}
+			bridge := testBridgeWithContainer(t, resolver, &scriptedContainer{agentOutput: tc.stream})
+			err := bridge.HandleChatMessage(t.Context(), "user-1", "audit-permission-denied", "run it", func(ws.ChatEvent) {})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("run error %v, want %v", err, tc.wantErr)
+			}
+			want := "COMPLETED"
+			if tc.wantErr != nil {
+				want = "FAILED"
+			}
+			if len(resolver.runUpdates) != 1 || resolver.runUpdates[0].status != want {
+				t.Fatalf("run updates %v, want %s", resolver.runUpdates, want)
+			}
+		})
+	}
+}
