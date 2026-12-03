@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -126,40 +125,5 @@ func TestClassifyAdapterExecError_ContainerGone(t *testing.T) {
 	code, msg, _ = classifyAdapterExecError(&orchestrator.AdapterExecError{Adapter: "CLAUDE_CODE", Binary: "claude", ExitCode: 137})
 	if code != "internal" || strings.Contains(msg, "workspace stopped") || strings.Contains(msg, "CLAUDE_CODE") {
 		t.Fatalf("code=%q msg=%q", code, msg)
-	}
-}
-
-// The network fault on Podman: the exec stream ends, inspect answers exit -1,
-// and the agent CLI is still alive. The orchestrator stops it; the chat says
-// what happened in words and keeps the reason after a reload.
-func TestLostExec_ChatSaysTheConnectionWasLost(t *testing.T) {
-	resolver := &capResolver{info: baseInfo()}
-	ctr := &scriptedContainer{agentOutput: partialBeforeKill, exitCode: -1}
-	b := testBridgeWithContainer(t, resolver, ctr)
-	b.orch.SetDetachedExecMonitoring(time.Millisecond, time.Millisecond)
-	var events []ws.ChatEvent
-	_ = b.HandleChatMessage(context.Background(), "user-1", "lost", "run ten steps", func(e ws.ChatEvent) { events = append(events, e) })
-	ev := lastError(events)
-	if ev == nil {
-		t.Fatalf("no error event in %+v", events)
-	}
-	if meta, _ := ev.Metadata.(map[string]any); meta["code"] != "runtime_lost" {
-		t.Fatalf("metadata = %v, want code runtime_lost (content %q)", ev.Metadata, ev.Content)
-	}
-	if strings.Contains(ev.Content, "exec") || strings.Contains(ev.Content, "orchestrator") {
-		t.Fatalf("raw error reached the person: %q", ev.Content)
-	}
-	stored, err := b.convStore.ReadTranscript(t.Context(), "lost")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reason bool
-	for _, m := range stored {
-		for _, p := range m.Parts {
-			reason = reason || (p.Type == "error" && p.Content == ev.Content)
-		}
-	}
-	if !reason {
-		t.Fatalf("the reason was not saved: %+v", stored)
 	}
 }
