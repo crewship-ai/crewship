@@ -93,6 +93,28 @@ class APIRaceShards(unittest.TestCase):
         self.assertEqual(cli.partition('\n'.join(names), 4),
                          (names, [names[i::4] for i in range(4)]))
 
+    def test_every_api_binary_builder_joins_the_anchor_shard(self):
+        anchor = 'TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary'
+        peers = ['TestPrivateArtifactConversationAudienceThroughBinary',
+                 'TestDashboardDataEditShareThroughBinary',
+                 'TestRunScopeDocumentReach_DraftViewBinaryThroughSidecar']
+        names = sorted([anchor] + peers + [f'TestGroup{letter}{i}' for letter in 'ABCDEFGHRSTU' for i in range(9)])
+        for adjacent in [False, True]:
+            for count in [2, 3, 4, 6]:
+                with self.subTest(adjacent=adjacent, count=count):
+                    if adjacent:
+                        expected = [names[i * len(names) // count:(i + 1) * len(names) // count] for i in range(count)]
+                    else:
+                        expected = [names[i::count] for i in range(count)]
+                    inventory, parts = shard.partition('\n'.join(reversed(names)), count, adjacent=adjacent)
+                    self.assertEqual(sorted(n for part in parts for n in part), names)
+                    anchor_index = next(i for i, part in enumerate(parts) if anchor in part)
+                    self.assertTrue(all(peer in parts[anchor_index] for peer in peers))
+                    for index, original in enumerate(expected):
+                        self.assertEqual([n for n in parts[index] if n not in peers],
+                                         [n for n in original if n not in peers])
+                        self.assertEqual(parts[index], sorted(parts[index]))
+
     def test_binary_affinity_cannot_silently_empty_a_shard(self):
         names = ['TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary',
                  'TestPrivateArtifactConversationAudienceThroughBinary']
