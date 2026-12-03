@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import type { ChatTurn } from "@/hooks/use-chat"
 import type { WSReason } from "@/hooks/use-websocket"
 import { getModelLabel } from "@/lib/cli-adapters"
@@ -30,6 +30,7 @@ import { V5Working, useWorkingSince } from "./thread/v5-working"
 import { isStoppedTurn } from "./thread/v5-turn-model"
 import { V5RoutineOrigin } from "./thread/v5-routine-origin"
 import { useChatRunPreflight } from "../run-preflight"
+import { V5RunHeldContext, type V5RunHeld } from "./composer/run-held"
 import type { V5AgentCardAgent } from "./thread/v5-agent-card"
 import { V5TurnCards, type V5CardContext } from "./cards"
 
@@ -90,6 +91,8 @@ export interface V5ChatPanelSurfaceProps {
   contextReport?: ContextReport | null
   /** Queued messages (B4), shown above the box. */
   queue?: ReactNode
+  /** The run preflight says the agent cannot run here (or no longer), for the list row (owner, 3 Dec). */
+  onRunHeld?: (sessionId: string, held: V5RunHeld) => void
   /** A send during a run is queued, not refused. */
   queueing?: boolean
   credentialWillAnswerAfter: boolean
@@ -150,7 +153,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     isPrivate, executionProfile, turns, turnKeys, isStreaming: runActive, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
     connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
-    onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
+    onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     incompleteRecord, recovery, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
   // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
@@ -162,6 +165,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   // say nothing about working; the block above the composer says why. The
   // composer keeps the server's run state (Stop, queueing).
   const isStreaming = runActive && !cannotRun
+  const held: V5RunHeld = cannotRun ? runBlock : null
+  useEffect(() => { if (sessionId && onRunHeld && preflight.data) onRunHeld(sessionId, held) }, [sessionId, onRunHeld, held, preflight.data])
   // Approvals wait for the run to be able to start (render.tsx).
   const cards = useMemo(() => chatCards ? { ...chatCards, runBlocked: cannotRun ? runBlock : null } : undefined, [chatCards, cannotRun, runBlock])
   // One source of truth for the panel: the drawer store PANEL's region reads.
@@ -360,7 +365,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
             <V5ConnectionLost status={connectionStatus} reason={connectionReason ?? null} onRetry={retryConnection} />
             {modelRetry && runActive && <V5ModelRetryLive retry={modelRetry} />}
             {unavailable}
-            {queue}
+            <V5RunHeldContext.Provider value={held}>{queue}</V5RunHeldContext.Provider>
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && (
               <V5RunPreflight
                 key={`${workspaceId}:${sessionId}`}

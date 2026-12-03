@@ -255,6 +255,8 @@ interface ChatPanelProps {
    * session: an idle chat that just opened says nothing.
    */
   onSessionRunning?: (sessionId: string, running: boolean) => void
+  /** Chat v5: the run preflight says the agent cannot run in this chat (null: it can). */
+  onSessionHeld?: (sessionId: string, held: "missing_credential" | "budget_reached" | null) => void
   /**
    * Chat recovery screens (PRD 6.0 O1): a failed history read shows
    * "Couldn't load this conversation" and a 404 "This conversation isn't
@@ -294,7 +296,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -2092,6 +2094,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         contextReport={contextReport}
         queueing={v5Queueing}
         queue={v5QueueList}
+        onRunHeld={onSessionHeld}
         credentialWillAnswerAfter={v5CredentialWait}
         credentialMessageKept={!!v5LastNotRun || v5CredentialWait}
         verifiedChatReadScope={verifiedChatReadScope}

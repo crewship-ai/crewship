@@ -100,6 +100,36 @@ describe("V5ConversationList · spaces (L1)", () => {
   })
 })
 
+describe("V5ConversationList · back to all agents and held runs (owner, 3 Dec)", () => {
+  it("the way back is a full row, and Esc or Alt+← from the list does the same", () => {
+    renderList()
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    const back = screen.getByTestId("all-agents")
+    expect(back).toHaveAccessibleName("All agents")
+    expect(back).toHaveClass("min-h-11", "w-[calc(100%-0.5rem)]")
+    expect(back).toHaveAttribute("aria-keyshortcuts", "Escape Alt+ArrowLeft")
+    // Esc in the search clears the text first; with nothing typed it goes back.
+    const search = screen.getByRole("textbox", { name: /Search Atlas/ })
+    fireEvent.change(search, { target: { value: "quar" } })
+    fireEvent.keyDown(search, { key: "Escape" })
+    expect(screen.getByTestId("focused-agent")).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Search Atlas/ }), { key: "Escape" })
+    expect(screen.queryByTestId("focused-agent")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    fireEvent.keyDown(screen.getByRole("button", { name: "New session with Atlas" }), { key: "ArrowLeft", altKey: true })
+    expect(screen.queryByTestId("focused-agent")).not.toBeInTheDocument()
+  })
+
+  it("a held run shows why on the row and the card, with no working pulse", () => {
+    renderList({ threadStates: { "t-live": { kind: "held", reason: "missing_credential" } } })
+    expect(screen.getByRole("button", { name: /^Atlas, Can't run/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    expect(screen.getByTestId("focused-agent-status")).toHaveTextContent("Can't run · no model credential")
+    expect(screen.getAllByTestId("session-subtitle")[0]).toHaveTextContent("Can't run · no model credential")
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull()
+  })
+})
+
 describe("V5ConversationList · focused agent (L2–L5)", () => {
   it("focuses an agent, shows its card and status subtitles, and goes back to all agents", () => {
     const onNewSession = vi.fn()

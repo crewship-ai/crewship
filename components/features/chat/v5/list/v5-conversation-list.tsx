@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils"
 
 import { AGENT_STATUS_TEXT, agentStatus, liveSessions, serverThreadState, threadSubtitle, type V5AgentStatus, type V5ThreadState } from "./thread-status"
 import { useRememberedSpace, type V5ListSpace } from "./use-remembered-space"
+import { runHeldText } from "../composer/run-held"
 
 /** An agent as the v5 list shows it: the roster row plus the crew name when the page has it. */
 export type V5ListAgent = ChatTreeAgent & { crew?: { name: string } | null }
@@ -53,7 +54,7 @@ const PULSE = "agent-active-dot motion-reduce:[animation:none]"
 
 function StatusDot({ status, className }: { status: V5AgentStatus; className?: string }) {
   if (status === "idle") return null
-  return <span aria-hidden className={cn("absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-sidebar", status === "running" ? cn("bg-primary", PULSE) : status === "error" ? "bg-destructive" : "bg-warn", className)} />
+  return <span aria-hidden className={cn("absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-sidebar", status === "running" ? cn("bg-primary", PULSE) : status === "error" || status === "held" ? "bg-destructive" : "bg-warn", className)} />
 }
 
 function Avatar({ agent, size, status }: { agent: ChatTreeAgent; size: "sm" | "lg"; status: V5AgentStatus }) {
@@ -163,7 +164,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     const unread = threads.reduce((sum, t) => sum + (t.unread_count ?? 0), 0)
     const sub = AGENT_STATUS_TEXT[status] || agent.crew?.name || agent.role_title || ""
     return <div key={agent.id} className="flex min-w-0 items-center px-1">
-      <button type="button" onClick={() => { setFocusedId(agent.id); setQuery("") }} aria-label={`${agent.name}${sub ? `, ${sub}` : ""}${unread ? `, ${unread} unread` : ""}`}
+      <button type="button" data-agent-row={agent.id} onClick={() => { setFocusedId(agent.id); setQuery("") }} aria-label={`${agent.name}${sub ? `, ${sub}` : ""}${unread ? `, ${unread} unread` : ""}`}
         className={cn("kit-tap relative flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-foreground/[0.04]", rowTap, activeAgentId === agent.id && "bg-primary/10")}>
         <Avatar agent={agent} size="sm" status={status} />
         <span className="flex min-w-0 flex-1 flex-col">
@@ -240,10 +241,16 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     const canChat = focused.current_user_can_chat !== false
     // 01: a working agent names the session it works on; otherwise its status, or its crew.
     const workingOn = status === "running" ? threads.find((t) => live.has(t.id) && t.title?.trim()) : undefined
-    const focusedStatusText = workingOn ? `Working on “${workingOn.title!.trim()}”` : AGENT_STATUS_TEXT[status] || focused.crew?.name || focused.role_title || "Agent"
+    const heldState = status === "held" ? threads.map((t) => threadStates[t.id]).find((s) => s?.kind === "held") : undefined
+    const focusedStatusText = heldState?.kind === "held" ? runHeldText(heldState.reason)
+      : workingOn ? `Working on “${workingOn.title!.trim()}”` : AGENT_STATUS_TEXT[status] || focused.crew?.name || focused.role_title || "Agent"
     body = <>
-      <button type="button" onClick={() => { setFocusedId(null); setQuery("") }} className={cn("kit-tap mx-1 flex items-center gap-1 rounded-md px-2 text-label text-muted-foreground hover:text-foreground", rowTap)}>
-        <ChevronLeft aria-hidden className="size-3.5" />All agents
+      {/* The way back is a full row, not a small link (owner, 3 Dec): 44 px, the whole width, Esc or Alt+← from anywhere in the list. */}
+      <button type="button" data-testid="all-agents" onClick={backToAgents} aria-keyshortcuts="Escape Alt+ArrowLeft" title="All agents (Esc)"
+        className="kit-tap mx-1 mb-1 flex min-h-11 w-[calc(100%-0.5rem)] items-center gap-2 rounded-md border border-border bg-card px-2.5 text-left text-control font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
+        <ChevronLeft aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate">All agents</span>
+        <span className="shrink-0 text-micro tabular-nums text-muted-foreground" aria-hidden>{roster.length}</span>
       </button>
       <div className="flex items-center gap-3 px-3 py-2" data-testid="focused-agent">
         <Avatar agent={focused} size="lg" status={status} />
@@ -286,9 +293,26 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     </>
   }
 
+  function backToAgents() {
+    const from = focused?.id
+    setFocusedId(null)
+    setQuery("")
+    // Keyboard: land on the agent the person came from.
+    if (from && typeof window !== "undefined") requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-agent-row="${CSS.escape(from)}"]`)?.focus())
+  }
+  const onListKeyDown = (e: React.KeyboardEvent) => {
+    if (space !== "agents" || !focused || e.defaultPrevented) return
+    const back = (e.key === "Escape" && !query && !e.altKey && !e.metaKey && !e.ctrlKey) || (e.key === "ArrowLeft" && e.altKey && !e.metaKey && !e.ctrlKey)
+    if (!back) return
+    // Esc inside an open menu or popover is theirs.
+    if ((e.target as HTMLElement).closest("[role=menu],[role=dialog],[role=listbox]")) return
+    e.preventDefault()
+    backToAgents()
+  }
+
   const filterCount = Number(unreadOnly) + Number(liveOnly) + Number(scope !== "direct")
   const searchLabel = space === "agents" && focused ? `Search ${focused.name}’s sessions…` : space === "agents" ? "Search agents…" : "Search chats…"
-  return <nav aria-label="Conversations" className={cn("flex h-full min-h-0 flex-col", props.className)}>
+  return <nav aria-label="Conversations" onKeyDown={onListKeyDown} className={cn("flex h-full min-h-0 flex-col", props.className)}>
     {searchOpen && <ChatSearchDialog open={searchOpen} onOpenChange={setSearchOpen} workspaceId={chat?.workspaceId} roster={roster} current={focused && activeThreadId ? { agentId: focused.id, sessionId: activeThreadId } : null} />}
     <SidebarToolbar>
       <div className="min-w-0 flex-1"><SidebarSearch value={query} onValueChange={setQuery} aria-label={searchLabel.replace("…", "")} placeholder={searchLabel} onKeyDown={(e) => { if (e.key === "Escape") setQuery("") }} /></div>
