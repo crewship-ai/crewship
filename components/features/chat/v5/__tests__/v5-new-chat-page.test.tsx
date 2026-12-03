@@ -305,3 +305,44 @@ describe("V5NewChatPage · the agent the URL names", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 })
+
+describe("V5NewChatPage · drop zone and starter modes (C3, C6, 08)", () => {
+  it("shows the drop overlay while a file is dragged over the page and adds it on drop", () => {
+    renderPage()
+    const page = screen.getByRole("main")
+    fireEvent.dragEnter(page, { dataTransfer: { types: ["Files"], files: [] } })
+    expect(screen.getByTestId("v5-drop-overlay")).toHaveTextContent("Drop to add to the chat")
+    expect(screen.getByTestId("v5-drop-overlay")).toHaveTextContent("Atlas gets them with your next message")
+    fireEvent.drop(page, { dataTransfer: { types: ["Files"], files: [new File(["x"], "plan.pdf")] } })
+    expect(screen.queryByTestId("v5-drop-overlay")).not.toBeInTheDocument()
+    expect(within(screen.getByLabelText("Attached files")).getByText("plan.pdf")).toBeInTheDocument()
+  })
+
+  it("ignores a drag without files", () => {
+    renderPage()
+    fireEvent.dragEnter(screen.getByRole("main"), { dataTransfer: { types: ["text/plain"], files: [] } })
+    expect(screen.queryByTestId("v5-drop-overlay")).not.toBeInTheDocument()
+  })
+
+  it("offers no mode starters while the modes flag is off", () => {
+    renderPage()
+    expect(screen.queryByTestId("starter-mode-skill")).not.toBeInTheDocument()
+  })
+
+  it("offers the three modes as starters behind the flag and selects one", () => {
+    vi.stubEnv("NEXT_PUBLIC_CHAT_V5_MODES", "true")
+    try {
+      renderPage({ initialAgentId: "nova" })
+      const skill = screen.getByTestId("starter-mode-skill")
+      expect(screen.getByTestId("starter-mode-routine")).toHaveTextContent("Create a routine")
+      expect(screen.getByTestId("starter-mode-design")).toHaveTextContent("Use design system")
+      fireEvent.click(skill)
+      expect(skill).toHaveAttribute("aria-pressed", "true")
+      expect(screen.getByTestId("v5-mode-chip")).toHaveTextContent("Teach a skill")
+      fireEvent.click(skill)
+      expect(screen.queryByTestId("v5-mode-chip")).not.toBeInTheDocument()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})

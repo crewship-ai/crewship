@@ -238,6 +238,9 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     const known = Object.hasOwn(threadsByAgent, focused.id)
     const total = props.totalsByAgent?.[focused.id] ?? threads.length
     const canChat = focused.current_user_can_chat !== false
+    // 01: a working agent names the session it works on; otherwise its status, or its crew.
+    const workingOn = status === "running" ? threads.find((t) => live.has(t.id) && t.title?.trim()) : undefined
+    const focusedStatusText = workingOn ? `Working on “${workingOn.title!.trim()}”` : AGENT_STATUS_TEXT[status] || focused.crew?.name || focused.role_title || "Agent"
     body = <>
       <button type="button" onClick={() => { setFocusedId(null); setQuery("") }} className={cn("kit-tap mx-1 flex items-center gap-1 rounded-md px-2 text-label text-muted-foreground hover:text-foreground", rowTap)}>
         <ChevronLeft aria-hidden className="size-3.5" />All agents
@@ -246,7 +249,10 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
         <Avatar agent={focused} size="lg" status={status} />
         <span className="flex min-w-0 flex-col">
           <span className="truncate text-body font-semibold text-foreground">{focused.name}</span>
-          <span className={cn("truncate text-label", status === "error" || status === "waiting" ? "text-chip-warn-fg" : "text-muted-foreground")}>{AGENT_STATUS_TEXT[status] || focused.crew?.name || focused.role_title || "Agent"}</span>
+          <span data-testid="focused-agent-status" className={cn("flex min-w-0 items-center gap-1.5 text-label", status === "error" || status === "waiting" ? "text-chip-warn-fg" : "text-muted-foreground")}>
+            {status === "running" && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-primary", PULSE)} />}
+            <span className="truncate">{focusedStatusText}</span>
+          </span>
         </span>
       </div>
       {canChat && <button type="button" onClick={() => (onNewSession ?? onStartConversation)(focused)} aria-label={`New session with ${focused.name}`}

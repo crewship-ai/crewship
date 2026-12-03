@@ -22,6 +22,8 @@ import { greetingFor, helpLine } from "./greeting"
 import { RoomSend, roomTargetValid, type RoomTarget } from "./room-send"
 import { SailsMark } from "./sails-mark"
 import { useNewChatTools } from "./v5-new-chat-tools"
+import { COMPOSER_MODES } from "../composer/v5-modes"
+import { V5DropOverlay } from "../composer/v5-drop-overlay"
 
 export type V5Recipient = "agent" | "person" | "group" | "channel"
 
@@ -68,6 +70,10 @@ const RECIPIENTS = [
 ]
 
 const MAX_FILES = 8
+
+const SUGGESTION = "kit-tap min-h-8 coarse:min-h-[44px] max-w-full truncate rounded-lg border border-border bg-card px-3 text-label text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+
+const carriesFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files")
 
 function Token({ label, onRemove }: { label: string; onRemove: () => void }) {
   return <span className="inline-flex items-center gap-1 rounded-full bg-muted py-0.5 pl-2.5 pr-0.5 text-label text-foreground">
@@ -194,6 +200,37 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
 
   // The thread composer's "+", mode (flagged) and dictation, feeding this page's draft.
   const composerTools = useNewChatTools({ text, setText, onFiles: addFiles, disabled: sending, resetKey: agentId ?? "" })
+  // 08 under the modes flag: the agent's suggestions, then the three non-chat modes as starters.
+  const modeChips = recipient === "agent" && composerTools.modesEnabled ? COMPOSER_MODES.filter((m) => m.id !== "chat") : []
+
+  // C3 on this page: a file drag anywhere on the page shows "Drop to add to the chat".
+  const page = useRef<HTMLElement>(null)
+  const dragDepth = useRef(0)
+  const [dropRect, setDropRect] = useState<DOMRect | null>(null)
+  useEffect(() => {
+    const clear = () => { dragDepth.current = 0; setDropRect(null) }
+    window.addEventListener("dragend", clear)
+    window.addEventListener("drop", clear)
+    return () => { window.removeEventListener("dragend", clear); window.removeEventListener("drop", clear) }
+  }, [])
+  const dropHandlers = recipient === "agent" && !sending ? {
+    onDragEnter: (e: React.DragEvent) => {
+      if (!carriesFiles(e)) return
+      dragDepth.current++
+      if (dragDepth.current === 1 && page.current) setDropRect(page.current.getBoundingClientRect())
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!carriesFiles(e)) return
+      dragDepth.current = Math.max(0, dragDepth.current - 1)
+      if (dragDepth.current === 0) setDropRect(null)
+    },
+    onDragOver: (e: React.DragEvent) => { if (carriesFiles(e)) e.preventDefault() },
+    onDrop: (e: React.DragEvent) => {
+      dragDepth.current = 0
+      setDropRect(null)
+      if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles(e.dataTransfer.files) }
+    },
+  } : {}
 
   async function send() {
     if (!ready || busy.current) return
@@ -224,12 +261,12 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   }
 
   const sendLabel = recipient === "channel" && !text.trim() ? "Create channel" : "Send"
-  return <main className={cn("flex min-h-full flex-col items-center px-4 py-10 coarse:py-6", props.className)} aria-labelledby="v5-new-chat-greeting"
-    onDragOver={recipient === "agent" ? (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault() } : undefined}
-    onDrop={recipient === "agent" ? (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } } : undefined}>
+  return <main ref={page} className={cn("flex min-h-full flex-col items-center justify-center px-4 pb-[12vh] pt-10 coarse:py-6", props.className)} aria-labelledby="v5-new-chat-greeting"
+    {...dropHandlers}>
+    <V5DropOverlay rect={dropRect} agentName={agent?.name ?? "The agent"} />
     <div className="flex w-full max-w-[680px] flex-col gap-5">
-      <header className="flex flex-col items-center gap-3 text-center">
-        <SailsMark className="h-14 w-auto" />
+      <header className="flex flex-col items-center gap-2 text-center">
+        <SailsMark className="mb-1 h-10 w-auto" />
         <h1 id="v5-new-chat-greeting" className="text-display font-semibold text-foreground">{greetingFor(hour, userName)}</h1>
         <p className="text-body text-muted-foreground" data-testid="help-line">{recipient === "agent" ? helpLine(agent?.name) : recipient === "person" ? "Who do you want to write to?" : recipient === "group" ? "Who should be in the group?" : "Set up a channel for your team."}</p>
       </header>
@@ -313,8 +350,13 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       )}
       {recipient === "agent" && <p className="-mt-2 flex items-center justify-center gap-1.5 px-1 text-micro text-muted-foreground" data-testid="private-note"><Lock aria-hidden className="size-3" />New private session · you and workspace admins can see it</p>}
 
-      {chips.length > 0 && <div className="flex flex-wrap justify-center gap-2" aria-label="Suggestions">
-        {chips.map((c) => <button key={c} type="button" onClick={() => { setText(c); composer.current?.focus() }} className="kit-tap min-h-8 coarse:min-h-[44px] max-w-full truncate rounded-full border border-border bg-card px-3 text-label text-foreground hover:bg-accent">{c}</button>)}
+      {(chips.length > 0 || modeChips.length > 0) && <div className="flex flex-wrap justify-center gap-2" aria-label="Suggestions" data-testid="suggestions">
+        {chips.map((c) => <button key={c} type="button" onClick={() => { setText(c); composer.current?.focus() }} className={SUGGESTION}>{c}</button>)}
+        {modeChips.map((m) => <button key={m.id} type="button" data-testid={`starter-mode-${m.id}`} title={m.description} aria-pressed={composerTools.mode === m.id}
+          onClick={() => { composerTools.setMode(composerTools.mode === m.id ? "chat" : m.id); composer.current?.focus() }}
+          className={cn(SUGGESTION, "inline-flex items-center gap-1.5", composerTools.mode === m.id && "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15")}>
+          <m.icon aria-hidden className="size-3.5 shrink-0" />{m.label}
+        </button>)}
       </div>}
     </div>
   </main>
