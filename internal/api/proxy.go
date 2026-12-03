@@ -361,10 +361,14 @@ func (h *ProxyHandler) ChatMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := fmt.Sprintf("/chats/%s/messages?offset=%d&limit=%d", url.PathEscape(chatID), offset, limit)
-	// Chat v5: versions=1 also returns replaced answers, flagged superseded.
-	// Without it (older clients) they stay hidden.
-	if r.URL.Query().Get("versions") == "1" {
+	// Chat v5: versions=1 also returns replaced answers, flagged superseded;
+	// versions=superseded returns only those. Without it (older clients) they
+	// stay hidden.
+	switch r.URL.Query().Get("versions") {
+	case "1":
 		path += "&versions=1"
+	case "superseded":
+		path += "&versions=superseded"
 	}
 	resp, err := h.ipcGet(r.Context(), path)
 	if err != nil {

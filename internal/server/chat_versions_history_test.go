@@ -66,4 +66,42 @@ func TestChatMessages_VersionsAndOldClients(t *testing.T) {
 	require.Equal(t, float64(20), versions.Context["prompt_tokens"])
 	require.Equal(t, revision, versions.Revision)
 	require.Equal(t, "a2", versions.LastID, "the merge anchor is the live tail")
+
+	// The v5 thread already holds the live transcript: versions=superseded
+	// carries only the replaced answer, with the same revision, anchor and
+	// context report.
+	replaced := get("?versions=superseded")
+	require.Len(t, replaced.Messages, 1)
+	require.Equal(t, "a1", replaced.Messages[0].ID)
+	require.NotNil(t, replaced.Messages[0].Superseded)
+	require.Equal(t, "run-2", replaced.Messages[0].Superseded.ByRunID)
+	require.Equal(t, revision, replaced.Revision)
+	require.Equal(t, "a2", replaced.LastID)
+	require.Equal(t, float64(20), replaced.Context["prompt_tokens"])
+}
+
+// A conversation nothing replaced answers versions=superseded with an empty
+// list, not with the transcript.
+func TestChatMessages_SupersededOnlyEmptyWhenNothingReplaced(t *testing.T) {
+	store := conversation.NewStore(t.TempDir(), slog.Default())
+	for _, m := range []conversation.Message{
+		{ID: "q", Role: conversation.RoleUser, Content: "hi"},
+		{ID: "a", Role: conversation.RoleAssistant, RunID: "run-1", Content: "hello"},
+	} {
+		require.NoError(t, store.Append(t.Context(), "chat", m))
+	}
+	s := &Server{convStore: store, logger: slog.Default()}
+	req := httptest.NewRequest(http.MethodGet, "/chats/chat/messages?versions=superseded", nil)
+	req.SetPathValue("id", "chat")
+	rec := httptest.NewRecorder()
+	s.handleChatMessages(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var out struct {
+		Messages []conversation.Message `json:"messages"`
+		LastID   string                 `json:"last_message_id"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	require.NotNil(t, out.Messages)
+	require.Empty(t, out.Messages)
+	require.Equal(t, "a", out.LastID)
 }

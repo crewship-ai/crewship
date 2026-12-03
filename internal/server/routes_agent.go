@@ -312,8 +312,12 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	// The API proxy applies the chat audience before this IPC read.
 	// Chat v5: versions=1 adds replaced messages flagged "superseded"; the
 	// default hides them so older clients see only the live conversation.
-	// The revision is the same either way.
-	versions := r.URL.Query().Get("versions") == "1"
+	// The revision is the same either way. versions=superseded returns ONLY
+	// the replaced messages: the v5 thread already holds the live transcript
+	// from the plain read and asks just for the earlier answers, instead of
+	// downloading the whole conversation a second time.
+	mode := r.URL.Query().Get("versions")
+	versions := mode == "1" || mode == "superseded"
 	view, err := s.convStore.ReadTranscriptView(r.Context(), id, versions)
 	messages, revision := view.Messages, view.Revision
 	if err != nil {
@@ -356,6 +360,15 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 			lastMessageID = messages[i].ID
 			break
 		}
+	}
+	if mode == "superseded" {
+		replaced := make([]conversation.Message, 0)
+		for _, m := range messages {
+			if m.Superseded != nil {
+				replaced = append(replaced, m)
+			}
+		}
+		messages = replaced
 	}
 	body := map[string]interface{}{
 		"chat_id":         id,
