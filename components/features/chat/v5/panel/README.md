@@ -82,7 +82,10 @@ Registry checked 2. 12. 2026 (`grep` for `useHotkeys`, `keydown`, `metaKey`, `al
 Matching: `event.code` `Digit0`–`Digit4` with `altKey` and without Ctrl, ⌘ or ⇧. Ctrl is excluded because AltGr
 arrives as Ctrl+Alt on Windows; matching by code means ⌥1 works on a Mac although it types "¡", and on layouts
 whose digit row needs Shift. The keys are ignored inside the open document (Sheet cells, editors), in
-contenteditable and while a dialog is open; in the composer they act (a Mac user cannot type ¡ ™ £ ¢ º there).
+contenteditable and while a dialog is open. They are also ignored in the composer and every other text field
+(`panelKeysBelongElsewhere`): on many layouts ⌥ plus a digit types a character (⌥2 is @ and ⌥3 is # on a Spanish
+Mac, ⌥3 is # on a British one), so while the person types, the keypress is theirs. Leave the field (Esc or a click
+on the thread) or use the rail; whether the composer should take ⌥0 is an open owner decision.
 
 Browser risk, not a product collision: on Linux, Chrome and Firefox use Alt+1–8 to switch browser tabs, and it is
 not verified whether the page's `preventDefault` wins there. Not checkable on the Mac; check with Linux Chrome and
