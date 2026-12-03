@@ -1559,7 +1559,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			outScrub.AddSecretValues(secretValues...)
 		}
 		scrubbedOutput := outScrub.Scrub(strings.TrimSpace(rawOutput))
-		execErr = newAdapterExecError(req.CLIAdapter, binary, exitCode, scrubbedOutput)
+		adapterErr := newAdapterExecError(req.CLIAdapter, binary, exitCode, scrubbedOutput)
+		adapterErr.ContainerGone = o.containerGoneAfterExit(ctx, req.ContainerID, exitCode)
+		execErr = adapterErr
 	}
 	o.failRun(ctx, req, runState.ID, status)
 

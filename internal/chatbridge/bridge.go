@@ -2139,7 +2139,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// reload still shows what the agent said and why the run failed.
 		// Without this, the (correct) FAILED status would cost the user text
 		// they could previously see.
+		failurePersisted := false
 		if errors.Is(runErr, orchestrator.ErrAgentInBandFailure) || errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
+			failurePersisted = true
 			saved := b.persistInBandFailureTurn(ctx, chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), errMsg, alreadySaved)
 			if auditEnabled && saved && logErr == nil && errors.Is(runErr, orchestrator.ErrAgentInBandFailure) {
 				if err := b.convStore.PublishRunAudit(ctx, chatID, runID); err != nil {
@@ -2162,6 +2164,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if meta != nil {
 			meta["code"] = code
 			b.logger.Warn("agent exec failed", "chat_id", chatID, "code", code, "error", runErr)
+		}
+		// A crashed exec (the CLI process, or its whole container, ending
+		// mid-run) used to be streamed only: what the agent had already said
+		// and done, and why it stopped, vanished on the next reload or the
+		// next message, leaving the person's message with no reply at all.
+		// Save it the way an in-band failure is saved, with the classified
+		// sentence as its error part.
+		var crashed *orchestrator.AdapterExecError
+		if !failurePersisted && errors.As(runErr, &crashed) {
+			b.persistInBandFailureTurn(ctx, chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), msg, alreadySaved)
 		}
 		streamFn(ws.ChatEvent{Type: "error", Content: msg, Metadata: meta})
 		return fmt.Errorf("run agent: %w", runErr)
@@ -2562,6 +2574,17 @@ func classifyAdapterExecError(err error) (code, message string, meta map[string]
 
 	lowerOut := strings.ToLower(execErr.Output)
 	const hint = " Details are in the run journal / server logs."
+	if execErr.ContainerGone {
+		// The orchestrator saw the crew container stopped or gone once the
+		// process had exited: the workspace went away under the run (killed,
+		// stopped, or out of memory as a whole). That, not the exit code, is
+		// what the person needs, along with the fact that the next message
+		// starts it again.
+		meta["container_gone"] = true
+		return "container_stopped",
+			"The agent's workspace stopped while it was working, so this reply could not finish. " +
+				"Send a message to start the workspace again.", meta
+	}
 	switch {
 	case execErr.ExitCode == 127 &&
 		(strings.Contains(lowerOut, "no such file or directory") || strings.Contains(lowerOut, "command not found")):
@@ -2582,15 +2605,15 @@ func classifyAdapterExecError(err error) (code, message string, meta map[string]
 		// and told us something on its way out, so pass that on instead of
 		// reducing a known cause to a generic sentence.
 		return "adapter_crashed", fmt.Sprintf(
-			"The %s agent process exited with code %d. Container output: %s",
-			execErr.Adapter, execErr.ExitCode, truncateForChatMeta(execErr.Output)) + hint, meta
+			"The agent process exited with code %d. Container output: %s",
+			execErr.ExitCode, truncateForChatMeta(execErr.Output)) + hint, meta
 	default:
 		// Non-zero exit, nothing captured — genuinely unknown cause. Say so
 		// rather than guess at "missing binary" or paraphrase the CLI's own
 		// (absent) words.
 		return "internal", fmt.Sprintf(
-			"The %s agent process exited with code %d and produced no output that explains why.",
-			execErr.Adapter, execErr.ExitCode) + hint, meta
+			"The agent process exited with code %d and produced no output that explains why.",
+			execErr.ExitCode) + hint, meta
 	}
 }
 
