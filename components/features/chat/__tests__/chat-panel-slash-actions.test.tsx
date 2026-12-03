@@ -106,6 +106,13 @@ const PANEL_EFFECT: Record<string, () => void | Promise<void>> = {
   export: async () => {
     await waitFor(() => expect(screen.getByText("Export conversation")).toBeInTheDocument())
   },
+  // Outside a private v5 agent chat (this panel is the classic design) the
+  // request is not sent and the person is told why.
+  remember: async () => {
+    const { toast } = await import("sonner")
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Available in the new chat"))
+    expect(chatStub.sendMessage).not.toHaveBeenCalledWith("Remember from this chat", expect.anything())
+  },
 }
 
 beforeEach(() => {

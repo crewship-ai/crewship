@@ -1,6 +1,6 @@
 "use client"
 
-import { useId, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { Brain, ChevronDown, ChevronRight, Search, Trash2 } from "lucide-react"
 
@@ -185,13 +185,20 @@ function Entries({ items, query, onDelete, empty }: { items: V5MemoryItem[]; que
  * newest first, three days and then "Show older". Past ten entries a filter
  * field appears; a query opens every group it matches in.
  */
-export function V5MemoryList({ agentId, workspaceId, onDeleteEntry, addedNow = 0 }: { agentId: string; workspaceId: string | null; onDeleteEntry?: DeleteMemoryEntry; addedNow?: number }) {
+export function V5MemoryList({ agentId, workspaceId, onDeleteEntry, addedNow = 0, refreshKey }: { agentId: string; workspaceId: string | null; onDeleteEntry?: DeleteMemoryEntry; addedNow?: number; refreshKey?: string }) {
   const agent = useChatAgent()
   const name = agent?.name || "the agent"
   const { docs, failed, memoryOff, reload } = useAgentMemoryDocs(agentId, workspaceId)
   const [filter, setFilter] = useState("")
   const [olderShown, setOlderShown] = useState(false)
   const model = useMemo(() => memoryModel(docs ?? []), [docs])
+  // A save or Undo from the chat's suggestion card changed the files: read them again.
+  const seenRefresh = useRef(refreshKey)
+  useEffect(() => {
+    if (seenRefresh.current === refreshKey) return
+    seenRefresh.current = refreshKey
+    reload()
+  }, [refreshKey, reload])
   const onDelete = useMemo<DeleteMemoryEntry | undefined>(() => onDeleteEntry && (async (doc, entry) => {
     try { await onDeleteEntry(doc, entry) } finally { reload() } // a refusal also means the shown note may be stale
   }), [onDeleteEntry, reload])

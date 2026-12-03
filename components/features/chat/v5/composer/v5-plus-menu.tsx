@@ -1,6 +1,6 @@
 "use client"
 
-import { Camera, FileCode, FolderOpen, Link2, Monitor, Paperclip, Plus, Sparkles } from "lucide-react"
+import { Brain, Camera, FileCode, FolderOpen, Link2, Monitor, Paperclip, Plus, Sparkles } from "lucide-react"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,7 +34,7 @@ const ICON = "size-4 shrink-0 text-muted-foreground"
  * "Paste a link…" (with `onLink`) asks for one validated web address and adds
  * it to the message, shown as a chip over the box.
  */
-export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtifact, onArtifacts, onCrewFiles, onLink, disabled = false }: {
+export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtifact, onArtifacts, onCrewFiles, onLink, onRemember, disabled = false }: {
   entries: V5PlusMenuEntries
   onFiles: () => void
   onPhoto: () => void
@@ -43,6 +43,8 @@ export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtif
   onArtifacts: () => void
   onCrewFiles: () => void
   onLink?: () => void
+  /** "Remember from this chat": the person's own private agent chat only. */
+  onRemember?: () => void
   /** The box cannot send (no access, a missing credential): nothing can be added either. */
   disabled?: boolean
 }) {
@@ -85,6 +87,14 @@ export function V5PlusMenu({ entries, onFiles, onPhoto, onScreenshot, onNewArtif
             </DropdownMenuItem>
             <DropdownMenuItem className={ITEM} onSelect={onCrewFiles}>
               <FolderOpen className={ICON} aria-hidden="true" />Add from crew files
+            </DropdownMenuItem>
+          </>
+        )}
+        {onRemember && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className={ITEM} onSelect={onRemember} data-testid="v5-plus-remember">
+              <Brain className={ICON} aria-hidden="true" />Remember from this chat
             </DropdownMenuItem>
           </>
         )}
