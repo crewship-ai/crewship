@@ -131,3 +131,38 @@ func TestPipelineTagStorageErrorsReachCaller(t *testing.T) {
 		t.Error("discovery ignored closed storage")
 	}
 }
+
+func TestPipelineTagsCreationReceipt(t *testing.T) {
+	store, _ := tagBoundaryStore(t)
+	for _, want := range []bool{true, false} {
+		added, err := store.AddWithReceipt(t.Context(), "ws", "outside-first-page", []string{"tour", "Tour"})
+		if added != want || err != nil {
+			t.Fatalf("added=%v err=%v", added, err)
+		}
+	}
+	// One new tag beside a repeated one is a creation.
+	if added, err := store.AddWithReceipt(t.Context(), "ws", "outside-first-page", []string{"tour", "guide"}); !added || err != nil {
+		t.Fatalf("mixed batch: added=%v err=%v", added, err)
+	}
+}
+
+func TestPipelineTagsReceiptIsFalseWhenNothingCommits(t *testing.T) {
+	s, db := tagBoundaryStore(t)
+	ctx := t.Context()
+	initial := make([]string, MaxPipelineTags)
+	for i := range initial {
+		initial[i] = fmt.Sprintf("tag-%02d", i)
+	}
+	if err := s.Add(ctx, "a", "full", initial); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := s.AddWithReceipt(ctx, "a", "full", []string{"one-more"}); added || !errors.Is(err, ErrTooManyTags) {
+		t.Fatalf("over the limit: added=%v err=%v", added, err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER refuse_tag BEFORE INSERT ON pipeline_tags WHEN NEW.tag='refused' BEGIN SELECT RAISE(ABORT,'tag storage refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := s.AddWithReceipt(ctx, "a", "other", []string{"first", "refused"}); added || err == nil {
+		t.Fatalf("rolled back batch: added=%v err=%v", added, err)
+	}
+}

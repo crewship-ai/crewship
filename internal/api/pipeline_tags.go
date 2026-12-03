@@ -38,7 +38,8 @@ func (h *PipelineHandler) AddPipelineTags(w http.ResponseWriter, r *http.Request
 		return
 	}
 	store := pipeline.NewPipelineTagStore(h.db)
-	if err := store.Add(r.Context(), workspaceID, p.ID, body.Tags); err != nil {
+	created, err := store.AddWithReceipt(r.Context(), workspaceID, p.ID, body.Tags)
+	if err != nil {
 		if errors.Is(err, pipeline.ErrTooManyTags) {
 			replyError(w, http.StatusBadRequest, err.Error())
 			return
@@ -47,7 +48,7 @@ func (h *PipelineHandler) AddPipelineTags(w http.ResponseWriter, r *http.Request
 		return
 	}
 	tags, _ := store.TagsFor(r.Context(), p.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
+	writeJSON(w, http.StatusOK, map[string]any{"tags": tags, "created": created})
 }
 
 // RemovePipelineTag untags a routine.
