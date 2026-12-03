@@ -29,6 +29,9 @@ package api
 // image and command are theirs to choose, so putting the value in its
 // environment would be a reveal without the reveal ceremony (policy, reason,
 // audit). Such a credential stays usable through the keeper and the proxy.
+// It is withheld in loadCrewDeliveredEnv rather than filtered out of the
+// query, so that, like a host-bound credential, it keeps its env-var name: a
+// lower-ranked credential must not fill the slot with a different secret.
 //
 // The filters that arrived late to every OTHER loader (status = 'ACTIVE', the
 // soft-delete check, the workspace match on both derived arms) are here from the
@@ -78,25 +81,27 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	SELECT rb.slot          AS env_var_name,
 	       c.encrypted_value AS encrypted_value,
 	       rb.spec           AS source_rank,
-	       c.id              AS credential_id
+	       c.id              AS credential_id,
+	       c.handle_only     AS handle_only,
+	       c.sensitivity     AS sensitivity
 	FROM resolved_bindings rb
 	JOIN credentials c ON c.id = rb.credential_id
 	WHERE c.deleted_at IS NULL AND c.status = 'ACTIVE'
 	  AND c.workspace_id = rb.workspace_id
-	  AND c.handle_only = 0 AND c.sensitivity <> 'SEALED'
 
 	UNION ALL
 
 	SELECT c.name           AS env_var_name,
 	       c.encrypted_value AS encrypted_value,
 	       %d                AS source_rank,
-	       c.id              AS credential_id
+	       c.id              AS credential_id,
+	       c.handle_only     AS handle_only,
+	       c.sensitivity     AS sensitivity
 	FROM crew_scope s
 	JOIN credential_crews cc ON cc.crew_id = s.crew_id
 	JOIN credentials c ON c.id = cc.credential_id
 	WHERE c.deleted_at IS NULL AND c.status = 'ACTIVE'
 	  AND c.workspace_id = s.workspace_id
-	  AND c.handle_only = 0 AND c.sensitivity <> 'SEALED'
 	  AND NOT EXISTS (
 	      SELECT 1 FROM resolved_bindings rb WHERE rb.credential_id = c.id
 	  )
@@ -122,12 +127,15 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 	if err != nil {
 		return nil, fmt.Errorf("query crew delivered credentials: %w", err)
 	}
-	type crewRow struct{ envVar, encrypted, credID string }
+	type crewRow struct {
+		envVar, encrypted, credID, sensitivity string
+		handleOnly                             bool
+	}
 	var all []crewRow
 	for rows.Next() {
 		var r crewRow
 		var rank int
-		if err := rows.Scan(&r.envVar, &r.encrypted, &rank, &r.credID); err != nil {
+		if err := rows.Scan(&r.envVar, &r.encrypted, &rank, &r.credID, &r.handleOnly, &r.sensitivity); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan crew delivered credential: %w", err)
 		}
@@ -153,6 +161,10 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 		// A withheld winner still occupies its name: letting a lower-ranked
 		// credential fill the slot would substitute a different secret.
 		if _, taken := out[r.envVar]; taken || withheld[r.envVar] {
+			continue
+		}
+		if r.handleOnly || r.sensitivity == SensitivitySealed {
+			withheld[r.envVar] = true
 			continue
 		}
 		if !allowed[r.credID] {
