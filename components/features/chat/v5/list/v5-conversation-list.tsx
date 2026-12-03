@@ -141,7 +141,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const running = roster.filter((a) => agentStatus(a.status, threadsByAgent[a.id] ?? [], threadStates) === "running").length
   const agentUnread = rows.reduce((sum, r) => sum + (r.thread.unread_count ?? 0), 0)
 
-  const sessionSearch = useSidebarSessionSearch(chat?.workspaceId, focused ? [focused] : [], focused ? query : "", scope)
+  const sessionSearch = useSidebarSessionSearch(chat?.workspaceId, focused ? [focused] : [], focused ? query : "", scope, { titlesOnly: true })
   const q = query.trim().toLowerCase()
 
   if (collapsed && !phone) {

@@ -78,6 +78,10 @@ export class FakeChat {
   /** Files recorded on seeded messages, and the preview reads the page made. */
   private attachments: { id: string; content_type: string }[] = []
   readonly previewReads: string[] = []
+  /** Bodies of PATCH …/chats/{id} (Rename). */
+  readonly renames: Record<string, unknown>[] = []
+  /** The `q` of every title search the list sent (lower case). */
+  readonly titleSearches: string[] = []
   /** Resume frames answered (each sends the run state at the revision of that moment). */
   resumes = 0
   /** POST /api/v1/agents/{id}/chats/start calls (new chat page). */
@@ -160,7 +164,10 @@ export class FakeChat {
     await page.route("**/api/v1/**", async route => {
       const request = route.request(), path = new URL(request.url()).pathname
       if (path === `/api/v1/agents/${this.scope.agent.id}/chats` && request.method() === "GET") {
-        return route.fulfill({ status: 200, json: group.map(chat => chat.listRow()) })
+        // The server's title search (`q`): a case-insensitive match on the session title.
+        const q = new URL(request.url()).searchParams.get("q")?.toLowerCase()
+        if (q) this.titleSearches.push(q)
+        return route.fulfill({ status: 200, json: group.filter(chat => !q || chat.title.toLowerCase().includes(q)).map(chat => chat.listRow()) })
       }
       if (path === `/api/v1/agents/${this.scope.agent.id}/chats/start` && request.method() === "POST") {
         await (group.find(chat => chat.acceptStart) ?? this).onRequest(route)
@@ -290,6 +297,13 @@ export class FakeChat {
       this.uploads.push(name)
       const stored = `/output/${this.scope.agent.slug}/attachments/${this.chatId}/${name}`
       return json(200, { path: stored, agent_path: stored })
+    }
+    if (path === agentChat && method === "PATCH") {
+      // Rename: the server keeps the trimmed title and answers with the session.
+      const body = (request.postDataJSON() ?? {}) as Record<string, unknown>
+      this.renames.push(body)
+      if (typeof body.title === "string" && body.title.trim()) this.title = body.title.trim()
+      return json(200, this.listRow())
     }
     if ((path === `${agentChat}/answer-again` || path === `${agentChat}/edit-last`) && method === "POST") {
       const body = (request.postDataJSON() ?? {}) as Record<string, unknown>

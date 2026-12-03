@@ -11,6 +11,26 @@ import { V5AgentCardLive, type V5AgentCardAgent } from "./v5-agent-card"
 
 const HEADER_BUTTON = "inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-label text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px] coarse:min-w-[44px]"
 
+/** Query parameters a session link keeps: the session, its workspace and the Chat v5 preview opt-in. */
+const LINK_PARAMS = ["session", "workspace_id", "chat_v5"] as const
+
+/**
+ * The link Copy link puts on the clipboard (PRD M2): the session's address
+ * without what only this tab needs (a handed-over prompt, `new`, a panel or
+ * draft parameter), so the person who opens it lands on the conversation and
+ * nothing is typed or sent for them. Access is still the server's decision.
+ */
+export function sessionLink(href: string): string {
+  const url = new URL(href)
+  const kept = new URLSearchParams()
+  for (const name of LINK_PARAMS) {
+    const value = url.searchParams.get(name)
+    if (value) kept.set(name, value)
+  }
+  const query = kept.toString()
+  return `${url.origin}${url.pathname}${query ? `?${query}` : ""}`
+}
+
 function CopyLink() {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -23,7 +43,7 @@ function CopyLink() {
       title="Copy link"
       data-testid="v5-copy-link"
       onClick={() => {
-        navigator.clipboard?.writeText(window.location.href).then(() => {
+        navigator.clipboard?.writeText(sessionLink(window.location.href)).then(() => {
           setCopied(true)
           clearTimeout(timer.current)
           timer.current = setTimeout(() => setCopied(false), 1500)
