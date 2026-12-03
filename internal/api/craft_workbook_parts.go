@@ -113,6 +113,9 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 	changed := false
 	droppedChain := craftCalcChainDropped(before, after)
 	formulaChanged := false
+	proof := craftFormulaProjectionFor(ctx)
+	formulaProjected := false
+	formulaSheets := 0
 	for name, part := range before {
 		sum, err := craftWorkbookPartSum(part)
 		if err != nil {
@@ -137,13 +140,24 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 			if err != nil {
 				return packageLoss("unreadable base worksheet", name)
 			}
+			observe, complete := proof.observer(edits, sheet, droppedChain)
+			if observe != nil {
+				formulaSheets++
+			}
 			if sum == nextSum {
 				continue
 			}
 			changed = true
-			new, err := craftWorksheetProjection(next, sheet, edits, droppedChain)
+			candidateEdits := edits
+			if observe != nil {
+				candidateEdits.observeFormula = observe
+			}
+			new, err := craftWorksheetProjection(next, sheet, candidateEdits, droppedChain)
 			if err != nil {
 				return packageLoss("unreadable candidate worksheet", name)
+			}
+			if complete != nil {
+				formulaProjected = complete()
 			}
 			formulaChanged = formulaChanged || old.formulas != new.formulas
 			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits) {
@@ -181,6 +195,10 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 		}
 	}
 	if len(counts) == 0 {
+		if formulaProjected && formulaSheets == 1 {
+			proof.candidate = sha256.Sum256(candidate)
+			proof.verified = true
+		}
 		return nil
 	}
 	out := make([]craftsession.FidelityPart, 0, len(counts))

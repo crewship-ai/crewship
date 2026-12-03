@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -230,7 +231,12 @@ func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativ
 			if err == nil && committed > 0 {
 				snapshot.CommittedVersion = strconv.FormatInt(committed, 10)
 			}
-			if !send("sheet_agent_presence_snapshot", snapshot) {
+			started := time.Now()
+			sent := send("sheet_agent_presence_snapshot", snapshot)
+			if sent && previous != nil && committed > announced {
+				slog.InfoContext(r.Context(), "sheet write phase", "phase", "sse_flush", "count", 1, "ms", float64(time.Since(started))/float64(time.Millisecond))
+			}
+			if !sent {
 				return
 			}
 			announced = committed

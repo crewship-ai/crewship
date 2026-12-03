@@ -368,7 +368,7 @@ func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []jso
 	return tools
 }
 
-func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.Session, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, string) {
+func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedReader, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, string) {
 	const maxResult = 1 << 20
 	switch method {
 	case "initialize", "tools/list", "resources/list":

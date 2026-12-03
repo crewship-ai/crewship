@@ -1,6 +1,9 @@
 package craftsession
 
-import "sync"
+import (
+	"crypto/sha256"
+	"sync"
+)
 
 // WorkerBudget allows one resident workbook worker across all its managers.
 // Multiple callers may share that manager's one session for the same document.
@@ -42,10 +45,14 @@ func (b *WorkerBudget) acquire(m *Manager) (func(), error) {
 }
 
 func (m *Manager) closeIdle() {
+	m.closeIdleExcept("", [sha256.Size]byte{})
+}
+
+func (m *Manager) closeIdleExcept(keepKey string, digest [sha256.Size]byte) {
 	m.mu.Lock()
 	idle := make([]*Session, 0, len(m.open))
 	for key, entry := range m.open {
-		if entry.refs == 0 && entry.sess != nil {
+		if entry.refs == 0 && entry.sess != nil && (keepKey == "" || key != keepKey || entry.sess.openedDigest != digest) {
 			idle = append(idle, entry.sess)
 			delete(m.open, key)
 		}

@@ -98,22 +98,14 @@ func craftAppliedFormulaInputs(commands json.RawMessage) (craftFormulaInputs, bo
 	return out, true
 }
 
-func craftVerifyFormulaInputs(workbook []byte, expected craftFormulaInputs) error {
-	if len(expected.coverage.cells) == 0 {
-		return nil
-	}
-	loss := &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "formula_plan_mismatch", Count: 1, Part: "worksheet", Element: "formula", Check: "plan_mismatch"}}}
-	z, parts, ok := craftWorkbookPartFiles(workbook)
-	if !ok {
-		return loss
-	}
-	sheets, err := craftsession.WorkbookWorksheetParts(z)
-	if err != nil {
-		return loss
-	}
-	edits := expected.coverage
+func craftFormulaPlanLoss() *craftsession.FidelityLossError {
+	return &craftsession.FidelityLossError{Parts: []craftsession.FidelityPart{{Code: "formula_plan_mismatch", Count: 1, Part: "worksheet", Element: "formula", Check: "plan_mismatch"}}}
+}
+
+func (expected craftFormulaInputs) verifier() (func(string, int, int, craftCellXML) error, func() bool) {
+	loss := craftFormulaPlanLoss()
 	var checked int
-	edits.observeFormula = func(sheet string, col, row int, formula craftCellXML) error {
+	observe := func(sheet string, col, row int, formula craftCellXML) error {
 		want, planned := expected.formulas[strings.ToLower(sheet)][craftFormulaCell{col, row}]
 		if !planned {
 			if formula.present {
@@ -127,27 +119,46 @@ func craftVerifyFormulaInputs(workbook []byte, expected craftFormulaInputs) erro
 		checked++
 		return nil
 	}
+	total := 0
+	for _, cells := range expected.formulas {
+		total += len(cells)
+	}
+	return observe, func() bool { return checked == total }
+}
+
+func craftVerifyFormulaInputs(workbook []byte, expected craftFormulaInputs) error {
+	if len(expected.coverage.cells) == 0 {
+		return nil
+	}
+	z, parts, ok := craftWorkbookPartFiles(workbook)
+	if !ok {
+		return craftFormulaPlanLoss()
+	}
+	sheets, err := craftsession.WorkbookWorksheetParts(z)
+	if err != nil {
+		return craftFormulaPlanLoss()
+	}
+	edits := expected.coverage
+	observe, complete := expected.verifier()
+	edits.observeFormula = observe
 	visited := 0
 	for path, sheet := range sheets {
 		if expected.coverage.cells[strings.ToLower(sheet)] == nil {
 			continue
 		}
 		if parts[path] == nil {
-			return loss
+			return craftFormulaPlanLoss()
 		}
 		if _, err := craftWorksheetProjection(parts[path], sheet, edits, false); err != nil {
-			return loss
+			return craftFormulaPlanLoss()
 		}
 		visited++
 	}
 	if visited != len(expected.coverage.cells) {
-		return loss
+		return craftFormulaPlanLoss()
 	}
-	for _, cells := range expected.formulas {
-		checked -= len(cells)
-	}
-	if checked != 0 {
-		return loss
+	if !complete() {
+		return craftFormulaPlanLoss()
 	}
 	return nil
 }

@@ -437,10 +437,8 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 	}
 	defer closeReader()
 
-	go func() {
-		<-ctx.Done()
-		closeReader()
-	}()
+	stopClose := context.AfterFunc(ctx, closeReader)
+	defer stopClose()
 
 	adapter := getAdapter(req.CLIAdapter)
 	var source io.Reader = result.Reader
@@ -561,11 +559,21 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 		}
 	}
 
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		o.loggerForRun(req).Warn("run output reader failed", "agent_id", req.AgentID, "adapter", req.CLIAdapter)
+	contextErr, readerErr := ctx.Err(), scanner.Err()
+	if contextErr == nil && chatClaude != nil && chatClaude.hasUnfinishedTool() {
 		outputErr = ErrRunOutputIncomplete
 	}
-	if ctx.Err() == nil && chatClaude != nil && (chatClaude.hasUnfinishedTool() || (!sawResult && !sawError && sawContent)) {
+	if req.RequireCompleteChatOutput {
+		streamErr := chatOutputError(contextErr, context.Cause(ctx), readerErr, sawResult || sawError, chatClaude != nil && sawContent)
+		// Structural transcript failures already have a distinct diagnosis.
+		// An interruption before EOF is the stream's primary reason.
+		if streamErr != nil && (outputErr == nil || streamErr.Reason != RunOutputMissing) {
+			outputErr = errors.Join(streamErr, outputErr)
+			o.loggerForRun(req).Warn("chat output ended without a complete result",
+				"run_id", req.RunID, "exec_id", result.ExecID, "reason", streamErr.Reason, "deadline_source", streamErr.DeadlineSource)
+		}
+	} else if readerErr != nil && contextErr == nil {
+		o.loggerForRun(req).Warn("run output reader failed", "run_id", req.RunID, "agent_id", req.AgentID, "adapter", req.CLIAdapter)
 		outputErr = ErrRunOutputIncomplete
 	}
 
@@ -578,7 +586,7 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 	// the workload remains alive; that path requires a retained terminal
 	// record and must never infer success from transport EOF.
 	if req.DurableOutputDir == "" && req.HostOutputDir == "" && useStreamJSON && handler != nil && !sawResult && !sawError &&
-		ctx.Err() == nil && totalBytes > 0 && outputErr == nil {
+		contextErr == nil && totalBytes > 0 && outputErr == nil {
 		o.loggerForRun(req).Warn("stream ended without terminal result — synthesizing",
 			"agent_id", req.AgentID,
 			"adapter", req.CLIAdapter,
@@ -634,15 +642,16 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 			if !capture.overflow {
 				wire, _ = redactChatAudit(capture.raw.Bytes(), secretValues)
 			}
-			if wire != nil && outputErr == nil && ctx.Err() == nil {
+			if wire != nil && outputErr == nil && contextErr == nil && readerErr == nil {
 				auditStatus = conversation.RunAuditStaged
-			} else {
+			} else if outputErr == nil && (wire == nil || contextErr != nil) {
 				outputErr = ErrRunOutputIncomplete
 			}
 		}
 		if err := req.RecordChatAudit(auditCtx, auditStatus, wire); err != nil {
 			auditStatus = ""
-			outputErr = ErrRunOutputIncomplete
+			o.loggerForRun(req).Warn("chat audit could not be stored", "run_id", req.RunID)
+			outputErr = errors.Join(outputErr, ErrRunOutputIncomplete)
 		}
 		cancelAudit()
 		// Keep the archive behind its chat authorization boundary. Exit
