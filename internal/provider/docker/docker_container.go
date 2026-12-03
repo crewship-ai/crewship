@@ -1508,7 +1508,11 @@ func (p *Provider) ownershipHelperMounts(dirs crewDirs, volumes []string) (*cont
 		volTargets = append(volTargets, target)
 		mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: name, Target: target})
 	}
-	return &container.HostConfig{Mounts: mounts, Binds: binds}, volTargets, nil
+	// No network: the helper only chowns. A network namespace costs a setup
+	// and a teardown per crew container creation, which on rootless Podman
+	// also brings up and tears down the rootless network namespace when no
+	// other container is on the bridge.
+	return &container.HostConfig{NetworkMode: "none", Mounts: mounts, Binds: binds}, volTargets, nil
 }
 
 // buildCrewContainerConfig assembles the container env (merging and

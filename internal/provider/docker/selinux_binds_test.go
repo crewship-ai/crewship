@@ -90,6 +90,9 @@ func TestPodmanSELinuxDataPreparation(t *testing.T) {
 	if len(host.Binds) != 3 || len(host.Mounts) != 1 || host.Mounts[0].Type != mount.TypeVolume {
 		t.Fatalf("unexpected preparation mounts: %v %v", host.Binds, host.Mounts)
 	}
+	if host.NetworkMode != "none" {
+		t.Fatalf("ownership helper network = %q, want none", host.NetworkMode)
+	}
 	for _, dir := range []string{dirs.workspace, dirs.output, dirs.crew} {
 		src, err := filepath.EvalSymlinks(dir)
 		if err != nil {
