@@ -19,6 +19,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/provider/localfs"
 )
 
 // execProbeTimeout bounds waiting for a crew-file exec to report its status.
@@ -147,6 +148,31 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"crew_id": crewID, "files": files})
 }
 
+var errProtectedConfig = errors.New("protected agent configuration")
+
+// guardedReader is implemented by storage that can refuse a file by identity
+// (localfs.Provider.ReadGuarded).
+type guardedReader interface {
+	ReadGuarded(ctx context.Context, path string, names []string) (io.ReadCloser, error)
+}
+
+// readDownload opens a file for download. The protected-configuration check on
+// the requested name is not enough on its own: a symbolic or hard link inside
+// the crew can reach a protected file under another name. For the output tree,
+// which holds each agent's generated configuration, the file that was opened
+// is therefore compared with every agent's protected files.
+func (s *Server) readDownload(ctx context.Context, crewID, storageKey string) (io.ReadCloser, error) {
+	gr, ok := s.storage.(guardedReader)
+	if !ok || !strings.HasPrefix(storageKey, crewID+"/") {
+		return s.storage.Read(ctx, storageKey)
+	}
+	reader, err := gr.ReadGuarded(ctx, storageKey, api.ProtectedAgentConfigRelPaths())
+	if errors.Is(err, localfs.ErrGuardedFile) {
+		return nil, errProtectedConfig
+	}
+	return reader, err
+}
+
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("id")
 	filePath := r.URL.Query().Get("path")
@@ -191,7 +217,11 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
-	reader, err := s.storage.Read(r.Context(), storageKey)
+	reader, err := s.readDownload(r.Context(), crewID, storageKey)
+	if errors.Is(err, errProtectedConfig) {
+		http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
 			if staged, serr := s.storage.Read(r.Context(), stagedKey); serr == nil {
@@ -242,6 +272,10 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "file not found", http.StatusNotFound)
 			return
 		}
+		if errors.Is(rerr, errProtectedConfig) {
+			http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
+			return
+		}
 		// Do NOT collapse this into 404. The bytes exist and we could not get
 		// at them; saying "not found" is what made the original defect take a
 		// day to see.
@@ -271,9 +305,19 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
  * knowable after the stream ends, so streaming straight to the client would
  * mean committing to bytes we cannot yet vouch for.
  */
+// PROTECTED, when set, lists each agent's generated configuration files
+// relative to the agent's directory, one per line. The file is opened first
+// and then compared, by identity, with every such file of every agent under
+// the fence: through the descriptor (/proc/self/fd/3), so a link swapped after
+// the check cannot change what is sent, and through the resolved name, so a
+// missing /proc still refuses a symbolic link. A hard link is the same file
+// and is refused too. Exit 5 is that refusal.
 const crewFileReadScript = `set -eu; f=$(realpath "$FENCE"); rp=$(realpath "$SRC") || exit 4; ` +
 	`case "$rp" in "$f"|"$f"/*) ;; *) exit 3 ;; esac; ` +
-	`[ -f "$rp" ] || exit 4; exec cat "$rp"`
+	`[ -f "$rp" ] || exit 4; exec 2>/dev/null 3<"$rp"; ` +
+	`if [ -n "${PROTECTED:-}" ]; then for d in "$f"/*/; do for p in $PROTECTED; do ` +
+	`if [ "$rp" -ef "$d$p" ] || [ /proc/self/fd/3 -ef "$d$p" ]; then exit 5; fi; ` +
+	`done; done; fi; exec cat <&3`
 
 // maxCrewFileReadBytes caps the replay. An /output write is uncapped by design
 // — an agent artefact can be arbitrarily large — but this path buffers, so it
@@ -308,6 +352,13 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	// The output tree holds each agent's generated configuration; the script
+	// refuses those files by identity, the same as the host read.
+	env := []string{"SRC=" + containerPath, "FENCE=" + fence}
+	if fence == containerOutputRoot {
+		env = append(env, "PROTECTED="+strings.Join(api.ProtectedAgentConfigRelPaths(), "\n"))
+	}
+
 	// Wait for a slot, or give up if the client goes away — the same shape
 	// handleContainerGitDiff uses.
 	select {
@@ -320,7 +371,7 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	result, err := s.container.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerName,
 		Cmd:         []string{"sh", "-c", crewFileReadScript},
-		Env:         []string{"SRC=" + containerPath, "FENCE=" + fence},
+		Env:         env,
 		User:        "1001:1001",
 	})
 	if err != nil {
@@ -345,6 +396,8 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 		return content, nil
 	case 4:
 		return nil, errCrewFileNotFound
+	case 5:
+		return nil, errProtectedConfig
 	default:
 		return nil, fmt.Errorf("container read exited %d", code)
 	}

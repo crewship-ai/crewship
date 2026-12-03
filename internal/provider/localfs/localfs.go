@@ -206,6 +206,60 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 	return f, nil
 }
 
+// ErrGuardedFile is returned by ReadGuarded when the opened file is one of the
+// guarded files.
+var ErrGuardedFile = errors.New("guarded file")
+
+// ReadGuarded opens the file at path like Read, then refuses it with
+// ErrGuardedFile when it is the same file as <dir>/<name> for any directory
+// <dir> directly inside the path's storage unit and any name in names.
+//
+// The comparison is by file identity (device and inode) of the descriptor
+// that was opened, so it holds whatever name reached the file: the guarded
+// name, a symbolic link, a hard link, or a link swapped in between the path
+// check and the open. A guarded name the server cannot stat is skipped; the
+// opened file could only be that file if the server could reach it.
+func (p *Provider) ReadGuarded(_ context.Context, path string, names []string) (io.ReadCloser, error) {
+	root, rel, err := p.openRoot(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("stat %s: %w", path, err)
+	}
+	dir, err := root.root.Open(".")
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("open storage unit: %w", err)
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("list storage unit: %w", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		for _, name := range names {
+			guarded, serr := root.root.Stat(filepath.Join(e.Name(), filepath.FromSlash(name)))
+			if serr == nil && os.SameFile(opened, guarded) {
+				_ = f.Close()
+				return nil, ErrGuardedFile
+			}
+		}
+	}
+	return f, nil
+}
+
 // Write creates or overwrites the file at path with content from r.
 //
 // On a shared bind-mount where files may have been created by another

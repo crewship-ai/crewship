@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 )
 
@@ -151,6 +152,18 @@ var protectedAgentConfigRelPaths = map[string]bool{
 	// readable back over HTTP.
 	".codex/auth.json":         true,
 	".gemini/oauth_creds.json": true,
+}
+
+// ProtectedAgentConfigRelPaths lists the generated per-agent files, relative to
+// an agent directory, that no download door may serve. A caller that checks the
+// resolved file itself (rather than a request path) uses the same list.
+func ProtectedAgentConfigRelPaths() []string {
+	paths := make([]string, 0, len(protectedAgentConfigRelPaths))
+	for p := range protectedAgentConfigRelPaths {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // isProtectedAgentConfigPath identifies the exact per-agent files Crewship
