@@ -185,7 +185,7 @@ function Entries({ items, query, onDelete, empty }: { items: V5MemoryItem[]; que
  * newest first, three days and then "Show older". Past ten entries a filter
  * field appears; a query opens every group it matches in.
  */
-export function V5MemoryList({ agentId, workspaceId, onDeleteEntry }: { agentId: string; workspaceId: string | null; onDeleteEntry?: DeleteMemoryEntry }) {
+export function V5MemoryList({ agentId, workspaceId, onDeleteEntry, addedNow = 0 }: { agentId: string; workspaceId: string | null; onDeleteEntry?: DeleteMemoryEntry; addedNow?: number }) {
   const agent = useChatAgent()
   const name = agent?.name || "the agent"
   const { docs, failed, memoryOff, reload } = useAgentMemoryDocs(agentId, workspaceId)
@@ -212,8 +212,8 @@ export function V5MemoryList({ agentId, workspaceId, onDeleteEntry }: { agentId:
       <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter memory" aria-label="Filter memory"
         className="min-h-8 min-w-0 flex-1 bg-transparent text-xs outline-none coarse:min-h-[44px]" />
     </label>}
-    {memoryOff && model.total === 0 && <p className="flex items-center gap-2 px-1.5 py-2 text-muted-foreground"><Brain className="size-3.5" aria-hidden />Memory is off for {name}. Turn on Remember between runs in Manage memory.</p>}
-    {!memoryOff && model.total === 0 && <p className="flex items-center gap-2 px-1.5 py-2 text-muted-foreground"><Brain className="size-3.5" aria-hidden />{name} has not saved anything yet.</p>}
+    {memoryOff && model.total === 0 && !addedNow && <p className="flex items-center gap-2 px-1.5 py-2 text-muted-foreground"><Brain className="size-3.5" aria-hidden />Memory is off for {name}. Turn on Remember between runs in Manage memory.</p>}
+    {!memoryOff && model.total === 0 && !addedNow && <p className="flex items-center gap-2 px-1.5 py-2 text-muted-foreground"><Brain className="size-3.5" aria-hidden />{name} has not saved anything yet.</p>}
 
     {model.about.length > 0 && <Group id="about" title={`About ${name}`} count={count(model.about)} defaultOpen forceOpen={!!query && count(model.about) > 0}>
       <Entries items={model.about} query={query} onDelete={onDelete} empty="Nothing yet." />

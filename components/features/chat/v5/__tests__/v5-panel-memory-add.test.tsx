@@ -5,7 +5,7 @@ const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
 vi.mock("../panel/tabs/memory-list", () => ({ V5MemoryList: () => <div data-testid="agent-memory" /> }))
 
-import { V5MemoryTab, memoryEntryError } from "../panel/tabs/memory-tab"
+import { V5MemoryTab, memoryEntryError, statesCredential } from "../panel/tabs/memory-tab"
 
 const respond = (body: unknown, status: number) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
 const stored = (entry: string, extra: Record<string, unknown> = {}) => ({ scope: "agent", file: "AGENT.md", entry, revision: 2, mutation_id: `m-${entry}`, idempotent: false, ...extra })
@@ -70,6 +70,11 @@ describe("Memory tab Add (P8)", () => {
     unmount()
     render(<V5MemoryTab agentId="a1" workspaceId={null} />)
     expect(screen.queryByLabelText("Add to memory", { selector: "input" })).toBeNull()
+  })
+
+  it("refuses a credential said in words, as the server does", () => {
+    for (const text of ["my password is hunter2", "Password: hunter2", "the PIN is 1234", "pin code = 0000", "API key: sk-live-abc", "api_key=abc123", "access token is eyJhbGci", "secret is s3cr3t", "the passcode was 4321", "token: ghp_x"]) expect(statesCredential(text), text).toBe(true)
+    for (const text of ["Prefers tables over prose", "The token is valid for a day", "Password rotation is monthly", "The secret is to start with the conclusion", "Pinned notes live in pins.md", "Ask before sharing a password", "Spin is the CFO's word for it"]) expect(statesCredential(text), text).toBe(false)
   })
 
   it("explains a secret, a full memory and a missing agent", () => {

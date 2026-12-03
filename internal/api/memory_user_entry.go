@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -67,6 +68,32 @@ type MemoryEntryResponse struct {
 	Revision   int64  `json:"revision"`
 	MutationID string `json:"mutation_id"`
 	Idempotent bool   `json:"idempotent"`
+}
+
+// credentialPhrase finds a credential stated in words ("my password is
+// hunter2", "API key: sk-…", "pin=1234"). The scrubber knows key formats, not
+// a person telling the agent a password in a sentence, so a typed entry gets
+// this check as well. The web panel runs the same rule before it posts
+// (memory-tab.tsx credentialPhrase).
+var credentialPhrase = regexp.MustCompile(`(?i)\b(pass(?:word|code|phrase)|passwd|pin(?:\s+code)?|secret|api[\s_-]?key|access[\s_-]?key|(?:access|auth|bearer|api)?[\s_-]?token)\s*(?:is\b|was\b|:|=)\s*["'“]?([^\s"'”,;.]+)`)
+
+// credentialValueWords are words that follow "token is" in a remark, not a
+// value ("the token is valid"): they never make an entry a credential.
+var credentialValueWords = map[string]bool{
+	"a": true, "an": true, "the": true, "not": true, "valid": true, "invalid": true, "expired": true, "required": true,
+	"missing": true, "set": true, "stored": true, "saved": true, "kept": true, "in": true, "on": true, "rotated": true,
+	"changed": true, "empty": true, "needed": true, "wrong": true, "correct": true, "to": true, "that": true,
+}
+
+// memoryEntryStatesCredential reports whether an entry states a password,
+// PIN, secret, key or token value in words.
+func memoryEntryStatesCredential(entry string) bool {
+	for _, m := range credentialPhrase.FindAllStringSubmatch(entry, -1) {
+		if !credentialValueWords[strings.ToLower(m[2])] {
+			return true
+		}
+	}
+	return false
 }
 
 // normaliseMemoryEntry returns the entry as one trimmed line, or a reason.
@@ -134,6 +161,17 @@ func (h *MemoryMutationHandler) AddUserEntry(w http.ResponseWriter, r *http.Requ
 	entry, reason := normaliseMemoryEntry(req.Text)
 	if reason != "" {
 		replyError(w, http.StatusBadRequest, reason)
+		return
+	}
+	// Same envelope as a scrubber refusal: the client says "This looks like a
+	// password or key" for kind "scrubber".
+	if memoryEntryStatesCredential(entry) {
+		writeJSON(w, http.StatusUnprocessableEntity, MemoryMutationRejection{
+			Rejected: true,
+			Kind:     "scrubber",
+			Detail:   map[string]any{"rule": "credential_phrase"},
+			Message:  "scrubber policy rejected this entry: it states a password, PIN, key or token",
+		})
 		return
 	}
 	scope := req.Scope
