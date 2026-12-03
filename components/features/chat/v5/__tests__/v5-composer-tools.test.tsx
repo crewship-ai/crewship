@@ -274,6 +274,13 @@ describe("V5Composer @mentions (C7)", () => {
 })
 
 describe("V5Composer dictation (C5)", () => {
+  // jsdom is not a secure context; a browser on https (or localhost) is. With no
+  // Permissions or MediaDevices API here, recognition itself asks (see v5-dictation.test.ts).
+  beforeEach(() => {
+    Object.defineProperty(window, "isSecureContext", { value: true, configurable: true })
+    Object.defineProperty(navigator, "permissions", { value: undefined, configurable: true })
+    Object.defineProperty(navigator, "mediaDevices", { value: undefined, configurable: true })
+  })
   it("is hidden where the browser has no speech recognition", () => {
     mount()
     expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull()

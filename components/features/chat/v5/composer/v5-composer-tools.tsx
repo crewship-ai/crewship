@@ -159,7 +159,8 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
       {config.modesEnabled && <V5ModeMenu mode={mode} onChange={(m) => { setMode(m); focusBox() }} />}
       {dictation.supported && (
         <button type="button" onClick={dictation.toggle} aria-pressed={dictation.listening}
-          aria-label={dictation.listening ? "Stop dictation" : "Dictate"} title={dictation.listening ? "Stop dictation" : "Dictate"}
+          aria-label={dictation.listening ? "Stop dictation" : dictation.asking ? "Cancel microphone request" : "Dictate"} title={dictation.listening ? "Stop dictation" : dictation.asking ? "Waiting for your browser's microphone prompt" : "Dictate"}
+          aria-busy={dictation.asking || undefined}
           data-testid="v5-dictate"
           className={cn(TOOL, dictation.listening && "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive")}>
           <Mic className="size-4" aria-hidden="true" />
@@ -180,7 +181,7 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
     </div>
   )
 
-  const status = (dictation.listening || dictation.error || mode !== "chat" || shownLinks.length > 0) ? (
+  const status = (dictation.listening || dictation.asking || dictation.error || mode !== "chat" || shownLinks.length > 0) ? (
     <div className="flex flex-wrap items-center gap-2">
       <V5ModeChip mode={mode} onClear={() => { setMode("chat"); focusBox() }} />
       {shownLinks.map((link) => <V5LinkChip key={link} link={link} onRemove={() => { setInput(withoutLink(input, link)); setLinks((old) => old.filter((l) => l !== link)); focusBox() }} />)}
@@ -194,6 +195,9 @@ export function V5ComposerTools({ api, config }: { api: V5ComposerToolsApi; conf
             <Square className="size-3" aria-hidden="true" />Done
           </button>
         </span>
+      )}
+      {dictation.asking && (
+        <p role="status" data-testid="v5-mic-asking" className="text-label text-muted-foreground">Allow the microphone in your browser's prompt to start dictating</p>
       )}
       {dictation.error && !dictation.listening && (
         <p role="note" data-testid="v5-dictation-error" className="text-label text-muted-foreground">{dictation.error}</p>

@@ -1,6 +1,8 @@
 "use client"
 
+import { useContext } from "react"
 import { Clock, Pause, Send, X } from "lucide-react"
+import { V5RunHeldContext } from "./run-held"
 import type { ChatQueueItem, ChatQueueState } from "@/lib/chat-v5-api"
 import { cn } from "@/lib/utils"
 
@@ -30,6 +32,7 @@ function stateLabel(item: ChatQueueItem): string {
  * wait (paused) until their author sends one now or removes it.
  */
 export function V5Queue({ state, userId, agentName, onRemove, onSendNow }: V5QueueProps) {
+  const held = useContext(V5RunHeldContext)
   if (state.items.length === 0) return null
   const who = agentName?.trim() || "the agent"
   return (
@@ -37,7 +40,7 @@ export function V5Queue({ state, userId, agentName, onRemove, onSendNow }: V5Que
       <p className="text-label text-muted-foreground">
         {state.paused
           ? "Waiting for you: these run after you send one now."
-          : `Runs after ${who} finishes, in this order.`}
+          : held ? `Runs once ${who} can run, in this order.` : `Runs after ${who} finishes, in this order.`}
       </p>
       <ul className="flex flex-col gap-1">
         {state.items.map((item) => {

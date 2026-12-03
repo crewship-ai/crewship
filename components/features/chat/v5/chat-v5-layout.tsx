@@ -2,8 +2,8 @@
 
 import { ChevronLeft, MessageSquare, Plus, SquarePen } from "lucide-react"
 import { SubBar, SubBarBack } from "@/components/layout/sub-bar"
+import { SecondaryPanel } from "@/components/layout/secondary-panel"
 import { Button } from "@/components/ui/button"
-import { cn } from "@/lib/utils"
 import { useNewChatHotkey } from "./new-chat/v5-new-chat-page"
 
 export interface ChatV5LayoutProps {
@@ -20,8 +20,10 @@ export interface ChatV5LayoutProps {
   /** Phone: which step is on screen. */
   step: "list" | "thread"
   onStepChange: (step: "list" | "thread") => void
-  /** Desktop: the list is folded to its rail (the list draws the rail and its expand button). */
+  /** Desktop: the list is folded to the panel's rail. */
   collapsed: boolean
+  /** The panel's own collapse control (its toolbar's button and the folded rail). */
+  onCollapsedChange?: (collapsed: boolean) => void
   /** Who the thread is with, for the phone's back row. */
   threadTitle?: string
   /**
@@ -38,7 +40,7 @@ export interface ChatV5LayoutProps {
  * list and the thread are two steps of one navigation: list → thread, with a
  * back control to the list.
  */
-export function ChatV5Layout({ list, conversation, onNewChat, description, compact, step, onStepChange, collapsed, threadTitle, phone = false }: ChatV5LayoutProps) {
+export function ChatV5Layout({ list, conversation, onNewChat, description, compact, step, onStepChange, collapsed, onCollapsedChange, threadTitle, phone = false }: ChatV5LayoutProps) {
   useNewChatHotkey(onNewChat)
 
   const phoneThread = phone && compact && step === "thread"
@@ -94,9 +96,12 @@ export function ChatV5Layout({ list, conversation, onNewChat, description, compa
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <aside data-collapsed={collapsed ? "true" : undefined} className={cn("shrink-0 overflow-hidden border-r border-foreground/[0.06] transition-all motion-reduce:transition-none", collapsed ? "w-auto" : "w-[280px]")}>
+          {/* Like Issues, Inbox and Activity: the list is the section's SecondaryPanel, docked in the
+              layout's panel column, so it runs from the top of the page with its own 48 px toolbar
+              (search, filter, collapse) and the bar above spans the conversation only. */}
+          <SecondaryPanel kind="list" id="chat" label="Conversations" collapsed={collapsed} onCollapsedChange={onCollapsedChange}>
             {list}
-          </aside>
+          </SecondaryPanel>
           <div className="surface-pane min-h-0 min-w-0 flex-1 overflow-hidden">{conversation}</div>
         </div>
       )}

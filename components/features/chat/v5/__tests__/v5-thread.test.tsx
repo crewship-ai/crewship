@@ -308,7 +308,12 @@ describe("V2 header and V3 agent card", () => {
     // The card reads its details when it opens (v5-agent-card-live.test); no id here, so it reads nothing.
     render(<QueryClientProvider client={new QueryClient()}><V5ThreadHeader agent={{ ...agent, id: "", llm_model: "claude-sonnet-4-5", _count: { skills: 2 } } as never} sessionTitle="Q3 review" isPrivate onNewSession={() => {}} /></QueryClientProvider>)
     expect(screen.getByTestId("v5-session-title")).toHaveTextContent("Q3 review")
-    expect(screen.getByText("Private session")).toBeInTheDocument()
+    expect(screen.getByTestId("v5-private-chip")).toHaveTextContent("Private")
+    expect(screen.getByTestId("v5-private-chip")).toHaveAccessibleName("Private session: only you and workspace admins can see it")
+    // One title: the session is the heading, the agent a quiet line under it, no slash between them.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^Q3 review/)
+    expect(screen.getByTestId("v5-header-status")).toHaveTextContent(/^with Ledger/)
+    expect(screen.getByTestId("v5-thread-header").textContent).not.toContain("/")
     // Copy link is an icon button (01): its name lives in aria-label and the tooltip, no visible text.
     expect(screen.getByRole("button", { name: "Copy link" })).toHaveAttribute("title", "Copy link")
     expect(screen.getByRole("button", { name: "Copy link" })).not.toHaveTextContent("Copy link")

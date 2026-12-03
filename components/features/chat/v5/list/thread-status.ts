@@ -17,6 +17,7 @@
 
 import { classifyThread, threadActivityAt } from "@/components/features/chat/chat-kind"
 import type { ChatTreeThread } from "@/components/features/chat/chat-tree-data"
+import { runHeldText } from "../composer/run-held"
 
 /** A server-backed state for one session, supplied by the page when known. */
 export type V5ThreadState =
@@ -24,6 +25,8 @@ export type V5ThreadState =
   | { kind: "approval" }
   /** `at`: when the run was interrupted (ISO), from the server's record. */
   | { kind: "interrupted"; at?: string | null }
+  /** The run preflight holds the agent here: no model credential, or a spent hard budget. */
+  | { kind: "held"; reason: "missing_credential" | "budget_reached" }
 
 export type V5SubtitleTone = "live" | "attention" | "muted"
 
@@ -52,6 +55,8 @@ export function dayLabel(at: number, now: number): string {
 
 export function threadSubtitle(thread: ChatTreeThread, opts: { live: boolean; state?: V5ThreadState | null; now: number }): V5ThreadSubtitle {
   const unread = (thread.unread_count ?? 0) > 0
+  // A held run is waiting, not working: no pulse, and why.
+  if (opts.state?.kind === "held") return { text: runHeldText(opts.state.reason), tone: "attention", pulse: false, unread }
   if (opts.live) return { text: "Working…", tone: "live", pulse: true, unread }
   const day = dayLabel(threadActivityAt(thread), opts.now)
   const state = opts.state
@@ -66,11 +71,12 @@ export function threadSubtitle(thread: ChatTreeThread, opts: { live: boolean; st
   return { text: day, tone: "muted", pulse: false, unread }
 }
 
-export type V5AgentStatus = "running" | "error" | "waiting" | "idle"
+export type V5AgentStatus = "running" | "held" | "error" | "waiting" | "idle"
 
 /** The agent row's state: running and error come from the roster, waiting from the sessions' states. */
 export function agentStatus(agentStatusValue: string | null | undefined, threads: ChatTreeThread[], states: Record<string, V5ThreadState> | undefined): V5AgentStatus {
   const s = (agentStatusValue ?? "").toUpperCase()
+  if (states && threads.some((t) => states[t.id]?.kind === "held")) return "held"
   if (s === "RUNNING") return "running"
   if (s === "ERROR") return "error"
   if (states && threads.some((t) => { const k = states[t.id]?.kind; return k === "asks" || k === "approval" })) return "waiting"
@@ -79,6 +85,7 @@ export function agentStatus(agentStatusValue: string | null | undefined, threads
 
 export const AGENT_STATUS_TEXT: Record<V5AgentStatus, string> = {
   running: "Working…",
+  held: "Can't run",
   error: "Needs attention",
   waiting: "Waiting for you",
   idle: "",

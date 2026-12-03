@@ -262,6 +262,17 @@ function ChatClientBody() {
   const onSessionRunning = useCallback((id: string, running: boolean) => {
     setV5Running((states) => (states[id] === running ? states : { ...states, [id]: running }))
   }, [])
+  // A run the preflight holds (no model credential, spent budget): the row says so instead of Working….
+  const onSessionHeld = useCallback((id: string, held: "missing_credential" | "budget_reached" | null) => {
+    setV5ThreadStates((states) => {
+      const cur = states[id]
+      if (held) return cur?.kind === "held" && cur.reason === held ? states : { ...states, [id]: { kind: "held", reason: held } }
+      if (cur?.kind !== "held") return states
+      const next = { ...states }
+      delete next[id]
+      return next
+    })
+  }, [])
   const onSessionAttention = useCallback((id: string, attention: SessionAttention | null) => {
     setV5ThreadStates((states) => {
       const next: V5ThreadState | null = attention === null ? null : attention === SESSION_APPROVAL ? { kind: "approval" } : { kind: "asks" }
@@ -915,6 +926,7 @@ function ChatClientBody() {
           design={v5 ? "v5" : undefined}
           onSessionAttention={v5 ? onSessionAttention : undefined}
           onSessionRunning={v5 ? onSessionRunning : undefined}
+          onSessionHeld={v5 ? onSessionHeld : undefined}
           // F0 recovery screens under v5: "Couldn't load this conversation" / "This conversation isn't available".
           recoveryStates={v5}
           onBackToChats={v5 ? () => {
@@ -1029,8 +1041,9 @@ function ChatClientBody() {
         // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
         threadStates={v5ThreadStates}
         sessionRunning={v5Running}
-        collapsed={!isMobile && leftCollapsed}
-        onToggleCollapse={() => setLeftCollapsed((c) => !c)}
+        // Desktop: the SecondaryPanel around the list folds it and draws the collapse control.
+        collapsed={false}
+        onToggleCollapse={isMobile ? () => setLeftCollapsed((c) => !c) : undefined}
         layout={isPhone ? "phone" : "desktop"}
       />
     )
@@ -1080,6 +1093,7 @@ function ChatClientBody() {
         step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
         onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
         collapsed={leftCollapsed}
+        onCollapsedChange={setLeftCollapsed}
         threadTitle={newChatPage ? "New chat" : agent?.name}
         phone={isPhone}
       />

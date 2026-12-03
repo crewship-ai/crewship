@@ -185,10 +185,10 @@ describe("ChatPanel design", () => {
     expect(await within(stray).findByTestId("v5-question-card")).toBeInTheDocument()
   })
 
-  it("design=v5 header gives the agent's name priority over the session title", () => {
+  it("design=v5 header keeps the avatar whole and gives the session title the rest", () => {
     setup("v5")
     expect(screen.getByTestId("v5-header-agent").className).toMatch(/\bshrink-0\b/)
-    expect(screen.getByTestId("v5-session-title").closest("h1")!.className).toMatch(/\bbasis-0\b/)
+    expect(screen.getByTestId("v5-session-title").closest("h1")!.parentElement!.className).toMatch(/\bbasis-0\b/)
   })
 
   it("design=v5 tells the list when this chat's run starts and ends, never false first", async () => {
