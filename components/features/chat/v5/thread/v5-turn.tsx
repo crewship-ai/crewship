@@ -26,7 +26,7 @@ import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
 import { V5TurnActions } from "./v5-turn-actions"
 import type { V5VersionSwitchProps } from "./v5-version-switch"
-import { V5Working } from "./v5-working"
+import { V5Working, type WorkingClock } from "./v5-working"
 import { V5EditBox, V5EditButton } from "./v5-user-edit"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
@@ -81,7 +81,7 @@ export interface V5TurnProps {
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
   /** When the thread saw the current run start (the working line's clock). */
-  workingSince?: number
+  workingSince?: WorkingClock
   onOpenAttachment?: (path: string) => void
   /** Opens a file the agent produced (ChatPanel's openFilePreview: Artifacts in the panel, or a note when restricted). */
   onFileClick?: (path: string) => void
@@ -296,7 +296,7 @@ function AssistantTurn(props: V5TurnProps) {
         </button>
       )}
       {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
-      {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} seenAt={props.workingSince} />}
+      {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
       {stopped && <V5StoppedLabel />}
       {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} />}
       {finished && !interrupted && (

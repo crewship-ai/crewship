@@ -85,8 +85,8 @@ describe("V4 working mark", () => {
       const since = useWorkingSince("chat-1", active)
       if (!active) return null
       return inTurn
-        ? <section key={`turn-${mount}`}><V5Working label="Working on it…" startedAt={ahead} seenAt={since} /></section>
-        : <div key={`pending-${mount}`}><V5Working label="Working on it…" startedAt={ahead} seenAt={since} /></div>
+        ? <section key={`turn-${mount}`}><V5Working label="Working on it…" startedAt={ahead} clock={since} /></section>
+        : <div key={`pending-${mount}`}><V5Working label="Working on it…" startedAt={ahead} clock={since} /></div>
     }
     const { rerender } = render(<Thread active mount={0} inTurn={false} />)
     for (let i = 1; i <= 7; i++) {
@@ -105,6 +105,56 @@ describe("V4 working mark", () => {
     rerender(<Thread active mount={11} inTurn={false} />)
     act(() => { vi.advanceTimersByTime(2_000) })
     expect(screen.getByText("2 s")).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  function Clocked({ active, startedAt, runId, idleKnown = true }: { active: boolean; startedAt?: Date; runId?: string; idleKnown?: boolean }) {
+    const clock = useWorkingSince("chat-1", active, runId, idleKnown)
+    return active ? <V5Working label="Working on it…" startedAt={startedAt} clock={clock} /> : null
+  }
+
+  it("Answer again 10 s after the last run ended counts from the click, not from the question it answers", () => {
+    vi.useFakeTimers({ now: at.getTime() })
+    state.reduced = true
+    const question = new Date(at.getTime())
+    const { rerender } = render(<Clocked active={false} />)
+    rerender(<Clocked active startedAt={question} />)
+    act(() => { vi.advanceTimersByTime(30_000) })
+    expect(screen.getByText("30 s")).toBeInTheDocument()
+    rerender(<Clocked active={false} />)
+    act(() => { vi.advanceTimersByTime(10_000) })
+    // The pending mark still carries the old question's time (40 s ago).
+    rerender(<Clocked active startedAt={question} />)
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(screen.getByText("2 s")).toBeInTheDocument()
+    // The rerun's reply arrives with its own run id: still the same count.
+    rerender(<Clocked active startedAt={question} runId="run-2" />)
+    act(() => { vi.advanceTimersByTime(1_000) })
+    expect(screen.getByText("3 s")).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it("a new run id restarts the count even with no idle gap (the next queued message)", () => {
+    vi.useFakeTimers({ now: at.getTime() })
+    state.reduced = true
+    const { rerender } = render(<Clocked active={false} />)
+    rerender(<Clocked active runId="run-1" />)
+    act(() => { vi.advanceTimersByTime(12_000) })
+    expect(screen.getByText("12 s")).toBeInTheDocument()
+    rerender(<Clocked active runId="run-2" />)
+    act(() => { vi.advanceTimersByTime(1_000) })
+    expect(screen.getByText("1 s")).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it("a reload into a running turn counts from the server's start", () => {
+    vi.useFakeTimers({ now: at.getTime() })
+    state.reduced = true
+    // While the history loads, the chat is not known to be idle.
+    const { rerender } = render(<Clocked active={false} idleKnown={false} />)
+    rerender(<Clocked active startedAt={new Date(at.getTime() - 20_000)} />)
+    act(() => { vi.advanceTimersByTime(1_000) })
+    expect(screen.getByText("21 s")).toBeInTheDocument()
     vi.useRealTimers()
   })
 
