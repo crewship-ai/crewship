@@ -1691,6 +1691,15 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 		if strings.EqualFold(m.Type, "volume") {
 			mt = mount.TypeVolume
 		}
+		// A named volume in Crewship's own namespace belongs to one crew and
+		// is attached by the runtime; configuration may not name it.
+		if devcontainer.IsReservedVolumeName(m.Source, p.namePrefix()) {
+			p.logger.Warn("rejecting feature-declared mount of a managed volume",
+				"crew_id", team.ID,
+				"target", m.Target,
+			)
+			continue
+		}
 		crewMounts = append(crewMounts, mount.Mount{
 			Type:   mt,
 			Source: m.Source,

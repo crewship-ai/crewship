@@ -1,0 +1,1 @@
+- **Devcontainer mounts no longer accept Crewship-managed volume names.** A crew configuration can still mount its own named volumes, but a volume in the `crewship-` namespace (or the configured container prefix) is refused when the configuration is saved and again when the container is created.

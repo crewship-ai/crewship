@@ -1,6 +1,9 @@
 package devcontainer
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // allowedMountSources is the allowlist of host paths that features are
 // permitted to bind-mount into the runtime container. Restrictive by
@@ -34,6 +37,22 @@ var volumeNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 // maxVolumeNameLen bounds named-volume sources to Docker's documented limit.
 const maxVolumeNameLen = 255
 
+// ReservedVolumePrefix starts the name of every volume Crewship itself creates
+// (crew home and tools, service data). A devcontainer config must not name one:
+// the volumes belong to a specific crew and are attached by the runtime, never
+// by configuration. A custom container prefix is enforced again by the provider.
+const ReservedVolumePrefix = "crewship-"
+
+// IsReservedVolumeName reports whether a named-volume source falls in the
+// namespace Crewship manages, for the default prefix or the given one.
+func IsReservedVolumeName(source, prefix string) bool {
+	lower := strings.ToLower(source)
+	if strings.HasPrefix(lower, ReservedVolumePrefix) {
+		return true
+	}
+	return prefix != "" && strings.HasPrefix(lower, strings.ToLower(prefix)+"-")
+}
+
 // IsAllowedMountSource returns true if the host path is safe to bind-mount
 // into a runtime container per Crewship policy.
 func IsAllowedMountSource(source string) bool {
@@ -53,6 +72,9 @@ func IsAllowedMountSource(source string) bool {
 	// relative-traversal, drive-letter, and home-relative forms that are not
 	// real volume names.
 	if len(source) > maxVolumeNameLen {
+		return false
+	}
+	if IsReservedVolumeName(source, "") {
 		return false
 	}
 	return volumeNameRE.MatchString(source)

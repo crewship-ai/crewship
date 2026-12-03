@@ -19,11 +19,31 @@ func TestIsAllowedMountSource(t *testing.T) {
 		{"/dev/fuse", true},                     // still-allowed FUSE source
 		{"/var/lib/docker/overlay2/foo", false}, // F3: daemon storage no longer allowed
 		{"", false},
+		{"crewship-home-crew-abc123", false},  // managed volume namespace
+		{"Crewship-tools-crew-abc123", false}, // case-insensitive
+		{"crewship", true},                    // not the managed namespace
 	}
 	for _, tt := range tests {
 		got := IsAllowedMountSource(tt.source)
 		if got != tt.want {
 			t.Errorf("IsAllowedMountSource(%q) = %v, want %v", tt.source, got, tt.want)
+		}
+	}
+}
+
+func TestIsReservedVolumeName(t *testing.T) {
+	for _, tt := range []struct {
+		source, prefix string
+		want           bool
+	}{
+		{"crewship-svc-crew-vol-data", "", true},
+		{"acme-home-crew-abc", "acme", true},
+		{"acme-home-crew-abc", "", false},
+		{"my-volume", "acme", false},
+		{"acmevolume", "acme", false},
+	} {
+		if got := IsReservedVolumeName(tt.source, tt.prefix); got != tt.want {
+			t.Errorf("IsReservedVolumeName(%q, %q) = %v, want %v", tt.source, tt.prefix, got, tt.want)
 		}
 	}
 }
