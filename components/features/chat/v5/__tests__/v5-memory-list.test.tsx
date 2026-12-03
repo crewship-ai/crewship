@@ -6,7 +6,7 @@ const apiFetch = vi.fn()
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...args: unknown[]) => apiFetch(...args) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ name: "Sam", slug: "sam", crewId: "crew-1" }) }))
-vi.mock("../../right-panel-tabs/preferences-tab", () => ({ PreferencesTab: () => <p>Preferences body</p> }))
+vi.mock("../panel/tabs/about-you", () => ({ V5AboutYou: () => <section aria-label="About you" /> }))
 
 import { memoryModel, plainMemoryText, V5MemoryList } from "../panel/tabs/memory-list"
 
@@ -61,7 +61,8 @@ describe("V5MemoryList", () => {
     fireEvent.click(within(days).getByRole("button", { name: "Show older (1)" }))
     expect(within(days).getAllByRole("button", { expanded: false }).length).toBe(4)
     expect(screen.getByRole("region", { name: "Shared with the crew" })).toBeTruthy()
-    expect(screen.getByRole("region", { name: "Your preferences" })).toBeTruthy()
+    expect(screen.queryByRole("region", { name: "Your preferences" })).toBeNull()
+    expect(screen.getByRole("region", { name: "About you" })).toBeTruthy()
   })
 
   it("an entry expands to show where it is kept; Delete confirms first", async () => {

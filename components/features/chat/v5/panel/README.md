@@ -98,7 +98,11 @@ take ⌘B under v5 is an open owner decision.
 classic drawer keeps it). Under "Add to memory": collapsible groups with counts, About <agent> (AGENT.md and other
 knowledge notes, open), Pinned (pins.md, open), Recent days (agent `daily/*`, collapsed, newest first, three days then
 "Show older (n)", each day a collapsed row with its count), Shared with the crew (CREW.md and crew notes, collapsed),
-Your preferences (collapsed). Each entry is one truncated line; a click expands it with the note name and file as meta,
+and About you right after About <agent> (open, `tabs/about-you.tsx`). About you folds the old Your preferences in: the
+person's preferences from feedback to this agent (`/agents/{id}/peers`, Delete), the workspace profile facts about them
+(`/users/me/user-model`, Delete per fact, shared by every agent) and this agent's notes about working with them
+(`/users/me/peer-cards`, its own card, read-only: the server only forgets all cards at once). Its quiet footer is the
+person's switch, "Personal memory on · Turn off and forget" (confirm dialog) or "Personal memory off · Turn on". Each entry is one truncated line; a click expands it with the note name and file as meta,
 and AGENT.md / CREW.md bullets have Delete with an inline confirm. Headings, fences and rules are not entries. Past 10
 entries a "Filter memory" field filters every group and opens those with matches.
 
