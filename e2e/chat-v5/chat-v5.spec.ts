@@ -260,12 +260,14 @@ test.describe("Chat v5 browser contract", () => {
       chat.streamText(`Summary paragraph ${i + 1}. ${long}\n\n`)
       await page.waitForTimeout(120)
     }
-    await expect(thread(page).getByText("Summary paragraph 8.")).toBeAttached({ timeout: 20_000 })
+    // The long thread is a virtual list: the reply grows out of view and is not
+    // drawn while the reader is up here. What must hold is the reader's place.
     await page.waitForTimeout(300)
     expect(Math.abs((await metrics()).top - held)).toBeLessThanOrEqual(2)
 
     await page.getByTestId("v5-jump-to-latest").click()
     await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
+    await expect(thread(page).getByText("Summary paragraph 8.")).toBeAttached({ timeout: 20_000 })
     chat.streamText(`Closing paragraph. ${long}`)
     await expect(thread(page).getByText("Closing paragraph.")).toBeAttached({ timeout: 20_000 })
     await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)

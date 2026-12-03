@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState, type ReactNode } from "react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import type { ChatTurn } from "@/hooks/use-chat"
 import type { WSReason } from "@/hooks/use-websocket"
 import { getModelLabel } from "@/lib/cli-adapters"
@@ -147,12 +147,23 @@ function VirtualJump({ atBottom, jump, count }: { atBottom: boolean; jump: () =>
 export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
-    isPrivate, executionProfile, turns, turnKeys, isStreaming, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
+    isPrivate, executionProfile, turns, turnKeys, isStreaming: runActive, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
     connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick,
-    renderEntityCards, cards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
+    renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     incompleteRecord, recovery, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
+  // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
+  const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
+  const runBlock = v5RunBlock(preflight.data)
+  const cannotRun = runBlock === "missing_credential" || runBlock === "budget_reached"
+  // One cause, one message (PRD ch. 7): a run held by a missing credential or
+  // a spent budget is waiting, not working. The thread, header and announcer
+  // say nothing about working; the block above the composer says why. The
+  // composer keeps the server's run state (Stop, queueing).
+  const isStreaming = runActive && !cannotRun
+  // Approvals wait for the run to be able to start (render.tsx).
+  const cards = useMemo(() => chatCards ? { ...chatCards, runBlocked: cannotRun ? runBlock : null } : undefined, [chatCards, cannotRun, runBlock])
   // One source of truth for the panel: the drawer store PANEL's region reads.
   const rightOpen = useDrawerStore((s) => s.open)
   const [renameOpen, setRenameOpen] = useState(false)
@@ -167,10 +178,6 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const dividerAt = summaryDividerIndex(turns, contextReport)
 
   const name = agentName ?? agentMeta?.name ?? "Agent"
-  // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
-  const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
-  const runBlock = v5RunBlock(preflight.data)
-  const cannotRun = runBlock === "missing_credential" || runBlock === "budget_reached"
   const panelAvailable = !!rightPanel && executionProfile === "trusted"
   const openAttachment = useCallback((path: string) => {
     if (onOpenAttachment) { onOpenAttachment(path); return }
@@ -246,7 +253,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       workspaceId={workspaceId}
       executionProfile={executionProfile}
       onCopy={onCopy}
-      onAnswerAgain={turn.role === "assistant" && idx === turns.length - 1 && newest ? onAnswerAgain : undefined}
+      onAnswerAgain={idx === turns.length - 1 && newest && (turn.role === "assistant" || (turn.role === "system" && turn.parts[0]?.type === "error")) ? onAnswerAgain : undefined}
       onEditMessage={onEditLast && live.role === "user" && live.id === lastUserId ? (content) => onEditLast(live.id, content) : undefined}
       onContinue={onContinue}
       runView={newest ? runView : undefined}
@@ -266,7 +273,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     : <p className="py-12 text-center text-body text-muted-foreground">{canChat ? "Nothing has been written here yet." : "Chat has not been shared with you."}</p>
   const routineOrigin = sessionKind === "direct" ? <V5RoutineOrigin workspaceId={workspaceId} agentId={agentId} sessionId={sessionId} /> : null
   const header = <>
-    {incompleteRecord && <p role="status" className="text-label text-muted-foreground">A run in this conversation has an incomplete record.</p>}
+    {incompleteRecord && !runActive && <p role="status" className="text-label text-muted-foreground">A run in this conversation has an incomplete record.</p>}
   </>
 
   const hadHistory = useStableListChoice(sessionId, historyLoading, turns.length)
@@ -343,7 +350,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
         <V5Composer
           agentName={name}
           modelLabel={modelLabel}
-          isStreaming={isStreaming}
+          isStreaming={runActive}
           queueing={queueing}
           sessionId={sessionId}
           panelAvailable={panelAvailable}
@@ -351,7 +358,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
           contextMeter={<V5ContextMeter report={contextReport} />}
           above={<>
             <V5ConnectionLost status={connectionStatus} reason={connectionReason ?? null} onRetry={retryConnection} />
-            {modelRetry && isStreaming && <V5ModelRetryLive retry={modelRetry} />}
+            {modelRetry && runActive && <V5ModelRetryLive retry={modelRetry} />}
             {unavailable}
             {queue}
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && (

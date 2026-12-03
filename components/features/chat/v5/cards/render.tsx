@@ -1,6 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
+import { Clock } from "lucide-react"
 import type { TurnPart } from "@/hooks/use-chat"
 import type { DecisionRef } from "@/lib/chat-e2-cards"
 import { ArtifactToolCard } from "../../artifact-context/projects/artifact-tool-card"
@@ -82,9 +83,27 @@ export function V5TurnCards({ runId, triggerMessageId, ctx }: { runId?: string; 
   </div>
 }
 
+/**
+ * A pending approval while the run cannot start at all (no model credential,
+ * spent budget): one quiet line that says the order, never a second actionable
+ * block beside the "can't run" one. The card returns once the run can start.
+ */
+export function V5ApprovalWaits({ agentName, block }: { agentName: string; block: "missing_credential" | "budget_reached" }) {
+  const first = block === "missing_credential" ? "a model credential is added" : "the budget is raised"
+  return (
+    <p data-testid="v5-approval-waits" className="my-1.5 flex items-center gap-2 text-label text-muted-foreground">
+      <Clock className="size-3.5 shrink-0" aria-hidden="true" />
+      <span>This run also needs approval. You can allow it once {first} and {agentName} can run.</span>
+    </p>
+  )
+}
+
 export function renderDecision(ref: DecisionRef, ctx: V5CardContext): ReactNode {
   const key = `${ref.decision.source.type}:${ref.decision.source.id}`
   if (isQuestionDecision(ref)) return <V5QuestionCardContainer key={key} reference={ref} ctx={ctx} />
-  if (isApprovalDecision(ref)) return <V5ApprovalCardContainer key={key} reference={ref} ctx={ctx} />
+  if (isApprovalDecision(ref)) {
+    if (ctx.runBlocked && ref.decision.status === "pending") return <V5ApprovalWaits key={key} agentName={ctx.agentName} block={ctx.runBlocked} />
+    return <V5ApprovalCardContainer key={key} reference={ref} ctx={ctx} />
+  }
   return null
 }

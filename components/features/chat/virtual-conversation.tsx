@@ -150,6 +150,16 @@ export function VirtualConversation({
     if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" })
   }), [])
 
+  // The way back to the latest: the last turn's end, then the very bottom
+  // (the footer under it), once the rows it skipped past are measured. At the
+  // bottom, followOutput keeps following the reply.
+  const jumpToEnd = () => {
+    const list = virtuosoRef.current
+    if (!list) return
+    list.scrollToIndex({ index: turnsRef.current.length - 1, align: "end" })
+    requestAnimationFrame(() => requestAnimationFrame(() => list.scrollTo({ top: Number.MAX_SAFE_INTEGER })))
+  }
+
   // At send: once the just-sent message is in the list, bring it to the top
   // of the viewport (the classic thread's pin-to-top). Only a nonce that
   // changed after mount arms it, so a remount never replays an old send.
@@ -220,10 +230,10 @@ export function VirtualConversation({
           </div>
         )}
       />
-      {renderJump ? renderJump({ atBottom, jump: () => virtuosoRef.current?.scrollToIndex({ index: turns.length - 1, align: "end", behavior: "smooth" }) }) : !atBottom && (
+      {renderJump ? renderJump({ atBottom, jump: jumpToEnd }) : !atBottom && (
         <Button
           className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full"
-          onClick={() => virtuosoRef.current?.scrollToIndex({ index: turns.length - 1, align: "end", behavior: "smooth" })}
+          onClick={jumpToEnd}
           size="icon"
           type="button"
           variant="outline"
