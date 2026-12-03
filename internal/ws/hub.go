@@ -40,6 +40,25 @@ type ChatMessageOption struct {
 	// OriginalTriggerMessageID) was already saved and acknowledged before the
 	// crew's image build started; the resumed run must not save it again.
 	UserMessagePersisted bool `json:"-"`
+	// Rerun marks an "Answer again" or edit-last run started over HTTP
+	// (chat_rerun.go). Server-owned.
+	Rerun *RerunRequest `json:"-"`
+	// QueueIfBusy asks the handler to queue the message when the chat already
+	// has a live run (send_message.queue_if_busy, Chat v5 B4) instead of
+	// refusing it. QueuedItemID marks a server-started run of a queued message.
+	QueueIfBusy  bool   `json:"-"`
+	QueuedItemID string `json:"-"`
+	// Chat v5 client opt-ins. A client that omits them gets today's
+	// behaviour exactly.
+	//   - DeferOnMissingCredential (B9): a message whose agent has no model
+	//     credential is kept as waiting and runs once a credential is added.
+	//   - NativeAttachments (B8): attachments named in the message also go to
+	//     the runtime as native file arguments where it supports them.
+	//   - StreamReasoning: runtimes that need a flag to stream reasoning
+	//     (OpenCode --thinking) get it.
+	DeferOnMissingCredential bool `json:"-"`
+	NativeAttachments        bool `json:"-"`
+	StreamReasoning          bool `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int
@@ -121,6 +140,10 @@ type ChatEvent struct {
 	Type     string `json:"type"` // "text", "tool_call", "tool_result", "thinking", "status", "done", "error", "result", "system"
 	Content  string `json:"content"`
 	Metadata any    `json:"metadata,omitempty"` // structured data for tool calls, cost/usage, session init, etc.
+	// KeptNotRun marks the echo of a message that was saved but will not run
+	// (busy agent, missing credential, ...). Never sent on the wire; it lets
+	// SubmitChatMessage answer "not run" instead of "sent".
+	KeptNotRun bool `json:"-"`
 }
 
 // Hub manages WebSocket connections, channel subscriptions, and message
@@ -159,6 +182,9 @@ type Hub struct {
 	// Stop still cancels via cancelFns. Guarded by baseCtxMu.
 	baseCtx   context.Context
 	baseCtxMu sync.RWMutex
+	// runState answers every authorized resume with the chat's run state
+	// (run_state.go). Guarded by baseCtxMu.
+	runState RunStateProvider
 
 	// Counts events dropped because a client's send buffer was full. The
 	// channel-level dispatch (Broadcast, BroadcastExcept) uses a non-blocking

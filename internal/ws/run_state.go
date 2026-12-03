@@ -1,0 +1,100 @@
+package ws
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+// run_state: the server's answer to every authorized resume (chat recovery,
+// PRD 6.0 O2 and O5).
+//
+// Resume used to say nothing when no run was in flight, so a client could not
+// tell "nothing happened" from "the run finished between your history read and
+// this subscribe". That gap lost replies: the history GET read the transcript
+// before the reply was persisted, the run then completed and ended its replay
+// buffer, and the resume that followed found nothing to replay. Now every
+// authorized resume is answered with exactly one run_state frame naming the
+// chat's run status and its transcript revision. A client that rendered an
+// older revision reloads history; a client that is current does nothing.
+
+// RunStateProvider computes the run_state payload for a chat. active reports
+// whether this hub has a run in flight on the chat's session channel. The
+// returned value must marshal to JSON; it is sent as the frame's payload
+// verbatim. Implementations must not block for long: they run on a goroutine
+// per resume, bounded by runStateTimeout.
+type RunStateProvider interface {
+	ChatRunState(ctx context.Context, chatID string, active bool) (any, error)
+}
+
+// runStateTimeout bounds one provider call. A slow transcript read must not
+// hold a goroutine per resume indefinitely; a client that hears nothing keeps
+// its previous behaviour (no extra reload).
+const runStateTimeout = 5 * time.Second
+
+// SetRunStateProvider installs the provider. Without one the frame still goes
+// out, carrying only the live in-flight status.
+func (h *Hub) SetRunStateProvider(p RunStateProvider) {
+	h.baseCtxMu.Lock()
+	h.runState = p
+	h.baseCtxMu.Unlock()
+}
+
+func (h *Hub) runStateProvider() RunStateProvider {
+	h.baseCtxMu.RLock()
+	defer h.baseCtxMu.RUnlock()
+	return h.runState
+}
+
+// SessionRunActive reports whether a run is in flight on chatID's session
+// channel on this hub.
+func (h *Hub) SessionRunActive(chatID string) bool {
+	if h == nil || chatID == "" {
+		return false
+	}
+	return h.streams.active("session:" + chatID)
+}
+
+// active reports whether channel has a run in flight.
+func (s *sessionStreams) active(channel string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.streams[channel]
+	return st != nil && st.activeRuns > 0
+}
+
+// sendRunState answers an authorized resume with the chat's run state. It runs
+// after the replay frames were queued, so a client always has the replayed
+// stream before it hears the state that describes it.
+func (c *Client) sendRunState(chatID string) {
+	channel := "session:" + chatID
+	provider := c.hub.runStateProvider()
+	if provider == nil {
+		status := "idle"
+		if c.hub.SessionRunActive(chatID) {
+			status = "running"
+		}
+		c.writeRunState(channel, map[string]any{"session_id": chatID, "status": status})
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(c.ctx, runStateTimeout)
+		defer cancel()
+		payload, err := provider.ChatRunState(ctx, chatID, c.hub.SessionRunActive(chatID))
+		if err != nil {
+			if c.ctx.Err() == nil {
+				c.hub.logger.Warn("chat run state unavailable", "user_id", c.userID, "channel", channel, "error", err)
+			}
+			return
+		}
+		c.writeRunState(channel, payload)
+	}()
+}
+
+func (c *Client) writeRunState(channel string, payload any) {
+	data, err := json.Marshal(ServerMessage{Type: "run_state", Channel: channel, Payload: payload})
+	if err != nil {
+		return
+	}
+	c.safeSend(data)
+}

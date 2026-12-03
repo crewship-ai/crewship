@@ -28,6 +28,7 @@ See [Routines guide](/guides/routines) for the conceptual overview.
 | Core | `run <slug>` | Invoke a routine against the live execution tier |
 | Core | `dry-run <slug>` | Preview what a routine would do without invoking agents |
 | Core | `delete <slug>` | Soft-delete a routine |
+| Core | `cost-estimate <slug>` | Estimate what one run costs, from recorded runs |
 | Core | `folders list/create/update/delete/move` | Organise routines into folders |
 | Governance | `approve <slug>` | Approve a proposed routine (MANAGER+) — flips it live |
 | Governance | `reject <slug>` | Reject a proposed routine (MANAGER+) — removes it |
@@ -133,6 +134,17 @@ failed, whether a schedule's circuit breaker turned it off, and whether the
 changes that are not live passed a test. Worst first. Exits non-zero while a
 check is `bad`. `routine doctor` stays the preflight that also looks at the
 crew's container and the egress list.
+
+## `crewship routine cost-estimate <slug>`
+
+Estimates one run of a routine; nothing is run. The estimate is the average of the routine's last finished runs, or, without any, the sum of each agent step's average run cost. When a step has no recorded runs (or fans out) the estimate is unknown and the steps are listed. Calls `GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/cost-estimate`; needs MANAGER or above.
+
+```bash
+crewship routine cost-estimate monthly-accounting-pack
+crewship routine cost-estimate monthly-accounting-pack -f json
+```
+
+No flags beyond the global ones.
 
 ## `crewship routine templates`
 

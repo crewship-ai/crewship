@@ -39,6 +39,10 @@ type CreateInput struct {
 	Title     string   `json:"title"`
 	Kind      string   `json:"kind"`
 	MemberIDs []string `json:"member_ids"`
+	// Visibility applies to channels: "public" (default, every workspace
+	// member can read and join) or "private" (members only, added by the
+	// creator, no agents). Set at creation; groups take none.
+	Visibility string `json:"visibility,omitempty"`
 }
 type SendInput struct {
 	ClientID          string   `json:"client_id"`
@@ -49,6 +53,7 @@ type Conversation struct {
 	ID               string `json:"id"`
 	WorkspaceID      string `json:"workspace_id"`
 	Kind             string `json:"kind"`
+	Visibility       string `json:"visibility"`
 	Title            string `json:"title"`
 	CreatedBy        string `json:"created_by"`
 	CreatedAt        string `json:"created_at"`
@@ -126,13 +131,13 @@ func workspaceMember(ctx context.Context, q querier, w, u string) error {
 	return err
 }
 
-const accessible = `c.workspace_id=? AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.workspace_id=c.workspace_id AND wm.user_id=? AND w.deleted_at IS NULL) AND (c.kind='channel' OR EXISTS(SELECT 1 FROM workspace_conversation_members cm WHERE cm.conversation_id=c.id AND cm.user_id=?))`
-const conversationBaseCols = `c.id,c.workspace_id,c.kind,c.is_direct,c.title,COALESCE(c.created_by,''),c.created_at,c.updated_at,c.last_sequence,COALESCE((SELECT last_read_sequence FROM workspace_conversation_members WHERE conversation_id=c.id AND user_id=?),0),COALESCE((SELECT muted FROM workspace_conversation_members WHERE conversation_id=c.id AND user_id=?),0),COALESCE((SELECT json_object('id',usr.id,'name',COALESCE(NULLIF(TRIM(usr.full_name),''),usr.id),'avatar_url',COALESCE(usr.avatar_url,'')) FROM workspace_conversation_members peer JOIN users usr ON usr.id=peer.user_id JOIN workspace_members wm ON wm.user_id=usr.id AND wm.workspace_id=c.workspace_id WHERE c.is_direct=1 AND peer.conversation_id=c.id AND peer.user_id<>? LIMIT 1),'{}')`
+const accessible = `c.workspace_id=? AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id WHERE wm.workspace_id=c.workspace_id AND wm.user_id=? AND w.deleted_at IS NULL) AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM workspace_conversation_members cm WHERE cm.conversation_id=c.id AND cm.user_id=? AND (c.kind<>'channel' OR cm.is_member=1)))`
+const conversationBaseCols = `c.id,c.workspace_id,c.kind,c.visibility,c.is_direct,c.title,COALESCE(c.created_by,''),c.created_at,c.updated_at,c.last_sequence,COALESCE((SELECT last_read_sequence FROM workspace_conversation_members WHERE conversation_id=c.id AND user_id=?),0),COALESCE((SELECT muted FROM workspace_conversation_members WHERE conversation_id=c.id AND user_id=?),0),COALESCE((SELECT json_object('id',usr.id,'name',COALESCE(NULLIF(TRIM(usr.full_name),''),usr.id),'avatar_url',COALESCE(usr.avatar_url,'')) FROM workspace_conversation_members peer JOIN users usr ON usr.id=peer.user_id JOIN workspace_members wm ON wm.user_id=usr.id AND wm.workspace_id=c.workspace_id WHERE c.is_direct=1 AND peer.conversation_id=c.id AND peer.user_id<>? LIMIT 1),'{}')`
 const conversationCols = conversationBaseCols + `,(SELECT COUNT(*) FROM workspace_conversation_messages um WHERE um.conversation_id=c.id AND um.sequence>COALESCE((SELECT last_read_sequence FROM workspace_conversation_members WHERE conversation_id=c.id AND user_id=?),0) AND (um.author_user_id IS NULL OR um.author_user_id<>?))`
 
 func scanConversation(r scanner) (c Conversation, err error) {
 	var peerJSON string
-	err = r.Scan(&c.ID, &c.WorkspaceID, &c.Kind, &c.IsDirect, &c.Title, &c.CreatedBy, &c.CreatedAt, &c.UpdatedAt, &c.LastSequence, &c.LastReadSequence, &c.Muted, &peerJSON, &c.UnreadCount)
+	err = r.Scan(&c.ID, &c.WorkspaceID, &c.Kind, &c.Visibility, &c.IsDirect, &c.Title, &c.CreatedBy, &c.CreatedAt, &c.UpdatedAt, &c.LastSequence, &c.LastReadSequence, &c.Muted, &peerJSON, &c.UnreadCount)
 	if err == nil {
 		var peer struct {
 			ID        string `json:"id"`
@@ -142,11 +147,17 @@ func scanConversation(r scanner) (c Conversation, err error) {
 		err = json.Unmarshal([]byte(peerJSON), &peer)
 		c.DirectUserID, c.DirectUserName, c.DirectAvatarURL = peer.ID, peer.Name, peer.AvatarURL
 	}
-	c.AccessScope = "participants"
-	if c.Kind == "channel" {
-		c.AccessScope = "workspace"
-	}
+	c.AccessScope = accessScope(c.Kind, c.Visibility)
 	return
+}
+
+// accessScope is who can read a conversation: every workspace member for a
+// public channel, its members for anything else (N4).
+func accessScope(kind, visibility string) string {
+	if kind == "channel" && visibility == "public" {
+		return "workspace"
+	}
+	return "participants"
 }
 func get(ctx context.Context, q querier, w, u, id string) (Conversation, error) {
 	c, err := scanConversation(q.QueryRowContext(ctx, `SELECT `+conversationCols+` FROM workspace_conversations c WHERE c.id=? AND `+accessible, u, u, u, u, u, id, w, u, u))
@@ -172,12 +183,18 @@ func (s *Store) Create(ctx context.Context, w, u string, in CreateInput) (Conver
 	if in.Title == "" || !utf8.ValidString(in.Title) || utf8.RuneCountInString(in.Title) > 120 || (in.Kind != "channel" && in.Kind != "group") || len(in.MemberIDs) > 500 {
 		return Conversation{}, ErrInvalid
 	}
-	c := Conversation{ID: newID(), WorkspaceID: w, Kind: in.Kind, Title: in.Title, CreatedBy: u, CreatedAt: now()}
-	c.UpdatedAt = c.CreatedAt
-	c.AccessScope = "participants"
-	if c.Kind == "channel" {
-		c.AccessScope = "workspace"
+	switch {
+	case in.Kind == "channel" && in.Visibility == "":
+		in.Visibility = "public"
+	case in.Kind == "channel" && (in.Visibility == "public" || in.Visibility == "private"):
+	case in.Kind == "group" && in.Visibility == "":
+		in.Visibility = "public" // column default; a group is member-only by kind
+	default:
+		return Conversation{}, ErrInvalid
 	}
+	c := Conversation{ID: newID(), WorkspaceID: w, Kind: in.Kind, Visibility: in.Visibility, Title: in.Title, CreatedBy: u, CreatedAt: now()}
+	c.UpdatedAt = c.CreatedAt
+	c.AccessScope = accessScope(c.Kind, c.Visibility)
 	err := s.write(ctx, func(q querier) error {
 		if err := workspaceMember(ctx, q, w, u); err != nil {
 			return err
@@ -191,7 +208,7 @@ func (s *Store) Create(ctx context.Context, w, u string, in CreateInput) (Conver
 				return err
 			}
 		}
-		if _, err := q.ExecContext(ctx, `INSERT INTO workspace_conversations(id,workspace_id,kind,title,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, c.ID, w, c.Kind, c.Title, u, c.CreatedAt, c.UpdatedAt); err != nil {
+		if _, err := q.ExecContext(ctx, `INSERT INTO workspace_conversations(id,workspace_id,kind,visibility,title,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, c.ID, w, c.Kind, c.Visibility, c.Title, u, c.CreatedAt, c.UpdatedAt); err != nil {
 			return err
 		}
 		for id := range ids {

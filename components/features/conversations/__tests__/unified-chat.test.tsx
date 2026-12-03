@@ -191,6 +191,16 @@ describe("unified Chat", () => {
     expect(screen.queryByRole("link", { name: /People.*channels/ })).not.toBeInTheDocument()
     expect(fixtures.api.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false)
   })
+  it("opening a room from the New chat page drops new=1 so the page does not come back over the room", async () => {
+    window.history.replaceState(null, "", "/chat?new=1&workspace_id=ws")
+    params = new URLSearchParams(window.location.search)
+    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
+    fireEvent.click(await screen.findByRole("button", { name: /Alice · Bob Direct message/ }))
+    const q = new URLSearchParams(window.location.search)
+    expect(q.get("conversation")).toBe("room")
+    expect(q.has("new")).toBe(false)
+    expect(q.get("workspace_id")).toBe("ws")
+  })
   it("switches human→agent→human in place with distinct canonical URLs and restores the human draft", async () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     const composer = await screen.findByRole("textbox", { name: "Message Alice · Bob" })

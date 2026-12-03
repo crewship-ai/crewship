@@ -67,7 +67,7 @@ function WorkspaceChatProvider({ workspaceId, userId, children }: { workspaceId:
       setSelectionVersion((value) => value + 1)
       const url = new URL(window.location.href)
       url.pathname = "/chat"
-      for (const key of ["agent", "session", "prompt", "kind"]) url.searchParams.delete(key)
+      for (const key of ["agent", "session", "prompt", "kind", "new"]) url.searchParams.delete(key)
       if (id) url.searchParams.set("conversation", id)
       else url.searchParams.delete("conversation")
       if (`${window.location.pathname}${window.location.search}` !== `${url.pathname}${url.search}`) window.history.pushState(null, "", url)

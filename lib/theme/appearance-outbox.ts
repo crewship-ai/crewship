@@ -7,7 +7,7 @@
  * fixed order — `appearance` first, then `appearance.style` — so a device that
  * reads a half-finished pair sees the new accent with the old style rather
  * than a style without the theme it needs (and lib/theme/appearance-style
- * renders Harbor for that pair until the rest arrives).
+ * renders the default style for that pair until the rest arrives).
  *
  * - One pending body per key; a newer one replaces it.
  * - Pending writes are kept in localStorage and replayed on the next load.

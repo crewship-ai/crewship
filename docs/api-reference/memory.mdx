@@ -22,6 +22,8 @@ The Memory API exposes the read surfaces over an agent's episodic and markdown m
 |---|---|---|
 | GET | `/api/v1/agents/{agentId}/memory` | Current agent and shared knowledge |
 | GET | `/api/v1/crews/{crewId}/memory` | Current crew and workspace knowledge |
+| POST | [`/api/v1/agents/{agentId}/memory/entries`](#post-apiv1agentsagentidmemoryentries) | Add one entry to an agent's or its crew's memory |
+| DELETE | [`/api/v1/agents/{agentId}/memory/entries`](#delete-apiv1agentsagentidmemoryentries) | Remove one entry from an agent's or its crew's memory |
 | GET | [`/api/v1/memory/health`](#get-health-snapshot) | Memory health snapshot (five metrics + composite) |
 | POST | [`/api/v1/memory/search/hybrid`](#hybrid-search) | Fused FTS5 + episodic memory recall |
 | GET | [`/api/v1/memory/versions`](#get-apiv1memoryversions) | Audit chain for one canonical memory path |
@@ -101,6 +103,95 @@ agent scope on this route. Example for a new crew:
 | `403` | Workspace access refused. |
 | `404` | Crew does not exist in the current workspace. |
 | `503` | Entity lookup or required storage is unavailable. |
+
+### `POST /api/v1/agents/{agentId}/memory/entries`
+
+Adds one entry to what an agent remembers: a bullet appended to the agent's
+`AGENT.md`, or to its crew's `CREW.md` with `scope: "crew"`. The chat Memory
+panel's **Add** and [`crewship memory add`](/cli/memory#add-server-api) call it.
+The write goes through the same versioned path as the agents' own memory tool:
+the mutation ledger records it with `actor_type: "user"` and your user id, it
+appears in [memory versions](#memory-versions-audit-trail), the secret scrubber
+blocks text that looks like a credential, and the file keeps its size cap
+(4,000 bytes for `AGENT.md` and `CREW.md`). Each new entry writes one
+`memory.entry_added` row to the workspace audit log with the scope, file,
+revision and length; the text itself is not copied into the audit log.
+
+Requires `MANAGER` or above, or a `MEMBER` holding the `memory.write`
+capability. `scope: "crew"` also needs membership of the agent's crew, or the
+`OWNER` / `ADMIN` role, because `CREW.md` reaches every agent of the crew;
+otherwise it is `403`. `agentId` must belong to the current workspace; any other id,
+including a deleted agent or one in another workspace, is `404` regardless of
+the caller's role.
+
+```json
+{"operation_id": "panel-6f1c", "text": "Loan book lives in Finance / Lending", "scope": "agent"}
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `operation_id` | string, required | Idempotency key, at most 128 characters. A retry with the same id and text returns the original result and adds nothing. |
+| `text` | string, required | One line, at most 500 characters. Line breaks and repeated spaces collapse to single spaces. |
+| `scope` | string | `agent` (default, `AGENT.md`) or `crew` (`CREW.md`). |
+
+Response `201`:
+
+```json
+{"scope":"agent","file":"AGENT.md","entry":"Loan book lives in Finance / Lending","revision":3,"mutation_id":"…","idempotent":false}
+```
+
+| Status | Meaning |
+|---|---|
+| `201` | Entry written (or an identical retry answered from the ledger, `idempotent: true`). |
+| `400` | Missing `operation_id`, empty or too long `text`, unknown `scope`, invalid JSON. |
+| `401` | Authentication or workspace context is missing. |
+| `403` | Neither the role nor the `memory.write` capability allows it, or the agent left the workspace or its crew during the write. |
+| `404` | The agent does not exist in this workspace. |
+| `409` | The agent is in no crew, or the same `operation_id` was used for different text. |
+| `413` | Request body above 8 KiB. |
+| `422` | The scrubber or the file's size cap refused the entry (`rejected: true` with `kind`). |
+| `503` | Memory storage or version storage is not configured. |
+
+### `DELETE /api/v1/agents/{agentId}/memory/entries`
+
+Removes one entry from what an agent remembers: the newest bullet of the
+agent's `AGENT.md` (or of its crew's `CREW.md` with `scope: "crew"`) whose text
+matches `entry`. The chat Memory panel's **Delete** and
+[`crewship memory delete`](/cli/memory#delete-server-api) call it. The removal
+is a versioned replace of the file, compared against the revision the server
+reads under the request and with the removed line declared, so the mutation
+ledger records it with `actor_type: "user"`, the earlier version stays in
+[memory versions](#memory-versions-audit-trail), and the workspace audit log
+gets one `memory.entry_removed` row with the scope, file, revision and length
+(not the text).
+
+Same permission as adding an entry: `MANAGER` or above, or a `MEMBER` with the
+`memory.write` capability; `scope: "crew"` also needs membership of the
+agent's crew or the `OWNER` / `ADMIN` role.
+
+```json
+{"operation_id": "panel-9a2e", "entry": "Loan book lives in Finance / Lending", "scope": "agent", "expected_sha256": "3b1f…"}
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `operation_id` | string, required | Idempotency key, at most 128 characters. A retry with the same id and entry answers with the first removal (`idempotent: true`), even after the file changed; the same id with another entry is `409 operation_conflict`. |
+| `entry` | string, required | The entry's text, with or without its leading `- ` (`* ` and a tab after the marker work too). Compared after collapsing whitespace. Any length the file holds; bullets inside fenced code blocks are not entries. |
+| `scope` | string | `agent` (default, `AGENT.md`) or `crew` (`CREW.md`). |
+| `expected_sha256` | string | The file revision you read (`documents[].revision` of the inventory). When the file has changed since, nothing is removed and the answer is `409 memory_conflict`. |
+
+Response `200`: the same shape as the `POST` response, with `entry` the removed text.
+
+| Status | Meaning |
+|---|---|
+| `200` | Entry removed (or a retry answered from the ledger, `idempotent: true`). |
+| `400` | Missing `operation_id`, empty `entry`, unknown `scope`, invalid JSON. |
+| `401` | Authentication or workspace context is missing. |
+| `403` | Neither the role nor the `memory.write` capability allows it, or the agent left the workspace or its crew during the write. |
+| `404` | The agent does not exist in this workspace, or no bullet matches `entry` (`code: memory_entry_not_found`). |
+| `409` | `memory_conflict`: the file changed since `expected_sha256` or during the removal; the agent is in no crew. `operation_conflict`: the `operation_id` already removed a different entry. |
+| `413` | Request body above 64 KiB. |
+| `503` | Memory storage or version storage is not configured. |
 
 General member version-history routes reject personal `users/` and `peers/` paths with `403`; use the self-service privacy APIs. Explicit administrator compliance routes retain their separate authorization.
 

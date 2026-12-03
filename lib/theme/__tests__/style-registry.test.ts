@@ -6,6 +6,8 @@ import { ACCENTS, isAccentChoice, STYLE_ACCENTS } from "@/lib/theme/accents"
 import {
   STYLES,
   HARBOR,
+  DEFAULT_STYLE,
+  QUARTZ,
   STYLE_CATEGORIES,
   KNOBS,
   STYLE_BOOT_SNIPPET,
@@ -51,8 +53,10 @@ const WIREFRAME_PORTS: Record<string, string> = {
 }
 
 describe("registry (STY-01, STY-04)", () => {
-  it("Harbor is first and the default; the first batch follows", () => {
+  it("Harbor is first; Quartz is the default; the first batch follows", () => {
     expect(STYLES[0]).toBe(HARBOR)
+    expect(DEFAULT_STYLE).toBe(QUARTZ)
+    expect(STYLES).toContain(QUARTZ)
     expect(STYLES.length).toBeGreaterThanOrEqual(13)
   })
 
@@ -271,14 +275,14 @@ describe("applying a style to the page", () => {
     expect(next.knobs).toEqual({ radius: "sharp", cards: "shadow" })
   })
 
-  it("an unknown style, an unsupported scheme or an unknown knob value paints Harbor / the default and stays stored", () => {
+  it("an unknown style, an unsupported scheme or an unknown knob value paints the default style (Quartz) and stays stored", () => {
     const stored = { v: 1 as const, style: "from-the-future", knobs: { radius: "huge", glow: "max" } }
     applyStyleAttributes(html(), stored, "dark")
-    expect(html().getAttribute("data-style")).toBe("harbor")
+    expect(html().getAttribute("data-style")).toBe("quartz")
     expect(html().hasAttribute("data-knob-radius")).toBe(false)
     expect(stored.knobs).toEqual({ radius: "huge", glow: "max" })
     applyStyleAttributes(html(), { v: 1, style: "harbor-night", knobs: {} }, "light")
-    expect(html().getAttribute("data-style")).toBe("harbor")
+    expect(html().getAttribute("data-style")).toBe("quartz")
   })
 
   it("setKnobValue keeps unknown knobs and drops a knob set back to its default", () => {
@@ -302,8 +306,8 @@ describe("picking and resetting", () => {
     expect(allowedSchemes("slate")).toEqual(["dark", "light", "system"])
   })
 
-  it("reset gives Harbor with default knobs", () => {
-    expect(resetStyleState()).toEqual({ v: 1, style: "harbor", knobs: {} })
+  it("reset gives the default style (Quartz) with default knobs", () => {
+    expect(resetStyleState()).toEqual({ v: 1, style: "quartz", knobs: {} })
   })
 })
 

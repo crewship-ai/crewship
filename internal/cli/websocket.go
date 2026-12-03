@@ -176,6 +176,25 @@ func (c *WSClient) cancelMessage(chatID, requestID string, originOnly bool) erro
 	})
 }
 
+// QueueRequest sends one of the chat queue verbs (queue_list, queue_remove,
+// queue_send_now; internal/ws/chat_queue.go). itemID and requestID are left
+// out when empty. The server answers on this socket alone: queue_updated for
+// a list, queue_action_result (carrying requestID) for the other two.
+func (c *WSClient) QueueRequest(verb, chatID, itemID, requestID string) error {
+	payload := map[string]any{"session_id": chatID}
+	if itemID != "" {
+		payload["item_id"] = itemID
+	}
+	if requestID != "" {
+		payload["request_id"] = requestID
+	}
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return c.send(WSMessage{Type: verb, Channel: "session:" + chatID, Payload: payloadBytes})
+}
+
 // ReadMessage reads and parses the next WebSocket message from the server.
 func (c *WSClient) ReadMessage() (*WSMessage, error) {
 	var raw []byte

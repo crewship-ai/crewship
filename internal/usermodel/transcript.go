@@ -86,6 +86,7 @@ func LoadTranscript(
 		  AND c.created_by = ?
 		  AND m.ts >= ?
 		  AND m.native_craft_instruction = 0
+		  AND m.superseded_at IS NULL
 		ORDER BY m.ts DESC
 		LIMIT ?
 	`, workspaceID, userID, isoMillis(since), maxTurns)

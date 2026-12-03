@@ -62,6 +62,9 @@ func runFailureSourceSQL(run, workspace, user string) string {
 	     WHEN 'web_recurring' THEN EXISTS (SELECT 1 FROM recurring_issues ri JOIN crews cr ON cr.id=ri.crew_id AND cr.workspace_id=ri.workspace_id AND cr.deleted_at IS NULL
 	      WHERE ri.id=json_extract(o.human_authority,'$.resource_id') AND ri.workspace_id=wi.workspace_id AND cr.id=json_extract(o.human_authority,'$.crew_id')
 	       AND wm.web_execution_revision=json_extract(o.human_authority,'$.member_revision'))
+	     WHEN 'web_channel' THEN EXISTS (SELECT 1 FROM workspace_conversation_agent_jobs j JOIN agents ja ON ja.id=j.agent_id AND ja.workspace_id=wi.workspace_id
+	      WHERE j.id=json_extract(o.human_authority,'$.resource_id') AND j.requested_by_user_id=u.id AND ja.crew_id=json_extract(o.human_authority,'$.crew_id')
+	       AND wm.web_execution_revision=json_extract(o.human_authority,'$.member_revision'))
 	     ELSE 0 END))
 	  )
 	 )

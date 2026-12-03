@@ -49,10 +49,13 @@ type streamCredentialState struct {
 	userID, sessionID, tokenID string
 	expiresAt                  time.Time
 	valid                      atomic.Bool
-	cancel                     context.CancelFunc
-	timer                      *time.Timer
-	stopContext                func() bool
-	validate                   func(context.Context) bool
+	// revoked records that the credential itself ended (revocation, failed
+	// revalidation or a rejected admission), as opposed to its request ending.
+	revoked     atomic.Bool
+	cancel      context.CancelFunc
+	timer       *time.Timer
+	stopContext func() bool
+	validate    func(context.Context) bool
 }
 
 // Epoch captures an admission snapshot before database validation. The caller
@@ -150,7 +153,9 @@ func (r *StreamCredentials) Track(ctx context.Context, expectedEpoch uint64, use
 func rejectedStreamCredential(ctx context.Context) (context.Context, func()) {
 	child, cancel := context.WithCancel(ctx)
 	cancel()
-	return context.WithValue(child, streamCredentialKey{}, &streamCredentialState{}), func() {}
+	rejected := &streamCredentialState{}
+	rejected.revoked.Store(true)
+	return context.WithValue(child, streamCredentialKey{}, rejected), func() {}
 }
 
 // StreamCredentialCurrent is a per-delivery fence, including a direct clock
@@ -173,11 +178,32 @@ func StreamCredentialCurrent(ctx context.Context) bool {
 	// Never hold the registry mutex across external I/O. Notify/expiry may
 	// invalidate this same state during the check; recheck it before delivery.
 	if s.validate != nil && !s.validate(ctx) {
+		s.revoked.Store(true)
 		s.valid.Store(false)
 		s.cancel()
 		return false
 	}
 	return current()
+}
+
+// StreamCredentialRevoked reports whether ctx's tracked credential ended on its
+// own account: revoked, failed revalidation, expired or never admitted. A
+// stream whose request merely ended (the viewer navigated away) is not
+// revoked, and neither is an untracked context. Work that outlives its viewer
+// (a detached restricted run) uses this to tell "stop, access is gone" from
+// "keep going, nobody is watching".
+func StreamCredentialRevoked(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	s, ok := ctx.Value(streamCredentialKey{}).(*streamCredentialState)
+	if !ok || s == nil {
+		return false
+	}
+	if s.revoked.Load() {
+		return true
+	}
+	return !s.expiresAt.IsZero() && !time.Now().Before(s.expiresAt)
 }
 
 func (r *StreamCredentials) remove(s *streamCredentialState) {
@@ -218,6 +244,7 @@ func (r *StreamCredentials) revoke(key streamRevocationKey, matches func(*stream
 	for s := range r.active {
 		if matches(s) {
 			delete(r.active, s)
+			s.revoked.Store(true)
 			s.valid.Store(false)
 			revoked = append(revoked, s)
 		}

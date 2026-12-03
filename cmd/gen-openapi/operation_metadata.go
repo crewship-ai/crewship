@@ -27,6 +27,12 @@ func operationMetadata(rt route) (string, string, bool) {
 		"GET /api/v1/agents/{agentId}/avatar":                        {"Get agent avatar", "Retrieve the avatar for the selected agent."},
 		"POST /api/v1/agents/{agentId}/chats/{chatId}/shares":        {"Create chat share", "Create a share for the selected agent conversation."},
 		"GET /api/v1/agents/{agentId}/chats/{chatId}/shares":         {"List chat shares", "List shares for the selected agent conversation."},
+
+		// Chat v5 answer versions and context.
+		"POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again":   {"Answer again", "Replace the last finished answer with a new run on the same question."},
+		"POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last":      {"Edit last message", "Replace the caller's last message and its answer, then run the edited message."},
+		"GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary": {"Get context summary", "Read the latest summary of older messages composed into the chat's context."},
+
 		"GET /api/v1/agents":                                         {"List agents", "List agents visible to the authenticated caller in the selected workspace."},
 		"POST /api/v1/agents":                                        {"Create agent", "Create an agent from the supplied configuration."},
 		"POST /api/v1/agents/hire":                                   {"Hire agent", "Hire an agent using the supplied hiring configuration."},
