@@ -51,7 +51,7 @@ export function ChatV5Layout({ list, conversation, onNewChat, description, compa
     <Button size="sm" onClick={onNewChat} className="gap-1.5 coarse:min-h-[44px]" data-testid="v5-new-chat" title="New chat (⇧⌘O)" aria-keyshortcuts="Shift+Meta+O">
       <Plus className="size-4" aria-hidden="true" />
       New chat
-      <kbd className="ml-1 hidden rounded border border-primary-foreground/30 px-1 font-mono text-micro opacity-80 lg:inline">⇧⌘O</kbd>
+      <kbd className="ml-1 hidden rounded border border-primary-foreground/40 px-1 font-mono text-micro text-primary-foreground lg:inline">⇧⌘O</kbd>
     </Button>
   )
 

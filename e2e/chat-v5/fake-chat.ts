@@ -135,6 +135,9 @@ export class FakeChat {
     return this
   }
 
+  /** The ids of the seeded files, in the order they were given (the ids depend on what was seeded before). */
+  get attachmentIds(): string[] { return this.attachments.map(a => a.id) }
+
   /** Another tab wrote to the chat without this page hearing about it. */
   changeElsewhere(): void { this.revision++ }
 
@@ -205,8 +208,9 @@ export class FakeChat {
 
   /**
    * End the current run with an error, the way a failed run does: the error is
-   * saved as a system row, and the live error frame carries the run id but not
-   * the saved row's id (so the page knows the turn only by its own id).
+   * saved as a system row, the live error frame carries the run id but not the
+   * saved row's id (so the page knows the turn only by its own id), and a
+   * terminal done follows.
    */
   failRun(error: string): string {
     const run = this.run
@@ -216,7 +220,10 @@ export class FakeChat {
     this.run = null
     this.partial = ""
     this.lastStatus = "completed"
+    // The server's failed-run shape (internal/ws/client.go): the error, then a terminal done without a message id.
     this.event("error", error, { run_id: run.id })
+    this.event("done", "", {})
+    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
     return id
   }
 

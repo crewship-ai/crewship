@@ -136,6 +136,21 @@ describe("chat v5 answer again and edit", () => {
     expect(result.current.isStreaming).toBe(true)
   })
 
+  it("a failed run (error, then a done without a message id) ends the run: one error turn, the chat idle", () => {
+    const { result } = setup()
+    act(() => result.current.loadHistory([history[0]], { revision: 4 }))
+    act(() => { result.current.sendMessage("Summarise the plan") })
+    expect(result.current.isStreaming).toBe(true)
+    act(() => socket.message({ type: "chat_event", channel: "session:chat-1", payload: { type: "error", content: "The model is unavailable right now.", metadata: { run_id: "run-9" } } }))
+    act(() => socket.message({ type: "chat_event", channel: "session:chat-1", payload: { type: "done", content: "", metadata: {} } }))
+    expect(result.current.isStreaming).toBe(false)
+    expect(result.current.runState?.status).not.toBe("running")
+    const assistants = result.current.turns.filter(t => t.role === "assistant")
+    expect(assistants).toHaveLength(1)
+    expect(assistants[0].parts.map(p => p.content)).toEqual(["The model is unavailable right now."])
+    expect(assistants[0].localId).toBe(true)
+  })
+
   it("names an error turn by the id the server reported, with no history read", async () => {
     const { result } = setup()
     act(() => result.current.loadHistory([history[0]], { revision: 4 }))
