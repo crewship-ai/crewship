@@ -65,7 +65,7 @@ func TestNotifyMCPProtocolPreservesIDsAndDistinguishesNotifications(t *testing.T
 			Tools []memoryMCPToolDescriptor `json:"tools"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &envelope) != nil || len(envelope.Result.Tools) != 3 {
+	if json.Unmarshal(w.Body.Bytes(), &envelope) != nil || len(envelope.Result.Tools) != 4 {
 		t.Fatalf("invalid tool catalog: %s", w.Body.String())
 	}
 	for _, tool := range envelope.Result.Tools {
