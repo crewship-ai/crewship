@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react"
 import Link from "next/link"
 import { Bot, Brain, Check, ChevronDown, Lock, Plus, User, Users, X } from "lucide-react"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -78,7 +78,7 @@ function DestinationChip({ row, agentName, crewName, phone, disabled, onChange }
   const dest = DEST[row.destination]
   const Icon = dest.icon
   const chip = cn("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-micro text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-    phone ? "min-h-[44px] px-3 text-label" : TARGET)
+    phone ? "coarse:min-h-[44px] px-3 text-label" : TARGET)
   if (phone) {
     // Phone: a tap moves the line to the next destination.
     const next = ORDER[(ORDER.indexOf(row.destination) + 1) % ORDER.length]
@@ -202,7 +202,7 @@ export function V5MemoryProposalCard({ agentName, crewName = "the crew", rows, s
             </span>
             <button type="button" aria-label="Remove this line" title="Remove" disabled={busy}
               onClick={() => setRows((list) => list.filter((r) => r.key !== row.key))}
-              className={cn("inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground", phone ? "size-[44px]" : "coarse:size-[44px]")}><X className="size-3.5" aria-hidden="true" /></button>
+              className={cn("inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground", "coarse:size-[44px]")}><X className="size-3.5" aria-hidden="true" /></button>
           </li>
         }
         const isEditing = editing?.key === row.key
@@ -214,30 +214,30 @@ export function V5MemoryProposalCard({ agentName, crewName = "the crew", rows, s
             {isEditing ? <>
               <input ref={input} value={editing.draft} onChange={(e) => setEditing({ key: row.key, draft: e.target.value })} onKeyDown={onKey} onBlur={commit}
                 maxLength={500} placeholder="e.g. Harbor Goods uses net-30 terms" aria-label={`Edit what ${agentName} should remember`} autoComplete="off"
-                className={cn("w-full rounded-md border bg-background px-2 py-1 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring", phone ? "min-h-[44px]" : TARGET)} />
+                className={cn("w-full rounded-md border bg-background px-2 py-1 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring", TARGET)} />
               <span className="text-micro text-muted-foreground">{phone ? "Return saves the line" : "Enter saves the line · Esc cancels"}</span>
             </> : <button type="button" disabled={busy} title="Click to edit" onClick={() => { commit(); setEditing({ key: row.key, draft: row.text }) }}
-              className={cn("rounded px-0.5 text-left text-body text-foreground hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]", phone && "min-h-[44px]")}>{row.text}</button>}
+              className={cn("rounded px-0.5 text-left text-body text-foreground hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]", phone && "coarse:min-h-[44px]")}>{row.text}</button>}
             <DestinationChip row={row} agentName={agentName} crewName={crewName} phone={phone} disabled={busy}
               onChange={(destination) => setRows((list) => list.map((r) => r.key === row.key ? { ...r, destination } : r))} />
           </span>
           <button type="button" aria-label="Remove this line" title="Remove" disabled={busy}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => { if (isEditing) setEditing(null); setRows((list) => list.filter((r) => r.key !== row.key)) }}
-            className={cn("inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground", phone ? "size-[44px]" : "coarse:size-[44px]")}><X className="size-3.5" aria-hidden="true" /></button>
+            className={cn("inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground", "coarse:size-[44px]")}><X className="size-3.5" aria-hidden="true" /></button>
         </li>
       })}
     </ul>
     <button type="button" onClick={addOwn} disabled={busy || rows.length >= 12}
-      className={cn("mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-label font-medium text-primary hover:bg-muted disabled:opacity-50", phone ? "min-h-[44px]" : TARGET)}>
+      className={cn("mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-label font-medium text-primary hover:bg-muted disabled:opacity-50", TARGET)}>
       <Plus className="size-3.5" aria-hidden="true" />Add your own
     </button>
     {error && <p role="alert" className="mt-2 text-label text-destructive">{error}</p>}
     <footer className="mt-3 flex flex-wrap items-center gap-2">
-      <Button type="button" size="sm" disabled={busy || count === 0} onMouseDown={(e) => e.preventDefault()} onClick={() => { commit(); onSave() }} className={phone ? "min-h-[44px]" : TARGET}>
+      <Button type="button" size="sm" disabled={busy || count === 0} onMouseDown={(e) => e.preventDefault()} onClick={() => { commit(); onSave() }} className={TARGET}>
         {busy ? "Saving…" : count ? `Save ${count} to memory` : "Nothing selected"}
       </Button>
-      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { cancel(); onDismiss() }} className={phone ? "min-h-[44px]" : TARGET}>Not now</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { cancel(); onDismiss() }} className={TARGET}>Not now</Button>
     </footer>
   </section>
 }
@@ -329,7 +329,7 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
   if (phase === "empty") {
     return <div role="status" data-testid="v5-memory-empty" className="my-1.5 flex max-w-[520px] flex-wrap items-center gap-2 rounded-xl border border-border bg-background px-3 py-2 text-body text-muted-foreground">
       <Brain className="size-4 shrink-0" aria-hidden="true" /><span className="flex-1">Nothing new to remember from this chat.</span>
-      <Button type="button" size="sm" variant="outline" onClick={onDismiss} className={phone ? "min-h-[44px]" : TARGET}>Close</Button>
+      <Button type="button" size="sm" variant="outline" onClick={onDismiss} className={TARGET}>Close</Button>
     </div>
   }
   if (phase === "saved" || phase === "undoing") {
@@ -340,11 +340,11 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
       <span>Saved {plural(total, "thing")} · {savedBreakdown(counts, agentName)}</span>
       {!replaced && <>
         <span aria-hidden="true">·</span>
-        <button type="button" disabled={phase === "undoing"} onClick={() => void onUndo()} className={cn("font-medium text-primary underline-offset-2 hover:underline disabled:opacity-50", phone ? "min-h-[44px]" : TARGET)}>{phase === "undoing" ? "Undoing…" : "Undo"}</button>
+        <button type="button" disabled={phase === "undoing"} onClick={() => void onUndo()} className={cn("font-medium text-primary underline-offset-2 hover:underline disabled:opacity-50", TARGET)}>{phase === "undoing" ? "Undoing…" : "Undo"}</button>
       </>}
       {memory?.onOpenMemory && <>
         <span aria-hidden="true">·</span>
-        <button type="button" onClick={memory.onOpenMemory} className={cn("font-medium text-primary underline-offset-2 hover:underline", phone ? "min-h-[44px]" : TARGET)}>Open memory</button>
+        <button type="button" onClick={memory.onOpenMemory} className={cn("font-medium text-primary underline-offset-2 hover:underline", TARGET)}>Open memory</button>
       </>}
     </div>
   }
@@ -357,7 +357,7 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
     return <p role="status" data-testid="v5-memory-dismissed" className="my-1 flex flex-wrap items-center gap-2 text-label text-muted-foreground">
       <Brain className="size-3.5 shrink-0" aria-hidden="true" />Nothing saved from these suggestions.
       <button type="button" onClick={() => { try { localStorage.removeItem(dismissKey(ctx, proposal.proposalId)) } catch { /* fine */ } setPhase("proposal"); if (phone) setSheetOpen(true) }}
-        className={cn("font-medium text-primary underline-offset-2 hover:underline", phone ? "min-h-[44px]" : TARGET)}>Review again</button>
+        className={cn("font-medium text-primary underline-offset-2 hover:underline", TARGET)}>Review again</button>
     </p>
   }
   const card = (inSheet: boolean) => <V5MemoryProposalCard agentName={agentName} crewName={ctx.crewName} rows={rows} setRows={setRows} phone={phone}
@@ -371,10 +371,10 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
         <span className="text-body font-semibold text-foreground">{agentName} suggests remembering {plural(rows.length, "thing")}</span>
         <span className="text-label text-muted-foreground">Nothing is saved until you choose</span>
       </span>
-      <Button type="button" size="sm" onClick={() => setSheetOpen(true)} className="min-h-[44px]">Review</Button>
+      <Button type="button" size="sm" onClick={() => setSheetOpen(true)} className="coarse:min-h-[44px]">Review</Button>
     </div>
     <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-      <SheetContent side="bottom" className="max-h-[85vh] overflow-y-auto rounded-t-2xl px-4 pb-6 pt-4">
+      <SheetContent side="bottom" className="max-h-[85vh] overflow-y-auto rounded-t-xl px-4 pb-6 pt-4">
         <SheetTitle className="sr-only">Memory suggestions</SheetTitle>
         <SheetDescription className="sr-only">Choose what {agentName} should remember from this chat. Nothing is saved until you choose.</SheetDescription>
         {card(true)}

@@ -45,6 +45,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/memory"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 const (
@@ -285,7 +286,7 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if found {
-		started, _ := time.Parse(time.RFC3339Nano, existing.createdAt)
+		started, _ := time.Parse(time.RFC3339, existing.createdAt)
 		if time.Since(started) < chatMemorySaveStale {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "this save is already in progress; try again in a moment", "code": "save_in_progress"})
 			return
@@ -298,7 +299,7 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 			return
 		}
 		_, err = h.db.ExecContext(r.Context(), `INSERT INTO chat_memory_saves (id, workspace_id, chat_id, agent_id, user_id, operation_id, state, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`, saveID, c.wsID, c.chatID, c.agent.agentID, c.userID, opID, time.Now().UTC().Format(time.RFC3339Nano))
+			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`, saveID, c.wsID, c.chatID, c.agent.agentID, c.userID, opID, tsformat.Format(time.Now()))
 		if err != nil {
 			// Another request with this operation id got there first.
 			if again, foundAgain, rerr := h.loadChatMemorySave(r.Context(), c, "operation_id = ?", opID); rerr == nil && foundAgain && again.State != "pending" {
@@ -330,7 +331,7 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		replyInternalError(w, h.logger, "encode chat memory save", err)
 		return
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := tsformat.Format(time.Now())
 	if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()), `UPDATE chat_memory_saves SET state = 'saved', items = ?, saved_at = ? WHERE id = ? AND state = 'pending'`,
 		string(encoded), now, saveID); err != nil {
 		replyInternalError(w, h.logger, "finish chat memory save", err)
@@ -369,7 +370,7 @@ func (h *MemoryMutationHandler) UndoChatMemorySave(w http.ResponseWriter, r *htt
 			return
 		}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := tsformat.Format(time.Now())
 	if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()), `UPDATE chat_memory_saves SET state = 'undone', undone_at = ? WHERE id = ? AND state = 'saved'`, now, save.ID); err != nil {
 		replyInternalError(w, h.logger, "finish chat memory undo", err)
 		return
@@ -539,7 +540,7 @@ func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemor
 	if !changed {
 		return false, nil
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := tsformat.Format(time.Now())
 	if strings.TrimSpace(content) == "" {
 		_, err = h.db.ExecContext(ctx, `DELETE FROM peer_cards WHERE agent_id = ? AND user_slug = ?`, c.agent.agentID, slug)
 	} else {

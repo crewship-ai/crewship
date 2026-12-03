@@ -51,7 +51,7 @@ func TestEditPeerCardWritesUnderTheCapAndRemovesAnEmptyCard(t *testing.T) {
 func TestStatesCredential(t *testing.T) {
 	for line, want := range map[string]bool{
 		"VPN password is Kr8-lending-2026":     true,
-		"The API key: sk-live-abc123":          true,
+		"The API key: hunter2":                 true,
 		"Reports go out on Mondays.":           false,
 		"Reset your password from the portal.": false,
 	} {
