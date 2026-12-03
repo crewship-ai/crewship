@@ -43,7 +43,7 @@ const reset = () => screen.getByRole("button", { name: "Reset to default" }) as 
 describe("Your look", () => {
   it("names the style, accent and theme in one line", () => {
     render(<AppearanceSection />)
-    expect(screen.getByTestId("look-summary")).toHaveTextContent("Harbor · Blue · Light")
+    expect(screen.getByTestId("look-summary")).toHaveTextContent("Quartz · Blue · Light")
   })
 
   it("says the built-in look is in use while nothing is chosen and no default is set; reset is off", () => {

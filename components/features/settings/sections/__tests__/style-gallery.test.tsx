@@ -77,7 +77,7 @@ describe("the gallery (STY-01)", () => {
     expect(screen.queryByRole("radiogroup", { name: "Style" })).toBeNull()
     const open = screen.getByRole("button", { name: "Change style" })
     expect(open.getAttribute("aria-expanded")).toBe("false")
-    expect(screen.getByText(STYLES[0].blurb, { exact: false })).toBeTruthy()
+    expect(screen.getByText(STYLES.find((s) => s.id === "quartz")!.blurb, { exact: false })).toBeTruthy()
     fireEvent.click(open)
     expect(screen.getByRole("button", { name: "Done" }).getAttribute("aria-expanded")).toBe("true")
     expect(gallery()).toBeTruthy()
@@ -111,12 +111,13 @@ describe("the gallery (STY-01)", () => {
     expect(within(gallery()).getAllByRole("radio")).toHaveLength(STYLES.length)
   })
 
-  it("Harbor is pressed by default and the Your look line previews the chosen style", () => {
+  it("Quartz is pressed by default and the Your look line previews the chosen style", () => {
     renderOpen()
-    expect(screen.getByRole("radio", { name: "Harbor" }).getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByRole("radio", { name: "Quartz" }).getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByRole("radio", { name: "Harbor" }).getAttribute("aria-checked")).toBe("false")
     expect(screen.getAllByTestId("style-preview")).toHaveLength(1)
-    expect(preview().getAttribute("data-style")).toBe("harbor")
-    expect(screen.getByTestId("look-summary")).toHaveTextContent(/^Harbor · Blue · /)
+    expect(preview().getAttribute("data-style")).toBe("quartz")
+    expect(screen.getByTestId("look-summary")).toHaveTextContent(/^Quartz · Blue · /)
   })
 
   it("the preview shows the stored style; a dark-only style previews dark, others follow the page", () => {
@@ -133,14 +134,14 @@ describe("the gallery (STY-01)", () => {
     expect(preview().classList.contains("dark")).toBe(false)
   })
 
-  it("shows the stored style as pressed, and Harbor for one it does not know", () => {
+  it("shows the stored style as pressed, and Quartz for one it does not know", () => {
     store.set(STYLE_STORAGE_KEY, JSON.stringify({ v: 1, style: "slate", knobs: {} }))
     renderOpen()
     expect(screen.getByRole("radio", { name: "Slate" }).getAttribute("aria-checked")).toBe("true")
     cleanup()
     store.set(STYLE_STORAGE_KEY, JSON.stringify({ v: 1, style: "from-the-future", knobs: {} }))
     renderOpen()
-    expect(screen.getByRole("radio", { name: "Harbor" }).getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByRole("radio", { name: "Quartz" }).getAttribute("aria-checked")).toBe("true")
     expect(stored().style).toBe("from-the-future")
   })
 })
@@ -184,7 +185,7 @@ describe("a single-scheme style (APR-11)", () => {
     expect(store.get(ACCENT_STORAGE_KEY)).toBe("sky")
   })
 
-  it("while it is active, Light and System are disabled with a hint and Switch to Harbor", () => {
+  it("while it is active, Light and System are disabled with a hint and Switch to Quartz", () => {
     store.set(STYLE_STORAGE_KEY, JSON.stringify({ v: 1, style: "harbor-night", knobs: {} }))
     renderOpen()
     expect(screen.getByRole("radio", { name: "Light" }).hasAttribute("disabled")).toBe(true)
@@ -193,9 +194,9 @@ describe("a single-scheme style (APR-11)", () => {
     expect(screen.getByTestId("scheme-hint")).toHaveTextContent(/Harbor Night is a dark style/i)
     fireEvent.click(screen.getByRole("radio", { name: "Light" }))
     expect(setTheme).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole("button", { name: "Switch to Harbor" }))
-    expect(stored().style).toBe("harbor")
-    expect(store.get(ACCENT_STORAGE_KEY)).toBe("blue")
+    fireEvent.click(screen.getByRole("button", { name: "Switch to Quartz" }))
+    expect(stored().style).toBe("quartz")
+    expect(store.get(ACCENT_STORAGE_KEY)).toBe("azurite")
   })
 
   it("a style with both schemes disables nothing and shows no hint", () => {
@@ -233,7 +234,7 @@ describe("reset and knobs (APR-04, STY-03)", () => {
     expect(document.documentElement.getAttribute("data-knob-cards")).toBe("shadow")
     expect(document.documentElement.getAttribute("data-knob-radius")).toBe("round")
     expect(stored().knobs).toEqual({ radius: "round", cards: "shadow" })
-    expect(stored().style).toBe("harbor")
+    expect(stored().style).toBe("quartz")
     fireEvent.click(within(screen.getByRole("group", { name: "Lines" })).getByRole("button", { name: "Strong" }))
     expect(stored().knobs).toEqual({ radius: "round", cards: "shadow", lines: "strong" })
     expect(store.get(ACCENT_STORAGE_KEY)).toBeUndefined()

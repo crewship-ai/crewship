@@ -128,7 +128,7 @@ test.describe("first paint of a brand-new device", () => {
     const html = page.locator("html")
     await expect(html).toHaveAttribute("data-text-size", "small")
     await expect(html).not.toHaveClass(/(^|\s)dark(\s|$)/)
-    await expect(html).toHaveAttribute("data-style", "harbor")
+    await expect(html).toHaveAttribute("data-style", "quartz")
   })
 
   test("a device that used Crewship before keeps Standard and Dark", async ({ page }) => {

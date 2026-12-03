@@ -125,11 +125,11 @@ export interface AppearanceState {
   explicit: ReadonlySet<ExplicitField>
   /** "Use workspace default": forget the user's own theme, accent and style. */
   resetToWorkspaceDefault: () => void
-  /** The stored style and knobs; null while Harbor is simply the default. */
+  /** The stored style and knobs; null while the default style (DEFAULT_STYLE) simply applies. */
   style: StyleState | null
   /** One-shot: the style, its suggested accent and, for a single-scheme style, its scheme. */
   pickStyle: (id: string) => void
-  /** Back to Harbor with default knobs; theme and accent are left alone. */
+  /** Back to the default style with default knobs; theme and accent are left alone. */
   resetStyle: () => void
   setKnob: (name: string, value: string) => void
   setTheme: (t: ThemeChoice) => void

@@ -10,7 +10,7 @@ import { refreshWorkspaceSettings, useWorkspace } from "@/hooks/use-workspace"
 import { apiFetch } from "@/lib/api-fetch"
 import { isAdminTier } from "@/lib/permissions/tiers"
 import { parseWorkspaceAppearanceDefault, toWorkspaceDefaultBody, type WorkspaceAppearanceDefault } from "@/lib/theme/appearance-inherit"
-import { STYLES } from "@/lib/theme/appearance-style"
+import { DEFAULT_STYLE, STYLES } from "@/lib/theme/appearance-style"
 import { SettingsRow } from "../shared"
 import { accentName, themeName } from "./appearance-names"
 
@@ -79,7 +79,7 @@ export function WorkspaceDefaultRow() {
       label="Workspace default"
       description={
         canSet ? (
-          <>What new {workspace.name} members start with. {what ? <>Now {what}.</> : "None set, so they get Harbor."}</>
+          <>What new {workspace.name} members start with. {what ? <>Now {what}.</> : `None set, so they get ${DEFAULT_STYLE.name}.`}</>
         ) : (
           <>What {workspace.name} members get until they choose their own: {what}.</>
         )

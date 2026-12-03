@@ -291,11 +291,11 @@ describe("useAppearanceSync — appearance.style", () => {
     await waitFor(() => expect(status.result.current).toBe("synced"))
   })
 
-  it("paints Harbor for a style this build does not know, keeping the stored value", async () => {
+  it("paints the default style for a style this build does not know, keeping the stored value", async () => {
     apiFetch.mockResolvedValue(ok({ appearance: fullAppearance, "appearance.style": { v: 1, style: "from-the-future", knobs: {} } }))
     renderSync()
     await waitFor(() => expect(store.get(STYLE_STORAGE_KEY)).toContain("from-the-future"))
-    expect(document.documentElement.dataset.style).toBe("harbor")
+    expect(document.documentElement.dataset.style).toBe("quartz")
   })
 
   it("sync off: no request for either key", async () => {

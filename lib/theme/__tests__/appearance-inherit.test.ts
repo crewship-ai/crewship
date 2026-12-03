@@ -20,15 +20,15 @@ describe("inheritedLook", () => {
   it("falls back to the built-in look", () => {
     expect(inheritedLook({})).toEqual({ theme: "system", accent: "blue", style: null })
   })
-  it("takes the default's values, knobs on Harbor when no style", () => {
+  it("takes the default's values, knobs on the default style (Quartz) when no style", () => {
     expect(inheritedLook({ knobs: { radius: "round" }, accent: "teal", theme: "dark" })).toEqual({
       theme: "dark",
       accent: "teal",
-      style: { v: 1, style: "harbor", knobs: { radius: "round" } },
+      style: { v: 1, style: "quartz", knobs: { radius: "round" } },
     })
   })
   it("builds the PATCH body from the current look", () => {
-    expect(toWorkspaceDefaultBody({ theme: "light", accent: "teal", style: null })).toEqual({ style: "harbor", knobs: {}, accent: "teal", theme: "light" })
+    expect(toWorkspaceDefaultBody({ theme: "light", accent: "teal", style: null })).toEqual({ style: "quartz", knobs: {}, accent: "teal", theme: "light" })
     expect(workspaceDefaultKey({ accent: "teal" })).not.toBe(workspaceDefaultKey({ accent: "blue" }))
   })
 })

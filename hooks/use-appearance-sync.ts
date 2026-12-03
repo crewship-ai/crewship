@@ -195,7 +195,7 @@ export function useAppearanceSync(enabled: boolean, workspaceDefault?: unknown):
     return outboxRef.current
   }
 
-  // Paint the style that can actually be shown (Harbor for an unknown style
+  // Paint the style that can actually be shown (the default style for an unknown style
   // or one without a palette for the current scheme), sync on or off.
   useEffect(() => {
     const scheme = resolvedTheme === "light" ? "light" : "dark"
