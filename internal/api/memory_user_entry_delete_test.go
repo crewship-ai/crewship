@@ -65,8 +65,8 @@ func deleteEntry(t *testing.T, srv *httptest.Server, agentID string, body map[st
 
 func seedEntries(t *testing.T, srv *httptest.Server, scope string, texts ...string) {
 	t.Helper()
-	for i, text := range texts {
-		if status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": scope + "-seed-" + string(rune('a'+i)), "text": text, "scope": scope}); status != http.StatusCreated {
+	for _, text := range texts {
+		if status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": scope + "-seed-" + text, "text": text, "scope": scope}); status != http.StatusCreated {
 			t.Fatalf("seed %q: %d %v", text, status, out)
 		}
 	}

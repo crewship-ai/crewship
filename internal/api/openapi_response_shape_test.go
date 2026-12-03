@@ -58,6 +58,8 @@ var responseShapeContracts = []struct {
 	{name: "CrewMiseNativeLockBundle", pointer: "/components/schemas/CrewMiseNativeLockBundle", value: devcontainer.MiseLockBundle{}},
 	{name: "CrewMiseResolvedTool", pointer: "/components/schemas/CrewMiseLockProposal/properties/tools/items", value: devcontainer.MiseResolvedTool{}},
 
+	{name: "MemoryEntryResponse", pointer: "/components/schemas/MemoryEntryResponse", value: MemoryEntryResponse{}},
+
 	{name: "BedrockAssignmentResponse", pointer: "/components/schemas/BedrockAssignmentResponse", value: bedrockAssignmentResponse{}},
 	{name: "DesignCreateResponse", pointer: "/components/schemas/DesignCreateResponse", value: designCreateResponse{}},
 	{name: "DesignSnapshot", pointer: "/components/schemas/DesignSnapshot", value: designSnapshotResponse{}},
