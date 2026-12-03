@@ -1,12 +1,13 @@
 "use client"
 
-import { useRef, useState, type FormEvent } from "react"
+import { useCallback, useRef, useState, type FormEvent } from "react"
 import { Plus } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { apiFetch } from "@/lib/api-fetch"
 
-import { AgentMemoryTab } from "../../../right-panel-tabs/agent-memory-tab"
+import { AgentMemoryTab, type DeleteMemoryEntry } from "../../../right-panel-tabs/agent-memory-tab"
+import type { MemoryDocument } from "@/components/features/crews/memory-notes-browser"
 
 /** At most this many characters per entry; the server enforces the same bound. */
 export const V5_MEMORY_ENTRY_MAX = 500
@@ -47,6 +48,27 @@ export async function addMemoryEntry({ agentId, workspaceId, text, operationId }
   return body as V5MemoryEntry
 }
 
+/** Why a delete was refused, in words for the person. */
+export function memoryDeleteError(status: number, body: { error?: string; code?: string } | null): string {
+  switch (status) {
+    case 403: return "You don't have permission to change this agent's memory."
+    case 404: return body?.code === "memory_entry_not_found" ? "This entry is no longer in memory." : "This agent is no longer available."
+    case 409: return "The memory changed meanwhile. It has been reloaded; try again."
+    default: return "The entry couldn't be deleted. Try again."
+  }
+}
+
+/** DELETE one entry (P8). Resolves after a 200, throws an Error with a readable message otherwise. */
+export async function deleteMemoryEntry({ agentId, workspaceId, doc, entry, operationId }: { agentId: string; workspaceId: string; doc: Pick<MemoryDocument, "scope" | "revision">; entry: string; operationId: string }): Promise<V5MemoryEntry> {
+  const response = await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}/memory/entries?workspace_id=${encodeURIComponent(workspaceId)}`, {
+    method: "DELETE", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operation_id: operationId, entry, scope: doc.scope === "crew" ? "crew" : "agent", ...(doc.revision ? { expected_sha256: doc.revision } : {}) }),
+  })
+  const body = await response.json().catch(() => null)
+  if (response.status !== 200) throw new Error(memoryDeleteError(response.status, body))
+  return body as V5MemoryEntry
+}
+
 /**
  * P8: what the agent remembers (agent and crew notes), an input to add an entry (Enter saves; the entry shows
  * only after the server stored it) and the viewer's own preferences, which can be changed and forgotten here.
@@ -58,6 +80,12 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
   const [added, setAdded] = useState<V5MemoryEntry[]>([])
   // One operation id per typed entry: a retry of the same text after a lost reply stays one entry.
   const operation = useRef<{ text: string; id: string } | null>(null)
+
+  const onDeleteEntry = useCallback<DeleteMemoryEntry>(async (doc, entry) => {
+    if (!workspaceId) return
+    await deleteMemoryEntry({ agentId, workspaceId, doc, entry, operationId: newOperationId() })
+    setAdded((list) => list.filter((e) => e.entry !== entry))
+  }, [agentId, workspaceId])
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -107,6 +135,6 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
         {added.map((e) => <li key={e.mutation_id} className="rounded-md bg-muted/50 px-2 py-1 text-label">{e.entry}</li>)}
       </ul>}
     </form>}
-    <AgentMemoryTab agentId={agentId} workspaceId={workspaceId} />
+    <AgentMemoryTab agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} />
   </div>
 }
