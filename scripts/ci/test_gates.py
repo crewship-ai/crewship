@@ -578,6 +578,101 @@ class GateTests(unittest.TestCase):
             self.assertTrue(failures(needs, 'pull_request'), value)
             self.assertTrue(failures(needs, 'merge_group'), value)
 
+    # ── A main push reuses the merge queue's full matrix of the same commit ──
+    QUEUE_SHA = 'c' * 40
+
+    def queue_run(self, **kw):
+        run = dict(id=42, event='merge_group', head_sha=self.QUEUE_SHA, status='completed', conclusion='success',
+                   path='.github/workflows/ci.yml', head_repository={'full_name': 'owner/repo'},
+                   head_branch='gh-readonly-queue/main/pr-7-' + 'a' * 40)
+        run.update(kw)
+        return run
+
+    def test_queue_evidence_requires_the_successful_queue_ci_run_of_this_commit(self):
+        from plan import queue_evidence
+        self.assertEqual(queue_evidence([self.queue_run()], self.QUEUE_SHA, 'owner/repo'), 42)
+        for bad in [dict(id='42'), dict(event='push'), dict(event='pull_request'), dict(head_sha='d' * 40),
+                    dict(status='in_progress'), dict(conclusion='failure'), dict(conclusion='cancelled'),
+                    dict(conclusion=None), dict(path='.github/workflows/security.yml'),
+                    dict(head_repository={'full_name': 'fork/repo'}), dict(head_repository=None),
+                    dict(head_branch='main'), dict(head_branch='gh-readonly-queue/main/pr-7-abc'),
+                    dict(head_branch='feature/gh-readonly-queue/main/pr-7-' + 'a' * 40)]:
+            self.assertIsNone(queue_evidence([self.queue_run(**bad)], self.QUEUE_SHA, 'owner/repo'), bad)
+        self.assertIsNone(queue_evidence([], self.QUEUE_SHA, 'owner/repo'))
+
+    def test_queue_lookup_rejects_malformed_inputs_without_calling_the_api(self):
+        import plan
+        from unittest.mock import patch
+        with patch.object(plan.subprocess, 'run') as run:
+            self.assertIsNone(plan.queue_lookup('owner/repo', 'HEAD'))
+            self.assertIsNone(plan.queue_lookup('owner/repo?x=1', self.QUEUE_SHA))
+            self.assertIsNone(plan.queue_lookup(None, self.QUEUE_SHA))
+        run.assert_not_called()
+        with patch.object(plan.subprocess, 'run', side_effect=subprocess.TimeoutExpired('gh', 30)):
+            self.assertIsNone(plan.queue_lookup('owner/repo', self.QUEUE_SHA))
+        done = subprocess.CompletedProcess([], 0, json.dumps({'workflow_runs': [self.queue_run()]}), '')
+        with patch.object(plan.subprocess, 'run', return_value=done):
+            self.assertEqual(plan.queue_lookup('owner/repo', self.QUEUE_SHA), 42)
+        with patch.object(plan.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'not json', '')):
+            self.assertIsNone(plan.queue_lookup('owner/repo', self.QUEUE_SHA))
+
+    def run_push_plan(self, lookup, **env):
+        import plan
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            event, output = Path(root, 'event.json'), Path(root, 'out')
+            event.write_text('{}')
+            base = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_EVENT_PATH': str(event), 'GITHUB_OUTPUT': str(output),
+                    'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': self.QUEUE_SHA,
+                    'GITHUB_REPOSITORY': 'owner/repo', 'PLAN_QUEUE_EVIDENCE': '1'}
+            base.update(env)
+            base = {k: v for k, v in base.items() if v is not None}
+            with patch.dict(os.environ, base, clear=False), patch.object(plan, 'queue_lookup', return_value=lookup) as lk:
+                for key in [k for k, v in env.items() if v is None]:
+                    os.environ.pop(key, None)
+                with patch('sys.stdout'):
+                    plan.main()
+            lines = dict(line.split('=', 1) for line in output.read_text().splitlines())
+            return lines, lk.called
+
+    def test_main_push_plans_light_only_with_queue_evidence(self):
+        lines, called = self.run_push_plan(42)
+        self.assertTrue(called)
+        self.assertEqual((lines['full'], lines['queue_run'], lines['code'], lines['go']), ('false', '42', 'true', 'true'))
+        lines, _ = self.run_push_plan(None)
+        self.assertEqual((lines['full'], lines['queue_run']), ('true', ''))
+        # No opt-in, another ref or another event: no lookup and the full matrix.
+        for env in [dict(PLAN_QUEUE_EVIDENCE=None), dict(GITHUB_REF='refs/heads/release'),
+                    dict(GITHUB_EVENT_NAME='workflow_dispatch')]:
+            lines, called = self.run_push_plan(42, **env)
+            self.assertFalse(called, env)
+            self.assertEqual((lines['full'], lines['queue_run']), ('true', ''), env)
+
+    def test_reduced_push_requires_queue_evidence_in_the_plan(self):
+        reduced = self.results()
+        reduced['changes']['outputs']['full'] = 'false'
+        for name in FULL:
+            reduced[name]['result'] = 'skipped'
+        for queue_run in ['', None, '0', 'abc', '42 ', '-1']:
+            needs = {k: dict(v) for k, v in reduced.items()}
+            needs['changes'] = {**reduced['changes'], 'outputs': dict(reduced['changes']['outputs'])}
+            if queue_run is not None:
+                needs['changes']['outputs']['queue_run'] = queue_run
+            self.assertTrue(failures(needs, 'push'), queue_run)
+        reduced['changes']['outputs']['queue_run'] = '42'
+        self.assertEqual(failures(reduced, 'push'), [])
+        # The evidence is meaningful only on a push; elsewhere it fails closed.
+        for event in ['merge_group', 'workflow_dispatch', 'pull_request', None]:
+            self.assertTrue(failures(reduced, event), event)
+        full = self.results()
+        full['changes']['outputs']['queue_run'] = '42'
+        self.assertTrue(failures(full, 'merge_group'))
+        # Every non-expensive lane is still required on the light push.
+        for name in (ALWAYS | CODE | GO) - FULL:
+            bad = {k: dict(v) for k, v in reduced.items()}
+            bad[name]['result'] = 'failure'
+            self.assertTrue(failures(bad, 'push'), name)
+
     def test_verdict_entrypoint_without_event_name_fails_closed(self):
         # The script must not assume a pull_request when the runner omits
         # GITHUB_EVENT_NAME: a reduced plan then fails the CI Result.
