@@ -189,3 +189,54 @@ func TestQueue_KeyHeldBacksOffAndPauses(t *testing.T) {
 		t.Fatal("a run started without its key")
 	}
 }
+
+// A credential wait kept before waits recorded the sender's authority was
+// never revoked: the sweep does not run it, does not say access was lost,
+// and asks for it to be sent again.
+func TestCredentialWait_WithoutRecordedAuthorityAsksToSendAgain(t *testing.T) {
+	info := queueChatInfo()
+	info.Credentials = nil
+	b, store, resolver, ctr, conv := queueBridge(t, info)
+	ctx := context.Background()
+	if err := b.HandleChatMessage(ctx, "user-1", queueChat, "summarise the sheet", func(ws.ChatEvent) {}, ws.ChatMessageOption{DeferOnMissingCredential: true}); err == nil {
+		t.Fatal("send without a credential ran")
+	}
+	waits, _ := store.ChatWaits(ctx, queueChat)
+	if len(waits) != 1 {
+		t.Fatalf("waits = %+v", waits)
+	}
+	legacy := waits[0]
+	if err := store.DeleteWait(ctx, legacy.ChatID, legacy.MessageID); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Authority = ""
+	if err := store.AddWait(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{claudeLoginCredential} })
+	if n := b.SweepCredentialWaits(ctx); n != 0 {
+		t.Fatalf("swept %d waits without authority", n)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if ctr.starts.Load() != 0 {
+		t.Fatal("a wait without authority ran")
+	}
+	if waits, _ := store.ChatWaits(ctx, queueChat); len(waits) != 0 {
+		t.Fatalf("wait kept: %+v", waits)
+	}
+	msgs, _ := conv.Read(ctx, queueChat, 0, 50)
+	asked, revoked, kept := false, false, false
+	for _, m := range msgs {
+		switch {
+		case m.Content == credentialWaitUnattributedText:
+			asked = true
+		case m.Content == credentialWaitRefusedText:
+			revoked = true
+		case m.ID == legacy.MessageID:
+			kept = true
+		}
+	}
+	if !asked || revoked || !kept {
+		t.Fatalf("asked=%v revoked=%v message kept=%v", asked, revoked, kept)
+	}
+}

@@ -15913,7 +15913,7 @@
         "additionalProperties": false,
         "properties": {
           "entry": {
-            "description": "The entry's text, with or without its leading '- '. The newest matching bullet is removed.",
+            "description": "The entry's text, with or without its leading '- '. The newest matching bullet outside fenced code blocks is removed; the request body is bounded at 64 KiB, not the entry.",
             "minLength": 1,
             "type": "string"
           },
@@ -15922,7 +15922,7 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "Idempotency key; a retry with the same id answers with the first removal.",
+            "description": "Idempotency key; a retry with the same id and entry answers with the first removal, the same id with another entry is a 409 operation_conflict.",
             "maxLength": 128,
             "minLength": 1,
             "type": "string"

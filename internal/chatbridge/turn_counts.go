@@ -6,7 +6,9 @@ import "github.com/crewship-ai/crewship/internal/orchestrator"
 // "time · n steps · n retries · cost" (Chat v5 V6).
 //
 // A step is one tool call. A runtime that re-emits the same call (streamed
-// input, then the final input) is counted once by its tool id. A retry is one
+// input, then the final input) is counted once by its tool id; without an id,
+// a call that repeats the previous id-less call exactly (same tool, same
+// input) is that re-emit, not a new step. A retry is one
 // model_retry the runtime announced; a runtime that repeats the announcement
 // for the same attempt counts once.
 type turnStepCounter struct {
@@ -14,6 +16,7 @@ type turnStepCounter struct {
 	steps       int
 	retries     int
 	lastAttempt int
+	lastAnon    string
 }
 
 func (c *turnStepCounter) observe(event orchestrator.AgentEvent) {
@@ -28,6 +31,12 @@ func (c *turnStepCounter) observe(event orchestrator.AgentEvent) {
 				return
 			}
 			c.seenTools[id] = true
+		} else {
+			anon := metaStringOf(event.Metadata, "tool") + "\x00" + metaStringOf(event.Metadata, "tool_name") + "\x00" + event.Content
+			if anon == c.lastAnon {
+				return
+			}
+			c.lastAnon = anon
 		}
 		c.steps++
 	case orchestrator.ModelRetryEventType:

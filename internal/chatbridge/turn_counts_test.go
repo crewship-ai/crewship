@@ -13,7 +13,9 @@ func TestTurnStepCounter(t *testing.T) {
 		{Type: "tool_call", Metadata: map[string]any{"tool_id": "t1"}}, // same call, final input
 		{Type: "tool_result", Metadata: map[string]any{"tool_use_id": "t1"}},
 		{Type: "tool_call", Metadata: map[string]any{"tool_id": "t2"}},
-		{Type: "tool_call"}, // no id: counted
+		{Type: "tool_call", Content: "ls", Metadata: map[string]any{"tool": "Bash"}},     // no id: counted
+		{Type: "tool_call", Content: "ls", Metadata: map[string]any{"tool": "Bash"}},     // id-less re-emit of the same call
+		{Type: "tool_call", Content: "ls -la", Metadata: map[string]any{"tool": "Bash"}}, // a different id-less call
 		{Type: orchestrator.ModelRetryEventType, Metadata: map[string]any{"attempt": 1}},
 		{Type: orchestrator.ModelRetryEventType, Metadata: map[string]any{"attempt": 1}}, // repeated announcement
 		{Type: orchestrator.ModelRetryEventType, Metadata: map[string]any{"attempt": float64(2)}},
@@ -24,8 +26,8 @@ func TestTurnStepCounter(t *testing.T) {
 	}
 	meta := map[string]any{"duration_ms": 10}
 	c.stamp(meta)
-	if meta["steps"] != 3 || meta["retries"] != 3 || meta["duration_ms"] != 10 {
-		t.Fatalf("stamped %v, want steps 3, retries 3", meta)
+	if meta["steps"] != 4 || meta["retries"] != 3 || meta["duration_ms"] != 10 {
+		t.Fatalf("stamped %v, want steps 4, retries 3", meta)
 	}
 	empty := map[string]any{}
 	(&turnStepCounter{}).stamp(empty)

@@ -21,11 +21,14 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -63,19 +66,59 @@ type MemoryEntryDeleteResponse struct {
 	Idempotent bool   `json:"idempotent"`
 }
 
-// memoryEntryLine reports whether a file line is the "- <entry>" bullet for entry.
-func memoryEntryLine(line []byte, entry string) bool {
-	text := strings.TrimSpace(string(bytes.TrimRight(line, "\n")))
-	if !strings.HasPrefix(text, "- ") && !strings.HasPrefix(text, "* ") {
-		return false
+// maxMemoryEntryDeleteRequestBytes bounds a removal's body. The entry is
+// whatever the file holds (an agent may have written a long line), so only
+// the request size is bounded, not the add route's 500 characters.
+const maxMemoryEntryDeleteRequestBytes int64 = 64 * 1024
+
+// memoryBullet is one "- entry" (or "* entry", either followed by spaces or
+// tabs) line; the client panel uses the same rule.
+var memoryBullet = regexp.MustCompile(`^\s*[-*][ \t]+(.*\S)\s*$`)
+
+// normaliseMemoryDeleteEntry is the entry as one whitespace-collapsed line,
+// without the leading bullet marker.
+func normaliseMemoryDeleteEntry(text string) (string, string) {
+	if m := memoryBullet.FindStringSubmatch(text); m != nil {
+		text = m[1]
 	}
-	got, _ := normaliseMemoryEntry(text[2:])
-	return got == entry
+	line := strings.Join(strings.Fields(text), " ")
+	switch {
+	case line == "":
+		return "", "entry required"
+	case !utf8.ValidString(line):
+		return "", "entry must be valid UTF-8"
+	}
+	return line, ""
+}
+
+// memoryEntryLines marks which lines of a note are entries: bullets outside
+// fenced code blocks.
+func memoryEntryLines(lines [][]byte) []string {
+	out := make([]string, len(lines))
+	fence := ""
+	for i, raw := range lines {
+		line := strings.TrimRight(string(raw), "\n")
+		trimmed := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fence = trimmed[:3]
+			continue
+		}
+		if m := memoryBullet.FindStringSubmatch(line); m != nil {
+			out[i] = strings.Join(strings.Fields(m[1]), " ")
+		}
+	}
+	return out
 }
 
 // DeleteUserEntry serves DELETE /api/v1/agents/{agentId}/memory/entries.
 func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMemoryEntryRequestBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxMemoryEntryDeleteRequestBytes)
 	wsID := WorkspaceIDFromContext(r.Context())
 	user := UserFromContext(r.Context())
 	if wsID == "" || user == nil || user.ID == "" {
@@ -121,11 +164,9 @@ func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.R
 		replyError(w, http.StatusBadRequest, fmt.Sprintf("operation_id required (at most %d characters): a retry needs it to stay one removal", maxMemoryEntryOperationID))
 		return
 	}
-	text := strings.TrimSpace(req.Entry)
-	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(text, "- "), "* "))
-	entry, reason := normaliseMemoryEntry(text)
+	entry, reason := normaliseMemoryDeleteEntry(req.Entry)
 	if reason != "" {
-		replyError(w, http.StatusBadRequest, strings.Replace(reason, "text", "entry", 1))
+		replyError(w, http.StatusBadRequest, reason)
 		return
 	}
 	scope := req.Scope
@@ -176,6 +217,32 @@ func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.R
 		replyInternalError(w, h.logger, "read memory for entry removal", err)
 		return
 	}
+	// A retry is answered before the revision check: the first removal
+	// already changed the file the client read.
+	// One operation id removes one entry. The entry's hash rides in the
+	// ledger's operation id, so a retry with the same id and entry answers
+	// with the first removal and the same id with another entry is refused.
+	opKey := "user:" + user.ID + ":" + opID + "#"
+	entrySum := sha256.Sum256([]byte(entry))
+	entryOp := opKey + hex.EncodeToString(entrySum[:16])
+	var priorID, priorOp string
+	var priorRevision int64
+	err = h.db.QueryRowContext(r.Context(), `SELECT id, new_revision, operation_id FROM memory_mutations
+		WHERE workspace_id = ? AND path = ? AND source = ? AND substr(operation_id, 1, ?) = ? ORDER BY new_revision DESC LIMIT 1`,
+		wsID, target.auditPath, memoryEntryDeleteSource, len(opKey), opKey).Scan(&priorID, &priorRevision, &priorOp)
+	switch {
+	case err == nil && priorOp == entryOp:
+		writeJSON(w, http.StatusOK, MemoryEntryDeleteResponse{Scope: scope, File: file, Entry: entry, Revision: priorRevision, MutationID: priorID, Idempotent: true})
+		return
+	case err == nil:
+		writeJSON(w, http.StatusConflict, MemoryMutationConflict{Error: "operation_conflict", Code: "operation_conflict",
+			CurrentRevision: base.Revision, CurrentSHA256: base.ContentSHA256,
+			Message: "this operation_id already removed a different entry; use a new operation_id"})
+		return
+	case !errors.Is(err, sql.ErrNoRows):
+		replyInternalError(w, h.logger, "look up an earlier memory entry removal", err)
+		return
+	}
 	if want := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256)); want != "" && want != base.ContentSHA256 {
 		writeJSON(w, http.StatusConflict, MemoryMutationConflict{
 			Error: "memory_conflict", Code: "memory_conflict",
@@ -191,23 +258,14 @@ func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.R
 	}
 	// The newest copy of a repeated entry is the last one.
 	at := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if memoryEntryLine(lines[i], entry) {
+	entries := memoryEntryLines(lines)
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i] == entry {
 			at = i
 			break
 		}
 	}
 	if !base.Exists || at < 0 {
-		// A retry of a removal that already happened answers with that
-		// removal, not "not found".
-		var mutationID string
-		var revision int64
-		if err := h.db.QueryRowContext(r.Context(), `SELECT id, new_revision FROM memory_mutations
-			WHERE workspace_id = ? AND operation_id = ? AND path = ? AND source = ? ORDER BY new_revision DESC LIMIT 1`,
-			wsID, "user:"+user.ID+":"+opID, target.auditPath, memoryEntryDeleteSource).Scan(&mutationID, &revision); err == nil {
-			writeJSON(w, http.StatusOK, MemoryEntryDeleteResponse{Scope: scope, File: file, Entry: entry, Revision: revision, MutationID: mutationID, Idempotent: true})
-			return
-		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "memory entry not found", "code": "memory_entry_not_found"})
 		return
 	}
@@ -221,7 +279,7 @@ func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.R
 
 	res, err := memory.MutateRooted(r.Context(), h.db, memory.MutateRequest{
 		Profile:          memory.ProfileGuaranteed,
-		OperationID:      "user:" + user.ID + ":" + opID,
+		OperationID:      entryOp,
 		WorkspaceID:      wsID,
 		ActorType:        "user",
 		ActorID:          user.ID,
