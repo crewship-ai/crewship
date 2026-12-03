@@ -7,11 +7,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -26,9 +28,11 @@ type fakeChatSubmitter struct {
 	// until it is closed (a slow cold start).
 	hold        chan struct{}
 	holdContent string
+	lastOpt     atomic.Pointer[ws.ChatMessageOption]
 }
 
-func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatID, content string, _ ws.ChatMessageOption) (ws.SubmitResult, error) {
+func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (ws.SubmitResult, error) {
+	f.lastOpt.Store(&opt)
 	if f.hold != nil && content == f.holdContent {
 		select {
 		case <-f.hold:
@@ -428,5 +432,27 @@ func TestChatStart_SlowSendDoesNotBlockOtherKeys(t *testing.T) {
 	}
 	if got := chatStartCount(t, h, `SELECT COUNT(*) FROM conversation_messages WHERE content = 'slow'`); got != 1 {
 		t.Fatalf("slow message saved %d times, want 1", got)
+	}
+}
+
+// The first message is bound to the session that sent it, as on the socket:
+// its run and a credential wait end when that session is revoked.
+func TestChatStart_SendIsBoundToTheSession(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	source := auth.OriginalCredential{UserID: "test-user-id", Kind: "cli_token", ID: "tok-1", Binding: "sha256:" + strings.Repeat("a", 64), UserAuthorityRevision: "1"}
+	var body bytes.Buffer
+	_ = json.NewEncoder(&body).Encode(map[string]any{"client_request_id": "key-bound", "content": "Find overdue loans", "send": true})
+	r := httptest.NewRequest("POST", "/api/v1/agents/agent-st/chats/start", &body)
+	r.Header.Set("Content-Type", "application/json")
+	r.SetPathValue("agentId", "agent-st")
+	r = withWorkspaceUser(r, "test-user-id", wsID, "MANAGER")
+	r = r.WithContext(auth.WithOriginalCredential(r.Context(), source))
+	rr := httptest.NewRecorder()
+	h.Start(rr, r)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := fake.lastOpt.Load(); got == nil || got.OriginalCredential != source {
+		t.Fatalf("send carried %+v, want the session credential %+v", got, source)
 	}
 }

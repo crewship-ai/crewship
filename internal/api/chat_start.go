@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/access"
+	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -212,14 +213,21 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.wait)
 	defer cancel()
-	res, err := h.submit.SubmitChatMessage(ctx, user.ID, chatID, in.content, ws.ChatMessageOption{
+	opt := ws.ChatMessageOption{
 		Metadata: in.metadata,
 		// Only the Chat v5 new-chat page calls this route; it opts into the
 		// v5 run behaviour a socket client asks for per send_message.
 		DeferOnMissingCredential: true,
 		NativeAttachments:        true,
 		StreamReasoning:          true,
-	})
+	}
+	// The run, and a message kept waiting for a model credential, are bound
+	// to the session that sent it, as on the socket: revoking the session
+	// ends them.
+	if original := auth.OriginalCredentialFromContext(r.Context()); original != nil {
+		opt.OriginalCredential = *original
+	}
+	res, err := h.submit.SubmitChatMessage(ctx, user.ID, chatID, in.content, opt)
 	switch {
 	case err == nil && res.MessageID != "":
 		if rerr := h.recordMessage(r.Context(), workspaceID, user.ID, in.key, res.MessageID); rerr != nil {
