@@ -32,6 +32,7 @@ import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStop
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
 import type { RunStateView } from "@/hooks/use-run-state"
 import { latestPlanPartId, renderV5Card, V5TurnCards, type V5CardContext } from "../cards"
+import { foldedProposalAttempts } from "../cards/proposal-model"
 import { toolNameOf } from "../cards/tool-part"
 import { isArtifactToolName } from "../../artifact-context/projects/tool-result"
 import { isGridCraftWriteToolName, isSheetApplyToolName } from "../../artifact-context/sheet/sheet-tool-result"
@@ -219,9 +220,11 @@ function AssistantTurn(props: V5TurnProps) {
   const cardCtx = useMemo(() => (props.cards ? { ...props.cards, turnStreaming: streaming } : undefined), [props.cards, streaming])
   const latestPlanId = cardCtx ? latestPlanPartId(parts) : undefined
   const taken = new Set<TurnPart>()
+  const folded = cardCtx ? foldedProposalAttempts(grouped.flatMap(node =>
+    node.kind === "part" ? [{ call: node.part }] : node.kind === "activity" ? node.tools : []), streaming) : undefined
   const cardFor = (part: TurnPart, result?: TurnPart) => {
     if (!cardCtx || isArtifactCardTool(part)) return undefined
-    const card = renderV5Card(part, cardCtx, { result, latestPlanId, runId: turn.runId })
+    const card = renderV5Card(part, cardCtx, { result, latestPlanId, runId: turn.runId, folded })
     if (card !== undefined) { taken.add(part); if (result) taken.add(result) }
     return card
   }

@@ -43,7 +43,7 @@ export function V5SkillProposalCard({ proposal, state, agentName, crewName, canS
   }
   if (state === "failed") {
     return <V5CardFrame label="Skill proposal" tone="neutral" icon={<Zap />} testId="v5-skill-card" title="The skill couldn’t be proposed"
-      subtitle={`${agentName} can try again if you ask.`} className="py-3" />
+      subtitle={proposal.reason ? `Reason: ${proposal.reason}` : undefined} className="py-3" />
   }
   if (state === "saved") {
     return <V5CardFrame label="Skill proposal" tone="done" icon={<Zap />} testId="v5-skill-card" title={proposal.name}

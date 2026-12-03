@@ -31,7 +31,7 @@ export function V5RoutineProposalCard({ proposal, cost, onOpen }: {
   }
   if (proposal.state === "failed") {
     return <V5CardFrame label="Routine proposal" tone="neutral" icon={<CalendarClock />} testId="v5-routine-card" className="py-3"
-      title="The routine draft wasn’t saved" subtitle="Ask again to retry." />
+      title="The routine draft wasn’t saved" subtitle={proposal.reason ? `Reason: ${proposal.reason}` : undefined} />
   }
   const url = proposal.editorUrl
   return <V5CardFrame label="Routine proposal" tone="routine" icon={<CalendarClock />} testId="v5-routine-card"

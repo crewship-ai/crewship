@@ -1,6 +1,6 @@
 import type { TurnPart } from "@/hooks/use-chat"
 import { describeCron } from "@/lib/cron-describe"
-import { isTool, toolInputOf, toolNameOf, toolOutcomeOf, toolResultJSON } from "./tool-part"
+import { isTool, toolInputOf, toolNameOf, toolOutcomeOf, toolResultJSON, type ToolOutcome } from "./tool-part"
 import { skillBodyOf } from "@/components/features/skills/skill-draft-handoff"
 
 /**
@@ -15,6 +15,37 @@ import { skillBodyOf } from "@/components/features/skills/skill-draft-handoff"
 
 const str = (value: unknown): string => typeof value === "string" ? value : ""
 
+/** The reason a tool result gives for a failure: its `error` or `message`,
+ *  or a short plain-text result. Empty when it says nothing usable. */
+export function failureReason(outcome: ToolOutcome, body: Record<string, unknown> | undefined): string | undefined {
+  const said = str(body?.error) || str(body?.message) || (body ? "" : outcome?.content.trim() ?? "")
+  const line = said.split("\n")[0].trim()
+  return line && line.length <= 200 ? line : undefined
+}
+
+/**
+ * One cause, one message (PRD ch. 7): an agent that retries a failed skill or
+ * routine draft in the same turn gets one card. Returns the ids of the failed
+ * attempts that render as an ordinary activity row instead: every failed
+ * attempt when another attempt of the same kind was saved or is still running,
+ * otherwise every failed attempt but the last.
+ */
+export function foldedProposalAttempts(attempts: ReadonlyArray<{ call: TurnPart; result?: TurnPart }>, streaming = false): Set<string> {
+  const folded = new Set<string>()
+  const kinds: Array<(a: { call: TurnPart; result?: TurnPart }) => { state: string } | null> = [
+    a => skillProposalFromPart(a.call, a.result, streaming),
+    a => routineProposalFromPart(a.call, a.result, streaming),
+  ]
+  for (const proposalOf of kinds) {
+    const states = attempts.map(a => ({ id: a.call.id, state: proposalOf(a)?.state }))
+    const failed = states.filter(s => s.state === "failed")
+    if (failed.length === 0) continue
+    const recovered = states.some(s => s.state === "proposed" || s.state === "drafting")
+    for (const attempt of recovered ? failed : failed.slice(0, -1)) folded.add(attempt.id)
+  }
+  return folded
+}
+
 // ── K4 skill proposal ─────────────────────────────────────────────────────
 
 export interface SkillProposal {
@@ -27,6 +58,8 @@ export interface SkillProposal {
   slug?: string
   /** The SKILL.md body without front matter, for "Edit first" (K4). */
   body?: string
+  /** Why a failed proposal was not saved, when the tool result says. */
+  reason?: string
 }
 
 /** The agent proposes a skill by POSTing a SKILL.md to the sidecar's
@@ -83,7 +116,7 @@ export function skillProposalFromPart(call: TurnPart, result?: TurnPart, streami
   if (!outcome) return streaming ? { state: "drafting", ...parsed } : null
   const body = toolResultJSON(outcome)
   const fileName = str(body?.file_name)
-  if (outcome.isError || !fileName || body?.pending_review !== true) return { state: "failed", ...parsed }
+  if (outcome.isError || !fileName || body?.pending_review !== true) return { state: "failed", ...parsed, reason: failureReason(outcome, body) }
   const slug = str(body?.slug)
   return { state: "proposed", ...parsed, name: parsed.name || humanizeSlug(slug), fileName, slug, body: skillBodyOf(document) || undefined }
 }
@@ -98,6 +131,8 @@ export interface RoutineProposal {
   when: string
   /** Server editor link from the draft save; the only place a draft is published. */
   editorUrl?: string
+  /** Why a failed draft was not saved, when the tool result says. */
+  reason?: string
 }
 
 export function isRoutineDraftPart(part: TurnPart): boolean {
@@ -125,7 +160,7 @@ export function routineProposalFromPart(call: TurnPart, result?: TurnPart, strea
   const body = toolResultJSON(outcome)
   const editorUrl = str(body?.editor_url)
   // Only a same-origin path is followed; the server always returns one.
-  if (outcome.isError || !editorUrl.startsWith("/routines?")) return { state: "failed", ...base }
+  if (outcome.isError || !editorUrl.startsWith("/routines?")) return { state: "failed", ...base, reason: failureReason(outcome, body) }
   return { state: "proposed", ...base, editorUrl }
 }
 

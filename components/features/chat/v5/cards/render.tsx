@@ -26,6 +26,8 @@ export interface RenderV5CardOptions {
   latestPlanId?: string
   /** The run this part belongs to, to mark the plan step that waits on the person. */
   runId?: string
+  /** Failed proposal attempts the agent retried (foldedProposalAttempts): they stay activity rows. */
+  folded?: ReadonlySet<string>
 }
 
 /**
@@ -49,6 +51,7 @@ export function renderV5Card(part: TurnPart, ctx: V5CardContext, opts: RenderV5C
   if (part.type !== "tool_call" && part.type !== "activity") return undefined
   const name = toolNameOf(part)
   if (isTool(name, "ask_person")) return null
+  if (opts.folded?.has(part.id)) return undefined
   if (isSkillAuthorPart(part)) {
     const proposal = skillProposalFromPart(part, opts.result, ctx.turnStreaming)
     return proposal ? <V5SkillProposalCardContainer key={part.id} proposal={proposal} ctx={ctx} /> : undefined
