@@ -30,6 +30,29 @@ func contextUsageEvent(tokens int, scope string) AgentEvent {
 	}
 }
 
+// ClaudeCompactBoundarySubtype is the system line Claude Code writes when it
+// compacts the conversation mid-session (auto or /compact). The next call
+// reads the shorter, compacted context.
+const ClaudeCompactBoundarySubtype = "compact_boundary"
+
+// IsContextCompactionEvent reports a runtime's own compaction of the main
+// conversation: after it a smaller measured context is real, not a partial
+// call.
+func IsContextCompactionEvent(e AgentEvent) bool {
+	if e.Type != "system" {
+		return false
+	}
+	m, _ := e.Metadata.(map[string]any)
+	if m == nil {
+		return false
+	}
+	if parent, _ := m["parent_tool_use_id"].(string); parent != "" {
+		return false
+	}
+	subtype, _ := m["subtype"].(string)
+	return subtype == ClaudeCompactBoundarySubtype
+}
+
 // ContextUsageFromEvent reads a context_usage event.
 func ContextUsageFromEvent(e AgentEvent) (tokens int, scope string, ok bool) {
 	if e.Type != ContextUsageEventType {

@@ -676,6 +676,11 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 				meta["error"] = msg.ErrorMessage
 			}
 		}
+		// A subagent's system line (its own compaction) says so, so it never
+		// counts as the main conversation's.
+		if parentID != "" {
+			meta["parent_tool_use_id"] = parentID
+		}
 		handler(AgentEvent{
 			Type:      "system",
 			Content:   subtype,

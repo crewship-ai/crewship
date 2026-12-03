@@ -79,3 +79,35 @@ func TestContextUsage_OpenCode(t *testing.T) {
 		t.Fatalf("result must stay last: %v", types)
 	}
 }
+
+// Claude Code's compact_boundary system line marks a compaction of the main
+// conversation; a subagent's or any other system line does not.
+func TestIsContextCompactionEvent_Claude(t *testing.T) {
+	var events []AgentEvent
+	parse := getAdapter("CLAUDE_CODE").ParseStreamLine
+	if f, ok := getAdapter("CLAUDE_CODE").(streamLineParserFactory); ok {
+		parse = f.NewStreamLineParser()
+	}
+	for _, line := range []string{
+		`{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"auto","pre_tokens":150000}}`,
+		`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5"}`,
+	} {
+		parse([]byte(line), func(e AgentEvent) { events = append(events, e) })
+	}
+	var compactions int
+	for _, e := range events {
+		if IsContextCompactionEvent(e) {
+			compactions++
+		}
+	}
+	if compactions != 1 {
+		t.Fatalf("compactions = %d, want 1 (events %+v)", compactions, events)
+	}
+	sub := AgentEvent{Type: "system", Metadata: map[string]any{"subtype": "compact_boundary", "parent_tool_use_id": "tu_1"}}
+	if IsContextCompactionEvent(sub) {
+		t.Fatal("a subagent's compaction reset the main context")
+	}
+	if IsContextCompactionEvent(AgentEvent{Type: "text", Metadata: map[string]any{"subtype": "compact_boundary"}}) {
+		t.Fatal("a non-system event counted as compaction")
+	}
+}

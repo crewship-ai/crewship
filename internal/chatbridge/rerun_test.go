@@ -259,17 +259,17 @@ func ptr[T any](v T) *T { return &v }
 // of the same figure is not streamed again, and the streamed map is not mutated.
 func TestWithMeasuredContext(t *testing.T) {
 	first := map[string]any{"prompt_tokens": 5000}
-	next, changed := withMeasuredContext(first, 9312, "call")
+	next, changed := withMeasuredContext(first, 9312, "call", false)
 	if !changed || next["measured_tokens"] != 9312 || next["measured_scope"] != "call" || next["prompt_tokens"] != 5000 {
 		t.Fatalf("merged %v", next)
 	}
 	if _, ok := first["measured_tokens"]; ok {
 		t.Fatalf("original report mutated: %v", first)
 	}
-	if _, changed = withMeasuredContext(next, 9312, "call"); changed {
+	if _, changed = withMeasuredContext(next, 9312, "call", false); changed {
 		t.Fatal("same figure reported as a change")
 	}
-	if again, changed := withMeasuredContext(next, 12000, "call"); !changed || again["measured_tokens"] != 12000 {
+	if again, changed := withMeasuredContext(next, 12000, "call", false); !changed || again["measured_tokens"] != 12000 {
 		t.Fatalf("new figure %v", again)
 	}
 }
@@ -278,15 +278,28 @@ func TestWithMeasuredContext(t *testing.T) {
 // reports less (it did not read the whole conversation) leaves the figure.
 func TestWithMeasuredContext_MonotonicWithinRun(t *testing.T) {
 	run := map[string]any{"prompt_tokens": 30000}
-	full, _ := withMeasuredContext(run, 34000, "call")
-	if same, changed := withMeasuredContext(full, 4100, "call"); changed || same["measured_tokens"] != 34000 {
+	full, _ := withMeasuredContext(run, 34000, "call", false)
+	if same, changed := withMeasuredContext(full, 4100, "call", false); changed || same["measured_tokens"] != 34000 {
 		t.Fatalf("measured context fell to %v", same["measured_tokens"])
 	}
-	if grown, changed := withMeasuredContext(full, 36000, "call"); !changed || grown["measured_tokens"] != 36000 {
+	if grown, changed := withMeasuredContext(full, 36000, "call", false); !changed || grown["measured_tokens"] != 36000 {
 		t.Fatalf("growth not reported: %v", grown)
 	}
 	// A new run starts from its own report: its first figure stands.
-	if fresh, changed := withMeasuredContext(map[string]any{"prompt_tokens": 31000}, 35000, "call"); !changed || fresh["measured_tokens"] != 35000 {
+	if fresh, changed := withMeasuredContext(map[string]any{"prompt_tokens": 31000}, 35000, "call", false); !changed || fresh["measured_tokens"] != 35000 {
 		t.Fatalf("new run %v", fresh)
+	}
+}
+
+// After the runtime compacts the conversation (Claude Code compact_boundary)
+// the smaller measured context is real and replaces the larger one.
+func TestWithMeasuredContext_DropsAfterCompaction(t *testing.T) {
+	full, _ := withMeasuredContext(map[string]any{"prompt_tokens": 30000}, 150000, "call", false)
+	compacted, changed := withMeasuredContext(full, 22000, "call", true)
+	if !changed || compacted["measured_tokens"] != 22000 {
+		t.Fatalf("compacted context not reported: %v", compacted["measured_tokens"])
+	}
+	if same, changed := withMeasuredContext(compacted, 22000, "call", true); changed || same["measured_tokens"] != 22000 {
+		t.Fatalf("same figure after compaction reported as a change: %v", same)
 	}
 }
