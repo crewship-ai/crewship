@@ -72,6 +72,10 @@ func TestListChats_FirstSendChatHiddenUntilMessage(t *testing.T) {
 func TestListChats_LiveStates(t *testing.T) {
 	h, _, userID, wsID, _ := newChatStartFixture(t, nil)
 	db := h.db
+	// An adapter readiness has no opinion on: nothing holds its runs, so
+	// running stays what the journal says (TestListChats_HeldRunIsNotRunning
+	// covers an agent that cannot run).
+	chatStateExec(t, db, `UPDATE agents SET cli_adapter='SOME_FUTURE_CLI' WHERE id='agent-st'`)
 	for _, id := range []string{"c-run", "c-int", "c-stop", "c-done", "c-ask", "c-appr", "c-idle"} {
 		chatStateExec(t, db, `INSERT INTO chats (id, agent_id, workspace_id, created_by, status, origin) VALUES (?, 'agent-st', ?, ?, 'ACTIVE', 'UI')`, id, wsID, userID)
 	}
@@ -199,7 +203,7 @@ func TestChatStartRetention_ExpiresKeysAndRemovesAbandonedChats(t *testing.T) {
 func TestListChats_HeldRunIsNotRunning(t *testing.T) {
 	h, _, userID, wsID, _ := newChatStartFixture(t, nil)
 	db := h.db
-	chatStateExec(t, db, `UPDATE agents SET cli_adapter='claude-code', llm_provider='ANTHROPIC', llm_model='claude-sonnet-4-5' WHERE id='agent-st'`)
+	chatStateExec(t, db, `UPDATE agents SET cli_adapter='CLAUDE_CODE', llm_provider='ANTHROPIC', llm_model='claude-sonnet-4-5' WHERE id='agent-st'`)
 	for _, id := range []string{"c-held", "c-wait", "c-idle"} {
 		chatStateExec(t, db, `INSERT INTO chats (id, agent_id, workspace_id, created_by, status, origin) VALUES (?, 'agent-st', ?, ?, 'ACTIVE', 'UI')`, id, wsID, userID)
 	}
