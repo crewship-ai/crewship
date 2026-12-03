@@ -13,7 +13,7 @@ vi.mock("@/hooks/use-chat-decision-answer", () => ({ useChatDecisionAnswer: () =
 vi.mock("../thread/v5-turn-actions", () => ({ V5TurnActions: ({ onAnswerAgain, failed }: { onAnswerAgain?: () => void; failed?: boolean }) =>
   <div data-testid="actions" data-failed={failed ? "true" : "false"}>{onAnswerAgain && <button type="button" onClick={onAnswerAgain}>Answer again</button>}</div> }))
 
-import { V5Turn } from "../thread/v5-turn"
+import { V5Turn, isHeldRunNote } from "../thread/v5-turn"
 import { V5TurnCards } from "../cards"
 import { approvalRef, cardCtx } from "./card-fixtures"
 
@@ -55,5 +55,37 @@ describe("V7 Answer again after a failed run", () => {
     expect(onAnswerAgain).toHaveBeenCalledOnce()
     rerender(<V5Turn {...base} isLast={false} onAnswerAgain={onAnswerAgain} turn={turn} />)
     expect(screen.queryByRole("button", { name: "Answer again" })).toBeNull()
+  })
+})
+
+describe("a held run's system note in the v5 thread", () => {
+  const note = (metadata: Record<string, unknown>) => ({ id: "notrun-m1", role: "system", timestamp: at, isStreaming: false, metadata,
+    parts: [part({ id: "x", type: "error", content: "This agent can’t run yet: no model credential. Your message is kept and will be answered after that." })] }) as ChatTurn
+
+  it("renders nothing and offers no Send again: the block above the composer is the one place", () => {
+    const run = vi.fn()
+    const { container } = render(<V5Turn {...base} onAnswerAgain={vi.fn()} sendAgain={{ run }}
+      turn={note({ reason: "model_credential_missing", status: "not_run", waiting_for_credential: true })} />)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.queryByText(/can’t run yet/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Answer again" })).toBeNull()
+    expect(container.querySelector('[data-role="system"]')).toBeNull()
+  })
+
+  it("covers the credential reason without the flag and a budget hold, not an expired wait or other notes", () => {
+    expect(isHeldRunNote({ waiting_for_credential: true })).toBe(true)
+    expect(isHeldRunNote({ not_run_reason: "model_credential_missing" })).toBe(true)
+    expect(isHeldRunNote({ reason: "budget_reached" })).toBe(true)
+    expect(isHeldRunNote({ reason: "model_credential_missing", credential_wait_expired: true, waiting_for_credential: false })).toBe(false)
+    expect(isHeldRunNote({ status: "not_run", not_run_reason: "author_busy" })).toBe(false)
+    expect(isHeldRunNote(undefined)).toBe(false)
+  })
+
+  it("a busy agent's not-run note still shows with Send again", () => {
+    const run = vi.fn()
+    render(<V5Turn {...base} sendAgain={{ run }} turn={note({ status: "not_run", not_run_reason: "author_busy" })} />)
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }))
+    expect(run).toHaveBeenCalledOnce()
   })
 })

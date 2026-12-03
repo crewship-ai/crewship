@@ -9,7 +9,7 @@ import { MessageResponse } from "@/components/ai-elements/message"
 import { useSmoothText } from "@/hooks/use-smooth-text"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
-import { parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
+import { MODEL_CREDENTIAL_MISSING, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
 import { cn } from "@/lib/utils"
 import { groupTurnParts } from "../../turn-grouping"
@@ -320,9 +320,26 @@ function AssistantTurn(props: V5TurnProps) {
   )
 }
 
+/**
+ * A system note about a run the server holds: the agent has no model
+ * credential, or the budget is reached. The message is kept, so the v5 thread
+ * shows no error and offers no Send again for it.
+ */
+export function isHeldRunNote(metadata: Record<string, unknown> | undefined): boolean {
+  if (!metadata) return false
+  // A wait that ran out is the one note the thread keeps: the message will not be answered.
+  if (metadata.credential_wait_expired === true) return false
+  if (metadata.waiting_for_credential === true) return true
+  return [metadata.reason, metadata.code, metadata.not_run_reason].some(
+    value => typeof value === "string" && (value === MODEL_CREDENTIAL_MISSING || value.includes("budget")),
+  )
+}
+
 function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceId }: { turn: ChatTurn; sendAgain?: V5TurnProps["sendAgain"]; onAnswerAgain?: () => void; onCopy: V5TurnProps["onCopy"]; chatId: string; workspaceId?: string }) {
   const part = turn.parts[0]
   if (!part || part.type === "system_init" || !part.content) return null
+  // The block above the composer is the one place a held run is explained.
+  if (isHeldRunNote(turn.metadata)) return null
   return (
     <div data-turn-id={turn.id} data-role="system" className="flex flex-col items-start gap-1">
       <p role={part.type === "error" ? "alert" : undefined}
