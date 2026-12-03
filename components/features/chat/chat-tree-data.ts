@@ -100,11 +100,15 @@ export interface ChatTreeThread {
    *   pending_approval — an approval waits for this viewer
    *   running          — the session's latest run has started and not ended
    *   interrupted_at   — its latest run was cut off by a restart or host recovery
+   *   held             — its run cannot start: "missing_credential" or
+   *                      "budget_reached" (field name provisional until the
+   *                      server ships it; anything else is ignored)
    */
   pending_ask?: boolean
   pending_approval?: boolean
   running?: boolean
   interrupted_at?: string | null
+  held?: string | null
 }
 
 

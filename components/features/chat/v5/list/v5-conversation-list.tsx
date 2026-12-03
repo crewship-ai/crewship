@@ -116,7 +116,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     // viewer any more" and clears an ask or approval (never an interruption).
     for (const [id, state] of Object.entries(props.threadStates ?? {})) {
       if (state) out[id] = state
-      else if (out[id] && out[id].kind !== "interrupted") delete out[id]
+      else if (out[id] && out[id].kind !== "interrupted" && out[id].kind !== "held") delete out[id]
     }
     return out
   }, [rows, props.threadStates])
@@ -137,7 +137,8 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const unreadOf = (list: WorkspaceConversation[]) => list.reduce((sum, r) => sum + (r.unread_count ?? 0), 0)
   const allPeople = filterUnifiedConversationRows(rooms, "", "people")
   const allChannels = filterUnifiedConversationRows(rooms, "", "rooms")
-  const running = roster.filter((a) => (a.status ?? "").toUpperCase() === "RUNNING").length
+  // "N working" counts agents that are really working: a run held for a credential or budget is not.
+  const running = roster.filter((a) => agentStatus(a.status, threadsByAgent[a.id] ?? [], threadStates) === "running").length
   const agentUnread = rows.reduce((sum, r) => sum + (r.thread.unread_count ?? 0), 0)
 
   const sessionSearch = useSidebarSessionSearch(chat?.workspaceId, focused ? [focused] : [], focused ? query : "", scope)
