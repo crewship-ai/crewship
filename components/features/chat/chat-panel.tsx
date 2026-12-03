@@ -257,7 +257,7 @@ interface ChatPanelProps {
    * row says "Working…" live. Not called with false before a true for the
    * session: an idle chat that just opened says nothing.
    */
-  onSessionRunning?: (sessionId: string, running: boolean) => void
+  onSessionRunning?: (sessionId: string, running: boolean | null) => void
   /** Chat v5: the run preflight says the agent cannot run in this chat (null: it can). */
   onSessionHeld?: (sessionId: string, held: "missing_credential" | "budget_reached" | null) => void
   /**
@@ -1968,6 +1968,16 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     reportedRunning.current = { sessionId, running: v5RunActive }
     onSessionRunning(sessionId, v5RunActive)
   }, [design, sessionId, onSessionRunning, v5RunActive])
+  // Leaving the chat (another chat, the list, unmount): what this panel saw stops counting, so the row
+  // follows the server again instead of keeping "Working…" from the moment it was left.
+  useEffect(() => {
+    if (design !== "v5" || !sessionId || !onSessionRunning) return
+    return () => {
+      if (reportedRunning.current?.sessionId !== sessionId) return
+      reportedRunning.current = null
+      onSessionRunning(sessionId, null)
+    }
+  }, [design, sessionId, onSessionRunning])
   const unavailableNotice = conversationUnavailable ? (
     <div role="alert" className="mx-4 mb-2 rounded-md border p-3 text-sm">
       <p>This conversation isn&apos;t available to you. It may be private to someone else, or it no longer exists. Your draft is still in the box below.</p>

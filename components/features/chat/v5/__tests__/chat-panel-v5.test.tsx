@@ -191,6 +191,20 @@ describe("ChatPanel design", () => {
     expect(toast.error).toHaveBeenLastCalledWith("Not connected — the queue is unchanged. Try again when chat reconnects.")
   })
 
+  it("design=v5 reports the run while open and withdraws it when the chat is left", async () => {
+    chat.isStreaming = true
+    const running = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" onSessionRunning={running} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(running).toHaveBeenCalledWith("chat1", true))
+    view.unmount()
+    expect(running).toHaveBeenLastCalledWith("chat1", null)
+  })
+
   it("flag off never reads the queue", async () => {
     setup()
     await screen.findByText(/wait for approval before they start/)

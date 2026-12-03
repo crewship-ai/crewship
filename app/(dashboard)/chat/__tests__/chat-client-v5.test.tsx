@@ -20,13 +20,14 @@ vi.mock("@/components/features/chat/conversations-sidebar", async () => {
   return { ...actual, ConversationsSidebar: () => <div data-testid="old-sidebar" /> }
 })
 vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
-  V5ConversationList: ({ threadsLoaded, onNewSession, agents, threadStates, onRetryThreads }: { threadsLoaded: boolean; onNewSession: (a: unknown) => void; agents: { slug: string }[] | null; threadStates?: Record<string, unknown>; onRetryThreads?: () => void }) => (
-    <div data-testid="v5-list" data-loaded={String(!!threadsLoaded)} data-states={JSON.stringify(threadStates ?? {})}>
+  V5ConversationList: ({ threadsLoaded, onNewSession, agents, threadStates, onRetryThreads, sessionRunning }: { threadsLoaded: boolean; onNewSession: (a: unknown) => void; agents: { slug: string }[] | null; threadStates?: Record<string, unknown>; onRetryThreads?: () => void; sessionRunning?: Record<string, boolean> }) => (
+    <div data-testid="v5-list" data-loaded={String(!!threadsLoaded)} data-states={JSON.stringify(threadStates ?? {})} data-running={JSON.stringify(sessionRunning ?? {})}>
       <button type="button" onClick={() => onRetryThreads?.()}>Reload list</button>
       <button type="button" onClick={() => onNewSession(agents?.find((a) => a.slug === "morgan"))}>New session with Morgan</button>
     </div>
   ),
 }))
+const panelProps = vi.hoisted(() => ({ onSessionRunning: undefined as undefined | ((id: string, running: boolean | null) => void) }))
 const page = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }))
 vi.mock("@/components/features/chat/v5/v5-new-chat-host", async () => {
   const actual = await vi.importActual<typeof import("@/components/features/chat/v5/v5-new-chat-host")>("@/components/features/chat/v5/v5-new-chat-host")
@@ -39,7 +40,8 @@ vi.mock("@/components/features/chat/v5/v5-new-chat-host", async () => {
   }
 })
 vi.mock("@/components/features/chat/chat-panel", () => ({
-  ChatPanel: ({ agentSlug, sessionId, draft, initialInput, autoSendInitial, design, onSessionAttention }: { agentSlug: string; sessionId: string; draft?: boolean; initialInput?: string; autoSendInitial?: boolean; design?: string; onSessionAttention?: (id: string, a: string | null) => void }) => (
+  ChatPanel: ({ agentSlug, sessionId, draft, initialInput, autoSendInitial, design, onSessionAttention, onSessionRunning }: { agentSlug: string; sessionId: string; draft?: boolean; initialInput?: string; autoSendInitial?: boolean; design?: string; onSessionAttention?: (id: string, a: string | null) => void; onSessionRunning?: (id: string, running: boolean | null) => void }) => (
+    panelProps.onSessionRunning = onSessionRunning,
     <div data-testid="chat-panel" onClick={() => onSessionAttention?.(sessionId, "Waiting for your approval")} data-agent={agentSlug} data-session={sessionId} data-draft={String(!!draft)} data-initial={initialInput ?? ""} data-autosend={String(!!autoSendInitial)} data-design={design ?? ""} />
   ),
 }))
@@ -177,6 +179,43 @@ describe("<ChatClient> under Chat v5", () => {
     await waitFor(() => expect(screen.getByTestId("v5-list").getAttribute("data-states")).toBe(JSON.stringify({ "riley-1": { kind: "approval" } })))
     fireEvent.click(screen.getByRole("button", { name: "Reload list" }))
     await waitFor(() => expect(screen.getByTestId("v5-list").getAttribute("data-states")).toBe("{}"))
+  })
+
+  it("a left chat's row stops saying Working…: the override goes and the list is read again", async () => {
+    setUrl("/chat/riley", "?session=riley-1")
+    render(<ChatClient />)
+    await screen.findByTestId("chat-panel")
+    await listLoaded()
+    const reads = () => apiFetchMock.mock.calls.filter(([u]) => /\/agents\/a-riley\/chats/.test(String(u))).length
+    act(() => panelProps.onSessionRunning!("riley-1", true))
+    expect(screen.getByTestId("v5-list").getAttribute("data-running")).toBe(JSON.stringify({ "riley-1": true }))
+    const before = reads()
+    act(() => panelProps.onSessionRunning!("riley-1", null))
+    expect(screen.getByTestId("v5-list").getAttribute("data-running")).toBe("{}")
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+  })
+
+  it("re-reads the list now and then while another chat is working, and stops when none is", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const saved = threads["a-morgan"]
+      threads["a-morgan"] = [{ id: "morgan-1", title: "Morgan's thread", status: "ACTIVE", message_count: 1, running: true, started_at: "2026-08-20T10:00:00Z", last_activity_at: "2026-08-20T10:00:00Z" }]
+      setUrl("/chat/riley", "?session=riley-1")
+      render(<ChatClient />)
+      await listLoaded()
+      const reads = () => apiFetchMock.mock.calls.filter(([u]) => /\/agents\/a-morgan\/chats/.test(String(u))).length
+      await waitFor(() => expect(reads()).toBeGreaterThan(0))
+      const before = reads()
+      threads["a-morgan"] = [{ id: "morgan-1", title: "Morgan's thread", status: "ACTIVE", message_count: 1, running: false, started_at: "2026-08-20T10:00:00Z", last_activity_at: "2026-08-20T10:00:00Z" }]
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+      const after = reads()
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000) })
+      expect(reads()).toBe(after)
+      threads["a-morgan"] = saved
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("/chat/<slug>?new=1 preselects the agent in the path", async () => {

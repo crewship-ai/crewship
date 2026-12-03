@@ -110,6 +110,9 @@ function useAgentSlugFromUrl(): string | null {
  *  branches since it was written. */
 type MobilePanel = "chat" | "artifacts" | "work" | "memory"
 
+/** How often the list re-reads run states while a chat other than the open one is working. */
+const V5_RUNNING_POLL_MS = 15_000
+
 const MOBILE_PANELS: { value: MobilePanel; label: string; icon: typeof MessageSquare }[] = [
   { value: "chat", label: "Chat", icon: MessageSquare },
   { value: "artifacts", label: "Artifacts", icon: LayoutGrid },
@@ -258,10 +261,34 @@ function ChatClientBody() {
   // Whether the open chat's run is working, for its row's "Working…"; the
   // same rule: the next server read of the list replaces it.
   const [v5Running, setV5Running] = useState<Record<string, boolean>>({})
+  const v5RunningRef = useRef(v5Running)
+  v5RunningRef.current = v5Running
   useEffect(() => { setV5ThreadStates({}); setV5Running({}) }, [workspaceId, tree.threadsByAgent])
-  const onSessionRunning = useCallback((id: string, running: boolean) => {
+  // null: the chat was left; its row follows the server again. A run the panel last saw working is
+  // re-read at once, since it may have ended after the panel stopped watching.
+  const retryThreads = tree.retryThreads
+  const onSessionRunning = useCallback((id: string, running: boolean | null) => {
+    if (running === null) {
+      const wasRunning = v5RunningRef.current[id] === true
+      setV5Running((states) => {
+        if (!(id in states)) return states
+        const next = { ...states }
+        delete next[id]
+        return next
+      })
+      if (wasRunning) retryThreads()
+      return
+    }
     setV5Running((states) => (states[id] === running ? states : { ...states, [id]: running }))
-  }, [])
+  }, [retryThreads])
+  // While a chat other than the open one is working, re-read the list now and then, so its row
+  // leaves "Working…" when the run ends (the open chat reports its own run live).
+  const v5OthersRunning = v5 && Object.values(tree.threadsByAgent).some((threads) => threads.some((t) => t.running === true && t.id !== sessionId))
+  useEffect(() => {
+    if (!v5OthersRunning) return
+    const timer = setInterval(() => { if (document.visibilityState !== "hidden") retryThreads() }, V5_RUNNING_POLL_MS)
+    return () => clearInterval(timer)
+  }, [v5OthersRunning, retryThreads])
   // A run the preflight holds (no model credential, spent budget): the row says so instead of Working….
   const onSessionHeld = useCallback((id: string, held: "missing_credential" | "budget_reached" | null) => {
     setV5ThreadStates((states) => {
