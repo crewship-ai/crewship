@@ -35,6 +35,18 @@ function useFirstSeen(): number {
 /** A pause shorter than this (a history read that briefly clears the stream) is the same run. */
 const WORKING_GAP_MS = 1500
 
+/** The thread's clock for the current run (useWorkingSince). */
+export interface WorkingClock {
+  /** When this page saw the run working. */
+  since: number
+  /**
+   * This page saw the run start (the chat was idle here first): `since` is its
+   * start, and an older time a message carries (the question being answered
+   * again, the previous run's turn) is not this run's.
+   */
+  seenStart: boolean
+}
+
 /**
  * When this page saw the chat start working, kept by the thread rather than by
  * the working line. The line is a different element before the reply has a
@@ -42,23 +54,31 @@ const WORKING_GAP_MS = 1500
  * re-keyed when a history read swaps its live id for the saved one; each of
  * those mounts a new line. A clock kept by the line restarted at every such
  * mount and, with the server's time ahead of the browser's, read "1 s" for the
- * whole run. Kept here, the count survives them; it restarts only for a new
- * run (`scope` changes, or the chat was idle for longer than a blip).
+ * whole run. Kept here, the count survives them. It restarts for a new run:
+ * another `runId` than the one counted, or working again after the chat was
+ * idle for longer than a blip.
  */
-export function useWorkingSince(scope: string, active: boolean): number | undefined {
-  const clock = useRef<{ scope: string; since: number; idleSince: number | null } | null>(null)
+export function useWorkingSince(scope: string, active: boolean, runId?: string, idleKnown = true): WorkingClock | undefined {
+  const clock = useRef<{ scope: string; since: number; idleSince: number | null; runId?: string; seenStart: boolean } | null>(null)
+  // Whether this page has seen this chat idle (its history read): a run that starts after is one it saw start.
+  const sawIdle = useRef<string | null>(null)
   const now = Date.now()
   const known = clock.current
   if (!active) {
+    if (idleKnown) sawIdle.current = scope
     if (known && known.idleSince === null) known.idleSince = now
     return undefined
   }
-  if (!known || known.scope !== scope || (known.idleSince !== null && now - known.idleSince > WORKING_GAP_MS)) {
-    clock.current = { scope, since: now, idleSince: null }
+  const newRun = !known || known.scope !== scope
+    || (known.idleSince !== null && now - known.idleSince > WORKING_GAP_MS)
+    || (runId !== undefined && known.runId !== undefined && runId !== known.runId)
+  if (newRun) {
+    clock.current = { scope, since: now, idleSince: null, runId, seenStart: sawIdle.current === scope }
   } else {
     known.idleSince = null
+    if (runId !== undefined) known.runId = runId
   }
-  return clock.current!.since
+  return { since: clock.current!.since, seenStart: clock.current!.seenStart }
 }
 
 export interface V5WorkingProps {
@@ -70,8 +90,8 @@ export interface V5WorkingProps {
   tokens?: number
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
-  /** When the thread saw this run start (useWorkingSince); survives the line remounting. */
-  seenAt?: number
+  /** The thread's clock for this run (useWorkingSince); survives the line remounting. */
+  clock?: WorkingClock
 }
 
 /**
@@ -81,8 +101,8 @@ export interface V5WorkingProps {
  * The line is not a live region: it ticks every second and would be read out
  * every second. The thread's announcer says "working" and "finished" once.
  */
-export function V5Working({ label, startedAt, tokens, stopping = false, seenAt }: V5WorkingProps) {
-  const now = useNow(!stopping && !!startedAt)
+export function V5Working({ label, startedAt, tokens, stopping = false, clock }: V5WorkingProps) {
+  const now = useNow(!stopping && (!!startedAt || !!clock))
   const firstSeen = useFirstSeen()
   const reduced = useReducedMotionConfig() ?? false
   if (stopping) {
@@ -93,7 +113,10 @@ export function V5Working({ label, startedAt, tokens, stopping = false, seenAt }
       </div>
     )
   }
-  const meta = startedAt ? liveMeta(Math.max(0, now - Math.min(startedAt.getTime(), seenAt ?? firstSeen)), tokens) : ""
+  // A run this page saw start counts from then; otherwise (a reload into a
+  // running turn) from the earlier of the server's start and this page's first sight.
+  const from = clock?.seenStart ? clock.since : startedAt ? Math.min(startedAt.getTime(), clock?.since ?? firstSeen) : clock?.since
+  const meta = from !== undefined ? liveMeta(Math.max(0, now - from), tokens) : ""
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 text-label text-muted-foreground" data-testid="v5-working">
       <V5Sail running />

@@ -150,7 +150,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
 
   const lastTurn = turns[turns.length - 1]
   // One clock per run for every working line (pending mark, then the reply's turn).
-  const workingSince = useWorkingSince(sessionId, isStreaming || !!lastTurn?.isStreaming)
+  const workingSince = useWorkingSince(sessionId, isStreaming || !!lastTurn?.isStreaming, lastTurn?.isStreaming ? lastTurn.runId : undefined, !historyLoading)
   // The working row before the reply has its own turn counts from the person's message.
   const pendingSince = turns.findLast((turn) => turn.role === "user")?.timestamp
   const stopped = !!lastTurn && lastTurn.role === "assistant" && (isStoppedTurn(lastTurn) || runView.kind === "stopped")
@@ -253,7 +253,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       rowClassName={`${V5_COLUMN} pb-6`}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={pendingSince} stopping={stopping} seenAt={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread

@@ -5,7 +5,7 @@ import type { ChatTurn } from "@/hooks/use-chat"
 import { MessageAnchorRelease } from "../../message-anchor-release"
 import { PinToTopSpacer } from "../../pin-to-top-spacer"
 import { V5StickJump } from "./v5-jump-to-latest"
-import { V5Working } from "./v5-working"
+import { V5Working, type WorkingClock } from "./v5-working"
 import { useThreadWindow, V5EarlierTurns } from "./v5-thread-window"
 import { V5ThreadSkeleton } from "./v5-thread-skeleton"
 
@@ -41,7 +41,7 @@ export interface V5ThreadProps {
   pinTurnId: string | null
   historyLoading?: boolean
   /** When the thread saw the current run start (the working line's clock). */
-  workingSince?: number
+  workingSince?: WorkingClock
 }
 
 /**
@@ -65,7 +65,7 @@ export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, 
           const idx = start + offset
           return <div key={turnKeys[idx] ?? turn.id} className="min-w-0">{renderTurn(turn, idx)}</div>
         })}
-        {needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={turns.findLast((turn) => turn.role === "user")?.timestamp} stopping={stopping} seenAt={workingSince} />}
+        {needsPendingMark(turns, isStreaming) && <V5Working label="Working on it…" startedAt={turns.findLast((turn) => turn.role === "user")?.timestamp} stopping={stopping} clock={workingSince} />}
         {footer}
         <PinToTopSpacer pinNonce={pinNonce} pinTurnId={pinTurnId} sessionId={sessionId} />
       </ConversationContent>
