@@ -23,6 +23,12 @@ describe("conversation presentation", () => {
     expect(container.querySelector("script")).toBeNull()
     expect(container.querySelector("[onerror]")).toBeNull()
   })
+  it("never shows an agent's raw HANDOFF protocol block, even on rows saved before the server stripped it", async () => {
+    render(<ConversationTranscript history={[{ ...message, author_user_id: "", author_agent_id: "jamie", author_name: "Jamie", content: "Tomorrow looks clear.\n\n---HANDOFF---\nsummary: checked\nconfidence: medium\nartifacts: none\noutcome: NO_CHANGE\n---END HANDOFF---" }]} userId="demi" agentNames={new Map()} />)
+    await waitFor(() => expect(screen.getByText("Tomorrow looks clear.")).toBeInTheDocument())
+    expect(screen.queryByText(/HANDOFF/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/NO_CHANGE/)).not.toBeInTheDocument()
+  })
   it("shows identity once per group and clearly distinguishes system activity from agents", () => {
     render(<ConversationTranscript history={[message, { ...message, id: "two", sequence: 2 }, { ...message, id: "three", source_kind: "activity", author_user_id: "", author_name: "", content: "Routine finished" }, { ...message, id: "four", author_user_id: "", author_agent_id: "ava", author_name: "Ava", author_avatar_seed: "ava-seed", author_avatar_url: "/ava.png" }]} userId="demi" agentNames={new Map()} />)
     expect(screen.getAllByText("Pavel Novak")).toHaveLength(1)
