@@ -1,0 +1,1 @@
+- **Chat v5 says a stopped reply once.** After a Stop, every later visit to the chat also showed "A run in this conversation has an incomplete record." under the thread, next to the reply's own Stopped label. Chat v5 now shows only the reply's state; the classic chat keeps its notice.
