@@ -55,3 +55,20 @@ func (o *Orchestrator) containerGoneAfterExit(ctx context.Context, containerID s
 	}
 	return false
 }
+
+// lostExecStillAlive settles an exec whose stream ended with an inspect that
+// says "not running" but carries no real exit status (a negative code). Podman
+// answers that way once it has lost track of an exec session, for example
+// after the container's network was disconnected and reconnected, while the
+// agent CLI keeps running inside. Taking that answer as an exit released the
+// run's slot and left the process working unobserved next to the next run.
+//
+// The run's own liveness probe decides: alive, or unable to tell, is "still
+// running", which sends the caller down the path that stops the process and
+// confirms it. Only a positive "absent" lets the unknown exit stand.
+func (o *Orchestrator) lostExecStillAlive(ctx context.Context, location RunLocation) bool {
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	alive, err := o.RunIsAliveAt(probeCtx, location)
+	return alive || err != nil
+}

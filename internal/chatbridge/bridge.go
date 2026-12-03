@@ -2161,6 +2161,19 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if msg == "" {
 			msg = runErr.Error()
 		}
+		if errors.Is(runErr, orchestrator.ErrDetachedExecStopped) {
+			// The runtime lost the exec (its stream ended, no exit status) and
+			// the orchestrator stopped the still-running process. The partial
+			// reply was saved above; the reason goes under it, not the raw
+			// "detached exec stopped: exec <id>".
+			code, meta = "runtime_lost", map[string]any{}
+			msg = "The connection to the agent's process was lost, so the run was stopped before it finished. " +
+				"Send a message to try again."
+			if !failurePersisted {
+				failurePersisted = true
+				b.persistInBandFailureTurn(ctx, chatID, info, "", nil, nil, msg, true)
+			}
+		}
 		if meta != nil {
 			meta["code"] = code
 			b.logger.Warn("agent exec failed", "chat_id", chatID, "code", code, "error", runErr)

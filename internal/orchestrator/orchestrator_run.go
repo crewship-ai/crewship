@@ -1239,6 +1239,15 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		privateExecMayLive = false
 	} else if req.HostOutputDir == "" && ctx.Err() == nil {
 		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, result.ExecID, o.loggerForRun(req))
+		if inspErr == nil && !running && exitCode < 0 {
+			// Not an exit status: the runtime lost the exec session. Ask the
+			// process itself before treating the run as over.
+			if o.lostExecStillAlive(ctx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}) {
+				o.loggerForRun(req).Warn("exec reported no exit status while the agent process is still alive; stopping it",
+					"agent_id", req.AgentID, "exec_id", result.ExecID, "exit_code", exitCode)
+				running = true
+			}
+		}
 	}
 
 	// A Stop can arrive while the legacy exec is being inspected after EOF.
