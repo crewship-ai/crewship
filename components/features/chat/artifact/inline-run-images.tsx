@@ -79,7 +79,7 @@ export async function loadRunImages(opts: { agentId: string; workspaceId: string
 }
 
 /** Current authorized output, not a historical immutable file archive. */
-function VisibleRunImages({ agentId, workspaceId, chatId, runId }: { agentId: string; workspaceId: string; chatId: string; runId: string }) {
+function VisibleRunImages({ agentId, workspaceId, chatId, runId, quiet = false }: InlineRunImagesProps) {
   const agent = useChatAgent()
   const { data: session } = useSessionSafe()
   const viewer = session?.user?.id
@@ -113,7 +113,10 @@ function VisibleRunImages({ agentId, workspaceId, chatId, runId }: { agentId: st
   if (query.isError && query.error instanceof RunImagesError && query.error.unreachable && !shown && !hasImages) return null
   // Never retain cached bytes/titles after a failed permission recheck.
   if (query.isError) return <div role="alert" className="text-xs text-muted-foreground">Images unavailable. <button type="button" className="underline coarse:min-h-[44px]" onClick={refresh}>Refresh images</button></div>
-  if (query.isPending) return <p role="status" className="text-xs text-muted-foreground">Checking run images…</p>
+  // Only while the lookup actually runs: a query that is not enabled stays
+  // "pending" forever and must not leave a line under a finished reply.
+  // `quiet` (v5) shows nothing at all until there is an image, so the thread does not jump.
+  if (query.isPending) return query.fetchStatus === "fetching" && !quiet ? <p role="status" className="text-xs text-muted-foreground">Checking run images…</p> : null
   return <div className="min-w-0 space-y-3">{query.data?.map(image => <figure key={`${image.path}:${image.fingerprint}`} className="w-full max-w-lg overflow-hidden rounded-lg border">
     <div className="h-72 max-h-[50vh]"><FilePreview url={`${artifactDownloadUrl(agentId, workspaceId, image.path)}&revision=${image.fingerprint}`} name={image.name} bytes={image.bytes} showHeader={false} onClose={() => {}} /></div>
     <figcaption className="break-words border-t p-2 text-xs text-muted-foreground">{image.name} · Current run output · version {image.fingerprint.slice(0, 12)}</figcaption>
@@ -121,7 +124,7 @@ function VisibleRunImages({ agentId, workspaceId, chatId, runId }: { agentId: st
 }
 
 
-type InlineRunImagesProps = { agentId: string; workspaceId: string; chatId: string; runId: string }
+type InlineRunImagesProps = { agentId: string; workspaceId: string; chatId: string; runId: string; quiet?: boolean }
 
 /** Offscreen history must not retain file bytes or keep authority polls alive. */
 export function InlineRunImages(props: InlineRunImagesProps) {

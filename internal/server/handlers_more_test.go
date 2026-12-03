@@ -149,8 +149,8 @@ func TestHandleContainerGitLog_ParsesCommits(t *testing.T) {
 func TestHandleChatMessages_ReadStore(t *testing.T) {
 	t.Parallel()
 	s := newTestServer()
-	// Trigger error path by passing a chat ID that doesn't exist — store returns
-	// nil messages. The handler swallows errors and returns 200 with empty list.
+	// A chat ID with no transcript file yet: the store returns no messages and
+	// no error, which is a legitimate empty conversation (200, not an error).
 	req := httptest.NewRequest("GET", "/chats/missing/messages", nil)
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)

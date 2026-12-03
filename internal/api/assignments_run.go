@@ -1181,6 +1181,7 @@ func (h *AssignmentHandler) runAssignment(
 	// (joinAssignmentOutput caps and truncates what becomes result_summary,
 	// which the accumulator's plain concatenation would not).
 	var outputParts []string
+	textBlockBreak := false
 	base, bufAcc := orchestrator.NewBufferingHandler(orchestrator.BufferingHandlerOpts{
 		CaptureResultMeta: true,
 	})
@@ -1207,8 +1208,15 @@ func (h *AssignmentHandler) runAssignment(
 			h.hub.EmitSessionEvent(body.ChatID, ws.ChatEvent{Type: typ, Content: event.Content, Metadata: metadata})
 		}
 
+		// Text events are streaming deltas; a tool call between them ends
+		// one assistant text block and the next text starts another. Keep
+		// them apart so "I'll create it now." and "ENG-6" do not run together.
+		if (event.Type == "tool_call" || event.Type == "tool_result") && len(outputParts) > 0 {
+			textBlockBreak = true
+		}
 		if event.Type == "text" && event.Content != "" {
-			outputParts = append(outputParts, event.Content)
+			outputParts = appendAssignmentText(outputParts, event.Content, textBlockBreak)
+			textBlockBreak = false
 		}
 		base(event)
 	}
@@ -1327,6 +1335,23 @@ func (h *AssignmentHandler) runAssignment(
 	releaseLock()
 	h.finishAssignment(ctx, assignmentID, runID, body.ChatID, body.TargetSlug, body.WorkspaceID,
 		joinAssignmentOutput(outputParts), "", acc)
+}
+
+// appendAssignmentText adds one streamed text delta. When a tool call came
+// since the previous text, the delta opens a new assistant text block, which
+// is separated from the last one by a blank line.
+func appendAssignmentText(parts []string, text string, newBlock bool) []string {
+	if newBlock && len(parts) > 0 {
+		last := parts[len(parts)-1]
+		switch {
+		case strings.HasPrefix(text, "\n\n"), strings.HasSuffix(last, "\n\n"):
+		case strings.HasSuffix(last, "\n") || strings.HasPrefix(text, "\n"):
+			parts = append(parts, "\n")
+		default:
+			parts = append(parts, "\n\n")
+		}
+	}
+	return append(parts, text)
 }
 
 // joinAssignmentOutput concatenates the collected agent text into the

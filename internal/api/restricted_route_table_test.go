@@ -95,6 +95,7 @@ var restrictedAllowedPatterns = []string{
 	"POST /api/v1/chats/{chatId}/restricted-cli-run",
 	"POST /api/v1/chats/{chatId}/restricted-memory",
 	"POST /api/v1/chats/{chatId}/restricted-run",
+	"POST /api/v1/chats/{chatId}/restricted-run/stop",
 	"POST /api/v1/pages/{slug}/application/actions/{panelId}/{actionId}",
 	"POST /api/v1/pages/{slug}/draft-key",
 	"POST /api/v1/pages/{slug}/panels/{panelId}/actions/{actionId}",

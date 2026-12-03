@@ -4,6 +4,7 @@ import {
   STYLE_PREFERENCE_KEY,
   STYLE_STORAGE_KEY,
   HARBOR,
+  QUARTZ,
   type StyleDef,
   parseStyleState,
   serializeStyleState,
@@ -22,7 +23,7 @@ import {
 // it; theme and accent stay in "appearance" and always win when rendering.
 
 const NIGHT: StyleDef = { id: "night-test", schemes: ["dark"], accent: "indigo" }
-const REG: StyleDef[] = [HARBOR, NIGHT]
+const REG: StyleDef[] = [HARBOR, QUARTZ, NIGHT]
 
 let store: Map<string, string>
 beforeEach(() => {
@@ -76,19 +77,19 @@ describe("local storage", () => {
 })
 
 describe("renderedStyle (APR-02, APR-08, APR-10, APR-11)", () => {
-  it("Harbor when nothing is stored", () => {
-    expect(renderedStyle(null, "light", REG)).toBe("harbor")
+  it("Quartz (the default) when nothing is stored", () => {
+    expect(renderedStyle(null, "light", REG)).toBe("quartz")
   })
   it("a known style in a scheme it supports", () => {
     expect(renderedStyle({ v: 1, style: "night-test", knobs: {} }, "dark", REG)).toBe("night-test")
   })
-  it("Harbor for an unknown style, without touching the stored value", () => {
+  it("Quartz for an unknown style, without touching the stored value", () => {
     writeStyleState({ v: 1, style: "from-the-future", knobs: {} })
-    expect(renderedStyle(readStyleState(), "dark", REG)).toBe("harbor")
+    expect(renderedStyle(readStyleState(), "dark", REG)).toBe("quartz")
     expect(readStyleState()?.style).toBe("from-the-future")
   })
-  it("Harbor for a dark-only style shown in light (an inconsistent pair), stored value kept", () => {
-    expect(renderedStyle({ v: 1, style: "night-test", knobs: {} }, "light", REG)).toBe("harbor")
+  it("Quartz for a dark-only style shown in light (an inconsistent pair), stored value kept", () => {
+    expect(renderedStyle({ v: 1, style: "night-test", knobs: {} }, "light", REG)).toBe("quartz")
   })
 })
 
@@ -130,10 +131,13 @@ describe("randomStyle (APR-04)", () => {
 })
 
 describe("boot snippet", () => {
-  it("paints data-style from storage before first paint, Harbor for anything unknown", () => {
+  it("paints data-style from storage before first paint, Quartz for anything unknown", () => {
     new Function(`var d=document.documentElement,s=localStorage;${STYLE_BOOT_SNIPPET}`)()
-    expect(document.documentElement.dataset.style).toBe("harbor")
+    expect(document.documentElement.dataset.style).toBe("quartz")
     store.set(STYLE_STORAGE_KEY, JSON.stringify({ v: 1, style: "x\" onload=\"alert(1)", knobs: {} }))
+    new Function(`var d=document.documentElement,s=localStorage;${STYLE_BOOT_SNIPPET}`)()
+    expect(document.documentElement.dataset.style).toBe("quartz")
+    store.set(STYLE_STORAGE_KEY, JSON.stringify({ v: 1, style: "harbor", knobs: {} }))
     new Function(`var d=document.documentElement,s=localStorage;${STYLE_BOOT_SNIPPET}`)()
     expect(document.documentElement.dataset.style).toBe("harbor")
   })

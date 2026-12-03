@@ -144,3 +144,24 @@ func TestEveryRunRefusalKeepsThePersonsMessage(t *testing.T) {
 		})
 	}
 }
+
+// chats/start answers through ws.Hub.SubmitChatMessage. The bridge echoes a
+// kept message before it returns *ws.MessageNotRun; that echo must answer
+// "not run", or a busy agent's message is reported as sent.
+func TestSubmitThroughHub_BusyAgentAnswersNotRun(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.Default()
+	convStore := conversation.NewStore(dir, logger)
+	resolver := &countingResolver{mockResolver: mockResolver{info: exclusivityChatInfo()}}
+	ctr := &failContainer{}
+	b := New(orchestrator.New(ctr, &memState{data: make(map[string]map[string][]byte)}, logger), ctr, convStore, logcollector.NewWriter(dir, logger), resolver, BridgeConfig{}, logger)
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
+	defer b.AgentRunLock().End("agent-1")
+	hub := ws.NewHub(logger, b, ws.NopValidatorForTests, ws.NopSessionsForTests)
+	res, err := hub.SubmitChatMessage(context.Background(), "user-1", "chat-start-busy", "Clear the Loan ID column", ws.ChatMessageOption{})
+	if err != nil || res.MessageID == "" || !res.NotRun {
+		t.Fatalf("submit to a busy agent: res=%+v err=%v, want the saved id answered as not run", res, err)
+	}
+}

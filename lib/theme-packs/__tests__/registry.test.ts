@@ -52,13 +52,13 @@ describe("registry", () => {
     }
   })
 
-  it("Afterglow is dark only: a light-mode user is moved to Dark when picking it, and sees Harbor otherwise", () => {
+  it("Afterglow is dark only: a light-mode user is moved to Dark when picking it, and sees the default style otherwise", () => {
     expect(allowedSchemes("afterglow")).toEqual(["dark"])
     expect(planStyleSelection("afterglow", null, "light").theme).toBe("dark")
     expect(planStyleSelection("afterglow", null, "system").theme).toBe("dark")
     const state = { v: 1 as const, style: "afterglow", knobs: {} }
     expect(renderedStyle(state, "dark")).toBe("afterglow")
-    expect(renderedStyle(state, "light")).toBe("harbor")
+    expect(renderedStyle(state, "light")).toBe("quartz")
   })
 
   it("the boot script knows pack ids", () => {

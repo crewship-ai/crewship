@@ -102,6 +102,7 @@ func TestCostVisibility_EveryCostCarryingEndpoint(t *testing.T) {
 		{"pipeline-run tree", false, "/api/v1/workspaces/" + wsID + "/pipeline-runs/cv-run/tree", map[string]string{"runId": "cv-run"}, pipes.GetRunTree},
 		{"routine run-records", false, "/api/v1/workspaces/" + wsID + "/pipelines/cv-pipe/run-records", map[string]string{"slug": "cv-pipe"}, pipes.ListRunRecords},
 		{"routine runs (journal)", false, "/api/v1/workspaces/" + wsID + "/pipelines/cv-pipe/runs", map[string]string{"slug": "cv-pipe"}, pipes.ListRuns},
+		{"routine cost estimate (K5)", false, "/api/v1/workspaces/" + wsID + "/pipelines/cv-pipe/cost-estimate", map[string]string{"slug": "cv-pipe"}, pipes.RoutineCostEstimate},
 		{"routine budget", false, "/api/v1/workspaces/" + wsID + "/pipelines/cv-pipe/budget", map[string]string{"slug": "cv-pipe"}, pipes.GetBudget},
 		{"routine health", false, "/api/v1/workspaces/" + wsID + "/pipeline-health", nil, pipes.GetHealth},
 		{"routine budget summary", false, "/api/v1/workspaces/" + wsID + "/pipelines/budget-summary", nil, pipes.GetBudgetSummary},

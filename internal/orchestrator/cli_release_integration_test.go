@@ -34,9 +34,9 @@ func TestCurrentCLIReleaseCommands(t *testing.T) {
 		help    []string
 		flags   []string
 	}{
-		{"OPENCODE", []string{"run", "--help"}, []string{"--format", "--model", "--standalone"}},
+		{"OPENCODE", []string{"run", "--help"}, []string{"--format", "--model", "--standalone", "--thinking", "--file"}},
 		{"CLAUDE_CODE", []string{"--help"}, []string{"--print", "--output-format", "--include-partial-messages", "--setting-sources", "--strict-mcp-config", "--tools", "--no-session-persistence"}},
-		{"CODEX_CLI", []string{"exec", "--help"}, []string{"--json", "--sandbox", "--skip-git-repo-check"}},
+		{"CODEX_CLI", []string{"exec", "--help"}, []string{"--json", "--sandbox", "--skip-git-repo-check", "--image"}},
 		{"GEMINI_CLI", []string{"--help"}, []string{"--prompt", "--output-format", "--model"}},
 	} {
 		t.Run(tc.adapter, func(t *testing.T) {

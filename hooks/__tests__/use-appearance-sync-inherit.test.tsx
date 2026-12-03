@@ -130,7 +130,7 @@ describe("workspace default look", () => {
     await waitFor(() => expect(result.current.accent).toBe("violet"))
 
     rerender({ d: {} })
-    await waitFor(() => expect(result.current.accent).toBe("blue"))
+    await waitFor(() => expect(result.current.accent).toBe("azurite"))
     expect(result.current.theme).toBe("system")
     expect(result.current.style).toBeNull()
     expect(store.has(STYLE_STORAGE_KEY)).toBe(false)
@@ -164,7 +164,7 @@ describe("workspace default look", () => {
     act(() => result.current.setAccent("teal"))
     await waitFor(() => expect(result.current.explicit.has("accent")).toBe(true))
     act(() => result.current.resetToWorkspaceDefault())
-    await waitFor(() => expect(result.current.accent).toBe("blue"))
+    await waitFor(() => expect(result.current.accent).toBe("azurite"))
   })
 
   it("server values are the user's own: they are kept over the default", async () => {

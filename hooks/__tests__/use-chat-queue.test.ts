@@ -1,0 +1,83 @@
+import { describe, expect, it, vi } from "vitest"
+
+vi.mock("@/lib/toast", () => ({ toast: { warning: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
+
+import { act, renderHook } from "@testing-library/react"
+import { useChatQueue } from "@/hooks/use-chat"
+import { toast } from "@/lib/toast"
+
+function setup(sessionId = "c1") {
+  const sent: Array<{ type: string; channel?: string; payload?: unknown }> = []
+  const sendRef = { current: (msg: { type: string; channel?: string; payload?: unknown }) => { sent.push(msg) } }
+  const hook = renderHook(({ id }) => useChatQueue(id, sendRef), { initialProps: { id: sessionId } })
+  return { hook, sent }
+}
+
+const queueUpdated = (chatId: string, items: unknown[], paused = false) => ({
+  type: "queue_updated",
+  channel: `session:${chatId}`,
+  payload: { chat_id: chatId, items, paused, credential_waits: [] },
+})
+
+const item = (id: string, state = "queued", user = "u1") => ({ id, chat_id: "c1", user_id: user, content: id, attachments: [], position: 1, state, created_at: "2026-12-02T10:00:00Z" })
+
+describe("useChatQueue", () => {
+  it("sends queue verbs for the current session", () => {
+    const { hook, sent } = setup()
+    act(() => {
+      expect(hook.result.current.surface.enqueue("next question")).toBe(true)
+      hook.result.current.surface.remove("cq_1")
+      hook.result.current.surface.sendNow("cq_2")
+      hook.result.current.surface.refresh()
+    })
+    expect(sent.map(f => f.type)).toEqual(["send_message", "queue_remove", "queue_send_now", "queue_list"])
+    expect(JSON.parse(sent[0].payload as string)).toMatchObject({ session_id: "c1", content: "next question", queue_if_busy: true })
+    expect(hook.result.current.surface.enqueue("   ")).toBe(false)
+  })
+
+  it("reports every verb as not sent while the socket is not open", () => {
+    const sendRef = { current: (_msg: unknown) => false }
+    const hook = renderHook(() => useChatQueue("c1", sendRef))
+    expect(hook.result.current.surface.enqueue("next question")).toBe(false)
+    expect(hook.result.current.surface.remove("cq_1")).toBe(false)
+    expect(hook.result.current.surface.sendNow("cq_1")).toBe(false)
+    expect(hook.result.current.surface.refresh()).toBe(false)
+    sendRef.current = () => true
+    expect(hook.result.current.surface.enqueue("next question")).toBe(true)
+  })
+
+  it("keeps the queue the server announces for this session only", () => {
+    const { hook } = setup()
+    act(() => {
+      expect(hook.result.current.handleFrame(queueUpdated("c1", [item("cq_1", "paused", "u2")], true), "c1")).toBe(true)
+    })
+    expect(hook.result.current.surface.state.paused).toBe(true)
+    expect(hook.result.current.surface.state.items[0]).toMatchObject({ id: "cq_1", userId: "u2", state: "paused" })
+    act(() => { hook.result.current.handleFrame(queueUpdated("c2", [item("other")]), "c2") })
+    expect(hook.result.current.surface.state.items).toHaveLength(1)
+  })
+
+  it("resets on session change", () => {
+    const { hook } = setup()
+    act(() => { hook.result.current.handleFrame(queueUpdated("c1", [item("cq_1")]), "c1") })
+    hook.rerender({ id: "c2" })
+    expect(hook.result.current.surface.state).toMatchObject({ chatId: "c2", items: [] })
+  })
+
+  it("asks for the queue when the ack arrives before the broadcast", () => {
+    const { hook, sent } = setup()
+    act(() => { hook.result.current.handleFrame({ type: "message_queued", payload: { session_id: "c1", item_id: "cq_9", position: 1 } }, "c1") })
+    expect(sent.map(f => f.type)).toEqual(["queue_list"])
+    act(() => { hook.result.current.handleFrame(queueUpdated("c1", [item("cq_9")]), "c1") })
+    act(() => { hook.result.current.handleFrame({ type: "message_queued", payload: { session_id: "c1", item_id: "cq_9", position: 1 } }, "c1") })
+    expect(sent).toHaveLength(1)
+  })
+
+  it("warns and refreshes on a failed action, and ignores unrelated frames", () => {
+    const { hook, sent } = setup()
+    act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { session_id: "c1", item_id: "cq_1", action: "queue_remove", ok: false, error: "not_author" } }, "c1") })
+    expect(toast.warning).toHaveBeenCalledWith("Only the author can change a queued message.")
+    expect(sent.map(f => f.type)).toEqual(["queue_list"])
+    expect(hook.result.current.handleFrame({ type: "chat_event" }, "c1")).toBe(false)
+  })
+})

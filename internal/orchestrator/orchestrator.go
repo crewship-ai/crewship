@@ -60,6 +60,12 @@ type AgentRunRequest struct {
 	// fresh bounded context; this does not authorize or report cancellation.
 	ObservedTerminalAfterStop func()
 
+	// OnContextReport receives what the composed context contains (history,
+	// summarised older messages, token estimates) once the prompt is
+	// assembled and before the CLI starts. Chat runs forward it to the
+	// person (chat v5, B5). Nil means nobody listens.
+	OnContextReport func(ContextReport)
+
 	// RuntimeUse pins the concrete container acquired by the caller. RunAgent
 	// retains its own handle, so callers may release theirs after RunAgent
 	// returns even when a detached process still needs the container.
@@ -133,9 +139,23 @@ type AgentRunRequest struct {
 	LLMProvider  string
 	SystemPrompt string
 	UserMessage  string
-	ToolProfile  string // MINIMAL, CODING, FULL
-	Credentials  []Credential
-	TimeoutSecs  int
+	// Attachments are the files the person attached to THIS turn, verified
+	// against the chat's stored attachment rows by the caller. Their paths
+	// are already named in UserMessage (lib/attachment-message.ts); adapters
+	// whose CLI takes files natively also pass them as arguments (B8): Codex
+	// `--image` for images, OpenCode `--file` within its size limit, Claude
+	// Code image and PDF content blocks over stdin (claude_attachments.go).
+	// Whatever a CLI cannot take natively it reads through its own tools.
+	Attachments []RunAttachment
+	// claudeBlocks are the attachments read for Claude Code's stdin message
+	// (loadClaudeAttachmentBlocks); host-only, never from JSON.
+	claudeBlocks []claudeContentBlock
+	// StreamReasoning asks runtimes that stream reasoning only behind a flag
+	// (OpenCode --thinking) to do so. Off keeps the pre-v5 command line.
+	StreamReasoning bool
+	ToolProfile     string // MINIMAL, CODING, FULL
+	Credentials     []Credential
+	TimeoutSecs     int
 	// MaxTurns caps the adapter-side agent loop (via an adapter-specific
 	// turn-cap flag) as defense-in-depth against a runaway that burns budget
 	// re-sending context every turn. 0 means "use DefaultMaxTurns". Routine /
@@ -567,6 +587,11 @@ type ContainerBusyProbe func(ctx context.Context, crewID, containerID string) bo
 type StatsRegisterFunc func(containerID, crewID, workspaceID string)
 
 type Orchestrator struct {
+	// stopEscalations holds adapter-specific stop state per run (see
+	// stop_signal.go); stopNow overrides its clock in tests.
+	stopEscalations sync.Map
+	stopNow         func() time.Time
+
 	agentInboxEnabled        func(string) bool
 	gridCraftEnabled         bool // startup-only, experimental offline workbook tools
 	craftSheetEnabled        bool // startup-only, native Sheet tools for chat runs

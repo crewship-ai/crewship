@@ -39,6 +39,7 @@ export function Combobox({
   modal = false,
   disabled = false,
   id,
+  ariaDescribedBy,
   className,
   contentClassName,
 }: {
@@ -54,6 +55,8 @@ export function Combobox({
   modal?: boolean
   disabled?: boolean
   id?: string
+  /** The id of a note that explains the field (for example why it is disabled). */
+  ariaDescribedBy?: string
   className?: string
   contentClassName?: string
 }) {
@@ -67,6 +70,7 @@ export function Combobox({
           type="button"
           role="combobox"
           aria-label={ariaLabel}
+          aria-describedby={ariaDescribedBy}
           aria-expanded={open}
           aria-haspopup="listbox"
           disabled={disabled}

@@ -137,6 +137,9 @@ func parseCodexStreamJSON(line []byte, handler EventHandler) {
 		if len(msg.Usage) > 0 {
 			_ = json.Unmarshal(msg.Usage, &usage)
 		}
+		if tokens := usageInt(usage["input_tokens"]); tokens > 0 {
+			handler(contextUsageEvent(tokens, ContextUsageScopeTurn))
+		}
 		handler(AgentEvent{
 			Type: "result",
 			Metadata: map[string]interface{}{
@@ -178,6 +181,10 @@ func parseCodexStreamJSON(line []byte, handler EventHandler) {
 			// progress visible and require a later turn.completed.
 			handler(AgentEvent{Type: "system", Content: detail,
 				Metadata: map[string]interface{}{"subtype": codexReconnectSubtype}, Timestamp: time.Now()})
+			if retry, ok := codexModelRetry(msg.Message); ok {
+				// B3: Codex says only "n/m"; no delay and usually no status.
+				handler(retry.Event(time.Now()))
+			}
 			return
 		}
 		handler(AgentEvent{

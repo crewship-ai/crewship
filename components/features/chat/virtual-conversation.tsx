@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso"
 import { ArrowDownIcon, Bot } from "lucide-react"
 
@@ -8,31 +8,37 @@ import { Button } from "@/components/ui/button"
 import { ConversationEmptyState } from "@/components/ai-elements/conversation"
 import type { ChatTurn } from "@/hooks/use-chat"
 import { TurnRenderer } from "./turn-renderer"
+import { chatV5 } from "@/lib/feature-flags"
+import { onRevealThreadTurn } from "./v5/thread/v5-thread-window"
 
-/** Opt-in flag for the virtualized chat list. The classic path renders every
+/** The virtualized chat list switch. The classic path renders every
  *  turn inside StickToBottom + AnimatePresence, which keeps hundreds of
  *  animated nodes mounted on long conversations; the virtual path mounts
- *  only the viewport. Off by default until the streaming/scroll UX has
- *  soaked — enable with `localStorage.setItem("crewship.virtualChat", "1")`.
+ *  only the viewport.
  *
- *  Known tradeoffs vs the classic path (why this is flagged):
+ *  - Chat v5 (PRD V12): on by default. `localStorage["crewship.virtualChat"]
+ *    = "0"` turns it off in one browser. The v5 surface keeps its own thread
+ *    for the empty page and the first history read, and search reaches
+ *    off-screen turns through `revealThreadTurn` (scrollToIndex here).
+ *  - Classic chat: off by default; `"1"` turns it on.
+ *
+ *  Known tradeoffs vs the classic path:
  *  - no pin-to-top spacer (the just-sent question doesn't anchor to the
  *    viewport top while the reply streams; follow-bottom is used instead),
  *  - no popLayout exit animations for removed turns,
- *  - conversation-search jump (data-turn-id querySelector + scrollIntoView)
- *    can't reach unmounted off-window turns — needs virtuoso scrollToIndex
- *    threading before the flag defaults on,
- *  - scroll restore after a session switch relies on followOutput; a
- *    history *replace* may land mid-list (wire scrollToIndex on
- *    historyLoading→false before defaulting on).
+ *  - classic path: a history *replace* after mount may land mid-list (v5
+ *    mounts the list only once turns are loaded).
  */
-export function virtualChatEnabled(): boolean {
+export function virtualChatEnabled(defaultOn = false): boolean {
   if (typeof window === "undefined") return false
   try {
-    return window.localStorage.getItem("crewship.virtualChat") === "1"
+    const value = window.localStorage.getItem("crewship.virtualChat")
+    if (value === "1") return true
+    if (value === "0") return false
   } catch {
-    return false
+    // Storage blocked: the default stands.
   }
+  return defaultOn || chatV5()
 }
 
 interface VirtualConversationProps {
@@ -57,6 +63,27 @@ interface VirtualConversationProps {
   resolveAskProvenance?: (content: string) => string | null
   /** Rendered under the last turn (streaming indicator). */
   footer?: React.ReactNode
+  /** Draws a row instead of TurnRenderer (the v5 thread). */
+  renderTurn?: (turn: ChatTurn, index: number) => React.ReactNode
+  /** Draws the scroll-to-latest control instead of the default round button. */
+  renderJump?: (state: { atBottom: boolean; jump: () => void }) => React.ReactNode
+  /**
+   * Incremented on every locally sent message: the list scrolls the sent
+   * message (`pinTurnId`) to the top of the viewport once it is in the list.
+   */
+  pinNonce?: number
+  pinTurnId?: string | null
+  /**
+   * Keep the list mounted when it has no turns (v5: an empty list here is a
+   * history read in flight, never a new chat), so its scroll state survives.
+   */
+  keepListWhenEmpty?: boolean
+  /** The list's test id (the v5 thread keeps "v5-thread" in both list modes). */
+  testId?: string
+  /** Rendered above the first turn (scrolls with the list). */
+  header?: React.ReactNode
+  /** Classes for each row's centred column. */
+  rowClassName?: string
 }
 
 /**
@@ -71,11 +98,12 @@ interface VirtualConversationProps {
 // per token batch while streaming (StreamingIndicator's fade-in replayed —
 // visible flicker). The footer node travels through Virtuoso's `context`
 // prop instead; the type stays referentially stable.
-type VirtuosoCtx = { footer: React.ReactNode }
+type VirtuosoCtx = { footer: React.ReactNode; header?: React.ReactNode }
 const VirtuosoFooter = ({ context }: { context?: VirtuosoCtx }) => (
   <div className="mx-auto w-full max-w-3xl px-4">{context?.footer}</div>
 )
-const VIRTUOSO_COMPONENTS = { Footer: VirtuosoFooter }
+const VirtuosoHeader = ({ context }: { context?: VirtuosoCtx }) => <>{context?.header}</>
+const VIRTUOSO_COMPONENTS = { Footer: VirtuosoFooter, Header: VirtuosoHeader }
 
 export function VirtualConversation({
   canChat = true,
@@ -96,9 +124,66 @@ export function VirtualConversation({
   resolveAuthorName,
   resolveAskProvenance,
   footer,
+  renderTurn,
+  renderJump,
+  header,
+  testId,
+  pinNonce,
+  pinTurnId,
+  keepListWhenEmpty = false,
+  rowClassName = "mx-auto w-full max-w-3xl px-4 pb-8",
 }: VirtualConversationProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const [atBottom, setAtBottom] = useState(true)
+  // Following the bottom: on while the reader is at the bottom or jumped there,
+  // off once they scroll up or the sent message is pinned to the top. While on,
+  // growth Virtuoso does not follow by itself (a row measured after the jump,
+  // the footer under the last turn) still keeps the thread at its end.
+  const following = useRef(true)
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  const scrollerElement = useRef<HTMLElement | null>(null)
+  scrollerElement.current = scroller
+  const followBottom = useCallback(() => {
+    const el = scrollerElement.current
+    if (following.current && el && el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTop = el.scrollHeight
+  }, [])
+  useEffect(() => {
+    if (!scroller) return
+    const stop = () => { following.current = false }
+    const onWheel = (event: WheelEvent) => { if (event.deltaY < 0) stop() }
+    const onKey = (event: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(event.key)) stop() }
+    scroller.addEventListener("wheel", onWheel, { passive: true })
+    scroller.addEventListener("touchmove", stop, { passive: true })
+    scroller.addEventListener("keydown", onKey)
+    // Virtuoso's viewport box is height: 100% of the scroller and never
+    // grows; the scroll height comes from its children (the item list with
+    // its padding for unmounted rows, the header, the footer). Watch those.
+    let observer: ResizeObserver | undefined
+    let children: MutationObserver | undefined
+    const viewport = scroller.firstElementChild
+    if (viewport && typeof ResizeObserver !== "undefined") {
+      const resize = new ResizeObserver(() => followBottom())
+      observer = resize
+      const watch = () => { for (const child of Array.from(viewport.children)) resize.observe(child) }
+      watch()
+      if (typeof MutationObserver !== "undefined") {
+        children = new MutationObserver(watch)
+        children.observe(viewport, { childList: true })
+      }
+    }
+    return () => {
+      scroller.removeEventListener("wheel", onWheel)
+      scroller.removeEventListener("touchmove", stop)
+      scroller.removeEventListener("keydown", onKey)
+      observer?.disconnect()
+      children?.disconnect()
+    }
+  }, [scroller, followBottom])
+  const onAtBottom = useCallback((bottom: boolean) => {
+    if (bottom) following.current = true
+    setAtBottom(bottom)
+  }, [])
+  const scrollerRef = useCallback((el: HTMLElement | Window | null) => setScroller(el instanceof HTMLElement ? el : null), [])
 
   // Key rows by turn id so session swaps and history reloads never recycle
   // a row's measured height for a different turn.
@@ -106,7 +191,45 @@ export function VirtualConversation({
     return (index: number) => turns[index]?.id ?? index
   }, [turns])
 
-  if (turns.length === 0 && !historyLoading) {
+  // Search asks the thread for a turn it does not draw (V12): scroll it into the viewport.
+  const turnsRef = useRef(turns)
+  turnsRef.current = turns
+  useEffect(() => onRevealThreadTurn((turnId) => {
+    const index = turnsRef.current.findIndex((turn) => turn.id === turnId)
+    if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" })
+  }), [])
+
+  // The way back to the latest: the last turn's end, then the very bottom
+  // (the footer under it), once the rows it skipped past are measured. At the
+  // bottom, followOutput keeps following the reply.
+  const jumpToEnd = () => {
+    const list = virtuosoRef.current
+    if (!list) return
+    following.current = true
+    list.scrollToIndex({ index: turnsRef.current.length - 1, align: "end" })
+    requestAnimationFrame(() => requestAnimationFrame(() => list.scrollTo({ top: Number.MAX_SAFE_INTEGER })))
+  }
+
+  // At send: once the just-sent message is in the list, bring it to the top
+  // of the viewport (the classic thread's pin-to-top). Only a nonce that
+  // changed after mount arms it, so a remount never replays an old send.
+  const pinArmed = useRef<number | undefined>(undefined)
+  const pinSeen = useRef(pinNonce)
+  useEffect(() => {
+    if (pinNonce === undefined || pinNonce === pinSeen.current) return
+    pinSeen.current = pinNonce
+    pinArmed.current = pinNonce
+  }, [pinNonce])
+  useEffect(() => {
+    if (pinArmed.current === undefined || !pinTurnId) return
+    const index = turns.findIndex((turn) => turn.id === pinTurnId)
+    if (index < 0) return
+    pinArmed.current = undefined
+    following.current = false
+    virtuosoRef.current?.scrollToIndex({ index, align: "start", behavior: "smooth" })
+  }, [pinNonce, pinTurnId, turns])
+
+  if (turns.length === 0 && !historyLoading && !keepListWhenEmpty) {
     return (
       <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" role="log">
         <ConversationEmptyState
@@ -121,7 +244,7 @@ export function VirtualConversation({
   }
 
   return (
-    <div className="relative flex-1 min-h-0" role="log">
+    <div className="relative flex-1 min-h-0" role="log" data-testid={testId}>
       <Virtuoso
         key={sessionId}
         ref={virtuosoRef}
@@ -130,15 +253,17 @@ export function VirtualConversation({
         // Keep following new output only when already at the bottom; smooth
         // while streaming so token growth doesn't judder.
         followOutput={(isAtBottom) => (isAtBottom ? (isStreaming ? "smooth" : "auto") : false)}
-        atBottomStateChange={setAtBottom}
+        atBottomStateChange={onAtBottom}
+        scrollerRef={scrollerRef}
+        totalListHeightChanged={followBottom}
         initialTopMostItemIndex={Math.max(0, turns.length - 1)}
         increaseViewportBy={{ top: 600, bottom: 600 }}
         className="h-full"
-        context={{ footer }}
+        context={{ footer, header }}
         components={VIRTUOSO_COMPONENTS}
         itemContent={(idx, turn) => (
-          <div className="mx-auto w-full max-w-3xl px-4 pb-8">
-            <TurnRenderer
+          <div className={rowClassName}>
+            {renderTurn ? renderTurn(turn, idx) : <TurnRenderer
               turn={turn}
               workspaceId={workspaceId}
               entityCards={renderEntityCards?.(turn)}
@@ -154,14 +279,14 @@ export function VirtualConversation({
               chatId={sessionId}
               resolveAuthorName={resolveAuthorName}
               resolveAskProvenance={resolveAskProvenance}
-            />
+            />}
           </div>
         )}
       />
-      {!atBottom && (
+      {renderJump ? renderJump({ atBottom, jump: jumpToEnd }) : !atBottom && (
         <Button
           className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full"
-          onClick={() => virtuosoRef.current?.scrollToIndex({ index: turns.length - 1, align: "end", behavior: "smooth" })}
+          onClick={jumpToEnd}
           size="icon"
           type="button"
           variant="outline"

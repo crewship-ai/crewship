@@ -9,6 +9,10 @@ export default defineConfig({
     globals: true,
     setupFiles: ['vitest.setup.ts'],
     exclude: ['node_modules', 'e2e', '.claude/worktrees'],
+    // Node 25+ ships its own global localStorage/sessionStorage, which
+    // shadows happy-dom's and cannot be spied on, so storage-failure tests
+    // silently stop failing storage. Keep the DOM's Storage on every Node.
+    execArgv: ['--no-experimental-webstorage'],
     testTimeout: 30000,
     hookTimeout: 30000,
     server: {

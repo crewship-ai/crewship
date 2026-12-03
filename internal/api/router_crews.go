@@ -506,6 +506,10 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	persona := NewPersonaHandler(r.db, r.logger, r.outputBasePath, r.PolicyResolver())
 	persona.workspaceMemoryRoot = r.memoryInventoryRoot
 	r.mux.Handle("GET /api/v1/agents/{agentId}/memory", authed(wsCtx(http.HandlerFunc(persona.AgentMemoryInventory))))
+	// Chat v5 V3: the agent card in one read (runtime version, tools, memory
+	// summary, skills); member-readable like each of its parts.
+	agentCard := NewAgentCardHandler(r.db, r.logger, persona, integrations)
+	r.mux.Handle("GET /api/v1/agents/{agentId}/card", authed(wsCtx(http.HandlerFunc(agentCard.Card))))
 	r.mux.Handle("GET /api/v1/crews/{crewId}/memory", authed(wsCtx(http.HandlerFunc(persona.CrewMemoryInventory))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/persona", authed(wsCtx(http.HandlerFunc(persona.GetAgentPersona))))
 	r.authedMut("PUT", "/api/v1/agents/{agentId}/persona", roleCreate, persona.PutAgentPersona)

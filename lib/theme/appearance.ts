@@ -27,7 +27,7 @@
  * by a stale copy.
  */
 
-import { ACCENT_STORAGE_KEY, DEFAULT_ACCENT, applyAccent, isAccentChoice, type AccentChoice } from "@/lib/theme/accents"
+import { ACCENT_STORAGE_KEY, applyAccent, isAccentChoice, storedDefaultAccent, type AccentChoice } from "@/lib/theme/accents"
 import { STYLE_BOOT_SNIPPET, STYLE_STORAGE_KEY } from "@/lib/theme/appearance-style"
 
 
@@ -303,7 +303,7 @@ export function readSyncEnabled(): boolean {
 }
 /** readStoredAccent, plus this page's memory when storage throws. */
 export function readAccent(): AccentChoice {
-  return read(ACCENT_STORAGE_KEY, isAccentChoice, DEFAULT_ACCENT)
+  return read(ACCENT_STORAGE_KEY, isAccentChoice, storedDefaultAccent())
 }
 export function readTextSize(): TextSize {
   return read(TEXT_SIZE_STORAGE_KEY, isTextSize, DEFAULT_TEXT_SIZE)

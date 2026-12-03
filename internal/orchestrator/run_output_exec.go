@@ -30,7 +30,7 @@ func buildDurableExecCommand(req AgentRunRequest, args, env []string, workDir st
 		spec.Deadline = time.Now().Add(time.Duration(req.TimeoutSecs) * time.Second)
 	}
 	if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
-		spec.Command.Stdin = []byte(req.UserMessage)
+		spec.Command.Stdin = promptStdin(req)
 	} else if tooLarge, _ := firstOversizedArg(args); tooLarge {
 		return provider.ExecConfig{}, fmt.Errorf("agent argument exceeds execve limit")
 	}
