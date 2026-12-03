@@ -46,4 +46,12 @@ describe("V16 tables in agent replies", () => {
     await waitFor(() => expect(write).toHaveBeenCalledTimes(2))
     expect(await lastPlain()).toMatch(/^\| Region \| Loans \| Overdue \|/)
   })
+
+  it("gives a code block its own copy button that copies the code", async () => {
+    render(<V5Prose content={"```ts\nconst total = 24\n```\n"} streaming={false} />)
+    const writeText = navigator.clipboard.writeText as ReturnType<typeof vi.fn>
+    fireEvent.click(await screen.findByTitle("Copy Code"))
+    await waitFor(() => expect(writeText).toHaveBeenCalled())
+    expect(String(writeText.mock.calls[0][0]).trim()).toBe("const total = 24")
+  })
 })
