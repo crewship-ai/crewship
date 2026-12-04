@@ -26,7 +26,7 @@ func TestPodmanFeatureLayerLifecycle_Real(t *testing.T) {
 	socket := os.Getenv("CREWSHIP_PODMAN_TEST_SOCKET")
 	base := os.Getenv("CREWSHIP_PODMAN_TEST_BASE_ID")
 	if socket == "" || base == "" {
-		t.Skip("set CREWSHIP_PODMAN_TEST_SOCKET and CREWSHIP_PODMAN_TEST_BASE_ID")
+		t.Fatal("set CREWSHIP_PODMAN_TEST_SOCKET and CREWSHIP_PODMAN_TEST_BASE_ID for this manual integration test")
 	}
 	if !filepath.IsAbs(socket) || !dockerutil.IsLocalImageID(base) {
 		t.Fatal("require an absolute Unix socket path and an immutable local base ID")

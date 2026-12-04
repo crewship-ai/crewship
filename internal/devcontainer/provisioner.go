@@ -652,16 +652,16 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// then runs mise, postCreate hooks and env baking before the final commit —
 	// so this is a surgical swap of just the feature-install step.
 	effectiveBase := baseImage
-	builder := p.builder
-	if len(resolvedFeatures) > 0 && ImageNamespace(p.instanceID) != "" && p.podmanFeatureBuilder.supportsBuild(ctx, resolvedFeatures) {
-		builder = p.podmanFeatureBuilder
+	var podman *podmanFeatureBuilder
+	if len(resolvedFeatures) > 0 && ImageNamespace(p.instanceID) != "" && p.podmanFeatureBuilder.supportsBuild(ctx, resolvedFeatures, optionsByRef) {
+		podman = p.podmanFeatureBuilder
 	}
-	useImageBuilder := builder != nil && builder.Available() && len(resolvedFeatures) > 0
+	useImageBuilder := len(resolvedFeatures) > 0 && (podman != nil || p.builder != nil && p.builder.Available())
 	if useImageBuilder {
 		// buildFeatureImage emits image_build_start, per-feature feature_install,
 		// image_build_done, and on any failure provision.failed (with the build
 		// log tail) — so we just propagate its error here.
-		featImage, berr := p.buildFeatureImage(ctx, builder, baseImage, resolvedFeatures, optionsByRef, cfg.ContainerEnv, emit, o.onProvision, o.forceRebuild, o.acquireImage)
+		featImage, berr := p.buildFeatureImage(ctx, podman, baseImage, resolvedFeatures, optionsByRef, cfg.ContainerEnv, emit, o.onProvision, o.forceRebuild, o.acquireImage)
 		if berr != nil {
 			return nil, berr
 		}

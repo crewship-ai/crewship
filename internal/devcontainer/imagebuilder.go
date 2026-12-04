@@ -319,9 +319,15 @@ func buildOutputSuffix(tail *boundedLog) string {
 // BuildKit. The returned tag is used as the base for the temp container that
 // then runs mise/postCreate/env. emit reports plan progress (pull + per-feature)
 // so the UI checklist advances identically to the container-commit path.
-func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilder, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, emit func(string), sink ProvisionSink, force bool, acquire ...func(context.Context, ...string) error) (string, error) {
+func (p *Provisioner) buildFeatureImage(ctx context.Context, podman *podmanFeatureBuilder, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, emit func(string), sink ProvisionSink, force bool, acquire ...func(context.Context, ...string) error) (string, error) {
 	emit(pullStepLabel(baseImage))
-	podman, usePodman := builder.(*podmanFeatureBuilder)
+	usePodman := podman != nil
+	acquireImage := func(id string) error {
+		if len(acquire) > 0 && acquire[0] != nil {
+			return acquire[0](ctx, id)
+		}
+		return nil
+	}
 	if usePodman {
 		// The exec installer refreshes the selected base before it creates
 		// its scratch container. Use the same rule and put the resolved
@@ -329,6 +335,9 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilde
 		id, err := p.podmanFeatureBase(ctx, baseImage)
 		if err != nil {
 			emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: err.Error()})
+			return "", err
+		}
+		if err := acquireImage(id); err != nil {
 			return "", err
 		}
 		baseImage = id
@@ -343,7 +352,7 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilde
 	if targetedRebuild {
 		rebuildToken = newAgentCLIRebuildToken()
 	}
-	contextDir, _, featTag, err := stageFeatureBuildContext(p.instanceID, baseImage, features, optionsByRef, rootEnv, rebuildToken, usePodman)
+	contextDir, _, featTag, contextKey, err := stageFeatureBuildContext(p.instanceID, baseImage, features, optionsByRef, rootEnv, rebuildToken, usePodman)
 	if err != nil {
 		emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: err.Error()})
 		return "", err
@@ -364,12 +373,6 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilde
 		defer unlock()
 	}
 	imageRef := featTag
-	acquireImage := func(id string) error {
-		if len(acquire) > 0 && acquire[0] != nil {
-			return acquire[0](ctx, id)
-		}
-		return nil
-	}
 
 	buildStart := time.Now()
 	emitProvision(sink, ProvisionEvent{
@@ -384,7 +387,7 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilde
 	exists := false
 	if !force {
 		if usePodman {
-			pinned, pinErr := podman.pinFeatureTag(ctx, featTag)
+			pinned, pinErr := podman.pinFeatureTag(ctx, featTag, contextKey)
 			if pinErr != nil && !isImageNotFound(pinErr) {
 				return "", pinErr
 			}
@@ -432,12 +435,12 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilde
 		p.logger.Debug("feature image build", "line", line)
 	}
 	if usePodman {
-		imageRef, err = podman.build(ctx, contextDir, featTag, onLog, force)
+		imageRef, err = podman.build(ctx, contextDir, featTag, contextKey, onLog, force)
 		if err == nil {
 			err = acquireImage(imageRef)
 		}
 	} else {
-		err = buildProvisionImage(ctx, builder, contextDir, featTag, onLog, force && !targetedRebuild)
+		err = buildProvisionImage(ctx, p.builder, contextDir, featTag, onLog, force && !targetedRebuild)
 	}
 	if err != nil {
 		emitProvision(sink, ProvisionEvent{
@@ -574,7 +577,8 @@ func stageBuildContext(baseImage string, features []*ResolvedFeature, optionsByR
 // themselves across installations. An empty instanceID stages the legacy,
 // unowned form.
 func stageOwnedBuildContext(instanceID, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string) (contextDir, dockerfile, tag string, err error) {
-	return stageFeatureBuildContext(instanceID, baseImage, features, optionsByRef, rootEnv, "", false)
+	dir, dockerfile, tag, _, err := stageFeatureBuildContext(instanceID, baseImage, features, optionsByRef, rootEnv, "", false)
+	return dir, dockerfile, tag, err
 }
 
 // stageFeatureBuildContext is stageOwnedBuildContext with an optional agent
@@ -582,7 +586,7 @@ func stageOwnedBuildContext(instanceID, baseImage string, features []*ResolvedFe
 // the Dockerfile written into the context: the tag and the acquisition key are
 // derived from the Dockerfile without it, so an explicit rebuild replaces the
 // image under the same tag instead of leaving one more tag behind per click.
-func stageFeatureBuildContext(instanceID, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, agentCLIRebuild string, podmanFeatureLayer bool) (contextDir, dockerfile, tag string, err error) {
+func stageFeatureBuildContext(instanceID, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, agentCLIRebuild string, podmanFeatureLayer bool) (contextDir, dockerfile, tag, buildKey string, err error) {
 	spec := DockerfileBuild{
 		BaseImage:          baseImage,
 		Features:           features,
@@ -593,19 +597,19 @@ func stageFeatureBuildContext(instanceID, baseImage string, features []*Resolved
 	}
 	dockerfile, err = GenerateDockerfile(spec)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	built := dockerfile
 	if agentCLIRebuild != "" {
 		spec.AgentCLIRebuild = agentCLIRebuild
 		if built, err = GenerateDockerfile(spec); err != nil {
-			return "", "", "", err
+			return "", "", "", "", err
 		}
 	}
 
 	contextDir, err = os.MkdirTemp("", "crewship-build-*")
 	if err != nil {
-		return "", "", "", fmt.Errorf("creating build context: %w", err)
+		return "", "", "", "", fmt.Errorf("creating build context: %w", err)
 	}
 	// Best-effort cleanup on any error after this point.
 	cleanup := func() { _ = os.RemoveAll(contextDir) }
@@ -617,7 +621,7 @@ func stageFeatureBuildContext(instanceID, baseImage string, features []*Resolved
 		dst := filepath.Join(contextDir, featureContextDir, f.Metadata.ID)
 		if err = copyTree(f.Dir, dst); err != nil {
 			cleanup()
-			return "", "", "", fmt.Errorf("staging feature %s: %w", f.Metadata.ID, err)
+			return "", "", "", "", fmt.Errorf("staging feature %s: %w", f.Metadata.ID, err)
 		}
 	}
 
@@ -640,7 +644,7 @@ func stageFeatureBuildContext(instanceID, baseImage string, features []*Resolved
 	contentHash, err := hashStagedInputs(dockerfile, staged)
 	if err != nil {
 		cleanup()
-		return "", "", "", fmt.Errorf("hashing build inputs: %w", err)
+		return "", "", "", "", fmt.Errorf("hashing build inputs: %w", err)
 	}
 	// Derive the key from the payload with an empty key, then append the
 	// derived value. The derivation excludes itself; staged bytes and returned
@@ -653,9 +657,9 @@ func stageFeatureBuildContext(instanceID, baseImage string, features []*Resolved
 	dockerfile = built
 	if err = os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
 		cleanup()
-		return "", "", "", fmt.Errorf("writing Dockerfile: %w", err)
+		return "", "", "", "", fmt.Errorf("writing Dockerfile: %w", err)
 	}
-	return contextDir, dockerfile, featureImageTag(instanceID, contentHash), nil
+	return contextDir, dockerfile, featureImageTag(instanceID, contentHash), contentHash, nil
 }
 
 // hashBuildInputs returns a hex content hash over the generated Dockerfile and

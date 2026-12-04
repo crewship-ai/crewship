@@ -45,9 +45,7 @@ func newPodmanFeatureBuilder(runtime CommitClient) *podmanFeatureBuilder {
 	return &podmanFeatureBuilder{client: api}
 }
 
-func (b *podmanFeatureBuilder) Available() bool { return b != nil }
-
-func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*ResolvedFeature) bool {
+func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*ResolvedFeature, options map[string]map[string]any) bool {
 	if b == nil {
 		return false
 	}
@@ -56,8 +54,15 @@ func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*Re
 	seen := make(map[string]bool, len(features))
 	for _, feature := range features {
 		id := feature.Metadata.ID
-		if !featureIDRe.MatchString(id) || seen[id] {
+		// Buildah records RUN instructions in image history. Do not copy
+		// caller-supplied feature options into that history.
+		if !featureIDRe.MatchString(id) || seen[id] || len(options[feature.Ref]) != 0 {
 			return false
+		}
+		for _, assignment := range featureBuildEnv(feature.Metadata, nil) {
+			if strings.ContainsAny(assignment, "\x00\r\n") {
+				return false
+			}
 		}
 		seen[id] = true
 	}
@@ -67,12 +72,7 @@ func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*Re
 	return err == nil && ok
 }
 
-func (b *podmanFeatureBuilder) Build(ctx context.Context, contextDir, tag string, onLog func(string)) error {
-	_, err := b.build(ctx, contextDir, tag, onLog, false)
-	return err
-}
-
-func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag string, onLog func(string), noCache bool) (string, error) {
+func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag, contextKey string, onLog func(string), noCache bool) (string, error) {
 	archive, err := os.CreateTemp("", "crewship-podman-build-*.tar")
 	if err != nil {
 		return "", fmt.Errorf("create Podman build archive: %w", err)
@@ -110,7 +110,7 @@ func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag string, onLog
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	pinned, err := b.pinFeatureTag(ctx, tag)
+	pinned, err := b.pinFeatureTag(ctx, tag, contextKey)
 	if err != nil {
 		return "", err
 	}
@@ -120,13 +120,14 @@ func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag string, onLog
 	return id, nil
 }
 
-func (b *podmanFeatureBuilder) pinFeatureTag(ctx context.Context, tag string) (string, error) {
+func (b *podmanFeatureBuilder) pinFeatureTag(ctx context.Context, tag, contextKey string) (string, error) {
 	image, err := b.client.ImageInspect(ctx, tag)
 	if err != nil {
 		return "", fmt.Errorf("inspect Podman feature tag %s: %w", tag, err)
 	}
 	id := dockerutil.ConfigImageID(image.ID)
-	if id == "" || image.Config == nil || ImageAcquisitionRef(image.Config.Labels) != tag {
+	if id == "" || image.Config == nil || ImageAcquisitionRef(image.Config.Labels) != tag ||
+		image.Config.Labels[ImageAcquisitionKeyLabel] != contextKey {
 		return "", fmt.Errorf("Podman feature tag %s has no verified immutable identity and provenance", tag)
 	}
 	return id, nil

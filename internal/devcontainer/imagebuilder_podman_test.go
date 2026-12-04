@@ -3,6 +3,7 @@ package devcontainer
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -75,7 +76,7 @@ func TestPodmanFeatureBuildUsesReturnedImmutableID(t *testing.T) {
 	}
 	tag := featureImageTag(owner, key)
 	var log []string
-	gotID, err := builder.build(t.Context(), dir, tag, func(line string) { log = append(log, line) }, true)
+	gotID, err := builder.build(t.Context(), dir, tag, key, func(line string) { log = append(log, line) }, true)
 	if err != nil || gotID != id {
 		t.Fatalf("build = %q, %v", gotID, err)
 	}
@@ -89,8 +90,13 @@ func TestPodmanFeatureBuildUsesReturnedImmutableID(t *testing.T) {
 		t.Fatalf("expected a single JSON-encoded Podman extra-host list, got %q", hosts)
 	}
 	api.id = "sha256:" + strings.Repeat("d", 64)
-	if err := builder.Build(t.Context(), dir, tag, nil); err == nil {
+	if _, err := builder.build(t.Context(), dir, tag, key, nil, false); err == nil {
 		t.Fatal("accepted a tag referring to a different build artifact")
+	}
+	api.id = id
+	api.labels = imageBuildLabels(owner, ImageKindFeature, key[:12]+strings.Repeat("c", 52))
+	if _, err := builder.build(t.Context(), dir, tag, key, nil, false); err == nil {
+		t.Fatal("accepted a different staged-input key sharing the tag prefix")
 	}
 	api.host = "tcp://127.0.0.1:8000"
 	if newPodmanFeatureBuilder(api) != nil {
@@ -127,8 +133,38 @@ func TestPodmanFeatureBuildDoesNotAliasFeatureDirectories(t *testing.T) {
 		{Ref: "example.com/a/shared", Metadata: FeatureMetadata{ID: "shared"}},
 		{Ref: "example.com/b/shared", Metadata: FeatureMetadata{ID: "shared"}},
 	}
-	if builder.supportsBuild(t.Context(), features) {
+	if builder.supportsBuild(t.Context(), features, nil) {
 		t.Fatal("duplicate feature IDs would overwrite a staged feature")
+	}
+}
+
+func TestPodmanFeatureBuildLeavesCallerOptionsOutOfImageHistory(t *testing.T) {
+	builder := newPodmanFeatureBuilder(&podmanBuildProbe{host: "unix:///run/podman/podman.sock"})
+	feature := &ResolvedFeature{Ref: "example.com/features/configuration", Metadata: FeatureMetadata{ID: "configuration"}}
+	features := []*ResolvedFeature{feature}
+	if builder.supportsBuild(t.Context(), features, map[string]map[string]any{feature.Ref: {"option": "first line\nsecond line"}}) {
+		t.Fatal("a caller-supplied option must stay on the exec path")
+	}
+	feature.Metadata.Options = map[string]any{"option": map[string]any{"default": "first line\nsecond line"}}
+	if builder.supportsBuild(t.Context(), features, nil) {
+		t.Fatal("a multiline default must stay on the exec path")
+	}
+}
+
+func TestPodmanFeatureBuildLeasesResolvedBaseBeforeBuild(t *testing.T) {
+	base := "sha256:" + strings.Repeat("a", 64)
+	probe := &podmanBuildProbe{host: "unix:///run/podman/podman.sock", id: base}
+	builder := newPodmanFeatureBuilder(probe)
+	p := NewProvisioner(probe, nil, nil, nil)
+	stopped := errors.New("stop before staging")
+	var refs []string
+	_, err := p.buildFeatureImage(t.Context(), builder, base, nil, nil, nil, func(string) {}, nil, true,
+		func(_ context.Context, ids ...string) error {
+			refs = append(refs, ids...)
+			return stopped
+		})
+	if !errors.Is(err, stopped) || len(refs) != 1 || refs[0] != base || len(probe.buildOpts.Tags) != 0 {
+		t.Fatalf("build result error=%v acquired=%v options=%+v", err, refs, probe.buildOpts)
 	}
 }
 
@@ -164,7 +200,7 @@ func TestPodmanFeatureBuildPinsResolvedBaseImage(t *testing.T) {
 	if err != nil || base != first {
 		t.Fatalf("first base = %q, %v", base, err)
 	}
-	dir1, _, tag1, err := stageFeatureBuildContext("", base, nil, nil, nil, "", true)
+	dir1, _, tag1, _, err := stageFeatureBuildContext("", base, nil, nil, nil, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +211,7 @@ func TestPodmanFeatureBuildPinsResolvedBaseImage(t *testing.T) {
 	if err != nil || base != second {
 		t.Fatalf("refreshed base = %q, %v", base, err)
 	}
-	dir2, _, tag2, err := stageFeatureBuildContext("", base, nil, nil, nil, "", true)
+	dir2, _, tag2, _, err := stageFeatureBuildContext("", base, nil, nil, nil, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
