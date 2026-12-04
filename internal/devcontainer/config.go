@@ -48,6 +48,9 @@ type Config struct {
 	ContainerEnv      map[string]string         `json:"containerEnv,omitempty"`
 	RemoteUser        string                    `json:"remoteUser,omitempty"`
 
+	// GitHubMCPServer installs the verified native stdio server in the image.
+	GitHubMCPServer bool `json:"githubMCPServer,omitempty"`
+
 	// Top-level container-privilege controls (#1380). These are the
 	// operator-declared runtime escape hatches the Security-tab UI writes.
 	// Unlike feature-declared requirements (which come from arbitrary OCI
@@ -83,6 +86,7 @@ func ParseBytes(data []byte) (*Config, error) {
 		PostStartCommand  json.RawMessage           `json:"postStartCommand"`
 		ContainerEnv      map[string]string         `json:"containerEnv"`
 		RemoteUser        string                    `json:"remoteUser"`
+		GitHubMCPServer   bool                      `json:"githubMCPServer"`
 		Privileged        bool                      `json:"privileged"`
 		Init              bool                      `json:"init"`
 		CapAdd            []string                  `json:"capAdd"`
@@ -94,14 +98,15 @@ func ParseBytes(data []byte) (*Config, error) {
 	}
 
 	c := &Config{
-		Image:        raw.Image,
-		Features:     raw.Features,
-		ContainerEnv: raw.ContainerEnv,
-		RemoteUser:   raw.RemoteUser,
-		Privileged:   raw.Privileged,
-		Init:         raw.Init,
-		CapAdd:       raw.CapAdd,
-		Mounts:       raw.Mounts,
+		Image:           raw.Image,
+		Features:        raw.Features,
+		ContainerEnv:    raw.ContainerEnv,
+		RemoteUser:      raw.RemoteUser,
+		GitHubMCPServer: raw.GitHubMCPServer,
+		Privileged:      raw.Privileged,
+		Init:            raw.Init,
+		CapAdd:          raw.CapAdd,
+		Mounts:          raw.Mounts,
 	}
 
 	// Parse polymorphic lifecycle commands.
@@ -490,6 +495,10 @@ func (c *Config) canonicalMap() map[string]any {
 	if len(c.ContainerEnv) > 0 {
 		// json.Marshal already sorts map[string]string keys.
 		m["containerEnv"] = c.ContainerEnv
+	}
+
+	if c.GitHubMCPServer {
+		m["githubMCPServer"] = true
 	}
 
 	if len(c.Features) > 0 {

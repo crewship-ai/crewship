@@ -170,7 +170,7 @@ Every crew stores three optional fields in the `crews` table:
 | Field | Type | Purpose |
 |---|---|---|
 | `runtime_image` | string | Base OCI reference; default `debian:bookworm-slim`. Seed demos use `mcr.microsoft.com/devcontainers/base:bookworm`. |
-| `devcontainer_config` | JSON string | Subset of the [devcontainer.json spec](https://containers.dev/implementors/json_reference/): `image`, `features`, `postCreateCommand`, `containerEnv`, `remoteUser`. |
+| `devcontainer_config` | JSON string | Subset of the [devcontainer.json spec](https://containers.dev/implementors/json_reference/): `image`, `features`, `postCreateCommand`, `containerEnv`, `remoteUser`, plus Crewship’s `githubMCPServer` option. |
 | `mise_config` | JSON string | mise `config.toml` in JSON form: `{"tools":{"node":"22","python":"3.12"}}`. |
 
 ### Supported `devcontainer.json` fields
@@ -201,6 +201,38 @@ Parser lives in `internal/devcontainer/config.go`:
 <Note>
   `postCreateCommand` accepts the polymorphic forms from the spec: a single string, an array of strings (run sequentially), or an object of named commands (keys ignored, values executed). See `parsePolymorphicCommand` in `internal/devcontainer/config.go`.
 </Note>
+
+### GitHub MCP server in the crew image
+
+Set `"githubMCPServer": true` in the devcontainer config and provision the
+crew to install GitHub's v2.3.0 stdio MCP server. The installer supports
+Linux amd64 and arm64 and requires `curl`, `tar`, `sha256sum`, and `install`
+in the base image. It checks both the release archive and executable against
+pinned SHA-256 digests before adding the binary to the image. The official
+[release assets](https://github.com/github/github-mcp-server/releases/tag/v2.3.0)
+were verified against the upstream
+[release workflow provenance](https://github.com/github/github-mcp-server/actions/runs/45423938637).
+
+Configure the existing GitHub credential as an environment reference in the
+crew or agent MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "/opt/crewship/mcp/github-mcp-server",
+      "args": ["stdio"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}" }
+    }
+  }
+}
+```
+
+Crews with restricted outbound access must allow `api.github.com` for the
+GitHub.com API. Existing MCP configurations keep their configured launchers.
+For a stdio server that downloads an executable through `npx`, the run might
+report that the default npm cache is on a `noexec` mount. Use an executable
+installed in the crew image for that server.
 
 ### mise config
 
@@ -533,7 +565,7 @@ The entire pipeline is in `internal/devcontainer/provisioner.go:Provision`:
   </Accordion>
 
   <Accordion title="2. Skip if nothing to do">
-    When the config has no features, no `postCreateCommand`, no `containerEnv`, and no mise tools, `Provision` returns `CachedImage=""` — the runtime launcher uses the bare `RuntimeImage` as-is.
+    When the config has no features, no `postCreateCommand`, no `containerEnv`, no mise tools, and no managed GitHub MCP server, `Provision` returns `CachedImage=""` — the runtime launcher uses the bare `RuntimeImage` as-is.
   </Accordion>
 
   <Accordion title="3. Pull base image if missing">

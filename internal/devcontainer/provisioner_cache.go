@@ -81,6 +81,9 @@ func configHash(baseImage string, cfg *Config, miseConfig, dockerfile string) st
 	cfgCanon, _ := json.Marshal(cfg.hashRelevantMap())
 	h.Write(cfgCanon)
 	h.Write([]byte("|"))
+	if cfg.GitHubMCPServer {
+		h.Write([]byte(githubMCPReleaseKey()))
+	}
 
 	// Canonicalize miseConfig by parsing + re-marshaling. Falls back to raw
 	// bytes if the config is not valid JSON.
