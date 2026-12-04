@@ -278,7 +278,11 @@ umask 077
 scratch=$(mktemp -d /tmp/crewship-mise.XXXXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
 export HOME="$scratch" TMPDIR="$scratch"
-curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 -o "$scratch/install.sh" "$2"
+# Network tools can include proxy configuration in diagnostics.
+if ! curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' --retry 2 -o "$scratch/install.sh" "$2" >/dev/null 2>&1; then
+  printf '%s\n' 'could not download pinned mise bootstrap' >&2
+  exit 1
+fi
 actual=$(sha256sum "$scratch/install.sh")
 if [ "${actual%% *}" != "$3" ]; then
   printf '%s\n' 'mise bootstrap checksum mismatch' >&2
@@ -286,7 +290,10 @@ if [ "${actual%% *}" != "$3" ]; then
 fi
 export MISE_VERSION="$4" MISE_INSTALL_PATH="$scratch/mise"
 export MISE_INSTALL_FROM_GITHUB=1 MISE_INSTALL_SKIP_IF_EXISTS=0 MISE_INSTALL_HELP=0
-/bin/sh "$scratch/install.sh"
+if ! /bin/sh "$scratch/install.sh" >/dev/null 2>&1; then
+  printf '%s\n' 'pinned mise installer could not verify and install the release archive' >&2
+  exit 1
+fi
 [ ! -d "$5" ]
 install -m 0755 "$scratch/mise" "$5"
 `
@@ -307,8 +314,8 @@ func InstallMise(ctx context.Context, containerID string, exec ExecFunc) error {
 
 	// Verify installation.
 	stdout, exitCode, err = exec(ctx, containerID, []string{
-		"/bin/bash", "-p", "-c", `version=$("$1" --version) || exit 1
-case "$version" in
+		"/bin/bash", "-p", "-c", `version=$(/usr/bin/env -i PATH=/usr/bin:/bin "$1" --version 2>/dev/null) || exit 1
+case "${version#v}" in
   "$2"|"$2 "*) ;;
   *) printf '%s\n' 'mise installed version did not match the pinned release' >&2; exit 1 ;;
 esac`, "crewship-mise", miseBootstrapPath, miseBootstrapVersion,

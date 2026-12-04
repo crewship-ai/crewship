@@ -54,7 +54,11 @@ set -eu
 [ "$SSL_CERT_FILE" = /network/fixture.pem ]
 [ "$HOME" = "$TMPDIR" ]
 touch %s
-printf '#!/bin/sh\nprintf "%%s\\n" "%s linux-x64 fixture"\n' > "$MISE_INSTALL_PATH"
+printf "proxy was %%s\n" "$https_proxy" >&2
+cat > "$MISE_INSTALL_PATH" <<'BINARY'
+#!/bin/sh
+echo "%s linux-x64 fixture"
+BINARY
 `, miseBootstrapVersion, shellQuote(invoked), version)
 			write("fixture.sh", fixture)
 			write("curl", `#!/bin/sh
@@ -69,6 +73,7 @@ while [ "$#" -gt 1 ]; do
   shift
 done
 cp "$(dirname "$0")/fixture.sh" "$dest"
+printf "proxy was %s\n" "$https_proxy" >&2
 [ "$1" = https://release.fixture.invalid/install.sh ]
 `)
 			// A stale binary in the final location cannot satisfy the pinned bootstrap.
@@ -99,6 +104,9 @@ cp "$(dirname "$0")/fixture.sh" "$dest"
 					"MISE_INSTALL_SKIP_IF_EXISTS=true", "MISE_INSTALL_OS=other", "https_proxy=https://proxy.fixture.invalid",
 					"SSL_CERT_FILE=/network/fixture.pem")
 				out, err := cmd.CombinedOutput()
+				if strings.Contains(string(out), "proxy.fixture.invalid") || strings.Contains(string(out), "/network/fixture.pem") {
+					t.Fatal("mise installation exposed private network configuration")
+				}
 				var exit *exec.ExitError
 				if errors.As(err, &exit) {
 					return string(out), exit.ExitCode(), nil
