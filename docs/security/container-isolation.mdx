@@ -155,41 +155,21 @@ Containers are created with these security measures (`internal/provider/docker/d
 - **ExtraHosts:** `host.docker.internal:host-gateway` enables container-to-host communication
 - **Named volumes:** `crewship-home-{slug}-{crewID}` and `crewship-tools-{slug}-{crewID}` for persistent home and tools directories (namespaced by crew ID to prevent cross-tenant collisions)
 
-### The `/home/agent` exemption
+### Run HOME and persistent crew volumes
 
-`/home/agent` is agent-writable and **stays executable**. This is a decision, not
-a gap — the persistence boundary Crewship defends is `/crew`, not `$HOME`.
+On Docker and Podman, each agent invocation gets its own `$HOME` under
+`/crew/runs/<agent-slug>/<run-id>`. Crewship removes that directory at the
+end of the run. The `/crew`, `/output` and `/workspace` data mounts have
+`noexec,nosuid`. The workspace and output files persist across ordinary
+container replacement. A run's `~/.memory` points to the agent's persistent
+memory.
 
-The three paths that carry `noexec` are *data* paths. `/home/agent` is the
-agent's `HOME`, and self-installed tooling legitimately runs from it: a
-`pip install --user`, a language-server binary, anything on `~/.local/bin`.
-Mounting it `noexec` would break ordinary agent workflows that `/workspace`,
-`/output` and `/crew` never supported in the first place.
-
-What made `/crew` worth fencing was a combination `/home/agent` does not have:
-
-| | `/crew` | `/home/agent` |
-|---|---|---|
-| Reach | **Shared by every agent in the crew** | Per-crew, single agent's home |
-| Lifetime | Host directory, **survives container removal** | Docker-managed named volume, **destroyed by a volume purge** |
-| Purpose | Data exchange | `$HOME` — tooling is expected to execute |
-
-A payload staged under `/crew/shared` was durable *and* reachable by other
-agents. One staged in `$HOME` is neither: it is confined to the crew that wrote
-it and goes away with `crewship admin prune-crew-runtimes` or any volume purge.
-
-The remaining layers still apply to `$HOME`: the root filesystem is read-only,
-all capabilities are dropped, `no-new-privileges` is set, SUID is stripped from
-the base image, and egress still passes the sidecar allowlist. Execution from
-`$HOME` buys an attacker code execution as UID 1001 — which an agent already
-has by definition, since running code is what an agent does.
-
-<Note>
-  Rely on `/crew` and `/workspace` for the durability guarantee, and on the UID
-  boundary plus egress policy for containment. Do not treat `$HOME` as a
-  no-execution zone: it is not, by design. Tracked and closed in
-  [#1462](https://github.com/crewship-ai/crewship/issues/1462).
-</Note>
+For crews with a home and tools volume, `/home/agent` and `/opt/crew-tools`
+are separate writable, executable mounts shared by the crew. Files on those
+volumes survive ordinary container replacement until the volumes are removed.
+`/opt/crew-tools/bin` is part of the crew tool search path. Keep per-run
+credentials in their designated run-scoped locations. Treat executable content
+in the shared volumes as writable by other invocations of the same crew.
 
 ## Runtime Escape Hatches
 
