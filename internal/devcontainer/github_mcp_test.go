@@ -38,3 +38,41 @@ func TestGitHubMCPServerInstallCommand(t *testing.T) {
 		t.Fatalf("installer failed without reporting the failure: %v", err)
 	}
 }
+
+func TestGitHubMCPServerOnlyCustomizationBuildsImage(t *testing.T) {
+	cfg := &Config{Image: offlineBaseImage, GitHubMCPServer: true}
+	ctx := context.Background()
+	t.Run("commit", func(t *testing.T) {
+		docker := &mockDockerClient{exitCode: 0}
+		daemon := &mockCommitClient{}
+		p := NewProvisioner(daemon, NewInstaller(docker, testLogger()), nil, testLogger())
+		res, err := p.Provision(ctx, offlineBaseImage, cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.CachedImage == "" {
+			t.Fatal("opt-in did not select a provisioned image")
+		}
+		installs := 0
+		for _, command := range docker.execCreated {
+			if slices.Contains(command.Cmd, GitHubMCPServerPath) {
+				installs++
+			}
+		}
+		if installs != 1 || len(daemon.commitRefs) != 1 {
+			t.Fatalf("want one managed installer and image commit, got %d and %d", installs, len(daemon.commitRefs))
+		}
+	})
+	t.Run("build", func(t *testing.T) {
+		builder := &recordingBuilder{available: true}
+		p := NewBuildOnlyProvisioner(builder, nil, testLogger())
+		res, err := p.ProvisionByBuild(ctx, offlineBaseImage, cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.CachedImage == "" || builder.calls != 1 || !strings.Contains(builder.dockerfile, GitHubMCPServerPath) ||
+			!strings.Contains(builder.dockerfile, githubMCPARM64Archive) {
+			t.Fatal("build did not record the pinned managed installer and select its image")
+		}
+	})
+}
