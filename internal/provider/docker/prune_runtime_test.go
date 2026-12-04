@@ -3,12 +3,15 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
 
 // runtimeDaemonHandler mimics the Docker REST slice PruneCrewRuntimes touches:
@@ -50,6 +53,8 @@ func runtimeDaemonHandler(t *testing.T, prefix string, delC, delV *[]string) htt
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/json"):
 			_ = json.NewEncoder(w).Encode(containers)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/agent1/json"):
+			writeTeardownRuntime(w, "agent1", prefix+"-team-engineering-crew1", "crew1", "exited")
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/volumes"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Volumes": volumes, "Warnings": nil})
 		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/"):
@@ -74,6 +79,7 @@ func TestPruneCrewRuntimes_RemovesIDScopedAndSidecarOnly(t *testing.T) {
 	p, cleanup := newFakeDockerProvider(t, runtimeDaemonHandler(t, "crewship", &delC, &delV))
 	defer cleanup()
 	p.cfg.ContainerPrefix = "crewship"
+	p.cfg.InstanceID = "installation"
 
 	removed, err := p.PruneCrewRuntimes(context.Background(),
 		[]provider.CrewRef{{ID: "crew1", Slug: "engineering"}})
@@ -132,6 +138,7 @@ func TestPruneCrewRuntimes_IncompleteRefSkipped(t *testing.T) {
 	})
 	defer cleanup()
 	p.cfg.ContainerPrefix = "crewship"
+	p.cfg.InstanceID = "installation"
 
 	removed, err := p.PruneCrewRuntimes(context.Background(),
 		[]provider.CrewRef{{Slug: "engineering"}}) // no ID
@@ -162,6 +169,7 @@ func TestPruneCrewRuntimes_PerResourceFailureIsReturned(t *testing.T) {
 	})
 	defer cleanup()
 	p.cfg.ContainerPrefix = "crewship"
+	p.cfg.InstanceID = "installation"
 
 	removed, err := p.PruneCrewRuntimes(context.Background(), []provider.CrewRef{{ID: "crew1", Slug: "engineering"}})
 	if err == nil || !strings.Contains(err.Error(), "crewship-home-engineering-crew1") {
@@ -169,5 +177,61 @@ func TestPruneCrewRuntimes_PerResourceFailureIsReturned(t *testing.T) {
 	}
 	if len(delV) == 0 || len(removed) == 0 {
 		t.Fatalf("one failure stopped the rest: removed=%v", removed)
+	}
+}
+
+func writeTeardownRuntime(w http.ResponseWriter, id, name, crew, status string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"Id": id, "Name": "/" + name,
+		"State": map[string]any{"Running": status == "running", "Status": status},
+		"Config": map[string]any{"Labels": map[string]string{
+			resourcelifecycle.InstanceLabel: "installation", crewCrewIDLabel: crew, crewKindLabel: crewRuntimeKind,
+		}},
+	})
+}
+
+func TestPruneCrewRuntimesProtectsActiveReservation(t *testing.T) {
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("busy prune touched daemon: %s %s", r.Method, r.URL.Path)
+		http.Error(w, "unexpected call", http.StatusInternalServerError)
+	})
+	t.Cleanup(cleanup)
+	use, err := p.runtimeUseGate("busy").Use(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer use()
+	removed, err := p.PruneCrewRuntimes(t.Context(), []provider.CrewRef{{ID: "idle", Slug: "idle"}, {ID: "busy", Slug: "busy"}})
+	if !errors.Is(err, provider.ErrRuntimeOccupied) || len(removed) != 0 {
+		t.Fatalf("busy prune returned %v, %v", removed, err)
+	}
+	release, ok := p.runtimeUseGate("idle").TryExclusive()
+	if !ok {
+		t.Fatal("prune failed to release first crew's reservation")
+	}
+	release()
+}
+
+func TestPruneCrewRuntimesProtectsRecoveredWork(t *testing.T) {
+	var mutations atomic.Int32
+	var delC, delV []string
+	inner := runtimeDaemonHandler(t, "crewship", &delC, &delV)
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/containers/agent1/json") {
+			writeTeardownRuntime(w, "agent1", "crewship-team-engineering-crew1", "crew1", "running")
+			return
+		}
+		if r.Method != http.MethodGet {
+			mutations.Add(1)
+		}
+		inner(w, r)
+	})
+	t.Cleanup(cleanup)
+	p.cfg.InstanceID = "installation"
+	p.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return provider.ErrRuntimeOccupied })
+	removed, err := p.PruneCrewRuntimes(t.Context(), []provider.CrewRef{{ID: "crew1", Slug: "engineering"}})
+	if !errors.Is(err, provider.ErrRuntimeOccupied) || len(removed) != 0 || mutations.Load() != 0 {
+		t.Fatalf("recovered work not protected: removed=%v err=%v daemon mutations=%d", removed, err, mutations.Load())
 	}
 }

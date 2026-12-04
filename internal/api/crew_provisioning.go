@@ -21,8 +21,9 @@ type ProvisioningHandler struct {
 	gcClock                    func() time.Time // nil uses the system clock
 	lastCompleteReferenceSweep time.Time        // protected by mu
 	gcWake                     chan struct{}
-	legacyImageEviction        bool                    // deprecated opt-in alias; protected by mu
-	instanceID                 string                  // image ownership; read/written under mu
+	legacyImageEviction        bool   // deprecated opt-in alias; protected by mu
+	instanceID                 string // image ownership; read/written under mu
+	runtimeRestarter           provider.CrewRuntimeRestarter
 	sandboxRuntime             provider.SandboxRuntime // optional qualification backend; set before serving
 
 	db             *sql.DB
