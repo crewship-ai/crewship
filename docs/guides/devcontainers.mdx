@@ -314,9 +314,9 @@ routines, the terminal, child processes, non-login zsh and the PATH the login
 hook restores. Agent invocations use a temporary `$HOME` under `/crew/runs/<agent-slug>/<run-id>`.
 Commands that pick a configuration or install directory from `$HOME` therefore
 use the run's directory. The explicit tool search path can still include the
-crew's persistent `/home/agent/.local/bin` and `/opt/crew-tools/bin`. A **login shell** (`bash -l`, `bash -lc`, postStart hooks, which
-run that way, and `zsh -l`, whose `~/.zprofile` from common-utils sources
-`~/.profile`) finally runs `~/.profile` from the persistent home. A new home
+crew's persistent `/home/agent/.local/bin` and `/opt/crew-tools/bin`. A lifecycle hook started as a login shell with `HOME=/home/agent` can
+source the persistent home's profile. A login shell inside an agent invocation
+inherits that run's home unless its launcher explicitly changes it. A new home
 is seeded from the image: Docker fills an empty home volume from the image's
 `/home/agent`, and the container entrypoint copies `/etc/skel/.profile` into a
 home that has no `~/.bashrc` (the Apple runtime's home). From then on it is
