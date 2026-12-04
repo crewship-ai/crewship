@@ -100,6 +100,10 @@ const (
 	crewRuntimeKind   = "crew"
 	sidecarKind       = "sidecar"
 	sidecarVolumeKind = "sidecar-volume"
+	// crewHomeVolumeKind and crewToolsVolumeKind mark the crew's persistent
+	// /home/agent and /opt/crew-tools volumes (see crewPersistentVolumeLabels).
+	crewHomeVolumeKind  = "crew-home"
+	crewToolsVolumeKind = "crew-tools"
 )
 
 // Default resource caps applied to every crew service (sidecar) container

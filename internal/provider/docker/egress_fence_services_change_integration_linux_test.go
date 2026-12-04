@@ -61,9 +61,7 @@ func fenceSvcHarness(ctx context.Context, t *testing.T, instance string, fenced 
 		_, _ = p.client.NetworkRemove(context.Background(), shared, client.NetworkRemoveOptions{})
 		p.Close()
 	})
-	if err := p.pullSidecarImage(ctx, "alpine:3"); err != nil {
-		t.Fatalf("pull alpine:3: %v", err)
-	}
+	pullAlpineForTest(ctx, t, p)
 	return p, shared
 }
 

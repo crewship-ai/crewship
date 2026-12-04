@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -293,6 +294,18 @@ func parseClaudeCodeStreamJSON(line []byte, handler EventHandler) {
 	parseClaudeStreamLine(line, handler, nil)
 }
 
+// claudeFrameCarriesTurn reports whether a frame's "message" field holds a
+// conversation turn whose loss makes the run record incomplete: any frame
+// that has a turn by type, and any frame whose message is a JSON object.
+func claudeFrameCarriesTurn(frameType string, message json.RawMessage) bool {
+	switch frameType {
+	case "assistant", "user", "tool":
+		return true
+	}
+	trimmed := bytes.TrimLeft(message, " \t\r\n")
+	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
 func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStreamState) {
 	if handler == nil {
 		return
@@ -395,9 +408,16 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 	// where the tool calls live — an assistant line carries every tool_use of a
 	// turn, and one numeric id would cost all of them. What survived is what
 	// counts, so the error is discarded and the length is the test.
+	//
+	// Only a frame that carries a conversation turn can lose content this way.
+	// Other frames use "message" for a human-readable note: the CLI's
+	// system/permission_denied frame sends the refusal text as a plain string
+	// (the matching tool_result carries the same text). Reading that as a
+	// broken envelope failed every chat run in which the CLI refused a tool
+	// call with "The run record is incomplete."
 	if len(msg.Content) == 0 && len(msg.Message) > 0 {
 		var nested nestedMessage
-		if nestedErr := json.Unmarshal(msg.Message, &nested); nestedErr != nil && state != nil {
+		if nestedErr := json.Unmarshal(msg.Message, &nested); nestedErr != nil && state != nil && claudeFrameCarriesTurn(msg.Type, msg.Message) {
 			handler(AgentEvent{Type: "audit_incomplete", Timestamp: time.Now()})
 		}
 		if len(nested.Content) > 0 {

@@ -39,6 +39,16 @@ describe("ConversationUnavailable", () => {
     expect(screen.getByText("It may have been deleted, or you don’t have access.")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Back to chats" }))
     expect(back).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("button", { name: "New chat" })).toBeNull()
+  })
+
+  it("offers New chat first when the page can start one", () => {
+    const start = vi.fn()
+    render(<ConversationUnavailable onBack={vi.fn()} onNewChat={start} />)
+    const buttons = screen.getAllByRole("button").map(b => b.textContent)
+    expect(buttons).toEqual(["New chat", "Back to chats"])
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }))
+    expect(start).toHaveBeenCalledTimes(1)
   })
 })
 

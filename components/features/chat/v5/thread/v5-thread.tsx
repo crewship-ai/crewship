@@ -11,6 +11,12 @@ import { V5ThreadSkeleton } from "./v5-thread-skeleton"
 
 /** The reading column every v5 row sits in; the composer shares its centre and width. */
 export const V5_COLUMN = "mx-auto w-full max-w-[var(--thread-max-width)] px-[var(--thread-inset)]"
+/**
+ * The thread scroller takes keyboard focus (browsers make a scroll box without
+ * focusable content a tab stop, so arrows and Page Down scroll it). Its ring is
+ * inset: the scroller fills the pane, and an outer ring would be clipped.
+ */
+export const V5_SCROLLER_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 
 /**
  * Whether the run is working but has no assistant row to carry the mark yet
@@ -58,7 +64,7 @@ export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, 
   return (
     <Conversation data-testid="v5-thread">
       <MessageAnchorRelease sessionId={sessionId} sendNonce={pinNonce} />
-      <ConversationContent className={`${V5_COLUMN} gap-6 py-6`}>
+      <ConversationContent className={`${V5_COLUMN} gap-6 py-6`} scrollClassName={V5_SCROLLER_FOCUS}>
         {header}
         {turns.length === 0 && !historyLoading && empty}
         {turns.length === 0 && historyLoading && <V5ThreadSkeleton />}

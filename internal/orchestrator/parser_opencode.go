@@ -154,6 +154,32 @@ const opencodeDedupCap = 4096
 type opencodeStreamParser struct {
 	dedup     opencodeTextDedup
 	deltaText bool
+
+	// calls records the tool parts whose tool_call was already emitted, so a
+	// finished tool emits its call once: never for a 1.x part that reported
+	// running first, always for an OpenCode 2 part that only reports its end.
+	callsMu sync.Mutex
+	calls   map[string]struct{}
+}
+
+// firstCall reports whether no tool_call was emitted yet for this part, and
+// records that one is now. An empty id cannot be correlated, so it always
+// counts as first. The size cap mirrors the text dedup backstop.
+func (p *opencodeStreamParser) firstCall(sessionID, partID string) bool {
+	if partID == "" {
+		return true
+	}
+	key := sessionID + "\x00" + partID
+	p.callsMu.Lock()
+	defer p.callsMu.Unlock()
+	if p.calls == nil || len(p.calls) >= opencodeDedupCap {
+		p.calls = make(map[string]struct{})
+	}
+	if _, seen := p.calls[key]; seen {
+		return false
+	}
+	p.calls[key] = struct{}{}
+	return true
 }
 
 // OpenCode 2's noninteractive renderer already subtracts previously printed
@@ -274,10 +300,12 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 		}
 
 	case "tool_use":
-		// Tool invocation. state.status drives tool_call vs tool_result;
-		// "completed"/"error" emit a result envelope, everything else
-		// (pending/running) emits a tool_call so the UI shows lifecycle.
-		// part.id is the correlation id (NOT envelope-level).
+		// Tool invocation. part.id is the correlation id (NOT envelope-level).
+		// OpenCode 1.x reported the lifecycle (pending/running, then
+		// completed/error). OpenCode 2's `run --format json` prints one event
+		// per tool, only once it has finished. The chat needs the call (name
+		// and input) for its activity row and cards, so a finished tool whose
+		// call was never seen emits that call first.
 		if msg.Part == nil {
 			return
 		}
@@ -285,20 +313,9 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 		if state == nil {
 			state = &opencodeState{}
 		}
-		switch state.Status {
-		case "completed", "error":
-			handler(AgentEvent{
-				Type:    "tool_result",
-				Content: state.Output,
-				Metadata: map[string]interface{}{
-					"tool_use_id": msg.Part.ID,
-					"tool_name":   msg.Part.ToolName,
-					"status":      state.Status,
-					"error":       state.Error,
-				},
-				Timestamp: time.Now(),
-			})
-		default:
+		terminal := state.Status == "completed" || state.Status == "error"
+		first := p.firstCall(msg.SessionID, msg.Part.ID)
+		if !terminal || first {
 			var input any
 			if len(state.Input) > 0 {
 				_ = json.Unmarshal(state.Input, &input)
@@ -314,6 +331,26 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 				Timestamp: time.Now(),
 			})
 		}
+		if !terminal {
+			return
+		}
+		failed := state.Status == "error"
+		content := state.Output
+		if failed && content == "" {
+			content = state.Error
+		}
+		handler(AgentEvent{
+			Type:    "tool_result",
+			Content: content,
+			Metadata: map[string]interface{}{
+				"tool_use_id": msg.Part.ID,
+				"tool_name":   msg.Part.ToolName,
+				"status":      state.Status,
+				"error":       state.Error,
+				"is_error":    failed,
+			},
+			Timestamp: time.Now(),
+		})
 
 	case "step_finish":
 		// Per-turn usage envelope. Note the underscore name — older docs +

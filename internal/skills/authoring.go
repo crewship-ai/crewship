@@ -3,6 +3,7 @@ package skills
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,25 +32,39 @@ type StagedSkill struct {
 // itself a human gate); the verdict is returned so the caller can surface it
 // and the reviewer sees it before approving.
 func StageAuthoredSkill(proposedDir, content string) (StagedSkill, error) {
-	parsed, err := ParseSKILLMD(content)
-	if err != nil {
-		return StagedSkill{}, fmt.Errorf("stage authored skill: invalid SKILL.md: %w", err)
-	}
-	slug := Slugify(parsed.Meta.Name)
-	if slug == "" {
-		return StagedSkill{}, fmt.Errorf("stage authored skill: frontmatter name is required and must slugify to a non-empty value")
-	}
-
-	scan := ScanContent(content)
-
-	if err := os.MkdirAll(proposedDir, 0o755); err != nil {
-		return StagedSkill{}, fmt.Errorf("stage authored skill: mkdir proposed dir: %w", err)
-	}
-	path, err := WriteUniqueSkillFile(proposedDir, slug, []byte(content))
+	prepared, err := PrepareAuthoredSkill(content)
 	if err != nil {
 		return StagedSkill{}, err
 	}
-	return StagedSkill{Path: path, Slug: slug, Scan: scan}, nil
+	if err := os.MkdirAll(proposedDir, 0o755); err != nil {
+		return StagedSkill{}, fmt.Errorf("stage authored skill: mkdir proposed dir: %w", err)
+	}
+	path, err := WriteUniqueSkillFile(proposedDir, prepared.Slug, []byte(content))
+	if err != nil {
+		return StagedSkill{}, err
+	}
+	prepared.Path = path
+	return prepared, nil
+}
+
+// ErrInvalidAuthoredSkill marks a document that cannot be staged because of
+// its own content. Every other staging failure is about storage, which the
+// caller reports without the underlying host error.
+var ErrInvalidAuthoredSkill = errors.New("stage authored skill: invalid SKILL.md")
+
+// PrepareAuthoredSkill runs the validation and scan of StageAuthoredSkill
+// without writing anything, for callers that publish the document through
+// another writer. The returned StagedSkill has no Path.
+func PrepareAuthoredSkill(content string) (StagedSkill, error) {
+	parsed, err := ParseSKILLMD(content)
+	if err != nil {
+		return StagedSkill{}, fmt.Errorf("%w: %w", ErrInvalidAuthoredSkill, err)
+	}
+	slug := Slugify(parsed.Meta.Name)
+	if slug == "" {
+		return StagedSkill{}, fmt.Errorf("%w: frontmatter name is required and must slugify to a non-empty value", ErrInvalidAuthoredSkill)
+	}
+	return StagedSkill{Slug: slug, Scan: ScanContent(content)}, nil
 }
 
 // StageAuthoredSkillGuarded is StageAuthoredSkill for callers that act for an

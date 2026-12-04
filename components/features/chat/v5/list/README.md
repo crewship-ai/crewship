@@ -54,7 +54,7 @@ Channels and People read `useUnifiedConversations()`, so the list must sit insid
   `prefers-reduced-motion`.
 - **L5** The search field searches the focused agent's sessions (server title
   search, local fallback); with no focus it filters agents. Favourites, the
-  type/status filter and ⌃⇧F (all chats search) stay.
+  type/status filter and ⌘⇧F (all chats search; Ctrl+Shift+F off a Mac) stay.
 - **L6** Channels and People in the same row style; selecting opens today's room.
 - **L7** `collapsed` rail on desktop; `layout="phone"` for the phone step.
 

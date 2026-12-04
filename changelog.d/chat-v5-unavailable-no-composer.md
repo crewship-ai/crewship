@@ -1,0 +1,1 @@
+- **Chat v5: a conversation that isn't available still showed the message box.** Opening a deleted chat, or one you can't read, now shows only the neutral notice, with New chat and Back to chats; there is no composer to type into a conversation that is not there.

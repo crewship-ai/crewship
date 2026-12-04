@@ -311,3 +311,42 @@ exec "$REAL_SLEEP" "$@"`,
 		})
 	}
 }
+
+// A runtime can refuse a signal the launch shell sends inside the container:
+// rootful Podman under Debian's AppArmor profile denies the shell's SIGTERM to
+// its own deadline timer. Readiness must still be reported as soon as the
+// sidecar answers, not when the 10-second timer runs out by itself.
+func TestSidecarStartupReadinessDoesNotWaitForARefusedTimerSignal(t *testing.T) {
+	dir := t.TempDir()
+	fake := `if [ "$1" = --health-check ]; then exit 0; fi
+exec sleep 30`
+	if err := os.WriteFile(filepath.Join(dir, "crewship-sidecar"), []byte("#!/bin/sh\n"+fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Model the denial: every signal except the liveness probe (0) and the
+	// probe kill (-KILL) fails, as `kill` does when the kernel refuses it.
+	refuse := `kill() {
+  case "$1" in
+    -0|-KILL) command kill "$@" ;;
+    *) return 1 ;;
+  esac
+}
+`
+	cmd := exec.Command("sh")
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	cmd.Stdin = strings.NewReader(refuse + strings.ReplaceAll(sidecarLaunchScript(""), sidecarLogPath, "sidecar.log"))
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	elapsed := time.Since(start)
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	if err != nil {
+		t.Fatalf("ready sidecar reported as failed: %v: %s", err, out)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("readiness took %s: the launcher waited for a deadline timer it could not stop", elapsed)
+	}
+}

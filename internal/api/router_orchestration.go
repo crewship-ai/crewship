@@ -746,6 +746,12 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	skillPropH := NewSkillProposedHandler(r.db, r.logger)
 	skillPropH.SetJournal(r.Journal())
 	skillPropH.SetStorageBasePath(r.outputBasePath)
+	// Rootless Podman leaves the crew memory tree to the container's
+	// mapped uid, so staging, approval and rejection fall back to writing
+	// from the crew container, as memory initialization does.
+	if find := r.memoryContainerFinder(); find != nil {
+		skillPropH.SetContainerWriter(r.backupDockerOps(r.dockerClient), find)
+	}
 	// Stash for registerInternalRoutes (runs after this) so the internal
 	// agent-authoring route can reuse this instance (shared db/journal/root).
 	r.skillPropHandler = skillPropH

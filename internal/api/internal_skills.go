@@ -244,6 +244,11 @@ func (h *SkillInternalAdapter) generateStaged(w http.ResponseWriter, r *http.Req
 			h.prop.mapDirError(w, err)
 			return
 		}
+		var failure *skillStageFailure
+		if errors.As(err, &failure) {
+			writeProblem(w, r, failure.status, failure.message)
+			return
+		}
 		writeProblem(w, r, http.StatusBadGateway, "generated SKILL.md could not be staged: "+err.Error())
 		return
 	}

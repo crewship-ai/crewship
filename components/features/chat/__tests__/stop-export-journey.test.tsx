@@ -246,7 +246,8 @@ describe("real stopped turn state through transcript and Markdown export", () =>
         { type: "text", content: "Answer" },
       ],
     }]))
-    expect(await copyTranscript()).toContain("## Riley\n> _Thinking:_ Checked the file\n> _Step:_ Read a file\nAnswer\n")
+    // Each quoted line stands apart, and the answer stays out of the quote (Markdown lazy continuation).
+    expect(await copyTranscript()).toContain("## Riley\n> _Thinking:_ Checked the file\n>\n> _Step:_ Read a file\n\nAnswer\n")
     expect(writeText.mock.calls[0][0]).not.toContain("tool output not exported")
   })
 

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER", decisions: [] as unknown[] }))
 const chat = vi.hoisted(() => ({
   turns: [] as unknown[], isStreaming: false, runState: null as unknown, modelRetry: null as unknown, editAndResend: vi.fn(),
-  queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
+  queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), removeForEdit: vi.fn<(_id: string, _onRemoved: () => void) => "sent" | "offline">(() => "sent"), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
 }))
 const chatOptions = vi.hoisted(() => [] as { agentId?: string | null }[])
 vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { agentId?: string | null }) => (chatOptions.push(options), { sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), connectionStatus: "connected", ...chat }) }))
@@ -23,7 +23,7 @@ vi.mock("../../files/restricted-files", () => ({ RestrictedFiles: () => null }))
 vi.mock("../../restricted-memory", () => ({ RestrictedMemory: () => null }))
 const composer = vi.hoisted(() => ({ send: null as null | ((text: string, metadata?: Record<string, unknown>) => unknown) }))
 vi.mock("sonner", () => ({ Toaster: () => null, toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn(), message: vi.fn(), dismiss: vi.fn() }) }))
-vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming, sendMessage }: { isStreaming: boolean; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown }) => { composer.send = sendMessage; return <><textarea aria-label="Message" /><span data-testid="composer-streaming">{String(isStreaming)}</span></> } }))
+vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming, sendMessage, contextRequest }: { isStreaming: boolean; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown; contextRequest?: { text: string } }) => { composer.send = sendMessage; return <><textarea aria-label="Message" data-context={contextRequest?.text ?? ""} /><span data-testid="composer-streaming">{String(isStreaming)}</span></> } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("../panel/chat-panel-region", async () => {
   const { useDrawerStore } = await import("@/stores/drawer-store")
@@ -163,6 +163,25 @@ describe("ChatPanel design", () => {
     expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
   })
 
+  it("design=v5 says a stopped run once, on its turn: no 'incomplete record' line for the chat (PRD kap. 7)", async () => {
+    // Live on dev3: Stop leaves the run's archive incomplete, so every later read of the chat carried
+    // X-Crewship-Chat-Audit-Incomplete and v5 added the classic notice under the thread for good.
+    const history = { messages: [{ id: "u1", role: "user", content: "Go", ts: "2026-12-03T20:00:00Z" }, { id: "a1", role: "assistant", content: "Part", ts: "2026-12-03T20:00:05Z", metadata: { interrupted: true } }] }
+    state.fetch.mockImplementation(async (url: string) => {
+      if (url.includes("/messages")) return { ok: true, status: 200, headers: new Headers({ "X-Crewship-Chat-Audit-Incomplete": "true" }), json: async () => history }
+      return { ok: true, status: 200, json: async () => url.includes("execution-profile") ? { mode: "trusted" } : { messages: [], refs: [] } }
+    })
+    chat.turns = [
+      { id: "u1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() },
+      { id: "a1", role: "assistant", parts: [{ id: "q", type: "text", content: "Part", timestamp: new Date() }], isStreaming: false, timestamp: new Date(), metadata: { interrupted: true } },
+    ]
+    setup("v5")
+    await screen.findByTestId("v5-composer-footer")
+    await waitFor(() => expect(state.fetch.mock.calls.some(([url]) => String(url).includes("/messages"))).toBe(true))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    expect(screen.queryByText("A run in this conversation has an incomplete record.")).toBeNull()
+  })
+
   it("design=v5 keeps a queued message in the composer when the socket did not take it", async () => {
     chat.isStreaming = true
     chat.queue.enqueue.mockReturnValueOnce(false)
@@ -174,6 +193,34 @@ describe("ChatPanel design", () => {
     expect(chat.queue.enqueue).toHaveBeenCalledWith("Also check Q2")
     expect(result).toBe(false)
     expect(toast.error).toHaveBeenCalledWith("Not connected — your message is still here. Try again when chat reconnects.")
+  })
+
+  it("design=v5 Edit returns a queued message to the composer after confirmation", async () => {
+    chat.isStreaming = true
+    chat.queue.state = { chatId: "chat1", paused: false, credentialWaits: [], items: [
+      { id: "q1", chatId: "chat1", userId: "h1", content: "Also check Q2", attachments: [], position: 1, state: "queued", createdAt: new Date() },
+      { id: "q2", chatId: "chat1", userId: "h1", content: "With a file", attachments: [{ name: "a.pdf", path: "attachments/c/a/a.pdf" }], position: 2, state: "queued", createdAt: new Date() },
+      { id: "q3", chatId: "chat1", userId: "someone-else", content: "Theirs", attachments: [], position: 3, state: "queued", createdAt: new Date() },
+    ] }
+    setup("v5")
+    expect(await screen.findAllByRole("button", { name: /^Edit queued message/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: "Edit queued message: Also check Q2" }))
+    expect(chat.queue.removeForEdit).toHaveBeenCalledWith("q1", expect.any(Function))
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("data-context", "")
+    act(() => { chat.queue.removeForEdit.mock.lastCall?.[1]() })
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("data-context", "Also check Q2"))
+  })
+
+  it("design=v5 Edit leaves the composer alone when the queue could not be reached", async () => {
+    chat.isStreaming = true
+    chat.queue.removeForEdit.mockReturnValueOnce("offline")
+    chat.queue.state = { chatId: "chat1", paused: false, credentialWaits: [], items: [
+      { id: "q1", chatId: "chat1", userId: "h1", content: "Also check Q2", attachments: [], position: 1, state: "queued", createdAt: new Date() },
+    ] }
+    setup("v5")
+    fireEvent.click(await screen.findByRole("button", { name: "Edit queued message: Also check Q2" }))
+    expect(toast.error).toHaveBeenLastCalledWith("Not connected — the queue is unchanged. Try again when chat reconnects.")
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("data-context", "")
   })
 
   it("design=v5 says so when Remove or Send now could not reach the server", async () => {
@@ -303,5 +350,25 @@ describe("ChatPanel design", () => {
     view.rerender(<QueryClientProvider client={new QueryClient()}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" /></QueryClientProvider>)
     await waitFor(() => expect(screen.queryByText("Working on it…")).toBeNull())
     expect(screen.getByTestId("composer-streaming")).toHaveTextContent("false")
+  })
+})
+
+describe("ChatPanel v5 · conversation unavailable (ch. 7)", () => {
+  it("shows only the notice, with New chat and Back to chats, and no composer", async () => {
+    const base = state.fetch.getMockImplementation()!
+    state.fetch.mockImplementation(async (url: string, init?: RequestInit) => url.includes("/messages")
+      ? new Response(JSON.stringify({ error: "Chat not found" }), { status: 404, headers: { "Content-Type": "application/json" } })
+      : base(url, init))
+    const onNew = vi.fn(), onBack = vi.fn()
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
+      <ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" recoveryStates onNewConversation={onNew} onBackToChats={onBack} />
+    </QueryClientProvider>)
+    expect(await screen.findByText("This conversation isn’t available.")).toBeVisible()
+    expect(screen.queryByTestId("v5-composer-footer")).toBeNull()
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }))
+    expect(onNew).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Back to chats" }))
+    expect(onBack).toHaveBeenCalledTimes(1)
   })
 })

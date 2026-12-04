@@ -7,12 +7,19 @@ import type { ChatTreeAgent, ChatTreeThread } from "./chat-tree-data"
 import { scopeKindParam, classifyThread, type ChatScope } from "./chat-kind"
 import type { ConversationRow } from "./conversations-sidebar"
 
-/** Server-side title search, independent of the initial twelve-agent/ten-chat page. */
-export function useSidebarSessionSearch(workspaceId: string | undefined, agents: ChatTreeAgent[], query: string, scope: ChatScope) {
+/**
+ * Server-side title search, independent of the initial twelve-agent/ten-chat page.
+ *
+ * Across agents, a query that is part of an agent's name lists all of that
+ * agent's sessions (the person is looking for the agent). With `titlesOnly`
+ * (one focused agent, whose name is already chosen) every query searches the
+ * session titles, so "Sam" in Sam's own list finds the sessions named "Sam".
+ */
+export function useSidebarSessionSearch(workspaceId: string | undefined, agents: ChatTreeAgent[], query: string, scope: ChatScope, { titlesOnly = false }: { titlesOnly?: boolean } = {}) {
   const q = query.trim()
   const rosterKey = JSON.stringify(agents.map(({ id, name }) => [id, name]))
   const roster: [string, string][] = useMemo(() => JSON.parse(rosterKey), [rosterKey])
-  const identity = JSON.stringify([workspaceId, q, scope, rosterKey])
+  const identity = JSON.stringify([workspaceId, q, scope, rosterKey, titlesOnly])
   const [request, setRequest] = useState({ identity: "", page: 0, retry: 0 })
   const page = request.identity === identity ? request.page : 0
   const [state, setState] = useState<{ identity: string; rows: { agentId: string; thread: ChatTreeThread }[]; more: boolean; error: boolean; loading: boolean }>({ identity: "", rows: [], more: false, error: false, loading: false })
@@ -29,7 +36,7 @@ export function useSidebarSessionSearch(workspaceId: string | undefined, agents:
           if (controller.signal.aborted) return
           await Promise.all(roster.slice(start, start + 4).map(async ([id, name]) => {
             const params = new URLSearchParams({ workspace_id: workspaceId, limit: "100", offset: String(page * 100), source: "1" })
-            if (!name.toLowerCase().includes(q.toLowerCase())) params.set("q", q)
+            if (titlesOnly || !name.toLowerCase().includes(q.toLowerCase())) params.set("q", q)
             const kind = scopeKindParam(scope)
             if (kind) params.set("kind", kind)
             const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(id)}/chats?${params}`, { signal: controller.signal })
@@ -49,7 +56,7 @@ export function useSidebarSessionSearch(workspaceId: string | undefined, agents:
       })().catch(() => { if (!controller.signal.aborted) setState((old) => ({ ...old, identity, error: true, loading: false })) })
     }, 250)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [workspaceId, q, scope, identity, roster, page, request.retry])
+  }, [workspaceId, q, scope, identity, roster, page, request.retry, titlesOnly])
   const current = state.identity === identity
   const rows: ConversationRow[] = current ? state.rows.flatMap(({ agentId, thread }) => {
     const agent = agents.find((item) => item.id === agentId)

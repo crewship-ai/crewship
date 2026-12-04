@@ -226,6 +226,7 @@ class GateTests(unittest.TestCase):
                 environment = {
                     **os.environ, 'GITHUB_EVENT_NAME': name,
                     'GITHUB_EVENT_PATH': str(event), 'GITHUB_OUTPUT': str(output),
+                    'GITHUB_REF': 'refs/heads/main', 'PLAN_QUEUE_EVIDENCE': '1',
                 }
                 result = json.loads(subprocess.check_output(
                     ['python3', str(Path(__file__).with_name('plan.py'))],
@@ -233,6 +234,7 @@ class GateTests(unittest.TestCase):
                 ))
                 self.assertTrue(result['code'])
                 self.assertTrue(result['go'])
+                self.assertTrue(result['full'])
                 self.assertEqual(result['release'], name == 'workflow_dispatch')
                 self.assertTrue(result['craft'])
                 self.assertFalse(result['go_parity'])
@@ -557,6 +559,7 @@ class GateTests(unittest.TestCase):
         for event in ['merge_group', 'push', 'workflow_dispatch', None]:
             reduced = self.results()
             reduced['changes']['outputs']['full'] = 'false'
+            reduced['changes']['outputs']['queue_run'] = '42'
             for name in FULL:
                 reduced[name]['result'] = 'skipped'
             self.assertTrue(failures(reduced, event), event)

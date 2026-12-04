@@ -95,7 +95,9 @@ func (r *Router) chatRunPreflight(w http.ResponseWriter, req *http.Request) {
 		}
 		configured = policy.ApprovalModeForLevel(pol.AutonomyLevel)
 	}
-	tx, err := r.db.BeginTx(req.Context(), nil)
+	// Read-only: with _txlock=immediate a default BeginTx would take the
+	// database-wide write lock for a budget read (see agentRunBlock).
+	tx, err := r.db.BeginTx(req.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		unavailable("transaction", err)
 		return

@@ -94,6 +94,7 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 	}
 
 	fileServer := http.FileServer(http.FS(webFS))
+	gz := newStaticGzip(webFS)
 
 	// serveFile reads a file from webFS and writes it to the response.
 	// This avoids http.FileServer redirects (e.g. /index.html → ./).
@@ -105,7 +106,7 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 	// hash, so a code change always picks a new URL). Without these
 	// headers, browser default heuristics keep stale HTML for hours and
 	// users see "fix not deployed" symptoms after every release.
-	serveFile := func(w http.ResponseWriter, name string) {
+	serveFile := func(w http.ResponseWriter, r *http.Request, name string) {
 		f, err := webFS.Open(name)
 		if err != nil {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -133,6 +134,9 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 			w.Header().Set("Cache-Control", "public, max-age=300")
 		}
 
+		if gz.serve(w, r, name) {
+			return
+		}
 		io.Copy(w, f)
 	}
 
@@ -161,12 +165,17 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			if info, err := fs.Stat(webFS, path); err == nil && info.IsDir() {
+			info, err := fs.Stat(webFS, path)
+			if err == nil && info.IsDir() {
 				http.NotFound(w, r)
 				return
 			}
 			if strings.HasPrefix(path, "_next/static/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			// Only a file the export has is compressed (and cached).
+			if err == nil && info.Mode().IsRegular() && gz.serve(w, r, path) {
+				return
 			}
 			fileServer.ServeHTTP(w, r)
 			return
@@ -175,20 +184,20 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		// Try path + ".html" first (Next.js static export: /login → login.html)
 		if !strings.HasSuffix(path, ".html") {
 			if _, err := fs.Stat(webFS, path+".html"); err == nil {
-				serveFile(w, path+".html")
+				serveFile(w, r, path+".html")
 				return
 			}
 		}
 
 		// Try exact file (images, favicon, etc.)
 		if info, err := fs.Stat(webFS, path); err == nil && !info.IsDir() {
-			serveFile(w, path)
+			serveFile(w, r, path)
 			return
 		}
 
 		// Try path + "/index.html" (directory index)
 		if _, err := fs.Stat(webFS, path+"/index.html"); err == nil {
-			serveFile(w, path+"/index.html")
+			serveFile(w, r, path+"/index.html")
 			return
 		}
 
@@ -210,7 +219,7 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 			for _, candidate := range []string{parent + "/_.html", parent + "/_/index.html"} {
 				if _, err := fs.Stat(webFS, candidate); err == nil {
 					slog.Debug("dynamic placeholder", "path", r.URL.Path, "served", candidate)
-					serveFile(w, candidate)
+					serveFile(w, r, candidate)
 					return
 				}
 			}
@@ -228,6 +237,6 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 
 		// SPA fallback: serve root index.html for client-side routing
 		slog.Debug("SPA fallback", "path", r.URL.Path)
-		serveFile(w, "index.html")
+		serveFile(w, r, "index.html")
 	})
 }

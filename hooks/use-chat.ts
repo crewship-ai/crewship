@@ -600,7 +600,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
   const sessionIdRef = useRef(sessionId)
   sessionIdRef.current = sessionId
   // Chat v5 message queue (BACKEND-2); see useChatQueue below.
-  const queue = useChatQueue(sessionId, sendRef)
+  const queue = useChatQueue(sessionId, sendRef, authorityKey)
+  const { cancelPendingEdit } = queue
   const queueFrameRef = useRef(queue.handleFrame)
   queueFrameRef.current = queue.handleFrame
   // Set by the caller; invoked when history must be reloaded — either the server
@@ -1927,6 +1928,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     replySoundSinceRef.current = Date.now()
     replyHasTextRef.current = false
     if (hasConnectedRef.current) {
+      cancelPendingEdit()
       if (!canonicalActiveRef.current) {
         lastSeqRef.current = 0
         pendingRef.current.clear()
@@ -1937,7 +1939,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     }
     hasConnectedRef.current = true
     subscribeAndResume()
-  }, [subscribeAndResume])
+  }, [subscribeAndResume, cancelPendingEdit])
 
   const { status, reason, send, retry, ensureCredentialWindow } = useWebSocket({
     enabled: authorityReadable && realtimeEnabled && executionProfile !== "restricted" && executionProfile !== "pending",
@@ -1947,6 +1949,9 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     onConnect: handleConnect,
   })
   sendRef.current = send
+  useEffect(() => {
+    if (status !== "connected" || !authorityReadable || !canSend) cancelPendingEdit()
+  }, [status, authorityReadable, canSend, cancelPendingEdit])
   // A run whose live stream stopped moving (a lost or unapplied frame, e.g. the
   // run that ended on an ask_person question) would otherwise show "Working"
   // until a reload. After a quiet spell, ask the server where the run stands:
@@ -2714,6 +2719,9 @@ export interface ChatQueueSurface {
   enqueue: (content: string) => boolean
   /** Remove one of your own queued messages. */
   remove: (itemId: string) => boolean
+  /** Remove one queued message and call onRemoved only after its own successful acknowledgement. */
+  removeForEdit: (itemId: string, onRemoved: () => void) => "sent" | "pending" | "offline"
+  editingItemId: string | null
   /** Move one of your own queued (or paused) messages first; it starts at once when the chat is idle. */
   sendNow: (itemId: string) => boolean
   /** Ask the server for the current queue (queue_list). */
@@ -2726,11 +2734,35 @@ export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your pre
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })
 
 /** Queue state and verbs for one session. handleFrame consumes queue frames and reports whether it did. */
-export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }) {
+export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }, scope = sessionId) {
   const [state, setState] = useState<ChatQueueState>(() => emptyQueue(sessionId))
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
-  useEffect(() => { setState(emptyQueue(sessionId)) }, [sessionId])
+  const [editingItemId, setEditingItemId] = useState<string | null>(null)
+  const pendingEdit = useRef<{
+    sessionId: string
+    itemId: string
+    requestId: string
+    onRemoved: () => void
+    timer: ReturnType<typeof setTimeout>
+  } | null>(null)
+  const clearPendingEdit = useCallback(() => {
+    const pending = pendingEdit.current
+    if (!pending) return
+    clearTimeout(pending.timer)
+    pendingEdit.current = null
+    return pending
+  }, [])
+  const cancelPendingEdit = useCallback(() => {
+    if (!clearPendingEdit()) return
+    setEditingItemId(null)
+    toast.warning("The queue change could not be confirmed. Check the conversation before sending again.")
+  }, [clearPendingEdit])
+  useEffect(() => {
+    setState(emptyQueue(sessionId))
+    setEditingItemId(null)
+    return () => { clearPendingEdit() }
+  }, [sessionId, scope, clearPendingEdit])
 
   const sendFrame = useCallback((frame: WSMessage): boolean => {
     const send = sendRef.current
@@ -2744,6 +2776,19 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   const remove = useCallback((itemId: string) => !!itemId && sendFrame(queueRemoveFrame(sessionRef.current, itemId)), [sendFrame])
   const sendNow = useCallback((itemId: string) => !!itemId && sendFrame(queueSendNowFrame(sessionRef.current, itemId)), [sendFrame])
   const refresh = useCallback(() => sendFrame(queueListFrame(sessionRef.current)), [sendFrame])
+  const removeForEdit = useCallback((itemId: string, onRemoved: () => void) => {
+    if (pendingEdit.current) return "pending"
+    const sessionId = sessionRef.current
+    const requestId = uuid()
+    if (!itemId || !sendFrame(queueRemoveFrame(sessionId, itemId, requestId))) return "offline"
+    const timer = setTimeout(() => {
+      cancelPendingEdit()
+      refresh()
+    }, 10_000)
+    pendingEdit.current = { sessionId, itemId, requestId, onRemoved, timer }
+    setEditingItemId(itemId)
+    return "sent"
+  }, [sendFrame, cancelPendingEdit, refresh])
   const itemIdsRef = useRef<ReadonlySet<string>>(new Set())
   itemIdsRef.current = new Set(state.items.map(i => i.id))
 
@@ -2762,15 +2807,23 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     }
     if (msg.type === QUEUE_FRAME.actionResult) {
       const result = parseQueueActionResult(msg.payload)
-      if (result && result.sessionId === sessionRef.current && !result.ok) {
+      if (!result || result.sessionId !== sessionRef.current || channelSessionId !== sessionRef.current) return true
+      const pending = pendingEdit.current
+      if (pending && result.sessionId === pending.sessionId && result.action === QUEUE_FRAME.remove &&
+          result.itemId === pending.itemId && result.requestId === pending.requestId) {
+        clearPendingEdit()
+        setEditingItemId(null)
+        if (result.ok) pending.onRemoved()
+      }
+      if (!result.ok) {
         toast.warning(result.error === "not_author" ? "Only the author can change a queued message." : "That queued message is no longer in the queue.")
         refresh()
       }
       return true
     }
     return false
-  }, [refresh])
+  }, [clearPendingEdit, refresh])
 
-  const surface: ChatQueueSurface = useMemo(() => ({ state, enqueue, remove, sendNow, refresh }), [state, enqueue, remove, sendNow, refresh])
-  return { surface, enqueue, handleFrame }
+  const surface: ChatQueueSurface = useMemo(() => ({ state, enqueue, remove, removeForEdit, editingItemId, sendNow, refresh }), [state, enqueue, remove, removeForEdit, editingItemId, sendNow, refresh])
+  return { surface, enqueue, handleFrame, cancelPendingEdit }
 }

@@ -60,6 +60,11 @@ type SkillProposedHandler struct {
 	// policyResolver runs the #1768 policy.ActionSkillCreate gate on the
 	// agent-facing Author route. nil → the conservative guided default.
 	policyResolver *policy.Resolver
+	// dockerOps and findContainer publish staging and removal from the
+	// crew container when the host is refused (rootless Podman). See
+	// skills_proposed_container.go.
+	dockerOps     skillContainerOps
+	findContainer func(ctx context.Context, crewID, slug string) (string, error)
 }
 
 // SetPolicyResolver wires the shared per-crew autonomy resolver used by the
@@ -142,7 +147,8 @@ func (h *SkillProposedHandler) List(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, []ProposedSkillSummary{})
 			return
 		}
-		replyError(w, http.StatusInternalServerError, "list staged skills: "+err.Error())
+		h.logger.Error("skills proposed: list staged skills", "crew_id", crewID, "err", err)
+		replyError(w, http.StatusInternalServerError, "list staged skills failed")
 		return
 	}
 
@@ -221,12 +227,12 @@ func (h *SkillProposedHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dir, err := h.proposedDirForCrew(r.Context(), wsID, body.CrewID)
+	loc, err := h.locateProposed(r.Context(), wsID, body.CrewID)
 	if err != nil {
 		h.mapDirError(w, err)
 		return
 	}
-	full := filepath.Join(dir, body.FileName)
+	full := filepath.Join(loc.dir, body.FileName)
 	// Same read discipline as List: the .proposed directory sits inside a
 	// memory tree the crew can write, so neither the entry nor any parent
 	// directory may be a symlink. Approving must import exactly the file
@@ -271,8 +277,9 @@ func (h *SkillProposedHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	// file on disk so the operator can retry after a fix. A best-effort
 	// remove failure is logged but not surfaced; the imported row is
 	// already authoritative, and the staging file will get cleaned up
-	// on the next consolidator pass.
-	if err := os.Remove(full); err != nil {
+	// on the next consolidator pass. On a rootless host the removal is
+	// done from the crew container.
+	if _, err := h.removeStaged(r.Context(), loc, body.FileName); err != nil {
 		h.logger.Warn("skills proposed: stage remove after approve",
 			"file", full, "err", err, "skill_id", result.SkillID)
 	}
@@ -339,20 +346,18 @@ func (h *SkillProposedHandler) Reject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dir, err := h.proposedDirForCrew(r.Context(), wsID, body.CrewID)
+	loc, err := h.locateProposed(r.Context(), wsID, body.CrewID)
 	if err != nil {
 		h.mapDirError(w, err)
 		return
 	}
-	full := filepath.Join(dir, body.FileName)
-	removed := true
-	if err := os.Remove(full); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			removed = false
-		} else {
-			replyError(w, http.StatusInternalServerError, "delete staged skill: "+err.Error())
-			return
-		}
+	full := filepath.Join(loc.dir, body.FileName)
+	removed, err := h.removeStaged(r.Context(), loc, body.FileName)
+	if err != nil {
+		h.logger.Error("skills proposed: delete staged skill", "file", full, "err", err)
+		failure := skillStorageFailure(err, "rejected")
+		replyError(w, failure.status, failure.message)
+		return
 	}
 
 	if _, emitErr := h.journal.Emit(r.Context(), journal.Entry{
@@ -411,8 +416,15 @@ var errStorageNotConfigured = errors.New("storage base path not configured")
 // map to 404 — a crew the caller can't see or doesn't exist is the same
 // to the response shape.
 func (h *SkillProposedHandler) proposedDirForCrew(ctx context.Context, workspaceID, crewID string) (string, error) {
+	loc, err := h.locateProposed(ctx, workspaceID, crewID)
+	return loc.dir, err
+}
+
+// locateProposed is proposedDirForCrew with the crew identity the
+// container-side writer needs.
+func (h *SkillProposedHandler) locateProposed(ctx context.Context, workspaceID, crewID string) (proposedLocation, error) {
 	if h.storageBasePath == "" {
-		return "", errStorageNotConfigured
+		return proposedLocation{}, errStorageNotConfigured
 	}
 	var slug string
 	err := h.db.QueryRowContext(ctx,
@@ -420,9 +432,9 @@ func (h *SkillProposedHandler) proposedDirForCrew(ctx context.Context, workspace
 		crewID, workspaceID).Scan(&slug)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", os.ErrNotExist
+			return proposedLocation{}, os.ErrNotExist
 		}
-		return "", err
+		return proposedLocation{}, err
 	}
 	// Slug and crew id come from the DB, but the DB layer enforces only
 	// the uniqueness constraint — not the filesystem-safety contract this
@@ -432,9 +444,9 @@ func (h *SkillProposedHandler) proposedDirForCrew(ctx context.Context, workspace
 	// found" (the caller's UX doesn't change), not as a path leak.
 	topics, err := memory.HostCrewTopicsDir(h.storageBasePath, crewID, slug)
 	if err != nil {
-		return "", os.ErrNotExist
+		return proposedLocation{}, os.ErrNotExist
 	}
-	return filepath.Join(topics, ".proposed"), nil
+	return proposedLocation{dir: filepath.Join(topics, ".proposed"), crewID: crewID, crewSlug: slug}, nil
 }
 
 // mapDirError maps the proposedDirForCrew error palette onto HTTP.

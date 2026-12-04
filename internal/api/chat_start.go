@@ -121,6 +121,13 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusUnauthorized, "auth required")
 		return
 	}
+	// The send runs on the hub with the person's identity, not the token's
+	// scope fence, exactly like a socket ticket (WsToken) or a rerun. A
+	// limited token creates and sends nothing here.
+	if limitedChatToken(r.Context()) {
+		replyError(w, http.StatusForbidden, "scoped_token_chat_unavailable")
+		return
+	}
 	// The send path behind this endpoint is the trusted socket path. A
 	// restricted member keeps the restricted chat flow, which this does not
 	// replace.

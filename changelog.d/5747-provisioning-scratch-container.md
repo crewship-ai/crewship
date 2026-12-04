@@ -1,0 +1,1 @@
+- **Changed:** Building or rebuilding an agent image finishes about 10 seconds sooner on every container runtime: the temporary build container is removed without a stop grace period, and a locally built feature image is no longer looked up in a registry.

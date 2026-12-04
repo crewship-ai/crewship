@@ -64,3 +64,31 @@ func TestChatMessages_HistoryReadFailureIsCodedError(t *testing.T) {
 		t.Fatalf("unreachable body = %v header %q", body, rr.Header().Get("X-Request-Id"))
 	}
 }
+
+// Chat v5: the versions mode reaches the transcript read as asked (1 or
+// superseded); anything else is the plain read.
+func TestChatMessages_PassesTheVersionsMode(t *testing.T) {
+	queries := make(chan string, 8)
+	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries <- r.URL.Query().Get("versions")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"chat_id":"chat-ver","messages":[],"revision":0,"last_message_id":""}`))
+	}))
+	h, userID, wsID, _, agentID := covProxyRig(t, sock)
+	if _, err := h.db.Exec(`INSERT INTO chats (id, agent_id, workspace_id, created_by, title) VALUES ('chat-ver', ?, ?, ?, 'x')`, agentID, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	for asked, want := range map[string]string{"": "", "1": "1", "superseded": "superseded", "all": ""} {
+		req := httptest.NewRequest("GET", "/x?versions="+asked, nil)
+		req.SetPathValue("chatId", "chat-ver")
+		req = withWorkspaceUser(req, userID, wsID, "OWNER")
+		rr := httptest.NewRecorder()
+		h.ChatMessages(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("versions=%q: %d %s", asked, rr.Code, rr.Body.String())
+		}
+		if got := <-queries; got != want {
+			t.Fatalf("versions=%q reached the transcript read as %q, want %q", asked, got, want)
+		}
+	}
+}

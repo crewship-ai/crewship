@@ -145,7 +145,7 @@ Examples:
 		if !f.RoutesToHuman() {
 			return f.Machine(view)
 		}
-		fmt.Println(describeChatRunState(view.RunState))
+		fmt.Println(sanitizeTerminal(describeChatRunState(view.RunState)))
 		return nil
 	},
 }
@@ -322,15 +322,7 @@ var chatQueueListCmd = &cobra.Command{
 			return nil
 		}
 		if len(q.Items) > 0 {
-			rows := make([][]string, 0, len(q.Items))
-			for _, it := range q.Items {
-				text := strings.Join(strings.Fields(it.Content), " ")
-				if n := len(it.Attachments); n > 0 {
-					text = fmt.Sprintf("%s [+%d file(s)]", text, n)
-				}
-				rows = append(rows, []string{it.ID, fmt.Sprint(it.Position), it.State, it.UserID, truncateString(text, 48)})
-			}
-			if err := f.Auto(q.Items, []string{"ID", "POS", "STATE", "FROM", "MESSAGE"}, rows); err != nil {
+			if err := f.Auto(q.Items, []string{"ID", "POS", "STATE", "FROM", "MESSAGE"}, chatQueueRows(q)); err != nil {
 				return err
 			}
 		}
@@ -342,10 +334,24 @@ var chatQueueListCmd = &cobra.Command{
 			if provider == "" {
 				provider = "a model"
 			}
-			fmt.Printf("Message %s waits for a %s credential (%s); it runs once one is added.\n", w.MessageID, provider, w.State)
+			fmt.Printf("Message %s waits for a %s credential (%s); it runs once one is added.\n", sanitizeTerminal(w.MessageID), sanitizeTerminal(provider), sanitizeTerminal(w.State))
 		}
 		return nil
 	},
+}
+
+// chatQueueRows is the queue table. Queued messages are other people's text
+// in a shared chat, so every cell is printed without control characters.
+func chatQueueRows(q chatQueueState) [][]string {
+	rows := make([][]string, 0, len(q.Items))
+	for _, it := range q.Items {
+		text := strings.Join(strings.Fields(sanitizeTerminal(it.Content)), " ")
+		if n := len(it.Attachments); n > 0 {
+			text = fmt.Sprintf("%s [+%d file(s)]", text, n)
+		}
+		rows = append(rows, []string{sanitizeTerminal(it.ID), fmt.Sprint(it.Position), sanitizeTerminal(it.State), sanitizeTerminal(it.UserID), truncateString(text, 48)})
+	}
+	return rows
 }
 
 // runChatQueueAction is `chat queue remove` and `chat queue send-now`.

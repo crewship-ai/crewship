@@ -45,6 +45,26 @@ func openPlainDir(dir string) (*os.Root, error) {
 	return os.OpenRoot(dir)
 }
 
+// RemovePlainFile removes a single entry from a confined memory directory.
+func RemovePlainFile(dir, name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fs.ErrInvalid
+	}
+	root, err := openPlainDir(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fs.ErrInvalid
+	}
+	return root.Remove(name)
+}
+
 // splitCrewDir splits <base>/crews/<id>/(agents|shared)/... into the crew
 // directory and the rest. The FIRST match wins: everything after .memory is
 // named by the agent, so a directory crews/x/agents inside it must not move

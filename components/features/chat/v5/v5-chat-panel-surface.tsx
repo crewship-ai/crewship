@@ -23,7 +23,7 @@ import { V5RunPreflight, v5RunBlock } from "./states/v5-run-preflight"
 import { V5JumpToLatest, useNewSinceAway } from "./thread/v5-jump-to-latest"
 import { V5RenameDialog } from "./thread/v5-rename-dialog"
 import { V5RunAnnouncer } from "./thread/v5-run-announcer"
-import { V5Thread, V5_COLUMN, needsPendingMark } from "./thread/v5-thread"
+import { V5Thread, V5_COLUMN, V5_SCROLLER_FOCUS, needsPendingMark } from "./thread/v5-thread"
 import { V5ThreadHeader } from "./thread/v5-thread-header"
 import { V5Turn } from "./thread/v5-turn"
 import { V5Working, useWorkingSince } from "./thread/v5-working"
@@ -100,9 +100,10 @@ export interface V5ChatPanelSurfaceProps {
   /** A message of this chat was kept, not run, for a missing model credential (B9). */
   credentialMessageKept?: boolean
   verifiedChatReadScope: boolean
-  incompleteRecord: boolean
   /** F0's recovery screen (history load error, conversation unavailable): replaces the empty session. */
   recovery?: ReactNode
+  /** The conversation is not available: no composer, only the recovery notice. */
+  hideComposer?: boolean
   unavailable: ReactNode
   sharedRestrictedChat: boolean
   threadFooter: ReactNode
@@ -155,7 +156,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
-    incompleteRecord, recovery, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
+    recovery, hideComposer = false, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
   // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
   const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
@@ -300,9 +301,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     ? <V5EmptySession agent={agentMeta as V5AgentCardAgent} suggestions={suggestions} disabled={suggestionsDisabled} onPick={onPickSuggestion} />
     : <p className="py-12 text-center text-body text-muted-foreground">{canChat ? "Nothing has been written here yet." : "Chat has not been shared with you."}</p>
   const routineOrigin = sessionKind === "direct" ? <V5RoutineOrigin workspaceId={workspaceId} agentId={agentId} sessionId={sessionId} /> : null
-  const header = <>
-    {incompleteRecord && !runActive && <p role="status" className="text-label text-muted-foreground">A run in this conversation has an incomplete record.</p>}
-  </>
+  // No "incomplete record" line here (PRD kap. 7): a run's own state (Stopped, interrupted, its error) is said on its
+  // turn, once. The audit archive's completeness is the classic chat's notice, not a second sign of the same cause.
 
   const hadHistory = useStableListChoice(sessionId, historyLoading, turns.length)
   const useVirtualList = virtual && hadHistory
@@ -323,13 +323,14 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       resolveAuthorName={resolveAuthorName}
       rowClassName={`${V5_COLUMN} pb-6`}
       testId="v5-thread"
+      scrollerClassName={V5_SCROLLER_FOCUS}
       keepListWhenEmpty
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
       header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{header}{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -340,7 +341,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       isStreaming={isStreaming}
       stopping={stopping}
       empty={empty}
-      header={<>{routineOrigin}{header}</>}
+      header={routineOrigin}
       footer={<>{orphanRunState}{strayCards}{threadFooter}</>}
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
@@ -375,7 +376,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       )}
       notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p> : null}
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
-      composer={
+      composer={hideComposer ? null : (
         <V5Composer
           agentName={name}
           modelLabel={modelLabel}
@@ -412,7 +413,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
         >
           {composer}
         </V5Composer>
-      }
+      )}
       rightPanel={rightPanel}
       overlays={<>
         {overlays}
