@@ -24576,9 +24576,8 @@
       "RoutineTagReceiptV1": {
         "properties": {
           "created": {
-            "description": "Number of tags newly added by this request.",
-            "minimum": 0,
-            "type": "integer"
+            "description": "Whether this request added at least one new tag.",
+            "type": "boolean"
           },
           "tags": {
             "items": {

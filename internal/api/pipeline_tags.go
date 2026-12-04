@@ -13,8 +13,8 @@ import (
 // list accepts ?tag= to browse by tag.
 
 type routineTagReceipt struct {
-	Tags    []string `json:"tags"`
 	Created bool     `json:"created"`
+	Tags    []string `json:"tags"`
 }
 
 // AddPipelineTags tags a routine.

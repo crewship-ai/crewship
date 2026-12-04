@@ -239,12 +239,3 @@ func TestHandleFileDownload_MissingHostFileDoesNotReplay(t *testing.T) {
 		t.Errorf("spent %d container execs on an absent file", ctr.execs)
 	}
 }
-
-func containsEnv(env []string, want string) bool {
-	for _, e := range env {
-		if e == want {
-			return true
-		}
-	}
-	return false
-}
