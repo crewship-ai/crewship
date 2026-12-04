@@ -739,6 +739,18 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		streamFn(ws.ChatEvent{Type: "error", Content: "Native Craft instruction is invalid"})
 		return err
 	}
+	// Chat v5 "Remember from this chat": a private chat's own request, never
+	// mixed with another purpose for the run. Answer again keeps it.
+	var rerunMetadata any
+	if answerAgain {
+		rerunMetadata = rerun.user.Metadata
+	}
+	memoryReview, err := memoryReviewForSend(msgOpt.Metadata, rerunMetadata, info.Visibility == "private",
+		hasPage || askEnvelope != nil || documentCreation != nil || documentIteration != nil || artifactProject != nil || hasArtifactRefs || instructionOnly)
+	if err != nil {
+		streamFn(ws.ChatEvent{Type: "error", Content: "Remember from this chat works in your own private chat with an agent, on its own.", Metadata: map[string]any{"reason": "memory_review_unavailable"}})
+		return err
+	}
 	// Replay the original human submission after provisioning; server Page
 	// context is rebuilt only after current form and access checks run again.
 	originalContent := content
@@ -801,6 +813,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			userMsgMetadata = map[string]any{}
 		}
 		userMsgMetadata.(map[string]any)["document_iteration_intent"] = *documentIteration
+	}
+	if memoryReview != nil {
+		if userMsgMetadata == nil {
+			userMsgMetadata = map[string]any{}
+		}
+		userMsgMetadata.(map[string]any)[MemoryReviewMetadataKey] = *memoryReview
 	}
 	// An edit records which message it replaces, on the saved copy and on the
 	// live echo, so every open view can swap the versions.
@@ -917,6 +935,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if editOf != "" {
 			metadata["edit_of"] = editOf
 		}
+		if memoryReview != nil {
+			metadata[MemoryReviewMetadataKey] = *memoryReview
+		}
 		if pageContext != nil {
 			// This event is emitted only after Append succeeds. Echo the
 			// server-derived Page identity so the sender can consume its
@@ -958,7 +979,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// saves nothing; their client puts the message back into the composer. The answer's metadata
 	// (nil when not kept) goes on the refusal's error event.
 	keepable := info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
-		askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil
+		askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil
 	userTurnSaved := msgOpt.UserMessagePersisted
 	// keepNotRunWith is keepNotRun whose note carries noteMeta (B9 marks a
 	// message that waits for a model credential); nil keeps the plain note.
@@ -1847,6 +1868,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if artifactProject != nil {
 		req.UserMessage = artifactProjectRunPrompt(content, artifactProject)
 	}
+	if memoryReview != nil {
+		req.UserMessage = b.memoryReviewPrompt(ctx, chatID, triggerMessageID, content, memoryReview)
+	}
 	req.RunID = runID
 	runMeta := map[string]interface{}{
 		"cli_adapter": info.CLIAdapter,
@@ -1866,6 +1890,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	if artifactProject != nil {
 		runMeta["artifact_project_intent"] = artifactProject
+	}
+	if memoryReview != nil {
+		runMeta[MemoryReviewMetadataKey] = memoryReview
 	}
 	ctx = runauthority.WithTriggerMessage(ctx, triggerMessageID)
 	ctx = chataudience.WithReceipt(ctx, info.HumanAuthority)

@@ -16,7 +16,9 @@ import { V5QuestionCardContainer } from "./question-card-container"
 import { V5DocumentResultCard, V5ResultCard } from "./result-card"
 import { V5RoutineProposalCardContainer } from "./routine-proposal-card"
 import { V5SkillProposalCardContainer } from "./skill-proposal-card"
-import { isTool, toolNameOf } from "./tool-part"
+import { isTool, toolNameOf, toolOutcomeOf } from "./tool-part"
+import { V5MemoryProposalCardContainer } from "./memory-proposal-card"
+import { isProposeMemoryPart, memoryProposalFromPart } from "./memory-proposal-model"
 import type { V5CardContext } from "./types"
 
 export interface RenderV5CardOptions {
@@ -54,6 +56,13 @@ export function renderV5Card(part: TurnPart, ctx: V5CardContext, opts: RenderV5C
   const name = toolNameOf(part)
   if (isTool(name, "ask_person")) return null
   if (opts.folded?.has(part.id)) return undefined
+  if (ctx.memoryReview && isProposeMemoryPart(part)) {
+    // A failed call stays an activity row (the agent sees the error and calls again).
+    if (toolOutcomeOf(part, opts.result)?.isError) return undefined
+    const proposal = memoryProposalFromPart(part, opts.result, !!ctx.turnStreaming)
+    // While it runs, the working line says what the agent is doing.
+    return proposal ? <V5MemoryProposalCardContainer key={part.id} proposal={proposal} partId={part.id} ctx={ctx} /> : null
+  }
   if (isSkillAuthorPart(part)) {
     const proposal = skillProposalFromPart(part, opts.result, ctx.turnStreaming)
     return proposal ? <V5SkillProposalCardContainer key={part.id} proposal={proposal} ctx={ctx} /> : undefined

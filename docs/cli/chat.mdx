@@ -56,6 +56,11 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused, and messages waiting for a model credential. |
 | `chat queue remove <chat-id> <item-id>` | Remove one of your queued messages before it runs. Aliases: `rm` / `delete`. |
 | `chat queue send-now <chat-id> <item-id>` | Move one of your queued messages to the front; it starts at once when the chat is idle (resumes a paused queue). |
+| `chat memory remember <chat-id>` | Ask the chat's agent what to remember from the chat (Chat v5 Remember from this chat); `--since-last-save` reads only what was said since the last save. Nothing is saved. |
+| `chat memory proposal <chat-id>` | The agent's newest suggestion (or `--proposal mp_…`), one numbered line each with where it would be saved; secret-looking lines are marked and never saved. |
+| `chat memory save <chat-id>` | Save the suggestion like the card's Save: `--only 1,3` keeps some lines, `--to 2=crew` moves one (agent, you or crew), `--edit 1=TEXT` rewrites one. |
+| `chat memory saves <chat-id>` | What was saved to memory from the chat, newest first, saved or undone. |
+| `chat memory undo <chat-id> <save-id>` | Take one save back out of memory: exactly the lines it added. Idempotent. |
 | `chat start <agent-slug-or-id> --text <text>` | Create a chat, attach files and send the first message as one idempotent step (the New chat page's Send). |
 | `chat steer <chat-id>` | Queue a mid-turn steering message for a chat (applied on the next turn if a run is in flight). |
 | `chat stream <chat-id>` | Watch the session's agent run live over HTTP — no WebSocket client needed. See [Watching agent runs](/guides/watching-agent-runs). |
@@ -428,6 +433,82 @@ run ends. Same author rule and errors as `chat queue remove`.
 ```bash
 crewship chat queue list c_abc123
 crewship chat queue send-now c_abc123 cq_0f3a --format json
+```
+
+### `chat memory remember <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--since-last-save` | `false` | Read only what was said since the last save from this chat (`last_saved_at` of `chat memory saves`). |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+| `--timeout <duration>` | `15s` | How long to wait for the server to take the request. |
+
+Sends the message `Remember from this chat` with the metadata
+`memory_review` (`{"scope": "all"}` or `{"scope": "since", "since": …}`) over
+the WebSocket, as the web chat's **+ → Remember from this chat** does. The
+agent reads the chat and answers with the `propose_memory` tool; it writes
+nothing. Read the answer with `chat memory proposal`. Without anything saved
+from the chat yet, `--since-last-save` fails and names the whole-chat form.
+
+### `chat memory proposal <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--proposal <id>` | newest | Show this suggestion (`mp_…`) instead of the newest. |
+
+Reads the chat's history (`GET /api/v1/chats/{chatId}/messages`) and prints
+the agent's `propose_memory` result: the suggestion id and one numbered line
+each with its destination (`agent`, `you` or `crew`). A line that looks like a
+secret is shown as `(looks like a secret; never saved)`. `--format json`
+prints `chat_id`, `message_id`, `status`, `proposal_id` and `items`
+(`text`, `destination`, `secret`).
+
+### `chat memory save <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--proposal <id>` | newest | Save this suggestion instead of the newest. |
+| `--only <lines>` | all | Save only these line numbers, comma-separated. |
+| `--to <line>=<agent\|you\|crew>` | as suggested | Move a line to another destination. Repeatable. |
+| `--edit <line>=<text>` | — | Replace a line's text. Repeatable. |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves` with the
+chosen lines. `agent` lines go to the agent's memory, `crew` lines to the
+crew's memory and `you` lines to your own notes (About you; refused with
+`personal memory is off` when you turned personal memory off). Secret-looking
+lines are never sent, and the server checks edited lines again. The
+operation id is the suggestion id, so a retry writes nothing twice; after an
+Undo the next save uses `<id>~1`, `<id>~2`… and writes again. A suggestion
+that is already saved is refused until you undo that save. Prints the save
+id and what went where; `--format json` prints the save.
+
+### `chat memory saves <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+
+`GET …/memory-saves`: the last 20 saves from the chat, newest first, with
+`SAVE`, `STATE` (`saved` or `undone`), what went where and when.
+`--format json` prints `{"saves": […], "last_saved_at": …}`.
+
+### `chat memory undo <chat-id> <save-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+
+`DELETE …/memory-saves/{saveId}` removes exactly the lines that save added; a
+line that was already in memory before it stays. Undoing twice is harmless.
+
+```bash
+crewship chat memory remember c_abc123
+crewship chat memory proposal c_abc123
+#   1. [agent] The weekly report goes out on Mondays at 8:00.
+#   2. [you] Pavel prefers tables over prose.
+crewship chat memory save c_abc123 --to 2=crew
+crewship chat memory undo c_abc123 cms_0f3a91c2
 ```
 
 ### `chat start <agent-slug-or-id>`

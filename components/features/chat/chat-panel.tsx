@@ -133,7 +133,7 @@ import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
 import { findAttachmentTarget, V5AttachmentPreview, type V5AttachmentTarget } from "./v5/panel/attachment-preview"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
-import { MODEL_CREDENTIAL_MISSING, waitsForCredential } from "@/lib/chat-v5-api"
+import { MEMORY_REVIEW_TEXT, MODEL_CREDENTIAL_MISSING, memoryReviewOf, waitsForCredential, type MemoryReviewScope } from "@/lib/chat-v5-api"
 import { ExportDialog } from "./export/export-dialog"
 import { ReconnectBanner } from "./messages/reconnect-banner"
 import { AgentStrip, withRunStatus, type AgentStripAgent } from "./agent-strip"
@@ -153,7 +153,7 @@ import { copyToClipboard } from "@/lib/clipboard"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { proposalIntent, proposalRequestParam, type ProposalRequestTarget } from "@/lib/documents/proposal-request"
 import { V5ChatPanelRegion } from "./v5/panel/chat-panel-region"
-import { V5PlanCard, sessionAttention, SESSION_APPROVAL, type SessionAttention, type V5CardContext } from "./v5/cards"
+import { V5PlanCard, latestMemoryProposalPartId, sessionAttention, useRememberStore, SESSION_APPROVAL, type SessionAttention, type V5CardContext } from "./v5/cards"
 import { isPlanPart, planFromPart } from "./v5/cards/plan-model"
 import { useDocumentChatResults } from "@/hooks/use-document-chat-results"
 import type { V5PanelDocument } from "./v5/panel/types"
@@ -1282,11 +1282,19 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // action modal below it.
   useEffect(() => { setSlashPaletteOpen(false) }, [sessionId])
 
+  // "Remember from this chat" is decided below, once the chat's read scope is known.
+  const rememberRef = useRef<((scope?: MemoryReviewScope) => boolean | Promise<boolean>) | null>(null)
+  const rememberReasonRef = useRef<string | null>(null)
   const handleSlashCommand = useCallback((id: string) => {
     if (id === "regenerate") regenerateWithPin()
     else if (id === "clear") loadHistory([], { reset: true })
     else if (id === "search") setSearchOpen(true)
     else if (id === "export") setExportOpen(true)
+    else if (id === "remember") {
+      const reason = rememberReasonRef.current
+      if (reason) toast.error(reason)
+      else void rememberRef.current?.()
+    }
   }, [regenerateWithPin, loadHistory])
 
   // Rows that would be no-ops on THIS conversation right now. Static
@@ -1344,6 +1352,47 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const isPhone = useIsMobile()
   const isMobile = isPhone || mobilePanel !== undefined
   const verifiedChatReadScope = !historyDenied && accessMode === "trusted" && executionProfile === "trusted" && verifiedChatScope === chatReadScope
+  // Chat v5 "Remember from this chat": the person's own private chat with an
+  // agent, trusted. The request is a user message with metadata.memory_review;
+  // the server prompts the agent to call propose_memory and the card renders
+  // from that call (v5/cards/memory-proposal-card.tsx). Sent without Page
+  // context or attachments: the server refuses a review mixed with them.
+  const rememberAvailable = design === "v5" && !!sessionId && !!workspaceId && !!currentUserId && verifiedChatReadScope && canChat
+    && executionProfile === "trusted" && sessionKind === "direct" && chatPrivacy === "private"
+  const rememberReason = !rememberAvailable
+    ? design === "v5" ? "Works in your own private chat with an agent" : "Available in the new chat"
+    : turns.length === 0 ? "Nothing to remember yet"
+      : isStreaming ? "Wait for the reply to finish" : null
+  const lastMemoryReview = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const review = turns[i].role === "user" ? memoryReviewOf(turns[i].metadata) : undefined
+      if (review) return review
+    }
+    return undefined
+  }, [turns])
+  const requestMemoryReview = useCallback((scope?: MemoryReviewScope): boolean | Promise<boolean> => {
+    if (!rememberAvailable || !sessionId) return false
+    if (isStreaming) { toast.error("Wait for the reply to finish, then try again."); return false }
+    const text = MEMORY_REVIEW_TEXT
+    const settle = (accepted: boolean) => {
+      if (!accepted) { toast.error("Not connected. Try again in a moment."); return false }
+      onSend?.(sessionId, text)
+      setPinNonce((n) => n + 1)
+      return true
+    }
+    const sent = sendMessage(text, { memory_review: scope ?? { scope: "all" } })
+    return sent instanceof Promise ? sent.then((accepted) => settle(accepted !== false)) : settle(sent !== false)
+  }, [rememberAvailable, sessionId, isStreaming, sendMessage, onSend])
+  rememberRef.current = requestMemoryReview
+  rememberReasonRef.current = rememberReason
+  // The Memory tab's "Suggest from this chat" sends through this chat.
+  useEffect(() => {
+    if (!rememberAvailable || !sessionId) return
+    const entry = { agentId, chatId: sessionId, run: (scope?: MemoryReviewScope) => rememberRef.current?.(scope) ?? false }
+    useRememberStore.getState().setRequest(entry)
+    return () => { if (useRememberStore.getState().request === entry) useRememberStore.getState().setRequest(null) }
+  }, [rememberAvailable, agentId, sessionId])
+  const paletteDisabledCommands = useMemo(() => rememberReason ? { ...slashDisabledCommands, remember: rememberReason } : slashDisabledCommands, [slashDisabledCommands, rememberReason])
   // Saved Documents have human Page identity, never an agent file/store target.
   const [documentPreview, setDocumentPreview] = useState<{ target: ViewerTarget; scope: string; activation: number } | null>(null)
   const [documentExpanded, setDocumentExpanded] = useState(false)
@@ -1759,6 +1808,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5DocumentsOn = !!v5Cards && !historyDenied && documentsAvailability.data === true
   const v5Documents = useDocumentChatResults(workspaceId ?? "", v5DocumentsOn ? sessionId ?? "" : "", currentUserId, isStreaming, v5DocumentsOn)
   const workspaceRole = useWorkspace().role
+  const latestMemoryPartId = useMemo(() => rememberAvailable ? latestMemoryProposalPartId(turns) : undefined, [rememberAvailable, turns])
   const v5CardContext = useMemo<V5CardContext | undefined>(() => v5Cards ? {
     workspaceId: workspaceId!,
     chatId: sessionId,
@@ -1786,11 +1836,19 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     onOpenRoutineDraft: (url: string) => { window.location.assign(url) },
     // K4 "Edit first": the proposal opens in the Skills editor, written out.
     onEditSkill: (proposal) => { window.location.assign(skillDraftHref({ name: proposal.name, description: proposal.description, body: proposal.body ?? "", source: { crewId: proposal.crewId, fileName: proposal.fileName } }, workspaceId)) },
+    memoryReview: rememberAvailable ? {
+      agentId,
+      latestPartId: latestMemoryPartId,
+      scope: lastMemoryReview?.scope === "since" ? "since" : "all",
+      request: !isStreaming ? requestMemoryReview : undefined,
+      onOpenMemory: () => { const drawer = useDrawerStore.getState(); drawer.setActiveTab("memory"); drawer.setOpen(true) },
+    } : undefined,
     messageText: (id: string) => turns.find((turn) => turn.originalMessageId === id || turn.id === id)?.parts.find((part) => part.type === "text")?.content,
     userName: (id: string) => resolveAuthorName(id) ?? undefined,
   } : undefined, [v5Cards, workspaceId, sessionId, currentUserId, chatAgent?.name, chatAgent?.crewId, agentName, agentMeta?.crew?.name, workspaceRole,
     decisionRefs, decisions.rechecking, decisions.reconcile, decisions.evictSource, v5Documents.data?.results, isStreaming, canChat,
-    sendMessageWithPage, onSend, documentPreviewEnabled, openSavedDocument, turns, resolveAuthorName])
+    sendMessageWithPage, onSend, documentPreviewEnabled, openSavedDocument, turns, resolveAuthorName,
+    rememberAvailable, agentId, latestMemoryPartId, lastMemoryReview?.scope, requestMemoryReview])
   // The list's row subtitle for this chat (LIST): approval wins over a question.
   const v5Attention = v5Cards && !decisions.rechecking ? sessionAttention(decisionRefs) : null
   useEffect(() => {
@@ -2164,7 +2222,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           renderAskTemplate={renderAskTemplate}
         /> : <p role="status" className="px-4 py-4 text-body text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p>}
         overlays={<>
-          <SlashPalette agentSlug={agentSlug} workspaceId={workspaceId ?? undefined} onCommand={handleSlashCommand} onNewConversation={onNewConversation} onAction={setSlashAction} disabledCommands={slashDisabledCommands} open={slashPaletteOpen} onOpenChange={setSlashPaletteOpen}
+          <SlashPalette agentSlug={agentSlug} workspaceId={workspaceId ?? undefined} onCommand={handleSlashCommand} onNewConversation={onNewConversation} onAction={setSlashAction} disabledCommands={paletteDisabledCommands} open={slashPaletteOpen} onOpenChange={setSlashPaletteOpen}
             shortcutOverrides={v5PaletteShortcuts()} />
           {workspaceId && <SlashActionModal command={slashAction} workspaceId={workspaceId} contextPreFill={slashActionPreFill} onClose={() => setSlashAction(null)} />}
           <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
@@ -2304,7 +2362,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           onCommand={handleSlashCommand}
           onNewConversation={onNewConversation}
           onAction={setSlashAction}
-          disabledCommands={slashDisabledCommands}
+          disabledCommands={paletteDisabledCommands}
           open={slashPaletteOpen}
           onOpenChange={setSlashPaletteOpen}
         />
@@ -2488,7 +2546,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onCommand={handleSlashCommand}
         onNewConversation={onNewConversation}
         onAction={setSlashAction}
-        disabledCommands={slashDisabledCommands}
+        disabledCommands={paletteDisabledCommands}
         open={slashPaletteOpen}
         onOpenChange={setSlashPaletteOpen}
       />

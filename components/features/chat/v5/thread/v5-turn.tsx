@@ -4,12 +4,12 @@ import { V5_REMARK_PLUGINS } from "./v5-line-breaks"
 import { withWorkspace } from "@/lib/admin-api"
 import React, { memo, useMemo, useState } from "react"
 import { ErrorBoundary } from "react-error-boundary"
-import { AlertCircle, ClipboardList, FileText, RefreshCw } from "lucide-react"
+import { AlertCircle, Brain, ClipboardList, FileText, RefreshCw } from "lucide-react"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { useSmoothText } from "@/hooks/use-smooth-text"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
-import { MODEL_CREDENTIAL_MISSING, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
+import { MODEL_CREDENTIAL_MISSING, memoryReviewOf, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
 import { cn } from "@/lib/utils"
 import { groupTurnParts } from "../../turn-grouping"
@@ -114,6 +114,8 @@ export interface V5TurnProps {
   versions?: V5VersionSwitchProps
   /** V9: on the person's last message only: saves an edit of it (the whole message text, attachments kept). */
   onEditMessage?: (content: string) => void
+  /** The working line's words for this run, in place of the live status (Remember from this chat). */
+  workingLabel?: string
 }
 
 /** Artifact and sheet tools keep today's cards (lifted by liftArtifactToolNodes), so the v5 card map leaves them alone. */
@@ -128,8 +130,10 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
   const shown = files.length ? text : raw
   const author = turn.authorUserId ? resolveAuthorName?.(turn.authorUserId) ?? null : null
   const [editing, setEditing] = useState(false)
+  // "Remember from this chat" is a request, shown as a tag; it is not edited.
+  const review = memoryReviewOf(turn.metadata)
   // Only the person's own last message (ChatPanel passes the handler to that one turn), never someone else's in a group.
-  const canEdit = !!onEditMessage && !author
+  const canEdit = !!onEditMessage && !author && !review
   // The edit replaces the typed text; the attachment block (when there is one) stays as it was.
   const saveEdit = (next: string) => {
     setEditing(false)
@@ -150,7 +154,11 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
         executionProfile={executionProfile}
         onOpenAttachment={onOpenAttachment}
       />
-      {canEdit && editing ? (
+      {review ? (
+        <span data-testid="v5-remember-tag" className="inline-flex items-center gap-1.5 rounded-full bg-bubble-user px-3 py-1.5 text-label font-medium text-bubble-user-foreground">
+          <Brain className="size-3.5" aria-hidden="true" />Remember from this chat{review.scope === "since" ? " · since last memory update" : ""}
+        </span>
+      ) : canEdit && editing ? (
         <V5EditBox initial={shown} onSave={saveEdit} onCancel={() => setEditing(false)} />
       ) : shown.trim() && (
         <div
@@ -301,7 +309,7 @@ function AssistantTurn(props: V5TurnProps) {
         </button>
       )}
       {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
-      {working && <V5Working label={liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
+      {working && <V5Working label={props.workingLabel ?? liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
       {stopped && <V5StoppedLabel />}
       {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} cause={runView?.kind === "interrupted" ? runView.cause : undefined} at={runView?.kind === "interrupted" ? runView.at : undefined} />}
       {failedOnly && isLast && onAnswerAgain && (

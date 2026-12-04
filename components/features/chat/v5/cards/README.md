@@ -28,6 +28,7 @@ if (card !== undefined) return card          // null = consumed, render nothing
 | `save_routine_draft` (crewship-routines MCP) | **K5 Routine proposal** `routine-proposal-card.tsx` | `renderV5Card` + its result. Actions only with the server's `editor_url`. |
 | `doc_create` while running | **K6 Drafting…** `result-card.tsx` | `renderV5Card`; returns `null` once the call finished. |
 | Saved document for the run (`useDocumentChatResults`) | **K6 Result** | `V5TurnCards`, by `run_id`. Server-verified; never parsed from text. |
+| `propose_memory` (crewship-notify MCP) | **Remember from this chat** `memory-proposal-card.tsx` | `renderV5Card` + its result, only with `ctx.memoryReview` (the person's own private agent chat). `null` while it runs (the working line says "<Agent> is reading this chat for things to remember…"); a failed call stays an activity row. Older proposals show as replaced. Saves through `…/memory-saves`; phone: peek row and bottom sheet. |
 | `craft_sheet_apply`, gridcraft writes, artifact tools | existing `ArtifactToolCard` / `SheetChatCard` | `renderV5Card` delegates. |
 
 Anything else returns `undefined` and stays with the turn renderer.

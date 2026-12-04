@@ -304,3 +304,10 @@ func recordAudit(ctx context.Context, db *sql.DB, logger *slog.Logger, row peerA
 func stableCardID(agentID, userSlug string) string {
 	return "pc_" + memory.UserSlug(agentID, userSlug)
 }
+
+// PeerCardIndexID is the peer_cards row id for an (agent, user slug) pair,
+// for writers outside this package (a person's own lines, Chat v5) that
+// upsert the same index row this sweep does.
+func PeerCardIndexID(agentID, userSlug string) string {
+	return stableCardID(agentID, userSlug)
+}

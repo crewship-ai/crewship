@@ -32,6 +32,8 @@ export interface V5ComposerProps {
   panelAvailable?: boolean
   /** Opens the chat commands (⌘/); "/" in an empty box does the same. */
   onOpenCommands?: () => void
+  /** "+" → Remember from this chat; absent where it cannot be sent. */
+  onRemember?: () => void
   /** The footer row's right end, before the model (the New chat page's agent picker). */
   trailing?: React.ReactNode
   /** V14: the context meter, beside the model on the footer's right. */
@@ -57,7 +59,7 @@ let refusalSeq = 0
  * into the footer slot here. Files refused before upload come back through
  * AttachmentRefusalContext and show as chips over the box, not as toasts.
  */
-export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, sessionId, panelAvailable = false, onOpenCommands, trailing, contextMeter, held = false, heldMessageKept = false }: V5ComposerProps) {
+export function V5Composer({ agentName, modelLabel, isStreaming, queueing = false, children, above, sessionId, panelAvailable = false, onOpenCommands, onRemember, trailing, contextMeter, held = false, heldMessageKept = false }: V5ComposerProps) {
   const [busyNote, setBusyNote] = useState(false)
   useEffect(() => { if (!isStreaming) setBusyNote(false) }, [isStreaming])
   const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null)
@@ -80,9 +82,9 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
     placeholder: held ? `Your message will wait until ${who} can run` : isStreaming ? `Reply while ${who} works…` : `Reply to ${who}`,
     held: held ? { cancelLabel: heldMessageKept ? HELD_CANCEL_LABEL : null } : undefined,
     renderTools: (api) => (
-      <V5ComposerTools api={api} config={{ agentName: who, footerSlot, statusSlot, panelAvailable, onOpenCommands, modesEnabled }} />
+      <V5ComposerTools api={api} config={{ agentName: who, footerSlot, statusSlot, panelAvailable, onOpenCommands, onRemember, modesEnabled }} />
     ),
-  }), [isStreaming, held, heldMessageKept, who, footerSlot, statusSlot, panelAvailable, onOpenCommands, modesEnabled])
+  }), [isStreaming, held, heldMessageKept, who, footerSlot, statusSlot, panelAvailable, onOpenCommands, onRemember, modesEnabled])
 
   return (
     // ChatComposer centres itself at max-w-3xl (48rem, = --thread-max-width)

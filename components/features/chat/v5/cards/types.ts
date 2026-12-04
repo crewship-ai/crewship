@@ -2,6 +2,7 @@ import type { ReactNode } from "react"
 import type { DecisionRef } from "@/lib/chat-e2-cards"
 import type { DocumentChatResult } from "@/hooks/use-document-chat-results"
 import type { ViewerTarget } from "../../artifact-viewer/types"
+import type { MemoryReviewScope } from "@/lib/chat-v5-api"
 
 /**
  * Everything a v5 card needs from the chat it sits in. The SHELL builds one of
@@ -62,6 +63,22 @@ export interface V5CardContext {
   onOpenRoutineDraft?: (editorUrl: string) => void
   /** Opens a staged skill for editing before it is saved. */
   onEditSkill?: (proposal: { crewId: string; fileName: string; slug?: string; name: string; description: string; body?: string }) => void
+
+  /**
+   * "Remember from this chat" (memory-proposal-card.tsx), in the person's own
+   * private agent chat only. Absent, a propose_memory call stays an activity row.
+   */
+  memoryReview?: {
+    agentId: string
+    /** The newest propose_memory call in the thread; older cards show as replaced. */
+    latestPartId?: string
+    /** The scope of the newest request (the card's scope picker). */
+    scope: "all" | "since"
+    /** Sends a new request (the scope picker); absent while it cannot be sent. */
+    request?: (scope?: MemoryReviewScope) => boolean | Promise<boolean>
+    /** Opens the Memory tab. */
+    onOpenMemory?: () => void
+  }
 
   /** Text of a message by id, for the approval's action preview. */
   messageText?: (messageId: string) => string | undefined
