@@ -218,10 +218,13 @@ def run(browser, options, report):
     # A fresh sign-in tests the server record without this browser's draft or cached history.
     page.context.close()
     page = sign_in(browser, base_url, workspace)
-    page.goto(address)
+    agent = quote(options.agent, safe="")
+    chat_query = urlencode({"session": session, "chat_v5": 1})
+    page.goto(f"{base_url}/chat/{agent}?{chat_query}")
     if completed_exchange() != ids:
         raise AssertionError("Reopened history differs from the original durable record")
     thread = page.get_by_test_id("v5-thread")
+    expect(thread).to_be_visible(timeout=30_000)
     expect(thread.locator('[data-role="user"]')).to_have_count(2)
     expect(thread.locator('[data-role="assistant"]').filter(has_text=first_answer)).to_have_count(1)
     expect(thread.locator('[data-role="assistant"]').filter(has_text=second_answer)).to_have_count(1)
