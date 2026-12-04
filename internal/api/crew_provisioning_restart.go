@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/client"
 )
@@ -46,6 +47,9 @@ func (h *ProvisioningHandler) findCrewContainer(ctx context.Context, crewID, slu
 	return "", nil
 }
 
+// Podman can hold its container inventory lock while committing an image.
+const provisionRuntimeCensusTimeout = 500 * time.Millisecond
+
 // agentsPendingRestartCount returns how many agents in a crew are running on a
 // stale image — i.e. the live container exists but its Image differs from the
 // freshly-built `cached_image`. Returns 0 when no container exists, when the
@@ -53,6 +57,8 @@ func (h *ProvisioningHandler) findCrewContainer(ctx context.Context, crewID, slu
 // surfacing a 500 here would block the whole status response).
 
 func (h *ProvisioningHandler) agentsPendingRestartCount(ctx context.Context, crewID, slug, cachedImage string) int {
+	ctx, cancel := context.WithTimeout(ctx, provisionRuntimeCensusTimeout)
+	defer cancel()
 	containerID, err := h.findCrewContainer(ctx, crewID, slug)
 	if err != nil || containerID == "" {
 		return 0

@@ -276,17 +276,6 @@ func (h *ProvisioningHandler) ProvisionStatus(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	// agents_pending_restart: agents in this crew running on a stale image.
-	// One container per crew, so this is "is the live container's image
-	// different from cached_image?" — if yes, every active agent in the
-	// crew is pinned to the old image and needs the container recreated.
-	if cachedImage.Valid && cachedImage.String != "" && slug.Valid && slug.String != "" {
-		pending := h.agentsPendingRestartCount(r.Context(), crewID, slug.String, cachedImage.String)
-		resp["agents_pending_restart"] = pending
-	} else {
-		resp["agents_pending_restart"] = 0
-	}
-
 	status := "idle"
 	if hasJob {
 		// Snapshot progress fields under the lock so the response is internally
@@ -340,6 +329,15 @@ func (h *ProvisioningHandler) ProvisionStatus(w http.ResponseWriter, r *http.Req
 		status = "completed"
 	}
 	resp["status"] = status
+
+	// During a build the previous image is still the selected one, so a
+	// runtime census cannot describe whether the new image needs a restart.
+	// Skip it while publishing progress; even after a build the count is
+	// advisory and must not keep status polls waiting for the runtime.
+	resp["agents_pending_restart"] = 0
+	if status != "pending" && status != "running" && cachedImage.Valid && cachedImage.String != "" && slug.Valid && slug.String != "" {
+		resp["agents_pending_restart"] = h.agentsPendingRestartCount(r.Context(), crewID, slug.String, cachedImage.String)
+	}
 
 	writeJSON(w, http.StatusOK, resp)
 }

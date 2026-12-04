@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"time"
 
@@ -320,12 +322,23 @@ func watchProvision(client *cli.Client, crewID, slug string) error {
 	r := &checklistRenderer{}
 	const pollInterval = 1 * time.Second
 	const maxIdleTicks = 600
+	const maxConsecutiveTimeoutRetries = 2
+	timeouts := 0
 
 	for tick := 0; tick < maxIdleTicks; tick++ {
 		resp, err := client.Get("/api/v1/crews/" + crewID + "/provision")
 		if err != nil {
+			// A stalled status read says nothing about the build outcome.
+			// Retry only this GET, with a bound on consecutive timeouts.
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() && timeouts < maxConsecutiveTimeoutRetries {
+				timeouts++
+				time.Sleep(pollInterval)
+				continue
+			}
 			return fmt.Errorf("status fetch: %w", err)
 		}
+		timeouts = 0
 		if err := cli.CheckError(resp); err != nil {
 			return err
 		}

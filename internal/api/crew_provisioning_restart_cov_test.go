@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 )
@@ -258,6 +260,67 @@ func TestCovCPRAgentsPendingRestartCount(t *testing.T) {
 			t.Fatalf("count = %d, want 0", n)
 		}
 	})
+}
+
+func TestProvisionStatusKeepsProgressAvailableWithBlockedRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    string
+		block     string
+		wantCalls int32
+	}{
+		{name: "active build skips the runtime", status: "running", block: "list"},
+		{name: "completed build with blocked list", status: "completed", block: "list", wantCalls: 1},
+		{name: "completed build with blocked inspect", status: "completed", block: "inspect", wantCalls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			workspace, crew := covCPRSeed(t, db, 1)
+			if _, err := db.Exec(`UPDATE crews SET cached_image = 'img:new' WHERE id = ?`, crew); err != nil {
+				t.Fatal(err)
+			}
+
+			var calls atomic.Int32
+			docker, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if strings.HasSuffix(r.URL.Path, "/containers/json") && tc.block == "inspect" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`[{"Id":"cid-1","Names":["/crewship-team-alpha-crew-cpr"]}]`))
+					return
+				}
+				<-r.Context().Done()
+			})
+			h := covCPRHandler(t, db, docker)
+			h.jobs = map[string]*ProvisionJob{
+				crew: {CrewID: crew, Status: tc.status, StartedAt: time.Now(), Step: 2, Total: 3, Message: "Committing image"},
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			req := httptest.NewRequestWithContext(withWorkspace(ctx, workspace, "OWNER"), http.MethodGet, "/provision", nil)
+			req.SetPathValue("crewId", crew)
+			response := httptest.NewRecorder()
+			h.ProvisionStatus(response, req)
+			if ctx.Err() != nil || response.Code != http.StatusOK {
+				t.Fatalf("status = %d, request error = %v", response.Code, ctx.Err())
+			}
+			if n := calls.Load(); n != tc.wantCalls {
+				t.Fatalf("runtime calls = %d, want %d", n, tc.wantCalls)
+			}
+			var status struct {
+				Status     string `json:"status"`
+				Step       int    `json:"step"`
+				Message    string `json:"message"`
+				Restarting *int   `json:"agents_pending_restart"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
+				t.Fatal(err)
+			}
+			if status.Status != tc.status || status.Step != 2 || status.Message != "Committing image" ||
+				status.Restarting == nil || *status.Restarting != 0 {
+				t.Fatalf("unexpected status: %s", response.Body.String())
+			}
+		})
+	}
 }
 
 // --- RestartCrewAgents -------------------------------------------------------

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -434,6 +437,37 @@ func TestCrewRebuildRunE_WatchUntilCompleted(t *testing.T) {
 	}
 	if calls := stub.CallsFor("GET", "/api/v1/crews/"+covCrewIDCli5+"/provision"); len(calls) != 1 {
 		t.Errorf("expected 1 watch poll, got %d", len(calls))
+	}
+}
+
+func TestCrewRebuildRunE_RetriesOnlyTimedOutStatusRead(t *testing.T) {
+	covSetupCli5(t)
+	covSetFlagCli5(t, crewRebuildCmd, "no-watch", "false")
+	t.Setenv("CREWSHIP_HTTP_TIMEOUT", "1")
+	var triggers, polls atomic.Int32
+	crewPath := "/api/v1/crews/" + covCrewIDCli5
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == crewPath+"/rebuild":
+			triggers.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodGet && r.URL.Path == crewPath+"/provision":
+			if polls.Add(1) == 1 {
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"completed"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	cliCfg.Server = server.URL
+	var err error
+	covCaptureAll(t, func() { err = crewRebuildCmd.RunE(crewRebuildCmd, []string{covCrewIDCli5}) })
+	if err != nil || triggers.Load() != 1 || polls.Load() != 2 {
+		t.Fatalf("rebuild err=%v, POST count=%d, status reads=%d", err, triggers.Load(), polls.Load())
 	}
 }
 

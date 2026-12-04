@@ -257,7 +257,7 @@ GET /api/v1/crews/{crewId}/provision
 | `config_hash` | always | SHA-256 over (base image, devcontainer, mise, generated-build fingerprint, required adapter CLIs, provisioner schema version) used as the cache key — a newly required adapter CLI changes it, an agent on an already-covered adapter does not. |
 | `toolchain` | always | `{requested, built}`: the tool selectors the current config and the crew's live adapters imply, kept separate from the inventory/qualification evidence bound to the selected built image. `built` is null until a build with recorded requirements is selected. |
 | `resolved_features` | when provenance was recorded | Feature provenance records for the last build: `ref`, `id` and `pinned` are always present; `version` and `digest` are omitted when unknown. The key itself is **absent** — not `[]`, not `null` — when the crew predates provenance recording (#1779), and invalid stored provenance JSON is also omitted. Valid stored `[]` and `null` remain an empty array and JSON null respectively. |
-| `agents_pending_restart` | always | Count of crew agents whose live container is on a stale image. |
+| `agents_pending_restart` | always | Count of crew agents whose live container is on a stale image. Returns zero during a build or when the runtime census cannot finish in time. |
 | `step` / `total` | active job | Numeric progress (e.g. `3 / 6`). The UI's `CrewProvisioningCard` renders a checklist from this pair. |
 | `message` | active job | Free-form short message for the current step. |
 | `steps` | active job | Ordered list of step labels for the whole pipeline. |

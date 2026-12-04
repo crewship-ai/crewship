@@ -1022,7 +1022,7 @@ and any required CLI startup checks still run during provisioning.
 
 ## `crewship crew rebuild`
 
-Force a new build without reusing the build cache. The previous selected image remains available until the new build succeeds. An input mise lock still pins dependencies; update the lock explicitly to change those versions. This command does not replace a running container. Streams live progress unless `--no-watch` is passed.
+Force a new build without reusing the build cache. The previous selected image remains available until the new build succeeds. An input mise lock still pins dependencies; update the lock explicitly to change those versions. This command does not replace a running container. Streams live progress unless `--no-watch` is passed. The watcher retries timed-out status reads up to twice in a row.
 
 ```bash
 crewship crew rebuild <slug-or-id>
