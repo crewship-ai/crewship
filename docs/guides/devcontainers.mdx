@@ -207,7 +207,9 @@ Parser lives in `internal/devcontainer/config.go`:
 Set `"githubMCPServer": true` in the devcontainer config and provision the
 crew to install GitHub's v2.3.0 stdio MCP server. The installer supports
 Linux amd64 and arm64 and requires `curl`, `tar`, `sha256sum`, and `install`
-in the base image. It checks both the release archive and executable against
+in the base image. The install path under `/opt/crewship/mcp` must be on the
+image filesystem, with root-owned directories that agents cannot modify. The
+installer checks both the release archive and executable against
 pinned SHA-256 digests before adding the binary to the image. The official
 [release assets](https://github.com/github/github-mcp-server/releases/tag/v2.3.0)
 were verified against the upstream

@@ -93,12 +93,20 @@ func TestGitHubMCPServerRejectsUnsafeInstallPaths(t *testing.T) {
 	if err := os.Symlink(writable, link); err != nil {
 		t.Fatal(err)
 	}
+	regular := filepath.Join(dir, "regular")
+	if err := os.WriteFile(regular, []byte("fixture"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	linkedRegular := filepath.Join(dir, "linked-regular")
+	if err := os.Symlink(regular, linkedRegular); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name, path, check string
 	}{
 		{"writable directory", writable, "trusted_directory"},
 		{"symlinked directory", link, "trusted_directory"},
-		{"symlinked destination", link, "trusted_destination"},
+		{"symlinked destination", linkedRegular, "trusted_destination"},
 		{"directory as executable", writable, "trusted_destination"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
