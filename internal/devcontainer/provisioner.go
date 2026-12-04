@@ -560,7 +560,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return &ProvisionResult{CachedImage: inspected.ID, ConfigHash: hash, Requirements: req, Features: feats}, nil
 	}
 
-	// Skip provisioning if no features, no postCreateCommand, no containerEnv, and no mise config.
+	// Skip provisioning when the crew and its adapters need no image customizations.
 	if !cfg.GitHubMCPServer && len(cfg.Features) == 0 && cfg.PostCreateCommand == nil && len(cfg.ContainerEnv) == 0 && miseConfig == "" && len(o.requiredBinaries) == 0 {
 		p.logger.Debug("skipping provisioning - config has no customizations")
 		if o.onProgress != nil {

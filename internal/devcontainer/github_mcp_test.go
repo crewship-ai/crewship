@@ -8,16 +8,16 @@ import (
 )
 
 func TestGitHubMCPServerOptIn(t *testing.T) {
-	enabled, err := ParseBytes([]byte(`{"githubMCPServer":true}`))
+	enabled, err := ParseBytes([]byte(`{"image":"debian:bookworm","githubMCPServer":true}`))
 	if err != nil || !enabled.GitHubMCPServer || enabled.canonicalMap()["githubMCPServer"] != true {
 		t.Fatalf("managed GitHub MCP opt-in did not round-trip: %v, %v", enabled, err)
 	}
-	disabled, err := ParseBytes([]byte(`{"githubMCPServer":false}`))
+	disabled, err := ParseBytes([]byte(`{"image":"debian:bookworm","githubMCPServer":false}`))
 	if err != nil || disabled.GitHubMCPServer {
 		t.Fatalf("managed GitHub MCP opt-out: %v, %v", disabled, err)
 	}
 	hash := func(cfg *Config) string { return configHash("debian:bookworm", cfg, "", "") }
-	if hash(disabled) != hash(&Config{}) || hash(disabled) == hash(enabled) {
+	if hash(disabled) != hash(&Config{Image: "debian:bookworm"}) || hash(disabled) == hash(enabled) {
 		t.Fatal("only enabling managed GitHub MCP should change the image key")
 	}
 }
