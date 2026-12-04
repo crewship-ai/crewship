@@ -554,3 +554,17 @@ func TestInstallMise_DoesNotLeaveTheBinaryBehindRootsHome(t *testing.T) {
 		t.Errorf("expected mise to be installed somewhere every user can execute:\n%s", all)
 	}
 }
+
+func TestMiseBootstrapCacheSaltOnlyForToolInstalls(t *testing.T) {
+	for _, cfg := range []string{"", "{}", `{"env":{"JAVA_HOME":"/opt/java"}}`, "[tools]\n", "invalid"} {
+		if got := miseBootstrapCacheSalt(cfg); got != "" {
+			t.Errorf("no mise tool install in %q: got %q", cfg, got)
+		}
+	}
+	for _, cfg := range []string{`{"tools":{"node":"22"}}`, "[tools]\nnode = \"22\"\n"} {
+		salt := miseBootstrapCacheSalt(cfg)
+		if !strings.Contains(salt, miseBootstrapVersion) || !strings.Contains(salt, miseBootstrapSHA256) {
+			t.Errorf("mise build in %q missing exact bootstrap salt: %q", cfg, salt)
+		}
+	}
+}
