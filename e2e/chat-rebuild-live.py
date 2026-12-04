@@ -58,6 +58,23 @@ def wait_for(page, seconds, description, probe):
     raise AssertionError(f"Timed out waiting for {description}")
 
 
+def verify_reopened_thread(page, first_question, first_answer, second_question, second_answer):
+    thread = page.get_by_test_id("v5-thread")
+    expect(thread).to_be_visible(timeout=30_000)
+    users = thread.locator('[data-role="user"]')
+    answers = thread.locator('[data-role="assistant"]')
+    # The virtual thread reopens at the latest exchange and mounts earlier rows
+    # only after the person scrolls to them.
+    expect(users.filter(has_text=second_question)).to_have_count(1)
+    expect(answers.filter(has_text=second_answer)).to_have_count(1)
+    scroller = thread.locator("> div").first
+    scroller.focus()
+    scroller.press("Home")
+    expect(users.filter(has_text=first_question)).to_have_count(1)
+    expect(answers.filter(has_text=first_answer)).to_have_count(1)
+    expect(page.get_by_test_id("v5-queue-item")).to_have_count(0)
+
+
 def run(browser, options, report):
     base_url, workspace = options.base_url, options.workspace
     crew = quote(options.crew, safe="")
@@ -223,12 +240,7 @@ def run(browser, options, report):
     page.goto(f"{base_url}/chat/{agent}?{chat_query}")
     if completed_exchange() != ids:
         raise AssertionError("Reopened history differs from the original durable record")
-    thread = page.get_by_test_id("v5-thread")
-    expect(thread).to_be_visible(timeout=30_000)
-    expect(thread.locator('[data-role="user"]')).to_have_count(2)
-    expect(thread.locator('[data-role="assistant"]').filter(has_text=first_answer)).to_have_count(1)
-    expect(thread.locator('[data-role="assistant"]').filter(has_text=second_answer)).to_have_count(1)
-    expect(page.get_by_test_id("v5-queue-item")).to_have_count(0)
+    verify_reopened_thread(page, first_question, first_answer, second_question, second_answer)
     checkpoint("fresh_sign_in_reopened")
 
 
