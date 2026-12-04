@@ -8,8 +8,42 @@ import (
 	"path/filepath"
 )
 
-func readCrewFile(root *os.Root, name string, protected []string, out io.Writer) int {
+// Root handles relative links itself. A link using an absolute in-tree
+// spelling can also be followed, but its resolved name only supplies another
+// relative lookup. The file is still opened through the pinned root.
+func resolveCrewFileAlias(tree, name string) (string, error) {
+	target, err := filepath.EvalSymlinks(filepath.Join(tree, name))
+	if err != nil {
+		return "", err
+	}
+	relative, err := filepath.Rel(tree, target)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", fs.ErrPermission
+	}
+	return relative, nil
+}
+
+func statCrewFile(root *os.Root, tree, name string) (fs.FileInfo, error) {
+	info, err := root.Stat(name)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return info, err
+	}
+	alias, err := resolveCrewFileAlias(tree, name)
+	if err != nil {
+		return nil, err
+	}
+	return root.Stat(alias)
+}
+
+func readCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
 	file, err := root.OpenFile(name, os.O_RDONLY|crewFileNonblock, 0)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		var alias string
+		alias, err = resolveCrewFileAlias(tree, name)
+		if err == nil {
+			file, err = root.OpenFile(alias, os.O_RDONLY|crewFileNonblock, 0)
+		}
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return 4
 	}
@@ -36,7 +70,7 @@ func readCrewFile(root *os.Root, name string, protected []string, out io.Writer)
 				if agent.Type()&os.ModeSymlink == 0 {
 					continue
 				}
-				target, err := root.Stat(agent.Name())
+				target, err := statCrewFile(root, tree, agent.Name())
 				if errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
@@ -48,7 +82,7 @@ func readCrewFile(root *os.Root, name string, protected []string, out io.Writer)
 				}
 			}
 			for _, name := range protected {
-				candidate, err := root.Stat(filepath.Join(agent.Name(), name))
+				candidate, err := statCrewFile(root, tree, filepath.Join(agent.Name(), name))
 				if err != nil {
 					if !errors.Is(err, fs.ErrNotExist) {
 						return 3
@@ -79,5 +113,5 @@ func runCrewFileRead(args []string, out io.Writer) int {
 		return 3
 	}
 	defer root.Close()
-	return readCrewFile(root, args[1], args[2:], out)
+	return readCrewFile(root, args[0], args[1], args[2:], out)
 }
