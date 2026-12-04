@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func (p *permReadStorage) Read(ctx context.Context, path string) (io.ReadCloser,
 }
 
 // replayContainer answers the read exec with a fixed body and exit code. The
-// script signals everything through the exit code — nothing may be printed,
+// helper signals everything through the exit code — nothing may be printed,
 // because the docker provider demuxes stdout and stderr into one pipe and a
 // diagnostic would land in the middle of the file.
 type replayContainer struct {
@@ -115,16 +116,16 @@ func TestHandleFileDownload_PermissionDeniedReplaysThroughContainer(t *testing.T
 	if got := ctr.gotCfg.User; got != "1001:1001" {
 		t.Errorf("exec user = %q, want 1001:1001 — the UID that owns the tree", got)
 	}
-	// The fence is what keeps the replay inside the crew's own subtree.
-	if !containsEnv(ctr.gotCfg.Env, "FENCE=/crew/shared") {
-		t.Errorf("exec env = %v, want a FENCE inside the shared tree", ctr.gotCfg.Env)
+	wantCmd := []string{"/usr/local/bin/crewship-sidecar", "--crew-file-read", "/crew/shared", "scripts/parse_check.sh"}
+	if !slices.Equal(ctr.gotCfg.Cmd, wantCmd) {
+		t.Errorf("exec command = %v, want %v", ctr.gotCfg.Cmd, wantCmd)
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/octet-stream" {
 		t.Errorf("Content-Type = %q — the replay must set the download headers too", ct)
 	}
 }
 
-// Exit 4 is the script's "no such file". That one IS a 404.
+// Exit 4 is the helper's "no such file". That one IS a 404.
 func TestHandleFileDownload_ContainerSaysMissingIs404(t *testing.T) {
 	base, _ := localfs.New(t.TempDir())
 	stor := &permReadStorage{StorageProvider: base, failKey: replayKey}
@@ -155,6 +156,19 @@ func TestHandleFileDownload_FenceRefusalIsNot404(t *testing.T) {
 
 // A container that cannot be reached is 409, not 404: the bytes are there and
 // nobody could hand them over.
+func TestHandleFileDownload_OldSidecarDiscardsHelperDiagnostics(t *testing.T) {
+	base, _ := localfs.New(t.TempDir())
+	stor := &permReadStorage{StorageProvider: base, failKey: replayKey}
+	const diagnostic = "unrecognized command flag"
+	ctr := &replayContainer{mockContainer: &mockContainer{}, stdout: diagnostic, exitCode: 2}
+	s := newContainerFallbackServer(t, stor, ctr)
+
+	rec := downloadShared(t, s)
+	if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), diagnostic) {
+		t.Fatalf("unexpected old-helper response: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHandleFileDownload_ContainerUnavailableIs409(t *testing.T) {
 	base, _ := localfs.New(t.TempDir())
 	stor := &permReadStorage{StorageProvider: base, failKey: replayKey}
