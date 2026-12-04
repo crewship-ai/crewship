@@ -69,7 +69,8 @@ test.describe("Chat v5 browser contract · session header and list", () => {
     const download = await downloading
     expect(download.suggestedFilename()).toMatch(/\.md$/)
     const markdown = await readFile(await download.path(), "utf8")
-    expect(markdown).toContain(`# Conversation with ${scope.agent.name}`)
+    // The export is headed by the session title; "Conversation with <agent>" is the fallback for an untitled chat.
+    expect(markdown).toContain(`# ${chat.title}`)
     for (const text of ["What is two plus two?", "Two plus two is four.", "And three plus three?", "Six."]) expect(markdown).toContain(text)
   })
 
@@ -132,7 +133,7 @@ test.describe("Chat v5 browser contract · session header and list", () => {
     await page.keyboard.press("Escape")
     await expect(query).toBeHidden()
 
-    await list(page).getByRole("button", { name: "Search all chats (Ctrl+Shift+F)" }).click()
+    await list(page).getByRole("button", { name: "Search all chats", exact: true }).click()
     await expect(page.getByRole("dialog").getByRole("combobox", { name: "Search query" })).toBeVisible()
   })
 })

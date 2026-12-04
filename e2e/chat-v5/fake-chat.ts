@@ -339,8 +339,10 @@ export class FakeChat {
       return this.onStart(route)
     }
     if (path === `${chat}/messages` && method === "GET") {
-      const versions = url.searchParams.get("versions") === "1"
-      return json(200, { messages: versions ? this.rows : this.live(), revision: this.revision, run_state: this.runState() })
+      // versions=1: the whole transcript with replaced answers; versions=superseded: only the replaced answers.
+      const versions = url.searchParams.get("versions")
+      const messages = versions === "1" ? this.rows : versions === "superseded" ? this.rows.filter((row) => !!row.superseded) : this.live()
+      return json(200, { messages, revision: this.revision, run_state: this.runState() })
     }
     if (path === `${chat}/execution-profile`) return json(200, { mode: this.executionProfile, audience: "private" })
     if (path === `${chat}/participants`) return json(200, { participants: [] })

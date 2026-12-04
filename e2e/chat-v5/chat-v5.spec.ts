@@ -608,9 +608,10 @@ test.describe("Chat v5 browser contract", () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
-    const line = page.getByTestId("chat-v5-layout").getByText(/^\d+ agents? · \d+ sessions?$/).first()
+    // The sub-bar is drawn in the app's top bar, outside the chat layout.
+    const line = page.getByText(/^\d+ agents? · \d+ sessions?$/).first()
     await expect(line).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId("chat-v5-layout").getByText(/\d+ conversations? ·/)).toHaveCount(0)
+    await expect(page.getByText(/\d+ conversations? ·/)).toHaveCount(0)
   })
 
   test("phone 390: /chat opens on the list, not on the last session", async ({ page }) => {

@@ -23,7 +23,7 @@ import { V5RunPreflight, v5RunBlock } from "./states/v5-run-preflight"
 import { V5JumpToLatest, useNewSinceAway } from "./thread/v5-jump-to-latest"
 import { V5RenameDialog } from "./thread/v5-rename-dialog"
 import { V5RunAnnouncer } from "./thread/v5-run-announcer"
-import { V5Thread, V5_COLUMN, needsPendingMark } from "./thread/v5-thread"
+import { V5Thread, V5_COLUMN, V5_SCROLLER_FOCUS, needsPendingMark } from "./thread/v5-thread"
 import { V5ThreadHeader } from "./thread/v5-thread-header"
 import { V5Turn } from "./thread/v5-turn"
 import { V5Working, useWorkingSince } from "./thread/v5-working"
@@ -323,6 +323,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       resolveAuthorName={resolveAuthorName}
       rowClassName={`${V5_COLUMN} pb-6`}
       testId="v5-thread"
+      scrollerClassName={V5_SCROLLER_FOCUS}
       keepListWhenEmpty
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
