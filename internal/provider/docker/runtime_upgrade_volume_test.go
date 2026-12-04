@@ -145,3 +145,16 @@ func TestReconcileRefusesUnexpectedManagedVolume(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainRuntimeRecognizesLegacyManagedVolume(t *testing.T) {
+	fake := &covRT{inspectBody: `{"Id":"old-cid","Name":"/crewship-team-alpha-crew1",
+		"Config":{},"State":{"Status":"running","Running":true},"Mounts":[
+		{"Type":"volume","Name":"crewship-home-alpha-crew1","Destination":"/home/agent"},
+		{"Type":"volume","Name":"crewship-tools-alpha-crew1","Destination":"/opt/crew-tools"}]}`}
+	p := fake.provider(t, covRTConfig(t))
+	use, err := p.RetainCrewRuntimeUse(t.Context(), "crew1", "old-cid")
+	if err != nil {
+		t.Fatalf("retain legacy runtime with valid managed mounts: %v", err)
+	}
+	use.Release()
+}

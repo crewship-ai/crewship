@@ -230,11 +230,25 @@ func (p *Provider) RetainCrewRuntimeUse(ctx context.Context, crewID, containerID
 		return nil, errors.New("runtime use refers to an inactive container")
 	}
 	label := c.Config.Labels[crewCrewIDLabel]
-	if (label != "" && label != crewID) || (label == "" && (!strings.HasPrefix(strings.TrimPrefix(c.Name, "/"), p.namePrefix()+"-team-") || !strings.HasSuffix(c.Name, "-"+crewID))) {
+	name := strings.TrimPrefix(c.Name, "/")
+	prefix := p.namePrefix() + "-team-"
+	suffix := "-" + crewID
+	if (label != "" && label != crewID) || (label == "" && (!strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix))) {
 		release()
 		return nil, errors.New("runtime use refers to another crew")
 	}
-	if err := p.verifyManagedRuntimeMounts(c.Mounts, crewID, crewSlugFromInspect(c.Config)); err != nil {
+	slug := crewSlugFromInspect(c.Config)
+	if slug == "" {
+		// Old containers may have the ID-scoped name without the slug
+		// label. Recover the slug from the same name used for legacy
+		// ownership checks, so valid persistent mounts remain usable.
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			if inferred, ok := strings.CutSuffix(rest, suffix); ok {
+				slug = inferred
+			}
+		}
+	}
+	if err := p.verifyManagedRuntimeMounts(c.Mounts, crewID, slug); err != nil {
 		release()
 		return nil, err
 	}
