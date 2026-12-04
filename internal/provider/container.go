@@ -543,6 +543,11 @@ type LegacyResourceDetector interface {
 	HasLegacyCrewResources(ctx context.Context, crews []CrewRef) (present bool, err error)
 }
 
+// CrewRuntimeRestarter removes an idle crew runtime while keeping its volumes.
+type CrewRuntimeRestarter interface {
+	RestartIdleCrewRuntime(ctx context.Context, crew CrewRef) (removed bool, err error)
+}
+
 // CrewRuntimePruner tears down the LIVE (id-scoped) docker runtime for the
 // given crews — the agent container plus its home/tools volumes AND each crew's
 // sidecar container(s)+volumes — WITHOUT removing shared cached devcontainer

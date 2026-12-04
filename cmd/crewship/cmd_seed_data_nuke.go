@@ -703,6 +703,8 @@ func nukeRuntimes(ctx context.Context, client *cli.Client) (runtimeTeardown, err
 		return runtimeTeardownUnsupported, nil
 	case r.StatusCode == http.StatusServiceUnavailable:
 		return "", fmt.Errorf("crew runtime teardown unavailable: the server has no container runtime provider, so runtimes from an earlier start may still exist")
+	case r.StatusCode == http.StatusConflict && body.Count == 0:
+		return "", errors.New("crew runtime teardown deferred: wait for active work to finish and verify crew runtime state before retrying")
 	case r.StatusCode >= 300:
 		return "", fmt.Errorf("crew runtime teardown incomplete (HTTP %d): %d resource(s) removed before the failure; see the server log for the rest", r.StatusCode, body.Count)
 	}

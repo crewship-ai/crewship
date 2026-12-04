@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change: Crew restart and runtime pruning protect active work.** A restart or workspace runtime prune returns a conflict while a crew is busy or its runtime state cannot be verified. Retry after the work finishes. A successful agent restart keeps the crew's volumes.

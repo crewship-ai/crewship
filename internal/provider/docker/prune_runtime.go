@@ -3,8 +3,7 @@ package docker
 // Live (id-scoped) crew runtime teardown for the workspace full-teardown path
 // (seed --nuke). Distinct from the legacy (slug-only) pruner in
 // docker_container.go: that removes pre-C1 orphans instance-wide; this removes
-// the CURRENT runtime of a specific set of crews and is called after their DB
-// rows are (soft-)deleted, so nothing recreates them.
+// the current runtime of a specific set of crews before nuke deletes their rows.
 
 import (
 	"context"
@@ -15,6 +14,12 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/moby/moby/client"
 )
+
+func (p *Provider) SetCrewPruneVerifier(verify func(context.Context, []string) error) {
+	p.runtimeIdleMu.Lock()
+	p.crewPruneVerifier = verify
+	p.runtimeIdleMu.Unlock()
+}
 
 // PruneCrewRuntimes removes the LIVE id-scoped runtime resources of each crew:
 //
@@ -56,55 +61,83 @@ func (p *Provider) PruneCrewRuntimes(ctx context.Context, crews []provider.CrewR
 	// and the sidecar match keys (label for containers, name-prefix for
 	// volumes). A ref missing id or slug can't form an unambiguous id-scoped
 	// name — skip it rather than risk matching a legacy (slug-only) resource.
-	targetContainers := make(map[string]bool, len(crews))
+	targetContainers := make(map[string]provider.CrewRef, len(crews))
 	targetVolumes := make(map[string]bool, len(crews)*2)
 	sidecarCrewIDs := make(map[string]bool, len(crews))
 	legacySidecarVolPrefixes := make([]string, 0, len(crews))
+	crewIDs := make([]string, 0, len(crews))
 	for _, c := range crews {
 		if c.ID == "" || c.Slug == "" {
 			continue
 		}
-		targetContainers[p.CrewContainerName(c.ID, c.Slug)] = true
+		if !sidecarCrewIDs[c.ID] {
+			release, err := p.reserveCrewTeardown(ctx, c.ID)
+			if err != nil {
+				return removed, err
+			}
+			defer release()
+			crewIDs = append(crewIDs, c.ID)
+		}
+		targetContainers[p.CrewContainerName(c.ID, c.Slug)] = c
 		targetVolumes[p.homeVolumeName(c.ID, c.Slug)] = true
 		targetVolumes[p.toolsVolumeName(c.ID, c.Slug)] = true
 		sidecarCrewIDs[c.ID] = true
 		legacySidecarVolPrefixes = append(legacySidecarVolPrefixes, prefix+"-svc-"+c.Slug+"-vol-")
 	}
-	if len(targetContainers) == 0 && len(sidecarCrewIDs) == 0 {
+	if len(crewIDs) == 0 {
 		return removed, nil
+	}
+
+	p.runtimeIdleMu.RLock()
+	verify := p.crewPruneVerifier
+	p.runtimeIdleMu.RUnlock()
+	if verify == nil {
+		return removed, fmt.Errorf("%w: durable crew occupancy is unavailable", provider.ErrRuntimeObservation)
+	}
+	if err := verify(ctx, crewIDs); err != nil {
+		return removed, err
 	}
 
 	listResult, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return removed, fmt.Errorf("list containers (crew runtime prune): %w", err)
 	}
+	type teardownTarget struct {
+		id, name, crewID string
+		running          bool
+	}
+	var targets []teardownTarget
+	// Check every matched agent runtime before changing any resource. A
+	// recovered invocation can still be active without an in-process lease.
 	for _, c := range listResult.Items {
-		name, match := "", false
+		name := ""
+		var crew provider.CrewRef
 		for _, n := range c.Names {
 			trimmed := strings.TrimPrefix(n, "/")
-			if targetContainers[trimmed] {
-				name, match = trimmed, true
+			if ref, match := targetContainers[trimmed]; match {
+				name, crew = trimmed, ref
 				break
 			}
 		}
-		// Sidecar names embed the crew id but also the service name, which this
-		// function does not have; match them by their crew-id label instead.
-		if !match && c.Labels[crewKindLabel] == sidecarKind && sidecarCrewIDs[c.Labels[crewCrewIDLabel]] {
-			match = true
-			if len(c.Names) > 0 {
-				name = strings.TrimPrefix(c.Names[0], "/")
-			} else {
-				name = provider.ShortID(c.ID)
+		if crew.ID != "" {
+			runtime, err := p.inspectTeardownRuntime(ctx, crew, c.ID)
+			if err != nil {
+				return removed, err
 			}
-		}
-		if !match {
+			targets = append(targets, teardownTarget{runtime.ID, name, crew.ID, runtime.State.Running})
 			continue
 		}
-		if _, rmErr := p.client.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); rmErr != nil {
-			p.logger.Warn("crew runtime container remove failed", "container", name, "error", rmErr)
-			failed = append(failed, fmt.Errorf("remove container %s: %w", name, rmErr))
+		crewID := c.Labels[crewCrewIDLabel]
+		if c.Labels[crewKindLabel] == sidecarKind && sidecarCrewIDs[crewID] && hasNamePrefix(c.Names, prefix) {
+			targets = append(targets, teardownTarget{c.ID, strings.TrimPrefix(c.Names[0], "/"), crewID, c.State == "running"})
+		}
+	}
+	for _, target := range targets {
+		if _, rmErr := p.removeTeardownContainer(ctx, target.crewID, target.id, target.running); rmErr != nil {
+			p.logger.Warn("crew runtime container remove failed", "container", target.name, "error", rmErr)
+			failed = append(failed, fmt.Errorf("remove container %s: %w", target.name, rmErr))
 		} else {
-			removed = append(removed, name)
+			removed = append(removed, target.name)
 		}
 	}
 
@@ -114,7 +147,7 @@ func (p *Provider) PruneCrewRuntimes(ctx context.Context, crews []provider.CrewR
 	}
 	for _, vol := range volList.Items {
 		match := targetVolumes[vol.Name] ||
-			(vol.Labels[crewKindLabel] == sidecarVolumeKind && sidecarCrewIDs[vol.Labels[crewCrewIDLabel]])
+			(vol.Labels[crewKindLabel] == sidecarVolumeKind && sidecarCrewIDs[vol.Labels[crewCrewIDLabel]] && strings.HasPrefix(vol.Name, prefix+"-svc-"))
 		if !match {
 			// Pre-#1732 sidecar volumes carry no crew id, in the name or in a
 			// label, so nothing here can prove which crew owns one — and this
@@ -130,7 +163,7 @@ func (p *Provider) PruneCrewRuntimes(ctx context.Context, crews []provider.CrewR
 			}
 			continue
 		}
-		if _, rmErr := p.client.VolumeRemove(ctx, vol.Name, client.VolumeRemoveOptions{Force: true}); rmErr != nil {
+		if _, rmErr := p.client.VolumeRemove(ctx, vol.Name, client.VolumeRemoveOptions{}); rmErr != nil {
 			p.logger.Warn("crew runtime volume remove failed", "volume", vol.Name, "error", rmErr)
 			failed = append(failed, fmt.Errorf("remove volume %s: %w", vol.Name, rmErr))
 		} else {

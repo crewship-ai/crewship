@@ -111,6 +111,16 @@ func TestCrewRuntimePrune_PartialRemovedOnError(t *testing.T) {
 	}
 }
 
+func TestCrewRuntimePrune_ActiveRuntimeConflicts(t *testing.T) {
+	h, userID, wsID := runtimeRig(t, &fakeRuntimePruner{err: provider.ErrRuntimeOccupied})
+	req := withWorkspaceUser(httptest.NewRequest("POST", "/api/v1/admin/prune-crew-runtimes", nil), userID, wsID, "ADMIN")
+	rr := httptest.NewRecorder()
+	h.Prune(rr, req)
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "busy") {
+		t.Fatalf("busy prune status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestCrewRuntimePrune_RequiresAdmin(t *testing.T) {
 	fp := &fakeRuntimePruner{}
 	h, userID, wsID := runtimeRig(t, fp)
