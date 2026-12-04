@@ -36,12 +36,14 @@ func (p *Provider) ExportQuotaVolume(ctx context.Context, key quota.Key, size in
 	if !ok {
 		return quota.ErrUnavailable
 	}
-	mu := p.lockForCrew(key.Crew)
-	mu.Lock()
+	lock := p.lockForCrew(key.Crew)
+	if err := lock.lock(ctx); err != nil {
+		return err
+	}
 	locked := true
 	defer func() {
 		if locked {
-			mu.Unlock()
+			lock.unlock()
 		}
 	}()
 	result, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true})
@@ -79,7 +81,7 @@ func (p *Provider) ExportQuotaVolume(ctx context.Context, key quota.Key, size in
 	if err = catalog.Release(ctx, key, name); err != nil {
 		return err
 	}
-	mu.Unlock()
+	lock.unlock()
 	locked = false
 	return catalog.Export(ctx, key, size, dst)
 }
@@ -106,9 +108,11 @@ func (p *Provider) DetachQuotaService(ctx context.Context, crew, service string)
 	if !ok {
 		return quota.ErrUnavailable
 	}
-	mu := p.lockForCrew(crew)
-	mu.Lock()
-	defer mu.Unlock()
+	lock := p.lockForCrew(crew)
+	if err := lock.lock(ctx); err != nil {
+		return err
+	}
+	defer lock.unlock()
 	containers, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return err

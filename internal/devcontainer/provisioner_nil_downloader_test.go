@@ -2,6 +2,9 @@ package devcontainer
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -32,5 +35,27 @@ func TestResolveFeaturesWithoutDownloaderFailsTheJob(t *testing.T) {
 	// No features declared: nothing to download, so no downloader is needed.
 	if _, _, err := NewProvisioner(nil, nil, nil, nil).resolveFeatures(context.Background(), &Config{}); err != nil {
 		t.Fatalf("resolveFeatures without features: %v", err)
+	}
+}
+
+func TestResolveFeaturesRejectsCancelledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	const ref = "ghcr.io/devcontainers/features/node:1"
+	d := NewFeatureDownloader(t.TempDir(), testLogger())
+	dir := d.cachePathFor(ref)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"install.sh": "true", "devcontainer-feature.json": `{"id":"node","version":"1.0.0","name":"Node"}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := NewProvisioner(nil, nil, d, nil)
+	cfg := &Config{Features: map[string]map[string]any{ref: {}}}
+	sorted, opts, err := p.resolveFeatures(ctx, cfg)
+	if !errors.Is(err, context.Canceled) || sorted != nil || opts != nil {
+		t.Fatalf("cancelled resolution returned features=%v opts=%v err=%v", sorted, opts, err)
 	}
 }

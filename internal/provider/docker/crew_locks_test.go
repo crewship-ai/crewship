@@ -6,22 +6,22 @@ import (
 	"time"
 )
 
-// TestLockForCrew_SameCrewSerializes proves the per-crew mutex prevents
+// TestLockForCrew_SameCrewSerializes proves the per-crew lock prevents
 // the "Conflict: container name already in use" race that bit us when
 // dispatching N issues to the same crew in the same instant. Two
 // concurrent callers for the same crew_id must see each other.
 func TestLockForCrew_SameCrewSerializes(t *testing.T) {
 	p := &Provider{}
 
-	mu1 := p.lockForCrew("crew-A")
-	mu2 := p.lockForCrew("crew-A")
+	first := p.lockForCrew("crew-A")
+	second := p.lockForCrew("crew-A")
 
-	if mu1 != mu2 {
-		t.Fatal("two lockForCrew calls for the same crew_id must return the same mutex")
+	if first != second {
+		t.Fatal("two lockForCrew calls for the same crew_id must return the same lock")
 	}
 }
 
-// Different crews → different mutexes, so unrelated crews still
+// Different crews → different locks, so unrelated crews still
 // dispatch in parallel.
 func TestLockForCrew_DifferentCrewsParallel(t *testing.T) {
 	p := &Provider{}
@@ -30,19 +30,19 @@ func TestLockForCrew_DifferentCrewsParallel(t *testing.T) {
 	b := p.lockForCrew("crew-B")
 
 	if a == b {
-		t.Fatal("different crew_ids must get distinct mutexes")
+		t.Fatal("different crew_ids must get distinct locks")
 	}
 }
 
 // Concurrent first-time access to the same crew_id from many goroutines
-// must still return one shared mutex (LoadOrStore vs raw Store
+// must still return one shared lock (LoadOrStore vs raw Store
 // regression check).
 func TestLockForCrew_ConcurrentInit(t *testing.T) {
 	p := &Provider{}
 
 	const N = 100
 	var wg sync.WaitGroup
-	results := make([]*sync.Mutex, N)
+	results := make([]crewOperationLock, N)
 	wg.Add(N)
 	for i := 0; i < N; i++ {
 		i := i
@@ -55,7 +55,7 @@ func TestLockForCrew_ConcurrentInit(t *testing.T) {
 
 	for i := 1; i < N; i++ {
 		if results[0] != results[i] {
-			t.Fatalf("goroutine %d got a different mutex from goroutine 0 — LoadOrStore was bypassed", i)
+			t.Fatalf("goroutine %d got a different lock from goroutine 0 — LoadOrStore was bypassed", i)
 		}
 	}
 }
@@ -65,18 +65,20 @@ func TestLockForCrew_ConcurrentInit(t *testing.T) {
 // when one crew is mid-create.
 func TestLockForCrew_OneCrewLockedOthersFree(t *testing.T) {
 	p := &Provider{}
-	muA := p.lockForCrew("crew-A")
-	muA.Lock()
-	defer muA.Unlock()
+	a := p.lockForCrew("crew-A")
+	if err := a.lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer a.unlock()
 
 	done := make(chan struct{})
 	go func() {
-		muB := p.lockForCrew("crew-B")
-		// Acquiring muB IS the assertion — if it were the same mutex as
-		// crew-A's, Lock would block forever and the select below would
-		// hit the timeout.
-		muB.Lock()
-		defer muB.Unlock()
+		b := p.lockForCrew("crew-B")
+		if err := b.lock(t.Context()); err != nil {
+			t.Error(err)
+			return
+		}
+		b.unlock()
 		close(done)
 	}()
 
@@ -84,6 +86,6 @@ func TestLockForCrew_OneCrewLockedOthersFree(t *testing.T) {
 	case <-done:
 		// good — other crews are unaffected
 	case <-time.After(2 * time.Second):
-		t.Fatal("crew-B mutex was blocked by crew-A's lock — they should be independent")
+		t.Fatal("crew-B lock was blocked by crew-A's lock — they should be independent")
 	}
 }

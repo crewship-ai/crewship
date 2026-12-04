@@ -266,6 +266,8 @@ type Provisioner struct {
 	imageListMu    sync.Mutex
 	imageListCache imageListCacheEntry
 
+	toolchainReads toolchainReadCache
+
 	// cacheTagLocks serialises provisions of one crewship-cache:<hash> tag
 	// (see lockCacheTag). Entries exist only while held or awaited.
 	cacheTagMu    sync.Mutex

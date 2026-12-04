@@ -79,6 +79,27 @@ On a host missing browser libraries, install the required dependencies through
 your host provisioning or `pnpm exec playwright install --with-deps chromium`.
 The latter changes system packages and may require elevated permissions.
 
+## Live chat during a crew rebuild
+
+This opt-in browser probe uses a real provider and rebuilds the specified test
+crew. Run it in an exclusive window against a disposable instance or an assigned
+dev slot, with a pre-provisioned fixture crew and an agent the test account can
+chat with. Set `E2E_EMAIL` and `E2E_PASSWORD` through the fixture credential
+store before invoking it.
+
+```bash
+python3 e2e/chat-rebuild-live.py --base-url http://127.0.0.1:8110 \
+  --workspace "$FIXTURE_WORKSPACE" --crew "$FIXTURE_CREW" --agent "$FIXTURE_AGENT" \
+  --report /tmp/chat-rebuild-live.json
+```
+
+The Python Playwright package and Chromium are required, as in the customer
+browser fixture. The probe waits for a streamed answer and an active rebuild,
+queues a follow-up, and reloads while the original run is active. It checks the
+unsent draft, the new WebSocket's run state, durable message order, and a fresh
+sign-in. It leaves the completed fixture conversation for inspection. The JSON
+report contains stage timings and outcomes.
+
 ## Authentication and server fixtures
 
 [global-setup.ts](global-setup.ts) authenticates once using `E2E_EMAIL` and

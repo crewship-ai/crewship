@@ -8,10 +8,62 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
+
+func TestRuntimeUseCancelledWhileWaitingForCrewOperationReleasesReservation(t *testing.T) {
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("cancelled start contacted the runtime: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	t.Cleanup(cleanup)
+	held := p.lockForCrew("crew")
+	if !held.tryLock() {
+		t.Fatal("could not take crew operation lock")
+	}
+	defer held.unlock()
+
+	arrived := make(chan struct{})
+	p.cfg.OwnerActive = func(context.Context, string) error {
+		close(arrived)
+		return nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		use, err := p.AcquireCrewRuntimeUse(ctx, provider.CrewConfig{ID: "crew"})
+		if use != nil {
+			use.Release()
+		}
+		finished <- err
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime acquisition did not reach crew setup")
+	}
+	cancel()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled runtime acquisition: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled runtime acquisition stayed behind another crew operation")
+	}
+
+	// A later activation can drain the shared reservation even while the
+	// previous crew operation retains its independent reconciliation lock.
+	release, ok := p.runtimeUseGate("crew").TryExclusive()
+	if !ok {
+		t.Fatal("cancelled start left a runtime use reservation behind")
+	}
+	release()
+}
 
 func TestRuntimeUseIdleStopRequiresConfirmedState(t *testing.T) {
 	for _, status := range []string{"running", "", "dead", "removing", "exited", "created", "paused", "restarting"} {

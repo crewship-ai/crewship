@@ -1,0 +1,2 @@
+- Repeated provisioning of the same image reuses successful tool version and executable checksums. Moving an image tag to a new image triggers a fresh inspection.
+- Podman reuses locally available provisioning images even when it lists their names with a registry prefix. Repeating an unchanged environment no longer triggers a full rebuild in this case.
