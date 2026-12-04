@@ -74,7 +74,7 @@ func TestRoutineTagReceiptSchema(t *testing.T) {
 	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
 	receipt := schemas["RoutineTagReceiptV1"].(map[string]any)
 	props := receipt["properties"].(map[string]any)
-	if props["created"].(map[string]any)["type"] != "integer" || props["tags"].(map[string]any)["nullable"] != true {
+	if props["created"].(map[string]any)["type"] != "boolean" || props["tags"].(map[string]any)["nullable"] != true {
 		t.Fatalf("invalid routine tag receipt properties: %v", props)
 	}
 }

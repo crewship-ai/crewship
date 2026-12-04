@@ -14,7 +14,7 @@ import (
 
 type routineTagReceipt struct {
 	Tags    []string `json:"tags"`
-	Created int      `json:"created"`
+	Created bool     `json:"created"`
 }
 
 // AddPipelineTags tags a routine.

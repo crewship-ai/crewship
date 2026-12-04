@@ -337,7 +337,7 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	tags := array(str())
 	tags["nullable"] = true
 	tagReceipt := object(map[string]any{
-		"created": map[string]any{"type": "integer", "minimum": 0, "description": "Number of tags newly added by this request."},
+		"created": map[string]any{"type": "boolean", "description": "Whether this request added at least one new tag."},
 		"tags":    tags,
 	})
 	tagReceipt["required"] = []string{"created", "tags"}
