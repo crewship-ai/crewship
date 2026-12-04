@@ -91,7 +91,7 @@ func TestOnboardingDefaultBoots(t *testing.T) {
 	// same Provision() call internal/api/crew_provisioning.go wires up for a
 	// real Docker daemon — is what makes this an end-to-end proof rather than
 	// an assertion about a JSON string.
-	dcCfg, err := devcontainer.ParseBytes([]byte(database.DefaultCrewDevcontainerConfig))
+	dcCfg, err := devcontainer.ParseBytes([]byte(database.EffectiveCrewDevcontainerConfig("", false)))
 	if err != nil {
 		t.Fatalf("parse database.DefaultCrewDevcontainerConfig: %v", err)
 	}

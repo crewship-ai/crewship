@@ -41,8 +41,8 @@ import "strings"
 // connection attempts to fail silently, and cost an operator behind a proxy two
 // more domains to allowlist for no benefit.
 //
-// The Claude feature installs the same exact release as the adapter policy.
-// The base image ships node, npm,
+// Verified on 2026-08-22 by building this exact config and running the result:
+// `claude --version` → 2.1.239 as uid 1001. The base image ships node, npm,
 // git, curl, wget, bash and ca-certificates but NOT uid 1001 (it has `node` at
 // 1000), which is why common-utils is not optional here — the runtime execs as
 // 1001:1001 and would have nothing to exec as.
@@ -50,8 +50,9 @@ import "strings"
 // The literal still says uid/gid, which common-utils does not read; agent got
 // 1001 here only because node holds 1000. Provisioning normalizes them to
 // userUid/userGid (devcontainer.NormalizeDeclaredAgentUser) before building.
-// Keep unrelated fields byte-stable: the effective config is part of the
-// provisioning definition hash. The PATH predates #5459 and puts
+// The literal is left as is on purpose: it is part of every defaulted crew's
+// stored definition, so editing it would mark all of them changed at once.
+// The same holds for its PATH, which predates #5459 and puts
 // /home/agent/.local/bin before the mise shims: provisioning and runtime
 // creation migrate that exact Crewship-generated sequence
 // (devcontainer.CreationToolPath), so declared pins still win.
@@ -68,9 +69,15 @@ const DefaultCrewDevcontainerConfig = `{
       "installZsh": false,
       "upgradePackages": false
     },
-    "ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.325"}
+    "ghcr.io/devcontainers-extra/features/claude-code:2": {}
   }
 }`
+
+// Keep the legacy literal intact. Only implicit stock crews adopt the pinned
+// feature; copying that literal into an explicit config remains an override.
+var effectiveDefaultCrewDevcontainerConfig = strings.Replace(DefaultCrewDevcontainerConfig,
+	`"ghcr.io/devcontainers-extra/features/claude-code:2": {}`,
+	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.325"}`, 1)
 
 // EffectiveCrewDevcontainerConfig returns the devcontainer config a crew should
 // actually be provisioned with: its own if it has one, otherwise the default.
@@ -93,7 +100,7 @@ const DefaultCrewDevcontainerConfig = `{
 // creation paths produce by accident.
 func EffectiveCrewDevcontainerConfig(stored string, ok bool) string {
 	if !ok || strings.TrimSpace(stored) == "" {
-		return DefaultCrewDevcontainerConfig
+		return effectiveDefaultCrewDevcontainerConfig
 	}
 	return stored
 }

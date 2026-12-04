@@ -114,6 +114,9 @@ func TestObservedOpenCodeV2Version(t *testing.T) {
 }
 
 func TestRequestedToolchainRecognizesClaudeFeaturePin(t *testing.T) {
+	if v := expectedClaudeFeatureVersion(nil, `{"tools":{"claude":"2.1.280"}}`, []string{"claude"}); v != "" {
+		t.Fatalf("mise-only config supplied a feature pin: %q", v)
+	}
 	cfg := &Config{Features: map[string]map[string]any{
 		"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.325"},
 	}}

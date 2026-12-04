@@ -32,7 +32,7 @@ func TestEffectiveCrewDevcontainerConfig(t *testing.T) {
 			name:   "NULL column defaults instead of leaving the crew unprovisionable",
 			stored: "",
 			ok:     false,
-			want:   DefaultCrewDevcontainerConfig,
+			want:   effectiveDefaultCrewDevcontainerConfig,
 		},
 		{
 			// `crewship crew config --clear` (and PATCH with
@@ -46,7 +46,7 @@ func TestEffectiveCrewDevcontainerConfig(t *testing.T) {
 			name:   "empty string defaults the same as NULL",
 			stored: "",
 			ok:     true,
-			want:   DefaultCrewDevcontainerConfig,
+			want:   effectiveDefaultCrewDevcontainerConfig,
 		},
 		{
 			// A config column that is present but whitespace-only (seen in
@@ -61,7 +61,7 @@ func TestEffectiveCrewDevcontainerConfig(t *testing.T) {
 			name:   "whitespace-only defaults rather than reaching a reader as unparseable JSON",
 			stored: "   \n\t  ",
 			ok:     true,
-			want:   DefaultCrewDevcontainerConfig,
+			want:   effectiveDefaultCrewDevcontainerConfig,
 		},
 		{
 			// The whole point of "effective, not default": a crew that HAS
@@ -158,6 +158,7 @@ func TestDefaultClaudePinMigrationPreservesExplicitConfigsAndCachedImage(t *test
 		{"stock", nil, nil, cached, migrated},
 		{"blank", " \t\n\u2002", nil, cached, migrated},
 		{"explicit", explicit, nil, cached, cached},
+		{"copied legacy literal", DefaultCrewDevcontainerConfig, nil, cached, cached},
 		{"deleted", nil, "yesterday", cached, cached},
 		{"corrupt", nil, nil, "broken", "broken"},
 	}

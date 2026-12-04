@@ -219,6 +219,9 @@ func RequestedToolchain(cfg *Config, miseConfig string, adapters []string) ([]To
 // The stock feature forwards this option to the native Claude installer.
 // Similar feature names from other registries carry no such contract.
 func claudeFeatureVersion(cfg *Config) string {
+	if cfg == nil {
+		return ""
+	}
 	version, _ := cfg.Features["ghcr.io/devcontainers-extra/features/claude-code:2"]["version"].(string)
 	if !toolVersionPattern.MatchString(version) {
 		return ""

@@ -19,7 +19,7 @@ import (
 
 func TestToolchainCaptureIsSharedWithBuildOnlyProvisioning(t *testing.T) {
 	rec := &dockerfileRecorder{}
-	if err := writeToolchainInventory(context.Background(), "", []string{"claude", "codex"}, nil, rec.exec); err != nil {
+	if err := writeToolchainInventory(context.Background(), "", []string{"claude", "codex"}, nil, rec.exec, ""); err != nil {
 		t.Fatal(err)
 	}
 	steps := strings.Join(rec.steps(), "\n")
@@ -88,7 +88,7 @@ func TestManagedArtifactCaptureRejectsArchiveSubstitution(t *testing.T) {
 
 func TestToolchainCapturePreservesCustomBinaryVerification(t *testing.T) {
 	rec := &dockerfileRecorder{}
-	if err := writeToolchainInventory(context.Background(), "", []string{"custom-binary"}, nil, rec.exec); err != nil {
+	if err := writeToolchainInventory(context.Background(), "", []string{"custom-binary"}, nil, rec.exec, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(rec.steps()) != 0 {
@@ -181,7 +181,7 @@ func TestToolchainCaptureUsesRuntimeMiseLocationsWithoutUnrelatedEnv(t *testing.
 		}
 		return "", 0, nil
 	}
-	err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"MISE_DATA_DIR": "/custom/mise-data", "UNRELATED_SECRET": "EXAMPLE-NOT-A-REAL-SECRET"}, exec)
+	err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"MISE_DATA_DIR": "/custom/mise-data", "UNRELATED_SECRET": "EXAMPLE-NOT-A-REAL-SECRET"}, exec, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestManagedNativeEvidenceDoesNotChangeLegacyInventory(t *testing.T) {
 				}
 				return string(out), 0, nil
 			}
-			if err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"PATH": filepath.Dir(shadow) + ":" + utilities + ":/usr/bin:/bin"}, run); err != nil {
+			if err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"PATH": filepath.Dir(shadow) + ":" + utilities + ":/usr/bin:/bin"}, run, ""); err != nil {
 				t.Fatal(err)
 			}
 			baseline := filepath.Join(dir, "baseline")
