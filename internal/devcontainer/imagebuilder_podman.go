@@ -47,9 +47,19 @@ func newPodmanFeatureBuilder(runtime CommitClient) *podmanFeatureBuilder {
 
 func (b *podmanFeatureBuilder) Available() bool { return b != nil }
 
-func (b *podmanFeatureBuilder) matchesRuntime(ctx context.Context) bool {
+func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*ResolvedFeature) bool {
 	if b == nil {
 		return false
+	}
+	// The renderer stages files by feature ID. The exec installer can
+	// handle multiple references with the same ID in sequence.
+	seen := make(map[string]bool, len(features))
+	for _, feature := range features {
+		id := feature.Metadata.ID
+		if !featureIDRe.MatchString(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()

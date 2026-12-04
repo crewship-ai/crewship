@@ -653,7 +653,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// so this is a surgical swap of just the feature-install step.
 	effectiveBase := baseImage
 	builder := p.builder
-	if len(resolvedFeatures) > 0 && ImageNamespace(p.instanceID) != "" && p.podmanFeatureBuilder.matchesRuntime(ctx) {
+	if len(resolvedFeatures) > 0 && ImageNamespace(p.instanceID) != "" && p.podmanFeatureBuilder.supportsBuild(ctx, resolvedFeatures) {
 		builder = p.podmanFeatureBuilder
 	}
 	useImageBuilder := builder != nil && builder.Available() && len(resolvedFeatures) > 0

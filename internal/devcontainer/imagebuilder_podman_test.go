@@ -121,6 +121,17 @@ func TestPodmanBuildContextLimit(t *testing.T) {
 	}
 }
 
+func TestPodmanFeatureBuildDoesNotAliasFeatureDirectories(t *testing.T) {
+	builder := newPodmanFeatureBuilder(&podmanBuildProbe{host: "unix:///run/podman/podman.sock"})
+	features := []*ResolvedFeature{
+		{Ref: "example.com/a/shared", Metadata: FeatureMetadata{ID: "shared"}},
+		{Ref: "example.com/b/shared", Metadata: FeatureMetadata{ID: "shared"}},
+	}
+	if builder.supportsBuild(t.Context(), features) {
+		t.Fatal("duplicate feature IDs would overwrite a staged feature")
+	}
+}
+
 func TestPodmanFeatureDockerfileKeepsOldPrefixIsolated(t *testing.T) {
 	old := &ResolvedFeature{Metadata: FeatureMetadata{ID: "old", ContainerEnv: map[string]string{"FEATURE_VAR": "deferred"}}}
 	more := &ResolvedFeature{Metadata: FeatureMetadata{ID: "next"}}

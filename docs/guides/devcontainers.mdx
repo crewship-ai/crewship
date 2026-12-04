@@ -216,7 +216,8 @@ Feature install scripts run as root in the builder. A build stage has no
 Crewship scratch-container ID, and independently running feature scripts can
 observe different process lifetimes than installs in the same container.
 Check feature behavior on the intended Podman installation before relying on
-the setting.
+the setting. Podman retains intermediate build layers in its image storage,
+which needs its own disk headroom in addition to the final crew image.
 
 To fall back to the existing installer, unset the variable and restart
 Crewship. Existing selected image IDs remain valid. Trigger an explicit
