@@ -62,11 +62,6 @@ func (b *podmanFeatureBuilder) Build(ctx context.Context, contextDir, tag string
 	return err
 }
 
-func (b *podmanFeatureBuilder) BuildWithoutCache(ctx context.Context, contextDir, tag string, onLog func(string)) error {
-	_, err := b.build(ctx, contextDir, tag, onLog, true)
-	return err
-}
-
 func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag string, onLog func(string), noCache bool) (string, error) {
 	archive, err := os.CreateTemp("", "crewship-podman-build-*.tar")
 	if err != nil {

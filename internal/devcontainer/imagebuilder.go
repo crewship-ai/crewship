@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/scrubber"
 )
 
@@ -321,6 +322,17 @@ func buildOutputSuffix(tail *boundedLog) string {
 func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilder, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, emit func(string), sink ProvisionSink, force bool, acquire ...func(context.Context, ...string) error) (string, error) {
 	emit(pullStepLabel(baseImage))
 	podman, usePodman := builder.(*podmanFeatureBuilder)
+	if usePodman {
+		// The exec installer refreshes the selected base before it creates
+		// its scratch container. Use the same rule and put the resolved
+		// immutable parent in the renderer and feature key.
+		id, err := p.podmanFeatureBase(ctx, baseImage)
+		if err != nil {
+			emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: err.Error()})
+			return "", err
+		}
+		baseImage = id
+	}
 
 	// An explicit rebuild exists to pick up the current agent CLI. Only the
 	// layer that installs it (and those after it) is rebuilt; the base image
@@ -458,6 +470,21 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, builder ImageBuilde
 	}
 	emitProvision(sink, ProvisionEvent{Step: ProvStepImageBuildDone, Status: ProvStatusCompleted, Tag: featTag, DurationMs: elapsedMs(buildStart)})
 	return imageRef, nil
+}
+
+func (p *Provisioner) podmanFeatureBase(ctx context.Context, baseImage string) (string, error) {
+	if err := p.ensureImage(ctx, baseImage); err != nil {
+		return "", fmt.Errorf("resolve Podman feature base %s: %w", baseImage, err)
+	}
+	inspected, err := p.docker.ImageInspect(ctx, baseImage)
+	if err != nil {
+		return "", fmt.Errorf("inspect Podman feature base %s: %w", baseImage, err)
+	}
+	id := dockerutil.ConfigImageID(inspected.ID)
+	if id == "" {
+		return "", fmt.Errorf("Podman feature base %s has no immutable image ID", baseImage)
+	}
+	return id, nil
 }
 
 // newAgentCLIRebuildToken returns a value no earlier build used, so the ARG

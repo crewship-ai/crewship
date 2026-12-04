@@ -141,3 +141,35 @@ func TestPodmanFeatureDockerfileKeepsOldPrefixIsolated(t *testing.T) {
 		t.Fatalf("unsafe or changed prefix after adding feature: %s", added)
 	}
 }
+
+func TestPodmanFeatureBuildPinsResolvedBaseImage(t *testing.T) {
+	first := "sha256:" + strings.Repeat("a", 64)
+	second := "sha256:" + strings.Repeat("b", 64)
+	api := &podmanBuildProbe{id: first}
+	p := NewProvisioner(api, nil, nil, nil)
+	localTag := FeatureImageTagPrefix + "resolved-base"
+
+	base, err := p.podmanFeatureBase(t.Context(), localTag)
+	if err != nil || base != first {
+		t.Fatalf("first base = %q, %v", base, err)
+	}
+	dir1, _, tag1, err := stageFeatureBuildContext("", base, nil, nil, nil, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir1) })
+
+	api.id = second
+	base, err = p.podmanFeatureBase(t.Context(), localTag)
+	if err != nil || base != second {
+		t.Fatalf("refreshed base = %q, %v", base, err)
+	}
+	dir2, _, tag2, err := stageFeatureBuildContext("", base, nil, nil, nil, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir2) })
+	if tag1 == tag2 {
+		t.Fatal("an updated immutable base must replace the feature cache key")
+	}
+}
