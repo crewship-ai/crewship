@@ -63,13 +63,18 @@ This guide explains the whole pipeline end-to-end, from setting a base image on 
 
 ### Phase 1: Dockerfile + BuildKit provisioning
 
-As of Phase 1, when the Docker CLI with BuildKit is available the provisioner
-no longer builds the runtime by spinning up a temp container and
-`docker commit`-ing it. Instead it **generates a Dockerfile per crew and
-builds it with BuildKit**, which buys:
+With Docker and BuildKit, Crewship generates a Dockerfile for the declared
+features and builds an intermediate image. It starts a temporary container
+from that image, applies the remaining configuration (including
+`postCreateCommand`), and commits the finished crew image.
 
-- **Per-feature layer caching** — adding one feature rebuilds only that layer;
-  `common-utils` and the previously-installed features hit the cache.
+- **Per-feature layer caching** — BuildKit can reuse the layers before the
+  first changed feature. For example, adding Ansible after Git can reuse
+  Git's layer when the base, Git inputs and earlier layers are unchanged.
+  A change earlier in the install order also rebuilds the layers after it.
+  A tool installed by `postCreateCommand` runs through that hook on each
+  fresh build. An ordinary provision of the already-built, unchanged
+  configuration can reuse the entire finished image.
 - **Package-manager cache mounts** — apt / npm / pip caches persist across
   builds, so re-provisions don't re-download the world.
 - **Deterministic ordering** — features install in dependency order
@@ -92,7 +97,8 @@ its namespace before the hash in both tags and labels the images with their
 origin; see [Image ownership](/configuration/devcontainers#image-ownership).
 The transition is transparent: if BuildKit is
 unavailable on the host, provisioning falls back to the container-commit path
-shown above with **no operator action required**. Either way you trigger it
+shown above. That path installs the features in sequence on the configured base
+when the finished image is absent. Either way you trigger it
 with the same `crewship crew provision` / `crewship crew rebuild` commands.
 
 ---
