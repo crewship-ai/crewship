@@ -15,6 +15,12 @@ import (
 	"github.com/moby/moby/client"
 )
 
+func (p *Provider) SetCrewPruneVerifier(verify func(context.Context, []string) error) {
+	p.runtimeIdleMu.Lock()
+	p.crewPruneVerifier = verify
+	p.runtimeIdleMu.Unlock()
+}
+
 // PruneCrewRuntimes removes the LIVE id-scoped runtime resources of each crew:
 //
 //   - agent container  "<prefix>-team-<slug>-<id>"
@@ -59,6 +65,7 @@ func (p *Provider) PruneCrewRuntimes(ctx context.Context, crews []provider.CrewR
 	targetVolumes := make(map[string]bool, len(crews)*2)
 	sidecarCrewIDs := make(map[string]bool, len(crews))
 	legacySidecarVolPrefixes := make([]string, 0, len(crews))
+	crewIDs := make([]string, 0, len(crews))
 	for _, c := range crews {
 		if c.ID == "" || c.Slug == "" {
 			continue
@@ -69,6 +76,7 @@ func (p *Provider) PruneCrewRuntimes(ctx context.Context, crews []provider.CrewR
 				return removed, err
 			}
 			defer release()
+			crewIDs = append(crewIDs, c.ID)
 		}
 		targetContainers[p.CrewContainerName(c.ID, c.Slug)] = c
 		targetVolumes[p.homeVolumeName(c.ID, c.Slug)] = true
@@ -76,8 +84,18 @@ func (p *Provider) PruneCrewRuntimes(ctx context.Context, crews []provider.CrewR
 		sidecarCrewIDs[c.ID] = true
 		legacySidecarVolPrefixes = append(legacySidecarVolPrefixes, prefix+"-svc-"+c.Slug+"-vol-")
 	}
-	if len(targetContainers) == 0 && len(sidecarCrewIDs) == 0 {
+	if len(crewIDs) == 0 {
 		return removed, nil
+	}
+
+	p.runtimeIdleMu.RLock()
+	verify := p.crewPruneVerifier
+	p.runtimeIdleMu.RUnlock()
+	if verify == nil {
+		return removed, fmt.Errorf("%w: durable crew occupancy is unavailable", provider.ErrRuntimeObservation)
+	}
+	if err := verify(ctx, crewIDs); err != nil {
+		return removed, err
 	}
 
 	listResult, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true})

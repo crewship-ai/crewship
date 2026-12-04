@@ -80,6 +80,7 @@ func TestPruneCrewRuntimes_RemovesIDScopedAndSidecarOnly(t *testing.T) {
 	defer cleanup()
 	p.cfg.ContainerPrefix = "crewship"
 	p.cfg.InstanceID = "installation"
+	p.SetCrewPruneVerifier(func(context.Context, []string) error { return nil })
 
 	removed, err := p.PruneCrewRuntimes(context.Background(),
 		[]provider.CrewRef{{ID: "crew1", Slug: "engineering"}})
@@ -139,6 +140,7 @@ func TestPruneCrewRuntimes_IncompleteRefSkipped(t *testing.T) {
 	defer cleanup()
 	p.cfg.ContainerPrefix = "crewship"
 	p.cfg.InstanceID = "installation"
+	p.SetCrewPruneVerifier(func(context.Context, []string) error { return nil })
 
 	removed, err := p.PruneCrewRuntimes(context.Background(),
 		[]provider.CrewRef{{Slug: "engineering"}}) // no ID
@@ -170,6 +172,7 @@ func TestPruneCrewRuntimes_PerResourceFailureIsReturned(t *testing.T) {
 	defer cleanup()
 	p.cfg.ContainerPrefix = "crewship"
 	p.cfg.InstanceID = "installation"
+	p.SetCrewPruneVerifier(func(context.Context, []string) error { return nil })
 
 	removed, err := p.PruneCrewRuntimes(context.Background(), []provider.CrewRef{{ID: "crew1", Slug: "engineering"}})
 	if err == nil || !strings.Contains(err.Error(), "crewship-home-engineering-crew1") {
@@ -229,9 +232,34 @@ func TestPruneCrewRuntimesProtectsRecoveredWork(t *testing.T) {
 	})
 	t.Cleanup(cleanup)
 	p.cfg.InstanceID = "installation"
+	p.SetCrewPruneVerifier(func(context.Context, []string) error { return nil })
 	p.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return provider.ErrRuntimeOccupied })
 	removed, err := p.PruneCrewRuntimes(t.Context(), []provider.CrewRef{{ID: "crew1", Slug: "engineering"}})
 	if !errors.Is(err, provider.ErrRuntimeOccupied) || len(removed) != 0 || mutations.Load() != 0 {
 		t.Fatalf("recovered work not protected: removed=%v err=%v daemon mutations=%d", removed, err, mutations.Load())
+	}
+}
+
+func TestPruneCrewRuntimesChecksDurableOccupancyBeforeDaemon(t *testing.T) {
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("deferred prune contacted daemon: %s %s", r.Method, r.URL.Path)
+		http.Error(w, "unexpected call", http.StatusInternalServerError)
+	})
+	t.Cleanup(cleanup)
+	for _, want := range []error{provider.ErrRuntimeObservation, provider.ErrRuntimeOccupied} {
+		calls := 0
+		p.SetCrewPruneVerifier(func(_ context.Context, crewIDs []string) error {
+			calls++
+			if strings.Join(crewIDs, ",") != "absent,exited" {
+				t.Errorf("wrong scope: %v", crewIDs)
+			}
+			return want
+		})
+		removed, err := p.PruneCrewRuntimes(t.Context(), []provider.CrewRef{
+			{ID: "absent", Slug: "absent"}, {ID: "exited", Slug: "exited"},
+		})
+		if len(removed) != 0 || !errors.Is(err, want) || calls != 1 {
+			t.Fatalf("durable occupancy: removed=%v err=%v checks=%d", removed, err, calls)
+		}
 	}
 }

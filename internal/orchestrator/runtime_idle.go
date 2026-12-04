@@ -42,23 +42,11 @@ func (o *Orchestrator) VerifyRuntimeIdle(ctx context.Context, crewID, containerI
 	if busy {
 		return fmt.Errorf("%w: runtime has a local invocation", provider.ErrRuntimeOccupied)
 	}
-	states, err := o.state.List(ctx, "agent_runs")
-	if err != nil {
-		return fmt.Errorf("%w: read recovered runs: %w", provider.ErrRuntimeObservation, err)
-	}
-	for _, data := range states {
-		var run RunState
-		if json.Unmarshal(data, &run) != nil {
-			return fmt.Errorf("%w: unreadable recovered run occupancy", provider.ErrRuntimeObservation)
-		}
-		switch run.Status {
-		case "completed", "error", "failed", "cancelled", "stopped":
-			continue
-		}
+	if err := o.verifyUnfinishedRuntimeRuns(ctx, func(run RunState) error {
 		// A run recorded for another crew never executes in this crew's
 		// runtime; an unknown crew still fails closed.
 		if run.ContainerID == "" && run.CrewID != "" && run.CrewID != crewID {
-			continue
+			return nil
 		}
 		if run.ContainerID == "" || run.ContainerID == containerID {
 			if run.Status == "running" && run.ContainerID == containerID {
@@ -66,6 +54,9 @@ func (o *Orchestrator) VerifyRuntimeIdle(ctx context.Context, crewID, containerI
 			}
 			return fmt.Errorf("%w: unresolved invocation", provider.ErrRuntimeObservation)
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if probe != nil && probe(ctx, crewID, containerID) {
 		return fmt.Errorf("%w: runtime has an external occupant", provider.ErrRuntimeOccupied)
@@ -123,6 +114,54 @@ printf 'crewship-idle-census-end\n'
 		return fmt.Errorf("%w: %w", provider.ErrRuntimeObservation, err)
 	}
 	return err
+}
+
+// VerifyCrewPruneIdle checks work that could still use the selected crews'
+// volumes even when the daemon has no running container to inspect.
+func (o *Orchestrator) VerifyCrewPruneIdle(ctx context.Context, crewIDs []string) error {
+	if o.state == nil {
+		return fmt.Errorf("%w: durable run occupancy is unavailable", provider.ErrRuntimeObservation)
+	}
+	scope := make(map[string]bool, len(crewIDs))
+	o.mu.RLock()
+	for _, crewID := range crewIDs {
+		scope[crewID] = true
+		if cs := o.crews[crewID]; cs != nil && cs.holds > 0 {
+			o.mu.RUnlock()
+			return fmt.Errorf("%w: crew %s has an active hold", provider.ErrRuntimeOccupied, crewID)
+		}
+	}
+	o.mu.RUnlock()
+	return o.verifyUnfinishedRuntimeRuns(ctx, func(run RunState) error {
+		if run.CrewID == "" {
+			return fmt.Errorf("%w: unfinished run has no recorded crew", provider.ErrRuntimeObservation)
+		}
+		if scope[run.CrewID] {
+			return fmt.Errorf("%w: crew %s has unfinished work", provider.ErrRuntimeOccupied, run.CrewID)
+		}
+		return nil
+	})
+}
+
+func (o *Orchestrator) verifyUnfinishedRuntimeRuns(ctx context.Context, inspect func(RunState) error) error {
+	states, err := o.state.List(ctx, "agent_runs")
+	if err != nil {
+		return fmt.Errorf("%w: read recovered runs: %w", provider.ErrRuntimeObservation, err)
+	}
+	for _, data := range states {
+		var run RunState
+		if json.Unmarshal(data, &run) != nil {
+			return fmt.Errorf("%w: unreadable recovered run occupancy", provider.ErrRuntimeObservation)
+		}
+		switch run.Status {
+		case "completed", "error", "failed", "cancelled", "stopped":
+			continue
+		}
+		if err := inspect(run); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 // A Crewship runtime is an init (optionally the engine's init wrapper), its sleep

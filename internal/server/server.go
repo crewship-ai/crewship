@@ -1315,6 +1315,11 @@ func buildOrchestrator(cfg *config.Config, logger *slog.Logger, ctr provider.Con
 	}); ok {
 		managed.SetRuntimeIdleVerifier(orch.VerifyRuntimeIdle)
 	}
+	if managed, ok := ctr.(interface {
+		SetCrewPruneVerifier(func(context.Context, []string) error)
+	}); ok {
+		managed.SetCrewPruneVerifier(orch.VerifyCrewPruneIdle)
+	}
 	if cfg.Container.SidecarEnabled {
 		orch.SetSidecarEnabled(true)
 		logger.Info("sidecar proxy enabled for credential injection")
