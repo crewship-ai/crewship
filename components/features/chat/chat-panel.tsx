@@ -577,7 +577,6 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
   const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
     canSend: canChat,
-    chatV5QueueEnabled: design === "v5" && executionProfile === "trusted",
     realtimeEnabled: sessionRealtime,
     executionProfile,
     getExecutionProfile: () => executionProfileRef.current,

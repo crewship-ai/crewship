@@ -241,7 +241,6 @@ const RENDERABLE_PART_TYPES: ReadonlySet<string> = new Set<TurnPartType>([
 
 interface UseChatOptions {
   canSend?: boolean
-  chatV5QueueEnabled?: boolean
   /** False for a session with no realtime at all (a restricted account: the
    *  allowlist refuses /ws-token). The socket is then never opened and the
    *  connection reads "unavailable" — except on a restricted chat, whose
@@ -412,7 +411,7 @@ export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
  * Handles streaming text/thinking/tool events, turn grouping, history loading,
  * message editing, regeneration, and stop/cancel.
  */
-export function useChat({ canSend = true, chatV5QueueEnabled = false, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId, agentId }: UseChatOptions) {
+export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId, agentId }: UseChatOptions) {
   const completedReplyRef = useRef(onReplyCompleted)
   completedReplyRef.current = onReplyCompleted
   const ownMessageSavedRef = useRef(onOwnMessageSaved)
@@ -602,7 +601,7 @@ export function useChat({ canSend = true, chatV5QueueEnabled = false, realtimeEn
   sessionIdRef.current = sessionId
   // Chat v5 message queue (BACKEND-2); see useChatQueue below.
   const queue = useChatQueue(sessionId, sendRef, authorityKey)
-  const { cancelPendingEdit, refresh: refreshQueue } = queue
+  const { cancelPendingEdit } = queue
   const queueFrameRef = useRef(queue.handleFrame)
   queueFrameRef.current = queue.handleFrame
   // Set by the caller; invoked when history must be reloaded — either the server
@@ -1951,9 +1950,8 @@ export function useChat({ canSend = true, chatV5QueueEnabled = false, realtimeEn
   })
   sendRef.current = send
   useEffect(() => {
-    if (chatV5QueueEnabled && status === "connected" && authorityReadable && canSend) refreshQueue()
-    else cancelPendingEdit()
-  }, [status, sessionId, authorityReadable, canSend, chatV5QueueEnabled, cancelPendingEdit, refreshQueue])
+    if (status !== "connected" || !authorityReadable || !canSend) cancelPendingEdit()
+  }, [status, authorityReadable, canSend, cancelPendingEdit])
   // A run whose live stream stopped moving (a lost or unapplied frame, e.g. the
   // run that ended on an ask_person question) would otherwise show "Working"
   // until a reload. After a quiet spell, ask the server where the run stands:
@@ -2827,5 +2825,5 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   }, [clearPendingEdit, refresh])
 
   const surface: ChatQueueSurface = useMemo(() => ({ state, enqueue, remove, removeForEdit, editingItemId, sendNow, refresh }), [state, enqueue, remove, removeForEdit, editingItemId, sendNow, refresh])
-  return { surface, enqueue, handleFrame, cancelPendingEdit, refresh }
+  return { surface, enqueue, handleFrame, cancelPendingEdit }
 }

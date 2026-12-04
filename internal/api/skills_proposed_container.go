@@ -73,11 +73,13 @@ cat > "$tmp" || exit 1
 actual=$(wc -c < "$tmp") || exit 1
 if [ "$actual" -ne "$size" ]; then echo "incomplete skill document" >&2; exit 1; fi
 chmod 664 "$tmp" || exit 1
+# link on coreutils and BSD, or BusyBox ln with exact-target semantics.
+if command -v link >/dev/null 2>&1; then set -- link; else set -- ln -T; fi
 i=1
 while [ "$i" -lt 100 ]; do
   name="skill-$slug.md"
   [ "$i" -gt 1 ] && name="skill-$slug-$i.md"
-  if link "$tmp" "$name" 2>/dev/null; then printf '%s\n' "$name"; exit 0; fi
+  if "$@" "$tmp" "$name" 2>/dev/null; then printf '%s\n' "$name"; exit 0; fi
   if [ ! -e "$name" ] && [ ! -L "$name" ]; then echo "cannot publish skill" >&2; exit 1; fi
   i=$((i + 1))
 done
@@ -104,10 +106,10 @@ for part in $rel; do
   [ -d "$dir" ] || exit 10
 done
 IFS=$saved_ifs
-target="$dir/$name"
-[ -e "$target" ] || [ -L "$target" ] || exit 10
-if [ -d "$target" ] && [ ! -L "$target" ]; then echo "refusing directory" >&2; exit 3; fi
-rm -f "$target" || exit 1
+cd -P "$dir" || exit 1
+[ -e "$name" ] || [ -L "$name" ] || exit 10
+if [ -d "$name" ] && [ ! -L "$name" ]; then echo "refusing directory" >&2; exit 3; fi
+rm -f "$name" || exit 1
 exit 0`
 
 type skillContainerOps interface {
