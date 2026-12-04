@@ -118,6 +118,19 @@ func TestPodmanBuildStreamNeedsSuccessAuxiliaryImageID(t *testing.T) {
 	}
 }
 
+func TestPodmanBuildStreamScrubsDebugOutput(t *testing.T) {
+	const dummy = "fixture-proxy-token"
+	var got []string
+	stream := strings.NewReader(`{"stream":"INFO API_KEY=fixture-proxy-token\n"}` + "\n" +
+		`{"aux":{"ID":"sha256:` + strings.Repeat("a", 64) + `"}}`)
+	if _, err := readPodmanBuildID(stream, func(line string) { got = append(got, line) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || strings.Contains(got[0], dummy) || !strings.Contains(got[0], "INFO") {
+		t.Fatalf("unexpected or unredacted debug line: %v", got)
+	}
+}
+
 func TestPodmanBuildContextLimit(t *testing.T) {
 	var data strings.Builder
 	bounded := &boundedBuildContext{w: &data, left: 3}

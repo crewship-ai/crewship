@@ -92,17 +92,17 @@ func (b *podmanFeatureBuilder) supportsBase(id string) bool {
 	defer dir.Close()
 
 	name := digest + ".json"
-	info, err := dir.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() {
+	before, err := dir.Lstat(name)
+	if err != nil || !before.Mode().IsRegular() {
 		return false
 	}
-	file, err := dir.Open(name)
+	file, err := openPodmanBaseConfig(dir, name)
 	if err != nil {
 		return false
 	}
 	defer file.Close()
-	info, err = file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
 		return false
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, podmanFeatureBaseConfigLimit+1))
@@ -267,7 +267,7 @@ func readPodmanBuildID(body io.Reader, onLog func(string)) (string, error) {
 			id = candidate
 		}
 		if onLog != nil {
-			for _, line := range strings.Split(strings.TrimRight(event.Stream, "\n"), "\n") {
+			for _, line := range strings.Split(strings.TrimRight(buildLogScrubber.Scrub(event.Stream), "\n"), "\n") {
 				if line != "" {
 					onLog(line)
 				}
