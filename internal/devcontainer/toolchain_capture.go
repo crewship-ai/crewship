@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -85,6 +87,53 @@ type imageFileCopier interface {
 	CopyFromContainer(context.Context, string, client.CopyFromContainerOptions) (client.CopyFromContainerResult, error)
 }
 
+// Keep successful file observations for a bounded set of immutable images on
+// this provisioner's daemon. Callers independently qualify each provisioning
+// result and may modify it, so they receive their own copy.
+type toolchainReadCache struct {
+	mu      sync.Mutex
+	entries [32]*ToolchainInventory
+	next    int
+}
+
+func (c *toolchainReadCache) lookup(request *ToolchainInventory) *ToolchainInventory {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.entries {
+		if entry != nil && entry.ImageID == request.ImageID && slices.EqualFunc(entry.Tools, request.Tools, func(a, b ToolchainTool) bool {
+			return a.Binary == b.Binary
+		}) {
+			return cloneToolchainObservation(entry)
+		}
+	}
+	return nil
+}
+
+func (c *toolchainReadCache) remember(inventory *ToolchainInventory) {
+	for _, tool := range inventory.Tools {
+		if tool.Status != "observed" || (tool.ManagedPath != "" && tool.LaunchArtifact == nil) {
+			return // a missing observation or failed artifact read must be retried
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[c.next] = cloneToolchainObservation(inventory)
+	c.next = (c.next + 1) % len(c.entries)
+}
+
+func cloneToolchainObservation(inventory *ToolchainInventory) *ToolchainInventory {
+	result := *inventory
+	result.Qualification = nil // qualification is per run, not part of the image file observation
+	result.Tools = slices.Clone(inventory.Tools)
+	for i, tool := range result.Tools {
+		if tool.LaunchArtifact != nil {
+			artifact := *tool.LaunchArtifact
+			result.Tools[i].LaunchArtifact = &artifact
+		}
+	}
+	return &result
+}
+
 // inspectToolchain pins inspection to the immutable image ID and reads the
 // artifact through a stopped temporary container. No entrypoint is executed,
 // no workload is interrupted, and archive entries are never extracted on host.
@@ -105,6 +154,9 @@ func (p *Provisioner) inspectToolchain(ctx context.Context, image string, bins [
 		return unknown
 	}
 	unknown.ImageID = inspected.ID
+	if cached := p.toolchainReads.lookup(unknown); cached != nil {
+		return cached
+	}
 	created, err := dockerutil.CreateContainer(ctx, p.docker, client.ContainerCreateOptions{
 		Config:     &container.Config{Image: inspected.ID, User: "1001:1001", Entrypoint: []string{"/bin/true"}, Labels: map[string]string{TempContainerLabelKey: TempContainerLabelValue}},
 		HostConfig: &container.HostConfig{NetworkMode: "none", ReadonlyRootfs: true, CapDrop: []string{"ALL"}},
@@ -142,6 +194,7 @@ func (p *Provisioner) inspectToolchain(ctx context.Context, image string, bins [
 		tool.LaunchArtifact = captureLaunchArtifact(tool.ManagedPath, artifactCopy.Content)
 		artifactCopy.Content.Close()
 	}
+	p.toolchainReads.remember(inventory)
 	return inventory
 }
 
