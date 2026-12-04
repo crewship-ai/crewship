@@ -1,6 +1,10 @@
 package database
 
-import "testing"
+import (
+	"database/sql"
+	"encoding/json"
+	"testing"
+)
 
 // TestEffectiveCrewDevcontainerConfig covers the chokepoint every reader of
 // crews.devcontainer_config must go through. Each case names the real failure
@@ -133,5 +137,60 @@ func TestCrewDevcontainerIsDefaulted(t *testing.T) {
 				t.Errorf("CrewDevcontainerIsDefaulted(%q, %v) = %v, want %v", tc.stored, tc.ok, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDefaultClaudePinMigrationPreservesExplicitConfigsAndCachedImage(t *testing.T) {
+	db := migrationBoundaryDB(t, `CREATE TABLE crews (
+		id TEXT PRIMARY KEY, devcontainer_config TEXT, mise_config TEXT,
+		cached_image TEXT, cached_requirements TEXT, deleted_at TEXT
+	);`)
+	const cached = `{"privileged":true,"adapterReleasePolicy":{"claude":"2.1.325","codex":"0.169.0"}}`
+	const migrated = `{"privileged":true,"adapterReleasePolicy":{"codex":"0.169.0"}}`
+	const explicit = `{"features":{"ghcr.io/devcontainers-extra/features/claude-code:2":{"version":"2.1.280"}}}`
+	const mise = `{"tools":{"claude":"2.1.280"}}`
+	cases := []struct {
+		id                 string
+		config             any
+		deleted            any
+		requirements, want string
+	}{
+		{"stock", nil, nil, cached, migrated},
+		{"blank", " \t\n\u2002", nil, cached, migrated},
+		{"explicit", explicit, nil, cached, cached},
+		{"deleted", nil, "yesterday", cached, cached},
+		{"corrupt", nil, nil, "broken", "broken"},
+	}
+	for _, c := range cases {
+		if _, err := db.Exec(`INSERT INTO crews VALUES (?, ?, ?, 'local-image', ?, ?)`, c.id, c.config, mise, c.requirements, c.deleted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migration, err := migrationFS.ReadFile("migrations/20261204230737_reverify_default_claude_image.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := db.Exec(string(migration)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range cases {
+		var config sql.NullString
+		var image, storedMise, req string
+		if err := db.QueryRow(`SELECT devcontainer_config, cached_image, mise_config, cached_requirements FROM crews WHERE id=?`, c.id).Scan(&config, &image, &storedMise, &req); err != nil {
+			t.Fatal(err)
+		}
+		if config.Valid != (c.config != nil) || (config.Valid && config.String != c.config) || image != "local-image" || storedMise != mise || req != c.want {
+			t.Errorf("%s: config=%v image=%s mise=%s requirements=%s", c.id, config, image, storedMise, req)
+		}
+	}
+	var stock map[string]any
+	if err := json.Unmarshal([]byte(EffectiveCrewDevcontainerConfig("", false)), &stock); err != nil {
+		t.Fatal(err)
+	}
+	opts, ok := stock["features"].(map[string]any)["ghcr.io/devcontainers-extra/features/claude-code:2"].(map[string]any)
+	if !ok || opts["version"] != "2.1.325" {
+		t.Fatalf("new stock crew does not select the expected Claude release: %v", opts)
 	}
 }

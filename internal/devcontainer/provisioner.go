@@ -791,7 +791,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// prepending the well-known dirs, so this can never break provisioning.
 	requirements.LoginPath = p.captureLoginPath(ctx, containerID)
 
-	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser); err != nil {
+	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser, expectedClaudeFeatureVersion(cfg, miseConfig, o.requiredBinaries)); err != nil {
 		return fail("toolchain_inventory", err)
 	}
 

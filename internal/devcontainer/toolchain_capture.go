@@ -19,7 +19,7 @@ import (
 // writeToolchainInventory is shared by exec/commit and Dockerfile recording.
 // Probes run as the agent; Crewship supplies no provider credentials. Their
 // time and output are bounded. Unsupported --version records unknown evidence.
-func writeToolchainInventory(ctx context.Context, containerID string, bins []string, containerEnv map[string]string, exec ExecFunc) error {
+func writeToolchainInventory(ctx context.Context, containerID string, bins []string, containerEnv map[string]string, exec ExecFunc, expectedClaudeVersion ...string) error {
 	if len(bins) == 0 {
 		return nil
 	}
@@ -65,6 +65,13 @@ func writeToolchainInventory(ctx context.Context, containerID string, bins []str
 		"      printf '%s\\n' \"$?\" > " + toolchainDirectory + "/\"$binary\".native-status\n" +
 		"    }; fi\n" +
 		"done\nprintf '1\\n' > " + toolchainDirectory + "/schema\n"
+	if len(expectedClaudeVersion) > 0 && expectedClaudeVersion[0] != "" {
+		expected := expectedClaudeVersion[0]
+		script += "claude_version=$(cat " + toolchainDirectory + "/claude.version)\n" +
+			"claude_version=${claude_version% (Claude Code)}\n" +
+			"test \"$(cat " + toolchainDirectory + "/claude.status)\" = 0 && " +
+			"test \"${claude_version#v}\" = " + shellQuote(expected) + " || exit 1\n"
+	}
 	probeEnv := []string{"HOME=/home/agent", "DISABLE_AUTOUPDATER=1"}
 	for _, kv := range MiseRuntimeEnv {
 		value := kv[1]
@@ -74,6 +81,9 @@ func writeToolchainInventory(ctx context.Context, containerID string, bins []str
 		probeEnv = append(probeEnv, kv[0]+"="+value)
 	}
 	if _, code, err := exec(ctx, containerID, []string{"sh", "-c", script}, "1001:1001", probeEnv); err != nil || code != 0 {
+		if len(expectedClaudeVersion) > 0 && expectedClaudeVersion[0] != "" {
+			return fmt.Errorf("toolchain inventory did not verify Claude Code %s", expectedClaudeVersion[0])
+		}
 		return fmt.Errorf("write toolchain inventory")
 	}
 	seal := "chown -R 0:0 " + toolchainDirectory + " && chmod -R go-w " + toolchainDirectory

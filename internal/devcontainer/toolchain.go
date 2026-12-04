@@ -6,6 +6,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
@@ -166,7 +167,7 @@ func parseToolchainArchive(r io.Reader, bins []string) (*ToolchainInventory, err
 }
 
 // ToolchainRequest reports declarative selectors, not inferred installed
-// versions. Feature-provided tools have no mise selector to claim.
+// versions. Known features can declare their own selectors.
 type ToolchainRequest struct {
 	Adapter  string `json:"adapter" yaml:"adapter"`
 	Binary   string `json:"binary" yaml:"binary"`
@@ -196,6 +197,10 @@ func RequestedToolchain(cfg *Config, miseConfig string, adapters []string) ([]To
 			request.Exact = toolVersionPattern.MatchString(request.Selector)
 		case cfg != nil && featureProvidesBinary(cfg, cli):
 			request.Source = "devcontainer_feature"
+			if cli.Binary == "claude" {
+				request.Selector = claudeFeatureVersion(cfg)
+				request.Exact = request.Selector != ""
+			}
 		case cli.MiseTool != "":
 			request.Source = "mise"
 			request.Selector = "latest"
@@ -209,6 +214,31 @@ func RequestedToolchain(cfg *Config, miseConfig string, adapters []string) ([]To
 		result = append(result, request)
 	}
 	return result, nil
+}
+
+// The stock feature forwards this option to the native Claude installer.
+// Similar feature names from other registries carry no such contract.
+func claudeFeatureVersion(cfg *Config) string {
+	version, _ := cfg.Features["ghcr.io/devcontainers-extra/features/claude-code:2"]["version"].(string)
+	if !toolVersionPattern.MatchString(version) {
+		return ""
+	}
+	return version
+}
+
+func expectedClaudeFeatureVersion(cfg *Config, miseConfig string, binaries []string) string {
+	if !slices.Contains(binaries, "claude") {
+		return ""
+	}
+	version := claudeFeatureVersion(cfg)
+	if version == "" || strings.TrimSpace(miseConfig) == "" {
+		return strings.TrimPrefix(version, "v")
+	}
+	mise, err := ParseMiseConfig(miseConfig)
+	if err != nil || mise.Tools["claude"] != "" {
+		return "" // the separately validated mise selector takes precedence
+	}
+	return strings.TrimPrefix(version, "v")
 }
 
 // Independent native evidence must name the tool's exact mise installation,
