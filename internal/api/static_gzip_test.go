@@ -141,6 +141,10 @@ func TestAcceptsGzip(t *testing.T) {
 		"*":                   true,
 		"br, deflate":         false,
 		"identity;q=1, *;q=0": false,
+		"*;q=1, gzip;q=0":     false,
+		"gzip;q=0, *;q=1":     false,
+		"*;q=0, gzip;q=0.5":   true,
+		"gzip;q=0.5, *;q=0":   true,
 	} {
 		req := httptest.NewRequest("GET", "/", nil)
 		if header != "" {
@@ -149,5 +153,14 @@ func TestAcceptsGzip(t *testing.T) {
 		if got := acceptsGzip(req); got != want {
 			t.Errorf("acceptsGzip(%q) = %v, want %v", header, got, want)
 		}
+	}
+}
+
+func TestAcceptsGzipAcrossHeaderLines(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Add("Accept-Encoding", "*;q=1")
+	req.Header.Add("Accept-Encoding", "gzip;q=0")
+	if acceptsGzip(req) {
+		t.Fatal("the wildcard overrode the explicit gzip refusal")
 	}
 }

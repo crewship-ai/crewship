@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/mount"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -230,9 +230,27 @@ func (p *Provider) RetainCrewRuntimeUse(ctx context.Context, crewID, containerID
 		return nil, errors.New("runtime use refers to an inactive container")
 	}
 	label := c.Config.Labels[crewCrewIDLabel]
-	if (label != "" && label != crewID) || (label == "" && (!strings.HasPrefix(strings.TrimPrefix(c.Name, "/"), p.namePrefix()+"-team-") || !strings.HasSuffix(c.Name, "-"+crewID))) {
+	name := strings.TrimPrefix(c.Name, "/")
+	prefix := p.namePrefix() + "-team-"
+	suffix := "-" + crewID
+	if (label != "" && label != crewID) || (label == "" && (!strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix))) {
 		release()
 		return nil, errors.New("runtime use refers to another crew")
+	}
+	slug := crewSlugFromInspect(c.Config)
+	if slug == "" {
+		// Old containers may have the ID-scoped name without the slug
+		// label. Recover the slug from the same name used for legacy
+		// ownership checks, so valid persistent mounts remain usable.
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			if inferred, ok := strings.CutSuffix(rest, suffix); ok {
+				slug = inferred
+			}
+		}
+	}
+	if err := p.verifyManagedRuntimeMounts(c.Mounts, crewID, slug); err != nil {
+		release()
+		return nil, err
 	}
 	return provider.NewRuntimeUse(crewID, c.ID, release), nil
 }
@@ -260,6 +278,21 @@ func crewSlugFromInspect(cfg *container.Config) string {
 		return ""
 	}
 	return cfg.Labels[crewCrewLabel]
+}
+
+// Runtime-owned named volumes are valid only at their declared destinations.
+func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, crew, slug string) error {
+	for _, m := range mounts {
+		if m.Type != mount.TypeVolume || !devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) {
+			continue
+		}
+		if slug != "" && (m.Destination == "/home/agent" && m.Name == p.homeVolumeName(crew, slug) ||
+			m.Destination == "/opt/crew-tools" && m.Name == p.toolsVolumeName(crew, slug)) {
+			continue
+		}
+		return fmt.Errorf("%w: unexpected managed volume at %s; remove the runtime container while preserving its volumes before retrying", provider.ErrRuntimeStorageUnverified, m.Destination)
+	}
+	return nil
 }
 
 // Refuse replacement when an image or an operator attached a volume that

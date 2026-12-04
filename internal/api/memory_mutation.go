@@ -60,6 +60,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -76,12 +77,13 @@ import (
 // content in — the SAME store memory_versions uses, so a recovered write and a
 // recorded version share their blobs.
 type MemoryMutationHandler struct {
-	masterToken string
-	db          *sql.DB
-	logger      *slog.Logger
-	storagePath string
-	blobRoot    string
-	scrub       *scrubber.Scrubber
+	masterToken           string
+	db                    *sql.DB
+	logger                *slog.Logger
+	storagePath           string
+	blobRoot              string
+	scrub                 *scrubber.Scrubber
+	activeChatMemorySaves sync.Map
 
 	// dockerOps and findContainer let a write the host is refused (rootless
 	// Podman: the tree belongs to the container's mapped uid) be published

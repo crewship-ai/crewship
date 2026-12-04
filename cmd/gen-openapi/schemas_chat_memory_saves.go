@@ -61,7 +61,7 @@ func chatMemorySaveSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		},
 		"POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves": {
 			Request: ref("ChatMemorySaveRequest"), RequestRequired: true,
-			Response: ref("ChatMemorySave"), SuccessStatuses: []string{"200", "201"},
+			Response: ref("ChatMemorySave"), SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"408"},
 		},
 		"DELETE /api/v1/agents/{agentId}/chats/{chatId}/memory-saves/{saveId}": {
 			Response: ref("ChatMemorySave"), SuccessStatuses: []string{"200"},

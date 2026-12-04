@@ -77,6 +77,29 @@ it("hands an answer still on the wire to a remounted card instead of calling it 
  expect(fetch).toHaveBeenCalledTimes(1)
  expect(sessionStorage.length).toBe(0)
 })
+it.each([400, 422])("keeps the rejection after a remount on status %s", async (status) => {
+ let respond!: (r: Response) => void
+ fetch.mockReturnValueOnce(new Promise<Response>(resolve => { respond = resolve }))
+ const first = setup()
+ let sent!: Promise<unknown>
+ act(() => { sent = first.result.current.answer(body, "wire-rejected") })
+ first.unmount()
+ const next = setup()
+ expect(next.result.current.handoff).toBe("waiting")
+ await act(async () => {
+  respond(new Response(JSON.stringify({ error: "Choose an available answer." }), { status }))
+  expect(await sent).toBe("invalid")
+ })
+ expect(next.result.current.handoff).toBe("invalid")
+ expect(next.result.current.message).toBe("Choose an available answer.")
+ expect(next.result.current.recovery).toBeNull()
+ next.unmount()
+ const reopened = setup()
+ expect(reopened.result.current.rejected).toBe(true)
+ expect(reopened.result.current.message).toBe("Choose an available answer.")
+ expect(reopened.result.current.recovery).toBeNull()
+ expect(fetch).toHaveBeenCalledTimes(1)
+})
 it("a reload (no request on the wire) still shows a stored answer as unconfirmed", async () => {
  sessionStorage.setItem(`chat-decision:${JSON.stringify([reference.entity.workspace_id, "viewer", "chat", reference.decision.source.type, reference.decision.source.id])}`, JSON.stringify({ answer: body, key: "old" }))
  const hook = setup()

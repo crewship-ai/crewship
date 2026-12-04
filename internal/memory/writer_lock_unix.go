@@ -3,6 +3,8 @@
 package memory
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +17,11 @@ import (
 // flock(2) state lives per-fd, so a persistent on-disk lockfile does
 // not "stay locked" across runs.
 func (l *writeLock) Lock() error {
+	return l.LockContext(context.Background())
+}
+
+// LockContext waits for the sentinel while the context is active.
+func (l *writeLock) LockContext(ctx context.Context) error {
 	// O_NOFOLLOW refuses to open the sentinel if its final component is a
 	// symlink (open fails with ELOOP), so an attacker who can plant a symlink
 	// where the lockfile lives can't steer this O_CREATE|O_RDWR open onto an
@@ -29,7 +36,7 @@ func (l *writeLock) Lock() error {
 		}
 		defer root.Close()
 		rl := &RootFileLock{root: root, name: rel}
-		if err := rl.Lock(); err != nil {
+		if err := rl.lockContext(ctx); err != nil {
 			return err
 		}
 		l.f = rl.f
@@ -43,7 +50,7 @@ func (l *writeLock) Lock() error {
 	// In the shared memory tree the next locker may be another uid
 	// (agent, sidecar, host); a 0600 sentinel would refuse it (#4777).
 	shareLockFile(f, shared)
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+	if err := lockFileContext(ctx, f); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("flock: %w", err)
 	}
@@ -53,6 +60,10 @@ func (l *writeLock) Lock() error {
 
 // Lock acquires an exclusive advisory lock beneath the opened root.
 func (l *RootFileLock) Lock() error {
+	return l.lockContext(context.Background())
+}
+
+func (l *RootFileLock) lockContext(ctx context.Context) error {
 	if l.root == nil {
 		return fmt.Errorf("open lockfile: root is nil")
 	}
@@ -63,12 +74,25 @@ func (l *RootFileLock) Lock() error {
 		return fmt.Errorf("open lockfile: %w", err)
 	}
 	shareLockFile(f, shared)
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+	if err := lockFileContext(ctx, f); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("flock: %w", err)
 	}
 	l.f = f
 	return nil
+}
+
+func lockFileContext(ctx context.Context, file *os.File) error {
+	if ctx.Done() == nil {
+		return unix.Flock(int(file.Fd()), unix.LOCK_EX)
+	}
+	return retryFileLock(ctx, func() (bool, error) {
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EINTR) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 }
 
 // Unlock releases the root-anchored advisory lock and closes its fd.

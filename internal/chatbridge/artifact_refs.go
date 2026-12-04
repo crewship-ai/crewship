@@ -141,9 +141,9 @@ func attachedSheetRunPrompt(content string, pageIDs []string) string {
 	return content + "\n\nThe person attached " + strings.Join(refs, ", ") + " to this message; a Sheet among them is open beside the chat, where they see it. " +
 		"Work on that Sheet, not the attached file in your working directory: read it with craft_sheet_read (document.inspect for the sheets, sheet.read for values) and change it with craft_sheet_acquire, then craft_sheet_apply, then craft_sheet_release. " +
 		"Name the sheet in every write with params.sheet (sheet L, cell B8 is 'L'!B8); a write without its sheet is refused. " +
-		"Each saved change is a new version the person can undo. If craft_sheet_apply is refused as not allowed, use craft_sheet_propose and say so. " +
+		"Each saved change is a new version the person can undo. If craft_sheet_apply returns proposal_required, use craft_sheet_propose over the same base_version and report the proposal. " +
 		"Never create new .xlsx or .xlsm files and never change a copy of the workbook with Python or any other tool: the Sheet changes only through craft_sheet_*. " +
-		"If a craft_sheet tool refuses, tell the person at once what it said and stop; do not work around it."
+		"For any other refusal, tell the person at once what the tool said and stop; do not work around it."
 }
 
 // The run flag selects the native tools. The current catalogue and server

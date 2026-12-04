@@ -12,6 +12,11 @@ import (
 // run tags (per-run labels). PUT adds, DELETE removes, and the routine
 // list accepts ?tag= to browse by tag.
 
+type routineTagReceipt struct {
+	Created bool     `json:"created"`
+	Tags    []string `json:"tags"`
+}
+
 // AddPipelineTags tags a routine.
 // PUT /api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags
 func (h *PipelineHandler) AddPipelineTags(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +53,7 @@ func (h *PipelineHandler) AddPipelineTags(w http.ResponseWriter, r *http.Request
 		return
 	}
 	tags, _ := store.TagsFor(r.Context(), p.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"tags": tags, "created": created})
+	writeJSON(w, http.StatusOK, routineTagReceipt{Tags: tags, Created: created})
 }
 
 // RemovePipelineTag untags a routine.

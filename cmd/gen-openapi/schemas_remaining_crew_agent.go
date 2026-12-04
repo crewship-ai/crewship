@@ -334,6 +334,15 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	components["WorkflowWaitpointCallbackTokenMintedV1"] = object(map[string]any{"token": str(), "callback_url": str(), "rotated": boolean()})
 	routes["POST /api/v1/workspaces/{workspaceId}/pipelines/waitpoints/{token}/callback-token"] = DomainSchema{NoRequest: true, Response: ref("WorkflowWaitpointCallbackTokenMintedV1"), SuccessStatuses: []string{"201"}}
 
+	tags := array(str())
+	tags["nullable"] = true
+	tagReceipt := object(map[string]any{
+		"created": map[string]any{"type": "boolean", "description": "Whether this request added at least one new tag."},
+		"tags":    tags,
+	})
+	tagReceipt["required"] = []string{"created", "tags"}
+	add("PUT", "/api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags", "RoutineTagReceiptV1", tagReceipt)
+
 	// The exact payloads for these pipeline subroutes are versioned by the
 	// pipeline handlers. Keeping named object contracts here documents their
 	// stable response envelope and prevents a silent generic fallback.
@@ -367,7 +376,6 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/step_run",
 		"DELETE /api/v1/workspaces/{workspaceId}/pipelines/{slug}/steps/{stepId}/override",
 		"PUT /api/v1/workspaces/{workspaceId}/pipelines/{slug}/steps/{stepId}/override",
-		"PUT /api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags",
 		"DELETE /api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags/{tag}",
 		"POST /api/v1/workspaces/{workspaceId}/skills/bulk-import",
 		"POST /api/v1/workspaces/{workspaceId}/skills/import",

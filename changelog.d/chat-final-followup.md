@@ -1,0 +1,7 @@
+- **Interrupted chat memory saves recover on retry.** Completed writes are tracked while a save is in progress, and a disconnected request can take back lines it already wrote. Concurrent edits to the same personal card are serialized.
+- **Downloads from crew containers stay inside the selected file tree.** The fallback opens files relative to that tree and keeps generated agent configuration private.
+- ⚠️ **Behaviour change:** Existing crew containers with a managed volume attached at an unexpected path must be removed with their volumes preserved before Crewship will reuse the crew runtime.
+- **Sheet agents distinguish proposal-only edits from other refusals.** The attached Sheet instructions describe when to submit a proposal and when to report the reason and stop.
+- **The routine tag API schema includes the creation receipt.** It describes whether the request added a tag and lists the routine’s current tags.
+- **Chat keeps validation feedback when a decision card moves.** Rejected replies can be edited without retrying the old submission.
+- **Large chat PDFs offer a download.** The preview uses the same 20 MiB limit as the Files panel.

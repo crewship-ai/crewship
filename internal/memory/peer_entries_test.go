@@ -24,19 +24,19 @@ func TestAddPeerEntriesSkipsLinesTheCardHolds(t *testing.T) {
 
 func TestEditPeerCardWritesUnderTheCapAndRemovesAnEmptyCard(t *testing.T) {
 	p := PeerPaths{AgentDir: t.TempDir()}
-	content, err := EditPeerCard(p, "u1", "ws1", func(current string) (string, error) {
+	content, err := EditPeerCard(t.Context(), p, "u1", "ws1", func(current string) (string, error) {
 		next, _ := AddPeerEntries(current, []string{"Prefers tables."})
 		return next, nil
 	})
 	if err != nil || content != "- Prefers tables.\n" {
 		t.Fatalf("add: %q %v", content, err)
 	}
-	if _, err := EditPeerCard(p, "u1", "ws1", func(current string) (string, error) {
+	if _, err := EditPeerCard(t.Context(), p, "u1", "ws1", func(current string) (string, error) {
 		return current + strings.Repeat("x", PeerCapBytes), nil
 	}); !errors.Is(err, ErrPeerCardFull) {
 		t.Fatalf("over the cap: %v", err)
 	}
-	content, err = EditPeerCard(p, "u1", "ws1", func(current string) (string, error) {
+	content, err = EditPeerCard(t.Context(), p, "u1", "ws1", func(current string) (string, error) {
 		next, _ := RemovePeerEntries(current, []string{"Prefers tables."})
 		return next, nil
 	})

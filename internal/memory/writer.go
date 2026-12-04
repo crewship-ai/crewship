@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/scrubber"
 )
@@ -314,4 +315,22 @@ func NewRootFileLock(root *os.Root, name string) *RootFileLock {
 
 func newWriteLock(path string) *writeLock {
 	return &FileLock{path: path}
+}
+
+func retryFileLock(ctx context.Context, try func() (bool, error)) error {
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if held, err := try(); held || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

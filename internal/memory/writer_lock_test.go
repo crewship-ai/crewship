@@ -3,6 +3,8 @@
 package memory
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -309,5 +311,19 @@ func TestFileLock_ConcurrentHolders_Serialise(t *testing.T) {
 	if final != workers {
 		t.Errorf("counter = %d after %d serialised writes, want %d (some updates were lost — lock did not serialise)",
 			final, workers, workers)
+	}
+}
+
+func TestFileLockContextStopsWaitingAtDeadline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "peer.lock")
+	owner := NewFileLock(path)
+	if err := owner.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := NewFileLock(path).LockContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for held lock returned %v", err)
 	}
 }

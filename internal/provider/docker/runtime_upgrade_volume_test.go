@@ -3,13 +3,15 @@ package docker
 import (
 	"encoding/json"
 	"errors"
-	"github.com/crewship-ai/crewship/internal/provider"
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/mount"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 func TestRuntimeUpgradePreservesUnexpectedVolumes(t *testing.T) {
@@ -121,4 +123,40 @@ func TestPodmanSELinuxRuntimeContractHasDataBinds(t *testing.T) {
 			t.Fatalf("contract missing %s: %v", target, host.Binds)
 		}
 	}
+}
+
+func TestReconcileRefusesUnexpectedManagedVolume(t *testing.T) {
+	for _, state := range []string{"running", "exited"} {
+		t.Run(state, func(t *testing.T) {
+			fake := &covRT{
+				listBody: covExistingList(state),
+				inspectBody: `{"Id":"old-cid","State":{"Status":"` + state + `"},"Mounts":[
+					{"Type":"volume","Name":"crewship-home-alpha-crew1","Destination":"/home/agent"},
+					{"Type":"volume","Name":"crewship-tools-alpha-crew1","Destination":"/opt/crew-tools"},
+					{"Type":"volume","Name":"crewship-tools-alpha-crew1","Destination":"/legacy-tools"}]}`,
+			}
+			p := fake.provider(t, covRTConfig(t))
+			cfg := provider.CrewConfig{ID: "crew1", Slug: "alpha"}
+			_, _, err := p.reconcileExistingContainer(t.Context(), cfg, p.CrewContainerName(cfg.ID, cfg.Slug), "", false, nil)
+			if !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
+				t.Fatalf("expected managed mount refusal, got %v", err)
+			}
+			if len(fake.starts)+len(fake.stops)+len(fake.deletes) > 0 {
+				t.Fatal("reconciliation changed the container")
+			}
+		})
+	}
+}
+
+func TestRetainRuntimeRecognizesLegacyManagedVolume(t *testing.T) {
+	fake := &covRT{inspectBody: `{"Id":"old-cid","Name":"/crewship-team-alpha-crew1",
+		"Config":{},"State":{"Status":"running","Running":true},"Mounts":[
+		{"Type":"volume","Name":"crewship-home-alpha-crew1","Destination":"/home/agent"},
+		{"Type":"volume","Name":"crewship-tools-alpha-crew1","Destination":"/opt/crew-tools"}]}`}
+	p := fake.provider(t, covRTConfig(t))
+	use, err := p.RetainCrewRuntimeUse(t.Context(), "crew1", "old-cid")
+	if err != nil {
+		t.Fatalf("retain legacy runtime with valid managed mounts: %v", err)
+	}
+	use.Release()
 }

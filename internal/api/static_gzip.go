@@ -46,25 +46,35 @@ type staticGzipEntry struct {
 
 func newStaticGzip(fsys fs.FS) *staticGzip { return &staticGzip{fsys: fsys} }
 
-// acceptsGzip reports whether the request's Accept-Encoding allows gzip
-// (a "gzip" or "*" token whose q is not zero).
+// acceptsGzip uses an explicit gzip preference ahead of the wildcard,
+// regardless of order or the number of Accept-Encoding header lines.
 func acceptsGzip(r *http.Request) bool {
+	explicit, wildcard := false, false
+	gzipAllowed := true
 	for _, header := range r.Header.Values("Accept-Encoding") {
 		for _, part := range strings.Split(header, ",") {
-			coding, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+			coding, params, _ := strings.Cut(part, ";")
 			coding = strings.ToLower(strings.TrimSpace(coding))
 			if coding != "gzip" && coding != "*" {
 				continue
 			}
-			if q, ok := strings.CutPrefix(strings.ReplaceAll(strings.ToLower(params), " ", ""), "q="); ok {
-				if v, err := strconv.ParseFloat(q, 64); err == nil && v == 0 {
-					return false
-				}
+			allowed := true
+			if name, value, ok := strings.Cut(params, "="); ok && strings.EqualFold(strings.TrimSpace(name), "q") {
+				q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+				allowed = err == nil && q > 0 && q <= 1
 			}
-			return true
+			if coding == "gzip" {
+				explicit = true
+				gzipAllowed = gzipAllowed && allowed
+			} else {
+				wildcard = wildcard || allowed
+			}
 		}
 	}
-	return false
+	if explicit {
+		return gzipAllowed
+	}
+	return wildcard
 }
 
 // compressible reports whether name is a text format worth compressing.

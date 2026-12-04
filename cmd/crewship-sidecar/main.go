@@ -43,6 +43,9 @@ type sidecarInput struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--crew-file-read" {
+		os.Exit(runCrewFileRead(os.Args[2:], os.Stdout))
+	}
 	// A flag is intentional: old binaries reject it rather than starting the
 	// proxy after flag parsing stops at an unrecognized positional command.
 	if len(os.Args) == 2 && os.Args[1] == "--host-capture-probe-v1" {

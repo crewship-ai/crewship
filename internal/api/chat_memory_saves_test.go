@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -321,6 +322,62 @@ func TestChatMemorySave_FailedLineRollsBackTheLinesBeforeIt(t *testing.T) {
 	}
 	if strings.Count(f.agentMemory(), "weekly report") != 1 {
 		t.Fatalf("AGENT.md = %q", f.agentMemory())
+	}
+}
+
+func TestChatMemorySave_CompensationOutlivesRequest(t *testing.T) {
+	f := newMemMutFixture(t)
+	f.seedChat(memSaveChat, "test-user-id", "private")
+	h := NewMemoryMutationHandler(f.db, f.storage, f.blobs, newTestLogger(), memMutMaster)
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r.SetPathValue("agentId", memMutAgent)
+	r.SetPathValue("chatId", memSaveChat)
+	r = r.WithContext(withWorkspace(withUser(r.Context(), &AuthUser{ID: "test-user-id"}), memMutWS, "OWNER"))
+	c, ok := h.resolveChatMemoryChat(httptest.NewRecorder(), r)
+	if !ok {
+		t.Fatal("could not resolve chat")
+	}
+	saveID := "save-to-recover"
+	execOrFatal(t, f.db, `INSERT INTO chat_memory_saves (id, workspace_id, chat_id, agent_id, user_id, operation_id, created_at)
+		VALUES (?, ?, ?, ?, ?, 'mp_retry', '2000-01-01T00:00:00Z')`, saveID, c.wsID, c.chatID, c.agent.agentID, c.userID)
+	entry, failure := h.saveChatMemoryItem(r, c, saveID, 0, ChatMemorySaveItem{Text: "Reports go out on Fridays.", Destination: "agent"})
+	if failure != nil {
+		t.Fatalf("write the first line: %+v", failure)
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	cancel()
+	cancelled := r.WithContext(ctx)
+	// Model an unavailable write target during compensation by refusing
+	// the peer edit until the caller turns personal memory back on.
+	peer, failure := h.saveChatMemoryItem(r, c, saveID, 1, ChatMemorySaveItem{Text: "I like tables.", Destination: "you"})
+	if failure != nil {
+		t.Fatalf("write the peer line: %+v", failure)
+	}
+	execOrFatal(t, f.db, `INSERT INTO user_peer_consent (user_id, workspace_id, opted_out) VALUES (?, ?, 1)`, c.userID, c.wsID)
+	if err := h.rollbackChatMemoryItems(cancelled, c, saveID, []chatMemorySavedItem{entry, peer}); err == nil {
+		t.Fatal("compensation should fail while the card cannot be edited")
+	}
+	receipt, ok, err := h.loadChatMemorySave(r.Context(), c, "id = ?", saveID)
+	if err != nil || !ok || !receipt.compensating || len(receipt.Items) != 2 {
+		t.Fatalf("lost the pending receipt: %+v, %v, %v", receipt, ok, err)
+	}
+	if !receipt.Items[0].Compensated || receipt.Items[1].Compensated || strings.Contains(f.agentMemory(), entry.Entry) {
+		t.Fatalf("did not preserve partial cleanup progress: %+v", receipt.Items)
+	}
+	execOrFatal(t, f.db, `DELETE FROM user_peer_consent WHERE user_id = ? AND workspace_id = ?`, c.userID, c.wsID)
+	// Retry through the public route. The stale receipt is undone before the
+	// same proposal is accepted with a fresh save and fresh per-line IDs.
+	srv := f.serveChatMemory(memEntryCaller{userID: c.userID, role: "OWNER"})
+	body := map[string]any{"operation_id": "mp_retry", "items": []map[string]string{{"text": "Replacement note.", "destination": "agent"}}}
+	status, out := chatMemoryCall(t, srv, http.MethodPost, memSaveChat+"/memory-saves", body)
+	if status != http.StatusCreated || out["id"] == saveID {
+		t.Fatalf("retry did not complete as a fresh save: %d %v", status, out)
+	}
+	if strings.Contains(f.agentMemory(), entry.Entry) || f.peerCard(c.userID) != "" || !strings.Contains(f.agentMemory(), "Replacement note.") {
+		t.Fatalf("unexpected memory after recovery: agent %q, peer %q", f.agentMemory(), f.peerCard(c.userID))
+	}
+	if _, found, err := h.loadChatMemorySave(r.Context(), c, "id = ?", saveID); err != nil || found {
+		t.Fatalf("completed compensation left a receipt: found %v, error %v", found, err)
 	}
 }
 

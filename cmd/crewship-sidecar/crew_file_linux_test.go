@@ -1,0 +1,57 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestReadCrewFile(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Mkdir(filepath.Join(dir, "agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"agent/report.md": "report", "agent/config.json": "placeholder"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("report.md", filepath.Join(dir, "agent/latest.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "agent", "report.md"), filepath.Join(dir, "agent", "absolute.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "agent"), filepath.Join(dir, "agent-alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "agent", "config.json"), filepath.Join(dir, "agent", "shared-inode.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body string
+		code       int
+	}{
+		{name: "agent/report.md", body: "report"},
+		{name: "agent/latest.md", body: "report"},
+		{name: "agent/absolute.md", body: "report"},
+		{name: "agent/config.json", code: 5},
+		{name: "agent-alias/config.json", code: 5},
+		{name: "agent/shared-inode.json", code: 5},
+		{name: "agent/missing.md", code: 4},
+		{name: "agent", code: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if code := readCrewFile(root, dir, tc.name, []string{"config.json"}, &out); code != tc.code || out.String() != tc.body {
+				t.Fatalf("code %d, body %q; want %d, %q", code, out.String(), tc.code, tc.body)
+			}
+		})
+	}
+}

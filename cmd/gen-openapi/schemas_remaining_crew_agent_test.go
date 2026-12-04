@@ -61,3 +61,20 @@ func TestRemainingCrewAgentCatalogIsWired(t *testing.T) {
 		t.Fatalf("hire request is not a concrete component reference: %#v", requestSchema)
 	}
 }
+
+func TestRoutineTagReceiptSchema(t *testing.T) {
+	const path = "/api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags"
+	doc := buildDocument([]route{{method: "PUT", path: path}})
+	op := doc["paths"].(map[string]any)[path].(map[string]any)["put"].(map[string]any)
+	response := op["responses"].(map[string]any)["200"].(map[string]any)
+	schema := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+	if schema["$ref"] != "#/components/schemas/RoutineTagReceiptV1" {
+		t.Fatalf("put routine tags response schema = %v", schema)
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	receipt := schemas["RoutineTagReceiptV1"].(map[string]any)
+	props := receipt["properties"].(map[string]any)
+	if props["created"].(map[string]any)["type"] != "boolean" || props["tags"].(map[string]any)["nullable"] != true {
+		t.Fatalf("invalid routine tag receipt properties: %v", props)
+	}
+}

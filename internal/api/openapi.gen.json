@@ -24573,6 +24573,26 @@
         },
         "type": "object"
       },
+      "RoutineTagReceiptV1": {
+        "properties": {
+          "created": {
+            "description": "Whether this request added at least one new tag.",
+            "type": "boolean"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "created",
+          "tags"
+        ],
+        "type": "object"
+      },
       "RoutineTemplate": {
         "properties": {
           "category": {
@@ -63314,6 +63334,24 @@
               }
             },
             "description": "Forbidden"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Timeout"
           },
           "409": {
             "content": {
@@ -216395,7 +216433,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RemainingworkspacesV1"
+                  "$ref": "#/components/schemas/RoutineTagReceiptV1"
                 }
               }
             },
