@@ -165,7 +165,7 @@ type Provider struct {
 	// found" and "container create" — N-1 of them fail with
 	// `Conflict: container name already in use`. Different crews still
 	// run in parallel.
-	crewLocks sync.Map // crew_id (string) → *sync.Mutex
+	crewLocks sync.Map // crew_id (string) → *provider.RuntimeUseGate, exclusive operations only
 
 	// Runtime users outlive EnsureCrewRuntime; image activation requires their
 	// exclusive counterpart. The idle verifier covers recovered/external work.
@@ -281,14 +281,14 @@ func (p *Provider) evictWarmContainer(containerID string) {
 	})
 }
 
-// lockForCrew returns the mutex for a given crew, creating it on first
-// use. Cheap: load from sync.Map first, only LoadOrStore if missing.
-func (p *Provider) lockForCrew(crewID string) *sync.Mutex {
-	if mu, ok := p.crewLocks.Load(crewID); ok {
-		return mu.(*sync.Mutex)
+// crewOperationGate serializes setup and service reconciliation. It is
+// independent of the runtime-use gate, which covers each live execution.
+func (p *Provider) crewOperationGate(crewID string) *provider.RuntimeUseGate {
+	if gate, ok := p.crewLocks.Load(crewID); ok {
+		return gate.(*provider.RuntimeUseGate)
 	}
-	actual, _ := p.crewLocks.LoadOrStore(crewID, &sync.Mutex{})
-	return actual.(*sync.Mutex)
+	actual, _ := p.crewLocks.LoadOrStore(crewID, &provider.RuntimeUseGate{})
+	return actual.(*provider.RuntimeUseGate)
 }
 
 // lockForMigration returns the mutex guarding the legacy-resource migration

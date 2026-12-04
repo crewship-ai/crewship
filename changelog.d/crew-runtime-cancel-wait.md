@@ -1,0 +1,1 @@
+- **Cancelled runtime starts release their reservation promptly.** A cancelled chat or agent run can leave the crew setup queue while another operation for the same crew is still running.

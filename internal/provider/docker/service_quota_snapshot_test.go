@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -84,29 +83,31 @@ func TestQuotaSnapshotNamespaceRequiresInstanceIdentity(t *testing.T) {
 
 type snapshotLockProbe struct {
 	snapshotTestCatalog
-	mu *sync.Mutex
-	t  *testing.T
+	gate *provider.RuntimeUseGate
+	t    *testing.T
 }
 
 func (c *snapshotLockProbe) Release(context.Context, quota.Key, string) error {
-	if c.mu.TryLock() {
-		c.mu.Unlock()
+	if unlock, ok := c.gate.TryExclusive(); ok {
+		unlock()
 		c.t.Fatal("detach released the crew lock before catalog release")
 	}
 	return nil
 }
 func (c *snapshotLockProbe) Export(context.Context, quota.Key, int64, io.Writer) error {
-	if !c.mu.TryLock() {
+	unlock, ok := c.gate.TryExclusive()
+	if !ok {
 		c.t.Fatal("stream export holds the crew lifecycle lock")
 	}
-	c.mu.Unlock()
+	unlock()
 	return nil
 }
 func (c *snapshotLockProbe) Import(_ context.Context, k quota.Key, n int64, _ io.Reader) (quota.Descriptor, error) {
-	if !c.mu.TryLock() {
+	unlock, ok := c.gate.TryExclusive()
+	if !ok {
 		c.t.Fatal("fresh generation import holds the crew lifecycle lock")
 	}
-	c.mu.Unlock()
+	unlock()
 	return quota.Descriptor{Key: k, Bytes: n}, nil
 }
 func TestQuotaSnapshotStreamingDoesNotHoldCrewLock(t *testing.T) {
@@ -121,7 +122,7 @@ func TestQuotaSnapshotStreamingDoesNotHoldCrewLock(t *testing.T) {
 	})
 	defer close()
 	p.cfg.InstanceID = "owned"
-	p.cfg.QuotaCatalog = &snapshotLockProbe{mu: p.lockForCrew("crew"), t: t}
+	p.cfg.QuotaCatalog = &snapshotLockProbe{gate: p.crewOperationGate("crew"), t: t}
 	p.SetServiceOperationGate(provider.ServiceOperationGate(func(context.Context, string) (func(context.Context) error, error) {
 		return func(context.Context) error { return nil }, nil
 	}))

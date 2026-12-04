@@ -38,10 +38,12 @@ func TestRemoveIdleRuntimeKeepsVolumesFakeAPI(t *testing.T) {
 	p.warmCrew.Store("crew-a", "stale")
 	var seen resourcelifecycle.RetentionContainer
 	err := p.RemoveIdleRuntime(context.Background(), "idle-id", "crew-a", func(c resourcelifecycle.RetentionContainer) error {
-		if !p.lockForCrew("crew-a").TryLock() {
+		unlock, ok := p.crewOperationGate("crew-a").TryExclusive()
+		if !ok {
 			seen = c
 			return nil
 		}
+		unlock()
 		t.Error("verify ran without the crew start lock held")
 		return errors.New("unlocked")
 	})

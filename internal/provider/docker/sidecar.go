@@ -396,9 +396,11 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 			pulled[svc.Image] = true
 		}
 	}
-	mu := p.lockForCrew(team.ID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := p.crewOperationGate(team.ID).Exclusive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	// Bound every legacy/controller service mutation and admit it under the
 	// durable fence while holding the same lock used by backup drain/stop.
@@ -981,9 +983,11 @@ func (p *Provider) StopCrewService(ctx context.Context, crewID, crewSlug, name s
 	if crewID == "" || name == "" {
 		return fmt.Errorf("crew ID and service name are required")
 	}
-	mu := p.lockForCrew(crewID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := p.crewOperationGate(crewID).Exclusive(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	result, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return err
