@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/phasetime"
 )
 
 // The build-only provisioning path (#1779).
@@ -236,10 +238,15 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 			}, nil
 		}
 	}
+	spans := phasetime.New()
+	defer func() {
+		spans.Log(p.logger, "provisioning timings", "tag", tag, "rebuild", o.forceRebuild, "mode", "build")
+	}()
 	// From here on the build pulls and writes image data.
 	if err := p.checkBuildPreflight(ctx); err != nil {
 		return fail(ProvStepStoragePreflight, err)
 	}
+	spans.Mark("storage_preflight")
 
 	// The plan and the per-step progress are what drive the Builder popover's
 	// checklist and the CLI's live output. The commit path emits both; this one
@@ -297,6 +304,7 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		return fail(ProvStepImageBuildStart, err)
 	}
 	defer func() { _ = os.RemoveAll(contextDir) }()
+	spans.Mark("stage_build")
 
 	emit(buildStepLabel)
 	buildStart := time.Now()
@@ -306,9 +314,11 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		Tag:    tag,
 		Detail: featureRefsSummary(resolvedFeatures),
 	})
-	if err := buildProvisionImage(ctx, p.builder, contextDir, tag, func(line string) {
+	err = buildProvisionImage(ctx, p.builder, contextDir, tag, func(line string) {
 		p.logger.Debug("build-only provisioning", "line", line)
-	}, o.forceRebuild); err != nil {
+	}, o.forceRebuild)
+	spans.Mark("build_image")
+	if err != nil {
 		if o.forceRebuild {
 			return fail(ProvStepImageBuildStart, err)
 		}
@@ -349,7 +359,9 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		}
 	}
 
+	spans.Mark("confirm_image")
 	requirements.Toolchain = p.inspectToolchain(ctx, tag, o.requiredBinaries)
+	spans.Mark("inspect_toolchain")
 	p.logger.Info("provisioned image by build",
 		"tag", tag,
 		"features", len(resolvedFeatures),
@@ -403,8 +415,10 @@ func (p *Provisioner) recordProvisionSteps(
 	if err := p.runPostCreateCommands(ctx, noContainer, cfg, rec.exec); err != nil {
 		return fmt.Errorf("postCreate: %w", err)
 	}
-	// Recorded as a RUN layer: a missing adapter CLI fails the build here,
-	// with the binary named, rather than the first chat message.
+	// Move native CLIs into the image before checking the final runtime PATH.
+	if err := relocateHomeAgentCLIs(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
+		return err
+	}
 	if err := p.verifyRequiredBinaries(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
 		return fmt.Errorf("verify adapter binaries: %w", err)
 	}

@@ -1,5 +1,6 @@
-// Package resourcelifecycle removes containers of positively deleted owners.
-// Persistent volumes and host data are outside this controller's scope.
+// Package resourcelifecycle removes containers of positively deleted owners,
+// and after a grace period the home and tools volumes of crews that are gone
+// (crew_volumes.go). Other volumes and host data are outside its scope.
 package resourcelifecycle
 
 import (
@@ -109,6 +110,10 @@ type Controller struct {
 	// current policy generation. Nil disables collection of crews without rows.
 	CollectionPolicy func(context.Context) (enabled bool, notBefore time.Time)
 	orphans          orphanObservations
+	// VolumePrefix is the configured container and volume name prefix
+	// (container_prefix). Empty means the "crewship" default.
+	VolumePrefix string
+	volumes      crewVolumeObservations
 	// yieldHook replaces quiesce.Yield in the network pass. Tests only: it
 	// lets a test interrupt the pass while the tick's context is still live.
 	yieldHook func(context.Context) error
@@ -515,6 +520,9 @@ func (c *Controller) Tick(ctx context.Context) {
 		return
 	}
 	c.lastScanFailed.Store(false)
+	// Volumes go after a complete, recorded scan: a deleted crew's volumes
+	// wait for this tick's proof that none of its containers are left.
+	c.cleanCrewVolumes(ctx, rt, states, cap)
 	for _, state := range states {
 		if state.Error != "" {
 			return

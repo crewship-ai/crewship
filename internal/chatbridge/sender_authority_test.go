@@ -117,7 +117,7 @@ func TestAskFollowup_RevokedSenderAuthorityRefusesRun(t *testing.T) {
 	b, store, resolver, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	want := AskAnswerMessage("Pick one", "A")
-	if err := b.AskAnswered(ctx, queueChat, "esc-r", "user-2", "user-2", "Pick one", "A", nil); err != nil {
+	if err := b.AskAnswered(ctx, queueChat, "esc-r", "user-2", "user-2", "Pick one", "A", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	resolver.revoke("user-2")

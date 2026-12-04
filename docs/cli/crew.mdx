@@ -60,6 +60,7 @@ without copying private environment settings into the audit.
 | `apply-avatar-style` | Apply (or reset) an avatar style across every agent in the crew |
 | `cache list` | List cached devcontainer images (`crewship-cache:*`) |
 | `cache prune` | Remove old or unreferenced cached images |
+| `volumes prune` | Remove home and tools volumes whose crew is gone (instance admin) |
 | `files list` | List entries under the crew's `/crew/shared/` Shared Ship volume |
 | `files get` | Download a file from the crew's shared volume |
 | `files save` | Upload bytes (stdin / `--file` / `--content`) into the shared volume |
@@ -1440,6 +1441,37 @@ crewship crew cache prune --older-than 7d --force
 - [Configuration → Devcontainers](/configuration/devcontainers) — flat reference for config fields and env vars.
 - [`crewship features`](/cli/features) — browse the devcontainer feature catalog before editing `devcontainer.json`.
 - [`crewship runtimes`](/cli/runtimes) — browse the mise runtime catalog before editing the mise config.
+
+## `crewship crew volumes`
+
+Each crew keeps two persistent volumes: its home directory (`/home/agent`, about 850 MB once the agent CLI is installed) and its tools directory (`/opt/crew-tools`). They belong to the crew. The server removes them by itself 24 hours after the crew is deleted, or 24 hours after it first sees a volume whose crew no longer exists in its database (after a restore, reset or reseed). Volumes created by older versions carry no owner labels and appear in the dry run as `kept_unverified`.
+
+### `crewship crew volumes prune`
+
+Remove the home and tools volumes of crews that no longer exist on this server: crews with no row in its database and deleted crews. Instance admins only.
+
+```bash
+# List what would be removed
+crewship crew volumes prune --orphaned --dry-run
+
+# Remove after a confirmation
+crewship crew volumes prune --orphaned
+
+# Scripted
+crewship crew volumes prune --orphaned --yes --format json
+```
+
+The command always asks the server for a dry run first and prints every candidate with its crew id, kind, whether it carries owner labels, the reason (`no_crew` or `crew_deleted`) and the action (`would_remove`, `removed`, `kept_in_use`, `kept_unverified`, `kept_busy` or `failed`). After confirmation, the command sends names and creation timestamps from that preview in batches that fit the API request limit. The server requires labels for the current installation and never removes a volume of a live crew, a volume a container still uses (running or stopped) or a volume labelled for another installation. Unlike the automatic cleanup it does not wait 24 hours, so run it after a restore only once the restored crews are back.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--orphaned` | `bool` | `false` | Select volumes whose crew has no row or is deleted. Required; it is the only selection. |
+| `--dry-run` | `bool` | `false` | Only list what would be removed. |
+| `--yes`, `-y` | `bool` | `false` | Skip the confirmation. |
+
+<Warning>
+  A removed home volume cannot be recovered. Legacy volumes are matched by name under the server's `container_prefix`; two installations sharing one Docker daemon must use different prefixes.
+</Warning>
 
 ## `crewship crew service-states`
 

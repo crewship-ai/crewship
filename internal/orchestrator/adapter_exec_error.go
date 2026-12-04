@@ -41,6 +41,14 @@ type AdapterExecError struct {
 	// same 16 KB streamOutput buffers for the Crow's Nest replay snapshot.
 	// Empty when the process produced no output before exiting.
 	Output string
+	// ContainerGone is true when the crew container was positively seen not
+	// running once the process had exited: inspected as stopped or dead, or
+	// no longer present. It is the evidence that the workspace itself went
+	// away under the run (a kill, a stop, an out-of-memory kill of the whole
+	// container), as opposed to the CLI dying in a container that is still
+	// up. False when the container is running or could not be inspected:
+	// an unknown state is never reported as a stop.
+	ContainerGone bool
 	// msg is the pre-rendered, exit-code-specific sentence (e.g. the exit
 	// 123 CLI-token hint) that Error() returns verbatim. Kept private so the
 	// zero value is never mistaken for a real instance — construct these

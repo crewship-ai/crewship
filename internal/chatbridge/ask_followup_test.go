@@ -25,7 +25,7 @@ func TestAskFollowup_InboxAnswerRunsOnce(t *testing.T) {
 	ctx := context.Background()
 	want := AskAnswerMessage("Who should call the 12 SME loans?", "Tomáš Krejčí")
 	for range 3 {
-		if err := b.AskAnswered(ctx, queueChat, "esc-1", "user-2", "user-2", "Who should call the 12 SME loans? ", " Tomáš Krejčí", nil); err != nil {
+		if err := b.AskAnswered(ctx, queueChat, "esc-1", "user-2", "user-2", "Who should call the 12 SME loans? ", " Tomáš Krejčí", nil, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,7 +65,7 @@ func TestAskFollowup_SkippedWhenCardSentIt(t *testing.T) {
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	want := AskAnswerMessage("Pick one", "A")
-	if err := b.AskAnswered(ctx, queueChat, "esc-2", "user-1", "user-1", "Pick one", "A", nil); err != nil {
+	if err := b.AskAnswered(ctx, queueChat, "esc-2", "user-1", "user-1", "Pick one", "A", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	// The card's own send, right after the save.
@@ -96,7 +96,7 @@ func TestAskFollowup_WaitsForRunningTurn(t *testing.T) {
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	b.tryMarkRunStart(queueChat)
-	if err := b.AskAnswered(ctx, queueChat, "esc-3", "user-1", "user-1", "Q", "yes", nil); err != nil {
+	if err := b.AskAnswered(ctx, queueChat, "esc-3", "user-1", "user-1", "Q", "yes", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the answer to be queued", func() bool {
@@ -119,7 +119,7 @@ func TestAskFollowup_AnswerForTheOwnerWaitsForTheOwner(t *testing.T) {
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	want := AskAnswerMessage("Pick one", "A (answered by Mara Manager)")
-	if err := b.AskAnswered(ctx, queueChat, "esc-mgr", "user-1", "mgr-1", "Pick one", "A (answered by Mara Manager)", nil); err != nil {
+	if err := b.AskAnswered(ctx, queueChat, "esc-mgr", "user-1", "mgr-1", "Pick one", "A (answered by Mara Manager)", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the follow-up to be held for the owner", func() bool {
@@ -132,5 +132,29 @@ func TestAskFollowup_AnswerForTheOwnerWaitsForTheOwner(t *testing.T) {
 	}
 	if ctr.starts.Load() != 0 || userTurns(t, conv, want) != 0 {
 		t.Fatal("an answer given for the owner ran as the owner")
+	}
+}
+
+// An answer the author gave with a limited (scoped) token lends no authority:
+// the follow-up is queued without a receipt and waits for the author's own
+// "Send now", as an answer given for the owner does.
+func TestAskFollowup_ScopedAnswerWaitsForTheAuthor(t *testing.T) {
+	shortAskGrace(t)
+	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	want := AskAnswerMessage("Pick one", "A")
+	if err := b.AskAnswered(ctx, queueChat, "esc-scoped", "user-1", "user-1", "Pick one", "A", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the follow-up to be held for the author", func() bool {
+		items, _ := store.List(ctx, queueChat)
+		return len(items) == 1 && items[0].NotRunReason == chatqueue.NotRunAuthorityRequired && !b.runInFlight(queueChat)
+	})
+	items, _ := store.List(ctx, queueChat)
+	if items[0].State != chatqueue.StatePaused || items[0].UserID != "user-1" || items[0].Content != want {
+		t.Fatalf("held follow-up: %+v", items[0])
+	}
+	if ctr.starts.Load() != 0 || userTurns(t, conv, want) != 0 {
+		t.Fatal("an answer given with a scoped token ran on the author's authority")
 	}
 }

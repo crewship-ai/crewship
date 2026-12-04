@@ -96,9 +96,13 @@ type proposedMemoryItem struct {
 }
 
 // memoryLineLooksSecret is the propose-time guard: a credential said in words
-// or a key format the scrubber knows.
+// or a key format the scrubber knows, in the line or in its guard form (no
+// invisible characters, full-width forms folded), as the memory write paths
+// read it.
 func memoryLineLooksSecret(text string) bool {
-	return memory.StatesCredential(text) || scrubber.New().ContainsSecret(text)
+	s := scrubber.New()
+	guard := memory.GuardForm(text)
+	return memory.StatesCredential(text) || memory.StatesCredential(guard) || s.ContainsSecret(text) || s.ContainsSecret(guard)
 }
 
 // normalizeProposeMemory validates the model's arguments. Errors name the

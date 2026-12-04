@@ -39,7 +39,7 @@ func (h *QueryHandler) askFollowupAuthor(ctx context.Context, chatID, answerer, 
 // AskFollowuper turns an answered ask_person question into the agent's next
 // turn exactly once. The chat bridge implements it (chatbridge.AskAnswered).
 type AskFollowuper interface {
-	AskAnswered(ctx context.Context, chatID, escalationID, userID, answeredBy, question, answer string, credential *auth.OriginalCredential) error
+	AskAnswered(ctx context.Context, chatID, escalationID, userID, answeredBy, question, answer string, credential *auth.OriginalCredential, scoped bool) error
 }
 
 // SetAskFollowup wires the bridge. Without it an answer is only stored, as
@@ -82,8 +82,11 @@ func (h *QueryHandler) afterAskPersonAnswered(ctx context.Context, workspaceID, 
 	}
 	// The answerer's original credential: it fences the follow-up only when
 	// the answerer is also its author. An answer given for the chat's owner
-	// is queued for the owner's own "Send now".
-	if err := (*f).AskAnswered(context.WithoutCancel(ctx), s.Chat, s.ID, author, s.Actor, question, answer, auth.OriginalCredentialFromContext(ctx)); err != nil {
+	// is queued for the owner's own "Send now". So is an answer given with a
+	// limited (scoped) token: like chat start, steering and the socket, a
+	// queued run never takes on such a token's authority, even when its
+	// scopes include workspace:admin.
+	if err := (*f).AskAnswered(context.WithoutCancel(ctx), s.Chat, s.ID, author, s.Actor, question, answer, auth.OriginalCredentialFromContext(ctx), limitedChatToken(ctx)); err != nil {
 		h.logger.Warn("ask_person answer not handed to the chat", "escalation_id", escalationID, "chat_id", s.Chat, "error", err)
 	}
 }

@@ -1911,7 +1911,7 @@ func initProviders(ctx context.Context, cfg *config.Config, gate provider.Admiss
 
 	if !skipDocker && cfg.Container.InstanceID != "" && cfg.Container.Provider != "apple" {
 		if _, appleSelected := deps.Container.(*apple.Provider); !appleSelected {
-			deps.ContainerCleanup = &resourcelifecycle.Controller{InstanceID: cfg.Container.InstanceID, Connect: func(ctx context.Context) (resourcelifecycle.Runtime, error) { return docker.NewCleanupRuntime(ctx) }}
+			deps.ContainerCleanup = &resourcelifecycle.Controller{InstanceID: cfg.Container.InstanceID, VolumePrefix: cfg.Container.ContainerPrefix, Connect: func(ctx context.Context) (resourcelifecycle.Runtime, error) { return docker.NewCleanupRuntime(ctx) }}
 		}
 	}
 

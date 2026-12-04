@@ -53,6 +53,7 @@ The operational surface for OWNER and ADMIN roles: workspace stats, user managem
 | `GET` | [/api/v1/admin/instance/artifact-storage](#get-api-v1-admin-instance-artifact-storage) | The aggregate artifact storage limits and instance counters |
 | `PUT` | [/api/v1/admin/instance/artifact-storage](#put-api-v1-admin-instance-artifact-storage) | Set the workspace and instance artifact storage limits |
 | `POST` | [/api/v1/admin/instance/artifact-storage/recompute](#post-api-v1-admin-instance-artifact-storage-recompute) | Rebuild the usage counters from the stored artifacts and report the drift |
+| `POST` | [/api/v1/admin/instance/crew-volumes/prune](#post-api-v1-admin-instance-crew-volumes-prune) | Remove home and tools volumes of crews that are gone |
 | `GET` | [/api/v1/admin/instance/retention](#get-api-v1-admin-instance-retention) | How long every workspace keeps each kind of data |
 | `PUT` | [/api/v1/admin/instance/retention](#put-api-v1-admin-instance-retention) | Set retention windows for one, several or every existing workspace |
 | `GET` | [/api/v1/admin/instance/retention/defaults](#get-api-v1-admin-instance-retention-defaults) | The retention windows a new workspace starts with |
@@ -1391,6 +1392,52 @@ writer fence.
 | `401` | Not signed in. |
 | `403` | Caller is not an instance administrator. |
 | `500` | The recompute failed; no counter changed. |
+
+## `POST /api/v1/admin/instance/crew-volumes/prune`
+
+Remove home and tools volumes when their crews have been soft-deleted or have no row in this server’s database. The equivalent CLI command is `crewship crew volumes prune --orphaned [--dry-run]`.
+
+### Authorization
+
+The caller must authenticate as an instance administrator.
+
+The cleanup controller removes volumes labelled with this installation 24 hours after their crew is deleted or disappears. The dry run identifies older volumes by name for display as `kept_unverified`. An explicit prune bypasses the grace period for volumes labelled for this installation. It rechecks each target and leaves volumes of live crews and volumes referenced by any container in place. A deletion request writes the instance audit entry `instance.crew_volumes_pruned`.
+
+### Request
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `orphaned` | boolean | Required, must be `true`. Selects volumes whose crew has no row or is deleted. |
+| `dry_run` | boolean | List what would be removed without removing anything. |
+| `targets` | array | For deletion, send a nonempty array of objects with the `name` and `created_at` of each approved `would_remove` item. Omit for a dry run. |
+
+Each request is limited to 64 KiB of JSON. Split large approved selections into batches from the same preview.
+
+### Response
+
+```json
+{
+  "dry_run": true,
+  "prefix": "crewship",
+  "scanned": 12,
+  "items": [
+    {"name": "crewship-home-ops-cmx3bmhqy0031f0226196", "created_at": "2026-12-03T08:00:00Z", "instance_id": "installation-a", "crew_id": "cmx3bmhqy0031f0226196", "kind": "crew-home", "labelled": true, "in_use": false, "reason": "no_crew", "action": "would_remove"}
+  ],
+  "skipped_live_crew": 10,
+  "skipped_other_installation": 0
+}
+```
+
+`action` is `would_remove`, `removed`, `kept_in_use`, `kept_unverified` (missing ownership or creation evidence), `kept_busy` (a crew change or restore held the gate, or the crew came back) or `failed`. `reason` is `no_crew` or `crew_deleted`.
+
+| Status | Meaning |
+|---|---|
+| `200` | Preview or removal results. |
+| `400` | Invalid selection, invalid targets or unknown fields. |
+| `401` | Authentication is required. |
+| `403` | The caller lacks instance administrator access. |
+| `500` | The server could not inventory crew volumes. |
+| `503` | The runtime keeps no crew volumes that this endpoint can prune. |
 
 ## `GET /api/v1/admin/instance/retention`
 

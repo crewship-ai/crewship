@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestSchemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResourcesAuditsRoutes(t *testing.T) {
 	catalog := schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources()
@@ -66,5 +69,29 @@ func TestSchemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResourcesRetur
 	one["GET /api/v1/admin/stats"] = DomainSchema{}
 	if schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources()["GET /api/v1/admin/stats"].Response == nil {
 		t.Fatal("catalog returned shared mutable state")
+	}
+}
+
+func TestGeneratedCrewVolumePruneContract(t *testing.T) {
+	const path = "/api/v1/admin/instance/crew-volumes/prune"
+	doc := loadSpec(t)
+	post := doc["paths"].(map[string]any)[path].(map[string]any)["post"].(map[string]any)
+	request := post["requestBody"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+	fields := request["properties"].(map[string]any)
+	targets := fields["targets"].(map[string]any)
+	target := targets["items"].(map[string]any)
+	targetRequired := target["required"].([]any)
+	targetFields := target["properties"].(map[string]any)
+	if targets["type"] != "array" || target["type"] != "object" || len(targetRequired) != 2 ||
+		!slices.Contains(targetRequired, "name") || !slices.Contains(targetRequired, "created_at") ||
+		targetFields["name"].(map[string]any)["type"] != "string" ||
+		targetFields["created_at"].(map[string]any)["type"] != "string" {
+		t.Fatalf("prune targets contract = %#v", targets)
+	}
+	response := responseSchemaFromOperation(t, post)
+	items := response["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
+	if createdAt := items["properties"].(map[string]any)["created_at"].(map[string]any); createdAt["type"] != "string" ||
+		slices.Contains(items["required"].([]any), "created_at") {
+		t.Fatalf("prune response item must expose optional creation time: %#v", items)
 	}
 }

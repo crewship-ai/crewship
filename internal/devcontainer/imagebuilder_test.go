@@ -198,3 +198,91 @@ func TestProvision_BuildKitBuildErrorSurfaces(t *testing.T) {
 		t.Fatal("expected build error to surface, got nil")
 	}
 }
+
+func TestDockerBuildArgs_ZstdExportKeepsTheTag(t *testing.T) {
+	t.Parallel()
+	got := strings.Join(dockerBuildArgs("/ctx", "crewship-feat:abc", false, true), " ")
+	want := "build --output type=image,name=crewship-feat:abc,compression=zstd --file /ctx/Dockerfile /ctx"
+	if got != want {
+		t.Fatalf("zstd args = %q, want %q", got, want)
+	}
+	got = strings.Join(dockerBuildArgs("/ctx", "crewship-feat:abc", true, false), " ")
+	want = "build --tag crewship-feat:abc --file /ctx/Dockerfile --no-cache /ctx"
+	if got != want {
+		t.Fatalf("plain args = %q, want %q", got, want)
+	}
+}
+
+func TestContainerdImageStore(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]bool{
+		`[["driver-type","io.containerd.snapshotter.v1"]]` + "\n":                                                                                     true,
+		`[["Backing Filesystem","extfs"],["Supports d_type","true"],["Using metacopy","false"],["Native Overlay Diff","true"],["userxattr","false"]]`: false,
+		`null`:              false,
+		``:                  false,
+		`garbage`:           false,
+		`[["driver-type"]]`: false,
+	} {
+		if got := containerdImageStore(in); got != want {
+			t.Errorf("containerdImageStore(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// A daemon on the containerd image store gets the zstd export; the probe runs
+// once per builder.
+func TestDockerBuilder_ZstdExportOnTheContainerdStore(t *testing.T) {
+	dir := t.TempDir()
+	argv := filepath.Join(dir, "argv")
+	infos := filepath.Join(dir, "infos")
+	bin := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = info ]; then echo x >> " + infos + "; echo '[[\"driver-type\",\"io.containerd.snapshotter.v1\"]]'; exit 0; fi\n" +
+		"echo \"$@\" > " + argv + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := &DockerBuildKitBuilder{bin: bin, logger: testLogger()}
+	for i := 0; i < 2; i++ {
+		if err := b.Build(context.Background(), dir, "crewship-feat:z", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(argv)
+	if err != nil || !strings.Contains(string(raw), "--output type=image,name=crewship-feat:z,compression=zstd") {
+		t.Fatalf("build argv = %q (%v)", raw, err)
+	}
+	if n, _ := os.ReadFile(infos); strings.Count(string(n), "x") != 1 {
+		t.Fatalf("image store probed %d times, want once", strings.Count(string(n), "x"))
+	}
+}
+
+type uncachedFeatureBuilder struct {
+	fakeBuilder
+	uncached []string
+}
+
+func (f *uncachedFeatureBuilder) BuildWithoutCache(_ context.Context, _, tag string, _ func(string)) error {
+	f.uncached = append(f.uncached, tag)
+	return nil
+}
+
+func TestExplicitFeatureRebuildWithoutCatalogCLIBypassesLayerCache(t *testing.T) {
+	featureDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(featureDir, "install.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	features := []*ResolvedFeature{
+		{Ref: "example.com/features/custom-tools:1", Dir: featureDir, Metadata: FeatureMetadata{ID: "custom-tools"}},
+	}
+	p := NewProvisioner(&mockCommitClient{}, nil, nil, testLogger())
+	b := &uncachedFeatureBuilder{fakeBuilder: fakeBuilder{available: true}}
+	p.SetImageBuilder(b)
+	tag, err := p.buildFeatureImage(context.Background(), offlineBaseImage, features, nil, nil, func(string) {}, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.builds) != 0 || len(b.uncached) != 1 || b.uncached[0] != tag {
+		t.Fatalf("cached builds %v, uncached builds %v, tag %q", b.builds, b.uncached, tag)
+	}
+}

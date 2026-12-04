@@ -137,3 +137,31 @@ func TestProposeMemoryValidatesArgumentsForTheModel(t *testing.T) {
 		})
 	}
 }
+
+// The suggestion card marks a credential hidden with invisible characters or
+// spelled in full-width forms as a secret, as the memory write paths read it.
+func TestProposeMemoryMarksHiddenCredentialsAsSecrets(t *testing.T) {
+	hidden := []string{
+		"my pass\u200bword is hunter2",
+		"my pass\u00adword is hunter2",
+		"Password\uff1a hunter2",
+		"The key is AKIA\u00adIOSFODNN7EXAMPLE",
+	}
+	args := proposeMemoryArgs{}
+	for _, text := range hidden {
+		args.Items = append(args.Items, proposeMemoryItem{Text: text, Destination: "you"})
+	}
+	args.Items = append(args.Items, proposeMemoryItem{Text: "Calls the project \uff21\uff22\uff23", Destination: "agent"})
+	items, err := normalizeProposeMemory(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range items[:len(hidden)] {
+		if !item.Secret {
+			t.Errorf("%q (item %d) is not marked as a secret", item.Text, i+1)
+		}
+	}
+	if last := items[len(items)-1]; last.Secret {
+		t.Errorf("ordinary full-width text was marked as a secret: %+v", last)
+	}
+}
