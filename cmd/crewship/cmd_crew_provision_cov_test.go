@@ -451,6 +451,8 @@ func TestCrewRebuildRunE_RetriesOnlyTimedOutStatusRead(t *testing.T) {
 	crewPath := "/api/v1/crews/" + covCrewIDCli5
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == crewPath:
+			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && r.URL.Path == crewPath+"/rebuild":
 			triggers.Add(1)
 			w.WriteHeader(http.StatusAccepted)
