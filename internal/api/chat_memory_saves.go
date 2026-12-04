@@ -342,6 +342,7 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 	for i, item := range items {
 		if err := r.Context().Err(); err != nil {
 			h.logChatMemoryRollback(r, c, saveID, saved)
+			replyError(w, http.StatusRequestTimeout, "chat memory save was interrupted")
 			return
 		}
 		got, failure := h.saveChatMemoryItem(writeReq, c, saveID, i, item)

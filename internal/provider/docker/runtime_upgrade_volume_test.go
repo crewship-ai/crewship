@@ -3,13 +3,15 @@ package docker
 import (
 	"encoding/json"
 	"errors"
-	"github.com/crewship-ai/crewship/internal/provider"
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/mount"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 func TestRuntimeUpgradePreservesUnexpectedVolumes(t *testing.T) {
