@@ -64,6 +64,10 @@ type DockerfileBuild struct {
 	// uses it to fetch the current agent CLI without reinstalling everything.
 	// Must be a plain token (letters, digits, '-', '_'). Optional.
 	AgentCLIRebuild string
+
+	// IsolateFeatureCaches avoids writable cache mounts shared across builds.
+	// Podman still caches the resulting image layers.
+	IsolateFeatureCaches bool
 }
 
 // agentCLIRebuildArg is the build argument whose value AgentCLIRebuild sets.
@@ -188,9 +192,12 @@ func GenerateDockerfile(b DockerfileBuild) (string, error) {
 		// One RUN layer per feature. apt caches are mounted (harmless for
 		// features that don't use apt); `bash -e` stops on first error so a
 		// failed install surfaces as a build failure instead of a broken image.
-		sb.WriteString("RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n")
-		sb.WriteString("    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n")
-		sb.WriteString("    cd " + destDir + " && \\\n")
+		sb.WriteString("RUN ")
+		if !b.IsolateFeatureCaches {
+			sb.WriteString("--mount=type=cache,target=/var/cache/apt,sharing=locked \\\n")
+			sb.WriteString("    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n    ")
+		}
+		sb.WriteString("cd " + destDir + " && \\\n")
 		sb.WriteString("    " + assigns + " bash -e ./install.sh && \\\n")
 		sb.WriteString("    rm -rf " + destDir + "\n")
 	}

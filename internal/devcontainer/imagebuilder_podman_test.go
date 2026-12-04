@@ -1,0 +1,139 @@
+package devcontainer
+
+import (
+	"archive/tar"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
+	"github.com/moby/moby/client"
+)
+
+type podmanBuildProbe struct {
+	CommitClient
+	host       string
+	reply      string
+	id         string
+	labels     map[string]string
+	buildOpts  client.ImageBuildOptions
+	dockerfile string
+}
+
+func (p *podmanBuildProbe) DaemonHost() string { return p.host }
+
+func (p *podmanBuildProbe) ImageBuild(_ context.Context, context io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+	p.buildOpts = opts
+	archive := tar.NewReader(context)
+	for {
+		header, err := archive.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return client.ImageBuildResult{}, err
+		}
+		if header.Name == "Dockerfile" {
+			raw, err := io.ReadAll(archive)
+			if err != nil {
+				return client.ImageBuildResult{}, err
+			}
+			p.dockerfile = string(raw)
+		}
+	}
+	return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(p.reply))}, nil
+}
+
+func (p *podmanBuildProbe) ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+	var result client.ImageInspectResult
+	result.ID = p.id
+	result.Config = &dockerspec.DockerOCIImageConfig{}
+	result.Config.Labels = p.labels
+	return result, nil
+}
+
+func TestPodmanFeatureBuildUsesReturnedImmutableID(t *testing.T) {
+	const dockerfile = "FROM scratch\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	owner, key := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	id := "sha256:" + strings.Repeat("c", 64)
+	api := &podmanBuildProbe{
+		host:   "unix:///run/user/1001/podman/podman.sock",
+		id:     id,
+		labels: imageBuildLabels(owner, ImageKindFeature, key),
+		reply:  "{\"stream\":\"RUN feature\\n\"}\n{\"aux\":{\"ID\":\"" + id + "\"}}\n",
+	}
+	builder := newPodmanFeatureBuilder(api)
+	if builder == nil {
+		t.Fatal("builder unavailable for configured local UNIX endpoint")
+	}
+	tag := featureImageTag(owner, key)
+	var log []string
+	gotID, err := builder.build(t.Context(), dir, tag, func(line string) { log = append(log, line) }, true)
+	if err != nil || gotID != id {
+		t.Fatalf("build = %q, %v", gotID, err)
+	}
+	if len(log) != 1 || log[0] != "RUN feature" || api.dockerfile != dockerfile {
+		t.Fatalf("unexpected stream or context: %q, %q", log, api.dockerfile)
+	}
+	if opts := api.buildOpts; !opts.NoCache || !opts.Remove || !opts.ForceRemove || len(opts.Tags) != 1 || opts.Tags[0] != tag {
+		t.Fatalf("unexpected forced build request: %+v", opts)
+	}
+	api.id = "sha256:" + strings.Repeat("d", 64)
+	if err := builder.Build(t.Context(), dir, tag, nil); err == nil {
+		t.Fatal("accepted a tag referring to a different build artifact")
+	}
+	api.host = "tcp://127.0.0.1:8000"
+	if newPodmanFeatureBuilder(api) != nil {
+		t.Fatal("enabled experimental feature builder on a TCP daemon")
+	}
+}
+
+func TestPodmanBuildStreamNeedsSuccessAuxiliaryImageID(t *testing.T) {
+	for _, line := range []string{
+		`{"stream":"Successfully built cccccccccccc"}`,
+		`{"errorDetail":{"message":"feature failed"}}`,
+		`{"aux":{"ID":"short-id"}}`,
+	} {
+		if _, err := readPodmanBuildID(strings.NewReader(line), nil); err == nil {
+			t.Errorf("accepted stream %s without a successful immutable image result", line)
+		}
+	}
+}
+
+func TestPodmanBuildContextLimit(t *testing.T) {
+	var data strings.Builder
+	bounded := &boundedBuildContext{w: &data, left: 3}
+	if n, err := bounded.Write([]byte("abc")); err != nil || n != 3 {
+		t.Fatalf("first write: %d, %v", n, err)
+	}
+	if n, err := bounded.Write([]byte("def")); err == nil || n != 0 || data.String() != "abc" {
+		t.Fatalf("overflow write: %d, %v, %q", n, err, data.String())
+	}
+}
+
+func TestPodmanFeatureDockerfileKeepsOldPrefixIsolated(t *testing.T) {
+	old := &ResolvedFeature{Metadata: FeatureMetadata{ID: "old"}}
+	more := &ResolvedFeature{Metadata: FeatureMetadata{ID: "next"}}
+	single, err := GenerateDockerfile(DockerfileBuild{
+		BaseImage: "example.com/base:1", Features: []*ResolvedFeature{old}, IsolateFeatureCaches: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := GenerateDockerfile(DockerfileBuild{
+		BaseImage: "example.com/base:1", Features: []*ResolvedFeature{old, more}, IsolateFeatureCaches: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(added, single) || strings.Contains(added, "--mount=type=cache") {
+		t.Fatalf("unsafe or changed prefix after adding feature: %s", added)
+	}
+}

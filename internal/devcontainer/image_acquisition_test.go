@@ -28,7 +28,7 @@ func TestFeatureIntermediateAcquisitionBeforeCacheLookup(t *testing.T) {
 	p.SetInstanceID(installationA)
 	stop := errors.New("stop before image lookup")
 	acquired := ""
-	_, err := p.buildFeatureImage(t.Context(), "synthetic/base:1", nil, nil, nil, func(string) {}, nil, false, func(_ context.Context, refs ...string) error { acquired = refs[0]; return stop })
+	_, err := p.buildFeatureImage(t.Context(), p.builder, "synthetic/base:1", nil, nil, nil, func(string) {}, nil, false, func(_ context.Context, refs ...string) error { acquired = refs[0]; return stop })
 	if !errors.Is(err, stop) || !strings.HasPrefix(acquired, FeatureImageTagPrefix+installationA+"-") {
 		t.Fatalf("feature cache not protected: ref=%s err=%v", acquired, err)
 	}

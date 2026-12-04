@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -245,10 +246,11 @@ func WithPlan(cb PlanCallback) ProvisionOption {
 
 // commands, and commit the result as a cached image.
 type Provisioner struct {
-	docker     CommitClient
-	installer  *Installer
-	downloader *FeatureDownloader
-	builder    ImageBuilder
+	docker               CommitClient
+	installer            *Installer
+	downloader           *FeatureDownloader
+	builder              ImageBuilder
+	podmanFeatureBuilder *podmanFeatureBuilder
 	// imageWaitTimeout / imageWaitInterval bound waitForImage. Zero = defaults.
 	imageWaitTimeout  time.Duration
 	imageWaitInterval time.Duration
@@ -373,7 +375,7 @@ func NewProvisioner(docker CommitClient, installer *Installer, downloader *Featu
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Provisioner{
+	p := &Provisioner{
 		docker:     docker,
 		installer:  installer,
 		downloader: downloader,
@@ -384,6 +386,10 @@ func NewProvisioner(docker CommitClient, installer *Installer, downloader *Featu
 		logger:         logger,
 		digestResolver: dockerutil.NewDigestResolver(0, 0), // package defaults
 	}
+	if os.Getenv(podmanFeatureBuilderEnv) == "1" {
+		p.podmanFeatureBuilder = newPodmanFeatureBuilder(docker)
+	}
+	return p
 }
 
 // cacheHitRequirements recomputes runtime requirements for a reused image.
@@ -646,12 +652,16 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// then runs mise, postCreate hooks and env baking before the final commit —
 	// so this is a surgical swap of just the feature-install step.
 	effectiveBase := baseImage
-	useBuildKit := p.builder != nil && p.builder.Available() && len(resolvedFeatures) > 0
-	if useBuildKit {
+	builder := p.builder
+	if len(resolvedFeatures) > 0 && ImageNamespace(p.instanceID) != "" && p.podmanFeatureBuilder.matchesRuntime(ctx) {
+		builder = p.podmanFeatureBuilder
+	}
+	useImageBuilder := builder != nil && builder.Available() && len(resolvedFeatures) > 0
+	if useImageBuilder {
 		// buildFeatureImage emits image_build_start, per-feature feature_install,
 		// image_build_done, and on any failure provision.failed (with the build
 		// log tail) — so we just propagate its error here.
-		featImage, berr := p.buildFeatureImage(ctx, baseImage, resolvedFeatures, optionsByRef, cfg.ContainerEnv, emit, o.onProvision, o.forceRebuild, o.acquireImage)
+		featImage, berr := p.buildFeatureImage(ctx, builder, baseImage, resolvedFeatures, optionsByRef, cfg.ContainerEnv, emit, o.onProvision, o.forceRebuild, o.acquireImage)
 		if berr != nil {
 			return nil, berr
 		}
@@ -706,7 +716,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// 4. Install features in the container only when BuildKit didn't already
 	// bake them into effectiveBase. installResolvedFeatures emits per-feature
 	// feature_install started/completed/failed events through the sink.
-	if !useBuildKit {
+	if !useImageBuilder {
 		if err := p.installResolvedFeatures(ctx, containerID, resolvedFeatures, optionsByRef, func(featureID string) {
 			emit(featureStepLabel(featureID))
 		}, o.onProvision); err != nil {

@@ -503,6 +503,10 @@ func tarTree(src, dst string) (err error) {
 		}
 	}()
 
+	return writeBuildContextTar(out, src)
+}
+
+func writeBuildContextTar(out io.Writer, src string) error {
 	tw := tar.NewWriter(out)
 	walkErr := filepath.Walk(src, func(path string, info os.FileInfo, werr error) error {
 		if werr != nil {
