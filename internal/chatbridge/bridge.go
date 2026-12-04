@@ -1643,7 +1643,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			if upgrading || errors.Is(err, provider.ErrRuntimeImageUpdatePending) {
 				upgradeEvent(devcontainer.ProvisionEvent{Phase: devcontainer.ProvisionPhase, Step: devcontainer.ProvStepRuntimeUpgrade, Status: devcontainer.ProvStatusFailed})
 				code = "runtime_update_pending"
-				msg = "The environment update could not finish safely. Contact support with reference " + triggerMessageID + "."
+				if errors.Is(err, dockerutil.ErrPodmanBindViewUnavailable) {
+					msg += " Reference " + triggerMessageID + "."
+				} else {
+					msg = "The environment update could not finish safely. Contact support with reference " + triggerMessageID + "."
+				}
 				if errors.Is(err, provider.ErrRuntimeStorageUnverified) {
 					code = "runtime_storage_unverified"
 					msg = "The agent could not be started. The environment update stopped to preserve your crew's files. Ask your workspace administrator to verify the data mounts. Reference " + triggerMessageID + "."
