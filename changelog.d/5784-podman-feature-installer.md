@@ -1,0 +1,1 @@
+- **Provisioning on Podman no longer invokes a Docker CLI shim to build feature images.** Crewship uses the configured Podman daemon to install features in the build container and commit the image. Docker engines continue to use BuildKit when available.
