@@ -2157,38 +2157,20 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if err := updateRun(ctx, runID, "FAILED", nil, &errMsg, terminalRunMeta(startedAt, acc, failureMeta)); err != nil {
 			b.logger.Warn("failed to update run status", "run_id", runID, "error", err)
 		}
-		// In-band failure: the CLI exited 0 and then reported that the turn
-		// failed. Unlike a crashed exec, such a run usually DID produce output —
-		// a refusal, or a partial answer before the error — and the failure
-		// reason is itself the most useful thing on the screen. Persist the turn
-		// as well as streaming the error, the same way the #545 zero-output
-		// branch below does: live viewers get the error event, and a later
-		// reload still shows what the agent said and why the run failed.
-		// Without this, the (correct) FAILED status would cost the user text
-		// they could previously see.
-		if errors.Is(runErr, orchestrator.ErrAgentInBandFailure) || errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
-			saved := b.persistInBandFailureTurn(ctx, chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), errMsg, alreadySaved)
+		code, msg, meta := classifyAdapterExecError(runErr)
+		if meta != nil {
+			meta["code"] = code
+			b.logger.Warn("agent exec failed", "chat_id", chatID, "code", code, "error", runErr)
+		}
+		// Save one partial reply with the same explanation used in the live
+		// error, including when both the exit and output record failed.
+		if meta != nil || errors.Is(runErr, orchestrator.ErrAgentInBandFailure) || errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
+			saved := b.persistInBandFailureTurn(ctx, chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), msg, alreadySaved)
 			if auditEnabled && saved && logErr == nil && errors.Is(runErr, orchestrator.ErrAgentInBandFailure) {
 				if err := b.convStore.PublishRunAudit(ctx, chatID, runID); err != nil {
 					b.logger.Warn("failed to publish chat audit", "run_id", runID, "error", err)
 				}
 			}
-		}
-		// Classify adapter-exec failures (the CLI process itself exiting
-		// non-zero inside the container) the same way container-start
-		// failures already are above: a stable code, an actionable message,
-		// and — new here — the container's own captured output attached as
-		// metadata instead of only reaching the journal. Any runErr that
-		// isn't an *orchestrator.AdapterExecError (in-band failure, MCP
-		// injection, oversized prompt, …) falls through to its own
-		// unmodified .Error() text with no metadata, unchanged from before.
-		code, msg, meta := classifyAdapterExecError(runErr)
-		if msg == "" {
-			msg = runErr.Error()
-		}
-		if meta != nil {
-			meta["code"] = code
-			b.logger.Warn("agent exec failed", "chat_id", chatID, "code", code, "error", runErr)
 		}
 		streamFn(ws.ChatEvent{Type: "error", Content: msg, Metadata: meta})
 		return fmt.Errorf("run agent: %w", runErr)
@@ -2589,6 +2571,17 @@ func classifyAdapterExecError(err error) (code, message string, meta map[string]
 
 	lowerOut := strings.ToLower(execErr.Output)
 	const hint = " Details are in the run journal / server logs."
+	if execErr.ContainerGone {
+		// The orchestrator saw the crew container stopped or gone once the
+		// process had exited: the workspace went away under the run (killed,
+		// stopped, or out of memory as a whole). That, not the exit code, is
+		// what the person needs, along with the fact that the next message
+		// starts it again.
+		meta["container_gone"] = true
+		return "container_stopped",
+			"The agent's workspace stopped while it was working, so this reply could not finish. " +
+				"Send a message to start the workspace again.", meta
+	}
 	switch {
 	case execErr.ExitCode == 127 &&
 		(strings.Contains(lowerOut, "no such file or directory") || strings.Contains(lowerOut, "command not found")):
@@ -2609,15 +2602,15 @@ func classifyAdapterExecError(err error) (code, message string, meta map[string]
 		// and told us something on its way out, so pass that on instead of
 		// reducing a known cause to a generic sentence.
 		return "adapter_crashed", fmt.Sprintf(
-			"The %s agent process exited with code %d. Container output: %s",
-			execErr.Adapter, execErr.ExitCode, truncateForChatMeta(execErr.Output)) + hint, meta
+			"The agent process exited with code %d. Container output: %s",
+			execErr.ExitCode, truncateForChatMeta(execErr.Output)) + hint, meta
 	default:
 		// Non-zero exit, nothing captured — genuinely unknown cause. Say so
 		// rather than guess at "missing binary" or paraphrase the CLI's own
 		// (absent) words.
 		return "internal", fmt.Sprintf(
-			"The %s agent process exited with code %d and produced no output that explains why.",
-			execErr.Adapter, execErr.ExitCode) + hint, meta
+			"The agent process exited with code %d and produced no output that explains why.",
+			execErr.ExitCode) + hint, meta
 	}
 }
 

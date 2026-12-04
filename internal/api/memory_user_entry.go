@@ -26,10 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -79,19 +76,12 @@ func memoryEntryStatesCredential(entry string) bool {
 	return memory.StatesCredential(entry)
 }
 
-// memoryEntryGuardForm is an entry as the secret guards read it: without
-// format characters (zero-width characters, soft hyphens, bidi controls),
-// which a reader does not see, and with compatibility forms folded
-// (full-width letters, digits and colons become their ASCII forms). The
-// stored entry is unchanged; only the check reads this form.
+// memoryEntryGuardForm is an entry as the secret guards read it
+// (memory.GuardForm): without invisible format characters and with
+// compatibility forms folded. The stored entry is unchanged; only the check
+// reads this form.
 func memoryEntryGuardForm(entry string) string {
-	visible := strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Cf, r) {
-			return -1
-		}
-		return r
-	}, entry)
-	return norm.NFKC.String(visible)
+	return memory.GuardForm(entry)
 }
 
 // normaliseMemoryEntry returns the entry as one trimmed line, or a reason.

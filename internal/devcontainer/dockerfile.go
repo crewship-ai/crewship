@@ -56,6 +56,43 @@ type DockerfileBuild struct {
 	// Labels are image provenance labels (see imageOwnerLabels), emitted as
 	// the last directives so they never invalidate a cached layer. Optional.
 	Labels map[string]string
+	// AgentCLIRebuild, when set, is written as the value of an ARG placed
+	// right before the first feature that installs an agent CLI (see
+	// agentCLIFeatureIDs). A new value is a cache miss for that feature's
+	// layer and every layer after it, while the base image, the apt
+	// remediation and the features before it stay cached. An explicit rebuild
+	// uses it to fetch the current agent CLI without reinstalling everything.
+	// Must be a plain token (letters, digits, '-', '_'). Optional.
+	AgentCLIRebuild string
+}
+
+// agentCLIRebuildArg is the build argument whose value AgentCLIRebuild sets.
+const agentCLIRebuildArg = "CREWSHIP_AGENT_CLI_REBUILD"
+
+var agentCLIRebuildTokenRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// agentCLIFeatureIDs are the feature ids known to install an agent CLI, taken
+// from the adapter catalogue (AdapterCLI.FeatureIDs).
+func agentCLIFeatureIDs() map[string]bool {
+	ids := map[string]bool{}
+	for _, a := range adapterCLIs {
+		for _, id := range a.FeatureIDs {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+// hasAgentCLIFeature reports whether one of features installs an agent CLI,
+// that is whether an AgentCLIRebuild value would bust any layer.
+func hasAgentCLIFeature(features []*ResolvedFeature) bool {
+	ids := agentCLIFeatureIDs()
+	for _, f := range features {
+		if f != nil && ids[f.Metadata.ID] {
+			return true
+		}
+	}
+	return false
 }
 
 // containerEnvKeyRe validates an environment variable name. Unlike feature
@@ -104,6 +141,11 @@ func GenerateDockerfile(b DockerfileBuild) (string, error) {
 	// leaving the broken repo in place to fail later with a vaguer error.
 	sb.WriteString("RUN if [ -e /etc/apt/sources.list.d/yarn.list ]; then rm -f /etc/apt/sources.list.d/yarn.list; fi\n")
 
+	if b.AgentCLIRebuild != "" && !agentCLIRebuildTokenRe.MatchString(b.AgentCLIRebuild) {
+		return "", fmt.Errorf("devcontainer: invalid agent CLI rebuild token %q", b.AgentCLIRebuild)
+	}
+	rebuildPending := b.AgentCLIRebuild != ""
+	cliFeatures := agentCLIFeatureIDs()
 	for _, f := range b.Features {
 		if f == nil {
 			continue
@@ -111,6 +153,12 @@ func GenerateDockerfile(b DockerfileBuild) (string, error) {
 		id := f.Metadata.ID
 		if !featureIDRe.MatchString(id) {
 			return "", fmt.Errorf("devcontainer: invalid feature id %q", id)
+		}
+		if rebuildPending && cliFeatures[id] {
+			// An ARG is part of the cache key of every later RUN, so this
+			// layer and the ones after it rebuild; the earlier ones do not.
+			sb.WriteString("\nARG " + agentCLIRebuildArg + "=" + b.AgentCLIRebuild + "\n")
+			rebuildPending = false
 		}
 		ctxDir := featureContextDir + "/" + id
 		destDir := featureInstallBase + "/" + id

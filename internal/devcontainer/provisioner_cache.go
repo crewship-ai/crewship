@@ -138,7 +138,7 @@ func requiredBinariesHashSalt(bins []string) string {
 	if len(bins) == 0 {
 		return ""
 	}
-	return "|adapter-binaries:" + strings.Join(SortedBinaries(bins), ",")
+	return "|adapter-binaries:" + strings.Join(SortedBinaries(bins), ",") + agentCLIRelocationSalt
 }
 
 func dockerfileGenFingerprint(baseImage string, cfg *Config) string {

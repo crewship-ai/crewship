@@ -265,3 +265,52 @@ func TestGenerateDockerfile_Deterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateDockerfile_AgentCLIRebuildBustsOnlyTheAgentCLILayer(t *testing.T) {
+	t.Parallel()
+	features := []*ResolvedFeature{
+		{Ref: "ghcr.io/devcontainers/features/common-utils:2", Metadata: FeatureMetadata{ID: "common-utils"}},
+		{Ref: "ghcr.io/devcontainers-extra/features/claude-code:2", Metadata: FeatureMetadata{ID: "claude-code"}},
+		{Ref: "ghcr.io/devcontainers/features/node:1", Metadata: FeatureMetadata{ID: "node"}},
+	}
+	plain, err := GenerateDockerfile(DockerfileBuild{BaseImage: "debian:12", Features: features})
+	if err != nil {
+		t.Fatal(err)
+	}
+	busted, err := GenerateDockerfile(DockerfileBuild{BaseImage: "debian:12", Features: features, AgentCLIRebuild: "abc123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const arg = "\nARG CREWSHIP_AGENT_CLI_REBUILD=abc123\n"
+	if strings.Count(busted, "ARG CREWSHIP_AGENT_CLI_REBUILD") != 1 || !strings.Contains(busted, arg+"\n# feature: claude-code") {
+		t.Fatalf("the ARG must precede the claude-code layer exactly once:\n%s", busted)
+	}
+	// Everything before the ARG is byte-identical, so BuildKit reuses it.
+	if prefix := busted[:strings.Index(busted, arg)]; !strings.HasPrefix(plain, prefix) {
+		t.Fatalf("layers before the agent CLI feature changed:\n%s", busted)
+	}
+	if strings.Replace(busted, arg, "", 1) != plain {
+		t.Fatalf("the rebuild token may only add the ARG line:\nplain:\n%s\nbusted:\n%s", plain, busted)
+	}
+}
+
+func TestGenerateDockerfile_AgentCLIRebuildWithoutAnAgentCLIFeatureAddsNothing(t *testing.T) {
+	t.Parallel()
+	features := []*ResolvedFeature{{Ref: "ghcr.io/devcontainers/features/common-utils:2", Metadata: FeatureMetadata{ID: "common-utils"}}}
+	plain, err := GenerateDockerfile(DockerfileBuild{BaseImage: "debian:12", Features: features})
+	if err != nil {
+		t.Fatal(err)
+	}
+	busted, err := GenerateDockerfile(DockerfileBuild{BaseImage: "debian:12", Features: features, AgentCLIRebuild: "abc123"})
+	if err != nil || busted != plain {
+		t.Fatalf("no agent CLI feature, no change: err=%v\n%s", err, busted)
+	}
+}
+
+func TestGenerateDockerfile_AgentCLIRebuildRejectsAnUnsafeToken(t *testing.T) {
+	t.Parallel()
+	features := []*ResolvedFeature{{Ref: "ghcr.io/devcontainers-extra/features/claude-code:2", Metadata: FeatureMetadata{ID: "claude-code"}}}
+	if _, err := GenerateDockerfile(DockerfileBuild{BaseImage: "debian:12", Features: features, AgentCLIRebuild: "x\nRUN id"}); err == nil {
+		t.Fatal("a token with a newline must be refused")
+	}
+}

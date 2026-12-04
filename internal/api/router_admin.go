@@ -184,6 +184,11 @@ func (r *Router) registerAdminRoutes() {
 	// openapi: responses 200,400,401,403,500
 	r.authedInstance("PUT", "/api/v1/admin/instance/page-limit", pl.Put)
 
+	// Crew home and tools volumes whose crew is gone: the explicit prune for
+	// volumes the cleanup controller cannot attribute on its own.
+	// openapi: responses 200,400,401,403,500,503
+	r.authedInstance("POST", "/api/v1/admin/instance/crew-volumes/prune", r.pruneCrewVolumes)
+
 	// Admin › Data retention: how long every workspace keeps each kind of
 	// data, set for one, several or every existing workspace (dry_run
 	// previews what the next sweep would delete), the fixed instance limits,

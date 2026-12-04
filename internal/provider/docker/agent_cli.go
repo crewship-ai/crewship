@@ -21,6 +21,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/buildinfo"
+	"github.com/crewship-ai/crewship/internal/phasetime"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/runtimestage"
 )
@@ -144,10 +145,12 @@ type mountedFileVerifier func(context.Context, *client.Client, container.Inspect
 
 func (p *Provider) qualifyInspectedAgentCLI(ctx context.Context, cli *client.Client, id string, verifyMount mountedFileVerifier) error {
 	denied := errors.New("native agent CLI requires its current read-only mount in a qualified crew runtime")
+	spans := phasetime.From(ctx)
 	got, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return fmt.Errorf("inspect native agent CLI runtime: %w", err)
 	}
+	spans.Mark("qualify_inspect")
 	c := got.Container
 	if c.ID != id || c.Config == nil || c.HostConfig == nil || !c.HostConfig.ReadonlyRootfs || c.State == nil || !c.State.Running || c.State.Paused || c.State.Restarting || provider.IsPrivilegedExecUser(c.Config.User) {
 		return denied
@@ -191,11 +194,13 @@ func (p *Provider) qualifyInspectedAgentCLI(ctx context.Context, cli *client.Cli
 	if err := p.hostMountTreeHidden(ctx, writable, filepath.Dir(p.cfg.agentCLIArtifact.Path), true); err != nil {
 		return fmt.Errorf("native agent CLI staging is not private from writable crew mounts: %w", err)
 	}
+	spans.Mark("qualify_mounts")
 	file, err := runtimestage.OpenVerifiedAgentCLI(p.cfg.agentCLIArtifact)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	spans.Mark("qualify_artifact")
 	if p.relabelCrewBinds() {
 		host, err := file.Stat()
 		if err != nil {
@@ -207,6 +212,7 @@ func (p *Provider) qualifyInspectedAgentCLI(ctx context.Context, cli *client.Cli
 	} else if err := p.verifyAgentCLIArchivePaths(ctx, id); err != nil {
 		return err
 	}
+	spans.Mark("qualify_mount_verify")
 	image, err := p.client.ImageInspect(ctx, c.Image)
 	if err != nil {
 		return fmt.Errorf("inspect native agent CLI target platform: %w", err)
@@ -243,6 +249,7 @@ func (p *Provider) qualifyInspectedAgentCLI(ctx context.Context, cli *client.Cli
 	if err != nil || running || code != 0 {
 		return errors.New("native agent CLI probe did not confirm successful completion")
 	}
+	spans.Mark("qualify_probe")
 	var probe buildinfo.AgentRuntimeProbe
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()

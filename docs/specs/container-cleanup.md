@@ -103,12 +103,54 @@ invalidate the scan with `bind_volume_cleanup_failed` and retry next tick.
 The pass has a 30-second deadline and the configured batch limit, yielding to
 instance backups between candidates. Empty installation identity disables it.
 
-Named home/tools and service volumes, ordinary managed anonymous volumes,
-foreign labels, and unlabelled legacy records are excluded. Previously leaked
+Named home/tools volumes (next section) and service volumes, ordinary managed
+anonymous volumes, foreign labels, and unlabelled legacy records are excluded. Previously leaked
 unlabelled records cannot safely be attributed and require a separate operator
 investigation; this pass does not prune that historical backlog or infer
 ownership from a container prefix or host path. Containers already current at
 upgrade are reused without a forced rebuild solely to add volume labels.
+
+## Crew home and tools volumes
+
+A crew's `/home/agent` and `/opt/crew-tools` volumes
+(`<prefix>-home-<slug>-<crew id>`, `<prefix>-tools-<slug>-<crew id>`) belong to
+the crew. A fresh home volume is about 850 MB once the agent CLI is installed.
+New ones carry `crewship.kind=crew-home` or `crew-tools`, the crew id, the crew
+slug and this installation's `crewship.instance-id`.
+
+After a complete scan, the controller lists them and removes, without force:
+
+- volumes of a soft-deleted crew 24 hours after `deleted_at`, once the same
+  scan observed none of the crew's containers or networks left and recorded no
+  error for it;
+- volumes whose crew id has no `crews` row at all (a restored, reset or
+  reseeded database) after this process observed them unused, without a row,
+  for 24 hours with no gap longer than ten minutes. A restart or a database
+  restore starts the window again.
+
+Only volumes with this installation’s labels and a creation timestamp are
+candidates. A volume of a live
+crew, a volume referenced by any container (running or stopped) and a volume
+labelled for another installation are never removed. Each candidate is logged
+once as `crew volume scheduled for removal` with its due time, and again as
+`removing crew volume` just before the removal. The removal takes the same
+gate as crew create, update and revive and as backup restore, re-reads the
+crew row, inspects the volume again and lets the runtime refuse a volume that
+gained a reference. A crew restored from a backup within the 24 hours keeps
+its home.
+
+Volumes created by older versions carry only `managed-by=crewship`. The
+admin dry run lists orphaned legacy volumes under the configured
+`container_prefix` and labelled orphaned volumes without a creation timestamp
+as `kept_unverified`. A name alone cannot establish
+ownership on a shared daemon.
+
+`crewship crew volumes prune --orphaned`
+(`POST /api/v1/admin/instance/crew-volumes/prune`, instance admins) submits
+the names and creation timestamps of approved volumes from the dry run.
+The server rechecks creation time, installation ownership, live crew state
+and all container references before removing any volume without force. This
+explicit operation bypasses the grace period and records an instance audit entry.
 
 ## Coordination with instance backups
 

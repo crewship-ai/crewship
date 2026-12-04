@@ -339,8 +339,21 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 		"POST /api/v1/admin/instance/people/{userId}/setup-link": {Request: emptyRequest,
 			Response: object(map[string]any{"user_id": str(), "setup_url": str(), "expires_at": str()}, "user_id", "setup_url", "expires_at")},
 		"DELETE /api/v1/admin/instance/people/{userId}/setup-link": {SuccessStatuses: []string{"204"}},
-		"PUT /api/v1/admin/instance/admins/{userId}":               {SuccessStatuses: []string{"204"}, Request: emptyRequest},
-		"DELETE /api/v1/admin/instance/admins/{userId}":            {SuccessStatuses: []string{"204"}},
+		"POST /api/v1/admin/instance/crew-volumes/prune": {
+			Request: object(map[string]any{
+				"orphaned": boolean(), "dry_run": boolean(),
+				"targets": array(object(map[string]any{"name": str(), "created_at": str()}, "name", "created_at")),
+			}, "orphaned"),
+			Response: object(map[string]any{
+				"dry_run": scalar("boolean"), "prefix": scalar("string"), "scanned": scalar("integer"),
+				"items": array(object(map[string]any{
+					"name": scalar("string"), "created_at": str(), "instance_id": scalar("string"), "crew_id": scalar("string"), "kind": scalar("string"),
+					"labelled": scalar("boolean"), "in_use": scalar("boolean"), "reason": scalar("string"), "action": scalar("string"),
+				}, "name", "crew_id", "kind", "labelled", "in_use", "reason", "action")),
+				"skipped_live_crew": scalar("integer"), "skipped_other_installation": scalar("integer"),
+			}, "dry_run", "prefix", "scanned", "items", "skipped_live_crew", "skipped_other_installation")},
+		"PUT /api/v1/admin/instance/admins/{userId}":    {SuccessStatuses: []string{"204"}, Request: emptyRequest},
+		"DELETE /api/v1/admin/instance/admins/{userId}": {SuccessStatuses: []string{"204"}},
 		"PUT /api/v1/admin/instance/workspaces/{workspaceId}/members/{userId}": {SuccessStatuses: []string{"200", "201"},
 			Request: object(map[string]any{"role": str()}, "role"),
 			Response: object(map[string]any{"workspace_id": str(), "user_id": str(), "role": str(), "created": boolean()},

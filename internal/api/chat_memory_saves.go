@@ -257,7 +257,12 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		}
 		// The same guard for every destination, before anything is written:
 		// a credential said in words, or a key format the scrubber knows.
-		if memoryEntryStatesCredential(entry) || h.scrub.ContainsSecret(entry) {
+		// It reads the line and its guard form, so a credential hidden with
+		// invisible or full-width characters is refused too. A line about
+		// you is written to the person's card directly, so this check is
+		// its only secret guard.
+		guard := memoryEntryGuardForm(entry)
+		if memoryEntryStatesCredential(entry) || memoryEntryStatesCredential(guard) || h.scrub.ContainsSecret(entry) || h.scrub.ContainsSecret(guard) {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 				"rejected": true, "kind": "scrubber", "index": i,
 				"detail":  map[string]any{"rule": "credential_phrase"},

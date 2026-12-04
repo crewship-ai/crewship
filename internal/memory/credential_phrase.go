@@ -3,6 +3,9 @@ package memory
 import (
 	"regexp"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // credentialPhrase finds a credential stated in words ("my password is
@@ -31,4 +34,20 @@ func StatesCredential(line string) bool {
 		}
 	}
 	return false
+}
+
+// GuardForm is a line as the memory secret guards read it: without format
+// characters (zero-width characters, soft hyphens, bidi controls), which a
+// reader does not see, and with compatibility forms folded (full-width
+// letters, digits and colons become their ASCII forms). Every guard reads both
+// the line and this form, so a credential hidden with invisible or full-width
+// characters is caught; the stored line itself is unchanged.
+func GuardForm(line string) string {
+	visible := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, line)
+	return norm.NFKC.String(visible)
 }

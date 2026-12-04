@@ -1,0 +1,1 @@
+- **An answer given with a scoped CLI token no longer starts the agent's follow-up turn on its own.** When a person answers the agent's question with a token limited to some scopes, the follow-up message waits in the chat queue for their own "Send now", as chat start and steering already refuse such tokens.

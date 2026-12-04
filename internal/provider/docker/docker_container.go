@@ -24,6 +24,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/memory"
+	"github.com/crewship-ai/crewship/internal/phasetime"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/safepath"
@@ -492,9 +493,19 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		}
 	}
 
+	// One INFO line per ensure with the time of each phase, so a slow first
+	// chat can be read from the server log (crew runtime ensure timings).
+	spans := phasetime.New()
+	ctx = phasetime.With(ctx, spans)
+	path := "created"
+	defer func() {
+		spans.Log(p.logger, "crew runtime ensure timings", "crew_id", team.ID, "path", path, "ok", err == nil)
+	}()
+
 	mu := p.lockForCrew(team.ID)
 	mu.Lock()
 	defer mu.Unlock()
+	spans.Mark("lock")
 
 	// Warm fast path: within warmCrewTTL a recently-confirmed running
 	// container short-circuits the whole reconcile — network ensure, legacy
@@ -506,6 +517,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		requestedImage = team.Image
 	}
 	if cid, ok := p.warmHit(team.ID, requestedImage); ok {
+		path = "warm"
 		// An operator can pause or stop a container during the cache TTL.
 		// Never advertise it ready, undo the pause, or reconcile it destructively.
 		inspected, err := p.client.ContainerInspect(ctx, cid, client.ContainerInspectOptions{})
@@ -528,11 +540,13 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 			// Revalidate the fence too: a restart inside the warm TTL
 			// (daemon, restart policy, operator) drops the fence, and the warm
 			// path would otherwise hand the next step an unfenced container.
+			spans.Mark("inspect")
 			if err := p.ensureEgressFence(ctx, team, cid, ""); err != nil {
 				p.evictWarm(team.ID)
 				p.stopUnfenced(ctx, team, cid, err)
 				return "", err
 			}
+			spans.Mark("fence")
 			if err := p.qualifyAgentCLI(ctx, cid); err != nil {
 				p.evictWarm(team.ID)
 				return "", err
@@ -545,9 +559,11 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	p.logger.Debug("EnsureCrewRuntime", "crew_id", team.ID, "crew_slug", team.Slug)
 	// Ensure the crew's network exists (auto-recreate if deleted at runtime):
 	// its own when listed (#2240), the instance network otherwise.
+	path = "created"
 	if _, err := p.ensureCrewNetwork(ctx, team.ID, team.Slug); err != nil {
 		return "", fmt.Errorf("ensure network: %w", err)
 	}
+	spans.Mark("network")
 
 	containerName := p.CrewContainerName(team.ID, team.Slug)
 
@@ -593,9 +609,12 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	if err := p.migrateLegacyCrewResources(ctx, team.ID, team.Slug, desiredImage); err != nil {
 		return "", err
 	}
+	spans.Mark("legacy_migration")
 
 	cid, done, err := p.reconcileExistingContainer(ctx, team, containerName, desiredImage, callerSpecifiedImage, emitProv)
+	spans.Mark("reconcile")
 	if done || err != nil {
+		path = "reconciled"
 		return cid, err
 	}
 
@@ -637,6 +656,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		return "", err
 	}
 	defer releaseSlot()
+	spans.Mark("admission")
 
 	p.logger.Debug("ensuring image", "image", runtimeImage)
 	imageProv, err := p.ensureImage(ctx, runtimeImage)
@@ -647,6 +667,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		})
 		return "", fmt.Errorf("ensure image: %w", err)
 	}
+	spans.Mark("image")
 	// The supply-chain record (#1825). Emitted BEFORE container_create so the
 	// digest is journaled even if the create then fails — a container that
 	// never started still tells you which image the host was about to run, and
@@ -672,15 +693,18 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	if err != nil {
 		return "", err
 	}
+	spans.Mark("dirs_volumes")
 
 	if err := p.fixBindMountOwnership(ctx, runtimeImage, dirs, crewVolumes); err != nil {
 		return "", err
 	}
+	spans.Mark("ownership_helper")
 
 	containerCfg, hostConfig, err := p.buildCrewContainerConfig(ctx, team, containerName, runtimeImage, runtime, memoryMB, cpus, dirs)
 	if err != nil {
 		return "", err
 	}
+	spans.Mark("config")
 	resp, err := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 		Config:           containerCfg,
 		HostConfig:       hostConfig,
@@ -694,10 +718,12 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		return "", fmt.Errorf("container create: %w", p.explainBindFailure(err))
 	}
 	emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepContainerCreate, Status: devcontainer.ProvStatusCompleted, Detail: resp.ID, Tag: runtimeImage, Digest: runtimeDigest})
+	spans.Mark("create")
 
 	if _, err := p.client.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		return "", fmt.Errorf("container start: %w", err)
 	}
+	spans.Mark("start")
 
 	p.logger.Info("crew container started",
 		"crew_id", team.ID,
@@ -712,6 +738,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		p.stopUnfenced(ctx, team, resp.ID, err)
 		return "", err
 	}
+	spans.Mark("fence")
 
 	// Sanity-check the bind-mounted sidecar on any BYOI crew (user-provided
 	// base image, with or without a cached derivative). Runs the binary with
@@ -726,6 +753,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 			return "", err
 		}
 	}
+	spans.Mark("sidecar_check")
 
 	// Run postStartCommand hooks. The `/crew/init.sh` soft-promotion path
 	// is OPT-IN per crew (team.InitHookEnabled). When disabled (default),
@@ -755,6 +783,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	}
 	hooks = append(hooks, team.PostStartCommands...)
 	p.runPostStartCommands(ctx, resp.ID, hooks)
+	spans.Mark("post_start")
 
 	p.setWarm(team.ID, resp.ID, runtimeImage)
 	p.reportSidecarRecreate(ctx, team.ID, resp.ID)
@@ -1377,6 +1406,8 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 			return err
 		}
 		chownCmd := buildChownInitCmd(dirs.all, dirs.crew, volTargets, p.detected.Runtime == "podman")
+		spans := phasetime.From(ctx)
+		spans.Mark("ownership_prepare")
 		initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 			Config: &container.Config{
 				Image:      runtimeImage,
@@ -1386,6 +1417,7 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 			HostConfig: host,
 		})
 		if initErr == nil {
+			spans.Mark("ownership_create")
 			_, startErr := p.client.ContainerStart(ctx, initResp.ID, client.ContainerStartOptions{})
 			if startErr != nil && p.detected.Runtime == "podman" {
 				return errors.Join(fmt.Errorf("start Podman crew bind preparation: %w", startErr), p.removeOwnershipHelper(ctx, initResp.ID, true))
@@ -1411,6 +1443,7 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 				p.logger.Debug("init container wait timed out", "error", waitCtx.Err())
 			}
 			waitCancel()
+			spans.Mark("ownership_run")
 			if p.detected.Runtime == "podman" {
 				if err := p.removeOwnershipHelper(ctx, initResp.ID, initErr != nil || startErr != nil); err != nil {
 					return errors.Join(initErr, err)
@@ -1470,7 +1503,11 @@ func (p *Provider) ownershipHelperMounts(dirs crewDirs, volumes []string) (*cont
 		volTargets = append(volTargets, target)
 		mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: name, Target: target})
 	}
-	return &container.HostConfig{Mounts: mounts, Binds: binds}, volTargets, nil
+	// No network: the helper only chowns. A network namespace costs a setup
+	// and a teardown per crew container creation, which on rootless Podman
+	// also brings up and tears down the rootless network namespace when no
+	// other container is on the bridge.
+	return &container.HostConfig{NetworkMode: "none", Mounts: mounts, Binds: binds}, volTargets, nil
 }
 
 // buildCrewContainerConfig assembles the container env (merging and

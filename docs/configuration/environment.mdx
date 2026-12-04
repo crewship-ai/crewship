@@ -533,6 +533,13 @@ acquisition/publication/restore and retains artifacts on incomplete evidence.
 | `CREWSHIP_BUILD_MIN_FREE_GB` | `4` | Free space, in whole GiB, that Docker's storage must have before a crew image build starts. `0` turns this check off. Applies only where the server can measure Docker's storage; see [Storage check before a build](/configuration/devcontainers#storage-check-before-a-build). |
 | `CREWSHIP_CACHE_GC_AUTODELETE` | unset (legacy log-only) | Explicitly delete unlabelled historical cache/feature images and known untagged revision artifacts beyond the old five-minute age floor. Labelled images belong to the owned collector instead. |
 
+During an explicit Docker feature rebuild, Crewship generates the internal
+Dockerfile build argument `CREWSHIP_AGENT_CLI_REBUILD` before the first
+catalog feature that installs an agent CLI. Its varying value invalidates
+that layer and the layers after it. With no recognized CLI feature, the
+explicit build uses the builder's no-cache mode. Operators request a rebuild
+through Crewship and do not set this build argument themselves.
+
 Leave the legacy switch unset on shared Docker daemons: another installation's
 legacy selections are invisible. Owned collection checks local ownership, but copied/restored selections can still borrow another installation's artifact. Keep automatic deletion off on shared daemons.
 It does not clean global BuildKit cache or remove volumes, backups or base images.

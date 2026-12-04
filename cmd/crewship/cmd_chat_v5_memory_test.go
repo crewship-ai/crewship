@@ -192,3 +192,30 @@ func TestAwaitChatEventAccepted(t *testing.T) {
 		t.Fatalf("no answer = %v, %v", ok, err)
 	}
 }
+
+// The suggestion's lines are the agent's words and the saves come from the
+// server: neither drives the terminal with escape sequences.
+func TestChatMemoryProposalAndSavesReachTheTerminalWithoutControls(t *testing.T) {
+	stub := covSetupCli5(t)
+	stub.OnGet("/api/v1/agents", clitest.JSONResponse(200, []map[string]any{{"id": cardAgentID, "slug": "atlas"}}))
+	result, _ := json.Marshal(map[string]any{"status": "proposed", "proposal_id": "mp_esc" + terminalEscapes, "end_turn": true, "items": []map[string]any{
+		{"text": "Reports go out" + terminalEscapes + " on Mondays.", "destination": "agent" + terminalEscapes, "secret": false},
+	}})
+	stub.OnGet("/api/v1/chats/"+memChat+"/messages", clitest.JSONResponse(200, map[string]any{"messages": []any{
+		map[string]any{"id": "m2", "role": "assistant", "parts": []any{map[string]any{"type": "tool_result", "content": string(result)}}},
+	}}))
+	stub.OnGet(memSavesPath(), clitest.JSONResponse(200, map[string]any{"saves": []any{
+		map[string]any{"id": "cms_1" + terminalEscapes, "operation_id": "mp_esc", "state": "saved" + terminalEscapes, "saved_at": "2026-12-03T10:05:00Z" + terminalEscapes, "counts": map[string]any{"agent": 1}, "items": []any{}},
+	}}))
+	stub.OnDelete(memSavesPath()+"/cms_1", clitest.JSONResponse(200, map[string]any{"id": "cms_1" + terminalEscapes, "state": "undone", "counts": map[string]any{}, "items": []any{}}))
+	for _, c := range []*cobra.Command{chatMemorySavesCmd, chatMemoryUndoCmd} {
+		setFlag(t, c, "agent", "atlas")
+	}
+
+	out := humanOut(t, func() error { return chatMemoryProposalCmd.RunE(chatMemoryProposalCmd, []string{memChat}) })
+	assertNoTerminalControls(t, out, "mp_esc", "Reports go out", "on Mondays.")
+	out = humanOut(t, func() error { return chatMemorySavesCmd.RunE(chatMemorySavesCmd, []string{memChat}) })
+	assertNoTerminalControls(t, out, "cms_1", "saved", "1 thing")
+	out = humanOut(t, func() error { return chatMemoryUndoCmd.RunE(chatMemoryUndoCmd, []string{memChat, "cms_1"}) })
+	assertNoTerminalControls(t, out, "nothing from save cms_1")
+}

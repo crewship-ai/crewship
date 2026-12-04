@@ -1712,6 +1712,11 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         if (event.type === MODEL_RETRY_EVENT) {
           const retry = parseModelRetry(event)
           if (retry) setModelRetry(retry)
+          // The notice is drawn from state, but during a run its frame still
+          // holds a place in the session sequence. Skipping that slot left every
+          // later frame (the run's error and done included) waiting behind a gap
+          // no resume could fill, so the reply spun "Working on it…" forever.
+          if (envSeq > 0) ingestChatEvent(envSeq, undefined, "")
           return
         }
         if (event.type !== "system") setModelRetry((current) => (current ? null : current))
@@ -1738,6 +1743,8 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         }
         if (event.type === "ask_submission_error" && typeof metadata.submission_id === "string") {
           settleAsk(metadata.submission_id, askSubmissionError({ error: event.content, ask_errors: metadata.ask_errors }))
+          // Same as model_retry: keep the run's sequence moving.
+          if (envSeq > 0) ingestChatEvent(envSeq, undefined, "")
           return
         }
         if (event.type === "user_message" && typeof metadata.ask_submission_id === "string" &&
