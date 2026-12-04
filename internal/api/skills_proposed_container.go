@@ -10,11 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -39,11 +41,12 @@ const skillContainerMissing = 10
 // Symlinked directories are refused rather than followed. On success the
 // chosen file name is the only output.
 //
-// Arguments: $1 memory root, $2 directory relative to it, $3 slug, $4 body.
+// Arguments: $1 memory root, $2 directory relative to it, $3 slug, $4 body size.
+// The document arrives on stdin.
 const skillStageContainerScript = `set -u
 set -f
 umask 002
-root=$1 rel=$2 slug=$3 body=$4
+root=$1 rel=$2 slug=$3 size=$4
 ensure_dir() {
   [ -L "$1" ] && { echo "refusing symlinked directory" >&2; exit 3; }
   [ -d "$1" ] && return 0
@@ -61,18 +64,23 @@ for part in $rel; do
   ensure_dir "$dir"
 done
 IFS=$saved_ifs
-tmp="$dir/.skill-stage.$$"
-if ! printf '%s' "$body" > "$tmp"; then rm -f "$tmp"; exit 1; fi
-chmod 664 "$tmp" || { rm -f "$tmp"; exit 1; }
+cd -P "$dir" || exit 1
+scratch=$(mktemp -d .skill-stage.XXXXXXXX) || exit 1
+tmp="$scratch/body"
+trap 'rm -f "$tmp"; rmdir "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$tmp" || exit 1
+actual=$(wc -c < "$tmp") || exit 1
+if [ "$actual" -ne "$size" ]; then echo "incomplete skill document" >&2; exit 1; fi
+chmod 664 "$tmp" || exit 1
 i=1
 while [ "$i" -lt 100 ]; do
   name="skill-$slug.md"
   [ "$i" -gt 1 ] && name="skill-$slug-$i.md"
-  if ln "$tmp" "$dir/$name" 2>/dev/null; then rm -f "$tmp"; printf '%s\n' "$name"; exit 0; fi
-  if [ ! -e "$dir/$name" ] && [ ! -L "$dir/$name" ]; then rm -f "$tmp"; echo "cannot publish skill" >&2; exit 1; fi
+  if link "$tmp" "$name" 2>/dev/null; then printf '%s\n' "$name"; exit 0; fi
+  if [ ! -e "$name" ] && [ ! -L "$name" ]; then echo "cannot publish skill" >&2; exit 1; fi
   i=$((i + 1))
 done
-rm -f "$tmp"
 echo "no free skill file name" >&2
 exit 1`
 
@@ -102,10 +110,15 @@ if [ -d "$target" ] && [ ! -L "$target" ]; then echo "refusing directory" >&2; e
 rm -f "$target" || exit 1
 exit 0`
 
+type skillContainerOps interface {
+	backup.DockerOps
+	ExecWithInput(context.Context, string, string, []string, io.Reader) (int, []byte, error)
+}
+
 // SetContainerWriter wires the container-side path for staging, approving
 // and rejecting proposed skills when the server cannot write the crew
 // memory tree itself. Without it only the host path is tried.
-func (h *SkillProposedHandler) SetContainerWriter(ops backup.DockerOps, find func(ctx context.Context, crewID, slug string) (string, error)) {
+func (h *SkillProposedHandler) SetContainerWriter(ops skillContainerOps, find func(ctx context.Context, crewID, slug string) (string, error)) {
 	h.dockerOps, h.findContainer = ops, find
 }
 
@@ -197,7 +210,7 @@ func (h *SkillProposedHandler) removeStaged(ctx context.Context, loc proposedLoc
 	if !stagedSkillFilePattern.MatchString(fileName) || strings.Contains(fileName, "..") || !safeStagingFileName(fileName) {
 		return false, fmt.Errorf("invalid staged skill file name")
 	}
-	err = os.Remove(filepath.Join(loc.dir, fileName))
+	err = memory.RemovePlainFile(loc.dir, fileName)
 	if err == nil {
 		return true, nil
 	}
@@ -243,7 +256,7 @@ func safeContainerRel(rel string) bool {
 	return true
 }
 
-func execStageSkill(ctx context.Context, ops backup.DockerOps, containerID, root, rel, slug, body string) (string, error) {
+func execStageSkill(ctx context.Context, ops skillContainerOps, containerID, root, rel, slug, body string) (string, error) {
 	if strings.IndexByte(body, 0) >= 0 {
 		return "", errors.New("skill document contains a NUL byte")
 	}
@@ -253,8 +266,9 @@ func execStageSkill(ctx context.Context, ops backup.DockerOps, containerID, root
 	if slug == "" || slug != path.Base(slug) || strings.ContainsAny(slug, `/\`) || strings.Contains(slug, "..") {
 		return "", fmt.Errorf("unsafe skill slug %q", slug)
 	}
-	code, out, err := ops.ExecAs(ctx, containerID, skillContainerUser,
-		[]string{"sh", "-c", skillStageContainerScript, "crewship-skill-stage", root, rel, slug, body})
+	code, out, err := ops.ExecWithInput(ctx, containerID, skillContainerUser,
+		[]string{"sh", "-c", skillStageContainerScript, "crewship-skill-stage", root, rel, slug, strconv.Itoa(len(body))},
+		strings.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("container skill stage: %w", err)
 	}

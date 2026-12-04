@@ -336,6 +336,20 @@ test.describe("Chat v5 browser contract", () => {
     await expect(items).toHaveCount(0)
   })
 
+  test("editing a queued message appends it to the existing draft without sending", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    await send(page, "First task")
+    await expect.poll(() => chat.running).toBe(true)
+    await send(page, "Queued task")
+    const box = page.getByTestId("v5-composer").getByRole("textbox").first()
+    await box.fill("Existing draft")
+    await page.getByRole("button", { name: "Edit queued message: Queued task" }).click()
+    await expect(box).toHaveValue("Existing draft\n\nQueued task")
+    await expect(page.getByTestId("v5-queue-item")).toHaveCount(0)
+    expect(chat.sends).toHaveLength(2)
+  })
+
   test("credential wait (B9): the kept message runs once after the credential is added", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     chat.credentialMissing = true

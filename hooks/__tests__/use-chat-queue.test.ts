@@ -73,6 +73,56 @@ describe("useChatQueue", () => {
     expect(sent).toHaveLength(1)
   })
 
+  it("waits for the matching successful remove acknowledgement before editing", () => {
+    const { hook, sent } = setup()
+    const edit = vi.fn()
+    const second = vi.fn()
+    act(() => {
+      expect(hook.result.current.surface.removeForEdit("cq_1", edit)).toBe("sent")
+      expect(hook.result.current.surface.removeForEdit("cq_2", second)).toBe("pending")
+    })
+    expect(sent).toHaveLength(1)
+    const ack = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: true }
+    act(() => {
+      hook.result.current.handleFrame(queueUpdated("c1", []), "c1")
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, request_id: "other" } }, "c1")
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, item_id: "cq_2" } }, "c1")
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, action: "queue_send_now" } }, "c1")
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: ack }, "c2")
+    })
+    expect(edit).not.toHaveBeenCalled()
+    act(() => {
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: ack }, "c1")
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: ack }, "c1")
+    })
+    expect(edit).toHaveBeenCalledTimes(1)
+    expect(second).not.toHaveBeenCalled()
+    expect(hook.result.current.surface.editingItemId).toBeNull()
+  })
+
+  it("drops rejected and disconnected edits even when an old successful reply arrives later", () => {
+    const { hook, sent } = setup()
+    const edit = vi.fn()
+    act(() => { hook.result.current.surface.removeForEdit("cq_1", edit) })
+    const rejected = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: false, error: "not_found" }
+    act(() => {
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: rejected }, "c1")
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...rejected, ok: true } }, "c1")
+      expect(hook.result.current.surface.removeForEdit("cq_2", edit)).toBe("sent")
+    })
+    const disconnected = { ...JSON.parse(sent[2].payload as string), action: "queue_remove", ok: true }
+    act(() => {
+      hook.result.current.cancelPendingEdit()
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: disconnected }, "c1")
+      expect(hook.result.current.surface.removeForEdit("cq_2", edit)).toBe("sent")
+      hook.result.current.handleFrame({ type: "queue_action_result", payload: disconnected }, "c1")
+    })
+    expect(edit).not.toHaveBeenCalled()
+    const retried = { ...JSON.parse(sent[3].payload as string), action: "queue_remove", ok: true }
+    act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: retried }, "c1") })
+    expect(edit).toHaveBeenCalledTimes(1)
+  })
+
   it("warns and refreshes on a failed action, and ignores unrelated frames", () => {
     const { hook, sent } = setup()
     act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { session_id: "c1", item_id: "cq_1", action: "queue_remove", ok: false, error: "not_author" } }, "c1") })

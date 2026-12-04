@@ -3,7 +3,6 @@
 import importlib.util
 import json
 import os
-import re
 from pathlib import Path
 import sys
 
@@ -24,14 +23,8 @@ def failures(needs, event=None):
     plan = needs.get('changes', {}).get('outputs', {})
     if any(plan.get(k) not in ('true', 'false') for k in ('code', 'go', 'release', 'craft', 'full', *PARITY.values())):
         errors.append('missing or invalid change plan')
-    # A main push may skip the expensive lanes only when its plan names the
-    # successful merge-queue CI run of the same commit (plan.queue_evidence).
-    queue_run = plan.get('queue_run') or ''
-    if plan.get('full') == 'false' and event != 'pull_request' and not (
-            event == 'push' and re.fullmatch(r'[1-9][0-9]*', queue_run)):
+    if plan.get('full') == 'false' and event != 'pull_request':
         errors.append(f'reduced matrix is only allowed on pull_request, not {event}')
-    if queue_run and (event != 'push' or not re.fullmatch(r'[1-9][0-9]*', queue_run)):
-        errors.append('merge-queue evidence is only valid on a main push')
     for name in sorted(required & needs.keys()):
         expected = 'success'
         if (name in GO and plan.get('go') == 'false') or (name in CODE | CRAFT and plan.get('code') == 'false'):

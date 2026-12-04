@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/memory"
@@ -64,7 +63,7 @@ type SkillProposedHandler struct {
 	// dockerOps and findContainer publish staging and removal from the
 	// crew container when the host is refused (rootless Podman). See
 	// skills_proposed_container.go.
-	dockerOps     backup.DockerOps
+	dockerOps     skillContainerOps
 	findContainer func(ctx context.Context, crewID, slug string) (string, error)
 }
 

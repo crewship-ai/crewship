@@ -49,40 +49,6 @@ def full_matrix(event_name, paths, labels):
     return release_changed(paths) or FULL_CI_LABEL in labels
 
 
-# A push to main lands exactly the commit a merge-queue group already built and
-# judged with the full matrix (the queue fast-forwards main to it). Repeating
-# the expensive lanes there cost about 414 runner-minutes per merge, including
-# three macOS jobs, for no new evidence. The push keeps the PR-light lanes,
-# which also refresh the main-branch caches every pull request restores.
-# Without proof (no successful queue run of this exact commit, an API error, a
-# direct push) the push plans the full matrix as before.
-QUEUE_BRANCH = re.compile(r'gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]{40}')
-
-
-def queue_evidence(runs, sha, repo):
-    """Id of a successful merge-queue CI run of exactly this commit, or None."""
-    for run in runs:
-        if (isinstance(run.get('id'), int) and run.get('event') == 'merge_group'
-                and run.get('head_sha') == sha and run.get('status') == 'completed'
-                and run.get('conclusion') == 'success' and run.get('path') == '.github/workflows/ci.yml'
-                and (run.get('head_repository') or {}).get('full_name') == repo
-                and QUEUE_BRANCH.fullmatch(run.get('head_branch') or '')):
-            return run['id']
-    return None
-
-
-def queue_lookup(repo, sha):
-    if not re.fullmatch(r'[0-9a-f]{40}', sha or '') or not re.fullmatch(r'[\w.-]+/[\w.-]+', repo or ''):
-        return None
-    try:
-        out = subprocess.run(
-            ['gh', 'api', f'repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&event=merge_group&per_page=20'],
-            capture_output=True, text=True, timeout=30, check=True).stdout
-        return queue_evidence(json.loads(out).get('workflow_runs', []), sha, repo)
-    except (subprocess.SubprocessError, OSError, ValueError, AttributeError):
-        return None
-
-
 # Inputs that change what the Word and Sheet packages are built from, or how CI
 # builds and judges them (#5315, #5362). `craft` means "rebuild the packages,
 # do not trust the cache". The packages' browser gate itself (craft-packages)
@@ -160,8 +126,7 @@ def main():
         base, head = event['merge_group']['base_sha'], event['merge_group']['head_sha']
     else:
         base = head = None
-    # Pushes, including docs-only commits, get complete evidence for publication
-    # (the expensive lanes may come from the merge-queue run of the same commit).
+    # Pushes, including docs-only commits, get complete evidence for publication.
     if base:
         paths = changed_paths(base, head)
         result = classify(paths)
@@ -176,13 +141,6 @@ def main():
         result['craft'] = push_craft(name, event)
     labels = [label.get('name') for label in event.get('pull_request', {}).get('labels', [])]
     result['full'] = full_matrix(name, paths, labels)
-    queue_run = None
-    # Only the CI change plan step opts in; tests and other callers never query the API.
-    if name == 'push' and os.environ.get('PLAN_QUEUE_EVIDENCE') == '1' and os.environ.get('GITHUB_REF') == 'refs/heads/main':
-        queue_run = queue_lookup(os.environ.get('GITHUB_REPOSITORY'), os.environ.get('GITHUB_SHA'))
-    if queue_run:
-        result['full'] = False
-    result['queue_run'] = str(queue_run or '')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
         for key, value in result.items():
             print(f'{key}={str(value).lower()}', file=out)

@@ -577,6 +577,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
   const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
     canSend: canChat,
+    chatV5QueueEnabled: design === "v5" && executionProfile === "trusted",
     realtimeEnabled: sessionRealtime,
     executionProfile,
     getExecutionProfile: () => executionProfileRef.current,
@@ -2115,13 +2116,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     return sendFromComposer(text, metadata)
   }
-  const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName}
+  const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName} editingItemId={queue.editingItemId}
     onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
-    // Edit = take it out of the queue, then hand its text to the composer (appended to anything typed, never sent).
     onEdit={(item) => {
-      if (!queue.remove(item.id)) { toast.error(NOT_CONNECTED_QUEUE); return }
-      setArtifactContext({ id: ++artifactContextNonce.current, text: item.content, scope: artifactScope })
-      focusComposer()
+      const result = queue.removeForEdit(item.id, () => {
+        setArtifactContext({ id: ++artifactContextNonce.current, text: item.content, scope: artifactScope })
+        focusComposer()
+      })
+      if (result === "offline") toast.error(NOT_CONNECTED_QUEUE)
     }} /> : null
   // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.
   const v5LastNotRun = design === "v5" ? turns.findLast((turn) => turn.parts.some((part) => part.metadata?.not_run_reason === MODEL_CREDENTIAL_MISSING || part.metadata?.reason === MODEL_CREDENTIAL_MISSING)) : undefined

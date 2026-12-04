@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +29,11 @@ type localSkillShellOps struct {
 	cmds  [][]string
 }
 
-func (o *localSkillShellOps) ExecAs(ctx context.Context, _ string, user string, cmd []string) (int, []byte, error) {
+func (o *localSkillShellOps) ExecAs(ctx context.Context, container, user string, cmd []string) (int, []byte, error) {
+	return o.ExecWithInput(ctx, container, user, cmd, nil)
+}
+
+func (o *localSkillShellOps) ExecWithInput(ctx context.Context, _ string, user string, cmd []string, input io.Reader) (int, []byte, error) {
 	o.users = append(o.users, user)
 	o.cmds = append(o.cmds, cmd)
 	args := append([]string(nil), cmd...)
@@ -37,7 +42,7 @@ func (o *localSkillShellOps) ExecAs(ctx context.Context, _ string, user string, 
 	}
 	c := exec.CommandContext(ctx, args[0], args[1:]...)
 	var stdout, stderr bytes.Buffer
-	c.Stdout, c.Stderr = &stdout, &stderr
+	c.Stdin, c.Stdout, c.Stderr = input, &stdout, &stderr
 	err := c.Run()
 	out := append(stdout.Bytes(), stderr.Bytes()...)
 	var exit *exec.ExitError
@@ -60,6 +65,10 @@ type failingSkillOps struct {
 func (o *failingSkillOps) ExecAs(context.Context, string, string, []string) (int, []byte, error) {
 	o.calls++
 	return o.code, []byte("cannot create directory"), nil
+}
+
+func (o *failingSkillOps) ExecWithInput(ctx context.Context, container, user string, cmd []string, _ io.Reader) (int, []byte, error) {
+	return o.ExecAs(ctx, container, user, cmd)
 }
 
 func runningCrew(context.Context, string, string) (string, error) { return "crew-container", nil }
@@ -135,6 +144,34 @@ func TestSkillAuthor_RootlessHostStagesFromContainer(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".skill-stage.") {
 			t.Fatalf("temporary file left behind: %s", e.Name())
 		}
+	}
+}
+
+func TestSkillContainerStagesLargeDocumentWithoutReplacingExistingEntry(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	const rel = "crew/topics/.proposed"
+	ops := &localSkillShellOps{root: root}
+	dir := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Join(dir, "skill-large.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("Markdown with unicode: é\n", 12_000)
+	name, err := execStageSkill(ctx, ops, "c", memory.ContainerCrewMemoryRoot, rel, "large", body)
+	if err != nil || name != "skill-large-2.md" {
+		t.Fatalf("stage large document: %q, %v", name, err)
+	}
+	staged, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || string(staged) != body {
+		t.Fatalf("staged %d bytes, want %d: %v", len(staged), len(body), err)
+	}
+	short := []string{"sh", "-c", skillStageContainerScript, "crewship-skill-stage", root, rel, "short", "9"}
+	if code, _, err := ops.ExecWithInput(ctx, "c", skillContainerUser, short, strings.NewReader("short")); err != nil || code == 0 {
+		t.Fatalf("incomplete document returned exit %d: %v", code, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected just the original entry and the complete document: %v, %v", entries, err)
 	}
 }
 

@@ -171,20 +171,10 @@ jobs:
   # actual Mooring cases) skip: the merge queue runs them before anything
   # reaches main, and CI Result rejects a reduced plan on any other event.
   # To opt a PR in, add `full-ci` and push (re-runs reuse the old payload).
-  #
-  # A push to main reuses the merge queue's full matrix: when the successful
-  # merge_group CI run of the same commit exists, the push plans full=false
-  # and names that run in `queue_run`; CI Result accepts a reduced plan on a
-  # push only with it. The queue fast-forwards main to the commit it judged, so
-  # the expensive lanes would repeat identical work (about 414 runner-minutes
-  # per merge). Race-budget baselines are re-measured from merge_group runs.
   changes:
     name: CI change plan
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    permissions:
-      contents: read
-      actions: read
     outputs:
       code: ${{ steps.plan.outputs.code }}
       go: ${{ steps.plan.outputs.go }}
@@ -194,17 +184,12 @@ jobs:
       frontend_parity: ${{ steps.plan.outputs.frontend_parity }}
       docs_inventory: ${{ steps.plan.outputs.docs_inventory }}
       full: ${{ steps.plan.outputs.full }}
-      queue_run: ${{ steps.plan.outputs.queue_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: plan
-        env:
-          # Only a push looks up queue evidence; other events get no token here.
-          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
-          PLAN_QUEUE_EVIDENCE: '1'
         run: python3 scripts/ci/plan.py
 
   # ── Sentinel: reject leaked git merge-conflict markers ──
