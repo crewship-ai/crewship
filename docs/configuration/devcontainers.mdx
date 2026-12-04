@@ -138,7 +138,7 @@ as features, not from an agent.
 }
 ```
 
-Provisioning installs the Crewship-pinned mise release as root, then runs `mise install` as the agent. The first download uses the exact upstream release installer and verifies its SHA-256 before execution. The installer verifies the archive for the Linux architecture and libc it detects. Fresh tool builds need access to GitHub Releases and its asset host through the build environment's proxy and TLS configuration.
+Provisioning installs the Crewship-pinned mise release as root, then runs `mise install` as the agent. The first download uses the exact upstream release installer and verifies its SHA-256 before execution. The installer verifies the archive for the Linux architecture and libc it detects. Fresh tool builds need `/bin/bash`, `curl`, and `sha256sum` in the base image's system paths and access to GitHub Releases and its asset host through the build environment's proxy and TLS configuration.
 
 The bootstrap version and digest are part of the cache key for images that install mise tools. Changing the bootstrap requires a fresh build for these images. Tool selectors still follow mise semantics (`latest`, `22`, `22.11.0`, `lts`), and a supplied lock still controls the tool versions.
 
