@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -101,25 +102,79 @@ func TestPodmanSELinuxRefusesReplaceableSource(t *testing.T) {
 
 func TestPodmanSELinuxMountDiagnostics(t *testing.T) {
 	proc := t.TempDir()
-	if err := os.Mkdir(filepath.Join(proc, "ns"), 0700); err != nil {
-		t.Fatal(err)
+	for tid := 100; tid <= 132; tid++ {
+		thread := filepath.Join(proc, "task", strconv.Itoa(tid))
+		if err := os.MkdirAll(filepath.Join(thread, "ns"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(fmt.Sprintf("mnt:[%d]", 4000+tid), filepath.Join(thread, "ns/mnt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(proc, filepath.Join(thread, "root")); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Symlink("mnt:[1234]", filepath.Join(proc, "ns/mnt")); err != nil {
-		t.Fatal(err)
-	}
-	const info = "1 1 0:1 / / rw - btrfs private-source private-options\n" +
-		"2 1 0:2 /data /var/lib/crew\\040data rw - btrfs private-source private-options\n" +
-		"3 1 0:3 / /var/lib/crew rw - btrfs private-source private-options\n"
-	if err := os.WriteFile(filepath.Join(proc, "mountinfo"), []byte(info), 0600); err != nil {
-		t.Fatal(err)
-	}
-	view := relabelMountView(proc, 42, []string{"/var/lib/crew data/output:/output:rw,z"})
+	view := relabelThreadMountViews(proc)
 	fields := map[string]slog.Value{}
 	for _, attr := range view.Group() {
 		fields[attr.Key] = attr.Value
 	}
-	if fields["pid"].Int64() != 42 || fields["mnt_ns"].String() != "mnt:[1234]" ||
-		fmt.Sprint(fields["mountinfo"].Any()) != `[1 1 0:1 / / 2 1 0:2 /data /var/lib/crew\040data]` {
+	threads := fields["threads"].Group()
+	if !fields["truncated"].Bool() || len(threads) != 32 || strings.Contains(view.String(), proc) {
 		t.Fatalf("unexpected namespace diagnostics: %v", fields)
+	}
+	for _, thread := range threads {
+		tid, err := strconv.ParseUint(thread.Key, 10, 64)
+		got := thread.Value.Group()
+		if err != nil || len(got) != 3 || got[0].Key != "ns" || got[0].Value.Uint64() != 4000+tid {
+			t.Fatalf("thread namespace not sanitized: %v", thread)
+		}
+	}
+}
+
+func TestPodmanSELinuxRetriesOnlyTransientAuthenticatedViewOnce(t *testing.T) {
+	refusal := &relabelRefusal{ErrPodmanBindViewUnavailable}
+	for _, tc := range []struct {
+		name          string
+		first, second error
+		want          error
+		calls         int
+	}{
+		{"recover", refusal, nil, nil, 2},
+		{"still unavailable", refusal, refusal, refusal, 2},
+		{"unauthenticated", &relabelRefusal{os.ErrNotExist}, nil, nil, 1},
+		{"socket missing", os.ErrNotExist, nil, os.ErrNotExist, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			_, err := retryPodmanBindView(t.Context(), func(context.Context) (net.Conn, error) {
+				calls++
+				if calls == 1 {
+					return nil, tc.first
+				}
+				return nil, tc.second
+			})
+			want := tc.want
+			if tc.calls == 1 {
+				want = tc.first
+			}
+			if calls != tc.calls || !errors.Is(err, want) {
+				t.Fatalf("calls=%d, error=%v, want calls=%d, error=%v", calls, err, tc.calls, want)
+			}
+		})
+	}
+}
+
+func TestPodmanSELinuxCancellationStopsRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	_, err := retryPodmanBindView(ctx, func(context.Context) (net.Conn, error) {
+		calls++
+		cancel()
+		return nil, &relabelRefusal{ErrPodmanBindViewUnavailable}
+	})
+	if calls != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("calls=%d error=%v", calls, err)
 	}
 }

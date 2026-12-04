@@ -21,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/logcollector"
@@ -2478,6 +2479,9 @@ func classifyCrewRuntimeError(err error) (code, message string) {
 				"rather than run with that setting reported but unenforced. Change the setting, or move the "+
 				"crew to a provider that supports it.",
 			refused.FieldList(), refused.Provider)
+	}
+	if errors.Is(err, dockerutil.ErrPodmanBindViewUnavailable) {
+		return "provision_failed", "The server could not verify the agent’s storage mounts in Podman. Retry your message. If the problem persists, contact your administrator."
 	}
 	lower := strings.ToLower(raw)
 	const hint = " Details are in the run journal / server logs."
