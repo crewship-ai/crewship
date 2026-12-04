@@ -263,10 +263,10 @@ func SortedBinaries(bins []string) []string {
 	return out
 }
 
-// AdapterReleasePolicy identifies the selected installer policy for each
-// required binary. Changing a selected release invalidates existing image
-// coverage, so old containers are reprovisioned through the normal build path.
-// Explicit compatible customer pins remain part of the separate mise inputs.
+// AdapterReleasePolicy stores the catalog releases used to invalidate image
+// coverage when the installation policy changes. Features and explicit mise
+// selectors can install a different version. The Toolchain inventory records
+// versions observed in the resulting image.
 func AdapterReleasePolicy(bins []string) map[string]string {
 	policy := map[string]string{}
 	for _, binary := range bins {
