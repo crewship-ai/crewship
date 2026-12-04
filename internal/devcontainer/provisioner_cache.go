@@ -257,7 +257,18 @@ func (p *Provisioner) imageExists(ctx context.Context, ref string) (bool, error)
 		}
 	}
 	if !listed {
-		return false, nil
+		// Podman can list a locally built short name under a registry-qualified
+		// RepoTag. Ask the same daemon that will create the container to resolve
+		// the requested name. ImageInspect only looks in its local store.
+		_, err := p.docker.ImageInspect(ctx, ref)
+		switch {
+		case err == nil:
+			return true, nil
+		case isImageNotFound(err):
+			return false, nil
+		default:
+			return false, fmt.Errorf("resolve local image %q: %w", ref, err)
+		}
 	}
 	if _, err := p.docker.ImageInspect(ctx, ref); err != nil {
 		if isImageNotFound(err) {
