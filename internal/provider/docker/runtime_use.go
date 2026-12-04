@@ -234,6 +234,10 @@ func (p *Provider) RetainCrewRuntimeUse(ctx context.Context, crewID, containerID
 		release()
 		return nil, errors.New("runtime use refers to another crew")
 	}
+	if err := p.verifyManagedRuntimeMounts(c.Mounts, crewID, crewSlugFromInspect(c.Config)); err != nil {
+		release()
+		return nil, err
+	}
 	return provider.NewRuntimeUse(crewID, c.ID, release), nil
 }
 
@@ -260,6 +264,21 @@ func crewSlugFromInspect(cfg *container.Config) string {
 		return ""
 	}
 	return cfg.Labels[crewCrewLabel]
+}
+
+// Runtime-owned named volumes are valid only at their declared destinations.
+func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, crew, slug string) error {
+	for _, m := range mounts {
+		if m.Type != mount.TypeVolume || !devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) {
+			continue
+		}
+		if slug != "" && (m.Destination == "/home/agent" && m.Name == p.homeVolumeName(crew, slug) ||
+			m.Destination == "/opt/crew-tools" && m.Name == p.toolsVolumeName(crew, slug)) {
+			continue
+		}
+		return fmt.Errorf("%w: unexpected managed volume at %s; remove the runtime container while preserving its volumes before retrying", provider.ErrRuntimeStorageUnverified, m.Destination)
+	}
+	return nil
 }
 
 // Refuse replacement when an image or an operator attached a volume that

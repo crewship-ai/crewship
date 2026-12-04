@@ -94,7 +94,8 @@ type ChatMemorySave struct {
 	UndoneAt    string                `json:"undone_at,omitempty"`
 	Idempotent  bool                  `json:"idempotent,omitempty"`
 
-	createdAt string
+	createdAt    string
+	compensating bool
 }
 
 // chatMemorySaveStale is how long an unfinished save is left to its own
@@ -272,35 +273,42 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// A retry of a finished save answers with it; a retry of an unfinished
-	// one resumes it under the same row id, so its per-line operation ids
-	// make the lines already written idempotent.
+	// Finished receipts answer replays. A stale partial save is compensated
+	// before accepting another write for the same proposal.
 	existing, found, err := h.loadChatMemorySave(r.Context(), c, "operation_id = ?", opID)
 	if err != nil {
 		replyInternalError(w, h.logger, "read chat memory save", err)
 		return
 	}
-	// An undone save is over: its operation id never writes again, and a
-	// replay must not look like a save. Saving the card again after Undo is a
-	// new save with a new operation id.
-	if found && existing.State == "undone" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "this save was undone; save again with a new operation_id", "code": "save_undone"})
+	if found && replyFinishedChatMemorySave(w, existing) {
 		return
 	}
-	if found && existing.State != "pending" {
-		existing.Idempotent = true
-		writeJSON(w, http.StatusOK, existing)
-		return
-	}
+	saveID := existing.ID
 	if found {
 		started, _ := time.Parse(time.RFC3339, existing.createdAt)
 		if time.Since(started) < chatMemorySaveStale {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "this save is already in progress; try again in a moment", "code": "save_in_progress"})
+			replyChatMemorySaveInProgress(w)
 			return
 		}
+		claimed, err := h.db.ExecContext(r.Context(), `UPDATE chat_memory_saves SET created_at = ?
+			WHERE id = ? AND state = 'pending' AND created_at = ?`, tsformat.Format(time.Now()), saveID, existing.createdAt)
+		if err != nil {
+			replyInternalError(w, h.logger, "resume chat memory save", err)
+			return
+		}
+		if n, err := claimed.RowsAffected(); err != nil || n != 1 {
+			replyChatMemorySaveInProgress(w)
+			return
+		}
+		if existing.compensating || len(existing.Items) != 0 {
+			if err := h.rollbackChatMemoryItems(r, c, saveID, existing.Items); err != nil {
+				replyInternalError(w, h.logger, "recover interrupted chat memory save", err)
+				return
+			}
+			saveID = ""
+		}
 	}
-	saveID := existing.ID
-	if !found {
+	if saveID == "" {
 		if saveID, err = newChatMemorySaveID(); err != nil {
 			replyInternalError(w, h.logger, "create chat memory save id", err)
 			return
@@ -308,39 +316,45 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		_, err = h.db.ExecContext(r.Context(), `INSERT INTO chat_memory_saves (id, workspace_id, chat_id, agent_id, user_id, operation_id, state, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`, saveID, c.wsID, c.chatID, c.agent.agentID, c.userID, opID, tsformat.Format(time.Now()))
 		if err != nil {
-			// Another request with this operation id got there first.
-			if again, foundAgain, rerr := h.loadChatMemorySave(r.Context(), c, "operation_id = ?", opID); rerr == nil && foundAgain && again.State != "pending" {
-				again.Idempotent = true
-				writeJSON(w, http.StatusOK, again)
+			// Another request with this operation id may have got there first.
+			if again, ok, rerr := h.loadChatMemorySave(r.Context(), c, "operation_id = ?", opID); rerr == nil && ok && replyFinishedChatMemorySave(w, again) {
 				return
 			}
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "this save is already in progress; try again in a moment", "code": "save_in_progress"})
+			replyChatMemorySaveInProgress(w)
 			return
 		}
 	}
 
+	// Once a line starts, let its write and receipt finish despite a client
+	// disconnect. Before starting another line, honor cancellation.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 75*time.Second)
+	defer cancel()
+	writeReq := r.WithContext(writeCtx)
 	saved := make([]chatMemorySavedItem, 0, len(items))
 	for i, item := range items {
-		got, failure := h.saveChatMemoryItem(r, c, saveID, i, item)
+		if err := r.Context().Err(); err != nil {
+			h.logChatMemoryRollback(r, c, saveID, saved)
+			return
+		}
+		got, failure := h.saveChatMemoryItem(writeReq, c, saveID, i, item)
+		if got.Destination != "" {
+			saved = append(saved, got)
+		}
 		if failure != nil {
-			h.rollbackChatMemoryItems(r, c, saveID, saved)
-			if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()), `DELETE FROM chat_memory_saves WHERE id = ? AND state = 'pending'`, saveID); err != nil {
-				h.logger.Warn("chat memory save: could not drop the failed save", "save_id", saveID, "error", err)
-			}
+			h.logChatMemoryRollback(r, c, saveID, saved)
 			failure.body["index"] = i
 			failure.write(w)
 			return
 		}
-		saved = append(saved, got)
-	}
-	encoded, err := json.Marshal(saved)
-	if err != nil {
-		replyInternalError(w, h.logger, "encode chat memory save", err)
-		return
+		if err := h.checkpointChatMemorySave(writeCtx, saveID, saved, false); err != nil {
+			h.logChatMemoryRollback(r, c, saveID, saved)
+			replyInternalError(w, h.logger, "record chat memory save progress", err)
+			return
+		}
 	}
 	now := tsformat.Format(time.Now())
-	if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()), `UPDATE chat_memory_saves SET state = 'saved', items = ?, saved_at = ? WHERE id = ? AND state = 'pending'`,
-		string(encoded), now, saveID); err != nil {
+	if _, err := h.db.ExecContext(writeCtx, `UPDATE chat_memory_saves SET state = 'saved', saved_at = ? WHERE id = ? AND state = 'pending' AND compensating = 0`, now, saveID); err != nil {
+		h.logChatMemoryRollback(r, c, saveID, saved)
 		replyInternalError(w, h.logger, "finish chat memory save", err)
 		return
 	}
@@ -348,6 +362,23 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		"agent_id": c.agent.agentID, "save_id": saveID, "counts": chatMemoryCounts(saved),
 	})
 	writeJSON(w, http.StatusCreated, ChatMemorySave{ID: saveID, OperationID: opID, State: "saved", Items: saved, Counts: chatMemoryCounts(saved), SavedAt: now})
+}
+
+func replyFinishedChatMemorySave(w http.ResponseWriter, save ChatMemorySave) bool {
+	switch save.State {
+	case "undone":
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "this save was undone; save again with a new operation_id", "code": "save_undone"})
+	case "saved":
+		save.Idempotent = true
+		writeJSON(w, http.StatusOK, save)
+	default:
+		return false
+	}
+	return true
+}
+
+func replyChatMemorySaveInProgress(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]any{"error": "this save is already in progress; try again in a moment", "code": "save_in_progress"})
 }
 
 // UndoChatMemorySave serves DELETE …/memory-saves/{saveId}.
@@ -392,9 +423,9 @@ func (h *MemoryMutationHandler) UndoChatMemorySave(w http.ResponseWriter, r *htt
 func (h *MemoryMutationHandler) loadChatMemorySave(ctx context.Context, c chatMemoryChat, where string, arg string) (ChatMemorySave, bool, error) {
 	var s ChatMemorySave
 	var items string
-	err := h.db.QueryRowContext(ctx, `SELECT id, operation_id, state, items, COALESCE(saved_at, ''), COALESCE(undone_at, ''), created_at
+	err := h.db.QueryRowContext(ctx, `SELECT id, operation_id, state, items, COALESCE(saved_at, ''), COALESCE(undone_at, ''), created_at, compensating
 		FROM chat_memory_saves WHERE chat_id = ? AND user_id = ? AND `+where, c.chatID, c.userID, arg).
-		Scan(&s.ID, &s.OperationID, &s.State, &items, &s.SavedAt, &s.UndoneAt, &s.createdAt)
+		Scan(&s.ID, &s.OperationID, &s.State, &items, &s.SavedAt, &s.UndoneAt, &s.createdAt, &s.compensating)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChatMemorySave{}, false, nil
 	}
@@ -415,10 +446,10 @@ func (h *MemoryMutationHandler) saveChatMemoryItem(r *http.Request, c chatMemory
 			next, added := memory.AddPeerEntries(current, []string{item.Text})
 			return next, added[0]
 		})
-		if failure != nil {
+		if failure != nil && !added {
 			return chatMemorySavedItem{}, failure
 		}
-		return chatMemorySavedItem{Destination: chatMemoryDestYou, Entry: item.Text, Added: added}, nil
+		return chatMemorySavedItem{Destination: chatMemoryDestYou, Entry: item.Text, Added: added}, failure
 	}
 	body, _ := json.Marshal(MemoryEntryRequest{OperationID: fmt.Sprintf("%s:%d", saveID, i), Text: item.Text, Scope: item.Destination})
 	status, out := h.subRequest(r, body, h.AddUserEntry)
@@ -431,15 +462,39 @@ func (h *MemoryMutationHandler) saveChatMemoryItem(r *http.Request, c chatMemory
 	return chatMemorySavedItem{Destination: item.Destination, Entry: entry.Entry, MutationID: entry.MutationID, Added: true}, nil
 }
 
-// rollbackChatMemoryItems takes back what a failed save wrote, newest first.
-// A failure here is logged: the save is reported as failed either way, and
-// the lines that stayed show in the Memory panel to delete by hand.
-func (h *MemoryMutationHandler) rollbackChatMemoryItems(r *http.Request, c chatMemoryChat, saveID string, saved []chatMemorySavedItem) {
+func (h *MemoryMutationHandler) checkpointChatMemorySave(ctx context.Context, saveID string, saved []chatMemorySavedItem, compensating bool) error {
+	encoded, err := json.Marshal(saved)
+	if err != nil {
+		return err
+	}
+	_, err = h.db.ExecContext(ctx, `UPDATE chat_memory_saves SET items = ?, compensating = ? WHERE id = ? AND state = 'pending'`, string(encoded), compensating, saveID)
+	return err
+}
+
+func (h *MemoryMutationHandler) logChatMemoryRollback(r *http.Request, c chatMemoryChat, saveID string, saved []chatMemorySavedItem) {
+	if err := h.rollbackChatMemoryItems(r, c, saveID, saved); err != nil {
+		h.logger.Warn("chat memory save: compensation pending", "save_id", saveID, "error", err)
+	}
+}
+
+// Persist the rollback work before starting it. Advance from the end so
+// remaining entries retain their original per-line operation ids.
+func (h *MemoryMutationHandler) rollbackChatMemoryItems(r *http.Request, c chatMemoryChat, saveID string, saved []chatMemorySavedItem) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	if err := h.checkpointChatMemorySave(ctx, saveID, saved, true); err != nil {
+		return err
+	}
 	for i := len(saved) - 1; i >= 0; i-- {
-		if failure := h.removeChatMemoryItem(r, c, saveID, "rollback", i, saved[i]); failure != nil {
-			h.logger.Warn("chat memory save: a written line could not be taken back", "save_id", saveID, "index", i, "status", failure.status)
+		if failure := h.removeChatMemoryItem(r.WithContext(ctx), c, saveID, "rollback", i, saved[i]); failure != nil {
+			return fmt.Errorf("remove line %d: status %d", i, failure.status)
+		}
+		if err := h.checkpointChatMemorySave(ctx, saveID, saved[:i], true); err != nil {
+			return err
 		}
 	}
+	_, err := h.db.ExecContext(ctx, `DELETE FROM chat_memory_saves WHERE id = ? AND state = 'pending'`, saveID)
+	return err
 }
 
 // removeChatMemoryItem takes one saved line back out. A line that is already
@@ -527,14 +582,21 @@ func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemor
 	}
 	paths := memory.PeerPaths{AgentDir: root}
 	slug := memory.UserSlug(c.userID, c.wsID)
+	cardPath := paths.CardPath(slug)
+	unlock, err := memory.LockPeerCardEdit(h.storagePath, cardPath)
+	if err != nil {
+		h.logger.Error("chat memory save: lock peer card edit", "agent_id", c.agent.agentID, "error", err)
+		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
+	}
+	defer unlock()
 	changed := false
 	content, err := memory.EditPeerCard(paths, c.userID, c.wsID, func(current string) (string, error) {
 		next, did := edit(current)
 		changed = did
 		return next, nil
 	})
-	if errors.Is(err, fs.ErrPermission) {
-		content, changed, err = h.editPeerCardInContainer(ctx, c, paths.CardPath(slug), slug, edit)
+	if memory.HostAccessDenied(err) {
+		content, changed, err = h.editPeerCardInContainer(ctx, c, cardPath, slug, edit)
 	}
 	if errors.Is(err, memory.ErrPeerCardFull) {
 		return false, &chatMemoryFailure{status: http.StatusUnprocessableEntity, body: map[string]any{
@@ -544,9 +606,6 @@ func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemor
 		h.logger.Error("chat memory save: edit peer card", "agent_id", c.agent.agentID, "error", err)
 		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
 	}
-	if !changed {
-		return false, nil
-	}
 	now := tsformat.Format(time.Now())
 	if strings.TrimSpace(content) == "" {
 		_, err = h.db.ExecContext(ctx, `DELETE FROM peer_cards WHERE agent_id = ? AND user_slug = ?`, c.agent.agentID, slug)
@@ -554,11 +613,14 @@ func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemor
 		_, err = h.db.ExecContext(ctx, `INSERT INTO peer_cards (id, workspace_id, agent_id, user_id, user_slug, path, bytes, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(agent_id, user_slug) DO UPDATE SET bytes = excluded.bytes, updated_at = excluded.updated_at`,
-			consolidate.PeerCardIndexID(c.agent.agentID, slug), c.wsID, c.agent.agentID, c.userID, slug, paths.CardPath(slug), len(content), now, now)
+			consolidate.PeerCardIndexID(c.agent.agentID, slug), c.wsID, c.agent.agentID, c.userID, slug, cardPath, len(content), now, now)
 	}
 	if err != nil {
 		h.logger.Error("chat memory save: peer card index", "agent_id", c.agent.agentID, "error", err)
-		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
+		return changed, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
+	}
+	if !changed {
+		return false, nil
 	}
 	insertPeerAudit(ctx, h.db, h.logger, peerAuditInsert{
 		WorkspaceID: c.wsID, ActorUserID: c.userID, ActorKind: "user", Action: "write", TargetUserID: c.userID, AgentID: c.agent.agentID,

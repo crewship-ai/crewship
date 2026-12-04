@@ -1,0 +1,3 @@
+- **Interrupted chat memory saves recover on retry.** Completed writes are tracked while a save is in progress, and a disconnected request can take back lines it already wrote. Concurrent edits to the same personal card are serialized.
+- **Downloads from crew containers stay inside the selected file tree.** The fallback opens files relative to that tree and keeps generated agent configuration private.
+- ⚠️ **Behaviour change:** Existing crew containers with a managed volume attached at an unexpected path must be removed with their volumes preserved before Crewship will reuse the crew runtime.

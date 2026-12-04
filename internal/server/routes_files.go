@@ -291,34 +291,6 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-/**
- * The read half of the #922 container replay.
- *
- * No `echo` anywhere in the script, and that is deliberate rather than terse:
- * the docker provider demuxes stdout and stderr into ONE pipe
- * (stdcopy.StdCopy(pw, pw, …)), so any diagnostic the script printed would be
- * spliced into the middle of the file the caller asked for. Every failure is
- * therefore a bare exit code, and the bytes are only trusted once the exit
- * code is 0.
- *
- * That is also why this buffers rather than streaming: the exit code is only
- * knowable after the stream ends, so streaming straight to the client would
- * mean committing to bytes we cannot yet vouch for.
- */
-// PROTECTED, when set, lists each agent's generated configuration files
-// relative to the agent's directory, one per line. The file is opened first
-// and then compared, by identity, with every such file of every agent under
-// the fence: through the descriptor (/proc/self/fd/3), so a link swapped after
-// the check cannot change what is sent, and through the resolved name, so a
-// missing /proc still refuses a symbolic link. A hard link is the same file
-// and is refused too. Exit 5 is that refusal.
-const crewFileReadScript = `set -eu; f=$(realpath "$FENCE"); rp=$(realpath "$SRC") || exit 4; ` +
-	`case "$rp" in "$f"|"$f"/*) ;; *) exit 3 ;; esac; ` +
-	`[ -f "$rp" ] || exit 4; exec 2>/dev/null 3<"$rp"; ` +
-	`if [ -n "${PROTECTED:-}" ]; then for d in "$f"/*/; do for p in $PROTECTED; do ` +
-	`if [ "$rp" -ef "$d$p" ] || [ /proc/self/fd/3 -ef "$d$p" ]; then exit 5; fi; ` +
-	`done; done; fi; exec cat <&3`
-
 // maxCrewFileReadBytes caps the replay. An /output write is uncapped by design
 // — an agent artefact can be arbitrarily large — but this path buffers, so it
 // needs a ceiling that is generous for anything a person opens in the Files
@@ -352,11 +324,13 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	// The output tree holds each agent's generated configuration; the script
-	// refuses those files by identity, the same as the host read.
-	env := []string{"SRC=" + containerPath, "FENCE=" + fence}
+	relative, ok := strings.CutPrefix(containerPath, fence+"/")
+	if !ok {
+		return nil, errCrewFileNotFound
+	}
+	cmd := []string{"/usr/local/bin/crewship-sidecar", "--crew-file-read", fence, relative}
 	if fence == containerOutputRoot {
-		env = append(env, "PROTECTED="+strings.Join(api.ProtectedAgentConfigRelPaths(), "\n"))
+		cmd = append(cmd, api.ProtectedAgentConfigRelPaths()...)
 	}
 
 	// Wait for a slot, or give up if the client goes away — the same shape
@@ -370,8 +344,7 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 
 	result, err := s.container.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerName,
-		Cmd:         []string{"sh", "-c", crewFileReadScript},
-		Env:         env,
+		Cmd:         cmd,
 		User:        "1001:1001",
 	})
 	if err != nil {

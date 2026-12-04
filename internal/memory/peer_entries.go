@@ -125,3 +125,13 @@ func EditPeerCard(p PeerPaths, userID, workspaceID string, edit func(current str
 
 // ErrPeerCardFull is an edit that would grow a card past PeerCapBytes.
 var ErrPeerCardFull = errors.New("peers: card is full")
+
+// LockPeerCardEdit serializes chat edits through their file and index updates,
+// including when the file is written through a rootless crew container.
+func LockPeerCardEdit(storageRoot, path string) (func(), error) {
+	lock := &deniedFallbackLock{fallback: deniedLockPath(storageRoot, path)}
+	if err := lock.Lock(); err != nil {
+		return nil, err
+	}
+	return func() { _ = lock.Unlock() }, nil
+}

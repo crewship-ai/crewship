@@ -42,6 +42,9 @@ func (p *Provider) FindCrewContainer(ctx context.Context, id, slug string) (stri
 	for _, c := range containers.Items {
 		for _, name := range c.Names {
 			if name == "/"+containerName {
+				if err := p.verifyManagedRuntimeMounts(c.Mounts, id, slug); err != nil {
+					return "", false, err
+				}
 				return c.ID, c.State == "running", nil
 			}
 		}
@@ -804,6 +807,9 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					return "", false, fmt.Errorf("%w: inspect existing container %s: missing state", provider.ErrRuntimeImageUpdatePending, containerName)
 				}
 				c.State = inspect.State.Status
+				if err := p.verifyManagedRuntimeMounts(inspect.Mounts, team.ID, team.Slug); err != nil {
+					return "", false, err
+				}
 				imageChanged := callerSpecifiedImage && inspect.Config != nil && desiredImage != "" && inspect.Config.Image != desiredImage && dockerutil.ConfigImageID(inspect.Image) != desiredImage
 				if inspect.State.Paused || c.State == container.StatePaused {
 					if imageChanged {
