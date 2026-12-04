@@ -42,7 +42,7 @@ func TestResolveFeaturesRejectsCancelledRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	const ref = "ghcr.io/devcontainers/features/node:1"
-	d := NewFeatureDownloader(t.TempDir(), nil)
+	d := NewFeatureDownloader(t.TempDir(), testLogger())
 	dir := d.cachePathFor(ref)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
