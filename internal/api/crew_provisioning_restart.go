@@ -7,11 +7,14 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/moby/moby/client"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // findCrewContainer returns the live Docker container ID for the given crew,
@@ -22,12 +25,8 @@ import (
 // (crewResourceName): the prefix is instance-specific for multi-instance
 // isolation ("crewship", "crewship-2", …) and the trailing crew id is the
 // C1 cross-tenant fix (two workspaces may share a slug; the globally-unique
-// crew id disambiguates). Matching the old hardcoded "crewship-team-<slug>"
-// therefore found NOTHING on any instance-prefixed or post-C1 deployment,
-// so RestartCrewAgents silently returned {restarted:0} without dropping the
-// container. We match on the stable tail "-team-<slug>-<crewID>", which is
-// prefix-agnostic and can't cross-match a same-slug crew in another
-// workspace (the crew id is unique).
+// crew id disambiguates). The suffix lets this read-only census report
+// provisioning status without depending on the active runtime provider.
 func (h *ProvisioningHandler) findCrewContainer(ctx context.Context, crewID, slug string) (string, error) {
 	if h.docker == nil {
 		return "", nil
@@ -87,9 +86,9 @@ func (h *ProvisioningHandler) agentsPendingRestartCount(ctx context.Context, cre
 	return count
 }
 
-// RestartCrewAgents destroys the crew's runtime container so the next agent
+// RestartCrewAgents removes the crew's idle runtime container so the next agent
 // exec recreates it from the latest `cached_image`. Returns 200 with the
-// affected agent count even if no container was running (idempotent).
+// affected agent count even if no container existed (idempotent).
 //
 // Auth: requires "update" on the crew. Workspace scoping is enforced via the
 // SELECT against crews.workspace_id.
@@ -101,9 +100,9 @@ func (h *ProvisioningHandler) RestartCrewAgents(w http.ResponseWriter, r *http.R
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
-	if h.docker == nil {
+	if h.runtimeRestarter == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": "container restart not available (Docker client not configured)",
+			"error": "container restart not available (runtime provider not configured)",
 		})
 		return
 	}
@@ -127,22 +126,19 @@ func (h *ProvisioningHandler) RestartCrewAgents(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	containerID, err := h.findCrewContainer(r.Context(), crewID, slug)
-	if err != nil {
-		replyInternalError(w, h.logger, "list containers for restart", err)
+	removed, err := h.runtimeRestarter.RestartIdleCrewRuntime(r.Context(), provider.CrewRef{ID: crewID, Slug: slug})
+	switch {
+	case errors.Is(err, provider.ErrRuntimeOccupied):
+		replyError(w, http.StatusConflict, "Crew runtime is in use. Retry after its work finishes.")
 		return
-	}
-	if containerID == "" {
-		// Nothing to restart — agents will pick up the new image on next start.
+	case errors.Is(err, provider.ErrRuntimeObservation), errors.Is(err, provider.ErrRuntimeImageUpdatePending), errors.Is(err, provider.ErrRuntimeStorageUnverified):
+		replyError(w, http.StatusConflict, "Crew runtime cannot be safely restarted. Verify its state and try again.")
+		return
+	case err != nil:
+		replyInternalError(w, h.logger, "remove crew runtime for restart", err)
+		return
+	case !removed:
 		writeJSON(w, http.StatusOK, map[string]any{"restarted": 0, "runtime_removed": false})
-		return
-	}
-
-	// Force-remove drops the container. The next agent exec will trigger
-	// EnsureCrewRuntime which re-creates from the current cached_image.
-	if _, err := h.docker.ContainerRemove(r.Context(), containerID, client.ContainerRemoveOptions{Force: true}); err != nil {
-		h.logger.Error("remove crew container", "container_id", containerID, "error", err)
-		replyError(w, http.StatusInternalServerError, "Failed to remove crew container")
 		return
 	}
 

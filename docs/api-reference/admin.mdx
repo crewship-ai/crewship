@@ -4141,18 +4141,13 @@ The operator-facing Keeper audit log, plus the Phase 2 F4 evaluator routes. The 
 
 ## POST /api/v1/admin/prune-crew-runtimes
 
-Prunes crew runtime containers and volumes that are no longer needed. The
-operation is restricted to callers with `manage` permission (ADMIN or OWNER).
+Removes the current workspace's crew containers and runtime volumes while preserving shared cached images. Requires `manage` permission (ADMIN or OWNER).
 
 **Request:** no body.
 
-**Response:** `200 OK` with the number of pruned runtimes. The operation is
-safe to repeat; an unavailable runtime provider returns `503` and a pruning
-failure returns `500`.
+**Response:** `200 OK` with `removed` (resource names) and `count`. Active work or unverifiable runtime state returns `409 Conflict` before teardown. A daemon failure returns `500` with any resources already removed.
 
-**Statuses:** `200 OK`; `401` without authentication; `403` without manage
-permission; `503` when the runtime provider is unavailable; `500` for a prune
-failure.
+**Statuses:** `200 OK`; `401` without authentication; `403` without manage permission; `409` when teardown is deferred; `500` for a prune failure; `503` when the runtime provider is unavailable.
 
 ## GET /api/v1/admin/keeper/requests
 

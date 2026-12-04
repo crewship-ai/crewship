@@ -347,21 +347,20 @@ Triggers a fresh build that bypasses the provisioned-image cache and the install
 POST /api/v1/crews/{crewId}/restart-agents
 ```
 
-**Auth:** Authenticated caller with the `update` role action. **Request:** `crewId` path parameter; no body. **Response:** JSON `{ "restarted": <count> }`. **Statuses:** `200 OK`; `400`, `403`, `404`, `500`, or `503` for the conditions listed below.
+**Auth:** Authenticated caller with the `update` role action (OWNER, ADMIN, MANAGER). **Request:** `crewId` path parameter, with no body.
 
-Force-removes the crew's runtime container so the next agent exec recreates it from the current `cached_image` — without rebuilding the image. Used when an env-var change should take effect without the cost of a new image. Idempotent: when no container is running it still returns `200 OK` with `{ "restarted": 0 }`.
+Stops and removes the crew's idle runtime container while preserving its volumes. The next agent exec recreates it from the current `cached_image`. Wait for active work to finish before retrying.
 
-Requires the `update` role action (OWNER, ADMIN, MANAGER).
-
-**Response:** `200 OK` with `{ "restarted": <count> }` — the count is the number of non-deleted agents in the crew (they share one container, so all are recreated together).
+**Response:** `200 OK` with `{ "restarted": <count>, "runtime_removed": <bool> }`. If a runtime was removed, the count is the number of non-deleted agents sharing it. If no runtime existed, the response is `{"restarted": 0, "runtime_removed": false}`.
 
 | Status | Condition |
 |---|---|
 | 400 | Empty crew ID. |
 | 403 | Caller lacks `update` permission. |
 | 404 | Crew not in workspace. |
-| 500 | DB error or Docker `ContainerRemove` failure. |
-| 503 | Docker client not configured. |
+| 409 | The runtime is busy or its state cannot be verified. |
+| 500 | Database or runtime provider error. |
+| 503 | The runtime provider cannot restart crew containers. |
 
 ---
 

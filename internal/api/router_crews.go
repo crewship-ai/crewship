@@ -717,6 +717,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 		runtime.SetImageReferenceAcquirer(provisioning)
 	}
 	provisioning.EnableBuildStoragePreflight()
+	provisioning.runtimeRestarter, _ = r.activeContainer().(provider.CrewRuntimeRestarter)
 	if sandbox, ok := r.activeContainer().(provider.SandboxRuntime); ok {
 		provisioning.sandboxRuntime = sandbox
 	}

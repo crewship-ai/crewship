@@ -1,0 +1,1 @@
+- Agent filesystem guidance identifies the run's temporary home, the persistent crew workspace and the shared tools volume.

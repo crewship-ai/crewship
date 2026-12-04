@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -100,6 +101,10 @@ func (h *CrewRuntimeHandler) Prune(w http.ResponseWriter, r *http.Request) {
 	removed, err := h.pruner.PruneCrewRuntimes(ctx, crews)
 	if removed == nil {
 		removed = []string{}
+	}
+	if len(removed) == 0 && (errors.Is(err, provider.ErrRuntimeOccupied) || errors.Is(err, provider.ErrRuntimeObservation) || errors.Is(err, provider.ErrRuntimeImageUpdatePending)) {
+		replyError(w, http.StatusConflict, "Crew runtime is busy or its state cannot be verified. Retry after its work finishes.")
+		return
 	}
 	if err != nil {
 		h.logger.Error("crew runtime prune", "error", err, "removed", removed)

@@ -172,6 +172,7 @@ type Provider struct {
 	runtimeUses         sync.Map // crew id -> *provider.RuntimeUseGate
 	runtimeIdleMu       sync.RWMutex
 	runtimeIdleVerifier func(context.Context, string, string) error
+	crewPruneVerifier   func(context.Context, []string) error
 
 	// Outdated-sidecar recreation (#3964, sidecar_refresh.go): the observer
 	// told about each replacement, and the replacement noted under the crew

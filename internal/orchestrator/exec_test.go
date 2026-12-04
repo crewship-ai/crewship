@@ -569,6 +569,11 @@ func TestBuildEnvVarsSidecar_KeeperDisabled_InjectsSecrets(t *testing.T) {
 }
 
 func TestSystemPreambleContainsFilesystem(t *testing.T) {
+	for _, path := range []string{"/opt/crew-tools/bin", "/workspace/", "noexec"} {
+		if !strings.Contains(crewshipSystemPreamble, path) {
+			t.Errorf("filesystem guidance missing %q", path)
+		}
+	}
 	if !strings.Contains(crewshipSystemPreamble, "FILESYSTEM") {
 		t.Error("preamble should contain FILESYSTEM section")
 	}

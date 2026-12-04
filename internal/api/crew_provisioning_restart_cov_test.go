@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/moby/moby/client"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // covCPRFakeDocker returns a *client.Client pointed at an httptest fake
@@ -325,144 +328,58 @@ func TestProvisionStatusKeepsProgressAvailableWithBlockedRuntime(t *testing.T) {
 
 // --- RestartCrewAgents -------------------------------------------------------
 
+type runtimeRestarterFunc func(context.Context, provider.CrewRef) (bool, error)
+
+func (f runtimeRestarterFunc) RestartIdleCrewRuntime(ctx context.Context, crew provider.CrewRef) (bool, error) {
+	return f(ctx, crew)
+}
+
 func TestCovCPRRestartCrewAgents(t *testing.T) {
-	t.Run("forbidden role", func(t *testing.T) {
-		h := covCPRHandler(t, setupTestDB(t), nil)
-		rec := httptest.NewRecorder()
-		h.RestartCrewAgents(rec, covCPRRequest("ws-cpr", "VIEWER", "crew-cpr"))
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("status = %d, want 403", rec.Code)
-		}
-	})
-
-	t.Run("docker unavailable 503", func(t *testing.T) {
-		h := covCPRHandler(t, setupTestDB(t), nil)
-		rec := httptest.NewRecorder()
-		h.RestartCrewAgents(rec, covCPRRequest("ws-cpr", "ADMIN", "crew-cpr"))
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("status = %d, want 503; body=%s", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("missing crew id 400", func(t *testing.T) {
-		cli, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {})
-		h := covCPRHandler(t, setupTestDB(t), cli)
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/crews//restart", nil)
-		req = req.WithContext(withWorkspace(req.Context(), "ws-cpr", "ADMIN"))
-		h.RestartCrewAgents(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", rec.Code)
-		}
-	})
-
-	t.Run("crew not found 404", func(t *testing.T) {
-		db := setupTestDB(t)
-		covCPRSeed(t, db, 1)
-		cli, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {})
-		h := covCPRHandler(t, db, cli)
-		rec := httptest.NewRecorder()
-		h.RestartCrewAgents(rec, covCPRRequest("ws-cpr", "ADMIN", "no-such-crew"))
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("no container running — restarted 0", func(t *testing.T) {
-		db := setupTestDB(t)
-		_, crewID := covCPRSeed(t, db, 2)
-		cli, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[]`))
-		})
-		h := covCPRHandler(t, db, cli)
-		rec := httptest.NewRecorder()
-		h.RestartCrewAgents(rec, covCPRRequest("ws-cpr", "ADMIN", crewID))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-		}
-		var resp map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if resp["runtime_removed"] != false {
-			t.Fatalf("no container: %v", resp)
-		}
-		if resp["restarted"] != float64(0) {
-			t.Fatalf("restarted = %v, want 0", resp["restarted"])
-		}
-	})
-
-	t.Run("container removed — restarted count", func(t *testing.T) {
-		db := setupTestDB(t)
-		_, crewID := covCPRSeed(t, db, 2)
-		removed := false
-		cli, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/containers/json"):
-				_, _ = w.Write([]byte(`[{"Id":"cid-9","Names":["/crewship-team-alpha-crew-cpr"]}]`))
-			case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/cid-9"):
-				if r.URL.Query().Get("force") != "1" {
-					t.Errorf("expected force=1 removal, got query %q", r.URL.RawQuery)
+	for _, tt := range []struct {
+		name, role, crewID   string
+		removed              bool
+		runtimeErr           error
+		status, count, calls int
+		available            bool
+	}{
+		{name: "forbidden", role: "VIEWER", crewID: "crew-cpr", status: 403, available: true},
+		{name: "unavailable", role: "ADMIN", crewID: "crew-cpr", status: 503},
+		{name: "missing", role: "ADMIN", status: 400, available: true},
+		{name: "wrong workspace or unknown", role: "ADMIN", crewID: "other", status: 404, available: true},
+		{name: "no container", role: "ADMIN", crewID: "crew-cpr", status: 200, calls: 1, available: true},
+		{name: "removed", role: "ADMIN", crewID: "crew-cpr", removed: true, status: 200, count: 2, calls: 1, available: true},
+		{name: "busy", role: "ADMIN", crewID: "crew-cpr", runtimeErr: provider.ErrRuntimeOccupied, status: 409, calls: 1, available: true},
+		{name: "unverified", role: "ADMIN", crewID: "crew-cpr", runtimeErr: provider.ErrRuntimeObservation, status: 409, calls: 1, available: true},
+		{name: "daemon error", role: "ADMIN", crewID: "crew-cpr", runtimeErr: errors.New("daemon failure"), status: 500, calls: 1, available: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			wsID, crewID := covCPRSeed(t, db, 2)
+			h := covCPRHandler(t, db, nil)
+			calls := 0
+			if tt.available {
+				h.runtimeRestarter = runtimeRestarterFunc(func(_ context.Context, crew provider.CrewRef) (bool, error) {
+					calls++
+					if crew.ID != crewID || crew.Slug != "alpha" {
+						t.Errorf("unexpected crew: %+v", crew)
+					}
+					return tt.removed, tt.runtimeErr
+				})
+			}
+			rec := httptest.NewRecorder()
+			h.RestartCrewAgents(rec, covCPRRequest(wsID, tt.role, tt.crewID))
+			if rec.Code != tt.status || calls != tt.calls {
+				t.Fatalf("status=%d calls=%d, want %d/%d; body=%s", rec.Code, calls, tt.status, tt.calls, rec.Body.String())
+			}
+			if tt.status == 200 {
+				var result struct {
+					Restarted      int  `json:"restarted"`
+					RuntimeRemoved bool `json:"runtime_removed"`
 				}
-				removed = true
-				w.WriteHeader(http.StatusNoContent)
-			default:
-				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.RuntimeRemoved != tt.removed || result.Restarted != tt.count {
+					t.Fatalf("unexpected receipt: %+v, %v", result, err)
+				}
 			}
 		})
-		h := covCPRHandler(t, db, cli)
-		rec := httptest.NewRecorder()
-		h.RestartCrewAgents(rec, covCPRRequest("ws-cpr", "ADMIN", crewID))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-		}
-		if !removed {
-			t.Fatal("expected ContainerRemove call")
-		}
-		var resp map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if resp["runtime_removed"] != true {
-			t.Fatalf("removed container: %v", resp)
-		}
-		if resp["restarted"] != float64(2) {
-			t.Fatalf("restarted = %v, want 2", resp["restarted"])
-		}
-	})
-
-	t.Run("list error 500", func(t *testing.T) {
-		db := setupTestDB(t)
-		_, crewID := covCPRSeed(t, db, 1)
-		cli, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"message":"down"}`, http.StatusInternalServerError)
-		})
-		h := covCPRHandler(t, db, cli)
-		rec := httptest.NewRecorder()
-		h.RestartCrewAgents(rec, covCPRRequest("ws-cpr", "ADMIN", crewID))
-		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500", rec.Code)
-		}
-	})
-
-	t.Run("remove error 500", func(t *testing.T) {
-		db := setupTestDB(t)
-		_, crewID := covCPRSeed(t, db, 1)
-		cli, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			if strings.HasSuffix(r.URL.Path, "/containers/json") {
-				_, _ = w.Write([]byte(`[{"Id":"cid-9","Names":["/crewship-team-alpha-crew-cpr"]}]`))
-				return
-			}
-			http.Error(w, `{"message":"cannot remove"}`, http.StatusConflict)
-		})
-		h := covCPRHandler(t, db, cli)
-		rec := httptest.NewRecorder()
-		h.RestartCrewAgents(rec, covCPRRequest("ws-cpr", "ADMIN", crewID))
-		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500; body=%s", rec.Code, rec.Body.String())
-		}
-	})
+	}
 }

@@ -80,6 +80,30 @@ func TestVerifyRuntimeIdleUnknownStateFailsClosed(t *testing.T) {
 		t.Fatal("state failure permitted replacement")
 	}
 }
+func TestVerifyCrewPruneIdleProtectsUnfinishedStateWithoutRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		name, record string
+		want         error
+	}{
+		{name: "terminal", record: `{"status":"completed","crew_id":"crew"}`},
+		{name: "unrelated", record: `{"status":"running","crew_id":"other"}`},
+		{name: "no container yet", record: `{"status":"running","crew_id":"crew"}`, want: provider.ErrRuntimeOccupied},
+		{name: "old container gone", record: `{"status":"running","crew_id":"crew","container_id":"past"}`, want: provider.ErrRuntimeOccupied},
+		{name: "unknown owner", record: `{"status":"running","container_id":"past"}`, want: provider.ErrRuntimeObservation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newMemState()
+			if err := state.Set(t.Context(), "agent_runs", "run", []byte(tc.record)); err != nil {
+				t.Fatal(err)
+			}
+			o := New(idleProbeContainer{}, state, quietLifecycleLogger())
+			if err := o.VerifyCrewPruneIdle(t.Context(), []string{"crew", "second"}); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestIdleProcessTreeRejectsIncompleteAndUnknownBaselines(t *testing.T) {
 	if err := idleProcessTree(idleCensus); err == nil {
 		t.Fatal("truncated census accepted without completion marker")
