@@ -18,6 +18,7 @@ import (
 
 const podmanFeatureBuilderEnv = "CREWSHIP_EXPERIMENTAL_PODMAN_FEATURE_BUILDER"
 const podmanBuildContextLimit = 64 << 20
+const podmanBuildExtraHosts = `["host.docker.internal:host-gateway"]`
 
 type podmanBuildClient interface {
 	CommitClient
@@ -83,13 +84,15 @@ func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag string, onLog
 		return "", fmt.Errorf("rewind Podman build context: %w", err)
 	}
 	// Podman's Docker-compatible endpoint uses local layer caching by default
-	// when the request does not override its layers option.
+	// when the request does not override its layers option. Podman decodes
+	// extrahosts as a JSON list in one query value. ImageBuild forwards the
+	// supplied values unchanged.
 	result, err := b.client.ImageBuild(ctx, archive, client.ImageBuildOptions{
 		Tags:        []string{tag},
 		NoCache:     noCache,
 		Remove:      true,
 		ForceRemove: true,
-		ExtraHosts:  []string{"host.docker.internal:host-gateway"},
+		ExtraHosts:  []string{podmanBuildExtraHosts},
 	})
 	if err != nil {
 		return "", fmt.Errorf("start Podman image build: %w", err)

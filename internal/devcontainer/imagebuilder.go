@@ -555,14 +555,14 @@ func stageOwnedBuildContext(instanceID, baseImage string, features []*ResolvedFe
 // the Dockerfile written into the context: the tag and the acquisition key are
 // derived from the Dockerfile without it, so an explicit rebuild replaces the
 // image under the same tag instead of leaving one more tag behind per click.
-func stageFeatureBuildContext(instanceID, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, agentCLIRebuild string, isolateFeatureCaches bool) (contextDir, dockerfile, tag string, err error) {
+func stageFeatureBuildContext(instanceID, baseImage string, features []*ResolvedFeature, optionsByRef map[string]map[string]any, rootEnv map[string]string, agentCLIRebuild string, podmanFeatureLayer bool) (contextDir, dockerfile, tag string, err error) {
 	spec := DockerfileBuild{
-		BaseImage:            baseImage,
-		Features:             features,
-		OptionsByRef:         optionsByRef,
-		RootEnv:              rootEnv,
-		Labels:               imageBuildLabels(instanceID, ImageKindFeature, ""),
-		IsolateFeatureCaches: isolateFeatureCaches,
+		BaseImage:          baseImage,
+		Features:           features,
+		OptionsByRef:       optionsByRef,
+		RootEnv:            rootEnv,
+		Labels:             imageBuildLabels(instanceID, ImageKindFeature, ""),
+		PodmanFeatureLayer: podmanFeatureLayer,
 	}
 	dockerfile, err = GenerateDockerfile(spec)
 	if err != nil {

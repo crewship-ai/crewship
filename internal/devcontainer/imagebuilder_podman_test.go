@@ -85,6 +85,9 @@ func TestPodmanFeatureBuildUsesReturnedImmutableID(t *testing.T) {
 	if opts := api.buildOpts; !opts.NoCache || !opts.Remove || !opts.ForceRemove || len(opts.Tags) != 1 || opts.Tags[0] != tag {
 		t.Fatalf("unexpected forced build request: %+v", opts)
 	}
+	if hosts := api.buildOpts.ExtraHosts; len(hosts) != 1 || hosts[0] != `["host.docker.internal:host-gateway"]` {
+		t.Fatalf("expected a single JSON-encoded Podman extra-host list, got %q", hosts)
+	}
 	api.id = "sha256:" + strings.Repeat("d", 64)
 	if err := builder.Build(t.Context(), dir, tag, nil); err == nil {
 		t.Fatal("accepted a tag referring to a different build artifact")
@@ -119,21 +122,22 @@ func TestPodmanBuildContextLimit(t *testing.T) {
 }
 
 func TestPodmanFeatureDockerfileKeepsOldPrefixIsolated(t *testing.T) {
-	old := &ResolvedFeature{Metadata: FeatureMetadata{ID: "old"}}
+	old := &ResolvedFeature{Metadata: FeatureMetadata{ID: "old", ContainerEnv: map[string]string{"FEATURE_VAR": "deferred"}}}
 	more := &ResolvedFeature{Metadata: FeatureMetadata{ID: "next"}}
 	single, err := GenerateDockerfile(DockerfileBuild{
-		BaseImage: "example.com/base:1", Features: []*ResolvedFeature{old}, IsolateFeatureCaches: true,
+		BaseImage: "example.com/base:1", Features: []*ResolvedFeature{old}, PodmanFeatureLayer: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	added, err := GenerateDockerfile(DockerfileBuild{
-		BaseImage: "example.com/base:1", Features: []*ResolvedFeature{old, more}, IsolateFeatureCaches: true,
+		BaseImage: "example.com/base:1", Features: []*ResolvedFeature{old, more}, PodmanFeatureLayer: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(added, single) || strings.Contains(added, "--mount=type=cache") {
+	if !strings.HasPrefix(added, single) || !strings.Contains(added, "USER 0:0\n") ||
+		strings.Contains(added, "--mount=type=cache") || strings.Contains(added, "ENV FEATURE_VAR") {
 		t.Fatalf("unsafe or changed prefix after adding feature: %s", added)
 	}
 }

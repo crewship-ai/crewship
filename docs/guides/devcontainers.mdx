@@ -196,6 +196,33 @@ Parser lives in `internal/devcontainer/config.go`:
   `postCreateCommand` accepts the polymorphic forms from the spec: a single string, an array of strings (run sequentially), or an object of named commands (keys ignored, values executed). See `parsePolymorphicCommand` in `internal/devcontainer/config.go`.
 </Note>
 
+### Experimental Podman feature layer cache
+
+Operators testing an existing local Podman socket can set
+`CREWSHIP_EXPERIMENTAL_PODMAN_FEATURE_BUILDER=1` in the Crewship server process
+environment and restart Crewship. The setting is off by default. Crewship uses
+the configured container API client for both the feature build and subsequent
+container creation.
+
+An ordinary provisioning run can reuse earlier image layers when the new
+feature follows an unchanged ordered prefix. Changing feature inputs or
+dependency order can require rebuilding the affected layers. An explicit
+rebuild bypasses the Podman feature-layer cache. Crewship still runs mise and
+lifecycle hooks in the scratch container and verifies the requested adapter
+CLIs before publishing the crew image.
+
+The experimental build context is limited to 64 MiB after tar framing.
+Feature install scripts run as root in the builder. A build stage has no
+Crewship scratch-container ID, and independently running feature scripts can
+observe different process lifetimes than installs in the same container.
+Check feature behavior on the intended Podman installation before relying on
+the setting.
+
+To fall back to the existing installer, unset the variable and restart
+Crewship. Existing selected image IDs remain valid. Trigger an explicit
+rebuild if a crew needs a fresh image from the existing installer after
+switching back.
+
 ### mise config
 
 ```json
