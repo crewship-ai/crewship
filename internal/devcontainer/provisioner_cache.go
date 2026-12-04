@@ -265,7 +265,8 @@ func (p *Provisioner) imageExists(ctx context.Context, ref string) (bool, error)
 			return false, nil
 		}
 		// Podman can list a locally built short name under a registry-qualified
-		// RepoTag. Ask the same daemon that will create the container to resolve
+		// RepoTag. A suffix only selects a candidate for inspection. Ask the
+		// same daemon that will create the container to resolve
 		// the requested name. ImageInspect only looks in its local store.
 		_, err := p.docker.ImageInspect(ctx, ref)
 		switch {

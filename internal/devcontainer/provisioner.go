@@ -648,7 +648,10 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// then runs mise, postCreate hooks and env baking before the final commit —
 	// so this is a surgical swap of just the feature-install step.
 	effectiveBase := baseImage
-	useBuildKit := p.builder != nil && p.builder.Available() && len(resolvedFeatures) > 0
+	useBuildKit := len(resolvedFeatures) > 0 && p.builder != nil && p.builder.Available()
+	if builder, ok := p.builder.(*DockerBuildKitBuilder); useBuildKit && ok {
+		useBuildKit = builder.supportsCommitDaemon(ctx, p.docker)
+	}
 	if useBuildKit {
 		// buildFeatureImage emits image_build_start, per-feature feature_install,
 		// image_build_done, and on any failure provision.failed (with the build

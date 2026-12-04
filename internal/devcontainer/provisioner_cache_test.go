@@ -244,3 +244,16 @@ func TestImageExistsResolvesLocalShortNameAgainstDaemon(t *testing.T) {
 		t.Fatalf("unavailable daemon: hit=%v err=%v", hit, err)
 	}
 }
+
+func TestImageExistsForeignSuffixNeedsLocalResolution(t *testing.T) {
+	const ref = "crewship-cache:engineering"
+	m := &mockCommitClient{existingImages: []string{"registry.example/team/" + ref}}
+	p := NewProvisioner(m, nil, nil, testLogger())
+	if hit, err := p.imageExists(t.Context(), ref); err != nil || hit || m.inspectCalls != 1 {
+		t.Fatalf("local image absent: hit=%v err=%v inspect calls=%d", hit, err, m.inspectCalls)
+	}
+	m.inspectErr = errors.New("connection failed")
+	if hit, err := p.imageExists(t.Context(), ref); hit || !errors.Is(err, m.inspectErr) || m.inspectCalls != 2 {
+		t.Fatalf("local resolution failed: hit=%v err=%v inspect calls=%d", hit, err, m.inspectCalls)
+	}
+}
