@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,12 +46,18 @@ func TestChatMemorySave_ConcurrentRootlessPeerEdits(t *testing.T) {
 	if err := os.WriteFile(card+".lock", nil, 0o444); err != nil {
 		t.Fatal(err)
 	}
+	editHost := memory.EditPeerCard
 	probe, err := os.OpenFile(card+".lock", os.O_RDWR, 0)
-	if err == nil {
+	switch {
+	case err == nil:
 		probe.Close()
-		t.Skip("test needs an unprivileged user to exercise the permission fallback")
-	}
-	if !errors.Is(err, fs.ErrPermission) {
+		// A privileged test process can open the real sentinel. Model the
+		// same denial at the host edit boundary so both concurrent calls
+		// still exercise the container writer and its production lock.
+		editHost = func(context.Context, memory.PeerPaths, string, string, func(string) (string, error)) (string, error) {
+			return "", &fs.PathError{Op: "open", Path: card + ".lock", Err: syscall.EACCES}
+		}
+	case !errors.Is(err, fs.ErrPermission):
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -64,7 +71,7 @@ func TestChatMemorySave_ConcurrentRootlessPeerEdits(t *testing.T) {
 		_, failure := h.editOwnPeerCard(ctx, c, func(current string) (string, bool) {
 			next, added := memory.AddPeerEntries(current, []string{line})
 			return next, added[0]
-		})
+		}, editHost)
 		results <- failure
 	}
 	go edit("First note.")

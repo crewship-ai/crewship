@@ -456,7 +456,7 @@ func (h *MemoryMutationHandler) saveChatMemoryItem(r *http.Request, c chatMemory
 		added, failure := h.editOwnPeerCard(r.Context(), c, func(current string) (string, bool) {
 			next, added := memory.AddPeerEntries(current, []string{item.Text})
 			return next, added[0]
-		})
+		}, memory.EditPeerCard)
 		if failure != nil && !added {
 			return chatMemorySavedItem{}, failure
 		}
@@ -539,7 +539,7 @@ func (h *MemoryMutationHandler) removeChatMemoryItem(r *http.Request, c chatMemo
 		_, failure := h.editOwnPeerCard(r.Context(), c, func(current string) (string, bool) {
 			next, removed := memory.RemovePeerEntries(current, []string{item.Entry})
 			return next, removed > 0
-		})
+		}, memory.EditPeerCard)
 		return failure
 	}
 	body, _ := json.Marshal(MemoryEntryDeleteRequest{OperationID: fmt.Sprintf("%s:%s:%d", saveID, purpose, i), Entry: item.Entry, Scope: item.Destination})
@@ -594,7 +594,12 @@ func (b *bufferedResponse) WriteHeader(status int) {
 // lists cards from follows the file. On rootless Podman the host may not
 // write the memory tree; the edit is then published from the crew container,
 // as AddUserEntry does.
-func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemoryChat, edit func(string) (string, bool)) (bool, *chatMemoryFailure) {
+func (h *MemoryMutationHandler) editOwnPeerCard(
+	ctx context.Context,
+	c chatMemoryChat,
+	edit func(string) (string, bool),
+	editHost func(context.Context, memory.PeerPaths, string, string, func(string) (string, error)) (string, error),
+) (bool, *chatMemoryFailure) {
 	if h.storagePath == "" {
 		return false, &chatMemoryFailure{status: http.StatusServiceUnavailable, body: map[string]any{"error": "storage base path is not configured"}}
 	}
@@ -622,7 +627,7 @@ func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemor
 			"error": "personal memory is off, so nothing about you can be saved", "code": "personal_memory_off"}}
 	}
 	changed := false
-	content, err := memory.EditPeerCard(ctx, paths, c.userID, c.wsID, func(current string) (string, error) {
+	content, err := editHost(ctx, paths, c.userID, c.wsID, func(current string) (string, error) {
 		next, did := edit(current)
 		changed = did
 		return next, nil
