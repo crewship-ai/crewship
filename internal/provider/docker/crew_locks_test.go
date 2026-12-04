@@ -4,60 +4,58 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/crewship-ai/crewship/internal/provider"
 )
 
-// TestCrewOperationGate_SameCrewSerializes proves the per-crew gate prevents
+// TestLockForCrew_SameCrewSerializes proves the per-crew lock prevents
 // the "Conflict: container name already in use" race that bit us when
 // dispatching N issues to the same crew in the same instant. Two
 // concurrent callers for the same crew_id must see each other.
-func TestCrewOperationGate_SameCrewSerializes(t *testing.T) {
+func TestLockForCrew_SameCrewSerializes(t *testing.T) {
 	p := &Provider{}
 
-	first := p.crewOperationGate("crew-A")
-	second := p.crewOperationGate("crew-A")
+	first := p.lockForCrew("crew-A")
+	second := p.lockForCrew("crew-A")
 
 	if first != second {
-		t.Fatal("two crewOperationGate calls for the same crew_id must return the same gate")
+		t.Fatal("two lockForCrew calls for the same crew_id must return the same lock")
 	}
 }
 
-// Different crews → different gates, so unrelated crews still
+// Different crews → different locks, so unrelated crews still
 // dispatch in parallel.
-func TestCrewOperationGate_DifferentCrewsParallel(t *testing.T) {
+func TestLockForCrew_DifferentCrewsParallel(t *testing.T) {
 	p := &Provider{}
 
-	a := p.crewOperationGate("crew-A")
-	b := p.crewOperationGate("crew-B")
+	a := p.lockForCrew("crew-A")
+	b := p.lockForCrew("crew-B")
 
 	if a == b {
-		t.Fatal("different crew_ids must get distinct gates")
+		t.Fatal("different crew_ids must get distinct locks")
 	}
 }
 
 // Concurrent first-time access to the same crew_id from many goroutines
-// must still return one shared gate (LoadOrStore vs raw Store
+// must still return one shared lock (LoadOrStore vs raw Store
 // regression check).
-func TestCrewOperationGate_ConcurrentInit(t *testing.T) {
+func TestLockForCrew_ConcurrentInit(t *testing.T) {
 	p := &Provider{}
 
 	const N = 100
 	var wg sync.WaitGroup
-	results := make([]*provider.RuntimeUseGate, N)
+	results := make([]crewOperationLock, N)
 	wg.Add(N)
 	for i := 0; i < N; i++ {
 		i := i
 		go func() {
 			defer wg.Done()
-			results[i] = p.crewOperationGate("crew-X")
+			results[i] = p.lockForCrew("crew-X")
 		}()
 	}
 	wg.Wait()
 
 	for i := 1; i < N; i++ {
 		if results[0] != results[i] {
-			t.Fatalf("goroutine %d got a different gate from goroutine 0 — LoadOrStore was bypassed", i)
+			t.Fatalf("goroutine %d got a different lock from goroutine 0 — LoadOrStore was bypassed", i)
 		}
 	}
 }
@@ -65,22 +63,22 @@ func TestCrewOperationGate_ConcurrentInit(t *testing.T) {
 // Verifies that holding the lock for one crew does NOT block calls for
 // another crew — different crew dispatches must remain parallel even
 // when one crew is mid-create.
-func TestCrewOperationGate_OneCrewLockedOthersFree(t *testing.T) {
+func TestLockForCrew_OneCrewLockedOthersFree(t *testing.T) {
 	p := &Provider{}
-	releaseA, err := p.crewOperationGate("crew-A").Exclusive(t.Context())
-	if err != nil {
+	a := p.lockForCrew("crew-A")
+	if err := a.lock(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	defer releaseA()
+	defer a.unlock()
 
 	done := make(chan struct{})
 	go func() {
-		releaseB, err := p.crewOperationGate("crew-B").Exclusive(t.Context())
-		if err != nil {
+		b := p.lockForCrew("crew-B")
+		if err := b.lock(t.Context()); err != nil {
 			t.Error(err)
 			return
 		}
-		releaseB()
+		b.unlock()
 		close(done)
 	}()
 
@@ -88,6 +86,6 @@ func TestCrewOperationGate_OneCrewLockedOthersFree(t *testing.T) {
 	case <-done:
 		// good — other crews are unaffected
 	case <-time.After(2 * time.Second):
-		t.Fatal("crew-B gate was blocked by crew-A's lock — they should be independent")
+		t.Fatal("crew-B lock was blocked by crew-A's lock — they should be independent")
 	}
 }

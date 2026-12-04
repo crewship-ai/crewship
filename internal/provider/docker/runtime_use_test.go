@@ -20,11 +20,11 @@ func TestRuntimeUseCancelledWhileWaitingForCrewOperationReleasesReservation(t *t
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	t.Cleanup(cleanup)
-	unlock, ok := p.crewOperationGate("crew").TryExclusive()
-	if !ok {
-		t.Fatal("could not take crew operation gate")
+	held := p.lockForCrew("crew")
+	if !held.tryLock() {
+		t.Fatal("could not take crew operation lock")
 	}
-	defer unlock()
+	defer held.unlock()
 
 	arrived := make(chan struct{})
 	p.cfg.OwnerActive = func(context.Context, string) error {

@@ -66,11 +66,11 @@ func (p *Provider) InspectContainer(ctx context.Context, id string) (resourcelif
 }
 
 func (p *Provider) RemoveIdleRuntime(ctx context.Context, containerID, crewID string, verify func(resourcelifecycle.RetentionContainer) error) error {
-	unlock, err := p.crewOperationGate(crewID).Exclusive(ctx)
-	if err != nil {
+	lock := p.lockForCrew(crewID)
+	if err := lock.lock(ctx); err != nil {
 		return err
 	}
-	defer unlock()
+	defer lock.unlock()
 	fresh, err := p.InspectContainer(ctx, containerID)
 	if err != nil {
 		return err

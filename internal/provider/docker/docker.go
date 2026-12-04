@@ -165,7 +165,7 @@ type Provider struct {
 	// found" and "container create" — N-1 of them fail with
 	// `Conflict: container name already in use`. Different crews still
 	// run in parallel.
-	crewLocks sync.Map // crew_id (string) → *provider.RuntimeUseGate, exclusive operations only
+	crewLocks sync.Map // crew_id (string) → crewOperationLock
 
 	// Runtime users outlive EnsureCrewRuntime; image activation requires their
 	// exclusive counterpart. The idle verifier covers recovered/external work.
@@ -281,15 +281,45 @@ func (p *Provider) evictWarmContainer(containerID string) {
 	})
 }
 
-// crewOperationGate serializes setup and service reconciliation. It is
-// independent of the runtime-use gate, which covers each live execution.
-func (p *Provider) crewOperationGate(crewID string) *provider.RuntimeUseGate {
-	if gate, ok := p.crewLocks.Load(crewID); ok {
-		return gate.(*provider.RuntimeUseGate)
+// lockForCrew serializes setup and service reconciliation independently of
+// the runtime-use gate. A cancelled operation can leave without waking other
+// waiters or holding a live-execution reservation.
+func (p *Provider) lockForCrew(crewID string) crewOperationLock {
+	if lock, ok := p.crewLocks.Load(crewID); ok {
+		return lock.(crewOperationLock)
 	}
-	actual, _ := p.crewLocks.LoadOrStore(crewID, &provider.RuntimeUseGate{})
-	return actual.(*provider.RuntimeUseGate)
+	actual, _ := p.crewLocks.LoadOrStore(crewID, make(crewOperationLock, 1))
+	return actual.(crewOperationLock)
 }
+
+type crewOperationLock chan struct{}
+
+func (l crewOperationLock) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case l <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			l.unlock()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l crewOperationLock) tryLock() bool {
+	select {
+	case l <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l crewOperationLock) unlock() { <-l }
 
 // lockForMigration returns the mutex guarding the legacy-resource migration
 // for a given legacy slug, creating it on first use. See the migrationLocks
