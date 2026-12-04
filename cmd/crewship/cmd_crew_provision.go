@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -116,7 +117,7 @@ Pass --no-watch to fire-and-forget; use 'crewship crew provision status
 		}
 
 		fmt.Fprintf(os.Stdout, "%sBuilding container image for %q…%s\n", cli.Bold, args[0], cli.Reset)
-		return watchProvision(client, crewID, args[0])
+		return watchProvision(cmd.Context(), client, crewID, args[0])
 	},
 }
 
@@ -140,7 +141,7 @@ var crewProvisionStatusCmd = &cobra.Command{
 
 		watch, _ := cmd.Flags().GetBool("watch")
 		if watch {
-			return watchProvision(client, crewID, args[0])
+			return watchProvision(cmd.Context(), client, crewID, args[0])
 		}
 
 		// Single-shot status snapshot.
@@ -308,7 +309,7 @@ var crewRebuildCmd = &cobra.Command{
 		}
 
 		fmt.Fprintf(os.Stdout, "%sRebuilding container image for %q…%s\n", cli.Bold, args[0], cli.Reset)
-		return watchProvision(client, crewID, args[0])
+		return watchProvision(cmd.Context(), client, crewID, args[0])
 	},
 }
 
@@ -318,63 +319,78 @@ var crewRebuildCmd = &cobra.Command{
 //
 // Cap is 10 minutes — longer than any realistic build, short enough to not
 // hang a CI pipeline indefinitely if the server forgets a job.
-func watchProvision(client *cli.Client, crewID, slug string) error {
-	r := &checklistRenderer{}
-	const pollInterval = 1 * time.Second
-	const maxIdleTicks = 600
+func watchProvision(ctx context.Context, client *cli.Client, crewID, slug string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	const watchTimeout = 10 * time.Minute
+	const pollInterval = time.Second
 	const maxConsecutiveTimeoutRetries = 2
+	watchCtx, cancel := context.WithTimeout(ctx, watchTimeout)
+	defer cancel()
+	client = client.WithContext(watchCtx)
+	r := &checklistRenderer{}
 	timeouts := 0
 
-	for tick := 0; tick < maxIdleTicks; tick++ {
+	for watchCtx.Err() == nil {
 		resp, err := client.Get("/api/v1/crews/" + crewID + "/provision")
 		if err != nil {
+			if watchCtx.Err() != nil {
+				break
+			}
 			// A stalled status read says nothing about the build outcome.
 			// Retry only this GET, with a bound on consecutive timeouts.
 			var timeout net.Error
-			if errors.As(err, &timeout) && timeout.Timeout() && timeouts < maxConsecutiveTimeoutRetries {
-				timeouts++
-				time.Sleep(pollInterval)
-				continue
+			if !errors.As(err, &timeout) || !timeout.Timeout() || timeouts >= maxConsecutiveTimeoutRetries {
+				return fmt.Errorf("status fetch: %w", err)
 			}
-			return fmt.Errorf("status fetch: %w", err)
-		}
-		timeouts = 0
-		if err := cli.CheckError(resp); err != nil {
-			return err
-		}
-		var status provisionStatusResponse
-		if err := cli.ReadJSON(resp, &status); err != nil {
-			return err
-		}
-
-		r.render(&status)
-
-		switch status.Status {
-		case "completed":
-			// "provisioned" has been read as "ready to use" often
-			// enough to cost a deploy an hour: provision builds an
-			// image and nothing more, and on a cache hit it reaches
-			// here in a second or two having started nothing. The
-			// container is created lazily on the crew's first agent
-			// run, and until then `crew files save` into the shared
-			// tree 409s. One line, so the next reader knows.
-			cli.PrintSuccess(fmt.Sprintf("Crew %q provisioned (container image ready).", slug))
-			fmt.Fprintf(os.Stdout, "  %sImage only — nothing is running yet. Start the container with "+
-				"'crewship crew start %s', or let the crew's first agent run start it.%s\n",
-				cli.Dim, slug, cli.Reset)
-			if status.AgentsPendingRestart > 0 {
-				fmt.Fprintf(os.Stdout, "  %s%d agent%s on the old image. Run 'crewship crew restart-agents %s' when ready.%s\n",
-					cli.Yellow, status.AgentsPendingRestart, plural(status.AgentsPendingRestart), slug, cli.Reset)
+			timeouts++
+		} else {
+			timeouts = 0
+			if err := cli.CheckError(resp); err != nil {
+				return err
 			}
-			return nil
-		case "failed":
-			cli.PrintError(fmt.Sprintf("Provisioning failed: %s", status.Error))
-			return fmt.Errorf("provisioning failed")
+			var status provisionStatusResponse
+			if err := cli.ReadJSON(resp, &status); err != nil {
+				return err
+			}
+
+			r.render(&status)
+
+			switch status.Status {
+			case "completed":
+				// "provisioned" has been read as "ready to use" often
+				// enough to cost a deploy an hour: provision builds an
+				// image and nothing more, and on a cache hit it reaches
+				// here in a second or two having started nothing. The
+				// container is created lazily on the crew's first agent
+				// run, and until then `crew files save` into the shared
+				// tree 409s. One line, so the next reader knows.
+				cli.PrintSuccess(fmt.Sprintf("Crew %q provisioned (container image ready).", slug))
+				fmt.Fprintf(os.Stdout, "  %sImage only — nothing is running yet. Start the container with "+
+					"'crewship crew start %s', or let the crew's first agent run start it.%s\n",
+					cli.Dim, slug, cli.Reset)
+				if status.AgentsPendingRestart > 0 {
+					fmt.Fprintf(os.Stdout, "  %s%d agent%s on the old image. Run 'crewship crew restart-agents %s' when ready.%s\n",
+						cli.Yellow, status.AgentsPendingRestart, plural(status.AgentsPendingRestart), slug, cli.Reset)
+				}
+				return nil
+			case "failed":
+				cli.PrintError(fmt.Sprintf("Provisioning failed: %s", status.Error))
+				return fmt.Errorf("provisioning failed")
+			}
+
 		}
 
-		time.Sleep(pollInterval)
+		select {
+		case <-watchCtx.Done():
+		case <-time.After(pollInterval):
+		}
 	}
-	return fmt.Errorf("provisioning did not complete within %s", time.Duration(maxIdleTicks)*pollInterval)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("provisioning did not complete within %s: %w", watchTimeout, watchCtx.Err())
 }
 
 // checklistRenderer redraws a multi-line checklist in place between polls
