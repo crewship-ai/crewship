@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.1.0
+version: 2.1.1
 modes: [ask, propose, edit]
 capabilities:
   supported: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues, proposal]
@@ -84,8 +84,9 @@ finds a named column. To change the Sheet, take the lease with
 `craft_sheet_acquire`, then send one `craft_sheet_apply` with the lease
 generation, the version you read as `base_version`, a new `request_id` and
 the sheet name in every write as `params.sheet` (sheet L, cell B8 is
-'L'!B8). Then call `craft_sheet_release`. If the apply is refused as not
-allowed, send the same change with `craft_sheet_propose` and say so.
+'L'!B8). Then call `craft_sheet_release`. If the apply returns
+`proposal_required`, send the same change with `craft_sheet_propose` over the
+same `base_version` and report the proposal.
 
 ### Attached in chat: GridCraft tools
 
@@ -125,9 +126,9 @@ again and plan the edit against the new cells; never copy the newer version
 into `base_version` and resend. A `503` with an uncertain outcome is retried
 only with the exact same arguments and `request_id`.
 
-In chat, when a Sheet tool refuses, tell the person at once what it said
-and stop; do not work around it. An uncertain write is never sent again as
-a new request.
+In chat, for any refusal other than the `proposal_required` fallback above,
+tell the person at once what the tool said and stop. Reconcile an uncertain
+write only with the same arguments and `request_id`.
 
 ## Agent modes
 

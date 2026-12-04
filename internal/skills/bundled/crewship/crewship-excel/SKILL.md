@@ -1,7 +1,7 @@
 ---
 name: crewship-excel
 display_name: Excel
-version: 1.2.0
+version: 1.2.1
 category: DATA
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -45,5 +45,7 @@ a new call. Report the saved result the tool returns.
 When the run offers no GridCraft tools: read with `craft_sheet_read`, take
 the lease with `craft_sheet_acquire`, then send one `craft_sheet_apply` with
 the version you read as `base_version`, a new `request_id` and `params.sheet`
-in every write, and call `craft_sheet_release`. If the apply is refused as
-not allowed, send the same change with `craft_sheet_propose` and say so.
+in every write, and call `craft_sheet_release`. If the apply returns
+`proposal_required`, send the same change with `craft_sheet_propose` over the
+same `base_version` and report the proposal. For any other refusal, tell the
+person what the tool said and stop.
