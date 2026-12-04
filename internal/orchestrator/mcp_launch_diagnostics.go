@@ -23,7 +23,7 @@ func mcpLaunchChecksFor(specs []mcpSpec) mcpLaunchChecks {
 		}
 		command := path.Base(spec.Command)
 		npmExec := command == "npm" && len(spec.Args) > 0 && (spec.Args[0] == "exec" || spec.Args[0] == "x")
-		if spec.Command == "npx" || spec.Command == "npm" && npmExec {
+		if (spec.Command == "npx" || spec.Command == "npm" && npmExec) && spec.Env["PATH"] == "" {
 			checks.npx = checks.npx || command == "npx"
 			checks.npm = checks.npm || npmExec
 		}

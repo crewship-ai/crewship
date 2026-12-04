@@ -26,12 +26,42 @@ func githubMCPReleaseKey() string {
 		githubMCPAMD64Binary, githubMCPARM64Binary}, ":") + "|"
 }
 
+// A compatible base may already contain the destination. Check each component
+// from the root outwards, so once a parent is trusted the agent cannot replace
+// the next component between validation and use.
+const githubMCPInstallDirectoryGuard = `trusted_path() {
+  [ ! -L "$1" ] &&
+  ownership=$(stat -c '%u %a' -- "$1") &&
+  [ "${ownership%% *}" = 0 ] &&
+  [ "$(( 0${ownership#* } & 022 ))" -eq 0 ]
+}
+trusted_directory() {
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    mkdir -m 0755 -- "$1" || return 1
+  fi
+  [ -d "$1" ] && trusted_path "$1"
+}
+trusted_destination() {
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    return 0
+  fi
+  [ -f "$1" ] && trusted_path "$1"
+}
+`
+
 // Fetch at build time. Extract only the required member of the verified
 // archive and keep it outside writable agent volumes.
 const installGitHubMCPScript = `set -eu
 PATH=/usr/bin:/bin
 export PATH
 umask 077
+` + githubMCPInstallDirectoryGuard + `
+if ! trusted_directory / || ! trusted_directory /opt ||
+   ! trusted_directory /opt/crewship || ! trusted_directory "${2%/*}" ||
+   ! trusted_destination "$2"; then
+  printf '%s\n' 'GitHub MCP installation path is not a trusted image path' >&2
+  exit 1
+fi
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) arch=x86_64; archive_sha=$3; binary_sha=$4 ;;
   Linux:aarch64|Linux:arm64) arch=arm64; archive_sha=$5; binary_sha=$6 ;;
@@ -49,16 +79,22 @@ printf '%s  %s\n' "$archive_sha" "$tmp/release.tar.gz" | sha256sum --check --sta
 tar -xOzf "$tmp/release.tar.gz" github-mcp-server > "$tmp/github-mcp-server"
 printf '%s  %s\n' "$binary_sha" "$tmp/github-mcp-server" | sha256sum --check --status ||
   { printf '%s\n' 'GitHub MCP binary checksum mismatch' >&2; exit 1; }
-install -d -m 0755 "${2%/*}"
 install -m 0755 "$tmp/github-mcp-server" "$2"
 `
+
+// Exec inherits the base image's environment. Clear variables affecting shell
+// initialization, binary loading, and archive tools before starting the script.
+var githubMCPInstallerEnv = []string{
+	"ENV=", "BASH_ENV=", "LD_PRELOAD=", "LD_LIBRARY_PATH=", "LD_AUDIT=",
+	"TAR_OPTIONS=", "GZIP=",
+}
 
 func installGitHubMCPServer(ctx context.Context, containerID string, exec ExecFunc) error {
 	stdout, code, err := exec(ctx, containerID, []string{
 		"/bin/sh", "-c", installGitHubMCPScript, "crewship-github-mcp",
 		strings.TrimSuffix(githubMCPSource, "/"), GitHubMCPServerPath,
 		githubMCPAMD64Archive, githubMCPAMD64Binary, githubMCPARM64Archive, githubMCPARM64Binary,
-	}, "0:0", nil)
+	}, "0:0", githubMCPInstallerEnv)
 	if err != nil {
 		return fmt.Errorf("install pinned GitHub MCP server: %w", err)
 	}

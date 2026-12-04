@@ -24,6 +24,14 @@ func TestMCPLaunchChecksUsesEffectiveStdioConfig(t *testing.T) {
 	}
 }
 
+func TestMCPLaunchChecksRespectsLauncherPathOverride(t *testing.T) {
+	spec := mcpSpec{Command: "npx", Transport: "stdio", Env: map[string]string{"PATH": "/custom/bin"}}
+	want := mcpLaunchChecks{npmDefaultCache: true}
+	if got := mcpLaunchChecksFor([]mcpSpec{spec}); got != want {
+		t.Fatalf("launch checks = %+v, want %+v", got, want)
+	}
+}
+
 func TestMCPLaunchProbeDefaultCacheMount(t *testing.T) {
 	base := t.TempDir()
 	mountInfo := filepath.Join(base, "mountinfo")

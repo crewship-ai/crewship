@@ -2,6 +2,9 @@ package devcontainer
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +27,7 @@ func TestGitHubMCPServerOptIn(t *testing.T) {
 
 func TestGitHubMCPServerInstallCommand(t *testing.T) {
 	err := installGitHubMCPServer(context.Background(), "scratch", func(_ context.Context, id string, cmd []string, user string, env []string) (string, int, error) {
-		if id != "scratch" || user != "0:0" || len(env) != 0 {
+		if id != "scratch" || user != "0:0" || !slices.Contains(env, "TAR_OPTIONS=") || !slices.Contains(env, "LD_PRELOAD=") {
 			t.Fatalf("unexpected installer execution: id=%q user=%q env=%v", id, user, env)
 		}
 		for _, required := range []string{GitHubMCPServerPath, githubMCPAMD64Archive, githubMCPARM64Archive, githubMCPAMD64Binary, githubMCPARM64Binary} {
@@ -75,4 +78,38 @@ func TestGitHubMCPServerOnlyCustomizationBuildsImage(t *testing.T) {
 			t.Fatal("build did not record the pinned managed installer and select its image")
 		}
 	})
+}
+
+func TestGitHubMCPServerRejectsUnsafeInstallPaths(t *testing.T) {
+	dir := t.TempDir()
+	writable := filepath.Join(dir, "writable")
+	if err := os.Mkdir(writable, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(writable, 0777); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(writable, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, path, check string
+	}{
+		{"writable directory", writable, "trusted_directory"},
+		{"symlinked directory", link, "trusted_directory"},
+		{"symlinked destination", link, "trusted_destination"},
+		{"directory as executable", writable, "trusted_destination"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := exec.Command("/bin/sh", "-ec", githubMCPInstallDirectoryGuard+`
+if "$1" "$2"; then
+  exit 1
+fi
+`, "crewship-test", test.check, test.path)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("unsafe install path accepted: %v: %s", err, out)
+			}
+		})
+	}
 }
