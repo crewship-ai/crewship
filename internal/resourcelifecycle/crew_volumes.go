@@ -331,8 +331,8 @@ const CrewVolumePruneRequestMaxBytes = 64 << 10
 
 // CrewVolumeTarget identifies a concrete volume from a prune preview.
 type CrewVolumeTarget struct {
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
+	Name      string `json:"name" yaml:"name"`
+	CreatedAt string `json:"created_at" yaml:"created_at"`
 }
 
 // PruneCrewVolumes is the explicit admin action behind

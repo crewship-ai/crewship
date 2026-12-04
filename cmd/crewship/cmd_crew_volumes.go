@@ -43,9 +43,9 @@ type crewVolumePruneResult struct {
 }
 
 type crewVolumePruneBatch struct {
-	Orphaned bool                                 `json:"orphaned"`
-	DryRun   bool                                 `json:"dry_run"`
-	Targets  []resourcelifecycle.CrewVolumeTarget `json:"targets"`
+	Orphaned bool                                 `json:"orphaned" yaml:"orphaned"`
+	DryRun   bool                                 `json:"dry_run" yaml:"dry_run"`
+	Targets  []resourcelifecycle.CrewVolumeTarget `json:"targets" yaml:"targets"`
 }
 
 const crewVolumesPrunePath = "/api/v1/admin/instance/crew-volumes/prune"
