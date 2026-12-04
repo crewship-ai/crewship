@@ -38,7 +38,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -584,15 +583,6 @@ func (b *bufferedResponse) WriteHeader(status int) {
 // write the memory tree; the edit is then published from the crew container,
 // as AddUserEntry does.
 func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemoryChat, edit func(string) (string, bool)) (bool, *chatMemoryFailure) {
-	optedOut, err := consolidate.IsOptedOut(ctx, h.db, c.userID, c.wsID)
-	if err != nil {
-		h.logger.Error("chat memory save: consent probe failed", "error", err)
-		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "internal server error"}}
-	}
-	if optedOut {
-		return false, &chatMemoryFailure{status: http.StatusConflict, body: map[string]any{
-			"error": "personal memory is off, so nothing about you can be saved", "code": "personal_memory_off"}}
-	}
 	if h.storagePath == "" {
 		return false, &chatMemoryFailure{status: http.StatusServiceUnavailable, body: map[string]any{"error": "storage base path is not configured"}}
 	}
@@ -610,6 +600,15 @@ func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemor
 		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
 	}
 	defer unlock()
+	optedOut, err := consolidate.IsOptedOut(ctx, h.db, c.userID, c.wsID)
+	if err != nil {
+		h.logger.Error("chat memory save: consent probe failed", "error", err)
+		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "internal server error"}}
+	}
+	if optedOut {
+		return false, &chatMemoryFailure{status: http.StatusConflict, body: map[string]any{
+			"error": "personal memory is off, so nothing about you can be saved", "code": "personal_memory_off"}}
+	}
 	changed := false
 	content, err := memory.EditPeerCard(ctx, paths, c.userID, c.wsID, func(current string) (string, error) {
 		next, did := edit(current)
@@ -657,13 +656,13 @@ func (h *MemoryMutationHandler) editPeerCardInContainer(ctx context.Context, c c
 	if publish == nil {
 		return "", false, fs.ErrPermission
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	current, err := memory.ReadPeerCardForEdit(h.storagePath, path)
+	if err != nil {
 		return "", false, err
 	}
-	next, changed := edit(string(raw))
+	next, changed := edit(current)
 	if !changed {
-		return string(raw), false, nil
+		return current, false, nil
 	}
 	if len(next) > memory.PeerCapBytes {
 		return "", false, memory.ErrPeerCardFull

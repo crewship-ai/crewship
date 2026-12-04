@@ -127,6 +127,21 @@ func EditPeerCard(ctx context.Context, p PeerPaths, userID, workspaceID string, 
 // ErrPeerCardFull is an edit that would grow a card past PeerCapBytes.
 var ErrPeerCardFull = errors.New("peers: card is full")
 
+// ReadPeerCardForEdit reads through the storage root when a container must
+// publish the edited card. A card with no file yet has empty content.
+func ReadPeerCardForEdit(storageRoot, path string) (string, error) {
+	file, err := openRootedMutationFile(storageRoot, path, false)
+	if err != nil {
+		return "", err
+	}
+	defer file.close()
+	content, err := file.read()
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return string(content), err
+}
+
 // LockPeerCardEdit serializes chat edits through their file and index updates,
 // including when the file is written through a rootless crew container.
 func LockPeerCardEdit(ctx context.Context, storageRoot, path string) (func(), error) {
