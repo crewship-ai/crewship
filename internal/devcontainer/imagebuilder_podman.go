@@ -56,7 +56,7 @@ func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*Re
 		id := feature.Metadata.ID
 		// Buildah records RUN instructions in image history. Do not copy
 		// caller-supplied feature options into that history.
-		if !featureIDRe.MatchString(id) || seen[id] || len(options[feature.Ref]) != 0 {
+		if !featureIDRe.MatchString(id) || seen[id] || !featureOptionsSafeForImageHistory(feature.Ref, options[feature.Ref]) {
 			return false
 		}
 		for _, assignment := range featureBuildEnv(feature.Metadata, nil) {
@@ -70,6 +70,34 @@ func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*Re
 	defer cancel()
 	ok, err := dockerutil.DetectPodman(probeCtx, b.client)
 	return err == nil && ok
+}
+
+// Crewship injects the fixed account and Boolean settings below into its
+// standard common-utils feature. Those values cannot carry credentials.
+func featureOptionsSafeForImageHistory(ref string, options map[string]any) bool {
+	if len(options) == 0 {
+		return true
+	}
+	if featureRefKey(ref) != featureRefKey(commonUtilsFeatureRef) {
+		return false
+	}
+	for key, value := range options {
+		var expected string
+		switch key {
+		case "username":
+			expected = agentUsername
+		case "userUid", "userGid":
+			expected = agentUID
+		case "installZsh", "upgradePackages", "configureZshAsDefaultShell":
+			expected = "false"
+		default:
+			return false
+		}
+		if fmt.Sprint(value) != expected {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag, contextKey string, onLog func(string), noCache bool) (string, error) {

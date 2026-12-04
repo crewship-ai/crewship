@@ -151,6 +151,22 @@ func TestPodmanFeatureBuildLeavesCallerOptionsOutOfImageHistory(t *testing.T) {
 	}
 }
 
+func TestPodmanFeatureBuildAcceptsCrewshipCommonUtilsDefaults(t *testing.T) {
+	var config Config
+	config.EnsureAgentUser()
+	options := config.Features[commonUtilsFeatureRef]
+	if !featureOptionsSafeForImageHistory(commonUtilsFeatureRef, options) {
+		t.Fatal("canonical agent account and options were rejected")
+	}
+	if featureOptionsSafeForImageHistory("example.com/other/common-utils:2", options) {
+		t.Fatal("accepted options for an unrelated feature")
+	}
+	options["username"] = "custom-account"
+	if featureOptionsSafeForImageHistory(commonUtilsFeatureRef, options) {
+		t.Fatal("accepted a noncanonical account whose value would reach image history")
+	}
+}
+
 func TestPodmanFeatureBuildLeasesResolvedBaseBeforeBuild(t *testing.T) {
 	base := "sha256:" + strings.Repeat("a", 64)
 	probe := &podmanBuildProbe{host: "unix:///run/podman/podman.sock", id: base}

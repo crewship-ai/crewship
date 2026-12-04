@@ -218,8 +218,10 @@ observe different process lifetimes than installs in the same container.
 Check feature behavior on the intended Podman installation before relying on
 the setting. Podman retains intermediate build layers in its image storage,
 which needs its own disk headroom in addition to the final crew image.
-Crews with explicit feature options or multiline feature defaults use the
-existing installer so those values stay out of build instructions.
+Crews with explicit feature options outside Crewship's standard common-utils
+account and layout values, or with multiline feature defaults, use the
+existing provisioning path so those values stay out of the experimental
+build instructions.
 
 To fall back to the existing installer, unset the variable and restart
 Crewship. Existing selected image IDs remain valid. Trigger an explicit
