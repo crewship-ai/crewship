@@ -58,6 +58,7 @@ var responseShapeContracts = []struct {
 	{name: "CrewMiseNativeLockBundle", pointer: "/components/schemas/CrewMiseNativeLockBundle", value: devcontainer.MiseLockBundle{}},
 	{name: "CrewMiseResolvedTool", pointer: "/components/schemas/CrewMiseLockProposal/properties/tools/items", value: devcontainer.MiseResolvedTool{}},
 
+	{name: "RoutineTagReceiptV1", pointer: "/components/schemas/RoutineTagReceiptV1", value: routineTagReceipt{}},
 	{name: "MemoryEntryResponse", pointer: "/components/schemas/MemoryEntryResponse", value: MemoryEntryResponse{}},
 	{name: "ChatMemorySave", pointer: "/components/schemas/ChatMemorySave", value: ChatMemorySave{}},
 	{name: "ChatMemorySaveItem", pointer: "/components/schemas/ChatMemorySave/properties/items/items", value: chatMemorySavedItem{}},
