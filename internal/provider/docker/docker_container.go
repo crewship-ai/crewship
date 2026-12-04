@@ -516,6 +516,10 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 			p.evictWarm(team.ID)
 			return "", fmt.Errorf("inspect cached runtime: %w", err)
 		}
+		if err := p.verifyManagedRuntimeMounts(inspected.Container.Mounts, team.ID, team.Slug); err != nil {
+			p.evictWarm(team.ID)
+			return "", err
+		}
 		state := inspected.Container.State
 		if state == nil || state.Status == "" {
 			p.evictWarm(team.ID)

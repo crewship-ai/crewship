@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -83,7 +84,7 @@ func RemovePeerEntries(content string, entries []string) (string, int) {
 // edit that leaves only whitespace removes the card file (its lock sentinel
 // stays, as with any card that existed). The cap is enforced; consent is the
 // caller's check, as for WritePeerCard.
-func EditPeerCard(p PeerPaths, userID, workspaceID string, edit func(current string) (string, error)) (string, error) {
+func EditPeerCard(ctx context.Context, p PeerPaths, userID, workspaceID string, edit func(current string) (string, error)) (string, error) {
 	slug := UserSlug(userID, workspaceID)
 	if slug == "" {
 		return "", errors.New("peers: user_id and workspace_id required")
@@ -93,7 +94,7 @@ func EditPeerCard(p PeerPaths, userID, workspaceID string, edit func(current str
 		return "", fmt.Errorf("peers: mkdir: %w", err)
 	}
 	lk := NewFileLock(path + lockSuffix)
-	if err := lk.Lock(); err != nil {
+	if err := lk.LockContext(ctx); err != nil {
 		return "", fmt.Errorf("peers: lock: %w", err)
 	}
 	defer func() { _ = lk.Unlock() }()
@@ -128,9 +129,13 @@ var ErrPeerCardFull = errors.New("peers: card is full")
 
 // LockPeerCardEdit serializes chat edits through their file and index updates,
 // including when the file is written through a rootless crew container.
-func LockPeerCardEdit(storageRoot, path string) (func(), error) {
-	lock := &deniedFallbackLock{fallback: deniedLockPath(storageRoot, path)}
-	if err := lock.Lock(); err != nil {
+func LockPeerCardEdit(ctx context.Context, storageRoot, path string) (func(), error) {
+	sentinel := deniedLockPath(storageRoot, path)
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
+		return nil, err
+	}
+	lock := NewFileLock(sentinel)
+	if err := lock.LockContext(ctx); err != nil {
 		return nil, err
 	}
 	return func() { _ = lock.Unlock() }, nil

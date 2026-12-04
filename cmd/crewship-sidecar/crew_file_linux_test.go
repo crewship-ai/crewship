@@ -25,6 +25,12 @@ func TestReadCrewFile(t *testing.T) {
 	if err := os.Symlink("report.md", filepath.Join(dir, "agent/latest.md")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("agent", filepath.Join(dir, "agent-alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "agent", "config.json"), filepath.Join(dir, "agent", "shared-inode.json")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, body string
 		code       int
@@ -32,6 +38,8 @@ func TestReadCrewFile(t *testing.T) {
 		{name: "agent/report.md", body: "report"},
 		{name: "agent/latest.md", body: "report"},
 		{name: "agent/config.json", code: 5},
+		{name: "agent-alias/config.json", code: 5},
+		{name: "agent/shared-inode.json", code: 5},
 		{name: "agent/missing.md", code: 4},
 		{name: "agent", code: 4},
 	} {

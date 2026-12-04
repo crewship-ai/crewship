@@ -3,6 +3,8 @@
 package memory
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -23,16 +25,29 @@ import (
 // byte range, matching Microsoft's documented "lock the entire
 // file" convention.
 func (l *writeLock) Lock() error {
+	return l.LockContext(context.Background())
+}
+
+// LockContext waits for the sentinel while the context is active.
+func (l *writeLock) LockContext(ctx context.Context) error {
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open lockfile: %w", err)
 	}
 	var ol windows.Overlapped
-	if err := windows.LockFileEx(
-		windows.Handle(f.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK,
-		0, 0xFFFFFFFF, 0xFFFFFFFF, &ol,
-	); err != nil {
+	handle := windows.Handle(f.Fd())
+	if ctx.Done() == nil {
+		err = windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ol)
+	} else {
+		err = retryFileLock(ctx, func() (bool, error) {
+			err := windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ol)
+			if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	}
+	if err != nil {
 		_ = f.Close()
 		return fmt.Errorf("LockFileEx: %w", err)
 	}

@@ -33,7 +33,19 @@ func readCrewFile(root *os.Root, name string, protected []string, out io.Writer)
 		}
 		for _, agent := range agents {
 			if !agent.IsDir() {
-				continue
+				if agent.Type()&os.ModeSymlink == 0 {
+					continue
+				}
+				target, err := root.Stat(agent.Name())
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return 3
+				}
+				if !target.IsDir() {
+					continue
+				}
 			}
 			for _, name := range protected {
 				candidate, err := root.Stat(filepath.Join(agent.Name(), name))

@@ -273,6 +273,15 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// A lock held in this process remains authoritative even if a file
+	// operation outlasts the stale-row recovery window.
+	key := struct{ user, chat, operation string }{c.userID, c.chatID, opID}
+	if _, running := h.activeChatMemorySaves.LoadOrStore(key, struct{}{}); running {
+		replyChatMemorySaveInProgress(w)
+		return
+	}
+	defer h.activeChatMemorySaves.Delete(key)
+
 	// Finished receipts answer replays. A stale partial save is compensated
 	// before accepting another write for the same proposal.
 	existing, found, err := h.loadChatMemorySave(r.Context(), c, "operation_id = ?", opID)
@@ -353,7 +362,7 @@ func (h *MemoryMutationHandler) SaveChatMemory(w http.ResponseWriter, r *http.Re
 		}
 	}
 	now := tsformat.Format(time.Now())
-	if _, err := h.db.ExecContext(writeCtx, `UPDATE chat_memory_saves SET state = 'saved', saved_at = ? WHERE id = ? AND state = 'pending' AND compensating = 0`, now, saveID); err != nil {
+	if err := chatMemorySaveRowChanged(h.db.ExecContext(writeCtx, `UPDATE chat_memory_saves SET state = 'saved', saved_at = ? WHERE id = ? AND state = 'pending' AND compensating = 0`, now, saveID)); err != nil {
 		h.logChatMemoryRollback(r, c, saveID, saved)
 		replyInternalError(w, h.logger, "finish chat memory save", err)
 		return
@@ -467,8 +476,21 @@ func (h *MemoryMutationHandler) checkpointChatMemorySave(ctx context.Context, sa
 	if err != nil {
 		return err
 	}
-	_, err = h.db.ExecContext(ctx, `UPDATE chat_memory_saves SET items = ?, compensating = ? WHERE id = ? AND state = 'pending'`, string(encoded), compensating, saveID)
-	return err
+	return chatMemorySaveRowChanged(h.db.ExecContext(ctx, `UPDATE chat_memory_saves SET items = ?, compensating = ? WHERE id = ? AND state = 'pending'`, string(encoded), compensating, saveID))
+}
+
+func chatMemorySaveRowChanged(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("pending chat memory save changed")
+	}
+	return nil
 }
 
 func (h *MemoryMutationHandler) logChatMemoryRollback(r *http.Request, c chatMemoryChat, saveID string, saved []chatMemorySavedItem) {
@@ -493,8 +515,7 @@ func (h *MemoryMutationHandler) rollbackChatMemoryItems(r *http.Request, c chatM
 			return err
 		}
 	}
-	_, err := h.db.ExecContext(ctx, `DELETE FROM chat_memory_saves WHERE id = ? AND state = 'pending'`, saveID)
-	return err
+	return chatMemorySaveRowChanged(h.db.ExecContext(ctx, `DELETE FROM chat_memory_saves WHERE id = ? AND state = 'pending' AND compensating = 1`, saveID))
 }
 
 // removeChatMemoryItem takes one saved line back out. A line that is already
@@ -583,14 +604,14 @@ func (h *MemoryMutationHandler) editOwnPeerCard(ctx context.Context, c chatMemor
 	paths := memory.PeerPaths{AgentDir: root}
 	slug := memory.UserSlug(c.userID, c.wsID)
 	cardPath := paths.CardPath(slug)
-	unlock, err := memory.LockPeerCardEdit(h.storagePath, cardPath)
+	unlock, err := memory.LockPeerCardEdit(ctx, h.storagePath, cardPath)
 	if err != nil {
 		h.logger.Error("chat memory save: lock peer card edit", "agent_id", c.agent.agentID, "error", err)
 		return false, &chatMemoryFailure{status: http.StatusInternalServerError, body: map[string]any{"error": "your notes could not be saved"}}
 	}
 	defer unlock()
 	changed := false
-	content, err := memory.EditPeerCard(paths, c.userID, c.wsID, func(current string) (string, error) {
+	content, err := memory.EditPeerCard(ctx, paths, c.userID, c.wsID, func(current string) (string, error) {
 		next, did := edit(current)
 		changed = did
 		return next, nil
