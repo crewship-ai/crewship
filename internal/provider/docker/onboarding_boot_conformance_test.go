@@ -107,7 +107,7 @@ func TestOnboardingDefaultBoots(t *testing.T) {
 	provisioner := devcontainer.NewProvisioner(p.client, installer, featureDL, p.logger)
 
 	provisionStart := time.Now()
-	result, err := provisioner.Provision(ctx, dcCfg.Image, dcCfg, "" /* no mise config in the default */)
+	result, err := provisioner.Provision(ctx, dcCfg.Image, dcCfg, "", devcontainer.WithRequiredBinaries([]string{"claude"}))
 	if err != nil {
 		t.Fatalf("provision the default onboarding devcontainer config: %v", err)
 	}
@@ -223,6 +223,10 @@ func TestOnboardingDefaultBoots(t *testing.T) {
 	}
 	if code != 0 {
 		t.Fatalf("`claude --version` exited %d as uid 1001 (output=%q) — this is the exit-code-127 \"claude: No such file or directory\" regression: an onboarding crew provisioned without the claude-code feature (or falling through to bare debian:bookworm-slim) has no agent CLI on PATH", code, out)
+	}
+	claude, _ := devcontainer.AdapterCLIFor("CLAUDE_CODE")
+	if observed := devcontainer.ObservedToolVersion("claude", out); observed != claude.Version {
+		t.Fatalf("stock crew ran Claude Code %q, want catalogue release %q", observed, claude.Version)
 	}
 	t.Logf("claude --version (as uid 1001) -> %s", strings.TrimSpace(out))
 
