@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { previewMime, readPreviewBytes } from './file-preview-data'
 
 type FilePreviewProps = { url: string; name: string; onClose: () => void; showHeader?: boolean; bytes?: Uint8Array<ArrayBuffer> }
-type Loaded = { bytes: Uint8Array<ArrayBuffer>; mime: ReturnType<typeof previewMime>; blobUrl: string }
+type Loaded = { bytes: Uint8Array<ArrayBuffer>; mime: ReturnType<typeof previewMime>; blobUrl?: string }
 
 export function FilePreview({ url, name, onClose, showHeader = true, bytes }: FilePreviewProps) {
   // Keying this boundary also protects callers that reuse the panel across files.
@@ -25,7 +25,9 @@ function PreviewContent({ url, name, onClose, showHeader, bytes: sourceBytes }: 
     void (sourceBytes ? Promise.resolve(sourceBytes) : readPreviewBytes(url, controller.signal)).then(bytes => {
       if (controller.signal.aborted) return
       const mime = previewMime(bytes)
-      objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime ?? 'application/octet-stream' }))
+      if (mime?.startsWith('image/')) {
+        objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }))
+      }
       setLoaded({ bytes, mime, blobUrl: objectUrl })
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Could not load this preview. Try again or download the file.')

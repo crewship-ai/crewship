@@ -27,16 +27,16 @@ export function useV5DecisionAnswer(reference: DecisionRef, ctx: Pick<V5CardCont
     onChanged: ctx.reconcileDecisions,
     onUnauthorized: () => ctx.evictDecision(source.type, source.id),
   })
-  const [state, setState] = useState<DecisionSubmitState>(reply.handoff === "waiting" ? "submitting" : reply.recovery ? "unknown" : "idle")
+  const [state, setState] = useState<DecisionSubmitState>(reply.handoff === "waiting" ? "submitting" : reply.recovery ? "unknown" : reply.rejected ? "invalid" : "idle")
   const inFlight = useRef(false)
   const last = useRef<{ answer: Answer; key: string } | null>(reply.recovery ? { answer: reply.recovery.answer, key: reply.recovery.key } : null)
   // This card remounted while its answer was on the wire: show that request's outcome.
   const handoff = reply.handoff
   useEffect(() => {
     if (!handoff || handoff === "waiting") return
-    if (handoff === "saved" || handoff === "refused" || handoff === "conflict") last.current = null
+    if (handoff !== "unknown") last.current = null
     if (handoff === "conflict") { reply.reviewConflict(); ctx.reconcileDecisions() }
-    setState(handoff === "saved" || handoff === "refused" || handoff === "conflict" ? handoff : "unknown")
+    setState(handoff)
     // Once, when the earlier request settles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff])
@@ -56,7 +56,8 @@ export function useV5DecisionAnswer(reference: DecisionRef, ctx: Pick<V5CardCont
     setState(result)
     // A conflict means the source moved on; drop the stored intent so the card
     // re-renders from the fresh snapshot instead of replaying a stale answer.
-    if (result === "conflict") { reply.reviewConflict(); last.current = null }
+    if (result === "conflict") reply.reviewConflict()
+    if (result === "conflict" || result === "invalid") last.current = null
     if (result === "conflict" || result === "refused") ctx.reconcileDecisions()
     return result
   }, [reply, ctx])

@@ -57,12 +57,23 @@ describe("V15 · an attachment opens in the panel", () => {
     await vi.waitFor(() => expect(pdf.getDocument).toHaveBeenCalled())
     expect(Array.from(pdf.getDocument.mock.calls[0][0].data as Uint8Array)).toEqual(Array.from(bytes))
     expect(container.querySelector("iframe")).toBeNull()
-    expect(screen.getByRole("link", { name: /Download/ })).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Download/ })).toBeTruthy()
+  })
+
+  it("applies the Files preview limit to PDFs and still offers download", async () => {
+    const cancel = vi.fn()
+    api.fetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), {
+      headers: { "content-type": "application/pdf", "content-length": String(21 * 1024 * 1024) },
+    }))
+    render(<V5AttachmentPreview target={{ path: "a/p.pdf", name: "p.pdf", contentType: "application/pdf", src: "/api/v1/p" }} onClose={vi.fn()} />)
+    expect(await screen.findByText(/exceeds the 20 MiB preview limit/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Download/ })).toBeTruthy()
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it("says plainly when the file can't be read", async () => {
     api.fetch.mockResolvedValue(new Response("{}", { status: 403 }))
     render(<V5AttachmentPreview target={{ path: "a/p.pdf", name: "p.pdf", contentType: "application/pdf", src: "/api/v1/p" }} onClose={vi.fn()} />)
-    expect((await screen.findByRole("alert")).textContent).toMatch(/couldn’t be opened/)
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load file (403).")
   })
 })

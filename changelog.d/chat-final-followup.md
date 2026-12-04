@@ -3,3 +3,5 @@
 - ⚠️ **Behaviour change:** Existing crew containers with a managed volume attached at an unexpected path must be removed with their volumes preserved before Crewship will reuse the crew runtime.
 - **Sheet agents distinguish proposal-only edits from other refusals.** The attached Sheet instructions describe when to submit a proposal and when to report the reason and stop.
 - **The routine tag API schema includes the creation receipt.** It describes the number of newly added tags and the routine’s current tags.
+- **Chat keeps validation feedback when a decision card moves.** Rejected replies can be edited without retrying the old submission.
+- **Large chat PDFs offer a download.** The preview uses the same 20 MiB limit as the Files panel.
