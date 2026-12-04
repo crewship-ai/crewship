@@ -385,6 +385,12 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// NeedsProvision reports whether the crew must build an image before dispatch
+// to install any image-resident customizations in this configuration.
+func (c *Config) NeedsProvision() bool {
+	return c.GitHubMCPServer || len(c.Features) > 0 || c.PostCreateCommand != nil
+}
+
 // NormalizedPostCreateCommands returns the postCreateCommand as a flat []string
 // regardless of its original form.
 //

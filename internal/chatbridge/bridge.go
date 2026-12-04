@@ -468,7 +468,7 @@ func devcontainerNeedsProvision(cfgJSON, miseJSON string) bool {
 		// the crew on something we can't act on.
 		return false
 	}
-	return len(cfg.Features) > 0 || cfg.PostCreateCommand != nil
+	return cfg.NeedsProvision()
 }
 
 // adapterNeedsImage reports whether an adapter execs a CLI the build must

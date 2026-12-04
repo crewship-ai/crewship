@@ -34,6 +34,8 @@ func TestCrewNeedsProvision(t *testing.T) {
 		{"mise whitespace", "", "   ", false},
 		{"features", featuresCfg, "", true},
 		{"postCreate", `{"image":"debian:bookworm","postCreateCommand":"echo hi"}`, "", true},
+		{"managed GitHub MCP installs an image", `{"image":"debian:bookworm","githubMCPServer":true}`, "", true},
+		{"disabled managed GitHub MCP needs no image", `{"image":"debian:bookworm","githubMCPServer":false}`, "", false},
 		{"image only (no-op)", `{"image":"debian:bookworm"}`, "", false},
 		{"containerEnv only (no-op)", `{"image":"debian:bookworm","containerEnv":{"FOO":"bar"}}`, "", false},
 		{"unparseable → false", `{not json`, "", false},
