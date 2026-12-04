@@ -1,0 +1,1 @@
+- Repeated provisioning of the same image reuses successful tool version and executable checksums. Moving an image tag to a new image triggers a fresh inspection.
