@@ -192,21 +192,17 @@ func TestInstallMise(t *testing.T) {
 	// First call: install mise as root, straight to /usr/local/bin. The
 	// separate symlink step is gone — it pointed into root's 0700 home, which
 	// the agent cannot traverse (#1779).
-	if !strings.Contains(calls[0].cmd, "mise.jdx.dev/install.sh") {
-		t.Errorf("call 0: expected install script, got %q", calls[0].cmd)
-	}
-	// The assignment has to sit on `bash`. On `curl` it reaches the fetch and
-	// not the installer, which then falls back to $HOME/.local/bin and the
-	// chmod fails with "No such file or directory".
-	if !strings.Contains(calls[0].cmd, "| MISE_INSTALL_PATH=/usr/local/bin/mise bash") {
-		t.Errorf("call 0: install path must be pinned on the shell running the script, got %q", calls[0].cmd)
+	if !strings.Contains(calls[0].cmd, miseBootstrapURL) ||
+		!strings.Contains(calls[0].cmd, miseBootstrapSHA256) ||
+		!strings.Contains(calls[0].cmd, miseBootstrapPath) {
+		t.Errorf("call 0: expected pinned install, got %q", calls[0].cmd)
 	}
 	if calls[0].user != "0:0" {
 		t.Errorf("call 0: user = %q, want 0:0", calls[0].user)
 	}
 
 	// Second call: verify as root.
-	if !strings.Contains(calls[1].cmd, "mise --version") {
+	if !strings.Contains(calls[1].cmd, miseBootstrapPath) || !strings.Contains(calls[1].cmd, "--version") {
 		t.Errorf("call 1: expected version check, got %q", calls[1].cmd)
 	}
 	if calls[1].user != "0:0" {

@@ -253,24 +253,50 @@ func (c *MiseConfig) IsEmpty() bool {
 // Used to decouple from Docker SDK.
 type ExecFunc func(ctx context.Context, containerID string, cmd []string, user string, env []string) (stdout string, exitCode int, err error)
 
-// InstallMise downloads and installs the mise binary inside a container.
-// Runs as root (user "0:0").
+const (
+	miseBootstrapVersion = "2026.12.3"
+	miseBootstrapSHA256  = "3a027e747fa1febff049b88fe28612cf058373deb1d7157a3ac9969e7baad36c"
+	miseBootstrapURL     = "https://github.com/jdx/mise/releases/download/v" + miseBootstrapVersion + "/install.sh"
+	miseBootstrapPath    = "/usr/local/bin/mise"
+	miseBootstrapHelpers = "/usr/sbin:/usr/bin:/sbin:/bin"
+)
+
+// The pinned installer embeds checksums for its own release's archives.
+// Keep its platform and compression detection, but exclude inherited
+// installer settings, shell hooks and tool configuration. Preserve network
+// settings without copying proxy credentials to subprocess arguments.
+const miseBootstrapScript = `
+set -eu
+for name in $(compgen -e); do
+  case "$name" in
+    http_proxy|https_proxy|all_proxy|no_proxy|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE) ;;
+    *) export -n "$name" ;;
+  esac
+done
+export PATH="$1"
+umask 077
+scratch=$(mktemp -d /tmp/crewship-mise.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+export HOME="$scratch" TMPDIR="$scratch"
+curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 -o "$scratch/install.sh" "$2"
+actual=$(sha256sum "$scratch/install.sh")
+if [ "${actual%% *}" != "$3" ]; then
+  printf '%s\n' 'mise bootstrap checksum mismatch' >&2
+  exit 1
+fi
+export MISE_VERSION="$4" MISE_INSTALL_PATH="$scratch/mise"
+export MISE_INSTALL_FROM_GITHUB=1 MISE_INSTALL_SKIP_IF_EXISTS=0 MISE_INSTALL_HELP=0
+/bin/sh "$scratch/install.sh"
+[ ! -d "$5" ]
+install -m 0755 "$scratch/mise" "$5"
+`
+
+// InstallMise installs and verifies the pinned release as root. The binary
+// lives outside root's home so the agent can execute it.
 func InstallMise(ctx context.Context, containerID string, exec ExecFunc) error {
-	// Install mise straight into /usr/local/bin.
-	//
-	// The installer defaults to $HOME/.local/bin, and as root that is
-	// /root/.local/bin — mode 0700 on the devcontainer base images. Symlinking
-	// /usr/local/bin/mise at it therefore produced a link uid 1001 could not
-	// follow, and `mise install` (which runs as the agent, see
-	// InstallMiseTools) died with exit 126 "permission denied". Pinning
-	// MISE_INSTALL_PATH puts the real binary somewhere every user can execute
-	// and removes the dependency on root's home entirely (#1779).
 	stdout, exitCode, err := exec(ctx, containerID, []string{
-		"sh", "-c",
-		// The assignment belongs to `bash`, not to `curl`: `VAR=x curl | bash`
-		// exports it to the fetch, not to the shell that runs the script.
-		"curl -fsSL https://mise.jdx.dev/install.sh | MISE_INSTALL_PATH=/usr/local/bin/mise bash" +
-			" && chmod 0755 /usr/local/bin/mise",
+		"/bin/bash", "-p", "-c", miseBootstrapScript, "crewship-mise",
+		miseBootstrapHelpers, miseBootstrapURL, miseBootstrapSHA256, miseBootstrapVersion, miseBootstrapPath,
 	}, "0:0", nil)
 	if err != nil {
 		return fmt.Errorf("%w: download: %v", ErrMiseInstallFailed, err)
@@ -281,7 +307,11 @@ func InstallMise(ctx context.Context, containerID string, exec ExecFunc) error {
 
 	// Verify installation.
 	stdout, exitCode, err = exec(ctx, containerID, []string{
-		"mise", "--version",
+		"/bin/bash", "-p", "-c", `version=$("$1" --version) || exit 1
+case "$version" in
+  "$2"|"$2 "*) ;;
+  *) printf '%s\n' 'mise installed version did not match the pinned release' >&2; exit 1 ;;
+esac`, "crewship-mise", miseBootstrapPath, miseBootstrapVersion,
 	}, "0:0", nil)
 	if err != nil {
 		return fmt.Errorf("%w: verify: %v", ErrMiseInstallFailed, err)
