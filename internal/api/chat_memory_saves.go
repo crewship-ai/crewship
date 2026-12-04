@@ -80,6 +80,8 @@ type chatMemorySavedItem struct {
 	// Added is false for an About-you line the card already held: Undo then
 	// leaves that line alone.
 	Added bool `json:"added"`
+	// Compensated is recorded only on a pending save being rolled back.
+	Compensated bool `json:"compensated,omitempty"`
 }
 
 // ChatMemorySave is one save, as every route answers it.
@@ -499,21 +501,30 @@ func (h *MemoryMutationHandler) logChatMemoryRollback(r *http.Request, c chatMem
 	}
 }
 
-// Persist the rollback work before starting it. Advance from the end so
-// remaining entries retain their original per-line operation ids.
+// Persist the rollback work before starting it. Keep each entry at its
+// original index so retrying cleanup uses the same per-line operation IDs.
 func (h *MemoryMutationHandler) rollbackChatMemoryItems(r *http.Request, c chatMemoryChat, saveID string, saved []chatMemorySavedItem) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	defer cancel()
 	if err := h.checkpointChatMemorySave(ctx, saveID, saved, true); err != nil {
 		return err
 	}
+	var failures []error
 	for i := len(saved) - 1; i >= 0; i-- {
+		if saved[i].Compensated {
+			continue
+		}
 		if failure := h.removeChatMemoryItem(r.WithContext(ctx), c, saveID, "rollback", i, saved[i]); failure != nil {
-			return fmt.Errorf("remove line %d: status %d", i, failure.status)
+			failures = append(failures, fmt.Errorf("remove line %d: status %d", i, failure.status))
+			continue
 		}
-		if err := h.checkpointChatMemorySave(ctx, saveID, saved[:i], true); err != nil {
-			return err
+		saved[i].Compensated = true
+		if err := h.checkpointChatMemorySave(ctx, saveID, saved, true); err != nil {
+			return errors.Join(append(failures, err)...)
 		}
+	}
+	if len(failures) != 0 {
+		return errors.Join(failures...)
 	}
 	return chatMemorySaveRowChanged(h.db.ExecContext(ctx, `DELETE FROM chat_memory_saves WHERE id = ? AND state = 'pending' AND compensating = 1`, saveID))
 }

@@ -321,6 +321,9 @@ func TestChatMemorySave_CompensationOutlivesRequest(t *testing.T) {
 	if err != nil || !ok || !receipt.compensating || len(receipt.Items) != 2 {
 		t.Fatalf("lost the pending receipt: %+v, %v, %v", receipt, ok, err)
 	}
+	if !receipt.Items[0].Compensated || receipt.Items[1].Compensated || strings.Contains(f.agentMemory(), entry.Entry) {
+		t.Fatalf("did not preserve partial cleanup progress: %+v", receipt.Items)
+	}
 	execOrFatal(t, f.db, `DELETE FROM user_peer_consent WHERE user_id = ? AND workspace_id = ?`, c.userID, c.wsID)
 	// Retry through the public route. The stale receipt is undone before the
 	// same proposal is accepted with a fresh save and fresh per-line IDs.
