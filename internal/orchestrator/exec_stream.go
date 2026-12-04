@@ -634,13 +634,12 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 	// event.
 	auditStatus := ""
 	if req.RecordChatAudit != nil {
-		auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), endOfStreamEmitTimeout)
 		var wire []byte
 		auditStatus = conversation.RunAuditOmitted
 		if capture != nil {
 			auditStatus = conversation.RunAuditIncomplete
 			if !capture.overflow {
-				wire, _ = redactChatAudit(capture.raw.Bytes(), secretValues)
+				wire, _ = redactChatAuditCapture(capture.raw.Bytes(), secretValues)
 			}
 			if wire != nil && outputErr == nil && contextErr == nil && readerErr == nil {
 				auditStatus = conversation.RunAuditStaged
@@ -648,6 +647,11 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 				outputErr = ErrRunOutputIncomplete
 			}
 		}
+		// The write budget starts after redaction. Redaction is CPU work that
+		// grows with the capture (seconds for a multi-MiB run on a loaded
+		// host); charging it to the write deadline let a complete run fail
+		// as incomplete before the database was ever asked.
+		auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), endOfStreamEmitTimeout)
 		if err := req.RecordChatAudit(auditCtx, auditStatus, wire); err != nil {
 			auditStatus = ""
 			o.loggerForRun(req).Warn("chat audit could not be stored", "run_id", req.RunID)

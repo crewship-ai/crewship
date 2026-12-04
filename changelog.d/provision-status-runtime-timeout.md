@@ -1,0 +1,1 @@
+- **Rebuild progress stays visible when the container runtime is busy.** While an image builds, the server reports progress without waiting for a container inventory. The CLI retries a timed-out status read without starting another build.

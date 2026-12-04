@@ -1,0 +1,1 @@
+- **The first message of a new public channel suggests its agents as @mentions.** Typing @ while creating a channel now lists the agents added to it, as the channel's own thread does, so the message asks the right agent without typing its name blind.

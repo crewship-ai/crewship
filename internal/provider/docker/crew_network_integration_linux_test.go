@@ -60,9 +60,7 @@ func TestCrewNetworkIsolationIntegration(t *testing.T) {
 		t.Skipf("Docker not available: %v", err)
 	}
 	defer p.Close()
-	if err := p.pullSidecarImage(ctx, "alpine:3"); err != nil {
-		t.Fatalf("pull alpine:3: %v", err)
-	}
+	pullAlpineForTest(ctx, t, p)
 	// Registered first so it runs last: the shared network can only go once
 	// every container on it has been removed by the deferred crew teardowns.
 	defer func() { _, _ = p.client.NetworkRemove(context.Background(), shared, client.NetworkRemoveOptions{}) }()
@@ -174,9 +172,7 @@ func TestCleanupRuntimeCrewNetworkIntegration(t *testing.T) {
 		t.Skipf("Docker not available: %v", err)
 	}
 	defer p.Close()
-	if err := p.pullSidecarImage(ctx, "alpine:3"); err != nil {
-		t.Fatalf("pull alpine:3: %v", err)
-	}
+	pullAlpineForTest(ctx, t, p)
 	name, err := p.ensureCrewNetwork(ctx, "rm-crew-001", "rm-crew")
 	if err != nil {
 		t.Fatalf("ensureCrewNetwork: %v", err)
@@ -258,9 +254,7 @@ func TestCrewNetworkMovesExistingServiceWithRuntimeIntegration(t *testing.T) {
 	}
 	defer p.Close()
 	defer func() { _, _ = p.client.NetworkRemove(context.Background(), shared, client.NetworkRemoveOptions{}) }()
-	if err := p.pullSidecarImage(ctx, "alpine:3"); err != nil {
-		t.Fatalf("pull alpine:3: %v", err)
-	}
+	pullAlpineForTest(ctx, t, p)
 	crew := provider.CrewConfig{ID: "crewnet-mv-001", Slug: "mover", MemoryMB: 128, CPUs: 0.25,
 		Services: []provider.CrewService{{Name: "pg", Image: "alpine:3", Command: []string{"nc", "-lk", "-p", "5432", "-e", "echo", "mine"}}}}
 	defer func() {
@@ -416,4 +410,31 @@ func TestCrewNetworkInheritsInternalIntegration(t *testing.T) {
 // The provider's default prefix names real shared Docker resources.
 func networkTestID(prefix string) string {
 	return prefix + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// pullAlpineForTest pulls alpine:3 for the real-Docker tests of this package.
+// The Go test runners start without it, so each test reaches Docker Hub, and
+// one TLS handshake timeout there failed a whole shard (run 47205287085). A
+// failed pull is retried with backoff inside the test's own deadline.
+func pullAlpineForTest(ctx context.Context, t *testing.T, p *Provider) {
+	t.Helper()
+	const attempts = 4
+	wait := 2 * time.Second
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if err = p.pullSidecarImage(ctx, "alpine:3"); err == nil {
+			return
+		}
+		if attempt == attempts {
+			break
+		}
+		t.Logf("pull alpine:3 (attempt %d of %d): %v", attempt, attempts, err)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("pull alpine:3: %v (deadline: %v)", err, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
+	t.Fatalf("pull alpine:3: %v", err)
 }

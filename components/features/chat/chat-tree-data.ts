@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { apiFetch } from "@/lib/api-fetch"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
@@ -237,6 +237,15 @@ export interface ChatTreeData<A extends ChatTreeAgent = ChatTreeAgent> {
  * is known from the URL before any request goes out, so there is no window in
  * which the fan-out fires without it.
  */
+/** Retries of a roster read that failed before any HTTP answer, and the first delay (doubled each time). */
+export const ROSTER_NETWORK_RETRIES = 3
+export const ROSTER_RETRY_BASE_MS = 400
+
+/** fetch rejects with a TypeError when no response arrived (network changed, offline, connection reset); an abort is not one. */
+function isNetworkFailure(err: unknown): boolean {
+  return err instanceof TypeError
+}
+
 export function useChatTreeData<A extends ChatTreeAgent = ChatTreeAgent>({
   ensureSlug,
   kind,
@@ -257,6 +266,11 @@ export function useChatTreeData<A extends ChatTreeAgent = ChatTreeAgent>({
   const [error, setError] = useState<string | null>(null)
   const { nonce: threadsNonce, retry: retryThreads } = useRetry()
   const { nonce: rosterNonce, retry: retryRoster } = useRetry()
+  // A roster read that never reached the server (the browser's network changed,
+  // a Wi-Fi or VPN switch) is retried a few times before the page says the
+  // agents could not be loaded: without the roster a deep link to a session
+  // cannot open, and one dropped request must not leave it on "Pick a conversation".
+  const rosterNetworkRetries = useRef(0)
 
   // Restricted sessions have no realtime channel. Re-read the existing
   // directory so a chat-grant revoke also removes the composer in this tab.
@@ -272,6 +286,7 @@ export function useChatTreeData<A extends ChatTreeAgent = ChatTreeAgent>({
   useEffect(() => {
     if (!workspaceId) return
     let cancelled = false
+    let again: ReturnType<typeof setTimeout> | undefined
     const base = `/api/v1/agents?workspace_id=${encodeURIComponent(workspaceId)}`
     apiFetch(base)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
@@ -301,20 +316,29 @@ export function useChatTreeData<A extends ChatTreeAgent = ChatTreeAgent>({
       })
       .then((rows: A[]) => {
         if (cancelled) return
+        rosterNetworkRetries.current = 0
         setRoster(previous => JSON.stringify(previous) === JSON.stringify(rows) ? previous : rows)
         setError(null)
       })
       .catch((err: unknown) => {
         if (cancelled) return
+        if (isNetworkFailure(err) && rosterNetworkRetries.current < ROSTER_NETWORK_RETRIES) {
+          const delay = ROSTER_RETRY_BASE_MS * 2 ** rosterNetworkRetries.current
+          rosterNetworkRetries.current++
+          again = setTimeout(retryRoster, delay)
+          return
+        }
+        rosterNetworkRetries.current = 0
         setRoster(previous => previous === null ? [] : restricted && previous.some(agent => agent.current_user_can_chat !== false) ? previous.map(agent => ({...agent,current_user_can_chat:false})) : previous)
         setError(err instanceof Error ? err.message : String(err))
       })
     return () => {
       cancelled = true
+      clearTimeout(again)
     }
     // Preserve an open transcript on a transient roster failure. Restricted
     // send controls fail closed until a fresh authorized directory succeeds.
-  }, [workspaceId, rosterNonce, ensureSlug, restricted])
+  }, [workspaceId, rosterNonce, ensureSlug, restricted, retryRoster])
 
   // Ghosts are retired agents; starting a conversation with one is not a thing
   // this surface should offer, so they are out of the tree — but still in the

@@ -2099,8 +2099,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5Recovery = design === "v5" && recoveryStates && !isDraft && turns.length === 0 && !historyLoading && historyProblem?.sessionId === sessionId
     ? historyProblem.result.kind === "error"
       ? <HistoryLoadError onRetry={() => { setHistoryLoading(true); requestHistoryReload() }} requestId={historyProblem.result.requestId} at={historyProblem.result.at} />
-      : <ConversationUnavailable onBack={onBackToChats} />
+      : <ConversationUnavailable onBack={onBackToChats} onNewChat={onNewConversation} />
     : null
+  // A conversation that is not there has nothing to type into: the notice is the whole page (PRD ch. 7).
+  const v5Unavailable = !!v5Recovery && historyProblem?.result.kind === "not_found"
   // Chat v5 · B4 queue: a trusted chat queues a plain send while the agent answers.
   // Restricted chats send over REST and keep the clear busy refusal (409).
   const v5Queueing = design === "v5" && executionProfile === "trusted" && canChat
@@ -2113,8 +2115,15 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     return sendFromComposer(text, metadata)
   }
-  const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName}
-    onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }} /> : null
+  const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName} editingItemId={queue.editingItemId}
+    onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
+    onEdit={(item) => {
+      const result = queue.removeForEdit(item.id, () => {
+        setArtifactContext({ id: ++artifactContextNonce.current, text: item.content, scope: artifactScope })
+        focusComposer()
+      })
+      if (result === "offline") toast.error(NOT_CONNECTED_QUEUE)
+    }} /> : null
   // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.
   const v5LastNotRun = design === "v5" ? turns.findLast((turn) => turn.parts.some((part) => part.metadata?.not_run_reason === MODEL_CREDENTIAL_MISSING || part.metadata?.reason === MODEL_CREDENTIAL_MISSING)) : undefined
   const v5CredentialWait = !!v5LastNotRun?.parts.some((part) => waitsForCredential(part.metadata))
@@ -2174,8 +2183,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         credentialWillAnswerAfter={v5CredentialWait}
         credentialMessageKept={!!v5LastNotRun || v5CredentialWait}
         verifiedChatReadScope={verifiedChatReadScope}
-        incompleteRecord={incompleteAuditScope === chatReadScope && !historyDenied && !isStreaming}
         recovery={v5Recovery}
+        hideComposer={v5Unavailable}
         unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
         threadFooter={<>{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}
@@ -2218,7 +2227,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             shortcutOverrides={v5PaletteShortcuts()} />
           {workspaceId && <SlashActionModal command={slashAction} workspaceId={workspaceId} contextPreFill={slashActionPreFill} onClose={() => setSlashAction(null)} />}
           <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
-          <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />
+          <ExportDialog turns={turns} agentName={agentName} title={sessionTitle} open={exportOpen} onOpenChange={setExportOpen} />
         </>}
       />,
     )
@@ -2367,7 +2376,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           />
         )}
         <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
-        <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />
+        <ExportDialog turns={turns} agentName={agentName} title={sessionTitle} open={exportOpen} onOpenChange={setExportOpen} />
         </div>
         </div>
         <div className="absolute inset-0 z-20 min-h-0 bg-background" hidden={!viewerOpen}>{viewerPanel}</div>
@@ -2551,7 +2560,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         />
       )}
       <ConversationSearch turns={turns} open={searchOpen} onOpenChange={setSearchOpen} />
-      <ExportDialog turns={turns} agentName={agentName} open={exportOpen} onOpenChange={setExportOpen} />
+      <ExportDialog turns={turns} agentName={agentName} title={sessionTitle} open={exportOpen} onOpenChange={setExportOpen} />
     </div>
   )
 }

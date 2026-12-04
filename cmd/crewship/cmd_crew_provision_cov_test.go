@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/cli/clitest"
@@ -121,7 +127,7 @@ func TestWatchProvision_CompletedFirstPoll(t *testing.T) {
 	client := newAPIClient()
 
 	var err error
-	covCaptureStdoutCli5(t, func() { err = watchProvision(client, covCrewIDCli5, "backend") })
+	covCaptureStdoutCli5(t, func() { err = watchProvision(t.Context(), client, covCrewIDCli5, "backend") })
 	if err != nil {
 		t.Fatalf("watchProvision: %v", err)
 	}
@@ -139,7 +145,7 @@ func TestWatchProvision_CompletedWithPendingRestart(t *testing.T) {
 	client := newAPIClient()
 
 	var err error
-	out := covCaptureAll(t, func() { err = watchProvision(client, covCrewIDCli5, "backend") })
+	out := covCaptureAll(t, func() { err = watchProvision(t.Context(), client, covCrewIDCli5, "backend") })
 	if err != nil {
 		t.Fatalf("watchProvision: %v", err)
 	}
@@ -160,7 +166,7 @@ func TestWatchProvision_Failed(t *testing.T) {
 	client := newAPIClient()
 
 	var err error
-	covCaptureStdoutCli5(t, func() { err = watchProvision(client, covCrewIDCli5, "backend") })
+	covCaptureStdoutCli5(t, func() { err = watchProvision(t.Context(), client, covCrewIDCli5, "backend") })
 	if err == nil || !strings.Contains(err.Error(), "provisioning failed") {
 		t.Errorf("expected provisioning-failed error; got %v", err)
 	}
@@ -172,7 +178,7 @@ func TestWatchProvision_HTTPError(t *testing.T) {
 	stub.OnGet("/api/v1/crews/"+covCrewIDCli5+"/provision", clitest.ErrorResponse(500, "boom"))
 	client := newAPIClient()
 
-	err := watchProvision(client, covCrewIDCli5, "backend")
+	err := watchProvision(t.Context(), client, covCrewIDCli5, "backend")
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("expected API error; got %v", err)
 	}
@@ -184,7 +190,7 @@ func TestWatchProvision_TransportError(t *testing.T) {
 	client := newAPIClient()
 	stub.Close() // simulate connection refused
 
-	err := watchProvision(client, covCrewIDCli5, "backend")
+	err := watchProvision(t.Context(), client, covCrewIDCli5, "backend")
 	if err == nil || !strings.Contains(err.Error(), "status fetch") {
 		t.Errorf("expected status-fetch wrap; got %v", err)
 	}
@@ -437,6 +443,58 @@ func TestCrewRebuildRunE_WatchUntilCompleted(t *testing.T) {
 	}
 }
 
+func TestCrewRebuildRunE_RetriesOnlyTimedOutStatusRead(t *testing.T) {
+	covSetupCli5(t)
+	covSetFlagCli5(t, crewRebuildCmd, "no-watch", "false")
+	t.Setenv("CREWSHIP_HTTP_TIMEOUT", "1")
+	var triggers, polls atomic.Int32
+	crewPath := "/api/v1/crews/" + covCrewIDCli5
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == crewPath:
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == crewPath+"/rebuild":
+			triggers.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodGet && r.URL.Path == crewPath+"/provision":
+			if polls.Add(1) == 1 {
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"completed"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	cliCfg.Server = server.URL
+	var err error
+	covCaptureAll(t, func() { err = crewRebuildCmd.RunE(crewRebuildCmd, []string{covCrewIDCli5}) })
+	if err != nil || triggers.Load() != 1 || polls.Load() != 2 {
+		t.Fatalf("rebuild err=%v, POST count=%d, status reads=%d", err, triggers.Load(), polls.Load())
+	}
+}
+
+func TestWatchProvisionHonorsCallerDeadlineDuringStatusRead(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	client := cli.NewClient(server.URL, "", "")
+	client.HTTPClient.Timeout = 5 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+
+	err := watchProvision(ctx, client, covCrewIDCli5, "backend")
+	if !errors.Is(err, context.DeadlineExceeded) || polls.Load() != 1 || time.Since(start) >= 3*time.Second {
+		t.Fatalf("watch err=%v, status reads=%d, elapsed=%s", err, polls.Load(), time.Since(start))
+	}
+}
+
 func TestCrewRebuildRunE_UnknownCrew(t *testing.T) {
 	stub := covSetupCli5(t)
 	covSetFlagCli5(t, crewRebuildCmd, "no-watch", "true")
@@ -478,7 +536,7 @@ func TestWatchProvision_MalformedStatus(t *testing.T) {
 	stub.OnGet("/api/v1/crews/"+covCrewIDCli5+"/provision", clitest.TextResponse(200, "not json"))
 	client := newAPIClient()
 
-	err := watchProvision(client, covCrewIDCli5, "backend")
+	err := watchProvision(t.Context(), client, covCrewIDCli5, "backend")
 	if err == nil || !strings.Contains(err.Error(), "decode response") {
 		t.Errorf("expected decode error; got %v", err)
 	}

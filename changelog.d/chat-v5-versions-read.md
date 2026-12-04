@@ -1,0 +1,1 @@
+- **Opening a Chat v5 conversation no longer downloads its history twice.** The answer version arrows read the history again with every message; the history read now takes `versions=superseded`, which returns only the replaced answers, so a 1,000-message chat transfers about 1.4 MB instead of 2.7 MB.

@@ -114,6 +114,17 @@ func tempContainerName() string {
 //     the presence); a missing image is an error only if pull fails too.
 
 func (p *Provisioner) ensureImage(ctx context.Context, ref string) error {
+	// A feature image is built on this host and exists in no registry, so a
+	// freshness lookup can only fail: it cost a registry round trip (up to
+	// the HEAD timeout) on every BuildKit provisioning run and logged a
+	// misleading "freshness unknown" warning. A present local copy is the
+	// only copy there is. A missing one still takes the path below and fails
+	// there with the pull error.
+	if strings.HasPrefix(ref, FeatureImageTagPrefix) {
+		if _, err := p.docker.ImageInspect(ctx, ref); err == nil {
+			return nil
+		}
+	}
 	remoteDigest := p.digestResolver.Remote(ctx, ref)
 
 	inspectResult, inspectErr := p.docker.ImageInspect(ctx, ref)

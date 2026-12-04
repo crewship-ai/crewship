@@ -13,6 +13,10 @@ const maxChatAuditBytes = 16 << 20
 
 var errChatAuditUnavailable = errors.New("chat audit capture cannot be retained")
 
+// redactChatAuditCapture is the redaction streamOutput applies to a chat
+// capture. Tests replace it to observe its cost relative to the write budget.
+var redactChatAuditCapture = redactChatAudit
+
 type chatAuditCapture struct {
 	raw      bytes.Buffer
 	overflow bool

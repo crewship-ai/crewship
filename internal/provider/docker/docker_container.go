@@ -675,14 +675,9 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	}
 
 	// Ensure persistent named volumes for home directory and crew tools.
-	var crewVolumes []string
-	if team.Slug != "" {
-		for _, name := range []string{p.homeVolumeName(team.ID, team.Slug), p.toolsVolumeName(team.ID, team.Slug)} {
-			if err := p.ensureVolume(ctx, name); err != nil {
-				return "", err
-			}
-			crewVolumes = append(crewVolumes, name)
-		}
+	crewVolumes, err := p.ensureCrewPersistentVolumes(ctx, team.ID, team.Slug)
+	if err != nil {
+		return "", err
 	}
 
 	if err := p.fixBindMountOwnership(ctx, runtimeImage, dirs, crewVolumes); err != nil {
@@ -2051,8 +2046,17 @@ func buildChownInitCmd(allDirs []string, crewPath string, volumeTargets []string
 
 // StopCrewRuntime gracefully stops a crew container with a 30-second timeout.
 func (p *Provider) StopCrewRuntime(ctx context.Context, containerID string) error {
+	return p.stopCrewRuntime(ctx, containerID, crewStopTimeoutSeconds)
+}
+
+// stopIdleCrewRuntime stops a runtime whose idleness the caller confirmed
+// under the crew's exclusive gate; see idleCrewStopTimeoutSeconds.
+func (p *Provider) stopIdleCrewRuntime(ctx context.Context, containerID string) error {
+	return p.stopCrewRuntime(ctx, containerID, idleCrewStopTimeoutSeconds)
+}
+
+func (p *Provider) stopCrewRuntime(ctx context.Context, containerID string, timeout int) error {
 	p.evictWarmContainer(containerID)
-	timeout := 30
 	if _, err := p.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		return fmt.Errorf("stop crew runtime %s: %w", provider.ShortID(containerID), err)
 	}

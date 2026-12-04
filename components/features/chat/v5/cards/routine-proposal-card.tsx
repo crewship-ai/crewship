@@ -57,8 +57,9 @@ export interface RoutineCostLine {
 /** The visible method label of an estimate (K5). An unknown method says nothing rather than guess. */
 export function routineCostMethodLabel(method: string | undefined, sampleRuns?: number): string {
   switch (method) {
-    case "recent_runs": return sampleRuns && sampleRuns > 0 ? `based on the last ${sampleRuns} ${sampleRuns === 1 ? "run" : "runs"}` : "based on recent runs"
-    case "agent_history": return "based on the agents’ recent runs"
+    case "recent_runs": return sampleRuns === 1 ? "based on the last run" : sampleRuns && sampleRuns > 1 ? `based on the last ${sampleRuns} runs` : "based on recent runs"
+    // The estimate does not say how many agent steps there are, so the label is the same for one or many.
+    case "agent_history": return "based on recent agent runs"
     case "no_model_steps": return "no step calls a model"
     default: return ""
   }

@@ -13,7 +13,7 @@ export interface ChatV5LayoutProps {
   conversation: React.ReactNode
   /** Opens the New chat page (the sub-bar's primary button and ⇧⌘O). */
   onNewChat: () => void
-  /** Sub-bar description: "12 agents · 3 conversations · 40 sessions". */
+  /** Sub-bar description: "12 agents · 40 sessions" (chatSubbarDescription). */
   description?: string
   /** Width below which the list is its own step (the page's compact breakpoint). */
   compact: boolean

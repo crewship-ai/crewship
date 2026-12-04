@@ -172,16 +172,24 @@ def partition(inventory, count, *, adjacent=False, boundaries=None):
         shards = [names[i::count] for i in range(count)]
     # These API parents build the same real CLI. Keep their build/cache reuse
     # within one measured shard even when unrelated tests change sorted ranks.
-    # Every other parent keeps its original assignment in the selected mode.
+    # The first cold `go build ./cmd/crewship` costs ~100 s under -race; a peer
+    # in another shard paid it again (TestRunScopeDocumentReach_... took 105 s
+    # in the slowest shard, 6 s next to the anchor). Every other parent keeps
+    # its original assignment in the selected mode.
     anchor = 'TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary'
-    peer = 'TestPrivateArtifactConversationAudienceThroughBinary'
-    if PACKAGE == MODULE + '/internal/api' and anchor in names and peer in names:
+    peers = ('TestPrivateArtifactConversationAudienceThroughBinary',
+             'TestDashboardDataEditShareThroughBinary',
+             'TestRunScopeDocumentReach_DraftViewBinaryThroughSidecar')
+    if PACKAGE == MODULE + '/internal/api' and anchor in names:
         anchor_index = next(i for i, part in enumerate(shards) if anchor in part)
-        peer_index = next(i for i, part in enumerate(shards) if peer in part)
-        if anchor_index != peer_index:
-            shards[peer_index].remove(peer)
-            shards[anchor_index].append(peer)
-            shards[anchor_index].sort()
+        for peer in peers:
+            if peer not in names:
+                continue
+            peer_index = next(i for i, part in enumerate(shards) if peer in part)
+            if anchor_index != peer_index:
+                shards[peer_index].remove(peer)
+                shards[anchor_index].append(peer)
+        shards[anchor_index].sort()
     if not names or any(not shard for shard in shards):
         raise ValueError('empty API test inventory or partition')
     return names, shards

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { Download, FileText, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { FilePreview } from "../../files/file-preview"
 import { apiFetch } from "@/lib/api-fetch"
 import { withWorkspace } from "@/lib/admin-api"
 import { parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
@@ -40,7 +41,7 @@ export function findAttachmentTarget(turns: readonly ChatTurn[], path: string, w
   return null
 }
 
-type Loaded = { src: string; url: string; type: string } | { src: string; failed: true }
+type Loaded = { src: string; url: string; type: string; bytes: Uint8Array<ArrayBuffer> } | { src: string; failed: true }
 
 const INLINE_IMAGE = /^image\/(png|jpeg|gif|webp)$/
 /** Only types shown inline are fetched when the preview opens; anything else downloads on request. */
@@ -86,9 +87,10 @@ export function V5AttachmentPreview({ target, onClose }: { target: V5AttachmentT
         const response = await apiFetch(target.src, { signal: abort.signal })
         if (!response.ok) throw new Error(String(response.status))
         const blob = await response.blob()
+        const bytes = new Uint8Array(await blob.arrayBuffer())
         if (abort.signal.aborted) return
         objectUrl = URL.createObjectURL(blob)
-        setLoaded({ src: target.src, url: objectUrl, type: blob.type || target.contentType })
+        setLoaded({ src: target.src, url: objectUrl, type: blob.type || target.contentType, bytes })
       } catch {
         if (!abort.signal.aborted) setLoaded({ src: target.src, failed: true })
       }
@@ -126,9 +128,9 @@ export function V5AttachmentPreview({ target, onClose }: { target: V5AttachmentT
         : !current ? <p role="status" className="text-xs text-muted-foreground">Loading…</p>
         : !ready ? <p role="alert" className="text-xs text-muted-foreground">This file couldn’t be opened. You may no longer have access to it.</p>
         : image ? <img src={ready.url} alt={target.name} className="max-h-full max-w-full rounded-md object-contain shadow-[0_0_0_0.5px_var(--border)]" />
-        // No sandbox attribute: Chromium's PDF viewer does not render in a sandboxed frame. The frame only
-        // ever shows a blob: URL of a response the server labelled application/pdf.
-        : pdf ? <iframe src={ready.url} title={target.name} referrerPolicy="no-referrer" className="size-full min-h-[60vh] rounded-md border bg-background" />
+        // pdf.js on a canvas, as the Files tab does: the CSP's frame-src admits no blob: frame, so the browser's
+        // own viewer in an iframe showed a blocked page. The bytes are the ones already read for Download.
+        : pdf ? <div className="size-full min-h-[60vh] self-stretch"><FilePreview url={target.src} name={target.name} onClose={onClose} showHeader={false} bytes={ready.bytes} /></div>
         : <p className="text-center text-xs text-muted-foreground">No preview for this file type. Use Download to open it.</p>}
     </div>
   </div>

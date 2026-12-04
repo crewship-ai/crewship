@@ -21,3 +21,18 @@ it("searches beyond the initial agent fanout and paginates matches on the server
   await waitFor(() => expect(result.current.rows).toHaveLength(2))
   expect(result.current.more).toBe(false)
 })
+
+it("in one agent's own list, a query that is part of the agent's name still searches the titles", async () => {
+  api.mockReset()
+  api.mockImplementation(async () => Response.json([], { headers: { "X-Total-Count": "0" } }))
+  const agents = [{ id: "sam", name: "Sam", slug: "sam", status: "IDLE" }]
+  const across = renderHook(() => useSidebarSessionSearch("ws", agents, "Sa", "direct"))
+  await waitFor(() => expect(across.result.current.loading).toBe(false))
+  expect(api.mock.calls.at(-1)?.[0]).not.toContain("q=")
+
+  api.mockClear()
+  const focused = renderHook(() => useSidebarSessionSearch("ws", agents, "Sa", "direct", { titlesOnly: true }))
+  await waitFor(() => expect(focused.result.current.loading).toBe(false))
+  expect(api.mock.calls).toHaveLength(1)
+  expect(api.mock.calls[0][0]).toContain("q=Sa")
+})

@@ -169,7 +169,7 @@ func (p *Provider) activateUnusedCrewRuntime(ctx context.Context, cfg provider.C
 		case <-time.After(delay):
 		}
 	}
-	return p.StopCrewRuntime(ctx, pending.ContainerID)
+	return p.stopIdleCrewRuntime(ctx, pending.ContainerID)
 }
 
 func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containerID string, cfg *provider.CrewConfig) error {
@@ -267,7 +267,7 @@ func (p *Provider) StopUnusedCrewRuntime(ctx context.Context, crewID, containerI
 	if err := p.verifyUnusedCrewRuntime(ctx, crewID, containerID, nil); err != nil {
 		return false, err
 	}
-	if err := p.StopCrewRuntime(ctx, containerID); err != nil {
+	if err := p.stopIdleCrewRuntime(ctx, containerID); err != nil {
 		return false, err
 	}
 	return true, nil

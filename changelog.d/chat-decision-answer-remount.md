@@ -1,0 +1,1 @@
+- **Chat: an allowed run could show its approval as unconfirmed.** When the run started before the answer came back, the approval card said "We couldn’t confirm your decision was saved" and locked its buttons, although the answer was saved. The card now waits for the answer it already sent.

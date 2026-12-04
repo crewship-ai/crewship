@@ -55,9 +55,7 @@ func TestEgressFenceOwnServicesIntegration(t *testing.T) {
 	}
 	defer p.Close()
 	defer func() { _, _ = p.client.NetworkRemove(context.Background(), shared, client.NetworkRemoveOptions{}) }()
-	if err := p.pullSidecarImage(ctx, "alpine:3"); err != nil {
-		t.Fatalf("pull alpine:3: %v", err)
-	}
+	pullAlpineForTest(ctx, t, p)
 	team := provider.CrewConfig{
 		ID: "fsvc-crew-001", Slug: "fsvc", NetworkMode: "restricted", MemoryMB: 256, CPUs: 0.5,
 		Services: []provider.CrewService{{

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { ChatSearchDialog, useChatSearchHotkey } from "../search/chat-search-dialog"
+import { ChatSearchDialog, resultCount, useChatSearchHotkey } from "../search/chat-search-dialog"
 
 const api = vi.hoisted(() => vi.fn())
 const push = vi.hoisted(() => vi.fn())
@@ -132,4 +132,18 @@ it("the shortcut opens search outside text fields, but never inside one and neve
   const outside = press(screen.getByText("x"))
   expect(onOpen).toHaveBeenCalledTimes(1)
   expect(outside.defaultPrevented).toBe(true)
+})
+
+it("counts results in the singular and the plural", async () => {
+  api.mockResolvedValueOnce(Response.json({ hits: [hit] }))
+  setup()
+  type("deploy")
+  await screen.findByRole("option")
+  expect(screen.getByText("1 result")).toBeInTheDocument()
+  expect(screen.queryByText("1 results")).toBeNull()
+
+  api.mockResolvedValueOnce(Response.json({ hits: [hit, { ...hit, id: "m2" }] }))
+  type("deploy now")
+  expect(await screen.findByText("2 results")).toBeInTheDocument()
+  expect(resultCount(0)).toBe("0 results")
 })

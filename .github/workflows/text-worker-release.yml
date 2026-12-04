@@ -105,7 +105,7 @@ jobs:
           # The image has no shell (#5103): inspect its files from the host.
           bash scripts/ci/verify-text-image-contents.sh "$IMAGE"
       - name: Scan the candidate before signing
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
         with:
           image: ${{ steps.target.outputs.image }}@${{ steps.build.outputs.digest }}
           fail-build: true
@@ -132,7 +132,7 @@ jobs:
               if selected.count('run') != 1 or selected.count('pass') != 1 or 'skip' in selected or 'fail' in selected:
                   raise SystemExit(f'{package}/{name} must execute and pass exactly once')
           PYTEST
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3
       - name: Sign the verified candidate digest

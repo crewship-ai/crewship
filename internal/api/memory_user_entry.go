@@ -26,7 +26,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -74,6 +77,21 @@ type MemoryEntryResponse struct {
 // panel runs the same rule before it posts (memory-tab.tsx statesCredential).
 func memoryEntryStatesCredential(entry string) bool {
 	return memory.StatesCredential(entry)
+}
+
+// memoryEntryGuardForm is an entry as the secret guards read it: without
+// format characters (zero-width characters, soft hyphens, bidi controls),
+// which a reader does not see, and with compatibility forms folded
+// (full-width letters, digits and colons become their ASCII forms). The
+// stored entry is unchanged; only the check reads this form.
+func memoryEntryGuardForm(entry string) string {
+	visible := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, entry)
+	return norm.NFKC.String(visible)
 }
 
 // normaliseMemoryEntry returns the entry as one trimmed line, or a reason.
@@ -144,13 +162,25 @@ func (h *MemoryMutationHandler) AddUserEntry(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	// Same envelope as a scrubber refusal: the client says "This looks like a
-	// password or key" for kind "scrubber".
-	if memoryEntryStatesCredential(entry) {
+	// password or key" for kind "scrubber". The guards also read the entry's
+	// guard form, so a credential hidden with invisible or full-width
+	// characters is refused too; the scrubber below reads the stored text.
+	guard := memoryEntryGuardForm(entry)
+	if memoryEntryStatesCredential(entry) || memoryEntryStatesCredential(guard) {
 		writeJSON(w, http.StatusUnprocessableEntity, MemoryMutationRejection{
 			Rejected: true,
 			Kind:     "scrubber",
 			Detail:   map[string]any{"rule": "credential_phrase"},
 			Message:  "scrubber policy rejected this entry: it states a password, PIN, key or token",
+		})
+		return
+	}
+	if h.scrub != nil && h.scrub.ContainsSecret(guard) {
+		writeJSON(w, http.StatusUnprocessableEntity, MemoryMutationRejection{
+			Rejected: true,
+			Kind:     "scrubber",
+			Detail:   map[string]any{"rule": "hidden_secret"},
+			Message:  "scrubber policy rejected this entry: it contains a key or token",
 		})
 		return
 	}

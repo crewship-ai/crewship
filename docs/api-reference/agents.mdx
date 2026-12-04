@@ -1826,6 +1826,8 @@ recorded, and a repeat answers it instead of sending again.
 **Auth:** Authenticated trusted member permitted to chat with the agent. Files
 need the `create` role, like a chat attachment. A restricted member gets `403`
 with code `restricted_member` and keeps the standard chat flow.
+A token limited to some scopes gets `403` `scoped_token_chat_unavailable`, as on
+the chat socket: the send runs with the person's authority, not the token's scopes.
 
 **Request:** `multipart/form-data` with `client_request_id`, `content`, `send`
 (`true` or `false`), optional `metadata` (a JSON object, validated like a

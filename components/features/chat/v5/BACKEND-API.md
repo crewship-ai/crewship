@@ -147,6 +147,11 @@ How history requests see it:
 - Both responses also carry `revision` and `context`, which is the latest
   context report (see below).
 - Control rows never reach a client.
+- `GET /api/v1/chats/{chatId}/messages?versions=superseded` returns only the
+  superseded messages (flagged the same way), with the same `revision`,
+  `last_message_id`, `run_state` and `context`. The v5 thread uses it: it
+  already holds the live transcript from the plain read, so it does not
+  download the whole conversation a second time.
 
 Superseded messages are also excluded from:
 

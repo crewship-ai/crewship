@@ -336,6 +336,20 @@ test.describe("Chat v5 browser contract", () => {
     await expect(items).toHaveCount(0)
   })
 
+  test("editing a queued message appends it to the existing draft without sending", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    await send(page, "First task")
+    await expect.poll(() => chat.running).toBe(true)
+    await send(page, "Queued task")
+    const box = page.getByTestId("v5-composer").getByRole("textbox").first()
+    await box.fill("Existing draft")
+    await page.getByRole("button", { name: "Edit queued message: Queued task" }).click()
+    await expect(box).toHaveValue("Existing draft\n\nQueued task")
+    await expect(page.getByTestId("v5-queue-item")).toHaveCount(0)
+    expect(chat.sends).toHaveLength(2)
+  })
+
   test("credential wait (B9): the kept message runs once after the credential is added", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     chat.credentialMissing = true
@@ -372,8 +386,15 @@ test.describe("Chat v5 browser contract", () => {
       const panel = page.getByTestId("v5-right-panel")
 
       const show = page.getByRole("button", { name: "Show side panel" })
-      if (await panel.isVisible()) await page.getByRole("button", { name: "Hide side panel" }).click()
-      await expect(panel).toBeHidden()
+      const hide = page.getByRole("button", { name: "Hide side panel" })
+      // The panel's open state can be restored from a saved preference after the
+      // first paint, so a single visibility check can race it. Close until it stays closed.
+      await expect(show.or(hide)).toBeVisible()
+      await expect(async () => {
+        if (await hide.isVisible()) await hide.click()
+        await expect(panel).toBeHidden({ timeout: 1_000 })
+        await expect(show).toBeVisible({ timeout: 1_000 })
+      }).toPass({ timeout: 15_000 })
 
       await show.click()
       await expect(panel).toBeVisible()
@@ -516,8 +537,11 @@ test.describe("Chat v5 browser contract", () => {
 
     const handle = page.getByRole("separator", { name: "Resize side panel" })
     const width = async () => Number(await handle.getAttribute("aria-valuenow"))
-    const before = await width()
+    // Start from the narrowest width (Home), whatever width this account has stored, so there is room to widen.
     await handle.focus()
+    await page.keyboard.press("Home")
+    await expect.poll(width).toBe(300)
+    const before = await width()
     await page.keyboard.press("ArrowLeft")
     await expect.poll(width).toBeGreaterThan(before)
     await page.keyboard.press("ArrowRight")
@@ -565,6 +589,57 @@ test.describe("Chat v5 browser contract", () => {
       expect(serious.map(v => `${v.id}: ${v.nodes.map(n => `${n.target.join(" ")} <${n.html.slice(0, 120)}>`).join(" | ")}`)).toEqual([])
     })
   }
+
+  test("focus is visible: the session search, the thread scroller and the panel handle draw a ring", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    // A ring is a box-shadow in --ring; none of the three has one at rest.
+    const shadow = (el: Locator) => el.evaluate((node) => getComputedStyle(node).boxShadow)
+
+    const search = page.getByRole("navigation", { name: "Conversations" }).getByRole("textbox").first()
+    const field = search.locator("xpath=..")
+    expect(await shadow(field)).toBe("none")
+    await search.focus()
+    await expect.poll(() => shadow(field)).not.toBe("none")
+
+    const panel = page.getByTestId("v5-right-panel")
+    if (!(await panel.isVisible())) await page.getByRole("button", { name: "Show side panel" }).click()
+    const handle = page.getByRole("separator", { name: "Resize side panel" })
+    // Keyboard modality first, so :focus-visible applies as it does for a Tab.
+    await page.keyboard.press("Shift")
+    await handle.focus()
+    await expect.poll(() => shadow(handle)).not.toBe("none")
+
+    const scroller = thread(page).locator("> div").first()
+    await scroller.evaluate((node) => { (node as HTMLElement).tabIndex = 0 })
+    await page.keyboard.press("Shift")
+    await scroller.focus()
+    await expect.poll(() => shadow(scroller)).not.toBe("none")
+  })
+
+  test("the sub-bar line counts agents and sessions only", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await openChat(page, chat)
+    // The sub-bar is drawn in the app's top bar, outside the chat layout.
+    const line = page.getByText(/^\d+ agents? · \d+ sessions?$/).first()
+    await expect(line).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByText(/\d+ conversations? ·/)).toHaveCount(0)
+  })
+
+  test("phone 390: /chat opens on the list, not on the last session", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
+    await chat.install(page)
+    await page.goto("/chat?chat_v5=1")
+    await expect(page.getByTestId("chat-v5-layout")).toHaveAttribute("data-step", "list", { timeout: 20_000 })
+    await expect(page.getByTestId("v5-step-list")).toBeVisible()
+    // The list stays the step once the sessions have loaded.
+    await page.waitForTimeout(1_000)
+    await expect(page.getByTestId("chat-v5-layout")).toHaveAttribute("data-step", "list")
+    await expect(page).not.toHaveURL(/session=/)
+  })
 
   test("flag off: the classic chat renders", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")

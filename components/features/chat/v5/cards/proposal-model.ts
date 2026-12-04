@@ -15,12 +15,18 @@ import { skillBodyOf } from "@/components/features/skills/skill-draft-handoff"
 
 const str = (value: unknown): string => typeof value === "string" ? value : ""
 
+/** An absolute filesystem path of three or more segments, as raw OS errors
+ *  carry them. A two-segment route such as /skills/author is not one. */
+const HOST_PATH = /(?:^|[\s:"'(=])\/[\w.-]+\/[\w.-]+\/[^\s]*/
+
 /** The reason a tool result gives for a failure: its `error` or `message`,
- *  or a short plain-text result. Empty when it says nothing usable. */
+ *  or a short plain-text result. Empty when it says nothing usable, and
+ *  when it would show a server path: such a reason is a raw storage error
+ *  meant for the server log, so the card falls back to its own title. */
 export function failureReason(outcome: ToolOutcome, body: Record<string, unknown> | undefined): string | undefined {
   const said = str(body?.error) || str(body?.message) || (body ? "" : outcome?.content.trim() ?? "")
   const line = said.split("\n")[0].trim()
-  return line && line.length <= 200 ? line : undefined
+  return line && line.length <= 200 && !HOST_PATH.test(line) ? line : undefined
 }
 
 /**

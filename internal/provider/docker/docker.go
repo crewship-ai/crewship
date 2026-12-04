@@ -1380,6 +1380,16 @@ const (
 // 10 s, which is short for a container that may be flushing an agent run.
 const crewStopTimeoutSeconds = 30
 
+// idleCrewStopTimeoutSeconds is the grace period for a runtime the controller
+// has just confirmed idle while holding the crew's gate exclusively: no agent
+// run is in flight and none can start, so there is no run to flush. It stays
+// at Docker's own default rather than zero so background processes still get
+// a normal SIGTERM window. Where the runtime cannot deliver SIGTERM at all
+// (rootful Podman under Debian's AppArmor profile denies podman-init's
+// forwarding), every stop runs to the full timeout, and the 30 s window held a
+// chat behind a rebuild for half a minute.
+const idleCrewStopTimeoutSeconds = 10
+
 // crewShmSizeBytes is the CEILING for /dev/shm. Docker's default is 64 MB
 // (verified live on dev1), which is below what Chromium needs for its renderer
 // shared memory — headless Chrome/Playwright aborts with "Target closed"/bus
@@ -1899,6 +1909,47 @@ func volumeLabels(extra map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// ensureCrewPersistentVolumes creates the crew's /home/agent and
+// /opt/crew-tools volumes if they are missing and returns their names.
+func (p *Provider) ensureCrewPersistentVolumes(ctx context.Context, id, slug string) ([]string, error) {
+	if slug == "" {
+		return nil, nil
+	}
+	var names []string
+	for _, v := range []struct{ name, kind string }{
+		{p.homeVolumeName(id, slug), crewHomeVolumeKind},
+		{p.toolsVolumeName(id, slug), crewToolsVolumeKind},
+	} {
+		if err := p.ensureVolumeLabeled(ctx, v.name, crewPersistentVolumeLabels(id, slug, v.kind, p.cfg.InstanceID)); err != nil {
+			return nil, err
+		}
+		names = append(names, v.name)
+	}
+	return names, nil
+}
+
+// crewPersistentVolumeLabels names the owner of a crew's home or tools volume:
+// the installation, the crew id and slug, and which of the two it is.
+//
+// These are the largest things a crew leaves on disk: a fresh home volume is
+// initialised from the image's /home/agent, about 850 MB with the agent CLI.
+// Carrying only managed-by=crewship, they could be matched by name alone.
+// Every cleanup in this package works from labels (installation reset, the
+// bind-volume reaper, sidecar teardown) or from live crews rows, so a volume
+// whose crew row was gone, after a database restore or a reset, stayed on
+// disk for good: about 150 of them, 54 GB, filled dev1 in nine days. With the
+// installation label, an installation reset removes them with the rest of
+// its resources, and the crew id lets a reconciler prove which crew one
+// belonged to. Docker cannot relabel a volume, so this applies to volumes
+// created from now on.
+func crewPersistentVolumeLabels(id, slug, kind, instance string) map[string]string {
+	return resourcelifecycle.WithInstanceLabel(map[string]string{
+		crewKindLabel:   kind,
+		crewCrewIDLabel: id,
+		crewCrewLabel:   slug,
+	}, instance)
 }
 
 // RemoveCrewVolumes removes persistent named volumes for a crew (home + tools).

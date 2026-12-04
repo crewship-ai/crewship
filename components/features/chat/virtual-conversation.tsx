@@ -84,6 +84,8 @@ interface VirtualConversationProps {
   header?: React.ReactNode
   /** Classes for each row's centred column. */
   rowClassName?: string
+  /** Extra classes for the scroll box (v5: its keyboard focus ring). */
+  scrollerClassName?: string
 }
 
 /**
@@ -132,6 +134,7 @@ export function VirtualConversation({
   pinTurnId,
   keepListWhenEmpty = false,
   rowClassName = "mx-auto w-full max-w-3xl px-4 pb-8",
+  scrollerClassName,
 }: VirtualConversationProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const [atBottom, setAtBottom] = useState(true)
@@ -258,7 +261,7 @@ export function VirtualConversation({
         totalListHeightChanged={followBottom}
         initialTopMostItemIndex={Math.max(0, turns.length - 1)}
         increaseViewportBy={{ top: 600, bottom: 600 }}
-        className="h-full"
+        className={scrollerClassName ? `h-full ${scrollerClassName}` : "h-full"}
         context={{ footer, header }}
         components={VIRTUOSO_COMPONENTS}
         itemContent={(idx, turn) => (

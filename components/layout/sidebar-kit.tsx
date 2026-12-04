@@ -87,7 +87,9 @@ export function SidebarSearch({
         // Harbor 2: a 28 px field on the card surface with a hairline.
         "kit-tap flex items-center gap-1.5 h-[var(--control-sm)] px-2.5 flex-1 min-w-0 rounded-md",
         "bg-card border border-border",
-        "focus-within:border-ring transition-colors",
+        // The same ring as Input (border plus a 3 px ring in --ring), so a
+        // keyboard user can see which field has focus in every style.
+        "focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 transition-[color,border-color,box-shadow]",
         className,
       )}
     >
