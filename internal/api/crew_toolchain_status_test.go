@@ -10,8 +10,10 @@ import (
 )
 
 func TestProvisionStatusToolchainEvidenceRequiresBuiltImage(t *testing.T) {
-	h, wsID, crewID := covProvRig(t, &covCommitClient{}, `{"image":"ubuntu:22.04"}`)
-	requirements, err := json.Marshal(devcontainer.AggregatedRequirements{Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: "sha256:fixture", Tools: []devcontainer.ToolchainTool{{Binary: "claude", Version: "2.1.263", Status: "observed"}}}})
+	h, wsID, crewID := covProvRig(t, &covCommitClient{}, "")
+	seedAgentRow(t, h.db, "toolchain-agent", wsID, crewID, "Toolchain", "toolchain", "AGENT")
+
+	requirements, err := json.Marshal(devcontainer.AggregatedRequirements{AdapterReleasePolicy: map[string]string{"claude": "2.1.325"}, Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: "sha256:fixture", Tools: []devcontainer.ToolchainTool{{Binary: "claude", Version: "2.1.263", Status: "observed"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,11 +31,15 @@ func TestProvisionStatusToolchainEvidenceRequiresBuiltImage(t *testing.T) {
 		}
 		var response struct {
 			Toolchain struct {
-				Built *devcontainer.ToolchainInventory `json:"built"`
+				Requested []devcontainer.ToolchainRequest  `json:"requested"`
+				Built     *devcontainer.ToolchainInventory `json:"built"`
 			} `json:"toolchain"`
 		}
 		if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
+		}
+		if got := response.Toolchain.Requested; len(got) != 1 || got[0].Binary != "claude" || got[0].Source != "devcontainer_feature" || got[0].Selector != "" || got[0].Exact {
+			t.Fatalf("default feature reported a CLI pin: %+v", got)
 		}
 		if image == "" {
 			if response.Toolchain.Built != nil {

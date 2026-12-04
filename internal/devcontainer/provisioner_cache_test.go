@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/client"
 )
 
 // TestDockerfileGenFingerprint_CoversPerFeatureRendering pins the fix for the
@@ -216,5 +217,43 @@ func TestProvision_ContainerNotFoundInvalidatesImageList(t *testing.T) {
 				t.Errorf("ImageList calls after IsCached = %d, want %d", mock.imageListCalls, tc.wantListCalls)
 			}
 		})
+	}
+}
+
+// Podman's image list can contain only the registry-qualified spelling while
+// its local image inspect resolves the short name used by ContainerCreate.
+type qualifiedTagClient struct{ mockCommitClient }
+
+func (m *qualifiedTagClient) ImageInspect(ctx context.Context, ref string, opts ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+	return m.mockCommitClient.ImageInspect(ctx, "docker.io/library/"+ref, opts...)
+}
+
+func TestImageExistsResolvesLocalShortNameAgainstDaemon(t *testing.T) {
+	const ref = "crewship-cache:engineering"
+	m := &qualifiedTagClient{mockCommitClient{existingImages: []string{"docker.io/library/" + ref}}}
+	p := NewProvisioner(m, nil, nil, testLogger())
+	if hit, err := p.imageExists(context.Background(), ref); err != nil || !hit {
+		t.Fatalf("qualified listing with working short name: hit=%v err=%v", hit, err)
+	}
+	m.existingImages = nil
+	if hit, err := p.imageExists(context.Background(), ref); err != nil || hit {
+		t.Fatalf("removed image: hit=%v err=%v", hit, err)
+	}
+	m.inspectErr = errors.New("connection failed")
+	if hit, err := p.imageExists(context.Background(), ref); hit || !errors.Is(err, m.inspectErr) {
+		t.Fatalf("unavailable daemon: hit=%v err=%v", hit, err)
+	}
+}
+
+func TestImageExistsForeignSuffixNeedsLocalResolution(t *testing.T) {
+	const ref = "crewship-cache:engineering"
+	m := &mockCommitClient{existingImages: []string{"registry.example/team/" + ref}}
+	p := NewProvisioner(m, nil, nil, testLogger())
+	if hit, err := p.imageExists(t.Context(), ref); err != nil || hit || m.inspectCalls != 1 {
+		t.Fatalf("local image absent: hit=%v err=%v inspect calls=%d", hit, err, m.inspectCalls)
+	}
+	m.inspectErr = errors.New("connection failed")
+	if hit, err := p.imageExists(t.Context(), ref); hit || !errors.Is(err, m.inspectErr) || m.inspectCalls != 2 {
+		t.Fatalf("local resolution failed: hit=%v err=%v inspect calls=%d", hit, err, m.inspectCalls)
 	}
 }

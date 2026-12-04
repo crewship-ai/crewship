@@ -151,6 +151,20 @@ func (b *DockerBuildKitBuilder) Available() bool {
 	return b != nil && b.bin != ""
 }
 
+// supportsCommitDaemon checks the same API client that will consume the
+// feature image. A pathname named docker may be a Podman shim which ignores
+// DOCKER_HOST and writes to a different store.
+func (b *DockerBuildKitBuilder) supportsCommitDaemon(ctx context.Context, daemon CommitClient) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	podman, err := dockerutil.DetectPodman(probeCtx, daemon)
+	if err != nil {
+		b.logger.Debug("using container feature installer because engine detection failed", "error", err)
+		return false
+	}
+	return !podman
+}
+
 // buildEnv is the environment handed to `docker build`: the parent's, with
 // BuildKit on and — when host is set — the daemon pinned.
 //
@@ -336,6 +350,10 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, podman *podmanFeatu
 		if err != nil {
 			emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: err.Error()})
 			return "", err
+		}
+		if !podman.supportsBase(id) {
+			p.logger.Debug("using container installer for a Podman base without compatible config proof", "base", id)
+			return "", nil
 		}
 		if err := acquireImage(id); err != nil {
 			return "", err

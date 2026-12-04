@@ -505,9 +505,11 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		spans.Log(p.logger, "crew runtime ensure timings", "crew_id", team.ID, "path", path, "ok", err == nil)
 	}()
 
-	mu := p.lockForCrew(team.ID)
-	mu.Lock()
-	defer mu.Unlock()
+	lock := p.lockForCrew(team.ID)
+	if err := lock.lock(ctx); err != nil {
+		return "", fmt.Errorf("wait for crew runtime setup: %w", err)
+	}
+	defer lock.unlock()
 	spans.Mark("lock")
 
 	// Warm fast path: within warmCrewTTL a recently-confirmed running

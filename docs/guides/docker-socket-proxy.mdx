@@ -178,9 +178,16 @@ two things the core allow-list does not grant:
 | `ContainerCommit` | `COMMIT: 1` | `POST /commit` | Every provisioned crew — the last step bakes the container into a cached image |
 | `docker build` | `BUILD: 1` + `SESSION: 1` | `POST /build`, `POST /session` | Only crews that declare devcontainer **features** |
 
-The build path is not an SDK call. `internal/devcontainer/imagebuilder.go` shells
-out to the `docker` CLI with `DOCKER_BUILDKIT=1` and `DOCKER_HOST` pinned to the
-same endpoint, so it reaches the daemon as a second client of the same proxy.
+`internal/devcontainer/imagebuilder.go` invokes Docker BuildKit through the
+`docker` CLI with `DOCKER_BUILDKIT=1` and `DOCKER_HOST` pinned to the same
+endpoint.
+
+The experimental Podman feature cache uses the SDK's `ImageBuild`
+(`POST /build`) on a configured Podman Unix endpoint. That path is off by
+default and outside the supported socket-proxy profile. The proxy permissions
+above cover the Docker BuildKit path. See
+[experimental Podman feature layers](/guides/devcontainers#experimental-podman-feature-layer-cache)
+for the opt-in and its verified-base requirement.
 
 Leave these off and crews with no devcontainer config are unaffected; a crew that
 needs provisioning fails with a `403` on `POST /commit` (or on the build). If you

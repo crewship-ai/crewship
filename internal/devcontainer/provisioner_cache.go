@@ -245,8 +245,12 @@ func (p *Provisioner) imageExists(ctx context.Context, ref string) (bool, error)
 		return false, fmt.Errorf("listing images: %w", err)
 	}
 	listed := false
+	qualifiedAlias := false
 	for _, img := range imgs {
 		for _, tag := range img.RepoTags {
+			if strings.HasSuffix(tag, "/"+ref) {
+				qualifiedAlias = true
+			}
 			if tag == ref {
 				listed = true
 				break
@@ -257,7 +261,22 @@ func (p *Provisioner) imageExists(ctx context.Context, ref string) (bool, error)
 		}
 	}
 	if !listed {
-		return false, nil
+		if !qualifiedAlias {
+			return false, nil
+		}
+		// Podman can list a locally built short name under a registry-qualified
+		// RepoTag. A suffix only selects a candidate for inspection. Ask the
+		// same daemon that will create the container to resolve
+		// the requested name. ImageInspect only looks in its local store.
+		_, err := p.docker.ImageInspect(ctx, ref)
+		switch {
+		case err == nil:
+			return true, nil
+		case isImageNotFound(err):
+			return false, nil
+		default:
+			return false, fmt.Errorf("resolve local image %q: %w", ref, err)
+		}
 	}
 	if _, err := p.docker.ImageInspect(ctx, ref); err != nil {
 		if isImageNotFound(err) {

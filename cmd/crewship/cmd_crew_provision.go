@@ -227,11 +227,12 @@ var crewProvisionStatusCmd = &cobra.Command{
 var crewRestartAgentsCmd = &cobra.Command{
 	Use:   "restart-agents <slug-or-id>",
 	Short: "Restart all agents in a crew (drops the runtime container)",
-	Long: `Force-remove the crew's runtime container. The next agent exec
+	Long: `Remove the crew's idle runtime container. If the crew is busy,
+wait for its work to finish and retry. The next agent exec
 recreates it from the current cached image, so agents pick up new system
 prompts, MCP config and env vars without a full rebuild.
 
-Idempotent: succeeds with restarted=0 when no container was running.
+Idempotent: succeeds with restarted=0 when no container exists.
 
 Examples:
   crewship crew restart-agents demo-crew

@@ -3,6 +3,8 @@ package devcontainer
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +19,8 @@ import (
 )
 
 const podmanFeatureBuilderEnv = "CREWSHIP_EXPERIMENTAL_PODMAN_FEATURE_BUILDER"
+const podmanFeatureBaseConfigsEnv = "CREWSHIP_EXPERIMENTAL_PODMAN_BASE_CONFIG_DIR"
+const podmanFeatureBaseConfigLimit = 1 << 20
 const podmanBuildContextLimit = 64 << 20
 const podmanBuildExtraHosts = `["host.docker.internal:host-gateway"]`
 
@@ -30,19 +34,20 @@ type podmanBuildClient interface {
 // for image inspection and container creation. It never consults a CLI context
 // or opens an independent Podman store. Selection remains explicitly opt-in.
 type podmanFeatureBuilder struct {
-	client podmanBuildClient
+	client         podmanBuildClient
+	baseConfigsDir string
 }
 
-func newPodmanFeatureBuilder(runtime CommitClient) *podmanFeatureBuilder {
+func newPodmanFeatureBuilder(runtime CommitClient, baseConfigsDir string) *podmanFeatureBuilder {
 	api, ok := runtime.(podmanBuildClient)
-	if !ok {
+	if !ok || !filepath.IsAbs(baseConfigsDir) || filepath.Clean(baseConfigsDir) != baseConfigsDir || baseConfigsDir == "/" {
 		return nil
 	}
 	socket, ok := strings.CutPrefix(api.DaemonHost(), "unix://")
 	if !ok || !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || socket == "/" {
 		return nil
 	}
-	return &podmanFeatureBuilder{client: api}
+	return &podmanFeatureBuilder{client: api, baseConfigsDir: baseConfigsDir}
 }
 
 func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*ResolvedFeature, options map[string]map[string]any) bool {
@@ -70,6 +75,59 @@ func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*Re
 	defer cancel()
 	ok, err := dockerutil.DetectPodman(probeCtx, b.client)
 	return err == nil && ok
+}
+
+// supportsBase checks the exact OCI or Docker config blob. Podman's inspect
+// responses omit Docker's inherited ONBUILD and SHELL, so the daemon's
+// reported immutable config ID authenticates the original bytes instead.
+func (b *podmanFeatureBuilder) supportsBase(id string) bool {
+	digest := strings.TrimPrefix(dockerutil.ConfigImageID(id), "sha256:")
+	if digest == "" {
+		return false
+	}
+	dir, err := os.OpenRoot(b.baseConfigsDir)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+
+	name := digest + ".json"
+	info, err := dir.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	file, err := dir.Open(name)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err = file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, podmanFeatureBaseConfigLimit+1))
+	if err != nil || len(raw) > podmanFeatureBaseConfigLimit {
+		return false
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != digest {
+		return false
+	}
+	var image struct {
+		OS     string `json:"os"`
+		Config *struct {
+			ArgsEscaped bool                `json:"ArgsEscaped"`
+			Entrypoint  []string            `json:"Entrypoint"`
+			OnBuild     []string            `json:"OnBuild"`
+			Shell       []string            `json:"Shell"`
+			Volumes     map[string]struct{} `json:"Volumes"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(raw, &image); err != nil || image.OS != "linux" || image.Config == nil {
+		return false
+	}
+	cfg := image.Config
+	return !cfg.ArgsEscaped && len(cfg.Entrypoint) == 0 && len(cfg.OnBuild) == 0 && len(cfg.Shell) == 0 && len(cfg.Volumes) == 0
 }
 
 // Crewship injects the fixed account and Boolean settings below into its
@@ -105,10 +163,12 @@ func (b *podmanFeatureBuilder) build(ctx context.Context, dir, tag, contextKey s
 	if err != nil {
 		return "", fmt.Errorf("create Podman build archive: %w", err)
 	}
-	defer func() {
-		_ = archive.Close()
-		_ = os.Remove(archive.Name())
-	}()
+	defer archive.Close()
+	// The upload only needs the descriptor. Unlink it before staging bytes
+	// so an interrupted process cannot strand an upload file.
+	if err := os.Remove(archive.Name()); err != nil {
+		return "", fmt.Errorf("unlink Podman build archive: %w", err)
+	}
 	bounded := &boundedBuildContext{w: archive, left: podmanBuildContextLimit}
 	if err := writeBuildContextTar(bounded, dir); err != nil {
 		return "", fmt.Errorf("archive Podman build context: %w", err)

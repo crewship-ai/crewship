@@ -268,6 +268,8 @@ type Provisioner struct {
 	imageListMu    sync.Mutex
 	imageListCache imageListCacheEntry
 
+	toolchainReads toolchainReadCache
+
 	// cacheTagLocks serialises provisions of one crewship-cache:<hash> tag
 	// (see lockCacheTag). Entries exist only while held or awaited.
 	cacheTagMu    sync.Mutex
@@ -387,7 +389,7 @@ func NewProvisioner(docker CommitClient, installer *Installer, downloader *Featu
 		digestResolver: dockerutil.NewDigestResolver(0, 0), // package defaults
 	}
 	if os.Getenv(podmanFeatureBuilderEnv) == "1" {
-		p.podmanFeatureBuilder = newPodmanFeatureBuilder(docker)
+		p.podmanFeatureBuilder = newPodmanFeatureBuilder(docker, os.Getenv(podmanFeatureBaseConfigsEnv))
 	}
 	return p
 }
@@ -656,7 +658,11 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	if len(resolvedFeatures) > 0 && ImageNamespace(p.instanceID) != "" && p.podmanFeatureBuilder.supportsBuild(ctx, resolvedFeatures, optionsByRef) {
 		podman = p.podmanFeatureBuilder
 	}
-	useImageBuilder := len(resolvedFeatures) > 0 && (podman != nil || p.builder != nil && p.builder.Available())
+	useBuildKit := podman == nil && len(resolvedFeatures) > 0 && p.builder != nil && p.builder.Available()
+	if builder, ok := p.builder.(*DockerBuildKitBuilder); useBuildKit && ok {
+		useBuildKit = builder.supportsCommitDaemon(ctx, p.docker)
+	}
+	useImageBuilder := podman != nil || useBuildKit
 	if useImageBuilder {
 		// buildFeatureImage emits image_build_start, per-feature feature_install,
 		// image_build_done, and on any failure provision.failed (with the build
@@ -665,8 +671,12 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		if berr != nil {
 			return nil, berr
 		}
-		effectiveBase = featImage
-		spans.Mark("feature_image_build")
+		if featImage == "" {
+			useImageBuilder = false
+		} else {
+			effectiveBase = featImage
+			spans.Mark("feature_image_build")
+		}
 	} else {
 		emit(pullStepLabel(baseImage))
 	}

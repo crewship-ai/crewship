@@ -1283,14 +1283,14 @@ Each call prints the limit, mode, this month's spend and the state (`none`, `ok`
 
 ## `crewship crew restart-agents`
 
-Force-remove the crew's runtime container. The next agent exec recreates it from the current cached image, so agents pick up a new system prompt, new MCP config, and new env vars **without** a full rebuild. Idempotent — succeeds with `restarted=0` when no container was running.
+Remove the crew's idle runtime container so the next agent exec picks up configuration changes from the current cached image. Wait for active work to finish and retry if the server reports a conflict. With no container to remove, the command succeeds with `restarted=0`.
 
 ```bash
 crewship crew restart-agents <slug-or-id>
 crewship crew restart-agents <slug-or-id> --format json
 ```
 
-Backed by `POST /api/v1/crews/{crewId}/restart-agents`. The handler returns `{"restarted": <n>}`. Use `restart-agents` for hot config refreshes; reach for [`rebuild`](#crewship-crew-rebuild) only when the image itself has changed.
+Backed by `POST /api/v1/crews/{crewId}/restart-agents`. The handler returns `{"restarted": <n>, "runtime_removed": <bool>}`. Use `restart-agents` for hot config refreshes; reach for [`rebuild`](#crewship-crew-rebuild) only when the image itself has changed.
 
 You do **not** need `restart-agents` after an upgrade to pick up a new sidecar. A crew container keeps executing the `crewship-sidecar` it was created with (the binary is bind-mounted, and the mount pins the file of that moment), so every crew container is stamped with the hash of its sidecar (label `crewship.sidecar-hash`). When a crew starts and its stamp differs from the sidecar the server stages now, or the container has no stamp because an older version created it, Crewship replaces the container on its own:
 
@@ -1298,7 +1298,7 @@ You do **not** need `restart-agents` after an upgrade to pick up a new sidecar. 
 - **Running and idle** container: stopped and recreated before the new run starts, and a `sidecar.recreated` entry (severity info, with `previous_sidecar_hash` and `sidecar_hash`) is written to the activity feed.
 - **Running with an active run** (or a terminal session, or any work the server cannot confirm is finished): never interrupted. The new run uses the container as it is, the run still records a `sidecar.stale` **severity-error** entry (`GET /api/v1/journal?severity=error`), and the container is replaced at the next start that finds the crew idle.
 
-Recreating keeps what any recreate keeps: the home and tools volumes, the host-bound `/workspace`, `/output` and `/crew` data, and the credentials wiring, which is set up again for the new container. `restart-agents` remains available when you want to recycle a busy crew immediately.
+Recreating keeps what any recreate keeps: the home and tools volumes, the host-bound `/workspace`, `/output` and `/crew` data, and the credentials wiring, which is set up again for the new container.
 
 On servers built via `make build` / `make build:go`, the expected sidecar hash is baked into the server binary at build time, so detection also catches a **stale artifact** — a deploy that updated the server but never rebuilt/recopied `crewship-sidecar` (the on-disk file is as old as the running one, which runtime file-hashing alone cannot see). In that case the server additionally logs a `stale sidecar ARTIFACT detected` error: recreating is **not** enough, because a fresh container would remount the same old file, so the automatic replacement does not churn on it — rebuild the sidecar (`make build:sidecar`) and redeploy it; idle crews then pick it up on their next start. Builds without the baked-in hash (plain `go build`, `go run`) fall back to comparing against the on-disk binary, as before.
 

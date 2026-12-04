@@ -478,8 +478,8 @@ the hash of the sidecar it mounts; at a crew's next start, a container whose
 stamp differs from the staged sidecar (or that has no stamp) is recreated when
 it is stopped or idle, and recorded as `sidecar.recreated` in the activity
 feed. A container with an active run is never interrupted: it keeps its
-`sidecar.stale` signal and is replaced at its next idle start. Run
-`crewship crew restart-agents` only to recycle a busy crew immediately.
+`sidecar.stale` signal and is replaced at its next idle start. You can also run
+`crewship crew restart-agents` once the crew is idle.
 Recreating **without** recopying the binary remounts the same stale file, so
 the rebuild step is the one that matters. On dev slots `dev.sh`
 rebuilds the sidecar alongside the server on every start and forces

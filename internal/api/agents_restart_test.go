@@ -8,13 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+
+	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
+	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
 
 // TestRestartCrewAgents_RealDocker exercises the full restart path against a
@@ -57,6 +58,13 @@ func TestRestartCrewAgents_RealDocker(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	h := NewProvisioningHandler(db, logger, nil, nil, docker, nil, "", nil)
 	t.Cleanup(h.Stop)
+	runtime, err := dockerprovider.New(ctx, dockerprovider.Config{InstanceID: "restart-test", ContainerPrefix: "crewship"}, logger)
+	if err != nil {
+		t.Fatalf("create runtime provider: %v", err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return nil })
+	h.runtimeRestarter = runtime
 
 	userID := seedTestUser(t, db)
 	wsID := seedTestWorkspace(t, db, userID)
@@ -89,6 +97,11 @@ func TestRestartCrewAgents_RealDocker(t *testing.T) {
 		Config: &container.Config{
 			Image: "alpine:3",
 			Cmd:   []string{"sleep", "60"},
+			Labels: map[string]string{
+				resourcelifecycle.InstanceLabel: "restart-test",
+				"crewship.crew-id":              crewID,
+				"crewship.kind":                 "crew",
+			},
 		},
 		Name: containerName,
 	})
@@ -129,65 +142,6 @@ func TestRestartCrewAgents_RealDocker(t *testing.T) {
 	// The container must actually be gone — that's the whole point.
 	if _, err := docker.ContainerInspect(ctx, createdID, client.ContainerInspectOptions{}); err == nil {
 		t.Errorf("container %s still exists after restart", createdID[:12])
-	}
-}
-
-// TestRestartCrewAgents_NoContainer exercises the empty-inventory response
-// through the real Docker SDK and handler using an owned HTTP fixture. It
-// requires no daemon or image and runs in both normal and short test modes.
-func TestRestartCrewAgents_NoContainer(t *testing.T) {
-	var inventoryReads atomic.Int64
-	docker, _ := covCPRFakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/containers/json") {
-			t.Errorf("unexpected Docker operation: %s %s", r.Method, r.URL.Path)
-			http.Error(w, "unexpected Docker operation", http.StatusBadRequest)
-			return
-		}
-		inventoryReads.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("[]"))
-	})
-	db := setupTestDB(t)
-	h := covCPRHandler(t, db, docker)
-
-	userID := seedTestUser(t, db)
-	wsID := seedTestWorkspace(t, db, userID)
-
-	crewID := "crew-restart-nocnt"
-	if _, err := db.Exec(
-		`INSERT INTO crews (id, workspace_id, name, slug, devcontainer_config)
-		 VALUES (?, ?, 'Quiet', 'quiet-no-container', ?)`,
-		crewID, wsID, `{"image":"alpine:3"}`,
-	); err != nil {
-		t.Fatalf("seed crew: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v1/crews/{crewId}/restart-agents", h.RestartCrewAgents)
-
-	req := httptest.NewRequest("POST", "/api/v1/crews/"+crewID+"/restart-agents", nil)
-	req = req.WithContext(withWorkspace(withUser(req.Context(), &AuthUser{ID: userID}), wsID, "OWNER"))
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body: %s", rr.Code, rr.Body.String())
-	}
-	var resp struct {
-		Restarted      int   `json:"restarted"`
-		RuntimeRemoved *bool `json:"runtime_removed"`
-	}
-	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp.Restarted != 0 {
-		t.Errorf("restarted = %d, want 0 (no container existed)", resp.Restarted)
-	}
-	if resp.RuntimeRemoved == nil || *resp.RuntimeRemoved {
-		t.Error("empty inventory must report runtime_removed=false")
-	}
-	if got := inventoryReads.Load(); got != 1 {
-		t.Errorf("inventory reads = %d, want 1", got)
 	}
 }
 

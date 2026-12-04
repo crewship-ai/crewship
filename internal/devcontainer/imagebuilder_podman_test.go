@@ -3,7 +3,9 @@ package devcontainer
 import (
 	"archive/tar"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -70,7 +72,7 @@ func TestPodmanFeatureBuildUsesReturnedImmutableID(t *testing.T) {
 		labels: imageBuildLabels(owner, ImageKindFeature, key),
 		reply:  "{\"stream\":\"RUN feature\\n\"}\n{\"aux\":{\"ID\":\"" + id + "\"}}\n",
 	}
-	builder := newPodmanFeatureBuilder(api)
+	builder := newPodmanFeatureBuilder(api, t.TempDir())
 	if builder == nil {
 		t.Fatal("builder unavailable for configured local UNIX endpoint")
 	}
@@ -99,7 +101,7 @@ func TestPodmanFeatureBuildUsesReturnedImmutableID(t *testing.T) {
 		t.Fatal("accepted a different staged-input key sharing the tag prefix")
 	}
 	api.host = "tcp://127.0.0.1:8000"
-	if newPodmanFeatureBuilder(api) != nil {
+	if newPodmanFeatureBuilder(api, t.TempDir()) != nil {
 		t.Fatal("enabled experimental feature builder on a TCP daemon")
 	}
 }
@@ -128,7 +130,7 @@ func TestPodmanBuildContextLimit(t *testing.T) {
 }
 
 func TestPodmanFeatureBuildDoesNotAliasFeatureDirectories(t *testing.T) {
-	builder := newPodmanFeatureBuilder(&podmanBuildProbe{host: "unix:///run/podman/podman.sock"})
+	builder := newPodmanFeatureBuilder(&podmanBuildProbe{host: "unix:///run/podman/podman.sock"}, t.TempDir())
 	features := []*ResolvedFeature{
 		{Ref: "example.com/a/shared", Metadata: FeatureMetadata{ID: "shared"}},
 		{Ref: "example.com/b/shared", Metadata: FeatureMetadata{ID: "shared"}},
@@ -139,7 +141,7 @@ func TestPodmanFeatureBuildDoesNotAliasFeatureDirectories(t *testing.T) {
 }
 
 func TestPodmanFeatureBuildLeavesCallerOptionsOutOfImageHistory(t *testing.T) {
-	builder := newPodmanFeatureBuilder(&podmanBuildProbe{host: "unix:///run/podman/podman.sock"})
+	builder := newPodmanFeatureBuilder(&podmanBuildProbe{host: "unix:///run/podman/podman.sock"}, t.TempDir())
 	feature := &ResolvedFeature{Ref: "example.com/features/configuration", Metadata: FeatureMetadata{ID: "configuration"}}
 	features := []*ResolvedFeature{feature}
 	if builder.supportsBuild(t.Context(), features, map[string]map[string]any{feature.Ref: {"option": "first line\nsecond line"}}) {
@@ -168,9 +170,10 @@ func TestPodmanFeatureBuildAcceptsCrewshipCommonUtilsDefaults(t *testing.T) {
 }
 
 func TestPodmanFeatureBuildLeasesResolvedBaseBeforeBuild(t *testing.T) {
-	base := "sha256:" + strings.Repeat("a", 64)
+	configs := t.TempDir()
+	base := writePodmanTestBaseConfig(t, configs, `{"os":"linux","config":{}}`)
 	probe := &podmanBuildProbe{host: "unix:///run/podman/podman.sock", id: base}
-	builder := newPodmanFeatureBuilder(probe)
+	builder := newPodmanFeatureBuilder(probe, configs)
 	p := NewProvisioner(probe, nil, nil, nil)
 	stopped := errors.New("stop before staging")
 	var refs []string
@@ -234,5 +237,66 @@ func TestPodmanFeatureBuildPinsResolvedBaseImage(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir2) })
 	if tag1 == tag2 {
 		t.Fatal("an updated immutable base must replace the feature cache key")
+	}
+}
+
+func writePodmanTestBaseConfig(t *testing.T, dir, raw string) string {
+	t.Helper()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+	if err := os.WriteFile(filepath.Join(dir, digest+".json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return "sha256:" + digest
+}
+
+func TestPodmanFeatureBaseRequiresMatchingCompatibleConfig(t *testing.T) {
+	dir := t.TempDir()
+	b := newPodmanFeatureBuilder(&podmanBuildProbe{host: "unix:///run/podman/podman.sock"}, dir)
+	for _, tc := range []struct {
+		name, raw  string
+		compatible bool
+	}{
+		{"minimal OCI", `{"os":"linux","config":{}}`, true},
+		{"standard Docker", `{"os":"linux","config":{"Cmd":["bash"],"Env":["X=Y"],"Entrypoint":null}}`, true},
+		{"ONBUILD", `{"os":"linux","config":{"OnBuild":["RUN true"]}}`, false},
+		{"SHELL", `{"os":"linux","config":{"Shell":["/bin/bash","-c"]}}`, false},
+		{"ENTRYPOINT", `{"os":"linux","config":{"Entrypoint":["/entrypoint.sh"]}}`, false},
+		{"VOLUME", `{"os":"linux","config":{"Volumes":{"/cache":{}}}}`, false},
+		{"escaped arguments", `{"os":"linux","config":{"ArgsEscaped":true}}`, false},
+		{"wrong OS", `{"os":"windows","config":{}}`, false},
+		{"missing config", `{"os":"linux"}`, false},
+		{"malformed", `{"os":"linux","config":!`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := writePodmanTestBaseConfig(t, dir, tc.raw)
+			if got := b.supportsBase(id); got != tc.compatible {
+				t.Fatalf("compatible=%v, want %v", got, tc.compatible)
+			}
+		})
+	}
+	other := strings.Repeat("a", 64)
+	if b.supportsBase("sha256:" + other) {
+		t.Fatal("accepted a base with no config proof")
+	}
+	if err := os.WriteFile(filepath.Join(dir, other+".json"), []byte(`{"os":"linux","config":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b.supportsBase("sha256:" + other) {
+		t.Fatal("accepted compatible config bytes for a different resolved ID")
+	}
+	raw := `{"os":"linux","config":{}}` + strings.Repeat(" ", podmanFeatureBaseConfigLimit)
+	if b.supportsBase(writePodmanTestBaseConfig(t, dir, raw)) {
+		t.Fatal("accepted an oversized config proof")
+	}
+}
+
+func TestPodmanFeatureBuildFallsBackBeforeStagingWithoutProof(t *testing.T) {
+	base := "sha256:" + strings.Repeat("a", 64)
+	probe := &podmanBuildProbe{host: "unix:///run/podman/podman.sock", id: base}
+	builder := newPodmanFeatureBuilder(probe, t.TempDir())
+	p := NewProvisioner(probe, nil, nil, nil)
+	got, err := p.buildFeatureImage(t.Context(), builder, base, nil, nil, nil, func(string) {}, nil, true)
+	if err != nil || got != "" || len(probe.buildOpts.Tags) != 0 {
+		t.Fatalf("missing proof must defer to the in-container installer: image=%q err=%v build=%v", got, err, probe.buildOpts)
 	}
 }

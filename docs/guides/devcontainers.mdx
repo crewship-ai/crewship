@@ -63,13 +63,18 @@ This guide explains the whole pipeline end-to-end, from setting a base image on 
 
 ### Phase 1: Dockerfile + BuildKit provisioning
 
-As of Phase 1, when the Docker CLI with BuildKit is available the provisioner
-no longer builds the runtime by spinning up a temp container and
-`docker commit`-ing it. Instead it **generates a Dockerfile per crew and
-builds it with BuildKit**, which buys:
+With Docker and BuildKit, Crewship generates a Dockerfile for the declared
+features and builds an intermediate image. It starts a temporary container
+from that image, applies the remaining configuration (including
+`postCreateCommand`), and commits the finished crew image.
 
-- **Per-feature layer caching** — adding one feature rebuilds only that layer;
-  `common-utils` and the previously-installed features hit the cache.
+- **Per-feature layer caching** — BuildKit can reuse the layers before the
+  first changed feature. For example, adding Ansible after Git can reuse
+  Git's layer when the base, Git inputs and earlier layers are unchanged.
+  A change earlier in the install order also rebuilds the layers after it.
+  A tool installed by `postCreateCommand` runs through that hook on each
+  fresh build. An ordinary provision of the already-built, unchanged
+  configuration can reuse the entire finished image.
 - **Package-manager cache mounts** — apt / npm / pip caches persist across
   builds, so re-provisions don't re-download the world.
 - **Deterministic ordering** — features install in dependency order
@@ -92,7 +97,8 @@ its namespace before the hash in both tags and labels the images with their
 origin; see [Image ownership](/configuration/devcontainers#image-ownership).
 The transition is transparent: if BuildKit is
 unavailable on the host, provisioning falls back to the container-commit path
-shown above with **no operator action required**. Either way you trigger it
+shown above. That path installs the features in sequence on the configured base
+when the finished image is absent. Either way you trigger it
 with the same `crewship crew provision` / `crewship crew rebuild` commands.
 
 ---
@@ -203,6 +209,20 @@ Operators testing an existing local Podman socket can set
 environment and restart Crewship. The setting is off by default. Crewship uses
 the configured container API client for both the feature build and subsequent
 container creation.
+
+Set `CREWSHIP_EXPERIMENTAL_PODMAN_BASE_CONFIG_DIR` to an absolute, operator-managed
+directory readable by Crewship. Place the original OCI or Docker config blob
+for each supported base in `<config-id-without-sha256-prefix>.json`. Use the
+config blob from the selected platform's registry manifest and keep its bytes
+unchanged. A reserialized `podman image inspect` response cannot supply this
+proof. Keep the directory read-only to Crewship and private if the configs
+contain environment values.
+
+Crewship hashes the blob and compares it with the immutable config ID that the
+configured daemon resolves after refreshing the base. Missing, mismatched and
+unsupported configs use the usual in-container installer. The experimental
+builder requires Linux bases without inherited `ONBUILD`, custom `SHELL`,
+`ENTRYPOINT` or `VOLUME` settings.
 
 An ordinary provisioning run can reuse earlier image layers when the new
 feature follows an unchanged ordered prefix. Changing feature inputs or
@@ -337,9 +357,12 @@ its terminal keeps matching its agent exec until the container is recreated.
 
 This covers every environment Crewship assembles: non-login agent exec,
 routines, the terminal, child processes, non-login zsh and the PATH the login
-hook restores. A **login shell** (`bash -l`, `bash -lc`, postStart hooks, which
-run that way, and `zsh -l`, whose `~/.zprofile` from common-utils sources
-`~/.profile`) finally runs `~/.profile` from the persistent home. A new home
+hook restores. Agent invocations use a temporary `$HOME` under `/crew/runs/<agent-slug>/<run-id>`.
+Commands that pick a configuration or install directory from `$HOME` therefore
+use the run's directory. The explicit tool search path can still include the
+crew's persistent `/home/agent/.local/bin` and `/opt/crew-tools/bin`. A lifecycle hook started as a login shell with `HOME=/home/agent` can
+source the persistent home's profile. A login shell inside an agent invocation
+inherits that run's home unless its launcher explicitly changes it. A new home
 is seeded from the image: Docker fills an empty home volume from the image's
 `/home/agent`, and the container entrypoint copies `/etc/skel/.profile` into a
 home that has no `~/.bashrc` (the Apple runtime's home). From then on it is
@@ -714,7 +737,7 @@ PR #225 extends the devcontainer expansion vocabulary the spec defines:
 
 - A new sidecar reaches existing crews on its own: each crew container is stamped with the hash of the sidecar it mounts (`crewship.sidecar-hash`), and at a crew's next start a container with a different or missing stamp is recreated when it is stopped or idle (journal: `sidecar.recreated`). A container with an active run is never interrupted; it is replaced at its next idle start. An entrypoint change still needs the crew's container removed by hand (`crewship crew restart-agents <crew>`).
 - Containers still serving an old sidecar are flagged on the next agent run as a `sidecar.stale` severity-error journal entry. Servers built with `make build` / `make build:go` carry the expected sidecar hash baked in at build time, so a deploy that ships a new server but forgets to rebuild/recopy `crewship-sidecar` is also flagged (plus a `stale sidecar ARTIFACT detected` server log) — that variant needs the sidecar binary redeployed first; recreating containers alone remounts the same old file.
-- **`postStartCommand`** runs on *every* start, so it is the right hook for operations that must reflect host state at the moment of launch (e.g. refreshing a secret via `vault read`). Do not try to bake those into `postCreateCommand` — they'd freeze at provisioning time.
+- **`postStartCommand`** runs when Crewship creates a Docker or Podman crew container. A warm restart of the same stopped container skips this hook. A service that needs to restart on every launch needs its own lifecycle management.
 - Cached images (`crewship-cache:{hash}`) live on the Docker host indefinitely. Run `crewship crew cache prune --older-than 30d` as part of your maintenance rotation; cached images referenced by live crews are protected automatically.
 
 ## Troubleshooting

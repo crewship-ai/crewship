@@ -129,13 +129,45 @@ func TestInspectToolchainNeverStartsImageAndCleansScratch(t *testing.T) {
 	}
 }
 
+func TestRepeatToolchainReadTracksImmutableImageAndRequestedTools(t *testing.T) {
+	files := map[string]string{"schema": "1", "codex.path": "/opt/mise/data/shims/codex", "codex.version": "codex-cli 0.153.2", "codex.status": "0"}
+	docker := &inventoryDocker{archive: toolchainArchive(t, files)}
+	p := NewProvisioner(docker, nil, nil, testLogger())
+	bins := []string{"codex"}
+	read := func(bins []string) *ToolchainInventory {
+		return p.inspectToolchain(t.Context(), "mutable:tag", bins)
+	}
+	first := read(bins)
+	first.Qualification = &ToolchainQualification{Status: "passed"}
+	first.Tools[0].Version = "modified by caller"
+	second := read(bins)
+	if second.Qualification != nil || second.Tools[0].Version != "0.153.2" || len(docker.createdContainers) != 1 {
+		t.Fatalf("repeated read: %+v, containers=%d", second, len(docker.createdContainers))
+	}
+	read([]string{"codex", "gemini"})
+	read([]string{"gemini", "codex"})
+	if len(docker.createdContainers) != 3 {
+		t.Fatalf("partial observations must be retried, containers=%d", len(docker.createdContainers))
+	}
+	docker.id = "sha256:" + strings.Repeat("b", 64)
+	changed := read(bins)
+	if changed.ImageID != docker.id || len(docker.createdContainers) != 4 {
+		t.Fatalf("new image used stale observations: %+v, containers=%d", changed, len(docker.createdContainers))
+	}
+}
+
 type inventoryDocker struct {
 	mockCommitClient
+	id      string
 	archive []byte
 }
 
 func (d *inventoryDocker) ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: fixtureImageID}}, nil
+	id := d.id
+	if id == "" {
+		id = fixtureImageID
+	}
+	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id}}, nil
 }
 func (d *inventoryDocker) CopyFromContainer(context.Context, string, client.CopyFromContainerOptions) (client.CopyFromContainerResult, error) {
 	return client.CopyFromContainerResult{Content: io.NopCloser(bytes.NewReader(d.archive))}, nil

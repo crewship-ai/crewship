@@ -25,8 +25,9 @@ import (
 func TestPodmanFeatureLayerLifecycle_Real(t *testing.T) {
 	socket := os.Getenv("CREWSHIP_PODMAN_TEST_SOCKET")
 	base := os.Getenv("CREWSHIP_PODMAN_TEST_BASE_ID")
-	if socket == "" || base == "" {
-		t.Fatal("set CREWSHIP_PODMAN_TEST_SOCKET and CREWSHIP_PODMAN_TEST_BASE_ID for this manual integration test")
+	configs := os.Getenv(podmanFeatureBaseConfigsEnv)
+	if socket == "" || base == "" || !filepath.IsAbs(configs) {
+		t.Fatal("set CREWSHIP_PODMAN_TEST_SOCKET, CREWSHIP_PODMAN_TEST_BASE_ID and an absolute CREWSHIP_EXPERIMENTAL_PODMAN_BASE_CONFIG_DIR for the fixture")
 	}
 	if !filepath.IsAbs(socket) || !dockerutil.IsLocalImageID(base) {
 		t.Fatal("require an absolute Unix socket path and an immutable local base ID")
@@ -72,6 +73,9 @@ func TestPodmanFeatureLayerLifecycle_Real(t *testing.T) {
 	})
 
 	t.Setenv(podmanFeatureBuilderEnv, "1")
+	if builder := newPodmanFeatureBuilder(api, configs); builder == nil || !builder.supportsBase(base) {
+		t.Fatal("the test base needs a matching compatible raw config blob")
+	}
 	downloader := NewFeatureDownloader(t.TempDir(), testLogger())
 	firstRef := writePodmanTestFeature(t, downloader, "perf-first", "", `
 		mkdir -p /home/agent /usr/local/bin

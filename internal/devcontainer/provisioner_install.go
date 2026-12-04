@@ -251,17 +251,11 @@ func (p *Provisioner) resolveFeatures(ctx context.Context, cfg *Config) ([]*Reso
 		return nil, nil, downloadErr
 	}
 
-	// Filter out any nil entries (shouldn't happen given error handling above,
-	// but defensive in case a goroutine bailed out via errCtx before assigning).
-	nonNil := resolved[:0]
-	for _, f := range resolved {
-		if f != nil {
-			nonNil = append(nonNil, f)
-		}
+	// A worker waiting for a download slot may exit on parent cancellation
+	// without setting downloadErr. Never publish a partial runtime contract.
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
-	resolved = nonNil
-
-	// Sort by dependency order.
 	return SortFeatures(resolved), optionsByRef, nil
 }
 
