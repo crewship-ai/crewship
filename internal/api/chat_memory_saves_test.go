@@ -322,11 +322,16 @@ func TestChatMemorySave_CompensationOutlivesRequest(t *testing.T) {
 		t.Fatalf("lost the pending receipt: %+v, %v, %v", receipt, ok, err)
 	}
 	execOrFatal(t, f.db, `DELETE FROM user_peer_consent WHERE user_id = ? AND workspace_id = ?`, c.userID, c.wsID)
-	if err := h.rollbackChatMemoryItems(cancelled, c, saveID, receipt.Items); err != nil {
-		t.Fatalf("compensation should use a fresh context: %v", err)
+	// Retry through the public route. The stale receipt is undone before the
+	// same proposal is accepted with a fresh save and fresh per-line IDs.
+	srv := f.serveChatMemory(memEntryCaller{userID: c.userID, role: "OWNER"})
+	body := map[string]any{"operation_id": "mp_retry", "items": []map[string]string{{"text": "Replacement note.", "destination": "agent"}}}
+	status, out := chatMemoryCall(t, srv, http.MethodPost, memSaveChat+"/memory-saves", body)
+	if status != http.StatusCreated || out["id"] == saveID {
+		t.Fatalf("retry did not complete as a fresh save: %d %v", status, out)
 	}
-	if strings.Contains(f.agentMemory(), entry.Entry) || f.peerCard(c.userID) != "" {
-		t.Fatal("compensation left a written line")
+	if strings.Contains(f.agentMemory(), entry.Entry) || f.peerCard(c.userID) != "" || !strings.Contains(f.agentMemory(), "Replacement note.") {
+		t.Fatalf("unexpected memory after recovery: agent %q, peer %q", f.agentMemory(), f.peerCard(c.userID))
 	}
 	if _, found, err := h.loadChatMemorySave(r.Context(), c, "id = ?", saveID); err != nil || found {
 		t.Fatalf("completed compensation left a receipt: found %v, error %v", found, err)
