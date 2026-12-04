@@ -337,9 +337,9 @@ func (m *MobyDockerOps) copyToWithUser(ctx context.Context, containerID string, 
 		cmd = append(cmd, "--touch")
 	}
 	cmd = append(cmd, "-f", "-", "-C", dstPath)
-	code, output, err := m.ExecWithInput(ctx, containerID, user, cmd, content)
+	code, output, err := m.execWithInput(ctx, containerID, user, cmd, content, dstPath)
 	if err != nil {
-		return fmt.Errorf("backup: exec-tar to %s:%s: %w", containerID, dstPath, err)
+		return err
 	}
 	if code != 0 {
 		return fmt.Errorf("backup: exec-tar to %s:%s exited %d: %s", containerID, dstPath, code, strings.TrimSpace(string(output)))
@@ -349,6 +349,14 @@ func (m *MobyDockerOps) copyToWithUser(ctx context.Context, containerID string, 
 
 // ExecWithInput runs a command as user, feeds its stdin and collects its combined output.
 func (m *MobyDockerOps) ExecWithInput(ctx context.Context, containerID, user string, cmd []string, content io.Reader) (int, []byte, error) {
+	return m.execWithInput(ctx, containerID, user, cmd, content, "")
+}
+
+func (m *MobyDockerOps) execWithInput(ctx context.Context, containerID, user string, cmd []string, content io.Reader, tarDestination string) (int, []byte, error) {
+	operation, target := "exec", containerID
+	if tarDestination != "" {
+		operation, target = "exec-tar", containerID+":"+tarDestination
+	}
 	beforeStart, afterStart, err := m.guard(ctx, containerID)
 	if err != nil {
 		return -1, nil, err
@@ -361,20 +369,20 @@ func (m *MobyDockerOps) ExecWithInput(ctx context.Context, containerID, user str
 		AttachStderr: true,
 	})
 	if err != nil {
-		return -1, nil, fmt.Errorf("backup: exec create %s: %w", containerID, err)
+		return -1, nil, fmt.Errorf("backup: %s create %s: %w", operation, target, err)
 	}
 	if err := beforeStart(ctx); err != nil {
-		return -1, nil, fmt.Errorf("backup: exec into %s refused: %w", containerID, err)
+		return -1, nil, fmt.Errorf("backup: %s into %s refused: %w", operation, containerID, err)
 	}
 	resp, err := m.Client.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
 	if err != nil {
-		return -1, nil, fmt.Errorf("backup: exec attach %s: %w", containerID, err)
+		return -1, nil, fmt.Errorf("backup: %s attach %s: %w", operation, target, err)
 	}
 	defer resp.Close()
 	stopClosing := context.AfterFunc(ctx, func() { _ = resp.Conn.Close() })
 	defer stopClosing()
 	if err := afterStart(ctx); err != nil {
-		return -1, nil, fmt.Errorf("backup: exec into %s refused after start: %w", containerID, err)
+		return -1, nil, fmt.Errorf("backup: %s into %s refused after start: %w", operation, containerID, err)
 	}
 
 	// Drain stdout/stderr concurrently so the daemon's output buffer
@@ -402,11 +410,11 @@ func (m *MobyDockerOps) ExecWithInput(ctx context.Context, containerID, user str
 	pumpErr := func() error {
 		if _, err := io.Copy(resp.Conn, content); err != nil {
 			resp.Close()
-			return fmt.Errorf("backup: exec stdin %s: %w", containerID, err)
+			return fmt.Errorf("backup: %s stdin %s: %w", operation, target, err)
 		}
 		if err := resp.CloseWrite(); err != nil {
 			resp.Close()
-			return fmt.Errorf("backup: exec close-write %s: %w", containerID, err)
+			return fmt.Errorf("backup: %s close-write %s: %w", operation, target, err)
 		}
 		return nil
 	}()
@@ -419,12 +427,12 @@ func (m *MobyDockerOps) ExecWithInput(ctx context.Context, containerID, user str
 		return -1, drained.out, pumpErr
 	}
 	if drained.err != nil && !errors.Is(drained.err, io.EOF) {
-		return -1, nil, fmt.Errorf("backup: exec drain %s: %w", containerID, drained.err)
+		return -1, nil, fmt.Errorf("backup: %s drain %s: %w", operation, target, drained.err)
 	}
 
 	insp, err := m.Client.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
 	if err != nil {
-		return -1, nil, fmt.Errorf("backup: exec inspect %s: %w", containerID, err)
+		return -1, nil, fmt.Errorf("backup: %s inspect %s: %w", operation, target, err)
 	}
 	return insp.ExitCode, drained.out, nil
 }
