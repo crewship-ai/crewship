@@ -19,8 +19,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 )
 
-// Use a disposable fixture and an already-local base with sh, bash, git and
-// standard coreutils. No repository pull or installed Crewship database is
+// Use a disposable fixture and an already-local base with sh, bash and
+// GNU coreutils. No repository pull or installed Crewship database is
 // part of this test.
 func TestPodmanFeatureLayerLifecycle_Real(t *testing.T) {
 	socket := os.Getenv("CREWSHIP_PODMAN_TEST_SOCKET")
@@ -79,7 +79,7 @@ func TestPodmanFeatureLayerLifecycle_Real(t *testing.T) {
 	downloader := NewFeatureDownloader(t.TempDir(), testLogger())
 	firstRef := writePodmanTestFeature(t, downloader, "perf-first", "", `
 		mkdir -p /home/agent /usr/local/bin
-		ln -s "$(command -v git)" /usr/local/bin/crewship-probe-git
+		ln -s "$(command -v ls)" /usr/local/bin/crewship-probe-ls
 		head -c 16 /dev/urandom | od -An -tx1 > /opt/feature-version
 	`, `printf 'feature:%s\n' "$(id -u)" > /home/agent/lifecycle`)
 	nextRef := writePodmanTestFeature(t, downloader, "perf-next", "perf-first", `
@@ -104,7 +104,7 @@ func TestPodmanFeatureLayerLifecycle_Real(t *testing.T) {
 		}
 		var built bool
 		res, err := p.Provision(ctx, base, cfg, "",
-			WithForceRebuild(force), WithRequiredBinaries([]string{"crewship-probe-git"}),
+			WithForceRebuild(force), WithRequiredBinaries([]string{"crewship-probe-ls"}),
 			WithProvisionSink(func(ev ProvisionEvent) {
 				built = built || ev.Step == ProvStepImageBuildDone && ev.Status == ProvStatusCompleted
 			}))
@@ -137,13 +137,13 @@ func TestPodmanFeatureLayerLifecycle_Real(t *testing.T) {
 		if _, err := api.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		script := `test "$CREWSHIP_PROBE_FINAL_ENV" = baked && test "$(cat /home/agent/lifecycle)" = "$1" && crewship-probe-git --version >&2 && `
+		script := `test "$CREWSHIP_PROBE_FINAL_ENV" = baked && test "$(cat /home/agent/lifecycle)" = "$1" && crewship-probe-ls --version >&2 && `
 		if added {
 			script += "test -f /opt/feature-next && "
 		}
 		out, code, err := installer.execInContainerAsUser(ctx, created.ID,
 			[]string{"sh", "-c", script + "cat /opt/feature-version", "fixture", hooks}, "1001:1001", nil)
-		if err != nil || code != 0 || !strings.Contains(out, "git version ") {
+		if err != nil || code != 0 || !strings.Contains(out, "ls (GNU coreutils)") {
 			t.Fatalf("run CLI and inspect lifecycle on %s: exit=%d, %v, %q", id, code, err, out)
 		}
 		lines := strings.Split(strings.TrimSpace(out), "\n")

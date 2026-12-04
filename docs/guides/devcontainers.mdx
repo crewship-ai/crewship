@@ -214,7 +214,8 @@ Set `CREWSHIP_EXPERIMENTAL_PODMAN_BASE_CONFIG_DIR` to an absolute, operator-mana
 directory readable by Crewship. Place the original OCI or Docker config blob
 for each supported base in `<config-id-without-sha256-prefix>.json`. Use the
 config blob from the selected platform's registry manifest and keep its bytes
-unchanged. A reserialized `podman image inspect` response cannot supply this
+unchanged. With Skopeo, use `skopeo inspect --raw --config` on that platform's
+digest-pinned registry reference. A reserialized `podman image inspect` response cannot supply this
 proof. Keep the directory read-only to Crewship and private if the configs
 contain environment values.
 
