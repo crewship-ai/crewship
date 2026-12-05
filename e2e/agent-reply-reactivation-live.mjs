@@ -25,7 +25,7 @@ try{
  await form.getByRole('button',{name:'Enable sounds',exact:true}).click();await expect(form.getByRole('status')).toContainText('Audio is ready');await form.getByRole('combobox',{name:'Chat sound'}).selectOption('soft-pop');
  assert.equal(await page.evaluate(()=>window.__reactivationSounds.length),0);
  await page.goto(base+`/chat/ma-ena?session=${chatId}&workspace_id=${state.workspace_id}`);
- const composer=page.getByPlaceholder('Message Mařena...');await expect(composer).toBeVisible({timeout:30000});
+ const composer=page.getByTestId("v5-composer").getByRole("textbox", { name: "Reply to Mařena" });await expect(composer).toBeVisible({timeout:30000});
  await page.reload();await expect(composer).toBeVisible();assert.equal(await page.evaluate(()=>window.__reactivationSounds.length),0);
  passed('Saved enabled preference survives a real reload without automatic playback');
  // These are the only post-reload gestures: ordinary use of the composer.

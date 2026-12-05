@@ -35,6 +35,7 @@ export interface FileWorkspaceProps {
   workspaceId: string
   /** Parent checks unsaved edits before changing selection or closing. */
   onDirtyChange?: (dirty: boolean) => void
+  readOnly?: boolean
   onClose: () => void
 }
 
@@ -49,7 +50,7 @@ export function FileWorkspace(props: FileWorkspaceProps) {
 function FileWorkspaceContent(props: FileWorkspaceProps) {
   const { file, agentId, workspaceId, onDirtyChange, onClose } = props
   const { role } = useWorkspace()
-  const canEdit = isManagerTier(role) && isPreviewable(file.name)
+  const canEdit = !props.readOnly && isManagerTier(role) && isPreviewable(file.name)
   const textFile = isPreviewable(file.name)
   const route = fileRoute(file.scope, agentId, "download", workspaceId, file.path)
   const [content, setContent] = useState<string | null>(null)

@@ -1,5 +1,6 @@
 "use client"
 
+import { FileWorkspace } from "../../files/file-workspace"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
 
@@ -15,7 +16,7 @@ import { V5ArtifactsTab } from "./tabs/artifacts-tab"
 import { V5FilesTab } from "./tabs/files-tab"
 import { V5MemoryTab } from "./tabs/memory-tab"
 import { V5WorkTab } from "./tabs/work-tab"
-import { V5_PANEL_TABS, V5_PANEL_TAB_LABELS, type V5PanelTab, type V5RightPanelProps } from "./types"
+import { V5_PANEL_TABS, V5_PANEL_TAB_LABELS, type V5PanelDocument, type V5PanelFile, type V5PanelTab, type V5RightPanelProps } from "./types"
 import { useV5PanelLayout, type V5PanelLayout } from "./use-panel-layout"
 import { clampV5PanelWidth, nextV5Preset, v5PanelMax, v5PanelWidthKey, V5_PANEL_CLOSE_BELOW, V5_PANEL_DEFAULT, V5_PANEL_MIN, V5_PANEL_STEP } from "./width"
 
@@ -31,7 +32,8 @@ const DOCUMENT_TABS: readonly V5PanelTab[] = ["artifacts", "files"]
  */
 export function V5RightPanel(props: V5RightPanelProps) {
   if (!v5PanelAvailable(props.executionProfile)) return null
-  return <V5RightPanelBody {...props} />
+  const scope = JSON.stringify([props.workspaceId, props.viewerId, props.agentId, props.sessionId])
+  return <V5RightPanelBody key={scope} {...props} />
 }
 
 /** The width preference of the signed-in person (P4), through the same mechanism as the old drawer's width. */
@@ -51,7 +53,17 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const railRefs = useRef<Partial<Record<V5PanelTab, HTMLButtonElement | null>>>({})
   const [drag, setDrag] = useState<{ pointerId: number; width: number } | null>(null)
 
-  const doc = openDocument ?? null
+  const [filePreview, setFilePreview] = useState<{ file: V5PanelFile; opener: HTMLButtonElement } | null>(null)
+  const file = filePreview?.file
+  const showsFile = !!file && !!workspaceId && activeTab === "files" && (!openDocument || openDocument.visible === false)
+  const closeFile = () => setFilePreview(null)
+  const doc: V5PanelDocument | null = showsFile && file && workspaceId ? {
+    id: JSON.stringify(["file", file.crewId, file.path]),
+    title: file.name,
+    opener: filePreview?.opener,
+    content: <FileWorkspace file={{ path: file.path, name: file.name, scope: { kind: "crew", crewId: file.crewId } }}
+      agentId={agentId} workspaceId={workspaceId} readOnly onClose={closeFile} />,
+  } : openDocument ?? null
   const docShown = Boolean(doc && doc.visible !== false && DOCUMENT_TABS.includes(activeTab))
   const docOnScreen = open && docShown
   const maximized = Boolean(doc?.maximized) && docOnScreen && layout === "desktop"
@@ -137,7 +149,10 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const onPanelKeyDown = (event: ReactKeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return
     event.preventDefault()
-    if (docOnScreen) onCloseDocument()
+    if (docOnScreen) {
+      if (showsFile) closeFile()
+      else onCloseDocument()
+    }
     else closePanel()
   }
 
@@ -195,11 +210,12 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
       className={cn("flex min-h-0 flex-col bg-sidebar text-foreground", panelPlacement(layout, maximized, docShown), closing && "opacity-60")}>
       <PanelHeader layout={layout} title={title} activeTab={activeTab} runActive={runActive} onSelect={tab => { if (tab !== activeTab) onTabChange(tab) }} onClose={closePanel} closeRef={closeRef} />
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {!docShown && <div className="min-h-0 flex-1 overflow-y-auto" data-testid={`v5-tab-${activeTab}`}>
+        {(!docShown || showsFile) && <div hidden={showsFile} className="min-h-0 flex-1 overflow-y-auto" data-testid={`v5-tab-${activeTab}`}>
           {activeTab === "artifacts" ? <V5ArtifactsTab agentId={agentId} agentName={agentName} crewName={crewName} workspaceId={workspaceId ?? null} chatId={sessionId ?? null} viewerId={viewerId ?? null} runActive={runActive} drafts={artifactDrafts} audienceConfirmed={artifactAudienceConfirmed} />
             : activeTab === "work" ? <V5WorkTab agentId={agentId} workspaceId={workspaceId ?? null} header={workHeader} takeover={workTakeover} />
             : activeTab === "memory" ? <V5MemoryTab agentId={agentId} workspaceId={workspaceId ?? null} />
-            : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} onAddFileToMessage={onAddFileToMessage} />}
+            : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} onAddFileToMessage={onAddFileToMessage}
+              onPreviewFile={(selected, opener) => setFilePreview({ file: selected, opener })} />}
         </div>}
         {doc && <section data-v5-document-host="" data-testid="v5-document-host" aria-label={doc.title} hidden={!docShown}
           className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">

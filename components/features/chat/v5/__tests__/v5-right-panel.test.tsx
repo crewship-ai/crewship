@@ -18,11 +18,19 @@ vi.mock("@/hooks/use-user-preference", async () => {
 vi.mock("../panel/tabs/artifacts-tab", () => ({ V5ArtifactsTab: () => <p>artifacts body</p> }))
 vi.mock("../panel/tabs/work-tab", () => ({ V5WorkTab: () => <p>work body</p> }))
 vi.mock("../panel/tabs/memory-tab", () => ({ V5MemoryTab: () => <p>memory body</p> }))
-vi.mock("../panel/tabs/files-tab", () => ({ V5FilesTab: () => <p>files body</p> }))
+vi.mock("../panel/tabs/files-tab", () => ({
+  V5FilesTab: ({ onPreviewFile }: { onPreviewFile: (file: V5PanelFile, opener: HTMLButtonElement) => void }) =>
+    <><p>files body</p><button onClick={event => onPreviewFile({ name: "notes.txt", path: "c1/notes.txt", crewId: "c1", size: 12 }, event.currentTarget)}>Preview notes.txt</button></>,
+}))
+vi.mock("../../files/file-workspace", () => ({
+  FileWorkspace: ({ file, workspaceId, readOnly }: FileWorkspaceProps) =>
+    <p>{JSON.stringify({ file, workspaceId, readOnly })}</p>,
+}))
 
 import { V5RightPanel } from "../panel/v5-right-panel"
 import { v5PanelShortcut } from "../panel/shortcuts"
-import type { V5PanelDocument, V5PanelTab, V5RightPanelProps } from "../panel/types"
+import type { FileWorkspaceProps } from "../../files/file-workspace"
+import type { V5PanelDocument, V5PanelFile, V5PanelTab, V5RightPanelProps } from "../panel/types"
 
 function setWidth(width: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width })
@@ -59,6 +67,24 @@ beforeEach(() => {
   setWidth(1440)
 })
 afterEach(() => setWidth(1440))
+
+it("keeps the original crew file scope, closes on Escape and clears the preview on scope changes", () => {
+  const panel = props({ activeTab: "files", workspaceId: "ws-1", viewerId: "user-1" })
+  const view = render(<V5RightPanel {...panel} />)
+  fireEvent.click(screen.getByRole("button", { name: "Preview notes.txt" }))
+  const preview = screen.getByTestId("v5-document-host")
+  expect(preview).toBeVisible()
+  expect(preview).toHaveTextContent(JSON.stringify({
+    file: { path: "c1/notes.txt", name: "notes.txt", scope: { kind: "crew", crewId: "c1" } },
+    workspaceId: "ws-1",
+    readOnly: true,
+  }))
+  fireEvent.keyDown(preview, { key: "Escape" })
+  expect(screen.queryByTestId("v5-document-host")).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Preview notes.txt" }))
+  view.rerender(<V5RightPanel {...panel} workspaceId="ws-2" />)
+  expect(screen.queryByTestId("v5-document-host")).not.toBeInTheDocument()
+})
 
 describe("V5RightPanel rail (P1, P2, P3)", () => {
   it("shows four icon buttons on the right, with the shortcut, and only the tab title and Close in the header", () => {

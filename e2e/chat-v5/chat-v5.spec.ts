@@ -273,6 +273,46 @@ test.describe("Chat v5 browser contract", () => {
     await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
   })
 
+  test("opens a crew file from the keyboard through the authorized Files preview", async ({ page }) => {
+    const chat = new FakeChat(scope).exchange("Check the crew files", "The notes are ready")
+    const crewId = "fixture-v5-file-crew"
+    const file = { path: `${crewId}/notes.txt`, name: "notes.txt", size: 15, is_dir: false, mod_time: "" }
+    const downloads: string[] = []
+    await page.route("**/api/v1/**", async route => {
+      const url = new URL(route.request().url())
+      if (url.pathname === `/api/v1/agents/${scope.agent.id}`) {
+        await route.fulfill({ json: { ...scope.agent, crew_id: crewId } })
+      } else if (url.pathname === `/api/v1/crews/${crewId}/files`) {
+        await route.fulfill({ json: [file] })
+      } else if (url.pathname === `/api/v1/crews/${crewId}/files/download`) {
+        expect(route.request().method()).toBe("GET")
+        expect(url.searchParams.get("workspace_id")).toBe(scope.workspaceId)
+        expect(url.searchParams.get("path")).toBe(file.path)
+        downloads.push(url.pathname)
+        await route.fulfill({ body: "First crew note", contentType: "text/plain" })
+      } else {
+        await route.fallback()
+      }
+    })
+    await openChat(page, chat)
+    const panel = page.getByTestId("v5-right-panel")
+    const files = panel.getByTestId("v5-tab-files")
+    if (!(await files.isVisible())) await page.getByTestId("v5-rail-files").click()
+    const preview = files.getByRole("button", { name: "Preview notes.txt" })
+    await expect(files.getByRole("button", { name: "Add notes.txt to your message" })).toBeVisible()
+    await preview.focus()
+    await preview.press("Enter")
+    const reader = panel.getByRole("region", { name: "File workspace notes.txt" })
+    await expect(reader).toBeVisible()
+    await expect(reader.locator(".cm-content")).toHaveText("First crew note")
+    await expect(reader.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0)
+    await expect(reader.getByRole("link", { name: "Download file" })).toBeVisible()
+    await reader.getByRole("button", { name: "Back to chat" }).press("Escape")
+    await expect(reader).toHaveCount(0)
+    await expect(preview).toBeFocused()
+    expect(downloads).toHaveLength(1)
+  })
+
   test("V15: a message's files come back after a reload with size, type, an authorised image preview and a PDF's first page", async ({ page }) => {
     const chat = new FakeChat(scope).exchangeWithFiles("Check these", [
       { name: "screen.png", type: "image/png", size: 1_234 },

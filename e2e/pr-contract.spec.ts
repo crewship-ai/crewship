@@ -404,7 +404,7 @@ test.describe("PR browser contract subset: saved Document preview fixture", () =
         ? `/artifacts/${encodeURIComponent(pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`
         : `/pages?ref=${encodeURIComponent(pageId)}&workspace_id=${encodeURIComponent(workspaceId)}`
       await expect(card).toHaveAttribute("href", itemHref)
-      const composer = page.getByPlaceholder(/^(Message .+|Send a message\.\.\.)$/).first()
+      const composer = page.getByTestId("v5-composer").getByRole("textbox", { name: `Reply to ${agent.name}` })
       await expect(composer).toBeVisible()
       const original = await composer.elementHandle()
       expect(original).toBeTruthy()
