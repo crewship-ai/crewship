@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -67,6 +68,9 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	user, err := p.resolveExecUser(ctx, "exec", cfg.ContainerID, cfg.User, cfg.AllowPrivileged)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Cmd, cfg.Env, err = confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+		return nil, fmt.Errorf("exec: %w", err)
 	}
 
 	args := []string{"exec"}
@@ -136,6 +140,33 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 		ExecID: execID,
 		Reader: spool,
 	}, nil
+}
+
+// confineExplicitExecUser pins PATH and an absolute command for an exec whose
+// caller named a non-agent user (the sidecar UID, root); see
+// dockerutil.ConfineExec. An empty caller user resolved to the container's own
+// configured user, the agent, which keeps the container PATH.
+//
+// PATH is not a secret, so it travels on argv through /usr/bin/env rather than
+// in the exec environment: an environment needs a CLI version that can carry
+// it off argv (execEnvFor), and a root step must not start failing on an older
+// CLI. env runs the absolute command directly, without a PATH search.
+func confineExplicitExecUser(callerUser, resolvedUser string, cmd, env []string) ([]string, []string, error) {
+	if callerUser == "" {
+		return cmd, env, nil
+	}
+	confinedCmd, confinedEnv, err := dockerutil.ConfineExec(resolvedUser, cmd, env)
+	if err != nil || dockerutil.IsAgentExecUser(resolvedUser) {
+		return confinedCmd, confinedEnv, err
+	}
+	pinned := "PATH=" + dockerutil.PrivilegedExecPath
+	rest := make([]string, 0, len(confinedEnv))
+	for _, kv := range confinedEnv {
+		if kv != pinned {
+			rest = append(rest, kv)
+		}
+	}
+	return append([]string{"/usr/bin/env", pinned}, confinedCmd...), rest, nil
 }
 
 // resolveExecUser returns the user an exec must run as, or an error refusing to
@@ -246,6 +277,9 @@ func (p *Provider) ExecInteractive(ctx context.Context, cfg provider.Interactive
 	user, err := p.resolveExecUser(ctx, "exec interactive", cfg.ContainerID, cfg.User, false)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Cmd, cfg.Env, err = confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+		return nil, fmt.Errorf("exec interactive: %w", err)
 	}
 
 	args := []string{"exec", "--tty"}

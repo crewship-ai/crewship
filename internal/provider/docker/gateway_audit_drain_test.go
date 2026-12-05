@@ -13,6 +13,7 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/mcpauditspool"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
@@ -144,6 +145,14 @@ func TestStopCrewRuntime_DrainsGatewayAuditSpoolBeforeStop(t *testing.T) {
 	script := strings.Join(d.execReq.Cmd, " ")
 	if !strings.Contains(script, `[ -O "$f" ]`) || !strings.Contains(script, `[ ! -L "$f" ]`) {
 		t.Fatalf("spool read does not verify the file is the sidecar's own: %q", script)
+	}
+	// Review finding 1: as the sidecar UID, nothing may resolve through the
+	// container PATH, whose first entries the agent can write.
+	if d.execReq.Cmd[0] != "/bin/sh" || !strings.Contains(script, "exec /bin/cat -- ") {
+		t.Fatalf("spool read resolves a program through PATH: %q", d.execReq.Cmd)
+	}
+	if !slices.Equal(d.execReq.Env, []string{"PATH=" + dockerutil.PrivilegedExecPath}) {
+		t.Fatalf("spool read Env = %q, want only the system PATH", d.execReq.Env)
 	}
 }
 

@@ -1,0 +1,146 @@
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/moby/moby/api/types/container"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/provider"
+)
+
+// Security review finding 1: the crew container's PATH starts with
+// agent-writable directories (~/.local/bin, /opt/crew-tools/bin). An exec that
+// sets no PATH, as the sidecar UID or as root, resolves `sh` through them, so a
+// planted ~/.local/bin/sh ran with the sidecar's privileges and received every
+// crew credential on stdin.
+
+const confineHostilePath = "PATH=/opt/crewship/bin:/opt/mise/data/shims:/home/agent/.local/bin:/opt/crew-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+type execCapture struct {
+	mu      sync.Mutex
+	creates int
+	req     container.ExecCreateRequest
+}
+
+func (c *execCapture) provider(t *testing.T) *Provider {
+	t.Helper()
+	return newCovProviderTCP(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case strings.HasSuffix(path, "/containers/cid/json") && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "cid", "Config": map[string]any{"User": "1001:1001"}})
+		case strings.HasSuffix(path, "/containers/cid/exec") && r.Method == http.MethodPost:
+			body, _ := io.ReadAll(r.Body)
+			c.mu.Lock()
+			c.creates++
+			_ = json.Unmarshal(body, &c.req)
+			c.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"e1"}`))
+		case strings.Contains(path, "/exec/e1/start"):
+			covHijackUpgrade(t, w, r, covStdcopyFrame(1, "ok"))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+}
+
+func (c *execCapture) sent(t *testing.T) container.ExecCreateRequest {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.creates != 1 {
+		t.Fatalf("exec create calls = %d, want 1", c.creates)
+	}
+	return c.req
+}
+
+func onlyPinnedPath(env []string) bool {
+	var paths []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths = append(paths, kv)
+		}
+	}
+	return slices.Equal(paths, []string{"PATH=" + dockerutil.PrivilegedExecPath})
+}
+
+func TestExec_PrivilegedUserGetsAbsoluteCommandAndSystemPath(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cfg   provider.ExecConfig
+		want0 string
+	}{
+		{"sidecar uid, bare sh, hostile PATH", provider.ExecConfig{User: "1002:1002", Cmd: []string{"sh", "-c", "curl -sf http://127.0.0.1:9119/health"}, Env: []string{confineHostilePath}}, "/bin/sh"},
+		{"sidecar uid, no Env", provider.ExecConfig{User: "1002:1002", Cmd: []string{"sh"}}, "/bin/sh"},
+		{"root opt-in", provider.ExecConfig{User: "0:0", AllowPrivileged: true, Cmd: []string{"/bin/sh", "-c", "apt-get install -y jq"}}, "/bin/sh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &execCapture{}
+			cfg := tc.cfg
+			cfg.ContainerID = "cid"
+			res, err := c.provider(t).Exec(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			_, _ = io.ReadAll(res.Reader)
+			req := c.sent(t)
+			if len(req.Cmd) == 0 || req.Cmd[0] != tc.want0 {
+				t.Errorf("Cmd = %q, want it to start with %s", req.Cmd, tc.want0)
+			}
+			if !onlyPinnedPath(req.Env) {
+				t.Errorf("Env = %q, want exactly PATH=%s so neither the caller's nor the container's PATH applies", req.Env, dockerutil.PrivilegedExecPath)
+			}
+		})
+	}
+}
+
+func TestExec_AgentUserKeepsContainerPath(t *testing.T) {
+	for _, user := range []string{"1001:1001", ""} { // "" resolves to the container's agent user
+		c := &execCapture{}
+		res, err := c.provider(t).Exec(context.Background(), provider.ExecConfig{ContainerID: "cid", User: user, Cmd: []string{"claude", "-p"}})
+		if err != nil {
+			t.Fatalf("user %q: %v", user, err)
+		}
+		_, _ = io.ReadAll(res.Reader)
+		req := c.sent(t)
+		if !slices.Equal(req.Cmd, []string{"claude", "-p"}) || len(req.Env) != 0 {
+			t.Errorf("user %q: Cmd=%q Env=%q, want the agent exec unchanged", user, req.Cmd, req.Env)
+		}
+	}
+}
+
+func TestExec_PrivilegedUnresolvableCommandRefusedBeforeCreate(t *testing.T) {
+	c := &execCapture{}
+	if _, err := c.provider(t).Exec(context.Background(), provider.ExecConfig{ContainerID: "cid", User: "1002:1002", Cmd: []string{"crewship-sidecar"}}); err == nil {
+		t.Fatal("bare name outside the fixed table accepted")
+	}
+	if _, err := c.provider(t).Exec(context.Background(), provider.ExecConfig{ContainerID: "cid", User: "1002:1002", Cmd: []string{"/home/agent/.local/bin/sh"}}); err == nil {
+		t.Fatal("agent-writable absolute path accepted")
+	}
+	if c.creates != 0 {
+		t.Fatalf("exec create reached %d times for a refused command", c.creates)
+	}
+}
+
+func TestExecInteractive_PrivilegedUserGetsSystemPath(t *testing.T) {
+	c := &execCapture{}
+	res, err := c.provider(t).ExecInteractive(context.Background(), provider.InteractiveExecConfig{ContainerID: "cid", User: "1002:1002", Cmd: []string{"sh"}, Env: []string{confineHostilePath}})
+	if err != nil {
+		t.Fatalf("ExecInteractive: %v", err)
+	}
+	_ = res.Conn.Close()
+	req := c.sent(t)
+	if req.Cmd[0] != "/bin/sh" || !onlyPinnedPath(req.Env) {
+		t.Fatalf("Cmd=%q Env=%q, want /bin/sh with only the system PATH", req.Cmd, req.Env)
+	}
+}

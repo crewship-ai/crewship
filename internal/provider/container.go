@@ -194,9 +194,10 @@ type ExecConfig struct {
 
 	// AllowPrivileged opts this single Exec out of the #1158 fail-closed guard
 	// that otherwise refuses a root/privileged User. It exists ONLY for the
-	// handful of orchestrator preflight steps that legitimately require root
-	// inside the crew container (killing a stale sidecar to reset the network
-	// policy; pre-creating dual-writer files like /crew/manifest.json). Setting
+	// orchestrator steps that legitimately require root inside the crew
+	// container (installing OS packages before a run). A root step must never
+	// write or chmod by name inside an agent-owned directory, where the agent
+	// can plant a symlink. Setting
 	// it is an explicit, auditable decision at the call site — never a default,
 	// and never reachable from agent- or request-supplied input.
 	AllowPrivileged bool

@@ -1003,7 +1003,7 @@ for rel do
     fi
   done
 done`
-	code, out, err := ops.ExecAs(ctx, containerID, sidecarWriterUser, append([]string{"sh", "-c", script, "restore-memory-dirs"}, paths...))
+	code, out, err := ops.ExecAs(ctx, containerID, sidecarWriterUser, append([]string{"/bin/sh", "-c", script, "restore-memory-dirs"}, paths...))
 	if err != nil {
 		return err
 	}
@@ -1277,7 +1277,7 @@ find ` + root + ` -path '*/.memory/*' -type f -exec chmod ug+rw,g+s {} + 2>/dev/
 { find ` + root + ` -type d -name .memory ! -group 1002 -print 2>/dev/null
   find ` + root + ` -type d -name .memory ! -perm -2000 -print 2>/dev/null
 } | sort -u`
-	code, out, err := ops.ExecAs(ctx, containerID, sidecarWriterUser, []string{"sh", "-c", script})
+	code, out, err := ops.ExecAs(ctx, containerID, sidecarWriterUser, []string{"/bin/sh", "-c", script})
 	if err != nil {
 		return fmt.Errorf("re-apply memory permissions: %w", err)
 	}

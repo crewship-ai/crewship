@@ -179,9 +179,9 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 			// Anchor the pattern so pkill does not match its own sh -c wrapper.
 			if err := o.execSidecarStop(ctx, provider.ExecConfig{
 				ContainerID: spec.containerID,
-				Cmd: []string{"sh", "-c",
-					`command -v pkill >/dev/null 2>&1 || exit 1; pkill -f '^crewship-sidecar' 2>/dev/null; i=0; while [ $i -lt 20 ]; do pkill -0 -f '^crewship-sidecar' 2>/dev/null || exit 0; sleep 0.1; i=$((i+1)); done; echo "sidecar did not stop" >&2; exit 1`},
-				User: "1002:1002",
+				Cmd:         []string{"/bin/sh", "-c", sidecarStopScript},
+				Env:         sidecarExecEnv(),
+				User:        sidecarExecUser,
 			}); err != nil {
 				return false, fmt.Errorf("stop stale sidecar: %w", err)
 			}

@@ -1892,6 +1892,7 @@ func (p *Provider) runByoiSidecarCheck(ctx context.Context, containerID, image s
 	defer cancel()
 	execCfg := client.ExecCreateOptions{
 		Cmd:          []string{"/usr/local/bin/crewship-sidecar", "--version"},
+		Env:          []string{"PATH=" + dockerutil.PrivilegedExecPath},
 		User:         "0:0",
 		AttachStdout: true,
 		AttachStderr: true,

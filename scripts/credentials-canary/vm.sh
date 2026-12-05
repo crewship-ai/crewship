@@ -79,11 +79,13 @@ in_net() { nsenter -t "$(ctr_pid)" -n -- "$@"; }
 
 # Host PIDs of processes in the container's PID namespace whose argv[0] is $1.
 ctr_procs() {
-  local want=$1 ns p
+  local want=$1 ns p arg0
   ns=$(readlink "/proc/$(ctr_pid)/ns/pid")
   for p in /proc/[0-9]*; do
     [[ $(readlink "$p/ns/pid" 2>/dev/null) == "$ns" ]] || continue
-    if [[ $(tr '\0' '\n' <"$p/cmdline" 2>/dev/null | head -n1) == "$want"* ]]; then
+    # The sidecar is launched by absolute path (/usr/local/bin/crewship-sidecar).
+    arg0=$(tr '\0' '\n' <"$p/cmdline" 2>/dev/null | head -n1)
+    if [[ $arg0 == "$want"* || $arg0 == */"$want"* ]]; then
       echo "${p#/proc/}"
     fi
   done

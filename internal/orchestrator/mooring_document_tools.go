@@ -101,7 +101,7 @@ func (o *Orchestrator) qualifyMooringDocumentExec(ctx context.Context, req Agent
 // the existing loopback health probe with a closed output bound and confirmed
 // probe termination; it does not mint an agent or document authorization.
 func mooringDocumentSidecarHealth(ctx context.Context, container provider.ContainerProvider, id string) *sidecarHealth {
-	result, err := container.Exec(ctx, provider.ExecConfig{ContainerID: id, Cmd: []string{"sh", "-c", "curl -sf --max-time 2 http://127.0.0.1:9119/health 2>/dev/null || wget -q -T 2 -O - http://127.0.0.1:9119/health 2>/dev/null"}, User: "1002:1002"})
+	result, err := container.Exec(ctx, provider.ExecConfig{ContainerID: id, Cmd: []string{"/bin/sh", "-c", "curl -sf --max-time 2 http://127.0.0.1:9119/health 2>/dev/null || wget -q -T 2 -O - http://127.0.0.1:9119/health 2>/dev/null"}, Env: sidecarExecEnv(), User: sidecarExecUser})
 	if err != nil || result == nil || result.Reader == nil || result.ExecID == "" {
 		return nil
 	}

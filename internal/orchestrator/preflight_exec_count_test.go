@@ -164,9 +164,8 @@ func preflightFixture(t *testing.T) (*Orchestrator, *countingContainer, AgentRun
 // preflightExecCountRepresentative is the pinned number of container execs a
 // representative warm-container agent run pays before its CLI starts:
 //
-//	1  /crew/manifest.json pre-create (root — deliberately NOT merged, see
-//	   preflight_batch.go; widening the merged script to root would be worse
-//	   than paying one extra exec)
+//	1  /crew/manifest.json pre-create (as the agent, a separate exec whose
+//	   failure is only logged)
 //	1  merged preflight script, flushed when the sidecar /health READ probe
 //	   needs ordering preserved
 //	1  the sidecar /health read probe itself
@@ -174,7 +173,7 @@ func preflightFixture(t *testing.T) (*Orchestrator, *countingContainer, AgentRun
 //	   needs ordering preserved
 //	1  the skill-folder listing read probe
 //
-// Before #1646 the same shape cost nineteen. The four non-root execs are two
+// Before #1646 the same shape cost nineteen. The four merged-and-probe execs are two
 // merged writes and two reads; the reads are what remains to collapse.
 const preflightExecCountRepresentative = 5
 
@@ -319,33 +318,30 @@ func TestPreparePreflightDirs_MergedScriptRidesStdinNotArgv(t *testing.T) {
 	}
 }
 
-// TestPreparePreflightDirs_OnlyManifestStepIsPrivileged pins the root
-// boundary. /crew/manifest.json genuinely needs root to chmod 0666 a
-// dual-writer file; nothing else does, and the merged script must not be
-// widened to root to make the collapse tidy.
-func TestPreparePreflightDirs_OnlyManifestStepIsPrivileged(t *testing.T) {
+// TestPreparePreflightDirs_NoStepIsPrivileged pins the root boundary at zero.
+// The manifest pre-create used to run as root in the agent-owned /crew, where
+// its `>` and chmod followed any symlink the agent planted; it runs as the
+// agent now, and nothing else in the preflight needs root either.
+func TestPreparePreflightDirs_NoStepIsPrivileged(t *testing.T) {
 	o, c, req := preflightFixture(t)
 	if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, true, false, "run-1"); err != nil {
 		t.Fatalf("preparePreflightDirs: %v", err)
 	}
 
-	privileged := 0
+	manifest := 0
 	for i, e := range c.snapshot() {
-		if !e.cfg.AllowPrivileged && !provider.IsPrivilegedExecUser(e.cfg.User) {
-			continue
+		if e.cfg.AllowPrivileged || provider.IsPrivilegedExecUser(e.cfg.User) {
+			t.Errorf("exec[%d] runs privileged (user=%q allow=%v): %q", i, e.cfg.User, e.cfg.AllowPrivileged, truncCmd(e.cfg.Cmd))
 		}
-		privileged++
-		if !strings.Contains(strings.Join(e.cfg.Cmd, " "), "/crew/manifest.json") {
-			t.Errorf("exec[%d] runs privileged (user=%q allow=%v) but is not the manifest "+
-				"pre-create: %q", i, e.cfg.User, e.cfg.AllowPrivileged, truncCmd(e.cfg.Cmd))
-		}
-		if e.cfg.Stdin != nil {
-			t.Errorf("exec[%d] is BOTH privileged and carries the merged script on stdin — "+
-				"the merged script must never run as root", i)
+		if strings.Contains(strings.Join(e.cfg.Cmd, " "), crewManifestPath) {
+			manifest++
+			if e.cfg.User != "1001:1001" {
+				t.Errorf("manifest pre-create runs as %q, want the agent 1001:1001", e.cfg.User)
+			}
 		}
 	}
-	if privileged != 1 {
-		t.Errorf("privileged execs = %d, want exactly 1 (the manifest pre-create)", privileged)
+	if manifest != 1 {
+		t.Errorf("manifest pre-create execs = %d, want 1", manifest)
 	}
 }
 
