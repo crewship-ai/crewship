@@ -622,12 +622,14 @@ GET /api/v1/integrations?workspace_id={workspaceId}
 | `endpoint` | string? | Server endpoint URL (required when transport is `streamable-http`) |
 | `command` | string? | Command to execute (required when transport is `stdio`) |
 | `args_json` | string? | JSON array of command arguments |
-| `env_json` | string? | JSON object of environment variables |
-| `config_json` | string? | Additional configuration JSON |
+| `env_json` | string? | JSON object of environment variables. Values are returned only to OWNER and ADMIN; see the note below. |
+| `config_json` | string? | Additional configuration JSON (for HTTP servers, the request headers). Values are returned only to OWNER and ADMIN. |
 | `icon` | string? | Display icon name |
 | `enabled` | boolean | Whether the integration is active |
 | `default_access` | string | Who may use it: `all` (every agent in scope) or `bound-only` (only agents with an explicit binding). See [Who can use an integration](#who-can-use-an-integration). |
 | `agent_binding_count` | integer | Number of agent bindings. Informational only — it does **not** affect who resolves the server. |
+
+**Secret values.** `env_json`, `config_json` and a binding's `config_override_json` often hold API keys and bearer tokens. Every read route (workspace list and get, crew lists, an agent's bindings and resolved integrations) returns their values only to OWNER and ADMIN, the roles that may change an integration. MANAGER, MEMBER and VIEWER receive the same JSON keys with each value replaced by `"[redacted]"`. A create or update that sends `"[redacted]"` as a value is refused with `400`, so an export taken by a non-admin cannot overwrite a real secret when applied.
 | `crew_server_count` | integer | Number of crew-level servers |
 
 ### Create Workspace Integration

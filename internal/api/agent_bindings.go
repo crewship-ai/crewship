@@ -53,6 +53,7 @@ type updateAgentBindingRequest struct {
 // GET /api/v1/agents/{agentId}/mcp-bindings
 func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
+	canReadSecrets := canReadIntegrationSecrets(RoleFromContext(r.Context()))
 	agentID := r.PathValue("agentId")
 
 	// Verify agent
@@ -101,6 +102,11 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 			continue
 		}
 		b.Enabled = enabled == 1
+		if !canReadSecrets {
+			// config_override_json replaces the server's config_json
+			// (its headers) for this agent, so it is as secret.
+			b.ConfigOverride = redactIntegrationJSON(b.ConfigOverride)
+		}
 		results = append(results, b)
 	}
 	if err := rows.Err(); err != nil {
@@ -137,6 +143,9 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 	var req createAgentBindingRequest
 	if err := readJSON(r, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	if rejectRedactedIntegrationWrite(w, req.ConfigOverride) {
 		return
 	}
 	if req.MCPServerID == "" {
@@ -220,11 +229,15 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	override := req.ConfigOverride
+	if !canReadIntegrationSecrets(role) {
+		override = redactIntegrationJSON(override)
+	}
 	writeJSON(w, http.StatusCreated, agentMCPBindingResponse{
 		ID: id, AgentID: agentID, MCPServerID: req.MCPServerID,
 		MCPServerScope: req.MCPServerScope, CredentialID: req.CredentialID,
 		CredType: &credType, CredHeader: req.CredHeader,
-		Enabled: enabled == 1, ConfigOverride: req.ConfigOverride, CreatedAt: now,
+		Enabled: enabled == 1, ConfigOverride: override, CreatedAt: now,
 	})
 }
 
@@ -244,6 +257,9 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 	var req updateAgentBindingRequest
 	if err := readJSON(r, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	if rejectRedactedIntegrationWrite(w, req.ConfigOverride) {
 		return
 	}
 

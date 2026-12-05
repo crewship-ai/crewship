@@ -96,6 +96,7 @@ type updateIntegrationRequest struct {
 // GET /api/v1/integrations/workspace
 func (h *IntegrationHandler) ListWorkspaceIntegrations(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
+	role := RoleFromContext(r.Context())
 
 	rows, err := h.db.QueryContext(r.Context(), `
 		SELECT ws.id, ws.workspace_id, ws.name, ws.display_name, ws.transport,
@@ -124,6 +125,7 @@ func (h *IntegrationHandler) ListWorkspaceIntegrations(w http.ResponseWriter, r 
 			continue
 		}
 		s.Enabled = enabled == 1
+		redactWorkspaceMCPServer(role, &s)
 		results = append(results, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -153,6 +155,9 @@ func (h *IntegrationHandler) CreateWorkspaceIntegration(w http.ResponseWriter, r
 	}
 	if req.Name == "" {
 		replyError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
 		return
 	}
 	if req.DisplayName == "" {
@@ -243,6 +248,7 @@ func (h *IntegrationHandler) GetWorkspaceIntegration(w http.ResponseWriter, r *h
 		return
 	}
 	s.Enabled = enabled == 1
+	redactWorkspaceMCPServer(RoleFromContext(r.Context()), &s)
 	writeJSON(w, http.StatusOK, s)
 }
 
@@ -260,6 +266,10 @@ func (h *IntegrationHandler) UpdateWorkspaceIntegration(w http.ResponseWriter, r
 	var req updateIntegrationRequest
 	if err := readJSON(r, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
 		return
 	}
 

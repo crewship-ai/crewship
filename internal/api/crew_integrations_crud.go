@@ -67,6 +67,9 @@ func (h *IntegrationHandler) CreateCrewIntegration(w http.ResponseWriter, r *htt
 		replyError(w, http.StatusBadRequest, "name is required")
 		return
 	}
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
+		return
+	}
 	if req.DisplayName == "" {
 		req.DisplayName = req.Name
 	}
@@ -137,13 +140,16 @@ func (h *IntegrationHandler) CreateCrewIntegration(w http.ResponseWriter, r *htt
 		"id": id, "name": req.Name, "scope": "crew", "crew_id": crewID,
 	})
 
-	writeJSON(w, http.StatusCreated, crewMCPServerResponse{
+	created := crewMCPServerResponse{
 		ID: id, CrewID: crewID, WorkspaceMCPServerID: req.WorkspaceMCPServerID,
 		Name: req.Name, DisplayName: req.DisplayName, Transport: req.Transport,
 		Endpoint: req.Endpoint, Command: req.Command,
 		ArgsJSON: req.ArgsJSON, EnvJSON: req.EnvJSON, ConfigJSON: req.ConfigJSON,
 		Icon: req.Icon, Enabled: true, DefaultAccess: access, CreatedAt: now, UpdatedAt: now,
-	})
+	}
+	// A MANAGER may create (roleCreate) but not read secret values back.
+	redactCrewMCPServer(role, &created)
+	writeJSON(w, http.StatusCreated, created)
 }
 
 // UpdateCrewIntegration modifies an existing MCP server integration on a crew.
@@ -163,6 +169,9 @@ func (h *IntegrationHandler) UpdateCrewIntegration(w http.ResponseWriter, r *htt
 	var req updateIntegrationRequest
 	if err := readJSON(r, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
 		return
 	}
 

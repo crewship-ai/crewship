@@ -93,6 +93,12 @@ func (h *IntegrationHandler) ResolveAgentIntegrations(w http.ResponseWriter, r *
 		replyInternalError(w, h.logger, "resolve agent integrations", err)
 		return
 	}
+	if !canReadIntegrationSecrets(RoleFromContext(r.Context())) {
+		for i := range result {
+			result[i].EnvJSON = redactIntegrationJSON(result[i].EnvJSON)
+			result[i].ConfigJSON = redactIntegrationJSON(result[i].ConfigJSON)
+		}
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
