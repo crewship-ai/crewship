@@ -1127,7 +1127,7 @@ func TestEnsureCrewRuntime_SanityCheck_ZeroExitProceedsToHooks(t *testing.T) {
 		t.Fatalf("expected sanity + breadcrumb + custom hook execs, got %d", len(f.execCreates))
 	}
 	sanity := f.execCreates[0]
-	if sanity.User != "0:0" || strings.Join(sanity.Cmd, " ") != "/usr/local/bin/crewship-sidecar --version" {
+	if sanity.User != "0:0" || !strings.HasPrefix(strings.Join(sanity.Cmd, " "), "/usr/bin/env -i ") || !strings.HasSuffix(strings.Join(sanity.Cmd, " "), " /usr/local/bin/crewship-sidecar --version") {
 		t.Errorf("sanity exec = user %q cmd %v", sanity.User, sanity.Cmd)
 	}
 	last := f.execCreates[len(f.execCreates)-1]

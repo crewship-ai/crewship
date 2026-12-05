@@ -64,6 +64,23 @@ func (c *execCapture) sent(t *testing.T) container.ExecCreateRequest {
 	return c.req
 }
 
+// confinedTarget returns the command a confined `/usr/bin/env -i VAR=... cmd`
+// argv runs.
+func confinedTarget(t *testing.T, cmd []string) []string {
+	t.Helper()
+	if len(cmd) < 2 || cmd[0] != "/usr/bin/env" || cmd[1] != "-i" {
+		t.Fatalf("Cmd = %q, want it wrapped in /usr/bin/env -i", cmd)
+	}
+	i := 2
+	for i < len(cmd) && strings.Contains(cmd[i], "=") && !strings.HasPrefix(cmd[i], "/") {
+		i++
+	}
+	if i == len(cmd) {
+		t.Fatalf("Cmd = %q runs nothing", cmd)
+	}
+	return cmd[i:]
+}
+
 func onlyPinnedPath(env []string) bool {
 	var paths []string
 	for _, kv := range env {
@@ -94,11 +111,14 @@ func TestExec_PrivilegedUserGetsAbsoluteCommandAndSystemPath(t *testing.T) {
 			}
 			_, _ = io.ReadAll(res.Reader)
 			req := c.sent(t)
-			if len(req.Cmd) == 0 || req.Cmd[0] != tc.want0 {
-				t.Errorf("Cmd = %q, want it to start with %s", req.Cmd, tc.want0)
+			if target := confinedTarget(t, req.Cmd); len(target) == 0 || target[0] != tc.want0 {
+				t.Errorf("Cmd = %q, want it to run %s", req.Cmd, tc.want0)
 			}
-			if !onlyPinnedPath(req.Env) {
-				t.Errorf("Env = %q, want exactly PATH=%s so neither the caller's nor the container's PATH applies", req.Env, dockerutil.PrivilegedExecPath)
+			if !onlyPinnedPath(req.Env) || !onlyPinnedPath(req.Cmd) {
+				t.Errorf("Cmd = %q Env = %q, want exactly PATH=%s so neither the caller's nor the container's PATH applies", req.Cmd, req.Env, dockerutil.PrivilegedExecPath)
+			}
+			if !slices.Equal(req.Env, dockerutil.PrivilegedExecWrapperEnv()) {
+				t.Errorf("Env = %q, want the confined wrapper env", req.Env)
 			}
 		})
 	}
@@ -140,7 +160,7 @@ func TestExecInteractive_PrivilegedUserGetsSystemPath(t *testing.T) {
 	}
 	_ = res.Conn.Close()
 	req := c.sent(t)
-	if req.Cmd[0] != "/bin/sh" || !onlyPinnedPath(req.Env) {
-		t.Fatalf("Cmd=%q Env=%q, want /bin/sh with only the system PATH", req.Cmd, req.Env)
+	if target := confinedTarget(t, req.Cmd); target[0] != "/bin/sh" || !onlyPinnedPath(req.Env) || !onlyPinnedPath(req.Cmd) {
+		t.Fatalf("Cmd=%q Env=%q, want /bin/sh under env -i with only the system PATH", req.Cmd, req.Env)
 	}
 }

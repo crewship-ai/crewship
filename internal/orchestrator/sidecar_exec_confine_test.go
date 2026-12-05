@@ -25,8 +25,10 @@ func assertConfined(t *testing.T, calls []provider.ExecConfig) {
 		if dockerutil.IsAgentExecUser(cfg.User) {
 			continue
 		}
+		// The provider wraps the command in env -i; the command it then runs
+		// must be the one the call site named, unchanged.
 		confined, _, err := dockerutil.ConfineExec(cfg.User, cfg.Cmd, nil)
-		if err != nil || !slices.Equal(confined, cfg.Cmd) {
+		if err != nil || len(confined) < len(cfg.Cmd) || !slices.Equal(confined[len(confined)-len(cfg.Cmd):], cfg.Cmd) {
 			t.Errorf("exec as %q names %q; want an absolute system path (confined: %q, err: %v)", cfg.User, cfg.Cmd, confined, err)
 		}
 		if cfg.User == sidecarExecUser && !slices.Equal(cfg.Env, []string{"PATH=" + dockerutil.PrivilegedExecPath}) {

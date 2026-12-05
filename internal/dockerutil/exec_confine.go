@@ -51,13 +51,61 @@ func IsAgentExecUser(user string) bool {
 	return uid == AgentExecUID
 }
 
+// PrivilegedExecHome is the HOME a non-agent exec runs with: a path that does
+// not exist under a root-owned, read-only root. The container's own HOME is
+// /home/agent in most images, so a privileged curl, wget, git or shell would
+// otherwise read the agent's ~/.curlrc, ~/.wgetrc (use_askpass runs a program)
+// and similar files as the sidecar UID or as root.
+const PrivilegedExecHome = "/nonexistent"
+
+// privilegedExecEnvPath is the env(1) a non-agent exec is wrapped in. It is in
+// a system directory on Debian, Ubuntu, Fedora and Alpine (busybox) alike.
+const privilegedExecEnvPath = "/usr/bin/env"
+
+// privilegedExecLoaderVars are the variables the C library or the dynamic
+// loader act on before main: they would load agent code into the env(1)
+// wrapper itself, ahead of its -i. A runtime exec merges its Env over the
+// container's, so each is overridden with an empty value, which both glibc and
+// musl treat as unset. HOME, the locale and PATH are pinned beside them. The
+// config-file variables of common tools are listed too, so a caller cannot
+// pass them to the command either.
+var privilegedExecLoaderVars = []string{
+	"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT",
+	"LD_PROFILE", "LD_PROFILE_OUTPUT", "LD_ORIGIN_PATH", "LD_DYNAMIC_WEAK",
+	"LD_BIND_NOW", "LD_BIND_NOT", "LD_HWCAP_MASK", "LD_SHOW_AUXV",
+	"LD_TRACE_LOADED_OBJECTS", "LD_USE_LOAD_BIAS", "LD_ASSUME_KERNEL",
+	"GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "NLSPATH", "MALLOC_TRACE",
+	"MALLOC_CHECK_", "MALLOC_PERTURB_", "HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN",
+	"LANGUAGE", "XDG_CONFIG_HOME", "BASH_ENV", "ENV", "CURL_HOME", "WGETRC",
+}
+
+// privilegedExecFixedEnv is the whole environment the confined command runs
+// with, besides the variables its caller passed explicitly.
+var privilegedExecFixedEnv = []string{
+	"PATH=" + PrivilegedExecPath,
+	"HOME=" + PrivilegedExecHome,
+	"LANG=C.UTF-8",
+}
+
 // ConfineExec returns the command and environment an exec as user must run
-// with. An agent exec is returned unchanged. Any other identity, including an
-// empty user the runtime would resolve itself, gets an absolute Cmd[0] from
-// the system directories and PATH pinned to PrivilegedExecPath, overriding
-// any PATH the caller or the container supplies. A bare name that is not in
-// the fixed table, or an absolute path outside the system directories, is
-// refused.
+// with. An agent exec is returned unchanged.
+//
+// Any other identity, including an empty user the runtime would resolve
+// itself, runs its command under `/usr/bin/env -i`, so the command starts with
+// an empty environment plus PATH=PrivilegedExecPath, HOME=PrivilegedExecHome,
+// LANG and the caller's own variables. Nothing from the image or the crew's
+// containerEnv reaches it: a runtime exec's Env is added to the container's,
+// so without -i a privileged exec inherited HOME=/home/agent, XDG_CONFIG_HOME,
+// CURL_HOME, WGETRC, BASH_ENV, LD_PRELOAD and the rest. The returned Env, which
+// the runtime applies to env(1) itself, overrides the loader variables and
+// pins PATH, HOME and the locale for that one step.
+//
+// Cmd[0] must be absolute and in a system directory; a bare name is resolved
+// through a fixed table and anything else is refused. A caller variable named
+// like a fixed or loader variable is dropped, and so is an entry without a
+// value. The caller's variables travel on env(1)'s argv for the moment before
+// it execs the command, so a privileged exec must not pass a secret in Env:
+// none does, the sidecar takes its configuration on stdin.
 func ConfineExec(user string, cmd, env []string) ([]string, []string, error) {
 	if IsAgentExecUser(user) {
 		return cmd, env, nil
@@ -73,18 +121,53 @@ func ConfineExec(user string, cmd, env []string) ([]string, []string, error) {
 		}
 		name = abs
 	}
-	if path.Clean(name) != name || !inPrivilegedExecDir(name) {
+	if path.Clean(name) != name || !inPrivilegedExecDir(name) || strings.Contains(name, "=") {
 		return nil, nil, fmt.Errorf("privileged exec as %q: %q is not in a system directory", user, name)
 	}
-	confinedCmd := append([]string{name}, cmd[1:]...)
-	confinedEnv := make([]string, 0, len(env)+1)
+	confinedCmd := make([]string, 0, len(cmd)+len(env)+len(privilegedExecFixedEnv)+2)
+	confinedCmd = append(confinedCmd, privilegedExecEnvPath, "-i")
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, "PATH=") {
-			confinedEnv = append(confinedEnv, kv)
+		key, _, ok := strings.Cut(kv, "=")
+		if ok && privilegedExecCallerVar(key) {
+			confinedCmd = append(confinedCmd, kv)
 		}
 	}
-	confinedEnv = append(confinedEnv, "PATH="+PrivilegedExecPath)
-	return confinedCmd, confinedEnv, nil
+	confinedCmd = append(confinedCmd, privilegedExecFixedEnv...)
+	confinedCmd = append(confinedCmd, name)
+	confinedCmd = append(confinedCmd, cmd[1:]...)
+	return confinedCmd, PrivilegedExecWrapperEnv(), nil
+}
+
+// PrivilegedExecWrapperEnv is the runtime Env of a confined exec: the fixed
+// variables plus every loader variable set empty, so the env(1) wrapper itself
+// starts without anything the container env could make it load.
+func PrivilegedExecWrapperEnv() []string {
+	out := make([]string, 0, len(privilegedExecFixedEnv)+len(privilegedExecLoaderVars)+1)
+	out = append(out, privilegedExecFixedEnv...)
+	out = append(out, "LC_ALL=C")
+	for _, name := range privilegedExecLoaderVars {
+		out = append(out, name+"=")
+	}
+	return out
+}
+
+// privilegedExecCallerVar reports whether a caller may set name for a
+// privileged command: a plain identifier that is neither pinned here nor one
+// the loader, a shell or a config file lookup acts on.
+func privilegedExecCallerVar(name string) bool {
+	if name == "" || strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "LC_") {
+		return false
+	}
+	for i, r := range name {
+		if r != '_' && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (i == 0 || r < '0' || r > '9') {
+			return false
+		}
+	}
+	switch name {
+	case "PATH", "HOME", "LANG":
+		return false
+	}
+	return !slices.Contains(privilegedExecLoaderVars, name)
 }
 
 func inPrivilegedExecDir(name string) bool {

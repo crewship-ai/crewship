@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -447,8 +448,11 @@ func TestMobyDockerOps_CopyToVolumeAndSystem(t *testing.T) {
 		}
 		// Review finding 1: root must not resolve tar through the crew
 		// container's PATH, whose first entries the agent can write.
-		if len(d.execCmd) == 0 || d.execCmd[0] != "/bin/tar" || fmt.Sprint(d.execEnv) != fmt.Sprint([]string{"PATH=" + dockerutil.PrivilegedExecPath}) {
-			t.Errorf("root exec cmd = %v env = %v, want /bin/tar with only the system PATH", d.execCmd, d.execEnv)
+		// It runs under env -i, with nothing of the container environment.
+		_, wantEnv, _ := dockerutil.ConfineExec("0:0", []string{"/bin/tar"}, nil)
+		if len(d.execCmd) < 3 || d.execCmd[0] != "/usr/bin/env" || d.execCmd[1] != "-i" || !slices.Contains(d.execCmd, "/bin/tar") ||
+			!slices.Contains(d.execCmd, "PATH="+dockerutil.PrivilegedExecPath) || fmt.Sprint(d.execEnv) != fmt.Sprint(wantEnv) {
+			t.Errorf("root exec cmd = %v env = %v, want /bin/tar under env -i with only the system PATH", d.execCmd, d.execEnv)
 		}
 	})
 	t.Run("exec create error", func(t *testing.T) {
@@ -525,13 +529,14 @@ func TestMobyDockerOps_Exec(t *testing.T) {
 		if d.execUser != "0:0" {
 			t.Errorf("exec user = %q, want 0:0", d.execUser)
 		}
-		// A root exec gets an absolute command and the system PATH
-		// (dockerutil.ConfineExec).
-		if fmt.Sprint(d.execCmd) != fmt.Sprint([]string{"/bin/sh", "-c", "exit 7"}) {
-			t.Errorf("cmd = %v", d.execCmd)
+		// A root exec gets an absolute command under env -i with the system
+		// PATH (dockerutil.ConfineExec).
+		wantCmd, wantEnv, _ := dockerutil.ConfineExec("0:0", []string{"/bin/sh", "-c", "exit 7"}, nil)
+		if fmt.Sprint(d.execCmd) != fmt.Sprint(wantCmd) || !slices.Contains(wantCmd, "PATH="+dockerutil.PrivilegedExecPath) {
+			t.Errorf("cmd = %v, want %v", d.execCmd, wantCmd)
 		}
-		if fmt.Sprint(d.execEnv) != fmt.Sprint([]string{"PATH=" + dockerutil.PrivilegedExecPath}) {
-			t.Errorf("env = %v, want only the system PATH", d.execEnv)
+		if fmt.Sprint(d.execEnv) != fmt.Sprint(wantEnv) {
+			t.Errorf("env = %v, want %v", d.execEnv, wantEnv)
 		}
 	})
 	t.Run("create error", func(t *testing.T) {

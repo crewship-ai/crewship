@@ -32,6 +32,10 @@ const (
 	// MaxRecordBytes is the largest audit record crewshipd accepts (the
 	// audit endpoint and the drain). The sidecar clamps every record to fit.
 	MaxRecordBytes = 16 << 10
+	// MaxSpoolBytes is the largest spool the drain reads. The sidecar
+	// compacts the spool so it stays well below this; a larger one refuses a
+	// voluntary stop rather than losing the records.
+	MaxSpoolBytes = 32 << 20
 )
 
 // FileName is the spool's file name for one crew.

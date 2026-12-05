@@ -91,3 +91,35 @@ func TestFenceDestinationsPreserveEndpointProtocolAndIgnoreBlankEntries(t *testi
 		t.Fatalf("fence endpoint parsing: %#v", destinations)
 	}
 }
+
+// --health-json (the orchestrator's state probe, replacing curl/wget as the
+// sidecar UID) prints the body of a 2xx answer, and nothing for a non-2xx or
+// an oversized one.
+func TestFetchHealthPrintsBoundedBody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"healthy", 200, `{"status":"ok"}`, true},
+		{"unhealthy", 503, `{"status":"ok"}`, false},
+		{"oversized", 200, strings.Repeat("x", healthJSONMaxBytes+1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			var out bytes.Buffer
+			err := fetchHealth(strings.TrimPrefix(server.URL, "http://"), &out, healthJSONMaxBytes)
+			if tc.ok && (err != nil || out.String() != tc.body) {
+				t.Fatalf("got %q, %v; want the body", out.String(), err)
+			}
+			if !tc.ok && (err == nil || out.Len() != 0) {
+				t.Fatalf("got %q, %v; want an error and no output", out.String(), err)
+			}
+		})
+	}
+}
