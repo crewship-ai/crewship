@@ -112,6 +112,7 @@ import { PARTICIPANTS_MAX_AGE_MS, deriveChatPrivacy, type ParticipantsLoad } fro
 import { useConversationLinks } from "./artifact-context/use-artifact-context-data"
 import { checkChatMessageSize } from "./hooks/use-message-submit"
 import { VirtualConversation, virtualChatEnabled } from "./virtual-conversation"
+import { v5LayoutFor } from "./v5/panel/use-panel-layout"
 import { ArtifactPane } from "./artifact/artifact-pane"
 import { RestrictedFiles } from "./files/restricted-files"
 import { RestrictedMemory } from "./restricted-memory"
@@ -475,8 +476,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (mobilePanel) {
       useArtifactStore.getState().setOpen(false)
       onMobilePanelChange?.("chat")
+    } else if (design === "v5" && v5LayoutFor(window.innerWidth) !== "desktop") {
+      useArtifactStore.getState().setOpen(false)
+      useDrawerStore.getState().setOpen(false)
     }
-  }, [agentId, workspaceId, artifactScope, mobilePanel, onMobilePanelChange])
+  }, [agentId, workspaceId, artifactScope, mobilePanel, onMobilePanelChange, design])
   // A restricted account has no WebSocket in any workspace (#2861).
   const sessionRealtime = useAccessMode() === "trusted"
   const canChat = sessionRealtime || agentMeta?.current_user_can_chat === true
