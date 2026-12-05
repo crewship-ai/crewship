@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/client"
 )
 
 func TestBuildLimits_CacheHitBypassesBusyBuildSlot(t *testing.T) {
@@ -96,7 +98,10 @@ func TestBuildLimits_BuildOnlyWaitsForSameServerSlots(t *testing.T) {
 }
 
 func TestBuildLimits_Exit137GivesDiagnosticOnlyForCappedScratch(t *testing.T) {
-	installer := NewInstaller(&mockDockerClient{exitCode: 137}, testLogger())
+	docker := newCovExecClient(func(int, client.ExecCreateOptions) covExecResult {
+		return covExecResult{exitCode: 137}
+	})
+	installer := NewInstaller(docker, testLogger())
 	ctx := context.Background()
 	_, status, err := installer.execInContainer(ctx, "temp", []string{"fixture"}, nil)
 	if status != 137 || err != nil {
