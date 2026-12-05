@@ -437,7 +437,7 @@ func (p *Provisioner) recordProvisionSteps(
 	if err := p.writeAggregatedContainerEnv(ctx, noContainer, containerEnv, rec.exec); err != nil {
 		return fmt.Errorf("containerEnv: %w", err)
 	}
-	if err := writeToolchainInventory(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
+	if err := writeToolchainInventory(ctx, noContainer, requiredBinaries, containerEnv, rec.exec, expectedClaudeFeatureVersion(cfg, miseConfig, requiredBinaries)); err != nil {
 		return err
 	}
 	if err := p.cleanupCaches(ctx, noContainer, rec.exec, containerEnv); err != nil {

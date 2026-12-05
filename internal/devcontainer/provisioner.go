@@ -472,6 +472,19 @@ func commonUtilsFirst(refs []string) {
 	})
 }
 
+func cleanupProvisioningContainer(docker CommitClient, id string, timeout time.Duration) {
+	stopCtx, stop := context.WithTimeout(context.Background(), timeout)
+	noGrace := 0
+	_, _ = docker.ContainerStop(stopCtx, id, client.ContainerStopOptions{Timeout: &noGrace})
+	stop()
+
+	// Even a stop that used its entire allowance must leave time to remove
+	// the scratch container.
+	removeCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, _ = docker.ContainerRemove(removeCtx, id, client.ContainerRemoveOptions{Force: true})
+}
+
 // provisionerSchemaVersion invalidates all cached images when this changes.
 // Bump when:
 //   - Provisioning logic changes meaningfully (feature install order, env injection, etc.)
@@ -703,10 +716,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// alone is not, because Podman's force removal still stops with the
 	// container's own timeout first.
 	defer func() {
-		cleanupCtx := context.Background()
-		noGrace := 0
-		_, _ = p.docker.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{Timeout: &noGrace})
-		_, _ = p.docker.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
+		cleanupProvisioningContainer(p.docker, containerID, 10*time.Second)
 		spans.Mark("scratch_cleanup")
 	}()
 
@@ -811,7 +821,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// prepending the well-known dirs, so this can never break provisioning.
 	requirements.LoginPath = p.captureLoginPath(ctx, containerID)
 
-	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser); err != nil {
+	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser, expectedClaudeFeatureVersion(cfg, miseConfig, o.requiredBinaries)); err != nil {
 		return fail("toolchain_inventory", err)
 	}
 
