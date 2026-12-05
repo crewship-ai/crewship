@@ -231,11 +231,13 @@ func validateCredentialPayload(req *createCredentialRequest) string {
 		// pasted bare key would store fine and fail at run time as a 502
 		// from a provider with no upstream to reach.
 		if providerNeedsEndpointValue(req.Provider) {
-			if _, _, _, err := providerEndpointFromValue(req.Provider, req.Value); err != nil {
-				return err.Error()
-			}
+			// The strict write rule first, so its message (no plaintext
+			// exemption) wins over the read-time gate's.
 			if msg := endpointAuthTLSError(req.Value); msg != "" {
 				return msg
+			}
+			if _, _, _, err := providerEndpointFromValue(req.Provider, req.Value); err != nil {
+				return err.Error()
 			}
 		}
 

@@ -56,6 +56,10 @@ func TestValidateCredentialPayload_EndpointSecretNeedsTLS(t *testing.T) {
 		{"ENDPOINT_URL bare http LAN", createCredentialRequest{Type: "ENDPOINT_URL", Provider: "OLLAMA", Value: "http://192.168.1.222:11434/v1"}, true},
 		{"OPENAI_COMPAT token over http loopback", createCredentialRequest{Type: "API_KEY", Provider: "OPENAI_COMPAT", Value: `{"baseURL":"http://127.0.0.1:8000/v1","apiKey":"sk-x"}`}, false},
 		{"OPENAI_COMPAT token over https", createCredentialRequest{Type: "API_KEY", Provider: "OPENAI_COMPAT", Value: `{"baseURL":"https://llm.example.com/v1","apiKey":"sk-x"}`}, true},
+		// dev1 retest: the API_KEY path ran the read-time gate first and
+		// quoted its loopback/LAN exemption for a public http host.
+		{"OPENAI_COMPAT token over public http", createCredentialRequest{Type: "API_KEY", Provider: "OPENAI_COMPAT", Value: `{"baseURL":"http://llm.example.com/v1","apiKey":"sk-x"}`}, false},
+		{"ENDPOINT_URL token over public http", createCredentialRequest{Type: "ENDPOINT_URL", Provider: "OLLAMA", Value: `{"baseURL":"http://llm.example.com/v1","apiKey":"sk-x"}`}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,6 +70,9 @@ func TestValidateCredentialPayload_EndpointSecretNeedsTLS(t *testing.T) {
 			}
 			if !tc.ok && !strings.Contains(msg, "must use https") {
 				t.Fatalf("expected https refusal, got %q", msg)
+			}
+			if !tc.ok && (strings.Contains(msg, "loopback") || strings.Contains(msg, "private-network")) {
+				t.Fatalf("write refusal promises an exemption writes do not have: %q", msg)
 			}
 		})
 	}
@@ -120,6 +127,7 @@ func TestValidateCredentialUpdate_EndpointSecretNeedsTLS(t *testing.T) {
 		{"ENDPOINT_URL bare http LAN", "ENDPOINT_URL", "OLLAMA", "http://192.168.1.222:11434/v1", true},
 		{"OPENAI_COMPAT headers over http", "API_KEY", "OPENAI_COMPAT", `{"baseURL":"http://10.0.0.5:8000/v1","headers":{"X-Key":"v"}}`, false},
 		{"OPENAI_COMPAT token over https", "API_KEY", "OPENAI_COMPAT", `{"baseURL":"https://llm.example.com/v1","apiKey":"sk-x"}`, true},
+		{"OPENAI_COMPAT token over public http", "API_KEY", "OPENAI_COMPAT", `{"baseURL":"http://llm.example.com/v1","apiKey":"sk-x"}`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,6 +137,9 @@ func TestValidateCredentialUpdate_EndpointSecretNeedsTLS(t *testing.T) {
 			}
 			if !tc.ok && !strings.Contains(msg, "must use https") {
 				t.Fatalf("expected https refusal, got %q", msg)
+			}
+			if !tc.ok && (strings.Contains(msg, "loopback") || strings.Contains(msg, "private-network")) {
+				t.Fatalf("write refusal promises an exemption writes do not have: %q", msg)
 			}
 		})
 	}
