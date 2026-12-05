@@ -761,6 +761,14 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deliveryGate := newCredDeliveryGate(h.db, h.logger, false, body.RequestingAgentID, "keeper_execute")
+	// A legacy Codex / Gemini login's value is its whole login file, refresh
+	// token included: refused before the value is read (finding 9).
+	if keeperLoginCarriesRefresh(deliveryMeta) {
+		deliveryGate.audit(r.Context(), deliveryMeta, creddelivery.PartRefreshToken, creddelivery.ConsumerKeeper, keeperRefreshRefusal, "refused")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("credential delivery refused: %q (%s) to %s: %s",
+			deliveryMeta.Name, deliveryMeta.ID, creddelivery.ConsumerKeeper, creddelivery.ReasonRefreshMaterial)})
+		return
+	}
 	if !deliveryGate.allowDelivery(r.Context(), deliveryMeta, creddelivery.PartValue, creddelivery.ConsumerKeeper) {
 		msg := "credential delivery refused"
 		if gerr := deliveryGate.err(); gerr != nil {
@@ -772,8 +780,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 
 	// Revoke the pending decision durably if run authority disappears before
 	// execution. A refusal must not leave a misleading PENDING audit row.
-	denyUnavailableRun := func() {
-		reason := "keeper calling run ended or unavailable"
+	denyAdmitted := func(reason, msg string) {
 		err := updateKeeperDecisionWithTransition(r.Context(), h.db,
 			`UPDATE keeper_requests SET decision='DENY',reason=?,decided_at=? WHERE id=?`,
 			[]any{reason, time.Now().UTC().Format(time.RFC3339), reqID},
@@ -784,7 +791,10 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.emitExecuteDecision(r.Context(), body, reqID, agentName, credName, "DENY", reason, gkResp.RiskScore, secLevel, nil, approvedVia, journal.ActorSystem, "keeper-run-admission")
-		replyError(w, http.StatusForbidden, "keeper calling run unavailable")
+		replyError(w, http.StatusForbidden, msg)
+	}
+	denyUnavailableRun := func() {
+		denyAdmitted("keeper calling run ended or unavailable", "keeper calling run unavailable")
 	}
 
 	// Admission, lease mutation and its Vault audit share one write transaction.
@@ -857,6 +867,13 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		plainValue = dec
+	}
+	if keeperValueCarriesRefresh(deliveryMeta.Type, plainValue) {
+		h.logger.Warn("keeper execute: subscription login value carries refresh material; refused",
+			"credential_id", body.CredentialID)
+		deliveryGate.audit(r.Context(), deliveryMeta, creddelivery.PartRefreshToken, creddelivery.ConsumerKeeper, keeperRefreshRefusal, "refused")
+		denyAdmitted("credential delivery refused: "+creddelivery.ReasonRefreshMaterial, "credential delivery refused: "+creddelivery.ReasonRefreshMaterial)
+		return
 	}
 
 	// #1016: pin the exec target to the requesting agent's OWN crew container,

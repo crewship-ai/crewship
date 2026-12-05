@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 // ---------------------------------------------------------------------------
@@ -82,6 +85,15 @@ func autoResolveMCPCredentials(
 	workspaceID := scope.workspaceID
 	// Collect ${VAR} references from MCP configs.
 	refs := collectMCPEnvVarRefs(configs...)
+	if scope.consumers == nil {
+		scope.consumers = collectMCPEnvVarRefConsumers(configs...)
+	}
+	// A reference that names a row the run already delivers is resolved by
+	// the orchestrator from that row's value, into the agent env. Decide it
+	// here for that consumer too, so the audit and the mode match what the
+	// orchestrator does (it re-decides and withholds; nothing is decrypted or
+	// failed here).
+	scope.auditDeliveredRefs(ctx, logger, existing)
 	if len(refs) == 0 {
 		return existing
 	}
@@ -196,6 +208,14 @@ func resolveOneEnvVar(
 		return mcpCredEntry{}, false
 	}
 
+	// Credentials v2 (security review 2, finding 2): an LLM key is never
+	// resolved into an MCP config or env, by any part; decided before any
+	// decrypt.
+	if mcpRefLLMKey(meta, envVar) {
+		scope.refuseLLMKeyRef(ctx, logger, meta, envVar)
+		return mcpCredEntry{}, false
+	}
+
 	// For OAUTH2 credentials, map env var names to the correct fields.
 	valueDecided := false
 	if credType == "OAUTH2" {
@@ -206,7 +226,7 @@ func resolveOneEnvVar(
 		if isClientSecret && oaSecretEnc.Valid && oaSecretEnc.String != "" {
 			// The client secret is refresh material: Decide refuses it for the
 			// agent's environment (warned only while delivery_v2 is off).
-			if !scope.gate.allowDelivery(ctx, meta, creddelivery.PartRefreshToken, creddelivery.ConsumerAgentEnv) {
+			if !scope.allowDelivery(ctx, meta, creddelivery.PartRefreshToken, envVar) {
 				return mcpCredEntry{}, false
 			}
 			dec, err := encryption.Decrypt(oaSecretEnc.String)
@@ -219,7 +239,7 @@ func resolveOneEnvVar(
 		}
 		// The access token is the credential's value: decide before the
 		// pre-run refresh, so a refused token is not refreshed either.
-		if !scope.gate.allowDelivery(ctx, meta, creddelivery.PartValue, creddelivery.ConsumerAgentEnv) {
+		if !scope.allowDelivery(ctx, meta, creddelivery.PartValue, envVar) {
 			return mcpCredEntry{}, false
 		}
 		valueDecided = true
@@ -231,7 +251,7 @@ func resolveOneEnvVar(
 		}
 	}
 
-	if !valueDecided && !scope.gate.allowDelivery(ctx, meta, creddelivery.PartValue, creddelivery.ConsumerAgentEnv) {
+	if !valueDecided && !scope.allowDelivery(ctx, meta, creddelivery.PartValue, envVar) {
 		return mcpCredEntry{}, false
 	}
 	dec, err := encryption.Decrypt(encValue)
@@ -265,7 +285,174 @@ type mcpRefScope struct {
 	workspaceID string
 	granted     map[string]bool
 	gate        *credDeliveryGate
+	// consumers is, per referenced name, where its value goes: the env of a
+	// stdio MCP server or, for an HTTP server, the agent env the CLI expands
+	// it from (collectMCPEnvVarRefConsumers). A name without an entry is the
+	// agent env.
+	consumers map[string]map[creddelivery.Consumer]bool
 }
+
+// refConsumers lists the consumers of one reference, sorted.
+func (s mcpRefScope) refConsumers(envVar string) []creddelivery.Consumer {
+	set := s.consumers[envVar]
+	if len(set) == 0 {
+		return []creddelivery.Consumer{creddelivery.ConsumerAgentEnv}
+	}
+	out := make([]creddelivery.Consumer, 0, len(set))
+	for c := range set {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// allowDelivery asks the gate about part for every consumer of the reference; all
+// must allow it.
+func (s mcpRefScope) allowDelivery(ctx context.Context, meta credDeliveryMeta, part creddelivery.Part, envVar string) bool {
+	ok := true
+	for _, c := range s.refConsumers(envVar) {
+		if !s.gate.allowDelivery(ctx, meta, part, c) {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// mcpRefLLMKey reports whether a ${VAR} reference resolves to an LLM key
+// (orchestrator.LLMShapedKey, the rule the orchestrator applies before it
+// writes a referenced value into the agent env).
+func mcpRefLLMKey(meta credDeliveryMeta, envVar string) bool {
+	return orchestrator.LLMShapedKey(orchestrator.Credential{
+		ID: meta.ID, Type: meta.Type, Provider: providerlogin.Canonical(meta.Provider), EnvVarName: envVar,
+	})
+}
+
+// refuseLLMKeyRef logs and audits an LLM key withheld from an MCP reference.
+// It never fails the run: the key keeps working through the sidecar.
+func (s mcpRefScope) refuseLLMKeyRef(ctx context.Context, logger *slog.Logger, meta credDeliveryMeta, envVar string) {
+	if logger != nil {
+		logger.Warn("LLM key referenced by MCP config withheld: the sidecar holds it, no MCP server gets it",
+			"credential_id", meta.ID, "env_var", envVar)
+	}
+	g := s.gate
+	if g == nil || g.db == nil || meta.ID == "" {
+		return
+	}
+	for _, c := range s.refConsumers(envVar) {
+		if !g.dedup.first(strings.Join([]string{g.agentID, meta.ID, "mcp_ref", string(c), orchestrator.ReasonLLMKeyMCPReference}, "\x00")) {
+			continue
+		}
+		agentID := g.agentID
+		var one int
+		if agentID != "" && g.db.QueryRowContext(ctx, `SELECT 1 FROM agents WHERE id = ?`, agentID).Scan(&one) != nil {
+			agentID = ""
+		}
+		recordCredentialEventBestEffort(ctx, g.db, logger, meta.ID, AuditEventDeliveryDecision, agentID, "", map[string]any{
+			"outcome":  "withheld",
+			"mode":     string(creddelivery.ModeRefused),
+			"reason":   orchestrator.ReasonLLMKeyMCPReference,
+			"part":     string(creddelivery.PartValue),
+			"consumer": string(c),
+			"purpose":  g.purpose,
+			"agent":    g.agentID,
+			"env_var":  envVar,
+			"enforced": true,
+		})
+	}
+}
+
+// auditDeliveredRefs decides, for the audit only, every reference that names
+// an already-delivered entry: an LLM key is recorded as withheld, anything
+// else is decided for the reference's consumers as a withhold (never a run
+// failure). The orchestrator applies the same rule before it writes the
+// value into the agent env.
+func (s mcpRefScope) auditDeliveredRefs(ctx context.Context, logger *slog.Logger, existing []mcpCredEntry) {
+	if s.gate == nil || len(s.consumers) == 0 {
+		return
+	}
+	audit := *s.gate
+	audit.withholdOnly = true
+	audit.refused = nil
+	view := s
+	view.gate = &audit
+	seen := map[string]bool{}
+	for _, e := range existing {
+		if e.ID == "" || e.Value == "" || seen[e.EnvVar] {
+			continue
+		}
+		if _, ok := s.consumers[e.EnvVar]; !ok {
+			continue
+		}
+		seen[e.EnvVar] = true
+		meta := credDeliveryMeta{ID: e.ID, Type: e.Type, Provider: e.Provider, Sensitivity: e.Sensitivity, HandleOnly: e.HandleOnly}
+		if e.AgentDeliveryException {
+			meta.AgentDelivery = credAgentDeliveryException
+		}
+		if mcpRefLLMKey(meta, e.EnvVar) {
+			view.refuseLLMKeyRef(ctx, logger, meta, e.EnvVar)
+			continue
+		}
+		view.allowDelivery(ctx, meta, creddelivery.PartValue, e.EnvVar)
+	}
+}
+
+// collectMCPEnvVarRefConsumers lists, per ${VAR} named anywhere in the MCP
+// configs (env, headers, url, httpUrl), the consumers its value reaches: the
+// env of a stdio server, otherwise the agent env the CLI expands it from.
+func collectMCPEnvVarRefConsumers(configs ...string) map[string]map[creddelivery.Consumer]bool {
+	out := map[string]map[creddelivery.Consumer]bool{}
+	for _, cfg := range configs {
+		if cfg == "" {
+			continue
+		}
+		var wrapper struct {
+			MCPServers map[string]struct {
+				Command   string            `json:"command"`
+				Type      string            `json:"type"`
+				Transport string            `json:"transport"`
+				Env       map[string]string `json:"env"`
+				Headers   map[string]string `json:"headers"`
+				URL       string            `json:"url"`
+				HTTPURL   string            `json:"httpUrl"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal([]byte(cfg), &wrapper); err != nil {
+			continue
+		}
+		for _, srv := range wrapper.MCPServers {
+			c := creddelivery.ConsumerAgentEnv
+			switch t := firstNonEmptyOf(srv.Type, srv.Transport); {
+			case t != "":
+				if strings.EqualFold(t, "stdio") {
+					c = creddelivery.ConsumerStdioMCP
+				}
+			case srv.Command != "" && srv.URL == "" && srv.HTTPURL == "":
+				c = creddelivery.ConsumerStdioMCP
+			}
+			vals := []string{srv.URL, srv.HTTPURL}
+			for _, v := range srv.Env {
+				vals = append(vals, v)
+			}
+			for _, v := range srv.Headers {
+				vals = append(vals, v)
+			}
+			for _, v := range vals {
+				for _, m := range mcpRefNameRE.FindAllStringSubmatch(v, -1) {
+					name := firstNonEmptyOf(m[1], m[2], m[3])
+					if out[name] == nil {
+						out[name] = map[creddelivery.Consumer]bool{}
+					}
+					out[name][c] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// mcpRefNameRE matches ${env:VAR}, ${VAR} and $VAR, as the orchestrator's
+// envRefScanRE does.
+var mcpRefNameRE = regexp.MustCompile(`\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 
 // collectMCPEnvVarRefs extracts ${VAR} references from the "env" blocks of
 // MCP config JSON strings.
@@ -388,4 +575,13 @@ func ensureFreshOAuthToken(
 
 	logger.Info("refreshed OAuth token before agent exec", "credential_id", credID, "new_expiry", newExpiry)
 	return newEnc
+}
+
+func firstNonEmptyOf(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

@@ -235,6 +235,10 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 				replyError(w, http.StatusBadRequest, errIntegrationRedactedWrite)
 				return
 			}
+			if mcpBlobWriteRefused(role, mcpStr) {
+				replyError(w, http.StatusForbidden, errMCPBlobCredentialRefs)
+				return
+			}
 			var mcpCheck struct {
 				MCPServers map[string]json.RawMessage `json:"mcpServers"`
 			}

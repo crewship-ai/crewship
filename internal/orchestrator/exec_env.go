@@ -8,12 +8,14 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/codexauth"
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/credpolicy"
 	"github.com/crewship-ai/crewship/internal/geminiauth"
@@ -363,7 +365,11 @@ func injectMCPCredentialEnvVars(req AgentRunRequest, env []string, keeperEnabled
 	// headers. Substring match on regex so "Bearer ${LINEAR_TOKEN}" gets
 	// picked up — the pre-fix prefix-suffix check missed every header in
 	// every adapter, causing all HTTP MCP servers to 401 in production.
-	mcpEnvRefs := collectRequestMCPEnvRefs(req)
+	refConsumers := collectRequestMCPEnvRefConsumers(req)
+	mcpEnvRefs := make(map[string]bool, len(refConsumers))
+	for name := range refConsumers {
+		mcpEnvRefs[name] = true
+	}
 
 	if len(mcpEnvRefs) == 0 {
 		return env
@@ -428,6 +434,20 @@ func injectMCPCredentialEnvVars(req AgentRunRequest, env []string, keeperEnabled
 					"env_var", cred.EnvVarName)
 			}
 			continue
+		}
+		// Credentials v2 (security review 2, finding 2): this path writes the
+		// real value into the agent env, so it is decided for the consumer
+		// that actually receives it, never taken from the API tier's answer
+		// for the row (which may be the sidecar's).
+		if withheld, consumer, reason, enforced := mcpEnvRefRefusal(req, cred, refConsumers[cred.EnvVarName]); withheld || reason != "" {
+			if logger != nil {
+				logger.Warn("credential referenced by MCP config refused by credential delivery",
+					"credential_id", cred.ID, "env_var", cred.EnvVarName, "consumer", string(consumer),
+					"reason", reason, "withheld", withheld, "enforced", enforced)
+			}
+			if withheld {
+				continue
+			}
 		}
 		env = append(env, cred.EnvVarName+"="+cred.PlainValue)
 		existing[cred.EnvVarName] = true
@@ -507,12 +527,135 @@ func collectRequestMCPEnvRefs(req AgentRunRequest) map[string]bool {
 }
 
 type credentialMCPReferenceConfig struct {
-	MCPServers map[string]struct {
-		Env     map[string]string `json:"env"`
-		Headers map[string]string `json:"headers"`
-		URL     string            `json:"url"`
-		HTTPURL string            `json:"httpUrl"`
-	} `json:"mcpServers"`
+	MCPServers map[string]credentialMCPReferenceServer `json:"mcpServers"`
+}
+
+type credentialMCPReferenceServer struct {
+	Command   string            `json:"command"`
+	Type      string            `json:"type"`
+	Transport string            `json:"transport"`
+	Env       map[string]string `json:"env"`
+	Headers   map[string]string `json:"headers"`
+	URL       string            `json:"url"`
+	HTTPURL   string            `json:"httpUrl"`
+}
+
+// stdio reports whether a raw MCP entry is a stdio server: declared so, or a
+// command with no URL.
+func (s credentialMCPReferenceServer) stdio() bool {
+	for _, t := range []string{s.Type, s.Transport} {
+		if t != "" {
+			return strings.EqualFold(t, "stdio")
+		}
+	}
+	return s.Command != "" && s.URL == "" && s.HTTPURL == ""
+}
+
+// ReasonLLMKeyMCPReference is why an LLM key is never resolved into an MCP config
+// or MCP env; the sidecar holds it (security review 2, finding 2).
+const ReasonLLMKeyMCPReference = "llm_key_mcp_reference"
+
+// collectRequestMCPEnvRefConsumers is collectRequestMCPEnvRefs with, for each
+// referenced name, the consumers its value would reach: the env of a stdio
+// MCP server (ConsumerStdioMCP), or, for an HTTP server's env, headers or URL,
+// the agent env the CLI expands the reference from (ConsumerAgentEnv). A
+// gateway-routed server's references are excluded upstream, so the gateway
+// never shows up here.
+func collectRequestMCPEnvRefConsumers(req AgentRunRequest) map[string]map[creddelivery.Consumer]bool {
+	var excluded map[string]bool
+	if req.mcpCredentialPolicyActive() {
+		excluded = mcpExcludedServers(req)
+	}
+	out := map[string]map[creddelivery.Consumer]bool{}
+	add := func(name string, c creddelivery.Consumer) {
+		if out[name] == nil {
+			out[name] = map[creddelivery.Consumer]bool{}
+		}
+		out[name][c] = true
+	}
+	for _, cfg := range []string{req.CrewMCPConfigJSON, req.AgentMCPConfigJSON} {
+		if cfg == "" {
+			continue
+		}
+		var wrapper credentialMCPReferenceConfig
+		if err := json.Unmarshal([]byte(cfg), &wrapper); err != nil {
+			continue
+		}
+		for srvName, srv := range wrapper.MCPServers {
+			if excluded[srvName] {
+				continue
+			}
+			c := creddelivery.ConsumerAgentEnv
+			if srv.stdio() {
+				c = creddelivery.ConsumerStdioMCP
+			}
+			vals := []string{srv.URL, srv.HTTPURL}
+			for _, v := range srv.Env {
+				vals = append(vals, v)
+			}
+			for _, v := range srv.Headers {
+				vals = append(vals, v)
+			}
+			for _, v := range vals {
+				for _, name := range extractEnvRefs(v) {
+					add(name, c)
+				}
+			}
+		}
+	}
+	for _, srv := range req.MCPServers {
+		if excluded[srv.Name] {
+			continue
+		}
+		c := creddelivery.ConsumerAgentEnv
+		if strings.EqualFold(srv.Transport, "stdio") || (srv.Transport == "" && srv.Endpoint == "") {
+			c = creddelivery.ConsumerStdioMCP
+		}
+		for _, v := range srv.Env {
+			for _, name := range extractEnvRefs(v) {
+				add(name, c)
+			}
+		}
+	}
+	return out
+}
+
+// mcpEnvRefRefusal decides cred for every consumer an MCP ${VAR} reference
+// hands it to. An LLM-shaped key is withheld always: the sidecar holds it and
+// no MCP server gets it, whatever the flags. Otherwise creddelivery.Decide
+// answers per consumer; an enforced refusal withholds the value, an
+// unenforced one (delivery_v2 off) is reported and delivered. reason is empty
+// when every consumer allows it.
+func mcpEnvRefRefusal(req AgentRunRequest, cred Credential, consumers map[creddelivery.Consumer]bool) (withheld bool, consumer creddelivery.Consumer, reason string, enforced bool) {
+	if LLMShapedKey(cred) {
+		return true, creddelivery.ConsumerAgentEnv, ReasonLLMKeyMCPReference, true
+	}
+	order := make([]creddelivery.Consumer, 0, len(consumers))
+	for c := range consumers {
+		order = append(order, c)
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
+	for _, c := range order {
+		d := creddelivery.Decide(creddelivery.Input{
+			CredentialID:      cred.ID,
+			Type:              cred.Type,
+			Provider:          cred.Provider,
+			Sensitivity:       cred.Sensitivity,
+			HandleOnly:        cred.HandleOnly,
+			Part:              creddelivery.PartValue,
+			Consumer:          c,
+			Purpose:           "agent_run",
+			ExceptionApproved: cred.AgentDeliveryException,
+		})
+		if d.Allow {
+			continue
+		}
+		if d.Enforced(req.credDeliveryV2) {
+			return true, c, d.Reason, true
+		}
+		consumer, reason = c, d.Reason
+	}
+	return false, consumer, reason, false
 }
 
 func collectMCPEnvRefs(configs ...string) map[string]bool {

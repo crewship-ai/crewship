@@ -135,7 +135,7 @@ func (d Decision) Enforced(deliveryV2 bool) bool {
 //     and the MCP gateway; everywhere else it is refused.
 //   - Sidecar proxy / MCP gateway are Protected; server-side use is Protected.
 //   - Human reveal: never SEALED.
-//   - Keeper: handle-only use, never a SEALED non-login credential.
+//   - Keeper: handle-only use, never a SEALED credential of any type.
 //   - Agent-side consumers: handle_only is refused; a subscription login
 //     (PROVIDER_LOGIN, AI_CLI_TOKEN) to agent env/file is the system
 //     exception regardless of sensitivity; other SEALED credentials are
@@ -165,7 +165,9 @@ func Decide(in Input) Decision {
 		}
 		return Decision{Allow: true, Mode: ModeException, Reason: ReasonHumanAllowed}
 	case ConsumerKeeper:
-		if sealed && !isSubscriptionLogin(in.Type) {
+		// Keeper runs the command in the agent's container: a SEALED value of
+		// any type, a subscription login included, never goes there.
+		if sealed {
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
 		}
 		return Decision{Allow: true, Mode: ModeException, Reason: ReasonKeeperHandleOnly}

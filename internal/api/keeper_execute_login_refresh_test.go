@@ -1,0 +1,70 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/creddelivery"
+)
+
+// Security review 2, finding 9: Keeper never hands a SEALED subscription login,
+// nor a login value carrying its refresh token, to a command in the agent's
+// container. Synthetic values only.
+
+func assertKeeperRefused(t *testing.T, code int, body string, ctr *mockContainerExec, reason string) {
+	t.Helper()
+	if code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403; body=%s", code, body)
+	}
+	if !strings.Contains(body, reason) {
+		t.Errorf("body = %s, want reason %s", body, reason)
+	}
+	if len(ctr.lastExecEnv) != 0 {
+		t.Fatalf("command executed with env %v", ctr.lastExecEnv)
+	}
+}
+
+func TestKeeperExecute_SealedSubscriptionLoginRefused(t *testing.T) {
+	for _, typ := range []string{CredTypeAICLIToken, CredTypeProviderLogin} {
+		h, ctr, body, credID := keeperGateRig(t, "SEALED", typ)
+		execOrFatal(t, h.db, `UPDATE credentials SET provider = 'ANTHROPIC' WHERE id = ?`, credID)
+		w := doKeeperExecute(h, body)
+		assertKeeperRefused(t, w.Code, w.Body.String(), ctr, creddelivery.ReasonSealedAgent)
+	}
+}
+
+// A legacy Codex / Gemini login (AI_CLI_TOKEN whose value is the whole login
+// file) is refused before anything is read or decrypted.
+func TestKeeperExecute_LegacyLoginFileRefusedBeforeDecrypt(t *testing.T) {
+	for _, provider := range []string{"OPENAI", "GOOGLE"} {
+		h, ctr, body, credID := keeperGateRig(t, "STANDARD", CredTypeAICLIToken)
+		execOrFatal(t, h.db, `UPDATE credentials SET provider = ? WHERE id = ?`, provider, credID)
+		h.secrets = &mockSecretGetter{secrets: map[string]string{}} // force the vault path
+		spy := spyDecrypts(t)
+		w := doKeeperExecute(h, body)
+		assertKeeperRefused(t, w.Code, w.Body.String(), ctr, creddelivery.ReasonRefreshMaterial)
+		assertNotOpened(t, spy, h.db, credID)
+		rows := deliveryAuditRows(t, h.db, credID)
+		if len(rows) != 1 || rows[0]["reason"] != creddelivery.ReasonRefreshMaterial {
+			t.Errorf("%s: audit = %v, want one refresh_material refusal", provider, rows)
+		}
+	}
+}
+
+// Defence in depth: whatever the provider column says, a login value that
+// still names a refresh token is not injected.
+func TestKeeperExecute_LoginValueWithRefreshTokenRefused(t *testing.T) {
+	h, ctr, body, credID := keeperGateRig(t, "STANDARD", CredTypeAICLIToken)
+	execOrFatal(t, h.db, `UPDATE credentials SET provider = 'ANTHROPIC' WHERE id = ?`, credID)
+	h.secrets = &mockSecretGetter{secrets: map[string]string{credID: `{"access_token":"at-synthetic","refresh_token":"rt-synthetic"}`}}
+	w := doKeeperExecute(h, body)
+	assertKeeperRefused(t, w.Code, w.Body.String(), ctr, creddelivery.ReasonRefreshMaterial)
+
+	// A plain setup-token value is still Keeper's to inject.
+	h2, ctr2, body2, credID2 := keeperGateRig(t, "STANDARD", CredTypeAICLIToken)
+	execOrFatal(t, h2.db, `UPDATE credentials SET provider = 'ANTHROPIC' WHERE id = ?`, credID2)
+	if w := doKeeperExecute(h2, body2); w.Code != http.StatusOK || len(ctr2.lastExecEnv) == 0 {
+		t.Fatalf("plain setup-token: status = %d, env = %v; body=%s", w.Code, ctr2.lastExecEnv, w.Body.String())
+	}
+}
