@@ -59,6 +59,8 @@ func TestDevcontainerNeedsProvision(t *testing.T) {
 		{"cfg only metadata (containerEnv)", `{"containerEnv":{"FOO":"bar"}}`, "", false},
 		{"cfg with features triggers provision", `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`, "", true},
 		{"cfg with postCreateCommand triggers provision", `{"image":"x","postCreateCommand":"echo hi"}`, "", true},
+		{"managed GitHub MCP installs an image", `{"image":"debian:bookworm","githubMCPServer":true}`, "", true},
+		{"disabled managed GitHub MCP needs no image", `{"image":"debian:bookworm","githubMCPServer":false}`, "", false},
 		{"unparseable cfg yields false (cannot provision)", `{not json`, "", false},
 	}
 	for _, tc := range tests {

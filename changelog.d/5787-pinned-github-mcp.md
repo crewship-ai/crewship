@@ -1,0 +1,1 @@
+- Crew images can opt in to a pinned GitHub MCP stdio server. Run diagnostics flag missing launchers and the default npm cache on a noexec mount.

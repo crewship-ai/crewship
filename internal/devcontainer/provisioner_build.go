@@ -415,6 +415,11 @@ func (p *Provisioner) recordProvisionSteps(
 	if err := p.runPostCreateCommands(ctx, noContainer, cfg, rec.exec); err != nil {
 		return fmt.Errorf("postCreate: %w", err)
 	}
+	if cfg.GitHubMCPServer {
+		if err := installGitHubMCPServer(ctx, noContainer, rec.exec); err != nil {
+			return err
+		}
+	}
 	// Move native CLIs into the image before checking the final runtime PATH.
 	if err := relocateHomeAgentCLIs(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
 		return err
