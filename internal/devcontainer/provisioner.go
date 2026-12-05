@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
@@ -245,6 +246,9 @@ func WithPlan(cb PlanCallback) ProvisionOption {
 
 // commands, and commit the result as a cached image.
 type Provisioner struct {
+	buildSlots       chan struct{}
+	scratchResources container.Resources
+
 	docker     CommitClient
 	installer  *Installer
 	downloader *FeatureDownloader
@@ -388,21 +392,15 @@ func NewProvisioner(docker CommitClient, installer *Installer, downloader *Featu
 	}
 }
 
-// cacheHitRequirements recomputes runtime requirements for a reused image.
-// Failure is not an empty contract: publishing partial requirements could drop
-// security settings or attach an unrelated previous artifact's evidence.
-func (p *Provisioner) cacheHitRequirements(ctx context.Context, cfg *Config, o *provisionOpts) (AggregatedRequirements, []FeatureRecord, error) {
-	resolved, _, err := p.resolveFeatures(ctx, cfg)
-	if err != nil {
-		return AggregatedRequirements{}, nil, fmt.Errorf("resolve cached image requirements: %w", err)
-	}
-
+// runtimeFeatureRequirements builds the runtime contract from the exact graph
+// used for the cache key and installer.
+func (p *Provisioner) runtimeFeatureRequirements(resolved []*ResolvedFeature, cfg *Config, o *provisionOpts) AggregatedRequirements {
 	req := p.aggregateFeatureRequirements(resolved, cfg.ContainerEnv)
 	req.ContainerEnv = ensureAgentToolPath(req.ContainerEnv)
 	req.AdapterBinaries = SortedBinaries(o.requiredBinaries)
 	req.AdapterReleasePolicy = AdapterReleasePolicy(o.requiredBinaries)
 	req.PostStartCommands = append(req.PostStartCommands, cfg.NormalizedPostStartCommands()...)
-	return req, featureRecords(resolved), nil
+	return req
 }
 
 // SetImageBuilder overrides the image builder (tests inject a fake; callers can
@@ -468,6 +466,19 @@ func commonUtilsFirst(refs []string) {
 	})
 }
 
+func cleanupProvisioningContainer(docker CommitClient, id string, timeout time.Duration) {
+	stopCtx, stop := context.WithTimeout(context.Background(), timeout)
+	noGrace := 0
+	_, _ = docker.ContainerStop(stopCtx, id, client.ContainerStopOptions{Timeout: &noGrace})
+	stop()
+
+	// Even a stop that used its entire allowance must leave time to remove
+	// the scratch container.
+	removeCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, _ = docker.ContainerRemove(removeCtx, id, client.ContainerRemoveOptions{Force: true})
+}
+
 // provisionerSchemaVersion invalidates all cached images when this changes.
 // Bump when:
 //   - Provisioning logic changes meaningfully (feature install order, env injection, etc.)
@@ -510,10 +521,30 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return p.provisionByBuild(ctx, baseImage, cfg, miseConfig, o, runStart)
 	}
 
-	hash := configHash(baseImage, cfg, miseConfig, dockerfileGenFingerprint(baseImage, cfg)+requiredBinariesHashSalt(o.requiredBinaries))
+	if o.acquireImage != nil {
+		if err := o.acquireImage(ctx, baseImage); err != nil {
+			return fail(ProvStepStart, err)
+		}
+	}
+
+	// The final image key includes verified hard dependency inputs. Resolve
+	// once, before looking up an image whose key could predate that graph.
+	spans := phasetime.New()
+	resolveStart := time.Now()
+	resolvedFeatures, optionsByRef, err := p.resolveFeatures(ctx, cfg)
+	if err != nil {
+		return fail(ProvStepResolveFeatures, err)
+	}
+	graphSalt, err := featureDependencyHashSalt(resolvedFeatures, optionsByRef)
+	if err != nil {
+		return fail(ProvStepResolveFeatures, err)
+	}
+	spans.Mark("resolve_features")
+	resolveElapsed := elapsedMs(resolveStart)
+	hash := configHash(baseImage, cfg, miseConfig, dockerfileGenFingerprint(baseImage, cfg)+requiredBinariesHashSalt(o.requiredBinaries)+graphSalt)
 	tag := p.cacheTag(hash)
 	if o.acquireImage != nil {
-		if err := o.acquireImage(ctx, baseImage, tag); err != nil {
+		if err := o.acquireImage(ctx, tag); err != nil {
 			return fail(ProvStepStart, err)
 		}
 	}
@@ -551,13 +582,10 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		// an empty set here used to be written back as NULL — a cache hit
 		// silently dropped the privileged flag, the mounts, the env and the
 		// verified adapter CLIs of the build before it.
-		req, feats, err := p.cacheHitRequirements(ctx, cfg, o)
-		if err != nil {
-			return fail(ProvStepResolveFeatures, err)
-		}
+		req := p.runtimeFeatureRequirements(resolvedFeatures, cfg, o)
 		req.Toolchain = p.inspectToolchain(ctx, inspected.ID, o.requiredBinaries)
 		emitEvt(ProvisionEvent{Step: ProvStepReady, Status: ProvStatusCompleted, Tag: tag, DurationMs: elapsedMs(runStart)})
-		return &ProvisionResult{CachedImage: inspected.ID, ConfigHash: hash, Requirements: req, Features: feats}, nil
+		return &ProvisionResult{CachedImage: inspected.ID, ConfigHash: hash, Requirements: req, Features: featureRecords(resolvedFeatures)}, nil
 	}
 
 	// Skip provisioning when the crew and its adapters need no image customizations.
@@ -571,6 +599,12 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	}
 
 	// From here on the build pulls and writes image data.
+	releaseBuild, err := p.acquireBuild(ctx, o.onProvision)
+	if err != nil {
+		return fail(ProvStepCapacityHold, err)
+	}
+	defer releaseBuild()
+
 	if err := p.checkBuildPreflight(ctx); err != nil {
 		return fail(ProvStepStoragePreflight, err)
 	}
@@ -578,29 +612,14 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	p.logger.Info("provisioning devcontainer image", "base", baseImage, "tag", tag)
 	// One INFO line per build with the time of each phase (provisioning
 	// timings); the scratch container's commit is the phase to watch.
-	spans := phasetime.New()
+	spans.Mark("cache_lookup")
 	defer func() { spans.Log(p.logger, "provisioning timings", "tag", tag, "rebuild", o.forceRebuild) }()
 
-	// Compute the step plan up front so the UI can render a stable
-	// checklist (done / active / pending). Granularity matches what we
-	// actually emit below: pull + one per feature + (mise as a single
-	// bucket) + commit. We can't run the full SortFeatures topological
-	// sort here (features aren't downloaded yet), so the plan is
-	// alphabetical — except common-utils, which SortFeatures always
-	// installs first and which we hoist to the front here too so the
-	// string-matched UI checklist lines up. Any remaining reordering from
-	// installsAfter is a trivial UX cost compared to downloading every
-	// feature before showing any progress.
-	featureRefs := make([]string, 0, len(cfg.Features))
-	for ref := range cfg.Features {
-		featureRefs = append(featureRefs, ref)
-	}
-	sort.Strings(featureRefs)
-	commonUtilsFirst(featureRefs)
-	plan := make([]string, 0, 2+len(cfg.Features))
+	// The UI checklist includes the hard dependencies in install order.
+	plan := make([]string, 0, 3+len(resolvedFeatures))
 	plan = append(plan, pullStepLabel(baseImage))
-	for _, ref := range featureRefs {
-		plan = append(plan, featureStepLabel(featureLeafID(ref)))
+	for _, feature := range resolvedFeatures {
+		plan = append(plan, featureStepLabel(feature.Metadata.ID))
 	}
 	if miseConfig != "" {
 		plan = append(plan, miseStepLabel)
@@ -625,20 +644,11 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		}
 	}
 
-	// 1b. Resolve features once — the BuildKit build and the in-container
-	// install both consume them, and aggregateFeatureRequirements needs them
-	// regardless of which path runs.
-	resolveStart := time.Now()
-	resolvedFeatures, optionsByRef, err := p.resolveFeatures(ctx, cfg)
-	if err != nil {
-		return fail(ProvStepResolveFeatures, err)
-	}
-	spans.Mark("resolve_features")
 	emitEvt(ProvisionEvent{
 		Step:       ProvStepResolveFeatures,
 		Status:     ProvStatusCompleted,
 		Detail:     featureRefsSummary(resolvedFeatures),
-		DurationMs: elapsedMs(resolveStart),
+		DurationMs: resolveElapsed,
 	})
 
 	// Choose the build engine. With BuildKit available we bake the features
@@ -653,6 +663,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		useBuildKit = builder.supportsCommitDaemon(ctx, p.docker)
 	}
 	if useBuildKit {
+		p.logger.Info("feature build is governed by the daemon worker resource policy", "tag", tag)
 		// buildFeatureImage emits image_build_start, per-feature feature_install,
 		// image_build_done, and on any failure provision.failed (with the build
 		// log tail) — so we just propagate its error here.
@@ -692,10 +703,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// alone is not, because Podman's force removal still stops with the
 	// container's own timeout first.
 	defer func() {
-		cleanupCtx := context.Background()
-		noGrace := 0
-		_, _ = p.docker.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{Timeout: &noGrace})
-		_, _ = p.docker.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
+		cleanupProvisioningContainer(p.docker, containerID, 10*time.Second)
 		spans.Mark("scratch_cleanup")
 	}()
 
@@ -707,6 +715,9 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return fail("container_start", fmt.Errorf("starting temp container: %w", err))
 	}
 	spans.Mark("scratch_start")
+	if memory := p.scratchResources.Memory >> 20; memory > 0 {
+		ctx = context.WithValue(ctx, scratchMemoryLimitContextKey{}, memory)
+	}
 
 	// 4. Install features in the container only when BuildKit didn't already
 	// bake them into effectiveBase. installResolvedFeatures emits per-feature
@@ -797,7 +808,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// prepending the well-known dirs, so this can never break provisioning.
 	requirements.LoginPath = p.captureLoginPath(ctx, containerID)
 
-	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser); err != nil {
+	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser, expectedClaudeFeatureVersion(cfg, miseConfig, o.requiredBinaries)); err != nil {
 		return fail("toolchain_inventory", err)
 	}
 

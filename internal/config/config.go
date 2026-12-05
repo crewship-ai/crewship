@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -119,21 +120,30 @@ type IPCConfig struct {
 	SocketPath string `yaml:"socket_path"`
 }
 
+// ProvisioningResources bounds concurrent image builds across workspaces and
+// the temporary install container used by Docker and Podman.
+type ProvisioningResources struct {
+	MaxConcurrent   int     `yaml:"max_concurrent"`
+	ScratchMemoryMB int     `yaml:"scratch_memory_mb"`
+	ScratchCPUs     float64 `yaml:"scratch_cpus"`
+}
+
 // ContainerConfig holds container runtime settings including provider type,
 // runtime image, resource limits, and sidecar configuration.
 type ContainerConfig struct {
 	InstanceID string `yaml:"-"` // loaded from DATA_DIR, never from workspace backups.
 
-	QuotaHelperNamespace string  `yaml:"quota_helper_namespace"` // immutable per-database helper identity
-	QuotaHelperSocket    string  `yaml:"quota_helper_socket"`    // trusted root helper; empty disables enforced persistent quotas
-	Provider             string  `yaml:"provider"`               // "docker" | "apple" | "auto"
-	RuntimeImage         string  `yaml:"runtime_image"`
-	DefaultRuntime       string  `yaml:"default_runtime"` // "runc" | "runsc" (gVisor) | "kata-runtime" | "sysbox-runc"
-	Network              string  `yaml:"network"`
-	ContainerPrefix      string  `yaml:"container_prefix"` // Container name prefix for multi-instance isolation
-	DefaultMemoryMB      int     `yaml:"default_memory_mb"`
-	DefaultCPUs          float64 `yaml:"default_cpus"`
-	SidecarEnabled       bool    `yaml:"sidecar_enabled"` // enable sidecar proxy for credential injection
+	QuotaHelperNamespace string                `yaml:"quota_helper_namespace"` // immutable per-database helper identity
+	QuotaHelperSocket    string                `yaml:"quota_helper_socket"`    // trusted root helper; empty disables enforced persistent quotas
+	Provider             string                `yaml:"provider"`               // "docker" | "apple" | "auto"
+	RuntimeImage         string                `yaml:"runtime_image"`
+	DefaultRuntime       string                `yaml:"default_runtime"` // "runc" | "runsc" (gVisor) | "kata-runtime" | "sysbox-runc"
+	Network              string                `yaml:"network"`
+	ContainerPrefix      string                `yaml:"container_prefix"` // Container name prefix for multi-instance isolation
+	DefaultMemoryMB      int                   `yaml:"default_memory_mb"`
+	DefaultCPUs          float64               `yaml:"default_cpus"`
+	Build                ProvisioningResources `yaml:"build"`
+	SidecarEnabled       bool                  `yaml:"sidecar_enabled"` // enable sidecar proxy for credential injection
 
 	// SidecarBinaryPath is the host path to the crewship-sidecar binary to
 	// bind-mount into crew containers. When set, it overrides whatever the
@@ -455,6 +465,18 @@ var (
 // Validate checks that all configuration values are within acceptable ranges
 // and required fields are set. Returns an error describing the first invalid value.
 func (c *Config) Validate() error {
+	build := c.Container.Build
+	if build.MaxConcurrent < 0 || build.MaxConcurrent > 128 {
+		return fmt.Errorf("container.build.max_concurrent must be between 0 and 128")
+	}
+	if build.ScratchMemoryMB != 0 && (build.ScratchMemoryMB < 6 || build.ScratchMemoryMB > 262144) {
+		return fmt.Errorf("container.build.scratch_memory_mb must be zero or between 6 and 262144")
+	}
+	if math.IsNaN(build.ScratchCPUs) || math.IsInf(build.ScratchCPUs, 0) ||
+		(build.ScratchCPUs != 0 && (build.ScratchCPUs < 0.01 || build.ScratchCPUs > 512)) {
+		return fmt.Errorf("container.build.scratch_cpus must be zero or between 0.01 and 512")
+	}
+
 	if _, _, err := c.CraftNative.ResolveEditorBundles(c.GridCraft, (c.GridCraft.Enabled && c.GridCraft.EditorEnabled) || c.Mooring.Enabled); err != nil {
 		return err
 	}
@@ -684,6 +706,15 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("CREWSHIP_CONTAINER_PROVIDER"); v != "" {
 		cfg.Container.Provider = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("CREWSHIP_BUILD_MAX_CONCURRENT")); err == nil {
+		cfg.Container.Build.MaxConcurrent = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("CREWSHIP_BUILD_SCRATCH_MEMORY_MB")); err == nil {
+		cfg.Container.Build.ScratchMemoryMB = v
+	}
+	if v, err := strconv.ParseFloat(os.Getenv("CREWSHIP_BUILD_SCRATCH_CPUS"), 64); err == nil {
+		cfg.Container.Build.ScratchCPUs = v
 	}
 	if v := os.Getenv("CREWSHIP_CONTAINER_NETWORK"); v != "" {
 		cfg.Container.Network = v

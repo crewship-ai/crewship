@@ -526,42 +526,47 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		// An operator can pause or stop a container during the cache TTL.
 		// Never advertise it ready, undo the pause, or reconcile it destructively.
 		inspected, err := p.client.ContainerInspect(ctx, cid, client.ContainerInspectOptions{})
-		if err != nil {
+		switch {
+		case cerrdefs.IsNotFound(err):
+			// The cached container disappeared. Reconcile under the same crew lock.
+			p.evictWarm(team.ID)
+		case err != nil:
 			p.evictWarm(team.ID)
 			return "", fmt.Errorf("inspect cached runtime: %w", err)
-		}
-		if err := p.verifyManagedRuntimeMounts(inspected.Container.Mounts, team.ID, team.Slug); err != nil {
-			p.evictWarm(team.ID)
-			return "", err
-		}
-		state := inspected.Container.State
-		if state == nil || state.Status == "" {
-			p.evictWarm(team.ID)
-			return "", fmt.Errorf("inspect cached runtime: missing state")
-		}
-		if state.Paused || state.Status == container.StatePaused {
-			p.evictWarm(team.ID)
-			return "", fmt.Errorf("crew runtime %s is paused; unpause it explicitly before retrying", cid)
-		}
-		if state.Status != container.StateRunning {
-			p.evictWarm(team.ID)
-		} else {
-			// Revalidate the fence too: a restart inside the warm TTL
-			// (daemon, restart policy, operator) drops the fence, and the warm
-			// path would otherwise hand the next step an unfenced container.
-			spans.Mark("inspect")
-			if err := p.ensureEgressFence(ctx, team, cid, ""); err != nil {
-				p.evictWarm(team.ID)
-				p.stopUnfenced(ctx, team, cid, err)
-				return "", err
-			}
-			spans.Mark("fence")
-			if err := p.qualifyAgentCLI(ctx, cid); err != nil {
+		default:
+			if err := p.verifyManagedRuntimeMounts(inspected.Container.Mounts, team.ID, team.Slug); err != nil {
 				p.evictWarm(team.ID)
 				return "", err
 			}
-			emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepReady, Status: devcontainer.ProvStatusCompleted, Detail: "warm cache hit"})
-			return cid, nil
+			state := inspected.Container.State
+			if state == nil || state.Status == "" {
+				p.evictWarm(team.ID)
+				return "", fmt.Errorf("inspect cached runtime: missing state")
+			}
+			if state.Paused || state.Status == container.StatePaused {
+				p.evictWarm(team.ID)
+				return "", fmt.Errorf("crew runtime %s is paused; unpause it explicitly before retrying", cid)
+			}
+			if state.Status != container.StateRunning {
+				p.evictWarm(team.ID)
+			} else {
+				// Revalidate the fence too: a restart inside the warm TTL
+				// (daemon, restart policy, operator) drops the fence, and the warm
+				// path would otherwise hand the next step an unfenced container.
+				spans.Mark("inspect")
+				if err := p.ensureEgressFence(ctx, team, cid, ""); err != nil {
+					p.evictWarm(team.ID)
+					p.stopUnfenced(ctx, team, cid, err)
+					return "", err
+				}
+				spans.Mark("fence")
+				if err := p.qualifyAgentCLI(ctx, cid); err != nil {
+					p.evictWarm(team.ID)
+					return "", err
+				}
+				emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepReady, Status: devcontainer.ProvStatusCompleted, Detail: "warm cache hit"})
+				return cid, nil
+			}
 		}
 	}
 

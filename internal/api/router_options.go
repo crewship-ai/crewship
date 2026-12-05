@@ -236,6 +236,14 @@ func WithCredentialsConfig(cfg *config.CredentialsConfig) RouterOption {
 	}
 }
 
+// WithProvisionBuildLimits configures the installation-wide build gate and
+// the independent scratch container limits.
+func WithProvisionBuildLimits(limits config.ProvisioningResources) RouterOption {
+	return func(r *Router) {
+		r.provisionBuildLimits = devcontainer.BuildLimits(limits)
+	}
+}
+
 // WithKeeperConversations attaches a conversation reader so Keeper can inspect
 // the agent's actual chat history before making access decisions.
 // WithPublicPagePasswords configures nonblocking password-work admission.

@@ -717,6 +717,9 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	// Stash the handler on the router so cmd_start can wire it into chatbridge
 	// for the auto-provision-on-first-message UX without a second instance.
 	provisioning := NewProvisioningHandler(r.db, r.logger, r.catalogFetcher, r.runtimeFetcher, r.dockerClient, r.imageBuilder, r.featureCacheDir, r.hub)
+	if provisioning.provisioner != nil {
+		provisioning.provisioner.SetBuildLimits(r.provisionBuildLimits)
+	}
 	provisioning.SetLegacyImageEviction(r.legacyImageEviction)
 	provisioning.SetInstallationID(r.installationID)
 	if r.containerCleanup != nil {
