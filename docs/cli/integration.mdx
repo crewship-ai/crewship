@@ -309,9 +309,9 @@ comma-separated tool list. Rebinding replaces the agent's Composio app set.
 crewship integration add --name gmail --display "Google Gmail" \
   --transport streamable-http --endpoint https://mcp.example.com/gmail
 
-# Add a local stdio integration. The CLI splits this into command + args.
+# Add a stdio integration for an executable installed in the crew image.
 crewship integration add --name local-tools --transport stdio \
-  --command "npx @modelcontextprotocol/server-github"
+  --command "/usr/local/bin/example-mcp stdio"
 
 # Bind, inspect, and resolve an agent integration.
 crewship integration bind --agent daniel --server gmail \
@@ -330,6 +330,11 @@ crewship integration composio connect gmail --user user-42
 crewship integration composio bind daniel --user user-42 \
   --app gmail:read --app github:full
 ```
+
+Replace `/usr/local/bin/example-mcp stdio` with the executable and arguments
+for your server. It runs in the agent environment when used. For the
+provisioned GitHub stdio server and its credential, see
+[GitHub MCP server in the crew image](/guides/devcontainers#github-mcp-server-in-the-crew-image).
 
 `integration test` and `integration crew test` return whatever JSON result the
 server provides. For workspace HTTP integrations the server probes the

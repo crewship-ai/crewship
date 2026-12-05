@@ -717,13 +717,17 @@ crewship crew connections
 ## `crewship crew mcp`
 
 Show or set MCP server configuration for a crew.
+For the GitHub example, set `githubMCPServer` to `true` in the devcontainer
+config and provision the crew. See
+[GitHub MCP server in the crew image](/guides/devcontainers#github-mcp-server-in-the-crew-image)
+for credential setup.
 
 ```bash
 # Show current config
 crewship crew mcp <crew-slug>
 
 # Set from inline JSON
-crewship crew mcp <crew-slug> --set '{"mcpServers":{"github":{"command":"npx","args":["-y","@modelcontextprotocol/server-github"]}}}'
+crewship crew mcp <crew-slug> --set '{"mcpServers":{"github":{"command":"/opt/crewship/mcp/github-mcp-server","args":["stdio"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"${GITHUB_PERSONAL_ACCESS_TOKEN}"}}}}'
 
 # Set from file
 crewship crew mcp <crew-slug> --set-file .mcp.json

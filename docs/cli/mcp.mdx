@@ -100,9 +100,9 @@ Both `crew mcp` and `agent mcp` validate the JSON before sending. It must contai
 {
   "mcpServers": {
     "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
-      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+      "command": "/opt/crewship/mcp/github-mcp-server",
+      "args": ["stdio"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}" }
     },
     "jira": {
       "type": "http",
@@ -112,6 +112,15 @@ Both `crew mcp` and `agent mcp` validate the JSON before sending. It must contai
   }
 }
 ```
+
+For the GitHub example, set `githubMCPServer` to `true` in the devcontainer
+config and provision the crew. Configure the GitHub credential using the
+environment reference shown above. See
+[GitHub MCP server in the crew image](/guides/devcontainers#github-mcp-server-in-the-crew-image).
+
+Managed crews use a per-run home. The default npm cache for `npx` can be on a
+`noexec` mount, which prevents it from running installed commands from that
+cache. For local stdio servers, use an executable installed in the crew image.
 
 The CLI re-marshals into compact form before writing — the stored value is normalised JSON, not whatever whitespace you pasted.
 
@@ -133,6 +142,9 @@ crewship mcp registry list --featured
 # linear         Linear             project-mgmt  streamable-http    crewship    yes       —
 # Total: 24
 ```
+
+The `PACKAGE` column describes the registry entry. See the crew-image example
+above for the GitHub stdio launcher used in a managed crew.
 
 ### Search the registry
 
@@ -159,7 +171,7 @@ crewship mcp registry sync
 crewship crew mcp acme-engineering
 
 # Set inline
-crewship crew mcp acme-engineering --set '{"mcpServers":{"github":{"command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_TOKEN":"${GITHUB_TOKEN}"}}}}'
+crewship crew mcp acme-engineering --set '{"mcpServers":{"github":{"command":"/opt/crewship/mcp/github-mcp-server","args":["stdio"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"${GITHUB_PERSONAL_ACCESS_TOKEN}"}}}}'
 
 # Set from file
 crewship crew mcp acme-engineering --set-file .mcp.json
@@ -168,7 +180,7 @@ crewship crew mcp acme-engineering --set-file .mcp.json
 crewship crew mcp acme-engineering --set ''
 ```
 
-The success line tells you how many servers landed: `Crew acme-engineering: MCP config set (3 servers).`
+The success line reports the number of servers in the updated config.
 
 ### Show / set an agent's config
 
