@@ -70,3 +70,26 @@ func TestBuildLimits_ScratchResourcesAndReleaseAfterFailure(t *testing.T) {
 	}
 	release()
 }
+
+func TestBuildLimits_BuildOnlyWaitsForSameServerSlots(t *testing.T) {
+	p := NewBuildOnlyProvisioner(&fakeBuilder{available: true}, nil, testLogger())
+	p.SetBuildLimits(BuildLimits{MaxConcurrent: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	release, err := p.acquireBuild(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	blocked, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
+	_, err = p.ProvisionByBuild(blocked, offlineBaseImage, &Config{}, "", WithProvisionSink(func(ev ProvisionEvent) {
+		if ev.Step == ProvStepCapacityHold && ev.Status == ProvStatusStarted {
+			stopWaiting()
+		}
+	}))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("build-only path did not wait for admission: %v", err)
+	}
+}

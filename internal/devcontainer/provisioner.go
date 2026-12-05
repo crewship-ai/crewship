@@ -703,8 +703,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// alone is not, because Podman's force removal still stops with the
 	// container's own timeout first.
 	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
+		cleanupCtx := context.Background()
 		noGrace := 0
 		_, _ = p.docker.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{Timeout: &noGrace})
 		_, _ = p.docker.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})

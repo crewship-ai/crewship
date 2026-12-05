@@ -7,10 +7,10 @@ import (
 	"github.com/moby/moby/api/types/container"
 )
 
-// BuildLimits applies to image provisioning for the whole server. Scratch
-// limits belong to the temporary build container, independently of crew sizing.
 type scratchMemoryLimitContextKey struct{}
 
+// BuildLimits applies to image provisioning for the whole server. Scratch
+// limits belong to the temporary build container, independently of crew sizing.
 type BuildLimits struct {
 	MaxConcurrent   int
 	ScratchMemoryMB int
