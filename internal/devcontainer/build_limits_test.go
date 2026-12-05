@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -91,5 +92,21 @@ func TestBuildLimits_BuildOnlyWaitsForSameServerSlots(t *testing.T) {
 	}))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("build-only path did not wait for admission: %v", err)
+	}
+}
+
+func TestBuildLimits_Exit137GivesDiagnosticOnlyForCappedScratch(t *testing.T) {
+	installer := NewInstaller(&mockDockerClient{exitCode: 137}, testLogger())
+	ctx := context.Background()
+	_, status, err := installer.execInContainer(ctx, "temp", []string{"fixture"}, nil)
+	if status != 137 || err != nil {
+		t.Fatalf("ordinary exec outcome changed: status=%d error=%v", status, err)
+	}
+
+	ctx = context.WithValue(ctx, scratchMemoryLimitContextKey{}, int64(2048))
+	_, status, err = installer.execInContainer(ctx, "temp", []string{"fixture"}, nil)
+	if status != 137 || err == nil || !strings.Contains(err.Error(), "check the engine's OOM events") ||
+		!strings.Contains(err.Error(), "2048 MiB") {
+		t.Fatalf("capped exec lacks an actionable exit 137 diagnostic: status=%d error=%v", status, err)
 	}
 }
