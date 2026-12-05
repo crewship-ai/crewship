@@ -169,8 +169,10 @@ describe("ChatPanel design", () => {
     chat.turns = [{ id: "u1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
     chat.runState = { status: "interrupted", partialSaved: true }
     setup("v5")
-    expect(await screen.findByText("This reply was interrupted before Native finished.")).toBeInTheDocument()
-    expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByText("This reply was interrupted before Native finished.")).toBeVisible()
+      expect(screen.getByText("Everything above is saved.")).toBeVisible()
+    })
   })
 
   it("design=v5 says a stopped run once, on its turn: no 'incomplete record' line for the chat (PRD kap. 7)", async () => {
@@ -351,7 +353,7 @@ describe("ChatPanel design", () => {
     chat.turns = [{ id: "u1", originalMessageId: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
     chat.runState = { status: "running" }
     const view = setup("v5")
-    expect(await screen.findByText("Working on it…")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId("v5-working")).toBeVisible())
     expect(screen.getByTestId("composer-streaming")).toHaveTextContent("true")
     // The working row counts from the person's message, and the header says Working.
     expect(screen.getByTestId("v5-working")).toHaveTextContent(/Working on it….*\d/)
