@@ -330,7 +330,7 @@ func (h *CredentialHandler) Rotate(w http.ResponseWriter, r *http.Request) {
 // ("", message) with an end-user 400 message.
 func mergeEndpointRotateValue(req *credentialRotateRequest, oldEncrypted string) (string, string) {
 	if !req.hasEndpointFields() {
-		if msg := validateEndpointURL(req.Value); msg != "" {
+		if msg := validateEndpointURLForWrite(req.Value); msg != "" {
 			return "", msg
 		}
 		return req.Value, ""
@@ -362,7 +362,7 @@ func mergeEndpointRotateValue(req *credentialRotateRequest, oldEncrypted string)
 	if err != nil {
 		return "", "could not build the merged endpoint value"
 	}
-	if msg := validateEndpointURL(merged); msg != "" {
+	if msg := validateEndpointURLForWrite(merged); msg != "" {
 		return "", msg
 	}
 	return merged, ""

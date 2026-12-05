@@ -510,6 +510,20 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			outReq.URL.Scheme = "https"
 		}
 		outReq.URL.Host = host
+		if cred != nil {
+			// A credential was injected, so this hop must be TLS. An agent
+			// using HTTP_PROXY sends the absolute form http://api.<vendor>/…,
+			// which used to arrive here with Scheme "http" and go upstream
+			// in cleartext with the real key in it. The matched hosts are
+			// the fixed vendor APIs, which all serve HTTPS, so the request
+			// is upgraded rather than refused; an explicit :80 would point
+			// TLS at the plaintext port and is dropped.
+			outReq.URL.Scheme = "https"
+			if h, port, err := net.SplitHostPort(host); err == nil && port == "80" {
+				outReq.URL.Host = h
+				outReq.Host = h
+			}
+		}
 
 		// SECURITY: Strip hop-by-hop headers per RFC 2616 Section 13.5.1.
 		// Proxy-Authorization is especially dangerous (data exfiltration vector).
@@ -859,6 +873,25 @@ func (p *Proxy) reverseProxyToProvider(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 
+	// Never inject a secret into a plaintext upstream. Only a credential-
+	// supplied upstream (OPENAI_COMPAT) can be http — the fixed-host specs
+	// resolve to https and Bedrock's endpoint is validated as https — so this
+	// refuses exactly the case where an operator stored an http:// base URL
+	// together with an API key or auth headers. A credential with no secret
+	// material (a bare endpoint) is still forwarded over http: there is
+	// nothing in it to leak. Loopback and private-network hosts get no
+	// exemption: from the sidecar, 127.0.0.1 is the agent's own network
+	// namespace and an RFC1918 hop is shared with other containers.
+	if cred != nil && up.Scheme != "https" && credentialCarriesSecret(cred, credHeaders) {
+		p.logger.Warn("refused to send a credential to a plaintext upstream",
+			"provider", s.ID, "credential_id", cred.ID, "host", up.Host)
+		if p.onEgress != nil {
+			p.onEgress(up.Host, r.Method, s.ID, http.StatusBadGateway, true)
+		}
+		http.Error(w, "refusing to send the "+s.ID+" credential over plaintext http: configure an https base URL", http.StatusBadGateway)
+		return
+	}
+
 	var replay *graceReplay
 	if cred != nil {
 		var ok bool
@@ -936,6 +969,13 @@ func (p *Proxy) reverseProxyToProvider(w http.ResponseWriter, r *http.Request, s
 		credentialID = cred.ID
 	}
 	p.copyAndObserveLLM(w, resp, s.ResponseCodec(r.URL.Path), s.LedgerProvider, actorID, credentialID, strings.Split(strings.TrimPrefix(r.URL.Path, s.PathPrefix+"/model/"), "/")[0])
+}
+
+// credentialCarriesSecret reports whether forwarding with cred would put
+// secret material on the wire: the token, a rotation grace token (replayed on
+// a 401), or credential-supplied headers.
+func credentialCarriesSecret(cred *Credential, headers map[string]string) bool {
+	return cred.Token != "" || cred.GraceToken != "" || len(headers) > 0
 }
 
 // graceReplay is what a request looked like BEFORE the current credential was

@@ -785,7 +785,7 @@ func validateCredentialUpdate(body map[string]interface{}, currentType string, c
 			return err.Error()
 		}
 	} else if valueSent && (mergedType == CredTypeEndpointURL || providerNeedsEndpointValue(mergedProvider)) {
-		if msg := validateEndpointURL(valueStr); msg != "" {
+		if msg := validateEndpointURLForWrite(valueStr); msg != "" {
 			return msg
 		}
 	}

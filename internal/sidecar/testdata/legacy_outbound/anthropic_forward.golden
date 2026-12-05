@@ -1,5 +1,5 @@
 method POST
-scheme http
+scheme https
 url.host api.anthropic.com
 req.host api.anthropic.com
 path /v1/messages

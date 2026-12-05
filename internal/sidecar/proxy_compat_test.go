@@ -226,7 +226,7 @@ func TestCompatProxy_FreeModeSkipsAllowlist(t *testing.T) {
 // — the cloud metadata service — is refused at dial time.
 func TestCompatProxy_LinkLocalRefusedEvenWithAllowPrivate(t *testing.T) {
 	cs := NewCredStore()
-	cs.Load([]Credential{*compatCred("http://llm.internal.example/v1", nil)})
+	cs.Load([]Credential{*compatCred("https://llm.internal.example/v1", nil)})
 
 	proxy := NewProxy(ProxyConfig{
 		CredStore:    cs,

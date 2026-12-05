@@ -2,6 +2,8 @@ package sidecar
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -212,14 +214,16 @@ func TestInjectCredentialGoogle(t *testing.T) {
 func TestProxyForwardsToUpstream(t *testing.T) {
 	// Create a fake upstream that verifies the credential was injected
 	var receivedKey string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// TLS: a request carrying an injected key is always sent upstream over
+	// HTTPS, even when the agent's HTTP_PROXY request was http://.
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedKey = r.Header.Get("x-api-key")
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"id":"msg_test","type":"message"}`))
 	}))
 	defer upstream.Close()
 
-	upstreamHost := strings.TrimPrefix(upstream.URL, "http://")
+	upstreamHost := strings.TrimPrefix(upstream.URL, "https://")
 
 	creds := []Credential{
 		{ID: "c1", Provider: ProviderAnthropic, Token: "sk-ant-injected"},
@@ -243,6 +247,7 @@ func TestProxyForwardsToUpstream(t *testing.T) {
 			}
 			return net.Dial(network, addr)
 		},
+		TLSClientConfig: testUpstreamTLS(upstream),
 	}
 
 	req := httptest.NewRequest("POST", "http://api.anthropic.com/v1/messages", strings.NewReader(`{"model":"claude-3"}`))
@@ -263,14 +268,14 @@ func TestProxyForwardsToUpstream(t *testing.T) {
 func TestProxyE2EWithCredentialInjection(t *testing.T) {
 	// Fake Anthropic API that captures the injected key
 	var receivedKey string
-	fakeAnthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fakeAnthropic := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedKey = r.Header.Get("x-api-key")
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"type":"message","content":[{"type":"text","text":"Hello"}]}`))
 	}))
 	defer fakeAnthropic.Close()
 
-	fakeHost := strings.TrimPrefix(fakeAnthropic.URL, "http://")
+	fakeHost := strings.TrimPrefix(fakeAnthropic.URL, "https://")
 
 	creds := []Credential{
 		{ID: "c1", Provider: ProviderAnthropic, Token: "sk-ant-secret-injected"},
@@ -293,6 +298,7 @@ func TestProxyE2EWithCredentialInjection(t *testing.T) {
 			}
 			return net.Dial(network, addr)
 		},
+		TLSClientConfig: testUpstreamTLS(fakeAnthropic),
 	}
 
 	// Start proxy server
@@ -493,4 +499,12 @@ func TestIsLocalhost(t *testing.T) {
 			t.Errorf("isLocalhost(%q) = %v, want %v", tt.host, !tt.expected, tt.expected)
 		}
 	}
+}
+
+// testUpstreamTLS trusts srv's certificate for a request addressed to a vendor
+// host the test redirects to srv. httptest certificates name example.com.
+func testUpstreamTLS(srv *httptest.Server) *tls.Config {
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return &tls.Config{RootCAs: pool, ServerName: "example.com", MinVersion: tls.VersionTLS12}
 }
