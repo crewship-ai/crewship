@@ -60,7 +60,7 @@ func TestProvisionExecClosesAttachOnCancellation(t *testing.T) {
 func TestProvisionExecRejectsIncompleteStream(t *testing.T) {
 	for _, test := range []struct{ name, output, failure string }{
 		{"truncated frame", string(framed("fixture"))[:11], "unexpected EOF"},
-		{"output limit", strings.Repeat("x", 8<<20+1), "output exceeded"},
+		{"output limit", strings.Repeat("x", maxProvisionExecOutput+1), "output exceeded"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			conn, peer := net.Pipe()
@@ -74,7 +74,7 @@ func TestProvisionExecRejectsIncompleteStream(t *testing.T) {
 				t.Error("incomplete attach must not inspect exit")
 				return client.ExecInspectResult{}
 			}}
-			out, code, err := NewInstaller(daemon, testLogger()).execInContainer(t.Context(), "scratch", []string{"fixture"}, nil)
+			out, code, err := NewInstaller(daemon, testLogger()).execCaptureInContainerAsUser(t.Context(), "scratch", []string{"fixture"}, "0:0", nil)
 			if out != "" || code != -1 || err == nil || !strings.Contains(err.Error(), test.failure) {
 				t.Fatalf("incomplete attach returned output length %d, exit %d, error %v", len(out), code, err)
 			}
@@ -135,5 +135,27 @@ func TestProvisionExecRejectsRunningExitAfterWaitDeadline(t *testing.T) {
 	_, code, err := NewInstaller(daemon, testLogger()).execInContainer(ctx, "scratch", []string{"fixture"}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || code != -1 || calls == 0 {
 		t.Fatalf("unfinished exec returned code %d, %d inspections, error %v", code, calls, err)
+	}
+}
+
+func TestProvisionExecDrainsNoisyInstallationLogs(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	written := make(chan error, 1)
+	go func() {
+		defer peer.Close()
+		_, err := peer.Write(framed(strings.Repeat("x", maxProvisionExecOutput+20)))
+		written <- err
+	}()
+	daemon := &testProvisionExecDaemon{conn: conn, inspect: func() client.ExecInspectResult {
+		return client.ExecInspectResult{ExitCode: 0}
+	}}
+	out, code, err := NewInstaller(daemon, testLogger()).execInContainer(t.Context(), "scratch", []string{"fixture"}, nil)
+	if err != nil || code != 0 || !strings.HasSuffix(out, "[remaining provisioning output omitted]") {
+		t.Fatalf("noisy install returned length %d, exit %d, error %v", len(out), code, err)
+	}
+	if err := <-written; err != nil {
+		t.Fatalf("logging limit interrupted the stream: %v", err)
 	}
 }

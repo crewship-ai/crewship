@@ -2,6 +2,7 @@ package devcontainer
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -135,19 +136,24 @@ func (inst *Installer) execInContainer(ctx context.Context, containerID string, 
 // the given working directory. Used for feature install.sh so relative paths
 // inside the script resolve against the feature's own directory layout.
 func (inst *Installer) execInContainerInDir(ctx context.Context, containerID, workDir string, cmd, env []string) (string, int, error) {
-	return inst.execInContainerFull(ctx, containerID, cmd, "0:0", workDir, env)
+	return inst.execInContainerFull(ctx, containerID, cmd, "0:0", workDir, env, false)
 }
 
 // execInContainerAsUser runs a command inside the container as the given user.
 // This matches the ExecFunc signature needed by the mise integration.
 func (inst *Installer) execInContainerAsUser(ctx context.Context, containerID string, cmd []string, user string, env []string) (string, int, error) {
-	return inst.execInContainerFull(ctx, containerID, cmd, user, "", env)
+	return inst.execInContainerFull(ctx, containerID, cmd, user, "", env, false)
+}
+
+// execCaptureInContainerAsUser requires complete machine-readable output.
+func (inst *Installer) execCaptureInContainerAsUser(ctx context.Context, containerID string, cmd []string, user string, env []string) (string, int, error) {
+	return inst.execInContainerFull(ctx, containerID, cmd, user, "", env, true)
 }
 
 // execInContainerFull is the single underlying exec path. workDir is optional —
 // when empty, no WorkingDir override is applied and the container's default
 // WORKDIR is used.
-func (inst *Installer) execInContainerFull(ctx context.Context, containerID string, cmd []string, user, workDir string, env []string) (string, int, error) {
+func (inst *Installer) execInContainerFull(ctx context.Context, containerID string, cmd []string, user, workDir string, env []string, exactOutput bool) (string, int, error) {
 	execCfg := client.ExecCreateOptions{
 		Cmd:          cmd,
 		Env:          env,
@@ -170,22 +176,14 @@ func (inst *Installer) execInContainerFull(ctx context.Context, containerID stri
 	stopRead := context.AfterFunc(ctx, resp.Close)
 	defer stopRead()
 
-	const maxExecOutput = 8 << 20
-	raw, err := io.ReadAll(io.LimitReader(resp.Reader, maxExecOutput+1))
+	mediaType, _ := resp.MediaType()
+	output := &provisionExecOutput{exact: exactOutput}
+	readErr := copyProvisionExecStream(output, resp.Reader, mediaType == "application/vnd.docker.multiplexed-stream")
 	if ctx.Err() != nil {
 		return "", -1, fmt.Errorf("read exec output: %w", ctx.Err())
 	}
-	if err != nil {
-		return "", -1, fmt.Errorf("read exec output: %w", err)
-	}
-	if len(raw) > maxExecOutput {
-		return "", -1, fmt.Errorf("exec output exceeded %d bytes", maxExecOutput)
-	}
-
-	mediaType, _ := resp.MediaType()
-	output, err := demuxDockerStream(raw, mediaType == "application/vnd.docker.multiplexed-stream")
-	if err != nil {
-		return "", -1, fmt.Errorf("decode exec output: %w", err)
+	if readErr != nil {
+		return "", -1, fmt.Errorf("read exec output: %w", readErr)
 	}
 
 	// EOF confirms the stream ended, but the daemon can need another
@@ -198,48 +196,86 @@ func (inst *Installer) execInContainerFull(ctx context.Context, containerID stri
 	for {
 		inspect, err := inst.docker.ExecInspect(wait, exec.ID, client.ExecInspectOptions{})
 		if err != nil {
-			return string(output), -1, fmt.Errorf("exec inspect: %w", err)
+			return output.String(), -1, fmt.Errorf("exec inspect: %w", err)
 		}
 		if err := wait.Err(); err != nil {
-			return string(output), -1, fmt.Errorf("wait for exec exit: %w", err)
+			return output.String(), -1, fmt.Errorf("wait for exec exit: %w", err)
 		}
 		if !inspect.Running {
-			return string(output), inspect.ExitCode, nil
+			return output.String(), inspect.ExitCode, nil
 		}
 		select {
 		case <-poll.C:
 		case <-wait.Done():
-			return string(output), -1, fmt.Errorf("wait for exec exit: %w", wait.Err())
+			return output.String(), -1, fmt.Errorf("wait for exec exit: %w", wait.Err())
 		}
 	}
 }
 
+const maxProvisionExecOutput = 8 << 20
+
+// Keep a bounded prefix for human-readable hook/install logs while draining
+// remaining output. Parsers must receive the entire output or an error.
+type provisionExecOutput struct {
+	buffer           bytes.Buffer
+	exact, truncated bool
+}
+
+func (out *provisionExecOutput) Write(p []byte) (int, error) {
+	remaining := maxProvisionExecOutput - out.buffer.Len()
+	if len(p) <= remaining {
+		return out.buffer.Write(p)
+	}
+	if out.exact {
+		return 0, fmt.Errorf("exec output exceeded %d bytes", maxProvisionExecOutput)
+	}
+	out.truncated = true
+	_, _ = out.buffer.Write(p[:remaining])
+	return len(p), nil
+}
+
+func (out *provisionExecOutput) String() string {
+	if out.truncated {
+		return out.buffer.String() + "\n[remaining provisioning output omitted]"
+	}
+	return out.buffer.String()
+}
+
 // Docker multiplexes non-TTY output. Some compatibility engines say
 // raw-stream even when they send frames, so keep accepting either layout.
-// Check every frame before consuming it and join stdout and stderr in order.
-func demuxDockerStream(b []byte, multiplexed bool) ([]byte, error) {
-	if !multiplexed && !looksMultiplexed(b) {
-		return b, nil
+// Stream each frame without allocating according to its declared size.
+func copyProvisionExecStream(out io.Writer, stream *bufio.Reader, multiplexed bool) error {
+	prefix, err := stream.Peek(4)
+	if err != nil && err != io.EOF {
+		return err
 	}
-	out := b[:0]
-	for len(b) > 0 {
-		if len(b) < 8 {
-			return nil, io.ErrUnexpectedEOF
-		}
-		if !looksMultiplexed(b) {
-			return nil, fmt.Errorf("invalid Docker exec frame")
-		}
-		n := uint64(binary.BigEndian.Uint32(b[4:8]))
-		if n > uint64(len(b)-8) {
-			return nil, io.ErrUnexpectedEOF
-		}
-		if b[0] == 3 {
-			return nil, fmt.Errorf("daemon reported an exec stream error")
-		}
-		out = append(out, b[8:8+int(n)]...)
-		b = b[8+int(n):]
+	if !multiplexed && !looksMultiplexed(prefix) {
+		_, err := io.Copy(out, stream)
+		return err
 	}
-	return out, nil
+	var header [8]byte
+	for {
+		_, err := io.ReadFull(stream, header[:])
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !looksMultiplexed(header[:]) {
+			return fmt.Errorf("invalid Docker exec frame")
+		}
+		if header[0] == 3 {
+			return fmt.Errorf("daemon reported an exec stream error")
+		}
+		size := int64(binary.BigEndian.Uint32(header[4:]))
+		if _, err := io.CopyN(out, stream, size); err != nil {
+			if err == io.EOF {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+	}
 }
 
 func looksMultiplexed(b []byte) bool {
