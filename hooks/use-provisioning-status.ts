@@ -216,6 +216,7 @@ const REASON_LABELS: Record<string, string> = {
   host_memory: "not enough free host memory",
   host_pressure: "host memory already under pressure",
   concurrency: "too many container starts in flight",
+  build_concurrency: "another environment build is using an available build slot",
   pacing: "container starts being staggered",
 }
 

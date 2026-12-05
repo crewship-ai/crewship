@@ -196,7 +196,11 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	// Same hash the commit path computes, so an image built here is found by
 	// the same cache lookup and a machine that later gains Docker does not
 	// rebuild what it already has.
-	hash := configHash(baseImage, cfg, miseConfig, dockerfileGenFingerprint(baseImage, cfg)+requiredBinariesHashSalt(o.requiredBinaries))
+	graphSalt, err := featureDependencyHashSalt(resolvedFeatures, optionsByRef)
+	if err != nil {
+		return fail(ProvStepResolveFeatures, err)
+	}
+	hash := configHash(baseImage, cfg, miseConfig, dockerfileGenFingerprint(baseImage, cfg)+requiredBinariesHashSalt(o.requiredBinaries)+graphSalt)
 	tag := p.cacheTag(hash)
 	if o.acquireImage != nil {
 		if err := o.acquireImage(ctx, tag); err != nil {
@@ -211,14 +215,7 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	}
 	defer unlockTag()
 
-	requirements := p.aggregateFeatureRequirements(resolvedFeatures, cfg.ContainerEnv)
-	requirements.ContainerEnv = ensureAgentToolPath(requirements.ContainerEnv)
-	requirements.AdapterBinaries = SortedBinaries(o.requiredBinaries)
-	requirements.AdapterReleasePolicy = AdapterReleasePolicy(o.requiredBinaries)
-	requirements.PostStartCommands = append(
-		requirements.PostStartCommands,
-		cfg.NormalizedPostStartCommands()...,
-	)
+	requirements := p.runtimeFeatureRequirements(resolvedFeatures, cfg, o)
 
 	// Cache hit. The commit path checks this before doing any work; the build
 	// dispatch used to jump over that check entirely, so an unchanged crew on
@@ -243,10 +240,17 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		spans.Log(p.logger, "provisioning timings", "tag", tag, "rebuild", o.forceRebuild, "mode", "build")
 	}()
 	// From here on the build pulls and writes image data.
+	releaseBuild, err := p.acquireBuild(ctx, o.onProvision)
+	if err != nil {
+		return fail(ProvStepCapacityHold, err)
+	}
+	defer releaseBuild()
+
 	if err := p.checkBuildPreflight(ctx); err != nil {
 		return fail(ProvStepStoragePreflight, err)
 	}
 	spans.Mark("storage_preflight")
+	p.logger.Info("image build is governed by the builder worker resource policy", "tag", tag)
 
 	// The plan and the per-step progress are what drive the Builder popover's
 	// checklist and the CLI's live output. The commit path emits both; this one
@@ -430,7 +434,7 @@ func (p *Provisioner) recordProvisionSteps(
 	if err := p.writeAggregatedContainerEnv(ctx, noContainer, containerEnv, rec.exec); err != nil {
 		return fmt.Errorf("containerEnv: %w", err)
 	}
-	if err := writeToolchainInventory(ctx, noContainer, requiredBinaries, containerEnv, rec.exec); err != nil {
+	if err := writeToolchainInventory(ctx, noContainer, requiredBinaries, containerEnv, rec.exec, expectedClaudeFeatureVersion(cfg, miseConfig, requiredBinaries)); err != nil {
 		return err
 	}
 	if err := p.cleanupCaches(ctx, noContainer, rec.exec, containerEnv); err != nil {

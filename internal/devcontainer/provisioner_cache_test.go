@@ -222,38 +222,42 @@ func TestProvision_ContainerNotFoundInvalidatesImageList(t *testing.T) {
 
 // Podman's image list can contain only the registry-qualified spelling while
 // its local image inspect resolves the short name used by ContainerCreate.
-type qualifiedTagClient struct{ mockCommitClient }
+type qualifiedTagClient struct {
+	mockCommitClient
+	prefix string
+}
 
 func (m *qualifiedTagClient) ImageInspect(ctx context.Context, ref string, opts ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-	return m.mockCommitClient.ImageInspect(ctx, "docker.io/library/"+ref, opts...)
+	return m.mockCommitClient.ImageInspect(ctx, m.prefix+ref, opts...)
 }
 
 func TestImageExistsResolvesLocalShortNameAgainstDaemon(t *testing.T) {
 	const ref = "crewship-cache:engineering"
-	m := &qualifiedTagClient{mockCommitClient{existingImages: []string{"docker.io/library/" + ref}}}
-	p := NewProvisioner(m, nil, nil, testLogger())
-	if hit, err := p.imageExists(context.Background(), ref); err != nil || !hit {
-		t.Fatalf("qualified listing with working short name: hit=%v err=%v", hit, err)
-	}
-	m.existingImages = nil
-	if hit, err := p.imageExists(context.Background(), ref); err != nil || hit {
-		t.Fatalf("removed image: hit=%v err=%v", hit, err)
-	}
-	m.inspectErr = errors.New("connection failed")
-	if hit, err := p.imageExists(context.Background(), ref); hit || !errors.Is(err, m.inspectErr) {
-		t.Fatalf("unavailable daemon: hit=%v err=%v", hit, err)
+	for _, prefix := range []string{"localhost/", "docker.io/library/"} {
+		t.Run(prefix, func(t *testing.T) {
+			m := &qualifiedTagClient{mockCommitClient: mockCommitClient{existingImages: []string{prefix + ref}}, prefix: prefix}
+			p := NewProvisioner(m, nil, nil, testLogger())
+			if hit, err := p.imageExists(t.Context(), ref); err != nil || !hit {
+				t.Fatalf("qualified listing with working short name: hit=%v err=%v", hit, err)
+			}
+			m.existingImages = nil
+			if hit, err := p.imageExists(t.Context(), ref); err != nil || hit {
+				t.Fatalf("removed image: hit=%v err=%v", hit, err)
+			}
+			m.inspectErr = errors.New("connection failed")
+			if hit, err := p.imageExists(t.Context(), ref); hit || !errors.Is(err, m.inspectErr) {
+				t.Fatalf("unavailable daemon: hit=%v err=%v", hit, err)
+			}
+		})
 	}
 }
 
-func TestImageExistsForeignSuffixNeedsLocalResolution(t *testing.T) {
+func TestImageExistsIgnoresUnrelatedQualifiedNames(t *testing.T) {
 	const ref = "crewship-cache:engineering"
-	m := &mockCommitClient{existingImages: []string{"registry.example/team/" + ref}}
+	m := &mockCommitClient{existingImages: []string{"registry.example/team/" + ref, "localhost/team/" + ref, "registry.example/docker.io/library/" + ref}}
+	m.inspectErr = errors.New("unexpected inspect")
 	p := NewProvisioner(m, nil, nil, testLogger())
-	if hit, err := p.imageExists(t.Context(), ref); err != nil || hit || m.inspectCalls != 1 {
-		t.Fatalf("local image absent: hit=%v err=%v inspect calls=%d", hit, err, m.inspectCalls)
-	}
-	m.inspectErr = errors.New("connection failed")
-	if hit, err := p.imageExists(t.Context(), ref); hit || !errors.Is(err, m.inspectErr) || m.inspectCalls != 2 {
-		t.Fatalf("local resolution failed: hit=%v err=%v inspect calls=%d", hit, err, m.inspectCalls)
+	if hit, err := p.imageExists(t.Context(), ref); err != nil || hit || m.inspectCalls != 0 {
+		t.Fatalf("unrelated names: hit=%v err=%v inspect calls=%d", hit, err, m.inspectCalls)
 	}
 }

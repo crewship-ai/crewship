@@ -12,6 +12,10 @@ import (
 	"github.com/moby/moby/client"
 )
 
+// ErrPodmanBindViewUnavailable means the authenticated local rootless Podman
+// service could not see a required bind in its mount namespace.
+var ErrPodmanBindViewUnavailable = errors.New("Podman could not see a required SELinux bind source")
+
 type containerCreator interface {
 	ContainerCreate(context.Context, client.ContainerCreateOptions) (client.ContainerCreateResult, error)
 }
