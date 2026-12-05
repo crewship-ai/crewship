@@ -185,6 +185,14 @@ type mcpBindingAuthzError struct {
 	message string
 }
 
+// mcpBindingCallerApproves reports whether the caller's binding change counts
+// as an OWNER/ADMIN approval. An approval must name someone: an admin context
+// without a user binds as a non-admin would.
+func mcpBindingCallerApproves(r *http.Request) bool {
+	user := UserFromContext(r.Context())
+	return canRole(RoleFromContext(r.Context()), "manage") && user != nil && user.ID != ""
+}
+
 // authorizeMCPBindingCredential decides whether the caller may put credID on
 // agentID's MCP binding. It returns the approver to store (nil when the caller
 // is not OWNER/ADMIN), or a refusal. Every decision on an existing credential
@@ -222,9 +230,7 @@ func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Log
 		recordCredentialEventBestEffort(ctx, db, logger, credID, AuditEventMCPBinding, agentID, "", meta)
 	}
 
-	// An approval must name someone: an admin context without a user binds
-	// as a non-admin would.
-	if canRole(role, "manage") && user != nil && user.ID != "" {
+	if mcpBindingCallerApproves(r) {
 		approver := user.ID
 		audit(mcpBindingAuditOutcomeAllowed, "admin_approved")
 		return &approver, nil, nil
