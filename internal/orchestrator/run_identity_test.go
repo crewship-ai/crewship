@@ -647,9 +647,13 @@ func TestEveryDispatchSiteSetsRunID(t *testing.T) {
 // LLMKeyInAgentEnv (llm_key_agent_env.go) builds a request only to ask the
 // env builder's own routing predicate whether a key would land in the agent
 // env; it dispatches nothing and no run exists for it.
+//
+// UsesLocalEndpointModel (exec_env.go) builds a request only to ask whether an
+// adapter/model pair runs on the local-model endpoint; it dispatches nothing.
 var dispatchSiteExemptions = map[string]bool{
-	"DeliverProviderLogin": true,
-	"LLMKeyInAgentEnv":     true,
+	"DeliverProviderLogin":   true,
+	"LLMKeyInAgentEnv":       true,
+	"UsesLocalEndpointModel": true,
 }
 
 // isAgentRunRequestType reports whether a composite-literal type is
