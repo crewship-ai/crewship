@@ -47,13 +47,14 @@ type ResolvedFeature struct {
 
 // FeatureMetadata mirrors the devcontainer-feature.json schema.
 type FeatureMetadata struct {
-	ID            string            `json:"id"`
-	Version       string            `json:"version"`
-	Name          string            `json:"name"`
-	Description   string            `json:"description,omitempty"`
-	Options       map[string]any    `json:"options,omitempty"`
-	InstallsAfter []string          `json:"installsAfter,omitempty"`
-	ContainerEnv  map[string]string `json:"containerEnv,omitempty"`
+	ID            string                    `json:"id"`
+	Version       string                    `json:"version"`
+	Name          string                    `json:"name"`
+	Description   string                    `json:"description,omitempty"`
+	Options       map[string]any            `json:"options,omitempty"`
+	InstallsAfter []string                  `json:"installsAfter,omitempty"`
+	DependsOn     map[string]map[string]any `json:"dependsOn,omitempty"`
+	ContainerEnv  map[string]string         `json:"containerEnv,omitempty"`
 
 	// Mounts declares bind/volume mounts the feature needs at runtime (e.g. DinD
 	// needs /var/run/docker.sock bound from the host).
@@ -123,13 +124,14 @@ type InstallsAfter struct {
 // []{id: string} (occasionally seen in the wild).
 func (m *FeatureMetadata) UnmarshalJSON(data []byte) error {
 	type raw struct {
-		ID            string            `json:"id"`
-		Version       string            `json:"version"`
-		Name          string            `json:"name"`
-		Description   string            `json:"description,omitempty"`
-		Options       map[string]any    `json:"options,omitempty"`
-		InstallsAfter json.RawMessage   `json:"installsAfter,omitempty"`
-		ContainerEnv  map[string]string `json:"containerEnv,omitempty"`
+		ID            string                    `json:"id"`
+		Version       string                    `json:"version"`
+		Name          string                    `json:"name"`
+		Description   string                    `json:"description,omitempty"`
+		Options       map[string]any            `json:"options,omitempty"`
+		InstallsAfter json.RawMessage           `json:"installsAfter,omitempty"`
+		DependsOn     map[string]map[string]any `json:"dependsOn,omitempty"`
+		ContainerEnv  map[string]string         `json:"containerEnv,omitempty"`
 
 		Mounts      []FeatureMount `json:"mounts,omitempty"`
 		Privileged  bool           `json:"privileged,omitempty"`
@@ -152,6 +154,7 @@ func (m *FeatureMetadata) UnmarshalJSON(data []byte) error {
 	m.Name = r.Name
 	m.Description = r.Description
 	m.Options = r.Options
+	m.DependsOn = r.DependsOn
 	m.ContainerEnv = r.ContainerEnv
 	m.Mounts = r.Mounts
 	// Strip Docker-host-elevation requests at parse time. Devcontainer
@@ -381,6 +384,9 @@ func (d *FeatureDownloader) pull(ctx context.Context, ref, destDir string) error
 	if dg, derr := img.Digest(); derr == nil {
 		digest = dg.String()
 	}
+	if pinned, ok := parsed.(name.Digest); ok && digest != pinned.DigestStr() {
+		return fmt.Errorf("OCI manifest for feature %q did not match its requested digest", ref)
+	}
 
 	layers, err := img.Layers()
 	if err != nil {
@@ -418,6 +424,17 @@ func (d *FeatureDownloader) pull(ctx context.Context, ref, destDir string) error
 
 	if err := extractTarGz(rc, tempDir); err != nil {
 		return fmt.Errorf("extracting layer for %q: %w", ref, err)
+	}
+	// A tar terminator can precede the layer reader's EOF. Finish the stream
+	// so the registry client's blob digest verifier runs before publishing an
+	// extracted feature. Accept normal archive padding within a strict bound.
+	const maxTarPadding = 64 << 10
+	padding, err := io.Copy(io.Discard, io.LimitReader(rc, maxTarPadding+1))
+	if err != nil {
+		return fmt.Errorf("verifying layer for %q: %w", ref, err)
+	}
+	if padding > maxTarPadding {
+		return fmt.Errorf("unexpected trailing data in feature layer %q", ref)
 	}
 
 	// Validate that required files exist before committing.

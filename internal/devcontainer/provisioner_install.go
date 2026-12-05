@@ -177,7 +177,7 @@ func (p *Provisioner) ensureImage(ctx context.Context, ref string) error {
 // callback. Receives the resolved feature ID (e.g. "common-utils"), not the
 // full ref. May be called from the same goroutine as the install itself.
 
-// resolveFeatures downloads and dependency-sorts the features declared in cfg,
+// resolveFeatures downloads configured features and their hard dependencies,
 // returning the sorted features and the per-ref options map. It performs no
 // container work, so both the BuildKit and container-commit provisioning paths
 // share it (and the result feeds aggregateFeatureRequirements either way).
@@ -252,7 +252,8 @@ func (p *Provisioner) resolveFeatures(ctx context.Context, cfg *Config) ([]*Reso
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	return SortFeatures(resolved), optionsByRef, nil
+	resolved, err := p.resolveFeatureDependencies(ctx, resolved, optionsByRef)
+	return resolved, optionsByRef, err
 }
 
 // installResolvedFeatures runs each feature's install.sh inside containerID in
