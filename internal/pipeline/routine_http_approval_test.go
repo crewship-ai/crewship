@@ -51,10 +51,7 @@ func TestWiredHTTPStep_SealedCredentialNeedsApprovedStep(t *testing.T) {
 		t.Fatalf("a request was sent for a refused credential")
 	}
 
-	if _, err := db.Exec(`INSERT INTO routine_http_credential_approvals (pipeline_id, workspace_id, credential_type, url_template, approved_by, approved_at)
-		VALUES ('p1', 'ws_test', 'api_key', ?, 'admin-1', '2026-12-05T00:00:00Z')`, srv.URL); err != nil {
-		t.Fatal(err)
-	}
+	approveRoutineStep(t, db, "p1", "c1", srv.URL)
 	if err := run(); err != nil {
 		t.Fatalf("approved step: %v", err)
 	}

@@ -162,13 +162,19 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 	// workspace_id alone, so a fork INSERTed brand-new rows into the SOURCE
 	// workspace: the source grew a duplicate notification channel (or a
 	// second live automation) and the fork got none.
-	"automations":                       {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
-	"notification_channels":             {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
-	"user_notification_prefs":           {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
-	"pipeline_tags":                     {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
-	"run_tags":                          {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
-	"routine_step_overrides":            {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
-	"routine_http_credential_approvals": {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+	"automations":             {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+	"notification_channels":   {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+	"user_notification_prefs": {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+	"pipeline_tags":           {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+	"run_tags":                {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+	"routine_step_overrides":  {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+	// credential_id is a bare TEXT reference too (no FK, so a routines-only
+	// bundle restores without credentials): a fork binds the approval to the
+	// fork's copy of the credential, or, if it has none, to nothing.
+	"routine_http_credential_approvals": {
+		{column: "workspace_id", refTable: "workspaces", refColumn: "id"},
+		{column: "credential_id", refTable: "credentials", refColumn: "id"},
+	},
 
 	// agent_mcp_bindings.mcp_server_id is polymorphic: mcp_server_scope says
 	// whether it names a workspace_mcp_servers or a crew_mcp_servers row, and

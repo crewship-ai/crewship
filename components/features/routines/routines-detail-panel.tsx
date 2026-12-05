@@ -445,6 +445,12 @@ export function RoutinesDetailPanel({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          // Approve and enable cover the version on screen: the server refuses
+          // (409) if the routine changed since, and approves its credential
+          // destinations only for this definition.
+          ...((action === "approve" || action === "enable") && routine.definition_hash
+            ? { body: JSON.stringify({ expected_definition_hash: routine.definition_hash }) }
+            : {}),
         },
       )
       if (!res.ok) {

@@ -57,13 +57,12 @@ func TestDecryptOrder_VaultCredentialResolver(t *testing.T) {
 			if tc.target != "" {
 				var target *credentialTarget
 				ctx, target = withCredentialTarget(ctx, tc.target)
-				target.pipelineID, target.urlTemplate = "p1", "https://api.partner.com/v1"
+				target.pipelineID = "p1"
+				target.step = HTTPCredentialStep{CredentialRef: "API_KEY", CredentialType: "api_key", URLTemplate: "https://api.partner.com/v1"}
+				target.origin = "https://api.partner.com:443"
 			}
 			if tc.approve {
-				if _, err := db.Exec(`INSERT INTO routine_http_credential_approvals (pipeline_id, workspace_id, credential_type, url_template, approved_by, approved_at)
-					VALUES ('p1', 'ws_test', 'api_key', 'https://api.partner.com/v1', 'admin-1', '2026-12-05T00:00:00Z')`); err != nil {
-					t.Fatal(err)
-				}
+				approveRoutineStep(t, db, "p1", "c1", "https://api.partner.com/v1")
 			}
 			got, err := NewVaultCredentialResolver(db)(ctx, RunScope{WorkspaceID: "ws_test"}, "API_KEY")
 			mu.Lock()

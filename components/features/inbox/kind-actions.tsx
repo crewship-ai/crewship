@@ -519,9 +519,14 @@ export function KindActions({
           wrap(action, async () => {
             let res: Response
             try {
+              // Approve covers the version this proposal was raised for: the
+              // server refuses (409) if the routine changed since.
+              const reviewedHash = typeof item.payload?.definition_hash === "string" ? (item.payload.definition_hash as string) : ""
               res = await apiFetch(
                 `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipelines/${encodeURIComponent(slug)}/${action}`,
-                { method: "POST" },
+                action === "approve" && reviewedHash
+                  ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_definition_hash: reviewedHash }) }
+                  : { method: "POST" },
               )
             } catch (e) {
               toast.error(
@@ -535,7 +540,9 @@ export function KindActions({
               // the queue working, not a failure, so it must not read as
               // one.
               toast.error(
-                res.status === 409
+                res.status === 409 && b?.definition_hash
+                  ? "The routine changed since this request. Open the routine and review the current version."
+                  : res.status === 409
                   ? `Already decided — this routine is ${b?.status ?? "no longer awaiting approval"}.`
                   : (b?.error ?? `${action} failed (${res.status})`),
               )

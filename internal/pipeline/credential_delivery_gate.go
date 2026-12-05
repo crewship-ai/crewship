@@ -55,6 +55,12 @@ func (e *CredentialDeliveryRefusedError) Error() string {
 	return fmt.Sprintf("credential delivery refused: %q (%s) to %s: %s", e.Name, e.CredentialID, e.Consumer, e.Reason)
 }
 
+// templatedDestinationHint is the refusal hint for a step whose URL lets a
+// template choose the scheme, host or port.
+const templatedDestinationHint = "the step's URL takes its host from a template, so a step approval does not cover it: " +
+	"bind the credential to the hosts it may go to (a SEALED credential also needs an owner or admin to approve the step), " +
+	"or write the scheme and host literally"
+
 // refusalHint tells the person reading a step error what to do about a
 // refusal.
 func refusalHint(reason string) string {
@@ -81,20 +87,54 @@ type vaultCredentialMeta struct {
 // or the request's host for this credential (credentials.allowed_hosts).
 type destinationApproval struct {
 	step, host bool
+	// templatedOrigin: the step's URL lets a template choose the origin, so
+	// the step approval counts only together with the host approval.
+	templatedOrigin bool
+}
+
+// stepDestinationApproval decides what approves sending credential
+// credentialID to target, the rendered request of a routine http step.
+//
+//   - host: the credential is bound to approved hosts and the request's host
+//     is one of them (checked by the resolver before this).
+//   - step: an OWNER/ADMIN approved this saved routine's step with this exact
+//     credential definition (URL as written, type, injection) and this
+//     credential (fourth security review, #4: a different credential of the
+//     same type needs its own approval), AND the destination is the one the
+//     admin saw: the origin the step's URL names literally. When a template
+//     chooses the scheme, host or port (#3), the step approval counts only if
+//     the rendered host is also one of the credential's approved hosts, so a
+//     run input or a webhook payload never picks where a SEALED credential
+//     goes.
+func stepDestinationApproval(ctx context.Context, db *sql.DB, workspaceID, credentialID string, target *credentialTarget) (destinationApproval, error) {
+	literal, isLiteral := target.step.LiteralOrigin()
+	a := destinationApproval{host: target.bound, templatedOrigin: !isLiteral}
+	row, err := routineStepApproved(ctx, db, workspaceID, target.pipelineID, credentialID, target.step)
+	if err != nil || !row {
+		return a, err
+	}
+	if isLiteral {
+		a.step = literal == target.origin
+	} else {
+		a.step = target.bound
+	}
+	return a, nil
 }
 
 // routineStepApproved reports whether an OWNER/ADMIN approved the saved
-// routine pipelineID's http step that sends credential type credType to
-// urlTemplate (the URL as written, before rendering). An unsaved draft
-// (pipelineID "") has no approval.
-func routineStepApproved(ctx context.Context, db *sql.DB, workspaceID, pipelineID, credType, urlTemplate string) (bool, error) {
-	if pipelineID == "" {
+// routine pipelineID's http step with credential definition step, sending
+// the credential credentialID. An unsaved draft (pipelineID "") has no
+// approval.
+func routineStepApproved(ctx context.Context, db *sql.DB, workspaceID, pipelineID, credentialID string, step HTTPCredentialStep) (bool, error) {
+	if pipelineID == "" || credentialID == "" {
 		return false, nil
 	}
 	var one int
 	err := db.QueryRowContext(ctx, `SELECT 1 FROM routine_http_credential_approvals
-		WHERE pipeline_id = ? AND workspace_id = ? AND credential_type = ? AND url_template = ? LIMIT 1`,
-		pipelineID, workspaceID, RoutineApprovalCredentialType(credType), urlTemplate).Scan(&one)
+		WHERE pipeline_id = ? AND workspace_id = ? AND credential_id = ? AND credential_type = ? AND url_template = ?
+		  AND inject_as = ? AND header_name = ? AND query_name = ? LIMIT 1`,
+		pipelineID, workspaceID, credentialID, step.CredentialType, step.URLTemplate,
+		step.InjectAs, step.HeaderName, step.QueryName).Scan(&one)
 	// A test schema without the table (pipeline tests use a minimal one)
 	// approves nothing, like a missing row.
 	if errors.Is(err, sql.ErrNoRows) || (err != nil && strings.Contains(err.Error(), "no such table")) {
@@ -147,14 +187,15 @@ func decidePipelineDelivery(ctx context.Context, db *sql.DB, m vaultCredentialMe
 	}
 	if fn := credentialDecisionAuditor.Load(); fn != nil && db != nil && m.id != "" {
 		(*fn)(ctx, db, m.id, map[string]any{
-			"outcome":    outcome,
-			"mode":       string(d.Mode),
-			"reason":     d.Reason,
-			"part":       string(creddelivery.PartValue),
-			"consumer":   string(consumer),
-			"purpose":    "routine_step",
-			"enforced":   enforced,
-			"deliveryV2": v2,
+			"outcome":               outcome,
+			"mode":                  string(d.Mode),
+			"reason":                d.Reason,
+			"part":                  string(creddelivery.PartValue),
+			"consumer":              string(consumer),
+			"purpose":               "routine_step",
+			"enforced":              enforced,
+			"deliveryV2":            v2,
+			"templated_destination": approval.templatedOrigin,
 		})
 	}
 	if !enforced {

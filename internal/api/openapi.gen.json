@@ -27480,6 +27480,14 @@
         ],
         "type": "object"
       },
+      "WorkflowGovernanceReviewRequest": {
+        "properties": {
+          "expected_definition_hash": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "WorkflowMilestoneCreateRequest": {
         "properties": {
           "description": {
@@ -212502,7 +212510,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WorkflowEmptyRequest"
+                "$ref": "#/components/schemas/WorkflowGovernanceReviewRequest"
               }
             }
           }
@@ -214049,7 +214057,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WorkflowEmptyRequest"
+                "$ref": "#/components/schemas/WorkflowGovernanceReviewRequest"
               }
             }
           }

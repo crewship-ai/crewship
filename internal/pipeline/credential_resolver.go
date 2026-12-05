@@ -5,10 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"sort"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
+	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/llmroute"
 )
@@ -127,8 +128,8 @@ func NewVaultCredentialResolver(db *sql.DB) func(ctx context.Context, scope RunS
 		// (not for SEALED) the credential's approved hosts, checked above.
 		var approval destinationApproval
 		if target, ok := credentialTargetFrom(ctx); ok {
-			approval.host = target.bound
-			approval.step, err = routineStepApproved(ctx, db, scope.WorkspaceID, target.pipelineID, credType, target.urlTemplate)
+			target.sealed = meta.sensitivity == creddelivery.SensitivitySealed
+			approval, err = stepDestinationApproval(ctx, db, scope.WorkspaceID, meta.id, target)
 			if err != nil {
 				return "", fmt.Errorf("routine step approval for type %q: %w", credType, err)
 			}
@@ -307,12 +308,19 @@ type credentialTarget struct {
 	host  string
 	bound bool
 	hosts []string
-	// pipelineID and urlTemplate name the routine step that sends the
-	// credential (the saved routine's id, "" for an unsaved draft, and the
-	// step's URL as written), for its OWNER/ADMIN approval (third security
+	// pipelineID and step name the routine step that sends the credential
+	// (the saved routine's id, "" for an unsaved draft, and the step's
+	// credential definition), for its OWNER/ADMIN approval (third security
 	// review, #5).
-	pipelineID  string
-	urlTemplate string
+	pipelineID string
+	step       HTTPCredentialStep
+	// origin is the rendered request's origin (urlOrigin). A step approval
+	// covers it only when the step's URL names this origin literally
+	// (fourth security review, #3).
+	origin string
+	// sealed is set by the resolver for a SEALED credential: a redirect
+	// never carries it off the request's origin.
+	sealed bool
 }
 
 type credentialTargetKey struct{}

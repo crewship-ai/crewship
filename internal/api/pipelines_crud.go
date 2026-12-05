@@ -403,7 +403,7 @@ func (h *PipelineHandler) ImportPipeline(w http.ResponseWriter, r *http.Request)
 		replyError(w, http.StatusInternalServerError, "Failed to import pipeline")
 		return
 	}
-	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved.ID, saved.DefinitionJSON, "import")
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved, "import")
 	writeJSON(w, http.StatusCreated, toPipelineResponse(saved, true))
 }
 
@@ -610,7 +610,7 @@ func (h *PipelineHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "Failed to roll back pipeline")
 		return
 	}
-	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, rolled.ID, rolled.DefinitionJSON, "rollback")
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, rolled, "rollback")
 	writeJSON(w, http.StatusOK, toPipelineResponse(rolled, true))
 }
 
@@ -1021,7 +1021,7 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		replyError(w, http.StatusInternalServerError, "Failed to save pipeline")
 		return
 	}
-	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved.ID, saved.DefinitionJSON, "save")
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved, "save")
 	// Only raise the maker-checker review item when the save actually landed
 	// as 'proposed'. A re-save of a routine the store kept 'disabled' (the
 	// airbag invariant) must not spawn a misleading "awaiting approval" item.

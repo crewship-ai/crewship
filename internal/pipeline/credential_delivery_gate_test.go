@@ -86,13 +86,12 @@ func pipelineGateResolveHTTP(t *testing.T, c httpGateCase) (string, error, []map
 		t.Fatal(err)
 	}
 	if c.approve != "" {
-		if _, err := db.Exec(`INSERT INTO routine_http_credential_approvals (pipeline_id, workspace_id, credential_type, url_template, approved_by, approved_at)
-			VALUES ('p1', 'ws_test', 'api_key', ?, 'admin-1', '2026-12-05T00:00:00Z')`, c.approve); err != nil {
-			t.Fatal(err)
-		}
+		approveRoutineStep(t, db, "p1", "c1", c.approve)
 	}
 	ctx, target := withCredentialTarget(context.Background(), "api.partner.com")
-	target.pipelineID, target.urlTemplate = c.pipeline, c.url
+	target.pipelineID = c.pipeline
+	target.step = HTTPCredentialStep{CredentialRef: "API_KEY", CredentialType: "api_key", URLTemplate: c.url}
+	target.origin = "https://api.partner.com:443"
 	got, err := NewVaultCredentialResolver(db)(ctx, RunScope{WorkspaceID: "ws_test"}, "API_KEY")
 	return got, err, audits
 }

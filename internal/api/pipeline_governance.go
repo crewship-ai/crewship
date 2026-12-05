@@ -9,9 +9,12 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -115,6 +118,9 @@ func (h *PipelineHandler) proposeRoutineInbox(ctx context.Context, workspaceID s
 		"pipeline_id":    saved.ID,
 		"author_crew_id": saved.AuthorCrewID,
 		"risk_reasons":   reasons,
+		// The version the reviewer is shown; Approve sends it back so the
+		// approval covers exactly this definition (fourth security review, #7).
+		"definition_hash": saved.DefinitionHash,
 	}
 	if head, err := h.store.HeadVersion(ctx, saved.ID); err == nil && head > 0 {
 		payload["to_version"] = head
@@ -306,6 +312,10 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusForbidden, "MANAGER+ role required to approve routines")
 		return
 	}
+	reviewed, ok := readGovernanceReview(w, r)
+	if !ok {
+		return
+	}
 	slug := r.PathValue("slug")
 	p, err := h.store.GetBySlug(r.Context(), workspaceID, slug)
 	if errors.Is(err, pipeline.ErrNotFound) {
@@ -327,6 +337,9 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if reviewedDefinitionChanged(w, p, reviewed) {
+		return
+	}
 	if err := h.store.SetStatus(r.Context(), p.ID, "active"); err != nil {
 		if errors.Is(err, pipeline.ErrNotFound) {
 			replyError(w, http.StatusNotFound, "routine not found")
@@ -336,7 +349,8 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "approve routine")
 		return
 	}
-	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, p.ID, p.DefinitionJSON, "approve")
+	resp := map[string]any{"slug": slug, "status": "active"}
+	h.approveReviewedCredentialSteps(r, workspaceID, p, reviewed, "approve", resp)
 	actorID := ""
 	if user := UserFromContext(r.Context()); user != nil {
 		actorID = user.ID
@@ -345,7 +359,7 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		inbox.KindEscalation, routineProposalInboxSource(workspaceID, slug), routineThreadKey(workspaceID, slug), "approved", actorID)
 	h.broadcastInboxUpdated(workspaceID, "routine_approved")
 	h.broadcastRoutinesChanged(workspaceID, "approved")
-	writeJSON(w, http.StatusOK, map[string]string{"slug": slug, "status": "active"})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // Reject removes a proposed routine (soft-delete, mirroring the skills reject
@@ -457,6 +471,10 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusForbidden, "OWNER/ADMIN role required to enable routines")
 		return
 	}
+	reviewed, ok := readGovernanceReview(w, r)
+	if !ok {
+		return
+	}
 	slug := r.PathValue("slug")
 	p, err := h.store.GetBySlug(r.Context(), workspaceID, slug)
 	if errors.Is(err, pipeline.ErrNotFound) {
@@ -468,6 +486,9 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "load routine")
 		return
 	}
+	if reviewedDefinitionChanged(w, p, reviewed) {
+		return
+	}
 	if err := h.store.SetStatus(r.Context(), p.ID, "active"); err != nil {
 		if errors.Is(err, pipeline.ErrNotFound) {
 			replyError(w, http.StatusNotFound, "routine not found")
@@ -477,9 +498,79 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "enable routine")
 		return
 	}
-	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, p.ID, p.DefinitionJSON, "enable")
+	resp := map[string]any{"slug": slug, "status": "active"}
+	h.approveReviewedCredentialSteps(r, workspaceID, p, reviewed, "enable", resp)
 	h.broadcastRoutinesChanged(workspaceID, "enabled")
-	writeJSON(w, http.StatusOK, map[string]string{"slug": slug, "status": "active"})
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// governanceReview is the optional body of approve and enable: the
+// definition hash of the routine version the reviewer actually saw (fourth
+// security review, #7). Approve and enable record the routine's http
+// credential steps as admin-approved destinations only for that version.
+type governanceReview struct {
+	ExpectedDefinitionHash string `json:"expected_definition_hash,omitempty"`
+}
+
+// readGovernanceReview reads the reviewed definition hash ("" when the
+// request carries none). It answers 400 and returns false on a malformed
+// body or hash.
+func readGovernanceReview(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var body governanceReview
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			replyError(w, http.StatusBadRequest, "invalid request body")
+			return "", false
+		}
+	}
+	hash := strings.ToLower(strings.TrimSpace(body.ExpectedDefinitionHash))
+	if hash != "" {
+		if decoded, err := hex.DecodeString(hash); err != nil || len(decoded) != sha256.Size {
+			replyError(w, http.StatusBadRequest, "expected_definition_hash must be a SHA-256 hex digest")
+			return "", false
+		}
+	}
+	return hash, true
+}
+
+// reviewedDefinitionChanged answers 409, changing nothing, when the reviewer
+// saw a different definition than the routine has now: someone edited it
+// between the review and the click.
+func reviewedDefinitionChanged(w http.ResponseWriter, p *pipeline.Pipeline, reviewed string) bool {
+	if reviewed == "" || strings.EqualFold(reviewed, p.DefinitionHash) {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error":           "routine changed since it was reviewed",
+		"status":          p.Status,
+		"definition_hash": p.DefinitionHash,
+		"hint":            "reload the routine and review the current version",
+	})
+	return true
+}
+
+// approveReviewedCredentialSteps records the routine's http credential steps
+// as approved destinations when an OWNER/ADMIN approves or enables the
+// version they reviewed (reviewed matches p.DefinitionHash, checked before).
+// Without a reviewed hash nothing is approved: the routine's status changes,
+// but a step the admin never saw does not start receiving credentials. resp
+// tells the caller which happened when the routine has such steps.
+func (h *PipelineHandler) approveReviewedCredentialSteps(r *http.Request, workspaceID string, p *pipeline.Pipeline, reviewed, action string, resp map[string]any) {
+	if !mcpBindingCallerApproves(r) {
+		return
+	}
+	dsl, err := pipeline.Parse([]byte(p.DefinitionJSON))
+	if err != nil || len(pipeline.HTTPCredentialSteps(dsl)) == 0 {
+		return
+	}
+	if reviewed == "" {
+		resp["credential_destinations_approved"] = false
+		resp["hint"] = "credential destinations were not approved: approve or enable with the expected_definition_hash you reviewed, or save the routine as owner or admin"
+		return
+	}
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, p, action)
+	resp["credential_destinations_approved"] = true
+	resp["definition_hash"] = p.DefinitionHash
 }
 
 // gateInput is everything the maker-checker decision depends on.

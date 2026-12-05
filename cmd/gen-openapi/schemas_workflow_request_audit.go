@@ -190,6 +190,7 @@ func workflowRequestSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"WorkflowEmptyRequest":             empty, "WorkflowBudgetRequest": obj(map[string]any{"monthly_budget_usd": number()}),
 		"WorkflowTagsRequest": obj(map[string]any{"tags": arr(str())}), "WorkflowStepOverrideRequest": obj(map[string]any{"prompt": str(), "model_override": str()}),
 		"WorkflowRollbackRequest":          obj(map[string]any{"target_version": integer(), "version": integer()}),
+		"WorkflowGovernanceReviewRequest":  obj(map[string]any{"expected_definition_hash": str()}),
 		"WorkflowWaitpointCallbackRequest": obj(map[string]any{"approved": nullable(boolean()), "payload": anyValue()}),
 	}
 	request := func(name string) DomainSchema { return DomainSchema{Request: ref(name)} }
@@ -220,7 +221,7 @@ func workflowRequestSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"POST /api/v1/escalations/sweep-expired":                 request("WorkflowEmptyRequest"),
 		"POST /api/v1/waitpoint-tokens/{token}":                  request("WorkflowWaitpointCallbackRequest"),
 		"POST /api/v1/crews/{crewId}/missions/{missionId}/start": request("WorkflowEmptyRequest"), "POST /api/v1/crews/{crewId}/missions/{missionId}/restart": request("WorkflowEmptyRequest"), "POST /api/v1/crews/{crewId}/missions/{missionId}/resume": request("WorkflowEmptyRequest"), "POST /api/v1/crews/{crewId}/missions/{missionId}/clone": request("WorkflowEmptyRequest"),
-		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/approve": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/reject": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/disable": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/enable": request("WorkflowEmptyRequest"),
+		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/approve": request("WorkflowGovernanceReviewRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/reject": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/disable": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/enable": request("WorkflowGovernanceReviewRequest"),
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/pending/{pendingId}/cancel": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/runs/{runId}/cancel": request("WorkflowEmptyRequest"),
 	}
 	return routes, components

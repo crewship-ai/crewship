@@ -897,18 +897,41 @@ vault secret is sent, and MANAGERs can author, import and run routines, so a
 credential is sent only to a destination an OWNER or ADMIN approved:
 
 - **The routine step.** An OWNER or ADMIN approves every `http` step with a
-  `credential_ref` in a routine by saving, importing, approving, enabling or
-  rolling it back. The approval covers that routine, the credential type and
-  the step's URL **as written** (before `{{ ... }}` is rendered). If the URL is
-  a template, the approval covers whatever the template renders to at run
-  time. A MANAGER, an agent or an import approves nothing, and a later edit by
-  anyone other than an OWNER or ADMIN that changes a step's URL or credential
-  type leaves that step unapproved until an OWNER or ADMIN saves the routine
-  again.
+  `credential_ref` in a routine by saving, importing or rolling it back, or by
+  approving or enabling it in the routine page or the inbox (which send the
+  definition hash of the version on screen). The approval covers:
+  - that routine;
+  - the step's credential definition **as written**: the URL before
+    `{{ ... }}` is rendered, the credential type, and how the credential is
+    injected (`inject_as`, `header_name`, `query_name`);
+  - the credential the step resolves to at that moment. A different
+    credential of the same type (a newer key, a key of another author crew)
+    is not covered, and a step with no matching credential yet is not
+    approved. Rotating the approved credential keeps the approval.
+
+  A MANAGER, an agent or an import approves nothing. A later edit by anyone
+  other than an OWNER or ADMIN that changes a step's credential definition,
+  or a change of which credential the step resolves to, leaves that step
+  unapproved until an OWNER or ADMIN saves (or approves) the routine again.
+  An approve or enable request without the reviewed definition hash changes
+  the routine's status but approves no credential destination, and one whose
+  hash no longer matches is refused with `409` and changes nothing.
+- **Only the origin written in the URL.** The step approval covers the
+  scheme, host and port the URL names literally, for example
+  `https://api.vendor.com/v1/{{ inputs.path }}`. A template in the path or
+  query is fine. When a template can change the scheme, host or port
+  (`https://{{ inputs.tenant }}.vendor.com/…`, `{{ inputs.base_url }}/export`,
+  `https://api.vendor.com{{ inputs.rest }}`), a run input, a webhook payload
+  or a step output would choose where the credential goes, so the step
+  approval alone covers nothing: the rendered host must also be in the
+  credential's `allowed_hosts`. A SEALED credential needs both the step
+  approval and the host. A redirect off the request's origin is followed
+  without the credential, except to another approved host of a credential
+  that is not SEALED.
 - **The credential's approved hosts.** A credential bound to approved hosts
   (`allowed_hosts`, set by an OWNER or ADMIN) may also be sent to a step
-  whose real target host is on the list. This does not apply to a SEALED
-  credential, which needs the routine step approval.
+  whose real target host is on the list. On its own this does not apply to a
+  SEALED credential, which needs the routine step approval.
 
 A SEALED credential with no approved destination fails the step before
 decryption (`sealed_unapproved_destination`), whatever the rollout flags say.

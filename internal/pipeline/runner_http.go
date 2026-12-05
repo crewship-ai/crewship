@@ -186,13 +186,18 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 		// apply the credential's approved hosts; without it a host-bound
 		// credential is never resolved.
 		credCtx, credTarget := withCredentialTarget(rctx, parsed.Hostname())
-		credTarget.pipelineID, credTarget.urlTemplate = statePipelineID(in), step.HTTP.URL
+		credTarget.pipelineID, credTarget.step = statePipelineID(in), HTTPCredentialStepOf(step.ID, step.HTTP)
+		credTarget.origin = urlOrigin(parsed)
 		credValue, credErr := e.credentialByType(credCtx, scope, ref.Type)
 		credHosts = credTarget
 		var refused *CredentialDeliveryRefusedError
 		if errors.As(credErr, &refused) {
+			hint := refusalHint(refused.Reason)
+			if _, literal := credTarget.step.LiteralOrigin(); !literal {
+				hint = templatedDestinationHint
+			}
 			return "", 0, 0, fmt.Errorf("http step %q: required credential %q was refused (%s): %s; no request was sent",
-				step.ID, ref.Type, refused.Reason, refusalHint(refused.Reason))
+				step.ID, ref.Type, refused.Reason, hint)
 		}
 		if credErr != nil || credValue == "" {
 			return "", 0, 0, fmt.Errorf("http step %q: required credential %q is unavailable; no request was sent", step.ID, ref.Type)
@@ -249,6 +254,16 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 					Detail: "redirect target is not one of the credential's approved hosts",
 				}
 			}
+			// The credential was approved for the request's origin (fourth
+			// security review, #3). net/http copies the original headers to
+			// every hop and drops only Authorization, and only off the
+			// domain, so a custom header would follow any redirect. A hop off
+			// the origin goes without the credential, unless it is a host the
+			// admin bound a non-SEALED credential to.
+			if credHosts != nil && urlOrigin(redirReq.URL) != credHosts.origin &&
+				(!credHosts.bound || credHosts.sealed) {
+				stripCredential(redirReq, step.HTTP.CredentialRef)
+			}
 			if !hostInEgressTargets(redirReq.URL.Hostname(), parentRender.EgressTargets) {
 				return &EgressBlockedError{
 					StepID: step.ID, Host: redirReq.URL.Hostname(),
@@ -302,6 +317,25 @@ func injectCredential(req *http.Request, ref *CredentialRef, value string) {
 		q := req.URL.Query()
 		q.Set(ref.QueryName, value)
 		req.URL.RawQuery = q.Encode()
+	}
+}
+
+// stripCredential removes what injectCredential added from a redirect hop.
+func stripCredential(req *http.Request, ref *CredentialRef) {
+	if ref == nil {
+		return
+	}
+	switch ref.InjectAs {
+	case "", "bearer":
+		req.Header.Del("Authorization")
+	case "header":
+		req.Header.Del(ref.HeaderName)
+	case "query":
+		q := req.URL.Query()
+		if q.Has(ref.QueryName) {
+			q.Del(ref.QueryName)
+			req.URL.RawQuery = q.Encode()
+		}
 	}
 }
 

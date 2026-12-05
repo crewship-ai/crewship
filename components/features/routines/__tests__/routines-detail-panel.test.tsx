@@ -815,6 +815,22 @@ it("keeps workspace and slug data in governance POST paths", async () => {
   ))
 })
 
+// Fourth security review, low #7: Approve covers the version on screen. The
+// request carries its definition hash, so the server refuses a routine that
+// changed since and approves credential destinations only for this version.
+it("sends the reviewed definition hash with Approve", async () => {
+  cleanup()
+  vi.mocked(apiFetch).mockClear()
+  vi.mocked(apiFetch).mockResolvedValue(okJSON({ ...ROUTINE, status: "proposed", definition_hash: "reviewed-hash" }))
+  render(<RoutinesDetailPanel {...defaultProps} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Approve routine" }))
+  await waitFor(() => {
+    const call = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith("/approve"))
+    expect(call).toBeDefined()
+    expect(JSON.parse(String((call![1] as RequestInit).body))).toEqual({ expected_definition_hash: "reviewed-hash" })
+  })
+})
+
 describe("proposed routine actions", () => {
   it.each([
     ["MANAGER", true],

@@ -180,6 +180,31 @@ describe("routine proposals", () => {
     })
   })
 
+  it("approves the version the proposal was raised for", async () => {
+    apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) })
+    mount(item({ kind: "escalation", payload: { kind: "routine_proposal", slug: "nightly", definition_hash: "h-reviewed" } }))
+    fireEvent.click(screen.getByRole("button", { name: /Approve/ }))
+
+    await waitFor(() => {
+      expect(apiFetch.mock.calls[0][0]).toContain("/pipelines/nightly/approve")
+      expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ expected_definition_hash: "h-reviewed" })
+    })
+  })
+
+  it("says the routine changed when the reviewed version is stale", async () => {
+    apiFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: "routine changed since it was reviewed", status: "proposed", definition_hash: "h-new" }),
+    })
+    mount(item({ kind: "escalation", payload: { kind: "routine_proposal", slug: "nightly", definition_hash: "h-old" } }))
+    fireEvent.click(screen.getByRole("button", { name: /Approve/ }))
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/changed since this request/i), { duration: Infinity }),
+    )
+  })
+
   it("rejects through the routine reject endpoint", async () => {
     apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) })
     mount(item({ kind: "escalation", payload: { kind: "routine_proposal", slug: "nightly" } }))
