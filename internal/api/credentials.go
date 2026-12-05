@@ -194,7 +194,10 @@ type credentialResponse struct {
 	DeliveryConsumers []string `json:"delivery_consumers"`
 	// DeliveryPeerQuery is the agent-to-agent query line (credentials_mode.go),
 	// absent when a peer query would not move the credential.
-	DeliveryPeerQuery *credentialPeerQueryLine `json:"delivery_peer_query,omitempty"`
+	DeliveryPeerQuery *credentialConsumerLine `json:"delivery_peer_query,omitempty"`
+	// DeliveryCrewService is the crew service line (credentials_mode.go),
+	// absent when no crew service's env_refs reference the credential.
+	DeliveryCrewService *credentialConsumerLine `json:"delivery_crew_service,omitempty"`
 	// AgentDeliveryException is the admin-approved plaintext exception
 	// (credentials.agent_delivery), nil when none is approved.
 	AgentDeliveryException *credentialModeExceptionView `json:"agent_delivery_exception"`

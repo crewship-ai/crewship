@@ -261,3 +261,37 @@ describe("DeliveryModePanel: agent-to-agent query line", () => {
     expect(screen.queryByTestId("delivery-peer-query")).not.toBeInTheDocument()
   })
 })
+
+// Security review 5, finding 2: a crew service whose env_refs name the key is
+// its own line, with what the crew-service delivery really does.
+describe("DeliveryModePanel: crew service line", () => {
+  const protectedKey = {
+    id: "cred_3",
+    name: "ANTHROPIC_API_KEY",
+    sensitivity: "STANDARD",
+    delivery_mode: "PROTECTED",
+    delivery_reason: "sidecar",
+    delivery_consumers: ["sidecar_proxy"],
+    agent_delivery_exception: null,
+  }
+
+  it.each([
+    ["refused", "withheld – a service's env_refs name it"],
+    ["warned", "delivered into a crew service container's environment with a warning in the audit timeline"],
+    ["exception", "under the approved exception"],
+  ])("shows the %s line", (outcome, text) => {
+    render(
+      <DeliveryModePanel
+        workspaceId="ws_1"
+        credential={{ ...protectedKey, delivery_crew_service: { consumer: "crew_service", mode: "REFUSED", reason: "no_protected_path", outcome } }}
+        canManage={false}
+      />,
+    )
+    expect(screen.getByTestId("delivery-crew-service")).toHaveTextContent(text)
+  })
+
+  it("shows no line when no crew service references the key", () => {
+    render(<DeliveryModePanel workspaceId="ws_1" credential={protectedKey} canManage={false} />)
+    expect(screen.queryByTestId("delivery-crew-service")).not.toBeInTheDocument()
+  })
+})

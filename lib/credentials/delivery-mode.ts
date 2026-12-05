@@ -109,6 +109,7 @@ const CONSUMERS: Record<string, string> = {
   stdio_mcp: "stdio MCP server",
   keeper: "Keeper command",
   outbound_http: "routine HTTP request",
+  crew_service: "crew service container",
 }
 
 export function deliveryConsumerText(consumer: string): string {
@@ -140,6 +141,27 @@ const PEER_QUERY_OUTCOMES: Record<string, string> = {
 export function peerQueryLineText(line: PeerQueryLine | null | undefined): string {
   if (!line) return ""
   return PEER_QUERY_OUTCOMES[line.outcome] ?? `Agent-to-agent queries: ${line.outcome}`
+}
+
+/**
+ * The crew service line (server: credentialConsumerLine, consumer
+ * crew_service). A service whose env_refs name the credential gets its value
+ * in the service container's environment. Shown on its own line like the
+ * peer query; a refusal leaves the service's slot empty, so only an
+ * exception changes the credential's mode.
+ */
+export type CrewServiceLine = PeerQueryLine
+
+const CREW_SERVICE_OUTCOMES: Record<string, string> = {
+  refused: "Crew services: withheld – a service's env_refs name it, and the service starts without it.",
+  warned:
+    "Crew services: delivered into a crew service container's environment with a warning in the audit timeline; withheld once credentials.delivery_v2 is on.",
+  exception: "Crew services: delivered into a crew service container's environment under the approved exception.",
+}
+
+export function crewServiceLineText(line: CrewServiceLine | null | undefined): string {
+  if (!line) return ""
+  return CREW_SERVICE_OUTCOMES[line.outcome] ?? `Crew services: ${line.outcome}`
 }
 
 /**

@@ -19,7 +19,9 @@ import { apiFetch } from "@/lib/api-fetch"
 import {
   deliveryReasonText,
   peerQueryLineText,
+  crewServiceLineText,
   type AgentDeliveryException,
+  type CrewServiceLine,
   type DeliveryMode,
   type PeerQueryLine,
 } from "@/lib/credentials/delivery-mode"
@@ -35,6 +37,7 @@ export interface CrewCredentialModeItem {
   delivery_reason: string
   delivery_consumers: string[]
   delivery_peer_query?: PeerQueryLine | null
+  delivery_crew_service?: CrewServiceLine | null
   agent_delivery_exception: AgentDeliveryException | null
 }
 
@@ -128,6 +131,11 @@ export function CrewCredentialModes({ workspaceId, crewId, canManage }: CrewCred
                   {peerQueryLineText(c.delivery_peer_query)}
                 </p>
               )}
+              {c.delivery_crew_service && c.delivery_crew_service.outcome !== "exception" && (
+                <p className="mt-1 pl-1 text-micro text-muted-foreground" data-testid="crew-service-line">
+                  {crewServiceLineText(c.delivery_crew_service)}
+                </p>
+              )}
               {canManage && expanded === c.credential_id && (
                 <div className="mt-2 pl-1">
                   <DeliveryModePanel
@@ -140,6 +148,7 @@ export function CrewCredentialModes({ workspaceId, crewId, canManage }: CrewCred
                       delivery_reason: c.delivery_reason,
                       delivery_consumers: c.delivery_consumers,
                       delivery_peer_query: c.delivery_peer_query,
+                      delivery_crew_service: c.delivery_crew_service,
                       agent_delivery_exception: c.agent_delivery_exception,
                     }}
                     canManage

@@ -81,6 +81,10 @@ type credentialModeFacts struct {
 	// DeliveryV2 is credentials.delivery_v2: whether a refusal without an
 	// exception is enforced or only warned (and the value delivered).
 	DeliveryV2 bool
+	// CrewService is true when a crew service's env_refs name a slot this
+	// credential holds (crewServiceSlotHolders): its value goes into that
+	// service container's env, decided as crew_service.
+	CrewService bool
 }
 
 // consumerPeerQueryAgentEnv is the mode view's name for the queried agent's
@@ -104,18 +108,24 @@ type credentialDeliveryMode struct {
 	Consumers []creddelivery.Consumer
 	// PeerQuery is the agent-to-agent query line, nil when a peer query
 	// would not move the credential out of the sidecar.
-	PeerQuery *credentialPeerQueryLine
+	PeerQuery *credentialConsumerLine
+	// CrewService is the crew service line, nil when no crew service's
+	// env_refs reference the credential.
+	CrewService *credentialConsumerLine
 }
 
-// credentialPeerQueryLine is the mode view's own line for an agent-to-agent
-// query (security review 4, finding 2). Like a Keeper refusal it never makes
-// the credential REFUSED: a refused peer query fails no run of the crew, only
-// that query. An allowed one (an exception) does put the value in an agent's
-// env, so it counts in the aggregate mode. Outcome is what actually happens
-// under the current delivery_v2 flag: "exception" (delivered, audited as
-// one), "warned" (delivered with a warning and an audit row, flag off) or
-// "refused" (the query fails before decryption).
-type credentialPeerQueryLine struct {
+// credentialConsumerLine is the mode view's own line for a path that is not a
+// run of the crew's agents: an agent-to-agent query (security review 4,
+// finding 2) or a crew service container (security review 5, finding 2).
+// Like a Keeper refusal it never makes the credential REFUSED: a refused peer
+// query fails no run of the crew, only that query, and a refused service slot
+// stays empty. An allowed one (an exception) does put the value there, so it
+// counts in the aggregate mode. Outcome is what actually happens under the
+// current delivery_v2 flag: "exception" (delivered, audited as one),
+// "warned" (delivered with a warning and an audit row, flag off) or
+// "refused" (refused before decryption: the query fails, the service starts
+// without it).
+type credentialConsumerLine struct {
 	Consumer string `json:"consumer"`
 	Mode     string `json:"mode"`
 	Reason   string `json:"reason"`
@@ -293,20 +303,44 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 	// delivery_v2 on, a PROTECTED aggregate therefore still never reaches an
 	// agent: such a peer query is refused before decryption.
 	if d, ok := peerQueryEnvDecision(f); ok {
-		line := &credentialPeerQueryLine{Consumer: string(consumerPeerQueryAgentEnv), Mode: string(d.Mode), Reason: d.Reason, Outcome: "refused"}
-		switch {
-		case d.Allow:
-			line.Outcome = "exception"
+		line := &credentialConsumerLine{Consumer: string(consumerPeerQueryAgentEnv), Mode: string(d.Mode), Reason: d.Reason, Outcome: lineOutcome(d, f.DeliveryV2)}
+		if d.Allow {
 			out.Consumers = append(out.Consumers, consumerPeerQueryAgentEnv)
 			sort.Slice(out.Consumers, func(i, j int) bool { return out.Consumers[i] < out.Consumers[j] })
 			if first || modeRank[d.Mode] > modeRank[out.Mode] {
 				out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, consumerPeerQueryAgentEnv
 				first = false
 			}
-		case !d.Enforced(f.DeliveryV2):
-			line.Outcome = "warned"
 		}
 		out.PeerQuery = line
+	}
+	// A crew service (security review 5, finding 2): a service whose
+	// env_refs name a slot this credential holds gets the value in its
+	// container env, an image chosen by whoever edits the crew's services.
+	// Listed on its own line like the peer query; only an exception counts
+	// in the aggregate.
+	if f.CrewService {
+		d := creddelivery.Decide(creddelivery.Input{
+			CredentialID:      f.CredentialID,
+			Type:              f.Type,
+			Provider:          providerlogin.Canonical(f.Provider),
+			Sensitivity:       f.Sensitivity,
+			HandleOnly:        f.HandleOnly,
+			Part:              creddelivery.PartValue,
+			Consumer:          creddelivery.ConsumerCrewService,
+			Purpose:           "crew_service",
+			ExceptionApproved: f.AgentDelivery == agentDeliveryException,
+		})
+		line := &credentialConsumerLine{Consumer: string(creddelivery.ConsumerCrewService), Mode: string(d.Mode), Reason: d.Reason, Outcome: lineOutcome(d, f.DeliveryV2)}
+		if d.Allow {
+			out.Consumers = append(out.Consumers, creddelivery.ConsumerCrewService)
+			sort.Slice(out.Consumers, func(i, j int) bool { return out.Consumers[i] < out.Consumers[j] })
+			if first || modeRank[d.Mode] > modeRank[out.Mode] {
+				out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, creddelivery.ConsumerCrewService
+				first = false
+			}
+		}
+		out.CrewService = line
 	}
 	// Keeper (third security review, #7): with Keeper on, an agent holding a
 	// grant can have /keeper/execute inject the value into a command in its
@@ -349,6 +383,18 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 		}
 	}
 	return out
+}
+
+// lineOutcome is what a consumer line's decision does under the flag:
+// "exception" (delivered), "warned" (delivered, flag off) or "refused".
+func lineOutcome(d creddelivery.Decision, deliveryV2 bool) string {
+	switch {
+	case d.Allow:
+		return "exception"
+	case !d.Enforced(deliveryV2):
+		return "warned"
+	}
+	return "refused"
 }
 
 // peerQueryEnvDecision is the decision for the queried agent's env in an
@@ -517,6 +563,9 @@ func loadCredentialModeRows(ctx context.Context, db *sql.DB, credIDs []string, c
 	if err := loadCredentialModeRuns(ctx, db, out, ph, args, crewArgs); err != nil {
 		return nil, err
 	}
+	if err := loadCredentialModeCrewServices(ctx, db, out, ph, args, crewID); err != nil {
+		return nil, err
+	}
 	for _, p := range paths {
 		r, ok := out[p.credID]
 		if !ok {
@@ -594,6 +643,52 @@ func loadCredentialModeRuns(ctx context.Context, db *sql.DB, out map[string]*cre
 	return rows.Err()
 }
 
+// loadCredentialModeCrewServices sets CrewService on every credential that
+// holds a slot a crew service's env_refs name, in the credentials' workspaces
+// (crewID "" = every crew there, else that crew only). It resolves the slots
+// exactly as the crew-service delivery does (crewServiceSlotHolders).
+func loadCredentialModeCrewServices(ctx context.Context, db *sql.DB, out map[string]*credentialModeRow, ph string, args []any, crewID string) error {
+	q := `SELECT cr.id, COALESCE(cr.services_json,'') FROM crews cr
+		WHERE cr.deleted_at IS NULL AND COALESCE(cr.services_json,'') <> ''
+		AND cr.workspace_id IN (SELECT c.workspace_id FROM credentials c WHERE c.id IN (` + ph + `))`
+	qargs := append([]any{}, args...)
+	if crewID != "" {
+		q += ` AND cr.id = ?`
+		qargs = append(qargs, crewID)
+	}
+	rows, err := db.QueryContext(ctx, q, qargs...)
+	if err != nil {
+		return err
+	}
+	type crewServices struct{ id, body string }
+	var crews []crewServices
+	for rows.Next() {
+		var c crewServices
+		if err := rows.Scan(&c.id, &c.body); err != nil {
+			rows.Close()
+			return err
+		}
+		crews = append(crews, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, c := range crews {
+		holders, err := crewServiceSlotHolders(ctx, db, c.id, c.body)
+		if err != nil {
+			return err
+		}
+		for id := range holders {
+			if r, ok := out[id]; ok {
+				r.facts.CrewService = true
+			}
+		}
+	}
+	return nil
+}
+
 // bindingCrewFilter narrows credential_bindings to the ones that reach a crew:
 // workspace-wide bindings, the crew's own, and those of the crew's agents.
 func bindingCrewFilter(crewID string) string {
@@ -650,6 +745,7 @@ func (h *CredentialHandler) attachDeliveryModes(ctx context.Context, result []cr
 		result[i].DeliveryReason = m.Reason
 		result[i].DeliveryConsumers = consumerStrings(m.Consumers)
 		result[i].DeliveryPeerQuery = m.PeerQuery
+		result[i].DeliveryCrewService = m.CrewService
 		result[i].AgentDeliveryException = r.exception
 	}
 }
@@ -672,7 +768,8 @@ type crewCredentialModeItem struct {
 	DeliveryMode           string                       `json:"delivery_mode"`
 	DeliveryReason         string                       `json:"delivery_reason"`
 	DeliveryConsumers      []string                     `json:"delivery_consumers"`
-	DeliveryPeerQuery      *credentialPeerQueryLine     `json:"delivery_peer_query,omitempty"`
+	DeliveryPeerQuery      *credentialConsumerLine      `json:"delivery_peer_query,omitempty"`
+	DeliveryCrewService    *credentialConsumerLine      `json:"delivery_crew_service,omitempty"`
 	AgentDeliveryException *credentialModeExceptionView `json:"agent_delivery_exception"`
 }
 
@@ -768,6 +865,7 @@ func (h *CredentialHandler) CrewCredentialModes(w http.ResponseWriter, r *http.R
 		items[i].DeliveryReason = m.Reason
 		items[i].DeliveryConsumers = consumerStrings(m.Consumers)
 		items[i].DeliveryPeerQuery = m.PeerQuery
+		items[i].DeliveryCrewService = m.CrewService
 		items[i].AgentDeliveryException = fr.exception
 		summary[string(m.Mode)]++
 	}

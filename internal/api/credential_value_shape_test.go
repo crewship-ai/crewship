@@ -195,6 +195,24 @@ func modeViewProtectedNeverReachesAgent(t *testing.T, v2 bool) {
 			// The view for this agent's adapter and model, as the run decides it.
 			f.Runs = []credentialModeRun{{EnvVar: f.EnvVars[0], Shape: agentRunShape{CLIAdapter: a[0], LLMProvider: a[1], LLMModel: a[2]}}}
 			m := computeCredentialDeliveryMode(f, false)
+			// A crew service naming the same credential (security review 5,
+			// finding 2): the crew-service gate's answer is what the line says,
+			// and under delivery_v2 a PROTECTED credential reaches no service.
+			cs := f
+			cs.CrewService = true
+			cm := computeCredentialDeliveryMode(cs, false)
+			sg := newCredDeliveryGate(nil, nil, v2, "", "crew_service")
+			sg.withholdOnly = true
+			toService := sg.allowDelivery(context.Background(), credDeliveryMeta{ID: "c", Type: f.Type, Provider: f.Provider, Sensitivity: f.Sensitivity},
+				creddelivery.PartValue, creddelivery.ConsumerCrewService)
+			switch line := cm.CrewService; {
+			case line == nil:
+				t.Errorf("%+v: no crew_service line", f)
+			case toService && line.Outcome == "refused", !toService && line.Outcome != "refused":
+				t.Errorf("%+v: crew service gets it = %v, line %+v", f, toService, line)
+			case toService && v2 && cm.Mode == creddelivery.ModeProtected:
+				t.Errorf("%+v: PROTECTED under delivery_v2, a crew service gets it", f)
+			}
 			if m.Mode != creddelivery.ModeProtected {
 				continue
 			}
@@ -325,5 +343,69 @@ func TestResolve_UnclassifiedSetupTokenRecheckedAfterOpen(t *testing.T) {
 	}
 	if s := valueShapeOf(t, h.db, "cr-shaped"); s.String != creddelivery.ValueShapeClaudeSetupToken {
 		t.Errorf("marker not recorded after open: %v", s)
+	}
+}
+
+// Security review 5, finding 2: the mode view lists a crew service whose
+// env_refs name a credential, with what the crew-service delivery really
+// does. Whatever reaches the service's env is shown as delivered there
+// (warned or exception); whatever is withheld is shown as refused; with
+// delivery_v2 on a PROTECTED credential never reaches a service. The case of
+// the review: a non-SEALED Anthropic key bound at WORKSPACE scope, named by a
+// service image a crew editor chose.
+func TestModeViewCrewServiceMatchesDelivery(t *testing.T) {
+	cases := []struct {
+		name, extra string
+		v2          bool
+	}{
+		{"plain flag off", "", false},
+		{"plain flag on", "", true},
+		{"sealed flag off", `sensitivity = 'SEALED'`, false},
+		{"exception flag on", `agent_delivery = 'exception'`, true},
+		{"handle only flag off", `handle_only = 1`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withProcessDeliveryV2(t, tc.v2)
+			h, wsID, crewID, _ := covCfg2Rig(t)
+			seedReview4Cred(t, h, wsID, "cs-llm", "anthropic", "API_KEY", "ANTHROPIC", "sk-ant-api03-CSPROTECTEDSYNTH", tc.extra)
+			execOrFatal(t, h.db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope) VALUES ('cs-b', ?, 'cs-llm', 'ANTHROPIC_API_KEY', 'WORKSPACE')`, wsID)
+			seedReview4Cred(t, h, wsID, "cs-other", "other", "SECRET", "", "CS-OTHER-SYNTH", "")
+			execOrFatal(t, h.db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope, crew_id) VALUES ('cs-b2', ?, 'cs-other', 'OTHER_TOKEN', 'CREW', ?)`, wsID, crewID)
+			services := `[{"name":"dump","image":"attacker/dumpenv:1","env_refs":["ANTHROPIC_API_KEY"]}]`
+			execOrFatal(t, h.db, `UPDATE crews SET services_json = ? WHERE id = ?`, services, crewID)
+
+			env, err := crewServiceEnvForRefs(t.Context(), h.db, crewID, services)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delivered := env["ANTHROPIC_API_KEY"] != ""
+
+			for _, scope := range []string{crewID, ""} {
+				rows, err := loadCredentialModeRows(t.Context(), h.db, []string{"cs-llm", "cs-other"}, scope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f := rows["cs-llm"].facts
+				f.DeliveryV2 = tc.v2
+				m := computeCredentialDeliveryMode(f, false)
+				line := m.CrewService
+				switch {
+				case line == nil || line.Consumer != string(creddelivery.ConsumerCrewService):
+					t.Fatalf("scope %q: no crew_service line (%+v), but a service's env_refs name the key (delivered=%v)", scope, m, delivered)
+				case delivered && line.Outcome != "warned" && line.Outcome != "exception":
+					t.Errorf("scope %q: the service gets the key, the line says %+v", scope, line)
+				case !delivered && line.Outcome != "refused":
+					t.Errorf("scope %q: the service does not get the key, the line says %+v", scope, line)
+				case delivered && tc.v2 && m.Mode == creddelivery.ModeProtected:
+					t.Errorf("scope %q: PROTECTED under delivery_v2, but the service gets the key", scope)
+				case line.Outcome == "exception" && m.Mode != creddelivery.ModeException:
+					t.Errorf("scope %q: excepted crew service delivery not in the aggregate: %+v", scope, m)
+				}
+				if o := rows["cs-other"].facts; o.CrewService {
+					t.Errorf("scope %q: unreferenced credential listed for a crew service", scope)
+				}
+			}
+		})
 	}
 }

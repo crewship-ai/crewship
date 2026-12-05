@@ -30,6 +30,8 @@ import {
   deliveryModeLabel,
   deliveryReasonText,
   peerQueryLineText,
+  crewServiceLineText,
+  type CrewServiceLine,
   type PeerQueryLine,
   isDeliveryMode,
   isLongLivedTokenReason,
@@ -86,6 +88,7 @@ export interface DeliveryModeCredential {
   delivery_reason?: string | null
   delivery_consumers?: string[] | null
   delivery_peer_query?: PeerQueryLine | null
+  delivery_crew_service?: CrewServiceLine | null
   agent_delivery_exception?: AgentDeliveryException | null
 }
 
@@ -146,6 +149,11 @@ export function DeliveryModePanel({ workspaceId, credential, canManage, onChange
       {credential.delivery_peer_query && (
         <p className="text-label text-muted-foreground" data-testid="delivery-peer-query">
           {peerQueryLineText(credential.delivery_peer_query)}
+        </p>
+      )}
+      {credential.delivery_crew_service && (
+        <p className="text-label text-muted-foreground" data-testid="delivery-crew-service">
+          {crewServiceLineText(credential.delivery_crew_service)}
         </p>
       )}
       {exception && (
