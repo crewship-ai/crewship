@@ -1,0 +1,126 @@
+/**
+ * How a credential reaches an agent — the admin-visible delivery mode
+ * (credentials PRD 1.0 §1, M-02). The server computes it with
+ * creddelivery.Decide (internal/api/credentials_mode.go); this module only
+ * names it for people.
+ *
+ *   PROTECTED  the value stays in the sidecar or on the server
+ *   EXCEPTION  the agent's process receives the value in plaintext, approved
+ *   REFUSED    a run that needs it fails before the value is decrypted
+ */
+
+export type DeliveryMode = "PROTECTED" | "EXCEPTION" | "REFUSED"
+
+export interface AgentDeliveryException {
+  reason: string
+  approved_by: string
+  approved_at: string
+}
+
+export interface DeliveryModeMeta {
+  label: string
+  /** What the mode means for a run, in one sentence. */
+  consequence: string
+  badgeClass: string
+}
+
+export const DELIVERY_MODES: Record<DeliveryMode, DeliveryModeMeta> = {
+  PROTECTED: {
+    label: "Protected",
+    consequence: "The value stays in the sidecar; the agent only gets a placeholder or a sidecar address.",
+    badgeClass: "border-success/40 bg-success/10 text-success",
+  },
+  EXCEPTION: {
+    label: "Exception",
+    consequence: "The agent's process receives the value in plaintext. Every delivery is audited.",
+    badgeClass: "border-warn/50 bg-warn/10 text-warn",
+  },
+  REFUSED: {
+    label: "Refused",
+    consequence: "A run that needs this credential fails before the value is decrypted.",
+    badgeClass: "border-destructive/40 bg-destructive/10 text-destructive",
+  },
+}
+
+export function isDeliveryMode(value: unknown): value is DeliveryMode {
+  return value === "PROTECTED" || value === "EXCEPTION" || value === "REFUSED"
+}
+
+/** Server reasons (creddelivery.Reason*), worded for the person who must act. */
+const REASONS: Record<string, string> = {
+  sidecar: "Delivered through the sidecar.",
+  server_side: "Used on the server only.",
+  sealed_agent_plaintext: "Sealed: it may reach agents only through the sidecar, and this path has none.",
+  sealed_no_human: "Sealed: no person can see it.",
+  provider_login_system_exception: "Provider sign-in: no protected path exists yet, so it is delivered as a system exception.",
+  handle_only: "Handle only: it is never delivered as a value.",
+  admin_exception: "An admin approved plaintext delivery.",
+  no_protected_path: "No protected path exists for this use, and no exception is approved.",
+  unknown_consumer: "Crewship does not know how this credential would be delivered.",
+}
+
+export function deliveryReasonText(reason: string | null | undefined): string {
+  if (!reason) return ""
+  return REASONS[reason] ?? reason
+}
+
+/** Consumers (creddelivery.Consumer*), as a short phrase. */
+const CONSUMERS: Record<string, string> = {
+  sidecar_proxy: "LLM proxy",
+  mcp_gateway: "MCP gateway",
+  agent_env: "agent environment",
+  agent_file: "agent file",
+  stdio_mcp: "stdio MCP server",
+}
+
+export function deliveryConsumerText(consumer: string): string {
+  return CONSUMERS[consumer] ?? consumer
+}
+
+/**
+ * Whether an exception can be approved for this credential at all. The server
+ * refuses SEALED (M-03) and handle-only with 422; the UI does not offer it.
+ */
+export function canApproveException(c: { sensitivity?: string | null; delivery_reason?: string | null }): boolean {
+  if (c.sensitivity === "SEALED") return false
+  if (c.delivery_reason === "handle_only" || c.delivery_reason === "sealed_agent_plaintext") return false
+  return true
+}
+
+export const MAX_EXCEPTION_REASON_LENGTH = 1000
+
+function agentDeliveryUrl(workspaceId: string, credentialId: string): string {
+  return `/api/v1/credentials/${encodeURIComponent(credentialId)}/agent-delivery/exception?workspace_id=${encodeURIComponent(workspaceId)}`
+}
+
+export interface AgentDeliveryState {
+  credential_id: string
+  agent_delivery: string
+  reason: string
+  approved_by: string
+  approved_at: string
+  delivery_mode: DeliveryMode
+  delivery_reason: string
+}
+
+type Fetcher = (input: string, init?: RequestInit) => Promise<Response>
+
+async function readState(res: Response, fallback: string): Promise<AgentDeliveryState> {
+  const data = (await res.json().catch(() => ({}))) as Partial<AgentDeliveryState> & { error?: string }
+  if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : `${fallback} (HTTP ${res.status}).`)
+  return data as AgentDeliveryState
+}
+
+export async function approveAgentDeliveryException(fetcher: Fetcher, workspaceId: string, credentialId: string, reason: string): Promise<AgentDeliveryState> {
+  const res = await fetcher(agentDeliveryUrl(workspaceId, credentialId), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason: reason.trim() }),
+  })
+  return readState(res, "The exception was not approved")
+}
+
+export async function withdrawAgentDeliveryException(fetcher: Fetcher, workspaceId: string, credentialId: string): Promise<AgentDeliveryState> {
+  const res = await fetcher(agentDeliveryUrl(workspaceId, credentialId), { method: "DELETE" })
+  return readState(res, "The exception was not withdrawn")
+}

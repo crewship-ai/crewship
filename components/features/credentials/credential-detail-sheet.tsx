@@ -65,6 +65,9 @@ import { GiveToAgentsDialog } from "./give-to-agents-dialog"
 import { PaysForPanel } from "./pays-for-panel"
 import { ProviderLoginActions, ProviderLoginCards } from "./provider-login-detail"
 import { CredentialTierBadge } from "./credential-tier-badge"
+import { DeliveryModeBadge, DeliveryModePanel } from "./credential-delivery-mode"
+import { useAbilities } from "@/hooks/use-abilities"
+import type { AgentDeliveryException } from "@/lib/credentials/delivery-mode"
 import { useCredentialFolders } from "@/hooks/use-credential-folders"
 import { buildFolderTree } from "@/lib/credentials/folders"
 import { BrandTile } from "./secrets-table"
@@ -134,6 +137,14 @@ interface CredentialSummary {
   /** The seat this row is, when it pays for a model — PRD provider-logins
    *  §10.1. Absent on a secret and on a server that predates the tab. */
   login?: ProviderLogin | null
+  /** How the credential reaches an agent: PROTECTED, EXCEPTION or REFUSED
+   *  (credentials PRD 1.0 §1), with the server's reason and the consumers it
+   *  would be handed to. Absent on a server that predates the field. */
+  delivery_mode?: string | null
+  delivery_reason?: string | null
+  delivery_consumers?: string[] | null
+  /** The admin-approved plaintext exception, null when none. */
+  agent_delivery_exception?: AgentDeliveryException | null
 }
 
 interface AuditEvent {
@@ -308,6 +319,10 @@ export function CredentialDetailSheet({
   const canDelete = canAct("delete")
   const canLowerSensitivity = canAct("lower_sensitivity")
   const canBind = canAct("manage_bindings")
+  // The agent-delivery exception routes are declared roleManage: the
+  // workspace role decides, exactly as the server's middleware does.
+  const { role: workspaceRole } = useAbilities()
+  const canManageDelivery = workspaceRole === "OWNER" || workspaceRole === "ADMIN"
 
   const effectiveSensitivity = sensitivity ?? credential?.sensitivity ?? null
 
@@ -771,6 +786,17 @@ export function CredentialDetailSheet({
           </ul>
         </DetailCard>
       )}
+
+      {credential.delivery_mode && (
+        <DetailCard title="Agent delivery" icon={ShieldCheck}>
+          <DeliveryModePanel
+            workspaceId={workspaceId}
+            credential={{ ...credential, sensitivity: effectiveSensitivity }}
+            canManage={canManageDelivery}
+            onChanged={() => onRefresh()}
+          />
+        </DetailCard>
+      )}
     </div>
   )
 
@@ -1041,6 +1067,7 @@ export function CredentialDetailSheet({
                     <Layers className="size-3" aria-hidden /> {credential.scope === "CREW" ? "Selected crews" : "Workspace"}
                   </span>
                   {isSecret && <CredentialTierBadge level={tierLevel} serverLabel={credential.security_level_label} />}
+                  {credential.delivery_mode && <DeliveryModeBadge mode={credential.delivery_mode} reason={credential.delivery_reason} />}
                   {classification && (
                     <span className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-label text-muted-foreground">
                       <Lock className="size-3" aria-hidden /> {classification[0] + classification.slice(1).toLowerCase()}

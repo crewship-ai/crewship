@@ -1415,3 +1415,29 @@ describe("native delivery evidence", () => {
     expect(screen.queryByText(/synthetic-secret/)).not.toBeInTheDocument()
   })
 })
+
+describe("agent delivery mode (credentials PRD 1.0 M-02, M-04)", () => {
+  const refusedMode = { delivery_mode: "REFUSED", delivery_reason: "no_protected_path", delivery_consumers: ["agent_env"], agent_delivery_exception: null }
+
+  it("shows the mode badge and the Agent delivery card with the reason", () => {
+    renderSheet(refusedMode)
+    expect(screen.getAllByText("Refused").length).toBeGreaterThan(0)
+    expect(screen.getByText("Agent delivery")).toBeInTheDocument()
+    expect(screen.getByText(/No protected path exists for this use/)).toBeInTheDocument()
+  })
+
+  it("offers Allow exception to OWNER and ADMIN only", () => {
+    for (const role of ["OWNER", "ADMIN", "MANAGER", "MEMBER", "VIEWER"]) {
+      h.role = role
+      const { unmount } = renderSheet(refusedMode)
+      const offered = screen.queryByRole("button", { name: /allow exception/i }) !== null
+      expect(offered, role).toBe(role === "OWNER" || role === "ADMIN")
+      unmount()
+    }
+  })
+
+  it("renders no delivery card for a server that does not report a mode", () => {
+    renderSheet()
+    expect(screen.queryByText("Agent delivery")).not.toBeInTheDocument()
+  })
+})

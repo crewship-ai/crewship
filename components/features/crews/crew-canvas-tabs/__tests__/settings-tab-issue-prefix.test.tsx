@@ -50,6 +50,11 @@ vi.mock("@/components/features/crews/crew-image-freshness", () => ({
 vi.mock("@/components/features/crews/crew-runtime-config", () => ({
   CrewRuntimeConfig: () => <div data-testid="runtime-config" />,
 }))
+vi.mock("@/components/features/crews/crew-credential-modes", () => ({
+  CrewCredentialModes: ({ crewId, canManage }: { crewId: string; canManage: boolean }) => (
+    <div data-testid="credential-modes" data-crew-id={crewId} data-can-manage={String(canManage)} />
+  ),
+}))
 vi.mock("@/components/features/crews/crew-escalations", () => ({
   // Like the real one: the escalations panel brings its own "Escalations" heading.
   CrewEscalations: () => <div data-testid="escalations"><h2>Escalations</h2></div>,
@@ -134,4 +139,25 @@ describe("Issue prefix field (#2118)", () => {
   for (const gone of ["Runtime & security", "Container resources", "Network policy"]) expect(screen.queryByText(gone)).not.toBeInTheDocument()
   // One heading: the panel names itself; Settings adds no second "Escalations".
   expect(screen.getAllByRole("heading", { name: "Escalations" })).toHaveLength(1)
+})
+
+describe("Credential delivery section (credentials PRD 1.0 M-02)", () => {
+  it("shows the crew's credential modes, with exception controls for an admin", () => {
+    permission.role = "ADMIN"
+    render(<SettingsTab workspaceId="w1" crew={baseCrew} agentsForCrew={[]} patch={vi.fn()} applyAvatarStyle={vi.fn()} onDelete={vi.fn()} />)
+    expect(screen.getByRole("heading", { name: "Credential delivery" })).toBeInTheDocument()
+    const modes = screen.getByTestId("credential-modes")
+    expect(modes).toHaveAttribute("data-crew-id", "c1")
+    expect(modes).toHaveAttribute("data-can-manage", "true")
+  })
+
+  it("is read-only below ADMIN", () => {
+    for (const role of ["MANAGER", "MEMBER", "VIEWER"]) {
+      permission.role = role
+      const { unmount } = render(<SettingsTab workspaceId="w1" crew={baseCrew} agentsForCrew={[]} patch={vi.fn()} applyAvatarStyle={vi.fn()} />)
+      expect(screen.getByTestId("credential-modes")).toHaveAttribute("data-can-manage", "false")
+      unmount()
+    }
+    permission.role = "ADMIN"
+  })
 })
