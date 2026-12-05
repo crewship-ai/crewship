@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS credentials (
 	status TEXT NOT NULL DEFAULT 'ACTIVE',
 	deleted_at TEXT,
 	allowed_hosts TEXT,
+	sensitivity TEXT NOT NULL DEFAULT 'STANDARD',
+	handle_only INTEGER NOT NULL DEFAULT 0,
+	agent_delivery TEXT,
 	created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE credential_crews (credential_id TEXT NOT NULL, crew_id TEXT NOT NULL, PRIMARY KEY (credential_id, crew_id));`); err != nil {

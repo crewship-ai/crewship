@@ -366,6 +366,7 @@ func (h *InternalHandler) applyCredentialsConfig(cfg *config.CredentialsConfig) 
 	h.SetCredentialDeliveryV2(cfg.DeliveryV2)
 	h.SetMCPGatewayV1(cfg.MCPGatewayV1)
 	setProcessCredentialDeliveryV2(cfg.DeliveryV2)
+	pipeline.SetCredentialDeliveryV2(cfg.DeliveryV2)
 }
 
 func (h *InternalHandler) SetCredentialDeliveryV2(enabled bool) {
