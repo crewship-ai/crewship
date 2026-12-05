@@ -1,150 +1,109 @@
-name: E2E Devcontainer
-
-# Heavy end-to-end provisioning test — pulls real base images and feature
-# artifacts from ghcr.io, builds a sample crew through the full seed +
-# provision flow, asserts cache + container state. ~8-15 min, rate-limited
-# by ghcr.io for anonymous requests.
-#
-# Deliberately NOT on every PR push: in practice it caught infra flakes
-# (rate limits, ghcr.io 5xx) far more often than real regressions, and a
-# 15-minute CI gate scares people away from small commits. The unit tests
-# in internal/devcontainer + internal/api/crew_provisioning_gc_test.go
-# cover the logic; this workflow is the live-fire sanity check.
-#
-# Run manually before merging anything that touches devcontainer or
-# provisioning code:
-#
-#     gh workflow run e2e-devcontainer.yml --ref <branch>
-#
-# Also runs nightly at 02:30 UTC against main.
-#
-# The onboarding-wizard spec used to run here, in a parallel
-# `e2e-onboarding-wizard` job. It has MOVED to the `onboarding-journey` job in
-# ci.yml, which runs on every pull request — the spec guards a repair (the
-# wizard's last click used to land on a deleted route) that a nightly cannot
-# protect, because by the time a nightly is red the regression is already on
-# main. It is not duplicated back here on purpose: two copies of that job would
-# drift, and the drifted copy would be the one nobody reads. ci.yml also runs on
-# push to main, so main keeps per-commit coverage rather than daily coverage.
-#
-# TODO(a11y-ci): e2e/a11y.spec.ts (axe wcag2a+wcag2aa scan of the nine
-# dashboard surfaces) is NOT wired into any CI workflow yet — it runs
-# manually on the dev VM via
-#     pnpm exec playwright test e2e/a11y.spec.ts
-# against a seeded instance. The embed half of the blocker is gone — see the
-# "Build web UI into the embed dir" step in ci.yml's `onboarding-journey` job,
-# which exports the real UI over the placeholder before `go build`; an a11y job
-# can copy that step. What it still needs is an onboarded + seeded workspace
-# (`crewship seed`) plus E2E_EMAIL/E2E_PASSWORD for playwright.config.ts
-# globalSetup. Until that lands, a11y scans stay dev-VM manual.
+name: One-shot complete Terraform feature graph benchmark
 
 on:
   workflow_dispatch: {}
-  schedule:
-    - cron: "30 2 * * *" # nightly 02:30 UTC
-
-# GitHub cron jitter can be ±5 min; cancel any in-flight run if a fresh
-# schedule fires so we don't queue duplicate slow E2E runs.
-concurrency:
-  group: e2e-devcontainer-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
-env:
-  GO_VERSION: "1.27.4"
-  NODE_VERSION: "22"
-  PNPM_VERSION: "10"
+concurrency:
+  group: terraform-hosted-probe-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  e2e-devcontainer:
-    name: E2E Devcontainer Provisioning
+  benchmark:
+    name: Terraform (${{ matrix.runtime }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [docker, podman]
+    env:
+      TERRAFORM_PROBE_RUNTIME: ${{ matrix.runtime }}
+      TERRAFORM_PROBE_EXPECT_GH_VERSION: "2.106.1"
+      BASELINE: 877ffef7b1da74225af1d8475020364af54152c8
+      CANDIDATE: 25d15d1843188fce959f3138ad3dcc71281758c2
+      PROBE_BASE: docker.io/library/node@sha256:d20a7b8b4184bf74fe77499b5460a3d69e582bc733d50287e40c3fe791764851
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: ./.github/actions/setup-go-embed
         with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Build sidecar + CLI
+          go-version: '1.27.4'
+      - name: Prepare the disposable runtime and time the base pull
         run: |
-          make build:sidecar
-          go build -o crewship ./cmd/crewship
-
-      - name: Generate ephemeral test secrets
-        # Generated per-run rather than hard-coded so:
-        #   1. Nothing in the repo trips the Gitleaks high-entropy scanner.
-        #   2. Each run starts from a clean cryptographic slate (no
-        #      cross-run state via accidentally-shared keys).
-        # Both vars are scoped to the GitHub Actions $GITHUB_ENV file, so
-        # subsequent steps inherit them automatically.
-        #
-        # ::add-mask:: before the write, or the values land in the log in
-        # cleartext: Actions prints the resolved `env:` block of every
-        # subsequent step, and $GITHUB_ENV values are not secrets, so
-        # nothing redacts them by default. Harmless in itself — they are
-        # throwaway per-run keys — but a workflow log that shows what a
-        # NEXTAUTH_SECRET looks like is a pattern nobody should copy into
-        # a job where the value is real.
-        run: |
-          nextauth="$(openssl rand -hex 32)"
-          enckey="$(openssl rand -hex 32)"
-          echo "::add-mask::$nextauth"
-          echo "::add-mask::$enckey"
-          {
-            echo "NEXTAUTH_SECRET=$nextauth"
-            echo "ENCRYPTION_KEY=$enckey"
-          } >> "$GITHUB_ENV"
-
-      - name: Start dev server in background
-        env:
-          # CI runner can't write to /var/lib/crewship (default); redirect
-          # state + storage + logs into the workspace.
-          CREWSHIP_STORAGE_BASE_PATH: ${{ github.workspace }}/.crewship-data
-          CREWSHIP_LOG_PATH: ${{ github.workspace }}/.crewship-logs
-          CREWSHIP_BOLT_PATH: ${{ github.workspace }}/.crewship-data/state.db
-          DATABASE_URL: file:${{ github.workspace }}/.crewship-data/crewship.db
-          CREWSHIP_NEXTJS_URL: http://localhost:8080
-          CREWSHIP_SKIP_SIDECAR: "1"
-          # NEXTAUTH_SECRET (server only mounts /api/* when JWTSecret is set
-          # — without this /healthz responds but bootstrap 404s) and
-          # ENCRYPTION_KEY (required by internal/encryption for credential
-          # seed) come from $GITHUB_ENV via the previous step.
-        run: |
-          mkdir -p "$CREWSHIP_STORAGE_BASE_PATH" "$CREWSHIP_LOG_PATH"
-          ./crewship start >/tmp/crewship.log 2>&1 &
-          echo $! > /tmp/crewship.pid
-          for i in $(seq 1 60); do
-            if curl -sf -o /dev/null "http://localhost:8080/healthz"; then
-              echo "server up after ${i}s"
-              exit 0
+          set -euo pipefail
+          if [ "$TERRAFORM_PROBE_RUNTIME" = podman ]; then
+            if ! command -v podman >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq podman
             fi
-            sleep 1
-          done
-          echo "server failed to start" >&2
-          cat /tmp/crewship.log >&2
-          exit 1
+            state="$(mktemp -d "$RUNNER_TEMP/terraform-podman-XXXXXXXX")"
+            socket="$state/podman.sock"
+            # Redirect the daemon log as the runner user inside its temporary directory.
+            # shellcheck disable=SC2024
+            sudo podman --root "$state/graph" --runroot "$state/run" \
+              system service --time=0 "unix://$socket" >"$state/podman.log" 2>&1 &
+            for _ in $(seq 1 30); do
+              [ -S "$socket" ] && break
+              sleep 1
+            done
+            test -S "$socket"
+            sudo chown "$(id -u)" "$socket"
+            chmod 0600 "$socket"
+            export DOCKER_HOST="unix://$socket"
+            runner=(podman --remote --url "$DOCKER_HOST")
+            test "$("${runner[@]}" info --format '{{.Host.Security.Rootless}}')" = false
+          else
+            export DOCKER_HOST=unix:///var/run/docker.sock
+            runner=(docker)
+          fi
+          echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
+          if "${runner[@]}" image inspect "$PROBE_BASE" >/dev/null 2>&1; then
+            echo "base_preexisting=true"
+          else
+            echo "base_preexisting=false"
+          fi
+          time "${runner[@]}" pull "$PROBE_BASE"
 
-      - name: Bootstrap admin + CLI token
-        env:
-          CREWSHIP_SERVER: http://localhost:8080
-        run: ./crewship seed --offline-demo --skip-issues --server "$CREWSHIP_SERVER"
-
-      - name: Run E2E devcontainer test
-        run: bash scripts/e2e-devcontainer-test.sh
-        env:
-          CREWSHIP_SERVER: http://localhost:8080
-          CREWSHIP: ./crewship
-          CREWSHIP_DB: ${{ github.workspace }}/.crewship-data/crewship.db
-
-      - name: Dump server log on failure
-        if: failure()
-        run: cat /tmp/crewship.log || true
-
-      - name: Stop server
-        if: always()
+      - name: Compile matching profiling harnesses from the two immutable product trees
         run: |
-          [ -f /tmp/crewship.pid ] && kill "$(cat /tmp/crewship.pid)" 2>/dev/null || true
+          set -euo pipefail
+          git fetch origin refs/pull/5792/head
+          git cat-file -e "$BASELINE^{commit}"
+          git cat-file -e "$CANDIDATE^{commit}"
+          test "$(git merge-base "$BASELINE" "$CANDIDATE")" = "$BASELINE"
+          for label in baseline candidate; do
+            case "$label" in
+              baseline) revision="$BASELINE" ;;
+              candidate) revision="$CANDIDATE" ;;
+            esac
+            mkdir "$RUNNER_TEMP/terraform-$label"
+            git archive "$revision" | tar -xf - -C "$RUNNER_TEMP/terraform-$label"
+            cp internal/devcontainer/terraform_hosted_probe_test.go "$RUNNER_TEMP/terraform-$label/internal/devcontainer/terraform_hosted_probe_test.go"
+            (
+              cd "$RUNNER_TEMP/terraform-$label"
+              go test -p 3 -tags terraform_hosted_probe -c -o "$RUNNER_TEMP/terraform-$label.test" ./internal/devcontainer
+            )
+            printf 'COMPILED %s %s\n' "$label" "$revision"
+          done
+
+      - name: Time the same complete graph and verify Terraform and GitHub CLI
+        run: |
+          set -euo pipefail
+          run_sample() {
+            label="$1"
+            phase="$2"
+            graph="$3"
+            printf 'SAMPLE source=%s phase=%s graph=%s\n' "$label" "$phase" "$graph"
+            TERRAFORM_PROBE_PHASE="$phase" TERRAFORM_PROBE_GRAPH="$graph" \
+              "$RUNNER_TEMP/terraform-$label.test" -test.run '^TestHostedTerraformProvisionBenchmark$' -test.v
+          }
+          run_sample baseline cold explicit
+          run_sample candidate cold explicit
+          run_sample candidate additive explicit
+          run_sample baseline additive explicit
+          run_sample candidate additive implicit
