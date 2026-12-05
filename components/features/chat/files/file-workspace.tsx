@@ -1,9 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
-import { EditorState } from "@codemirror/state"
-import { EditorView } from "@codemirror/view"
 import { ArrowLeft, Download, Pencil, Save, X } from "lucide-react"
 import { AuthenticatedDownload } from "./authenticated-download"
 import { apiFetch } from "@/lib/api-fetch"
@@ -89,11 +87,6 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, textFile, attempt])
 
-  const editorExtensions = useMemo(() => [], [])
-  // CodeMirror renders the same syntax-highlighted document in both states.
-  // Read-only is the default; the user explicitly enters edit mode.
-  const readOnlyExtensions = useMemo(() => [EditorState.readOnly.of(true), EditorView.editable.of(false)], [])
-
   const onEditorDirty = useCallback((value: boolean) => {
     setDirty(value)
     onDirtyChange?.(value)
@@ -160,9 +153,8 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
           onSave={(next) => { if (editing) void save(next) }}
           onDirtyChange={onEditorDirty}
           saveRef={saveRef}
-          readOnly={saving}
+          readOnly={saving || !editing}
           autoFocus={!props.readOnly}
-          extraExtensions={editing ? editorExtensions : readOnlyExtensions}
         />}
       </> : <FilePreview url={route} name={file.name} onClose={onClose} showHeader={false} />}
     </div>
