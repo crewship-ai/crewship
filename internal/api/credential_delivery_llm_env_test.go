@@ -167,3 +167,50 @@ func TestCredentialDeliveryMode_OpenCodeAgentFlipsLLMKey(t *testing.T) {
 		}
 	}
 }
+
+// Stream docs8, item 5: one OpenCode agent holds two LLM keys. The key of the
+// provider its model is proxy-routed to stays in the sidecar (PROTECTED via the
+// LLM proxy, no exception needed); the other provider's key is written into
+// the agent env, so the crew view shows it as needing an admin exception
+// (REFUSED without one, EXCEPTION with one, via agent_env).
+func TestCredentialDeliveryMode_OpenCodeEnvKeyVersusSidecarKey(t *testing.T) {
+	rig := seedModeRig(t)
+	execOrFatal(t, rig.r.db, `INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, status, sensitivity, handle_only, created_by, created_at, updated_at)
+		VALUES ('c-or', ?, 'OPENROUTER_KEY', 'enc', 'API_KEY', 'OPENROUTER', 'WORKSPACE', 'ACTIVE', 'STANDARD', 0,
+			(SELECT created_by FROM credentials WHERE id = 'c-llm'), datetime('now'), datetime('now'))`, rig.wsID)
+	execOrFatal(t, rig.r.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
+		VALUES ('ac-or','mode-agent','c-or','OPENROUTER_API_KEY',0,datetime('now'))`)
+	execOrFatal(t, rig.r.db, `UPDATE agents SET cli_adapter = 'OPENCODE', llm_model = 'openrouter/anthropic/claude-sonnet-4.5' WHERE id = 'mode-agent'`)
+
+	crewModes := func() map[string]crewCredentialModeItem {
+		t.Helper()
+		var crew crewCredentialModesResponse
+		if code := modeGet(t, rig, rig.ownerTok, "/api/v1/crews/mode-crew/credential-modes", &crew); code != 200 {
+			t.Fatalf("crew view: %d", code)
+		}
+		out := map[string]crewCredentialModeItem{}
+		for _, it := range crew.Credentials {
+			out[it.CredentialID] = it
+		}
+		return out
+	}
+	want := func(items map[string]crewCredentialModeItem, id, mode, reason, consumer string) {
+		t.Helper()
+		it, ok := items[id]
+		if !ok {
+			t.Fatalf("%s missing from the crew view", id)
+		}
+		if it.DeliveryMode != mode || it.DeliveryReason != reason || len(it.DeliveryConsumers) != 1 || it.DeliveryConsumers[0] != consumer {
+			t.Fatalf("%s = %s/%s via %v, want %s/%s via %s", id, it.DeliveryMode, it.DeliveryReason, it.DeliveryConsumers, mode, reason, consumer)
+		}
+	}
+
+	items := crewModes()
+	want(items, "c-or", "PROTECTED", creddelivery.ReasonSidecar, string(creddelivery.ConsumerSidecarProxy))
+	want(items, "c-llm", "REFUSED", creddelivery.ReasonNoProtectedPath, string(creddelivery.ConsumerAgentEnv))
+
+	execOrFatal(t, rig.r.db, `UPDATE credentials SET agent_delivery='exception', agent_delivery_reason='opencode reads it from env', agent_delivery_at='2026-12-05T10:00:00Z' WHERE id='c-llm'`)
+	items = crewModes()
+	want(items, "c-llm", "EXCEPTION", creddelivery.ReasonAdminException, string(creddelivery.ConsumerAgentEnv))
+	want(items, "c-or", "PROTECTED", creddelivery.ReasonSidecar, string(creddelivery.ConsumerSidecarProxy))
+}

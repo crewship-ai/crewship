@@ -98,7 +98,7 @@ func assertLLMKeyRefusals(t *testing.T, label string, refusals []agentEnvLLMKeyR
 	if r, ok := got["cred-plain"]; !ok || r.Enforced != v2 || r.Decision.Reason != creddelivery.ReasonNoProtectedPath {
 		t.Errorf("%s v2=%v: plain refusal = %+v (present=%v), want enforced=%v %s", label, v2, r, ok, v2, creddelivery.ReasonNoProtectedPath)
 	}
-	err := agentEnvLLMKeyRefusedError(refusals)
+	err := agentEnvLLMKeyRefusedError(refusals, false)
 	if err == nil || !strings.Contains(err.Error(), "cred-sealed") {
 		t.Errorf("%s v2=%v: run error = %v, want one naming cred-sealed", label, v2, err)
 	}
@@ -201,6 +201,9 @@ func TestEnsureSidecar_FailsRunOnRefusedLLMKey(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cred-sealed") {
 		t.Fatalf("ensureSidecar err = %v, want a refusal naming cred-sealed", err)
 	}
+	if !strings.Contains(err.Error(), peerQueryProtectedKeyText) {
+		t.Fatalf("ensureSidecar err = %q, want it to say an agent-to-agent query cannot use a protected key yet", err)
+	}
 	if envHas(env, sealedLLMValue) {
 		t.Fatal("env returned with the SEALED key")
 	}
@@ -208,5 +211,25 @@ func TestEnsureSidecar_FailsRunOnRefusedLLMKey(t *testing.T) {
 	var run RunState
 	if json.Unmarshal(data, &run) != nil || run.Status != "error" {
 		t.Fatalf("run status = %q, want error", run.Status)
+	}
+}
+
+const peerQueryProtectedKeyText = "an agent-to-agent query cannot use a protected key yet"
+
+// Only a peer query is told that its way of querying is the reason: a run
+// whose sidecar is merely switched off gets the plain refusal.
+func TestAgentEnvLLMKeyRefusedError_PeerQueryWording(t *testing.T) {
+	req := AgentRunRequest{AgentSlug: "fixture", RunID: "run-one", CLIAdapter: "CLAUDE_CODE", Credentials: llmKeyCreds(false)}
+	refusals := agentEnvLLMKeyRefusals(req, false, false)
+	peer := agentEnvLLMKeyRefusedError(refusals, true)
+	if peer == nil || !strings.Contains(peer.Error(), peerQueryProtectedKeyText) || !strings.Contains(peer.Error(), "cred-sealed") {
+		t.Fatalf("peer query error = %v, want the agent-to-agent wording naming cred-sealed", peer)
+	}
+	if strings.Contains(peer.Error(), sealedLLMValue) {
+		t.Fatalf("peer query error carries a value: %v", peer)
+	}
+	plain := agentEnvLLMKeyRefusedError(refusals, false)
+	if plain == nil || strings.Contains(plain.Error(), "agent-to-agent") {
+		t.Fatalf("non-peer error = %v, want the plain refusal", plain)
 	}
 }

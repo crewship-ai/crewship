@@ -26,6 +26,7 @@ requirements and the unauthenticated OAuth callback.
 | `DELETE` | [`/api/v1/integrations/{integrationId}`](#delete-workspace-integration) | Delete a workspace integration |
 | `POST` | [`/api/v1/integrations/{integrationId}/test`](#test-workspace-integration) | Test a workspace MCP connection |
 | `GET` | [`/api/v1/integrations/crews`](#all-crew-integrations) | Cross-crew integration overview |
+| `GET` | [`/api/v1/integrations/binding-approvals`](#mcp-binding-approvals) | Credential approval of every agent MCP binding |
 | `GET` | [`/api/v1/crews/{crewId}/integrations`](#list-crew-integrations) | List crew MCP bindings |
 | `POST` | [`/api/v1/crews/{crewId}/integrations`](#create-crew-integration) | Create a crew MCP binding |
 | `PATCH` | [`/api/v1/crews/{crewId}/integrations/{integrationId}`](#update-crew-integration) | Update a crew binding |
@@ -794,6 +795,33 @@ Cross-crew overview of all crew-level integration bindings.
 |---|---|
 | `400` | Missing workspace context |
 | `500` | Database failure while loading the overview |
+
+### MCP Binding Approvals
+
+```
+GET /api/v1/integrations/binding-approvals?workspace_id={workspaceId}
+```
+
+**Auth:** OWNER or ADMIN.
+
+**Request:** No body.
+
+Every agent MCP binding in the workspace that carries a credential, as in
+`GET /api/v1/agents/{agentId}/integrations` plus `agent_name`, with the ones
+that need an approval first (`needs_admin_approval`, then `not_granted`, then
+`legacy`). After the credentials v2 upgrade, a binding of a SEALED credential
+or a provider login is `needs_admin_approval` until an OWNER or ADMIN saves it
+again (`PATCH /api/v1/agents/{agentId}/integrations/{bindingId}` with the same
+`credential_id`). See [Agent Integrations](/api-reference/agents#agent-integrations)
+for the fields.
+
+**Response:** `200 OK` -- array of agent binding objects.
+
+| Status | Condition |
+|---|---|
+| `400` | Missing workspace context |
+| `403` | Caller is not OWNER or ADMIN |
+| `500` | Database failure |
 
 ### List Crew Integrations
 

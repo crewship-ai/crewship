@@ -6,7 +6,10 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 const migrationVersionMCPBindingCredentialApproval = 20261205151434
@@ -44,6 +47,16 @@ func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
 		{"c-login", "PROVIDER_LOGIN", "ANTHROPIC", "STANDARD"},
 		{"c-cli", "AI_CLI_TOKEN", "CUSTOM", "STANDARD"},
 		{"c-provider-key", "API_KEY", " anthropic ", "STANDARD"},
+		// providerlogin.Canonical aliases: the runtime treats them as logins.
+		{"c-amazon-bedrock", "API_KEY", "amazon-bedrock", "STANDARD"},
+		{"c-aws-bedrock", "API_KEY", " AWS-Bedrock ", "STANDARD"},
+		{"c-opencode-go", "API_KEY", "opencode-go", "STANDARD"},
+		{"c-zai-coding-plan", "API_KEY", "ZAI-CODING-PLAN", "STANDARD"},
+		// Whitespace SQLite's TRIM does not strip: never approved here.
+		{"c-tab-anthropic", "API_KEY", "\tANTHROPIC\n", "STANDARD"},
+		{"c-nbsp-custom", "API_KEY", "\u00a0CUSTOM", "STANDARD"},
+		// An ordinary provider spelled with spaces stays an ordinary credential.
+		{"c-padded-custom", "API_KEY", "  custom-vault ", "STANDARD"},
 	} {
 		exec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, sensitivity, created_by, created_at, updated_at)
 			VALUES (?, 'ws', ?, 'enc', ?, ?, ?, 'u', datetime('now'), datetime('now'))`, c.id, c.id, c.typ, c.provider, c.sensitivity)
@@ -60,6 +73,8 @@ func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
 	}
 	want := map[string]string{
 		"b-c-plain": "legacy", "b-c-sealed": "", "b-c-login": "", "b-c-cli": "", "b-c-provider-key": "", "b-none": "",
+		"b-c-amazon-bedrock": "", "b-c-aws-bedrock": "", "b-c-opencode-go": "", "b-c-zai-coding-plan": "",
+		"b-c-tab-anthropic": "", "b-c-nbsp-custom": "", "b-c-padded-custom": "legacy",
 	}
 	for id, w := range want {
 		var got sql.NullString
@@ -68,6 +83,28 @@ func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
 		}
 		if got.String != w || (w == "" && got.Valid) {
 			t.Errorf("%s credential_approved_by = %v, want %q", id, got, w)
+		}
+	}
+}
+
+// The migration's provider list is the runtime's: every provider and alias
+// providerlogin.IsProvider accepts is in the SQL IN list, so no binding the
+// runtime refuses as a login is marked 'legacy'.
+func TestMigrate_MCPBindingCredentialApproval_ProviderListMatchesRuntime(t *testing.T) {
+	t.Parallel()
+	raw, err := migrationFS.ReadFile("migrations/20261205151434_mcp_binding_credential_approval.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlText := string(raw)
+	names := append([]string{}, providerlogin.Providers()...)
+	names = append(names, "AMAZON-BEDROCK", "AWS-BEDROCK", "OPENCODE-GO", "ZAI-CODING-PLAN")
+	for _, n := range names {
+		if !providerlogin.IsProvider(n) {
+			t.Fatalf("%s is not a provider login spelling any more; update this test", n)
+		}
+		if !strings.Contains(sqlText, "'"+n+"'") {
+			t.Errorf("migration does not treat %s as a login provider, the runtime does", n)
 		}
 	}
 }
