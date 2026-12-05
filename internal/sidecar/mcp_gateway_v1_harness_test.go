@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/mcpauditspool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -106,8 +108,10 @@ func newFakeMCPAuthority(t *testing.T) *fakeMCPAuthority {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+			// crewshipd's per-record limit (internal/api MCPGatewayAudit).
+			raw, err := io.ReadAll(io.LimitReader(r.Body, mcpauditspool.MaxRecordBytes+1))
 			var rec mcpAuditRecord
-			if err := json.NewDecoder(r.Body).Decode(&rec); err != nil || rec.EventID == "poison" {
+			if err != nil || len(raw) > mcpauditspool.MaxRecordBytes || json.Unmarshal(raw, &rec) != nil || rec.EventID == "poison" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -171,9 +175,20 @@ const (
 )
 
 type upstreamRequest struct {
-	Method  string
-	Header  http.Header
-	Session string
+	Method    string
+	Header    http.Header
+	Session   string
+	RPCMethod string // JSON-RPC method of a POST body
+	ToolName  string // params.name of a tools/call
+}
+
+// upstreamRPC is the parsed JSON-RPC body a raw hook sees.
+type upstreamRPC struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params struct {
+		Name string `json:"name"`
+	} `json:"params"`
 }
 
 type fakeMCPUpstream struct {
@@ -184,6 +199,11 @@ type fakeMCPUpstream struct {
 	toolCalls map[string]int
 	// onCall runs inside every tool handler before it answers.
 	onCall func(name string)
+	// raw, when set, may answer a request itself (returning true) instead
+	// of the go-sdk server: a hostile upstream.
+	raw func(w http.ResponseWriter, r *http.Request, rpc upstreamRPC) bool
+	// server is the go-sdk server; tests may add tools to it.
+	server *mcp.Server
 }
 
 func newFakeMCPUpstream(t *testing.T, era string, useTLS bool) *fakeMCPUpstream {
@@ -241,12 +261,24 @@ func newFakeMCPUpstream(t *testing.T, era string, useTLS bool) *fakeMCPUpstream 
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
 			}
 		})
+	u.server = server
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: era == eraModern, DisableLocalhostProtection: true})
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpc upstreamRPC
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(body, &rpc)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		u.mu.Lock()
-		u.requests = append(u.requests, upstreamRequest{Method: r.Method, Header: r.Header.Clone(), Session: r.Header.Get("Mcp-Session-Id")})
+		u.requests = append(u.requests, upstreamRequest{Method: r.Method, Header: r.Header.Clone(), Session: r.Header.Get("Mcp-Session-Id"),
+			RPCMethod: rpc.Method, ToolName: rpc.Params.Name})
+		raw := u.raw
 		u.mu.Unlock()
+		if raw != nil && raw(w, r, rpc) {
+			return
+		}
 		handler.ServeHTTP(w, r)
 	})
 	if useTLS {
@@ -256,6 +288,12 @@ func newFakeMCPUpstream(t *testing.T, era string, useTLS bool) *fakeMCPUpstream 
 	}
 	t.Cleanup(u.srv.Close)
 	return u
+}
+
+func (u *fakeMCPUpstream) setRaw(fn func(w http.ResponseWriter, r *http.Request, rpc upstreamRPC) bool) {
+	u.mu.Lock()
+	u.raw = fn
+	u.mu.Unlock()
 }
 
 func (u *fakeMCPUpstream) calls(name string) int {

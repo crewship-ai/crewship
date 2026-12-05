@@ -29,6 +29,9 @@ const (
 	DefaultStateDir = "/tmp/crewship-sidecar-state"
 	// MaxLineBytes bounds one spool line on both sides.
 	MaxLineBytes = 1 << 20
+	// MaxRecordBytes is the largest audit record crewshipd accepts (the
+	// audit endpoint and the drain). The sidecar clamps every record to fit.
+	MaxRecordBytes = 16 << 10
 )
 
 // FileName is the spool's file name for one crew.

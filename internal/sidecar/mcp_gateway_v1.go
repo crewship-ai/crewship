@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/httpsafe"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -119,6 +121,11 @@ type mcpGatewayV1 struct {
 	refreshAfter  time.Duration
 	maxAge        time.Duration
 
+	// Upstream limits (mcpUpstreamMax*, mcpUpstreamCallTimeout).
+	upstreamMaxResponseBytes int64
+	upstreamMaxCallBytes     int64
+	upstreamCallTimeout      time.Duration
+
 	handler *mcp.StreamableHTTPHandler
 
 	snapMu sync.Mutex
@@ -146,6 +153,10 @@ func newMCPGatewayV1(ipc *IPCConfig, allowlist *DomainAllowlist, freeMode, allow
 		refreshAfter: mcpSnapshotRefreshAfter,
 		maxAge:       mcpSnapshotMaxAge,
 		snaps:        map[string]*mcpAgentSnapshot{},
+
+		upstreamMaxResponseBytes: mcpUpstreamMaxResponseBytes,
+		upstreamMaxCallBytes:     mcpUpstreamMaxCallBytes,
+		upstreamCallTimeout:      mcpUpstreamCallTimeout,
 	}
 	// The dial-time SSRF guard follows the crew's private-endpoint opt-in, so
 	// an on-prem MCP server in RFC1918 works when the crew allows it.
@@ -209,7 +220,9 @@ func (s *Server) handleMCPGatewayV1(w http.ResponseWriter, r *http.Request) {
 	// path so an id can never smuggle a path separator.
 	escaped := strings.TrimPrefix(r.URL.EscapedPath(), mcpGatewayV1Prefix)
 	serverID, err := url.PathUnescape(escaped)
-	if err != nil || serverID == "" || strings.Contains(escaped, "/") || strings.Contains(serverID, "/") {
+	// The server id is agent-controlled and lands in every audit record of
+	// the request; an oversized one would make the record undeliverable.
+	if err != nil || serverID == "" || len(serverID) > mcpMaxServerIDLen || strings.Contains(escaped, "/") || strings.Contains(serverID, "/") {
 		writeJSONResponse(w, http.StatusNotFound, map[string]string{"error": "unknown MCP gateway path"})
 		return
 	}
@@ -414,7 +427,9 @@ func (g *mcpGatewayV1) listTools(ctx context.Context, caller mcpGatewayCaller) (
 	if err != nil {
 		return nil, fmt.Errorf("MCP server %q is unreachable", spec.Name)
 	}
-	tools, err := conn.listTools(ctx)
+	upCtx, cancelUp := g.upstreamOpContext(ctx)
+	tools, err := conn.listTools(upCtx)
+	cancelUp()
 	if err != nil {
 		g.pool.evict(conn)
 		return nil, fmt.Errorf("MCP server %q did not return its tools", spec.Name)
@@ -422,7 +437,10 @@ func (g *mcpGatewayV1) listTools(ctx context.Context, caller mcpGatewayCaller) (
 	disabled := toolSet(spec.DisabledTools)
 	out := make([]*mcp.Tool, 0, len(tools))
 	for _, t := range tools {
-		if !disabled[t.Name] {
+		if disabled[t.Name] {
+			continue
+		}
+		if t = scrubTool(t, spec.Credential); t != nil {
 			out = append(out, t)
 		}
 	}
@@ -442,6 +460,30 @@ func toolError(text string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
+// mcpMaxToolNameLen is the MCP tool name limit; mcpMaxServerIDLen bounds the
+// server id from the request path. Both are agent-controlled and go into every
+// audit record, which must stay deliverable (mcpauditspool.MaxRecordBytes).
+const (
+	mcpMaxToolNameLen = 128
+	mcpMaxServerIDLen = 128
+)
+
+// toolNameProblem reports why an agent-supplied tool name is refused before
+// anything is audited or sent upstream, or "" when it is acceptable.
+func toolNameProblem(name string) string {
+	switch {
+	case name == "":
+		return "the tool name is empty"
+	case len(name) > mcpMaxToolNameLen:
+		return fmt.Sprintf("the tool name is %d bytes long; the limit is %d", len(name), mcpMaxToolNameLen)
+	case !utf8.ValidString(name):
+		return "the tool name is not valid UTF-8"
+	case strings.IndexFunc(name, unicode.IsControl) >= 0:
+		return "the tool name contains control characters"
+	}
+	return ""
+}
+
 func (g *mcpGatewayV1) callTool(ctx context.Context, caller mcpGatewayCaller, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	name := req.Params.Name // the body, never the Mcp-Name header
 	base := mcpAuditRecord{
@@ -452,8 +494,15 @@ func (g *mcpGatewayV1) callTool(ctx context.Context, caller mcpGatewayCaller, re
 	deny := func(reason, code string) (*mcp.CallToolResult, error) {
 		rec := base
 		rec.Phase, rec.Status, rec.ErrorCode = "result", "denied", code
-		g.audit.Record(rec)
+		g.audit.Deny(rec)
 		return toolError(reason), nil
+	}
+	// Validate the agent-controlled name before anything is audited: an
+	// oversized name would make crewshipd reject the intent and the result
+	// for good, so the call would leave no trace.
+	if problem := toolNameProblem(name); problem != "" {
+		base.ToolName = auditToolName(name)
+		return deny("MCP gateway refused the call: "+problem, "invalid_tool_name")
 	}
 
 	spec, reason := g.authorizeCall(ctx, caller)
@@ -489,8 +538,9 @@ func (g *mcpGatewayV1) callTool(ctx context.Context, caller mcpGatewayCaller, re
 	}
 
 	start := time.Now()
-	upCtx, cancelUp := upstreamContext(ctx)
+	upCtx, cancelUp := g.upstreamOpContext(ctx)
 	res, err := conn.cs.CallTool(upCtx, &mcp.CallToolParams{Name: name, Arguments: rawArguments(req.Params.Arguments)})
+	upTimedOut := errors.Is(upCtx.Err(), context.DeadlineExceeded)
 	cancelUp()
 	result := intent
 	result.Phase = "result"
@@ -500,6 +550,11 @@ func (g *mcpGatewayV1) callTool(ctx context.Context, caller mcpGatewayCaller, re
 		result.Status, result.ErrorCode = "timeout", "cancelled"
 		g.audit.Record(result)
 		return nil, ctx.Err()
+	case err != nil && upTimedOut:
+		g.pool.evict(conn)
+		result.Status, result.ErrorCode = "timeout", "upstream_timeout"
+		g.audit.Record(result)
+		return toolError(fmt.Sprintf("MCP server %q did not finish tool %q within %v", spec.Name, name, g.upstreamCallTimeout)), nil
 	case err != nil:
 		// The session may be gone (expired legacy session, dropped
 		// connection); the next call reconnects.

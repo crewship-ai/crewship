@@ -387,10 +387,11 @@ type mcpGatewayAuditRecord struct {
 	Status       string    `json:"status"`
 	ErrorCode    string    `json:"error_code"`
 	DurationMS   int64     `json:"duration_ms"`
+	Count        int64     `json:"count"` // refusals an aggregated denial stands for (0 = one)
 	At           time.Time `json:"at"`
 }
 
-const mcpGatewayAuditMaxBytes = 16 << 10
+const mcpGatewayAuditMaxBytes = mcpauditspool.MaxRecordBytes
 
 func (rec *mcpGatewayAuditRecord) complete() bool {
 	return rec.EventID != "" && rec.WorkspaceID != "" && rec.AgentID != "" && rec.ServerID != "" && rec.ToolName != "" &&
@@ -450,6 +451,9 @@ func storeMCPGatewayAudit(ctx context.Context, db *sql.DB, rec *mcpGatewayAuditR
 	}
 	status := map[string]string{"success": "success", "error": "error", "denied": "denied", "timeout": "timeout"}[rec.Status]
 	detail := rec.ErrorCode
+	if rec.Count > 1 {
+		detail = strings.TrimSpace(fmt.Sprintf("%s count=%d", detail, rec.Count))
+	}
 	if rec.CredentialID != "" {
 		detail = strings.TrimSpace(detail + " credential=" + rec.CredentialID)
 	}
