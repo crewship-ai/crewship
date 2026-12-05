@@ -174,6 +174,13 @@ type Provider struct {
 	runtimeIdleVerifier func(context.Context, string, string) error
 	crewPruneVerifier   func(context.Context, []string) error
 
+	// MCP gateway audit drain (D8, gateway_audit_drain.go): the sink that
+	// stores spool records read out of a crew runtime before it stops, and
+	// how often a drain could not be completed.
+	gatewayAuditMu            sync.RWMutex
+	gatewayAuditSink          provider.GatewayAuditSink
+	gatewayAuditDrainFailures atomic.Int64
+
 	// Outdated-sidecar recreation (#3964, sidecar_refresh.go): the observer
 	// told about each replacement, and the replacement noted under the crew
 	// lock while its successor is being created.

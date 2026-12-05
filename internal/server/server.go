@@ -372,6 +372,12 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 		s.containerCleanup.DB = deps.DB
 		s.containerCleanup.BootAt = time.Now().UTC()
 	}
+	// D8: a provider reads the MCP gateway audit spool out of a running crew
+	// runtime before stopping it; the records land in the same store, with
+	// the same validation, as the sidecar's own delivery.
+	if drainer, ok := ctr.(provider.GatewayAuditDrainer); ok && deps != nil && deps.DB != nil {
+		drainer.SetGatewayAuditSink(goapi.NewMCPGatewayAuditSpoolSink(deps.DB, logger))
+	}
 	if docker, ok := ctr.(*dockerprovider.Provider); ok && deps != nil && deps.DB != nil {
 		docker.SetCrewOwnerCheck(func(ctx context.Context, id string) error {
 			var deleted sql.NullString

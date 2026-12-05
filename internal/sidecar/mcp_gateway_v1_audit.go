@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/mcpauditspool"
 )
 
 // MCP gateway audit (D8): two-phase, write-ahead, fail-closed.
@@ -31,8 +33,14 @@ import (
 //     event_id + phase, so a record is stored exactly once.
 //
 // The spool lives next to the run journal (CREWSHIP_SIDECAR_STATE_DIR,
-// default /tmp/crewship-sidecar-state, 0700 owned by the sidecar UID), so it
-// survives a sidecar restart but not the container being recreated.
+// default /tmp/crewship-sidecar-state, 0700 owned by the sidecar UID). /tmp is
+// a tmpfs, so the spool survives a sidecar restart but not a container stop.
+// The container's PID 1 does not forward SIGTERM to the sidecar, so a stop
+// gives the sidecar no chance to flush; instead crewshipd reads the pending
+// records out of the running container before it stops or removes it
+// (provider docker drainGatewayAudit, api IngestMCPGatewayAuditSpool). A
+// sidecar stopped on its own (SIGTERM, Close) keeps delivering until the queue
+// is empty or a delivery fails; what is left stays in the spool.
 
 const (
 	mcpAuditEnqueueWait = 100 * time.Millisecond
@@ -99,16 +107,14 @@ func newEventID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// mcpAuditSpoolPath is shared with the reader that drains the spool before
+// crewshipd stops the crew container (mcpauditspool.Path).
 func mcpAuditSpoolPath(ipc *IPCConfig) string {
-	dir := os.Getenv(runStateDirEnv)
-	if dir == "" {
-		dir = defaultRunStateDir
-	}
 	crew := ""
 	if ipc != nil {
 		crew = ipc.CrewID
 	}
-	return filepath.Join(dir, "mcp-gateway-audit."+safeStateName(crew)+".jsonl")
+	return mcpauditspool.Path(os.Getenv(runStateDirEnv), crew)
 }
 
 // newMCPAuditor opens (and replays) the spool and starts the delivery worker.
@@ -274,7 +280,9 @@ func (a *mcpAuditor) signal() {
 	}
 }
 
-// Close stops the worker. Undelivered records stay in the spool.
+// Close stops the worker. The worker only observes the stop while idle or
+// backing off, so records crewshipd accepts are still delivered first; the
+// rest stay in the spool.
 func (a *mcpAuditor) Close() {
 	if a == nil {
 		return
