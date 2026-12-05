@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"sort"
 	"time"
 )
 
@@ -35,6 +37,8 @@ type agentMCPBindingResponse struct {
 	// ServerEndpointOrigin is scheme://host[:port] of the MCP server's
 	// endpoint: where the credential is sent. Empty for a stdio server.
 	ServerEndpointOrigin string `json:"server_endpoint_origin"`
+	// AgentName is the bound agent's name.
+	AgentName string `json:"agent_name"`
 }
 
 // --- Request types ---
@@ -81,7 +85,22 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	rows, err := h.db.QueryContext(r.Context(), `
+	results, err := h.queryMCPBindings(r.Context(), canReadSecrets, `b.agent_id = ?`, agentID)
+	if err != nil {
+		replyInternalError(w, h.logger, "list agent bindings", err)
+		return
+	}
+	if results == nil {
+		results = []agentMCPBindingResponse{}
+	}
+	writeJSON(w, http.StatusOK, results)
+}
+
+// queryMCPBindings lists agent MCP bindings matching where (on the bindings
+// table, alias b, and the agent, alias a), each with its credential approval
+// state, the server's endpoint origin and the agent's name.
+func (h *IntegrationHandler) queryMCPBindings(ctx context.Context, canReadSecrets bool, where string, args ...any) ([]agentMCPBindingResponse, error) {
+	rows, err := h.db.QueryContext(ctx, `
 		SELECT b.id, b.agent_id, b.mcp_server_id, b.mcp_server_scope,
 			b.credential_id, b.cred_type, b.cred_header, b.enabled, b.config_override_json, b.created_at,
 			CASE
@@ -98,16 +117,17 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 			CASE
 				WHEN b.mcp_server_scope = 'workspace' THEN COALESCE(ws.endpoint, '')
 				WHEN b.mcp_server_scope = 'crew' THEN COALESCE(cs.endpoint, '')
-			END AS server_endpoint
+			END AS server_endpoint,
+			COALESCE(a.name, '')
 		FROM agent_mcp_bindings b
+		JOIN agents a ON a.id = b.agent_id
 		LEFT JOIN workspace_mcp_servers ws ON b.mcp_server_id = ws.id AND b.mcp_server_scope = 'workspace'
 		LEFT JOIN crew_mcp_servers cs ON b.mcp_server_id = cs.id AND b.mcp_server_scope = 'crew'
 		LEFT JOIN credentials c ON b.credential_id = c.id
-		WHERE b.agent_id = ?
-		ORDER BY b.created_at DESC`, agentID)
+		WHERE `+where+`
+		ORDER BY b.created_at DESC`, args...)
 	if err != nil {
-		replyInternalError(w, h.logger, "list agent bindings", err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -123,7 +143,7 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 		if err := rows.Scan(&b.ID, &b.AgentID, &b.MCPServerID, &b.MCPServerScope,
 			&b.CredentialID, &b.CredType, &b.CredHeader, &enabled, &b.ConfigOverride, &b.CreatedAt,
 			&b.ServerName, &b.ServerDisplay, &b.CredentialName,
-			&b.CredentialApprovedBy, &credType, &credProvider, &credSensitivity, &endpoint); err != nil {
+			&b.CredentialApprovedBy, &credType, &credProvider, &credSensitivity, &endpoint, &b.AgentName); err != nil {
 			h.logger.Error("scan agent binding", "error", err)
 			continue
 		}
@@ -140,20 +160,18 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 			typ: credType, provider: credProvider, sensitivity: credSensitivity})
 	}
 	if err := rows.Err(); err != nil {
-		replyInternalError(w, h.logger, "iterate agent bindings", err)
-		return
+		return nil, err
 	}
 	rows.Close()
 
 	// The approval state re-checks grants with their own queries: after the
 	// rows are closed, so a single-connection pool cannot deadlock.
-	var results []agentMCPBindingResponse
+	results := make([]agentMCPBindingResponse, 0, len(bindings))
 	for _, p := range bindings {
 		b := p.b
-		state, err := mcpBindingApprovalState(r.Context(), h.db, agentID, p.credID, p.approvedBy, p.typ, p.provider, p.sensitivity)
+		state, err := mcpBindingApprovalState(ctx, h.db, b.AgentID, p.credID, p.approvedBy, p.typ, p.provider, p.sensitivity)
 		if err != nil {
-			replyInternalError(w, h.logger, "binding approval state", err)
-			return
+			return nil, err
 		}
 		b.CredentialApproval = state
 		if !canReadSecrets {
@@ -163,9 +181,41 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 		}
 		results = append(results, b)
 	}
-	if results == nil {
-		results = []agentMCPBindingResponse{}
+	return results, nil
+}
+
+// ListMCPBindingApprovals lists every agent MCP binding of the workspace that
+// carries a credential, with its approval state, the agent and where the
+// credential goes, so an OWNER or ADMIN finds the bindings the upgrade left
+// unapproved (needs_admin_approval) without opening each agent. Bindings that
+// need an approval sort first. OWNER/ADMIN only: approving is theirs, and the
+// list names credentials a MANAGER may not see.
+// GET /api/v1/integrations/binding-approvals
+func (h *IntegrationHandler) ListMCPBindingApprovals(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	role := RoleFromContext(ctx)
+	if !canRole(role, "manage") {
+		replyError(w, http.StatusForbidden, "Forbidden")
+		return
 	}
+	results, err := h.queryMCPBindings(ctx, canReadIntegrationSecrets(role),
+		`a.workspace_id = ? AND a.deleted_at IS NULL AND COALESCE(b.credential_id, '') <> ''`, WorkspaceIDFromContext(ctx))
+	if err != nil {
+		replyInternalError(w, h.logger, "list binding approvals", err)
+		return
+	}
+	rank := func(s string) int {
+		switch s {
+		case mcpBindingApprovalNeedsAdmin:
+			return 0
+		case mcpBindingApprovalNotGranted:
+			return 1
+		case mcpBindingApprovalLegacy:
+			return 2
+		}
+		return 3
+	}
+	sort.SliceStable(results, func(i, j int) bool { return rank(results[i].CredentialApproval) < rank(results[j].CredentialApproval) })
 	writeJSON(w, http.StatusOK, results)
 }
 

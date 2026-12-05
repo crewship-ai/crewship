@@ -414,3 +414,71 @@ func TestMCPBindingAuthz_ListShowsApprovalState(t *testing.T) {
 		t.Fatalf("after re-save: %q by %v, want approved by test-user-id", b.CredentialApproval, b.CredentialApprovedBy)
 	}
 }
+
+// Follow-up: the workspace list an OWNER/ADMIN finds unapproved bindings
+// with after the upgrade. Only bindings that carry a credential, the ones
+// needing an approval first, each with its agent and destination; refused
+// below ADMIN.
+func TestMCPBindingAuthz_WorkspaceApprovalsList(t *testing.T) {
+	g := newMCPBindingAuthzRig(t)
+	seedMCPBindCredential(t, g.db, "cred-sealed", g.ws, "API_KEY", "CUSTOM", SensitivitySealed)
+	seedCredential(t, g.db, "cred-plain", g.ws, "plain-token")
+	seedAgent(t, g.db, "agent-gone", g.ws, "crew1", "Gone", "gone")
+	cases := []struct {
+		name, agent, cred string
+		approvedBy        any
+	}{
+		{"approved", "agent1", "cred-plain", "admin-user"},
+		{"legacy", "agent1", "cred-plain", "legacy"},
+		{"sealed", "agent1", "cred-sealed", "legacy"},
+		{"none", "agent1", "", nil},
+		{"deleted-agent", "agent-gone", "cred-sealed", nil},
+	}
+	for i, c := range cases {
+		id := g.crewServer(t, c.name, "https://"+c.name+".example/mcp")
+		var cred any
+		if c.cred != "" {
+			cred = c.cred
+		}
+		if _, err := g.db.Exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, enabled, created_at, credential_approved_by)
+			VALUES (?, ?, ?, 'crew', ?, 'bearer', 1, datetime('now', ?), ?)`,
+			"b-"+c.name, c.agent, id, cred, fmt.Sprintf("-%d seconds", 10-i), c.approvedBy); err != nil {
+			t.Fatalf("seed binding %s: %v", c.name, err)
+		}
+	}
+	if _, err := g.db.Exec(`UPDATE agents SET deleted_at = datetime('now') WHERE id = 'agent-gone'`); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(role string) *httptest.ResponseRecorder {
+		req := makeReq(t, "GET", "/api/v1/integrations/binding-approvals", nil, g.ws, role)
+		rr := httptest.NewRecorder()
+		g.h.ListMCPBindingApprovals(rr, req)
+		return rr
+	}
+	for _, role := range []string{"MANAGER", "MEMBER"} {
+		if rr := call(role); rr.Code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", role, rr.Code)
+		}
+	}
+	rr := call("ADMIN")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("ADMIN: %d %s", rr.Code, rr.Body.String())
+	}
+	var got []agentMCPBindingResponse
+	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, b := range got {
+		ids = append(ids, b.ID)
+	}
+	if want := []string{"b-sealed", "b-legacy", "b-approved"}; fmt.Sprint(ids) != fmt.Sprint(want) {
+		t.Fatalf("ids = %v, want %v (needs approval first, no credential-less or deleted-agent rows)", ids, want)
+	}
+	first := got[0]
+	if first.CredentialApproval != mcpBindingApprovalNeedsAdmin || first.AgentName != "Pepa" ||
+		first.ServerEndpointOrigin != "https://sealed.example" || first.CredentialName == nil || *first.CredentialName != "name-cred-sealed" {
+		t.Fatalf("first = %+v", first)
+	}
+}
