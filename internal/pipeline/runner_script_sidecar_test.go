@@ -98,7 +98,7 @@ func (c *sidecarScriptContainer) snapshot() []string {
 
 // sidecarLaunchRE matches the one line of the launch script that actually
 // starts the proxy, and captures the base64 boot payload it is fed on stdin.
-var sidecarLaunchRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| base64 -d \| crewship-sidecar`)
+var sidecarLaunchRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -d \| /usr/local/bin/crewship-sidecar`)
 
 // indexOfSidecarLaunch / indexOfScriptExec locate the two calls the ordering
 // assertion is about: the sidecar must be up BEFORE the step's argv runs, not
