@@ -67,7 +67,7 @@ func (h *IntegrationHandler) CreateCrewIntegration(w http.ResponseWriter, r *htt
 		replyError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
 		return
 	}
 	if req.DisplayName == "" {
@@ -171,7 +171,7 @@ func (h *IntegrationHandler) UpdateCrewIntegration(w http.ResponseWriter, r *htt
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
 		return
 	}
 

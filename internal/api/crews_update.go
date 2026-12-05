@@ -301,6 +301,10 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		ub.Set("max_ephemeral_agents", *req.MaxEphemeralAgents)
 	}
 	if req.MCPConfigJSON != nil {
+		if mcpConfigBlobHasRedacted(*req.MCPConfigJSON) {
+			replyError(w, http.StatusBadRequest, errIntegrationRedactedWrite)
+			return
+		}
 		if *req.MCPConfigJSON != "" {
 			var mcpCheck struct {
 				MCPServers map[string]json.RawMessage `json:"mcpServers"`
@@ -678,6 +682,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		advisories = append(advisories, adv)
 	}
 
+	c.MCPConfigJSON = redactMCPConfigBlob(RoleFromContext(r.Context()), c.MCPConfigJSON)
 	writeJSON(w, http.StatusOK, crewResponseWithAdvisories{crewResponse: c, Warnings: advisories})
 
 	h.broadcastCrewEvent("crew.updated", workspaceID, map[string]string{

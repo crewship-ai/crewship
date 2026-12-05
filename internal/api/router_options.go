@@ -228,6 +228,16 @@ func WithComposioConfig(cfg *config.ComposioConfig) RouterOption {
 	}
 }
 
+// WithCredentialsConfig passes the credentials-v2 rollout flags. The
+// credential read paths use MCPGatewayV1 to show whether an HTTP MCP server's
+// credential stays in the sidecar gateway (protected) or lands in the agent's
+// MCP config. Unset leaves both flags off, which is the shipped default.
+func WithCredentialsConfig(cfg config.CredentialsConfig) RouterOption {
+	return func(r *Router) {
+		r.credentialsConfig = cfg
+	}
+}
+
 // WithKeeperConversations attaches a conversation reader so Keeper can inspect
 // the agent's actual chat history before making access decisions.
 // WithPublicPagePasswords configures nonblocking password-work admission.

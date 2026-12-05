@@ -193,8 +193,11 @@ type Router struct {
 	// govModelJudge is the same resolver as govModelStatus, concretely typed so
 	// the admin judge routes can build a candidate hosted judge. nil → those
 	// routes 503.
-	govModelJudge       *GovModelResolver
-	composioConfig      *config.ComposioConfig
+	govModelJudge  *GovModelResolver
+	composioConfig *config.ComposioConfig
+	// credentialsConfig is the credentials-v2 rollout (delivery_v2,
+	// mcp_gateway_v1). Zero value = both off. See WithCredentialsConfig.
+	credentialsConfig   config.CredentialsConfig
 	keeperConvReader    ConversationReader
 	convSearcher        ConversationSearcher
 	missionCallback     MissionCallback

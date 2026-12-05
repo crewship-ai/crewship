@@ -127,6 +127,12 @@ const (
 	// (set|changed|cleared), the previous and new lists and the actor; never
 	// the value.
 	AuditEventAllowedHosts CredentialAuditEvent = "ALLOWED_HOSTS_CHANGED"
+
+	// AuditEventAgentDeliveryException (credentials PRD 1.0 M-04): an admin
+	// approved or withdrew the plaintext exception for agent delivery.
+	// Metadata carries the action (set|changed|cleared), the reason, the
+	// previous reason and the actor; never the value.
+	AuditEventAgentDeliveryException CredentialAuditEvent = "AGENT_DELIVERY_EXCEPTION"
 )
 
 var validAuditEvents = map[CredentialAuditEvent]struct{}{
@@ -149,6 +155,8 @@ var validAuditEvents = map[CredentialAuditEvent]struct{}{
 	AuditEventMoved:        {},
 
 	AuditEventAllowedHosts: {},
+
+	AuditEventAgentDeliveryException: {},
 }
 
 // credentialAuditDropped counts audit events that a best-effort call
