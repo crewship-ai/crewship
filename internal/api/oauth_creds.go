@@ -123,8 +123,11 @@ func (h *OAuthHandler) storeOAuthTokens(ctx context.Context, credID string, resp
 
 // storeStateWithPKCE persists the OAuth state, credential context, and PKCE verifier.
 // V-14: The code_verifier is encrypted before storage for defense-in-depth.
-
-func (h *OAuthHandler) storeStateWithPKCE(ctx context.Context, state, credID, wsID, redirectURI, codeVerifier string) error {
+//
+// mcpOrigin is the origin of the MCP URL the flow was started for (empty when
+// the flow re-authorizes an existing credential); the callback auto-binds the
+// credential only to servers on that origin (oauth_autobind.go).
+func (h *OAuthHandler) storeStateWithPKCE(ctx context.Context, state, credID, wsID, redirectURI, codeVerifier, mcpOrigin string) error {
 	encVerifier, err := encryption.Encrypt(codeVerifier)
 	if err != nil {
 		return fmt.Errorf("encrypt code_verifier: %w", err)
@@ -133,8 +136,8 @@ func (h *OAuthHandler) storeStateWithPKCE(ctx context.Context, state, credID, ws
 	h.db.ExecContext(ctx, "DELETE FROM oauth_states WHERE created_at < datetime('now', '-15 minutes')")
 
 	_, err = h.db.ExecContext(ctx,
-		"INSERT INTO oauth_states (state, credential_id, workspace_id, redirect_uri, code_verifier) VALUES (?, ?, ?, ?, ?)",
-		state, credID, wsID, redirectURI, encVerifier)
+		"INSERT INTO oauth_states (state, credential_id, workspace_id, redirect_uri, code_verifier, mcp_origin) VALUES (?, ?, ?, ?, ?, ?)",
+		state, credID, wsID, redirectURI, encVerifier, mcpOrigin)
 	return err
 }
 
@@ -341,7 +344,7 @@ func (h *OAuthHandler) AutoConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.storeStateWithPKCE(r.Context(), state, credID, workspaceID, redirectURI, codeVerifier); err != nil {
+	if err := h.storeStateWithPKCE(r.Context(), state, credID, workspaceID, redirectURI, codeVerifier, mcpEndpointOrigin(req.MCPURL)); err != nil {
 		h.logger.Error("store OAuth state", "error", err)
 		replyError(w, http.StatusInternalServerError, "Failed to store state")
 		return

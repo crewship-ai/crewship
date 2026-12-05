@@ -103,7 +103,7 @@ func (h *OAuthHandler) Initiate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Store state + PKCE verifier for CSRF validation and token exchange
-	if err := h.storeStateWithPKCE(r.Context(), state, req.CredentialID, workspaceID, redirectURI, codeVerifier); err != nil {
+	if err := h.storeStateWithPKCE(r.Context(), state, req.CredentialID, workspaceID, redirectURI, codeVerifier, ""); err != nil {
 		h.logger.Error("store OAuth state", "error", err)
 		replyError(w, http.StatusInternalServerError, "Failed to store OAuth state")
 		return
@@ -139,10 +139,10 @@ func (h *OAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Atomically consume the state token (SELECT + DELETE in one operation to prevent race conditions).
-	var credentialID, workspaceID, redirectURI, codeVerifier, createdAt string
+	var credentialID, workspaceID, redirectURI, codeVerifier, createdAt, mcpOrigin string
 	err := h.db.QueryRowContext(r.Context(),
-		"DELETE FROM oauth_states WHERE state = ? RETURNING credential_id, workspace_id, redirect_uri, code_verifier, created_at", state).
-		Scan(&credentialID, &workspaceID, &redirectURI, &codeVerifier, &createdAt)
+		"DELETE FROM oauth_states WHERE state = ? RETURNING credential_id, workspace_id, redirect_uri, code_verifier, created_at, mcp_origin", state).
+		Scan(&credentialID, &workspaceID, &redirectURI, &codeVerifier, &createdAt, &mcpOrigin)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			replyError(w, http.StatusBadRequest, "Invalid or expired state token")
@@ -216,7 +216,7 @@ func (h *OAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	// Auto-bind credential to MCP server agent bindings.
 	// Find MCP servers whose name matches the credential name prefix (e.g., "linear-oauth-xxx" → "linear")
 	// and update any bindings that have no credential yet.
-	h.autoBindCredentialToMCPServers(r.Context(), credentialID, workspaceID)
+	h.autoBindCredentialToMCPServers(r.Context(), credentialID, workspaceID, mcpOrigin)
 
 	// Redirect to frontend credentials page
 	w.Header().Set("Content-Type", "text/html")
@@ -489,7 +489,9 @@ func (h *OAuthHandler) runLoopbackServer(
 		}
 
 		h.logger.Info("OAuth loopback completed", "credential_id", credentialID)
-		h.autoBindCredentialToMCPServers(ctx, credentialID, workspaceID)
+		// Loopback re-authorizes an existing credential: no MCP origin, so
+		// nothing new is bound (oauth_autobind.go).
+		h.autoBindCredentialToMCPServers(ctx, credentialID, workspaceID, "")
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprint(w, `<html><body><script>window.close()</script><h2>Authorization successful!</h2><p>You can close this window.</p></body></html>`)
 	})

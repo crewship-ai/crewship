@@ -1746,9 +1746,8 @@ func TestAgentBinding_Update(t *testing.T) {
 	var binding agentMCPBindingResponse
 	json.NewDecoder(bindRR.Body).Decode(&binding)
 
-	// NOTE: Skipping happy-path Update — agent_mcp_bindings has no updated_at
-	// column but newUpdate() always emits one (pre-existing bug in
-	// UpdateAgentBinding). All early-return paths below still exercise.
+	// Happy-path Update is covered in TestCovIntUpdateAgentBinding and
+	// mcp_binding_authz_test.go; the early-return paths are exercised here.
 
 	// Update: bad cred_type
 	badType := makeReq(t, "PATCH", "/api/v1/agents/agent-bind/integrations/"+binding.ID, map[string]interface{}{
@@ -3230,6 +3229,7 @@ func TestAgentBinding_CrewScopeAndCreds(t *testing.T) {
 	seedCrew(t, db, "crew-cs", wsID, "CS", "cs")
 	seedAgent(t, db, "agent-cs", wsID, "crew-cs", "Cs", "cs")
 	seedCredential(t, db, "cred-cs", wsID, "tok-cs")
+	grantCredentialForTest(t, db, "agent-cs", "cred-cs") // a MANAGER binds only granted credentials
 
 	// Create a crew MCP server
 	createReq := makeReq(t, "POST", "/api/v1/crews/crew-cs/integrations",
@@ -3306,6 +3306,7 @@ func TestListAgentBindings_Populated(t *testing.T) {
 	seedCrew(t, db, "crew-lab", wsID, "LAB", "lab")
 	seedAgent(t, db, "agent-lab", wsID, "crew-lab", "LAB", "lab")
 	seedCredential(t, db, "cred-lab", wsID, "lab-tok")
+	grantCredentialForTest(t, db, "agent-lab", "cred-lab") // a MANAGER binds only granted credentials
 
 	// Create a workspace integration + agent binding
 	cReq := makeReq(t, "POST", "/api/v1/integrations", map[string]string{

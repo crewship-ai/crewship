@@ -186,17 +186,18 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	// Verify credential if provided
+	// Binding a credential chooses where it is sent: the caller must be
+	// allowed to (mcp_binding_authz.go).
+	var approvedBy *string
 	if req.CredentialID != nil && *req.CredentialID != "" {
-		var credWS string
-		if err := h.db.QueryRowContext(r.Context(),
-			"SELECT workspace_id FROM credentials WHERE id = ? AND deleted_at IS NULL",
-			*req.CredentialID).Scan(&credWS); err != nil {
-			replyError(w, http.StatusBadRequest, "Credential not found")
+		var refusal *mcpBindingAuthzError
+		approvedBy, refusal, err = authorizeMCPBindingCredential(r, h.db, h.logger, workspaceID, agentID, req.MCPServerID, *req.CredentialID, "create")
+		if err != nil {
+			replyInternalError(w, h.logger, "authorize binding credential", err)
 			return
 		}
-		if credWS != workspaceID {
-			replyError(w, http.StatusBadRequest, "Credential belongs to a different workspace")
+		if refusal != nil {
+			replyError(w, refusal.status, refusal.message)
 			return
 		}
 	}
@@ -219,10 +220,12 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 
 	_, err = h.db.ExecContext(r.Context(), `
 		INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope,
-			credential_id, cred_type, cred_header, env_var_name, enabled, config_override_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			credential_id, cred_type, cred_header, env_var_name, enabled, config_override_json, created_at,
+			credential_approved_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, agentID, req.MCPServerID, req.MCPServerScope,
-		req.CredentialID, credType, req.CredHeader, req.EnvVarName, enabled, req.ConfigOverride, now)
+		req.CredentialID, credType, req.CredHeader, req.EnvVarName, enabled, req.ConfigOverride, now,
+		approvedBy)
 	if err != nil {
 		h.logger.Error("create agent binding", "error", err)
 		replyError(w, http.StatusConflict, "Agent already has a binding for this integration")
@@ -264,33 +267,42 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 	}
 
 	// Verify binding exists and agent belongs to workspace
-	var exists string
+	var serverID string
 	if err := h.db.QueryRowContext(r.Context(), `
-		SELECT b.id FROM agent_mcp_bindings b
+		SELECT b.mcp_server_id FROM agent_mcp_bindings b
 		JOIN agents a ON a.id = b.agent_id
 		WHERE b.id = ? AND b.agent_id = ? AND a.workspace_id = ?`,
-		id, agentID, workspaceID).Scan(&exists); err != nil {
+		id, agentID, workspaceID).Scan(&serverID); err != nil {
 		replyError(w, http.StatusNotFound, "Agent binding not found")
 		return
 	}
 
 	ub := newUpdate()
 	if req.CredentialID != nil {
+		var approvedBy *string
 		if *req.CredentialID != "" {
-			// Verify credential
-			var credWS string
-			if err := h.db.QueryRowContext(r.Context(),
-				"SELECT workspace_id FROM credentials WHERE id = ? AND deleted_at IS NULL",
-				*req.CredentialID).Scan(&credWS); err != nil {
-				replyError(w, http.StatusBadRequest, "Credential not found")
+			var (
+				refusal *mcpBindingAuthzError
+				err     error
+			)
+			approvedBy, refusal, err = authorizeMCPBindingCredential(r, h.db, h.logger, workspaceID, agentID, serverID, *req.CredentialID, "update")
+			if err != nil {
+				replyInternalError(w, h.logger, "authorize binding credential", err)
 				return
 			}
-			if credWS != workspaceID {
-				replyError(w, http.StatusBadRequest, "Credential belongs to a different workspace")
+			if refusal != nil {
+				replyError(w, refusal.status, refusal.message)
 				return
 			}
 		}
 		ub.Set("credential_id", req.CredentialID)
+		// The approval belongs to whoever set this credential; a
+		// non-admin rebind (or clearing it) drops an earlier one.
+		if approvedBy != nil {
+			ub.Set("credential_approved_by", *approvedBy)
+		} else {
+			ub.SetNull("credential_approved_by")
+		}
 	}
 	if req.Enabled != nil {
 		enabled := 0
@@ -325,6 +337,10 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// agent_mcp_bindings has no updated_at column: drop the clause newUpdate
+	// always starts with, or every PATCH fails (a re-save is how an admin
+	// re-approves a binding, mcp_binding_authz.go).
+	ub.sets, ub.args = ub.sets[1:], ub.args[1:]
 	query, args := ub.Build("agent_mcp_bindings", "id = ?", id)
 	if _, err := h.db.ExecContext(r.Context(), query, args...); err != nil {
 		replyInternalError(w, h.logger, "update agent binding", err)

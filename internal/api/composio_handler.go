@@ -1037,14 +1037,17 @@ func (h *ComposioHandler) BindAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		bindingID := generateCUID()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, cred_header, enabled, created_at)
-			VALUES (?, ?, ?, 'workspace', ?, 'api_key', 'x-api-key', 1, ?)
+			INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, cred_header, enabled, created_at, credential_approved_by)
+			VALUES (?, ?, ?, 'workspace', ?, 'api_key', 'x-api-key', 1, ?, ?)
 			ON CONFLICT(agent_id, mcp_server_id, mcp_server_scope) DO UPDATE SET
 				credential_id = excluded.credential_id,
 				cred_type     = excluded.cred_type,
 				cred_header   = excluded.cred_header,
-				enabled       = 1`,
-			bindingID, agentID, serverID, credID, now); err != nil {
+				enabled       = 1,
+				credential_approved_by = excluded.credential_approved_by`,
+			// The route is roleManage: the binding is an OWNER/ADMIN's
+			// approval of the managed key for this server (mcp_binding_authz.go).
+			bindingID, agentID, serverID, credID, now, createdBy); err != nil {
 			internalError(w, r, h.logger, "composio: upsert agent binding", err)
 			return
 		}

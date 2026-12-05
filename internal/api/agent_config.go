@@ -1597,22 +1597,59 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 		credType   string
 		credHeader string
 		envVarName string
+		approvedBy string
 		enabled    bool
 	}
 	agentBindings := make(map[string]*bindInfo)
 	if bindRows, err := h.db.QueryContext(r.Context(), `
-		SELECT mcp_server_id, credential_id, enabled, COALESCE(cred_type, ''), COALESCE(cred_header, ''), COALESCE(env_var_name, '')
+		SELECT mcp_server_id, credential_id, enabled, COALESCE(cred_type, ''), COALESCE(cred_header, ''), COALESCE(env_var_name, ''),
+			COALESCE(credential_approved_by, '')
 		FROM agent_mcp_bindings WHERE agent_id = ?`, agentID); err == nil {
 		for bindRows.Next() {
-			var sid, ct, ch, evn string
+			var sid, ct, ch, evn, approved string
 			var credID *string
 			var enabled int
-			if err := bindRows.Scan(&sid, &credID, &enabled, &ct, &ch, &evn); err != nil {
+			if err := bindRows.Scan(&sid, &credID, &enabled, &ct, &ch, &evn, &approved); err != nil {
 				continue
 			}
-			agentBindings[sid] = &bindInfo{credID: credID, enabled: enabled == 1, credType: ct, credHeader: ch, envVarName: evn}
+			agentBindings[sid] = &bindInfo{credID: credID, enabled: enabled == 1, credType: ct, credHeader: ch, envVarName: evn, approvedBy: approved}
 		}
 		bindRows.Close()
+	}
+	// A binding alone does not entitle the agent to its credential: it must
+	// still be granted to the agent or its crew, or an OWNER/ADMIN must have
+	// bound it (mcp_binding_authz.go). A withheld credential leaves the
+	// server looking unbound, as a host-bound one does.
+	for sid, b := range agentBindings {
+		if !b.enabled || b.credID == nil || *b.credID == "" {
+			continue
+		}
+		var typ, provider, sensitivity string
+		if err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(type, ''), COALESCE(provider, ''), COALESCE(sensitivity, '')
+			FROM credentials WHERE id = ?`, *b.credID).Scan(&typ, &provider, &sensitivity); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				h.logger.Warn("MCP binding credential check failed; withholding it", "agent_id", agentID, "credential_id", *b.credID, "error", err)
+			}
+			b.credID = nil
+			continue
+		}
+		refusal, err := mcpBindingDeliveryRefusal(r.Context(), h.db, agentID, *b.credID, b.approvedBy, typ, provider, sensitivity)
+		if err != nil {
+			h.logger.Warn("MCP binding credential check failed; withholding it", "agent_id", agentID, "credential_id", *b.credID, "error", err)
+			b.credID = nil
+			continue
+		}
+		if refusal != "" {
+			consumer := creddelivery.ConsumerAgentFile
+			for _, srv := range merged {
+				if srv.id == sid {
+					consumer = h.mcpCredConsumer(srv.transport)
+					break
+				}
+			}
+			auditMCPBindingDeliveryRefusal(r.Context(), h.db, h.logger, h.deliveryAuditDedup, agentID, *b.credID, sid, string(consumer), refusal)
+			b.credID = nil
+		}
 	}
 
 	// Step 4: Batch credential lookup (avoid N+1)
