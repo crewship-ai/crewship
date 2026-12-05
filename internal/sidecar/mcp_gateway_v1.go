@@ -29,7 +29,10 @@ import (
 //     model can read and act on.
 //   - The server list and the upstream credential come from crewshipd per
 //     ACTING agent (POST /api/v1/internal/mcp-gateway/servers, proved with the
-//     run token), cached 60 s, fail-closed when older than 2 min.
+//     run token). Every tools/call fetches a fresh answer first, so a revoked
+//     grant, removed binding, disabled server or expired lease refuses the very
+//     next call; if crewshipd cannot answer, the call is refused (fail-closed).
+//     Only tools/list uses the cached snapshot (60 s, fail-closed past 2 min).
 //   - Toward the agent the gateway is a go-sdk server in Stateless mode, which
 //     serves both 2026-07-28 (discover/_meta) clients and legacy initialize
 //     clients without session state. Toward the upstream it is a go-sdk client
@@ -47,11 +50,11 @@ const (
 	mcpGatewayServersPath = "/api/v1/internal/mcp-gateway/servers"
 	mcpGatewayAuditPath   = "/api/v1/internal/mcp-gateway/audit"
 
-	// mcpSnapshotRefreshAfter is how long a per-agent snapshot is used before
-	// the next call refreshes it.
+	// mcpSnapshotRefreshAfter is how long tools/list reuses a per-agent
+	// snapshot before refreshing it. tools/call never uses the cache.
 	mcpSnapshotRefreshAfter = 60 * time.Second
-	// mcpSnapshotMaxAge is the fail-closed bound, the same policy as
-	// credentialGrantMaxAge for the LLM path.
+	// mcpSnapshotMaxAge is the fail-closed bound for tools/list, the same
+	// policy as credentialGrantMaxAge for the LLM path.
 	mcpSnapshotMaxAge = credentialGrantMaxAge
 	// mcpToolCatalogTTL bounds how long an upstream tools/list is reused.
 	mcpToolCatalogTTL = 60 * time.Second
@@ -254,13 +257,52 @@ func (g *mcpGatewayV1) serverFor(r *http.Request) *mcp.Server {
 
 // --- snapshot -----------------------------------------------------------------
 
-// authorize returns the caller's grant for its server, or a denial reason the
-// model may read. It is evaluated on every tools/list and tools/call.
+// authorize returns the caller's grant for its server from the cached
+// snapshot, or a denial reason the model may read. tools/list uses it; a
+// listing only reveals tool names, so a snapshot up to maxAge old is enough.
 func (g *mcpGatewayV1) authorize(ctx context.Context, caller mcpGatewayCaller) (mcpV1ServerSpec, string) {
 	servers, age, ok := g.snapshot(ctx, caller)
 	if !ok || age > g.maxAge {
-		return mcpV1ServerSpec{}, "MCP gateway refused the call: the authorization snapshot from Crewship is unavailable or stale; try again shortly"
+		return mcpV1ServerSpec{}, mcpAuthorityUnavailable
 	}
+	return g.grantFor(servers, caller)
+}
+
+// authorizeCall authorizes one tools/call against a fresh answer from
+// crewshipd (G-03): the cache is never trusted for egress, so a revocation
+// takes effect on the next call. Any fetch failure refuses the call even when
+// a fresh cached snapshot exists. A successful fetch also refreshes the cache
+// that tools/list reads. It fetches exactly once per call.
+func (g *mcpGatewayV1) authorizeCall(ctx context.Context, caller mcpGatewayCaller) (mcpV1ServerSpec, string) {
+	started := g.now()
+	servers, err := g.fetchSnapshot(ctx, caller)
+	snap := g.agentSnapshot(caller.agentID)
+	snap.mu.Lock()
+	if err != nil {
+		if !snap.failing {
+			snap.failing = true
+			g.logger.Warn("MCP gateway authorization fetch failed; refusing the call", "agent_id", caller.agentID, "reason", err.Error())
+		}
+		snap.mu.Unlock()
+		return mcpV1ServerSpec{}, mcpAuthorityUnavailable
+	}
+	if snap.failing {
+		g.logger.Info("MCP gateway snapshot refresh recovered", "agent_id", caller.agentID)
+	}
+	snap.failing = false
+	// A concurrent fetch that started later wins; never roll the cache back.
+	if !started.Before(snap.fetchedAt) {
+		snap.servers = servers
+		snap.fetchedAt = started
+	}
+	snap.mu.Unlock()
+	return g.grantFor(servers, caller)
+}
+
+const mcpAuthorityUnavailable = "MCP gateway refused the call: the authorization snapshot from Crewship is unavailable or stale; try again shortly"
+
+// grantFor picks the caller's server out of a snapshot and applies the lease.
+func (g *mcpGatewayV1) grantFor(servers map[string]mcpV1ServerSpec, caller mcpGatewayCaller) (mcpV1ServerSpec, string) {
 	spec, found := servers[caller.serverID]
 	if !found {
 		return mcpV1ServerSpec{}, fmt.Sprintf("MCP server %q is not granted to this agent", caller.serverID)
@@ -274,17 +316,22 @@ func (g *mcpGatewayV1) authorize(ctx context.Context, caller mcpGatewayCaller) (
 	return spec, ""
 }
 
-// snapshot returns the acting agent's servers and the snapshot's age,
+func (g *mcpGatewayV1) agentSnapshot(agentID string) *mcpAgentSnapshot {
+	g.snapMu.Lock()
+	defer g.snapMu.Unlock()
+	snap := g.snaps[agentID]
+	if snap == nil {
+		snap = &mcpAgentSnapshot{}
+		g.snaps[agentID] = snap
+	}
+	return snap
+}
+
+// snapshot returns the acting agent's cached servers and the snapshot's age,
 // refreshing it when older than refreshAfter. A failed refresh keeps the old
 // snapshot; authorize applies the max-age bound.
 func (g *mcpGatewayV1) snapshot(ctx context.Context, caller mcpGatewayCaller) (map[string]mcpV1ServerSpec, time.Duration, bool) {
-	g.snapMu.Lock()
-	snap := g.snaps[caller.agentID]
-	if snap == nil {
-		snap = &mcpAgentSnapshot{}
-		g.snaps[caller.agentID] = snap
-	}
-	g.snapMu.Unlock()
+	snap := g.agentSnapshot(caller.agentID)
 
 	snap.mu.Lock()
 	defer snap.mu.Unlock()
@@ -409,8 +456,11 @@ func (g *mcpGatewayV1) callTool(ctx context.Context, caller mcpGatewayCaller, re
 		return toolError(reason), nil
 	}
 
-	spec, reason := g.authorize(ctx, caller)
-	if reason != "" {
+	spec, reason := g.authorizeCall(ctx, caller)
+	switch {
+	case reason == mcpAuthorityUnavailable:
+		return deny(reason, "authority_unavailable")
+	case reason != "":
 		return deny(reason, "not_authorized")
 	}
 	base.ServerName, base.ServerScope, base.Revision = spec.Name, spec.Scope, spec.Revision
