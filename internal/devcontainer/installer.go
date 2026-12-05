@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 )
 
@@ -167,54 +167,83 @@ func (inst *Installer) execInContainerFull(ctx context.Context, containerID stri
 		return "", -1, fmt.Errorf("exec attach: %w", err)
 	}
 	defer resp.Close()
+	stopRead := context.AfterFunc(ctx, resp.Close)
+	defer stopRead()
 
-	// The exec is attached WITHOUT a TTY (ExecOptions has no Tty:true), so
-	// Docker multiplexes stdout/stderr with an 8-byte stdcopy frame header per
-	// write ([STREAM_TYPE,0,0,0,SIZE...]). A raw read leaves those headers in the
-	// output — harmless for callers that only check the exit code, but
-	// captureLoginPath uses the value VERBATIM as the container PATH, so the
-	// leading "\x01\x00\x00\x00\x00\x00\x00…" header injected a NUL byte and runc
-	// rejected every container with `invalid environment variable "PATH":
-	// contains nul byte`. Read raw, then demultiplex only when the bytes are
-	// actually framed (see demuxDockerStream) — that keeps this correct for a
-	// real daemon while staying a no-op for a raw/TTY stream.
-	var raw bytes.Buffer
-	if _, copyErr := io.Copy(&raw, resp.Reader); copyErr != nil {
-		inst.logger.Warn("failed to read exec output", "error", copyErr)
+	const maxExecOutput = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Reader, maxExecOutput+1))
+	if ctx.Err() != nil {
+		return "", -1, fmt.Errorf("read exec output: %w", ctx.Err())
 	}
-	buf := bytes.NewBuffer(demuxDockerStream(raw.Bytes()))
-
-	inspect, err := inst.docker.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
 	if err != nil {
-		return buf.String(), -1, fmt.Errorf("exec inspect: %w", err)
+		return "", -1, fmt.Errorf("read exec output: %w", err)
+	}
+	if len(raw) > maxExecOutput {
+		return "", -1, fmt.Errorf("exec output exceeded %d bytes", maxExecOutput)
 	}
 
-	return buf.String(), inspect.ExitCode, nil
+	mediaType, _ := resp.MediaType()
+	output, err := demuxDockerStream(raw, mediaType == "application/vnd.docker.multiplexed-stream")
+	if err != nil {
+		return "", -1, fmt.Errorf("decode exec output: %w", err)
+	}
+
+	// EOF confirms the stream ended, but the daemon can need another
+	// scheduling turn to announce process exit. Never use a running exec's
+	// default exit code as proof of completion.
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		inspect, err := inst.docker.ExecInspect(wait, exec.ID, client.ExecInspectOptions{})
+		if err != nil {
+			return string(output), -1, fmt.Errorf("exec inspect: %w", err)
+		}
+		if err := wait.Err(); err != nil {
+			return string(output), -1, fmt.Errorf("wait for exec exit: %w", err)
+		}
+		if !inspect.Running {
+			return string(output), inspect.ExitCode, nil
+		}
+		select {
+		case <-poll.C:
+		case <-wait.Done():
+			return string(output), -1, fmt.Errorf("wait for exec exit: %w", wait.Err())
+		}
+	}
 }
 
-// demuxDockerStream returns the payload of a Docker exec attach stream. A
-// non-TTY exec is multiplexed with 8-byte stdcopy frame headers
-// ([STREAM_TYPE(0..2),0,0,0,SIZE(4 BE)]); a TTY exec — or a raw-stream test
-// double — is not. We detect framing from the first header and demux only when
-// it's present, so a raw stream passes through untouched. stdout+stderr collapse
-// into one buffer, matching the previous combined-output behaviour.
-func demuxDockerStream(b []byte) []byte {
-	if !looksMultiplexed(b) {
-		return b
+// Docker multiplexes non-TTY output. Some compatibility engines say
+// raw-stream even when they send frames, so keep accepting either layout.
+// Check every frame before consuming it and join stdout and stderr in order.
+func demuxDockerStream(b []byte, multiplexed bool) ([]byte, error) {
+	if !multiplexed && !looksMultiplexed(b) {
+		return b, nil
 	}
-	var out bytes.Buffer
-	if _, err := stdcopy.StdCopy(&out, &out, bytes.NewReader(b)); err != nil {
-		// Malformed framing: fall back to raw bytes rather than dropping output.
-		return b
+	out := b[:0]
+	for len(b) > 0 {
+		if len(b) < 8 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if !looksMultiplexed(b) {
+			return nil, fmt.Errorf("invalid Docker exec frame")
+		}
+		n := uint64(binary.BigEndian.Uint32(b[4:8]))
+		if n > uint64(len(b)-8) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if b[0] == 3 {
+			return nil, fmt.Errorf("daemon reported an exec stream error")
+		}
+		out = append(out, b[8:8+int(n)]...)
+		b = b[8+int(n):]
 	}
-	return out.Bytes()
+	return out, nil
 }
 
-// looksMultiplexed reports whether b starts with a plausible stdcopy frame
-// header: a stream-type byte in {0,1,2} followed by three zero bytes. Real
-// command output starts with a printable byte, so it never false-matches.
 func looksMultiplexed(b []byte) bool {
-	return len(b) >= 8 && b[0] <= 2 && b[1] == 0 && b[2] == 0 && b[3] == 0
+	return len(b) >= 4 && b[0] <= 3 && b[1] == 0 && b[2] == 0 && b[3] == 0
 }
 
 // createTarFromDir creates a tar archive of the directory at srcDir. The
