@@ -20,6 +20,7 @@ import { ConversationIcon, conversationTitle } from "@/components/features/conve
 import type { WorkspaceConversation } from "@/hooks/use-workspace-conversations"
 import { CHAT_SCOPES, threadActivityAt } from "@/components/features/chat/chat-kind"
 import { FavoriteButton, useChatFavorites } from "@/components/features/chat/chat-favorites"
+import { ChatCrewPicker } from "@/components/features/chat/chat-crew-picker"
 import { ChatSearchDialog, chatSearchKeyShortcuts, chatSearchShortcutLabel, useChatSearchHotkey } from "@/components/features/chat/search/chat-search-dialog"
 import { useSidebarSessionSearch } from "@/components/features/chat/use-sidebar-session-search"
 import { liveThreadIds, buildConversationRows, type Props as SidebarProps } from "@/components/features/chat/conversations-sidebar"
@@ -87,6 +88,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const [space, setSpace] = useRememberedSpace(chat?.workspaceId, chat?.userId)
   const [query, setQuery] = useState("")
   const [searchOpen, setSearchOpen] = useState(false)
+  const [crewFilter, setCrewFilter] = useState<string | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [liveOnly, setLiveOnly] = useState(false)
   const { favorites, toggle: toggleFavorite } = useChatFavorites(stateKey)
@@ -131,7 +133,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   }, [rows, activeThreadId, draftConversation])
   const [focusedId, setFocusedId] = useState<string | null>(activeAgentId)
   useEffect(() => { if (activeAgentId) setFocusedId(activeAgentId) }, [activeAgentId])
-  const focused = roster.find((a) => a.id === focusedId) ?? null
+  const focused = roster.find((a) => a.id === focusedId && (!crewFilter || a.crew_id === crewFilter)) ?? null
 
   const rooms: WorkspaceConversation[] = chat?.list.data?.pages.flatMap((page) => page.conversations) ?? []
   const people = filterUnifiedConversationRows(rooms, query, "people")
@@ -276,12 +278,13 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
         {!props.threadsLoaded && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Loading sessions…</p>}
         {shown.map((t) => sessionRow(focused, t))}
         {q && sessionSearch.loading && <p role="status" className="px-3 py-1 text-label text-muted-foreground">Searching session titles…</p>}
-        {props.threadsLoaded && known && !shown.length && !(q && sessionSearch.loading) && !(draftConversation?.agent.id === focused.id && !q && !unreadOnly && !liveOnly) && <p className="px-3 py-2 text-xs text-muted-foreground">{q || unreadOnly || liveOnly ? "No matching sessions." : canChat ? "No sessions yet. Start one above." : "Ask your administrator for chat access."}</p>}
+        {props.threadsLoaded && known && !props.threadErrors?.[focused.id] && !shown.length && !(q && sessionSearch.loading) && !(draftConversation?.agent.id === focused.id && !q && !unreadOnly && !liveOnly) && <p className="px-3 py-2 text-xs text-muted-foreground">{q || unreadOnly || liveOnly ? "No matching sessions." : canChat ? "No sessions yet. Start one above." : "Ask your administrator for chat access."}</p>}
         {props.onShowAll && !q && (!known || total > threads.length) && <button type="button" className="kit-tap px-3 py-1 text-label text-muted-foreground hover:text-foreground" onClick={() => { void props.onShowAll?.(focused.id) }}>Load older sessions</button>}
       </SidebarSection>
     </>
   } else {
     const matching = roster
+      .filter((a) => !crewFilter || a.crew_id === crewFilter)
       .filter((a) => !q || a.name.toLowerCase().includes(q))
       .filter((a) => !liveOnly || (a.status ?? "").toUpperCase() === "RUNNING")
       .filter((a) => !unreadOnly || (threadsByAgent[a.id] ?? []).some((t) => (t.unread_count ?? 0) > 0))
@@ -314,16 +317,19 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     backToAgents()
   }
 
-  const filterCount = Number(unreadOnly) + Number(liveOnly) + Number(scope !== "direct")
+  const filterCount = Number(crewFilter !== null) + Number(unreadOnly) + Number(liveOnly) + Number(scope !== "direct")
   const searchLabel = space === "agents" && focused ? `Search ${focused.name}’s sessions…` : space === "agents" ? "Search agents…" : "Search chats…"
   return <nav aria-label="Conversations" onKeyDown={onListKeyDown} className={cn("flex h-full min-h-0 flex-col", props.className)}>
     {searchOpen && <ChatSearchDialog open={searchOpen} onOpenChange={setSearchOpen} workspaceId={chat?.workspaceId} roster={roster} current={focused && activeThreadId ? { agentId: focused.id, sessionId: activeThreadId } : null} />}
     <SidebarToolbar>
       <div className="min-w-0 flex-1"><SidebarSearch value={query} onValueChange={setQuery} aria-label={searchLabel.replace("…", "")} placeholder={searchLabel} onKeyDown={(e) => { if (e.key === "Escape") setQuery("") }} /></div>
       <button type="button" aria-label="Search all chats" aria-keyshortcuts={chatSearchKeyShortcuts(apple)} title={`Search all chats (${chatSearchShortcutLabel(apple)})`} onClick={() => setSearchOpen(true)} className="kit-tap flex size-8 coarse:size-[44px] shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"><Search aria-hidden className="size-3.5" /></button>
-      {space === "agents" && <SidebarFilterPopover label="Filter chats" activeCount={filterCount} onClear={() => { setUnreadOnly(false); setLiveOnly(false); onScopeChange("direct") }}>
+      {space === "agents" && <SidebarFilterPopover label="Filter chats" activeCount={filterCount} onClear={() => { setCrewFilter(null); setUnreadOnly(false); setLiveOnly(false); onScopeChange("direct") }}>
         <SidebarFacet label="Session type" resetLabel="Direct conversations" resetActive={scope === "direct"} onReset={() => onScopeChange("direct")} first>
           {CHAT_SCOPES.filter((item) => item.id !== "direct").map((item) => <SidebarFacetOption key={item.id} active={scope === item.id} onToggle={() => onScopeChange(scope === item.id ? "direct" : item.id)}><item.icon className="size-3.5" />{item.id === "all" ? "All sessions" : item.label}</SidebarFacetOption>)}
+        </SidebarFacet>
+        <SidebarFacet label="Crew · agents only" resetLabel="All crews" resetActive={!crewFilter} onReset={() => setCrewFilter(null)}>
+          <ChatCrewPicker workspaceId={chat?.workspaceId ?? null} agents={roster} value={crewFilter} onChange={setCrewFilter} />
         </SidebarFacet>
         <SidebarFacet label="Status" resetLabel="Any status" resetActive={!unreadOnly && !liveOnly} onReset={() => { setUnreadOnly(false); setLiveOnly(false) }}>
           <SidebarFacetOption active={unreadOnly} onToggle={() => setUnreadOnly(!unreadOnly)}><MailOpen className="size-3.5" />Unread</SidebarFacetOption>

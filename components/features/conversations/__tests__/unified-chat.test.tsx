@@ -28,6 +28,7 @@ function wrap(children: React.ReactNode) {
 beforeEach(() => {
   fixtures.workspaceId = "ws"
   fixtures.userId = "alice"
+  fixtures.tree.agents = fixtures.tree.roster = [fixtures.agent]
   fixtures.tree.threadErrors = {}
   fixtures.tree.threadsByAgent.agent = [{ id: "legacy", title: "Ava history", started_at: "2026-09-01T12:00:00Z", message_count: 1 }]
   sessionStorage.clear()
@@ -47,251 +48,198 @@ beforeEach(() => {
     return Response.json({ conversations: [room], next_offset: null })
   })
 })
-describe("unified Chat", () => {
-  it("starts an agent session from the shared Chat sub-bar", async () => {
+const chooseSpace = (name: "Agents" | "People" | "Channels") => {
+  fireEvent.click(screen.getByRole("tab", { name }))
+}
+const openAva = () => fireEvent.click(screen.getByRole("button", { name: /^Ava(?:,|$)/ }))
+const avaHistory = () => screen.getByRole("button", { name: /^Ava history/ })
+const openBob = async () => {
+  chooseSpace("People")
+  fireEvent.click(await screen.findByRole("button", { name: /Alice · Bob Direct message/ }))
+}
+const writes = () => fixtures.api.mock.calls.filter(([, options]) => options?.method === "POST")
+
+describe("unified Chat v5", () => {
+  it("opens a new composer from the shared Chat sub-bar and creates nothing before Send", async () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: "Open Ava chat" })
-    expect(screen.getByRole("heading", { name: "Chat" })).toBeInTheDocument()
-    fireEvent.keyDown(screen.getByRole("button", { name: "New chat" }), { key: "ArrowDown" })
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Chat with an agent/ }))
-    expect(screen.getByRole("region", { name: "Choose an agent" })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Ava" }))
-    expect(await screen.findByText("Ava · Draft")).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "Chat" })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }))
+    expect(await screen.findByRole("textbox", { name: "Message" })).toBeVisible()
+    expect(writes()).toHaveLength(0)
   })
 
-  it("folds the chat list for focused artifact reading and restores its prior fold", async () => {
+  it("folds the list for focused artifact reading and restores its previous state", async () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: "Open Ava chat" })
+    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
     act(() => { useArtifactStore.getState().openFile({ id: "agent:report.pdf", agentId: "agent", path: "report.pdf", title: "report.pdf" }); useArtifactStore.getState().setFocus(true) })
-    expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Show Conversations" })).toBeVisible()
     act(() => useArtifactStore.getState().setFocus(false))
-    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Hide Conversations" })).toBeVisible()
   })
 
-  it("moves session scopes inside Filter and removes the global Activity shortcut", async () => {
+  it("changes agent session filters without a global Activity shortcut", async () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: "Open Ava chat" })
-    expect(screen.queryByRole("region", { name: "Agent activity" })).not.toBeInTheDocument()
+    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
+    chooseSpace("Agents")
+    openAva()
     expect(screen.queryByRole("link", { name: "Activity" })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Filter" }))
+    fireEvent.click(screen.getByRole("button", { name: "Filter chats" }))
     expect(screen.getByRole("button", { name: "Direct conversations" })).toHaveAttribute("aria-pressed", "true")
-    fireEvent.click(screen.getByRole("button", { name: "Routines" }))
-    expect(screen.queryByRole("region", { name: "People" })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "All conversations" }))
-    expect(screen.getByRole("region", { name: "People" })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Unread agent sessions" }))
-    expect(screen.queryByRole("button", { name: "Open Ava chat" })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Clear all" }))
-    expect(screen.getByRole("button", { name: "Open Ava chat" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Unread" }))
+    expect(screen.getByText("No matching sessions.")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Unread" }))
+    expect(avaHistory()).toBeVisible()
   })
 
-  it("pins people and agents once, persists favorites and scopes them to the account and workspace", async () => {
+  it("narrows agents across crews without hiding rooms or leaving the open thread", async () => {
+    const ben = { ...fixtures.agent, id: "agent-2", name: "Ben", slug: "ben", crew_id: "crew-2" }
+    fixtures.tree.agents = fixtures.tree.roster = [fixtures.agent, ben]
+    const api = fixtures.api.getMockImplementation()!
+    fixtures.api.mockImplementation((url: string, options?: RequestInit) => url.startsWith("/api/v1/crews?")
+      ? Promise.resolve(Response.json([{ id: "crew-1", name: "Copy site", icon: "briefcase", color: "blue" }, { id: "crew-2", name: "Support", icon: "users", color: "green" }]))
+      : api(url, options))
+    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
+    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
+    chooseSpace("Agents")
+    fireEvent.click(screen.getByRole("button", { name: "Filter chats" }))
+    const picker = await screen.findByRole("combobox", { name: "Filter agents by crew" })
+    fireEvent.click(picker)
+    const crew = await screen.findByRole("option", { name: /Copy site/ })
+    expect(crew.querySelector("svg")).not.toBeNull()
+    fireEvent.click(crew)
+    expect(screen.getByRole("button", { name: /^Ava(?:,|$)/ })).toBeVisible()
+    expect(screen.queryByRole("button", { name: /^Ben(?:,|$)/ })).not.toBeInTheDocument()
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole("option", { name: /All crews/ }))
+    expect(screen.getByRole("button", { name: /^Ben(?:,|$)/ })).toBeVisible()
+    expect(screen.getByRole("textbox", { name: "Message Alice · Bob" })).toBeVisible()
+  })
+
+  it("pins rooms and agents once, persists favorites and scopes them to the account", async () => {
     const view = render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: "Pin Alice · Bob" })
-    fireEvent.click(screen.getByRole("button", { name: "Pin Alice · Bob" }))
+    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
+    chooseSpace("People")
+    fireEvent.click(await screen.findByRole("button", { name: "Pin Alice · Bob" }))
+    expect(within(screen.getByRole("region", { name: "Favorites" })).getByRole("button", { name: /Alice · Bob Direct message/ })).toBeVisible()
+    chooseSpace("Agents")
     fireEvent.click(screen.getByRole("button", { name: "Pin Ava" }))
-    const favorites = screen.getByRole("region", { name: "Favorites" })
-    expect(within(favorites).getByRole("button", { name: "Open Ava chat" })).toBeInTheDocument()
-    expect(within(favorites).getByRole("button", { name: /Alice · Bob Direct message/ })).toBeInTheDocument()
-    expect(screen.getAllByRole("button", { name: "Open Ava chat" })).toHaveLength(1)
+    expect(within(screen.getByRole("region", { name: "Favorites" })).getByRole("button", { name: /^Ava(?:,|$)/ })).toBeVisible()
+    expect(screen.getAllByRole("button", { name: /^Ava(?:,|$)/ })).toHaveLength(1)
     view.unmount()
     const restored = render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    expect(await screen.findByRole("button", { name: "Unpin Ava" })).toBeInTheDocument()
+    chooseSpace("Agents")
+    expect(await screen.findByRole("button", { name: "Unpin Ava" })).toBeVisible()
     restored.unmount()
     fixtures.userId = "bob"
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    expect(await screen.findByRole("button", { name: "Pin Ava" })).toBeInTheDocument()
+    chooseSpace("Agents")
+    expect(await screen.findByRole("button", { name: "Pin Ava" })).toBeVisible()
     expect(screen.queryByRole("region", { name: "Favorites" })).not.toBeInTheDocument()
   })
 
-  it("searches channels from Direct and lets the section filter toggle off", async () => {
+  it("searches channels within their space without navigating or changing other spaces", async () => {
     const teamRoom = { ...room, id: "team-room", title: "Design updates", kind: "channel", is_direct: false }
-    fixtures.api.mockImplementation(async (url: string, options?: RequestInit) => {
-      if (options?.method === "PUT" || url.includes("/read")) return new Response(null, { status: 204 })
-      if (url.includes("/messages")) return Response.json({ messages: [], has_more: false })
-      if (url.includes("/conversations/room?")) return Response.json(room)
-      return Response.json({ conversations: [room, teamRoom], next_offset: null })
-    })
-    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: /Design updates Workspace channel/ })
-    fireEvent.change(screen.getByRole("textbox", { name: "Search conversations" }), { target: { value: "Design" } })
-    expect(within(screen.getByRole("region", { name: "Team spaces" })).getByRole("button", { name: /Design updates Workspace channel/ })).toBeInTheDocument()
-    expect(screen.getByRole("region", { name: "People" })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }))
-    fireEvent.click(screen.getByRole("button", { name: "Filter" }))
-    fireEvent.click(screen.getByRole("button", { name: "Team spaces" }))
-    expect(screen.queryByRole("region", { name: "Agents" })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Team spaces" }))
-    expect(screen.getByRole("region", { name: "Agents" })).toBeInTheDocument()
-  })
-
-  // e2e/a11y.spec.ts › Chat page: on Harbor 2's solid white surface the
-  // section headers measured 3.54:1 (text-foreground/50 at 10 px), under the
-  // WCAG AA 4.5:1 the scan enforces. The muted token is the contrast-checked
-  // colour for secondary text (globals.css); an alpha of foreground is not.
-  it("section headers use the contrast-checked muted token, not an alpha of foreground", async () => {
-    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    for (const name of ["Team spaces", "People", "Agents"]) {
-      const region = await screen.findByRole("region", { name })
-      const label = within(region).getAllByText(name, { selector: "span" })[0]
-      expect(label.className, name).toMatch(/(^|\s)text-muted-foreground(\s|$)/)
-      expect(label.className, name).not.toMatch(/text-foreground\/\d+/)
-    }
-  })
-
-  it("filters agents with a crew picker that shows each crew's icon and restores All crews", async () => {
-    fixtures.api.mockImplementation(async (url: string, options?: RequestInit) => {
-      if (options?.method === "PUT" || url.includes("/read")) return new Response(null, { status: 204 })
-      if (url.includes("/api/v1/crews?")) return Response.json([
-        { id: "crew-1", name: "Copy site", icon: "briefcase", color: "blue" },
-        { id: "crew-2", name: "Support", icon: "users", color: "green" },
-      ])
-      if (url.includes("/messages")) return Response.json({ messages: [], has_more: false })
-      if (url.includes("/conversations/room?")) return Response.json(room)
-      return Response.json({ conversations: [room], next_offset: null })
-    })
-    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    fireEvent.click(screen.getByRole("button", { name: "Filter" }))
-    const crewPicker = await screen.findByRole("combobox", { name: "Filter agents by crew" })
-    expect(crewPicker).toHaveTextContent("All crews")
-    fireEvent.click(crewPicker)
-    const copySite = await screen.findByRole("option", { name: /Copy site/ })
-    expect(copySite.querySelector("svg")).not.toBeNull()
-    fireEvent.click(copySite)
-    expect(crewPicker).toHaveTextContent("Copy site")
-    expect(screen.getByRole("button", { name: "Open Ava chat" })).toBeInTheDocument()
-    expect(screen.getByRole("region", { name: "People" })).toBeInTheDocument()
-    fireEvent.click(crewPicker)
-    fireEvent.click(screen.getByRole("option", { name: /All crews/ }))
-    expect(crewPicker).toHaveTextContent("All crews")
-    expect(screen.getByRole("region", { name: "People" })).toBeInTheDocument()
-  })
-
-  it("clears filters and collapses the selected agent without leaving its chat", async () => {
-    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: "Open Ava chat" })
-    fireEvent.click(screen.getByRole("button", { name: "Open Ava chat" }))
-    expect(await screen.findByTestId("agent-panel")).toHaveTextContent("ava:legacy")
-    fireEvent.click(screen.getByRole("button", { name: "Open Ava chat" }))
-    expect(screen.queryByText("Ava history")).not.toBeInTheDocument()
-    expect(screen.getByTestId("agent-panel")).toHaveTextContent("ava:legacy")
-    fireEvent.click(screen.getByRole("button", { name: "Filter" }))
-    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }))
-    fireEvent.click(screen.getByRole("button", { name: "Clear all" }))
-    expect(screen.getByRole("region", { name: "People" })).toBeInTheDocument()
-  })
-
-  it("shows people and agents in one sidebar and gives a human deep link precedence without creating an agent session", async () => {
+    const otherRoom = { ...teamRoom, id: "other-room", title: "Engineering" }
+    const api = fixtures.api.getMockImplementation()!
+    fixtures.api.mockImplementation((url: string, options?: RequestInit) => /\/conversations\?/.test(url)
+      ? Promise.resolve(Response.json({ conversations: [room, teamRoom, otherRoom], next_offset: null }))
+      : api(url, options))
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     await screen.findByRole("textbox", { name: "Message Alice · Bob" })
-    expect(screen.queryByTestId("agent-panel")).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show Ava sessions" })).toHaveAttribute("aria-expanded", "false")
-    expect(screen.getByRole("button", { name: "Open Ava chat" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "New chat" })).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: /People.*channels/ })).not.toBeInTheDocument()
-    expect(fixtures.api.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false)
+    const before = window.location.href
+    chooseSpace("Channels")
+    expect(await screen.findByRole("button", { name: /Design updates Workspace channel/ })).toBeVisible()
+    fireEvent.change(screen.getByRole("textbox", { name: "Search chats" }), { target: { value: "Design" } })
+    expect(screen.getByRole("button", { name: /Design updates Workspace channel/ })).toBeVisible()
+    expect(screen.queryByRole("button", { name: /Engineering Workspace channel/ })).not.toBeInTheDocument()
+    chooseSpace("People")
+    expect(screen.getByRole("button", { name: /Alice · Bob Direct message/ })).toBeVisible()
+    expect(window.location.href).toBe(before)
   })
-  it("opening a room from the New chat page drops new=1 so the page does not come back over the room", async () => {
+
+  it("gives a human deep link precedence without creating an agent session", async () => {
+    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
+    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
+    chooseSpace("Agents")
+    expect(screen.getByRole("button", { name: /^Ava(?:,|$)/ })).toBeVisible()
+    expect(screen.queryByTestId("agent-panel")).not.toBeInTheDocument()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it("opening a room from New chat drops new=1 and keeps the workspace", async () => {
     window.history.replaceState(null, "", "/chat?new=1&workspace_id=ws")
     params = new URLSearchParams(window.location.search)
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    fireEvent.click(await screen.findByRole("button", { name: /Alice · Bob Direct message/ }))
+    await screen.findByRole("textbox", { name: "Message" })
+    await openBob()
+    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
     const q = new URLSearchParams(window.location.search)
     expect(q.get("conversation")).toBe("room")
     expect(q.has("new")).toBe(false)
     expect(q.get("workspace_id")).toBe("ws")
   })
-  it("switches human→agent→human in place with distinct canonical URLs and restores the human draft", async () => {
+
+  it("switches human→agent→human in place and preserves the human draft through history", async () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     const composer = await screen.findByRole("textbox", { name: "Message Alice · Bob" })
     fireEvent.change(composer, { target: { value: "Draft for Bob" } })
-    fireEvent.click(screen.getByRole("button", { name: "Open Ava chat" }))
-    await screen.findByTestId("agent-panel")
+    chooseSpace("Agents")
+    openAva()
+    fireEvent.click(avaHistory())
+    expect(await screen.findByTestId("agent-panel")).toHaveTextContent("ava:legacy")
     expect(window.location.pathname).toBe("/chat/ava")
     expect(new URLSearchParams(window.location.search).has("conversation")).toBe(false)
-    fireEvent.click(screen.getByRole("button", { name: /Alice · Bob Direct message/ }))
+    await openBob()
     expect(window.location.pathname).toBe("/chat")
     expect(new URLSearchParams(window.location.search).get("workspace_id")).toBe("ws")
     expect(await screen.findByRole("textbox", { name: "Message Alice · Bob" })).toHaveValue("Draft for Bob")
-    expect(screen.getByRole("button", { name: "Open Ava chat" })).not.toHaveAttribute("aria-current")
-    expect(screen.getByRole("button", { name: "Ava history" })).not.toHaveAttribute("aria-current")
     window.history.back()
     await screen.findByTestId("agent-panel")
     window.history.forward()
     expect(await screen.findByRole("textbox", { name: "Message Alice · Bob" })).toHaveValue("Draft for Bob")
   })
-  it("collapses independent sections without navigating or hiding other conversation types", async () => {
+
+  it("keeps agent history and an explicit new session separate until Send", async () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: "Open Ava chat" })
-    const before = window.location.href
-    const agents = screen.getByRole("region", { name: "Agents" })
-    fireEvent.click(within(agents).getByRole("button", { name: /^Agents/ }))
-    expect(screen.queryByRole("button", { name: "Open Ava chat" })).not.toBeInTheDocument()
-    expect(await screen.findByRole("button", { name: /Alice · Bob Direct message/ })).toBeInTheDocument()
-    expect(window.location.href).toBe(before)
-    expect(screen.queryByLabelText("Conversation types")).not.toBeInTheDocument()
-  })
-  it("keeps an agent once in the roster while exposing session history and an explicit new draft", async () => {
-    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("button", { name: "Open Ava chat" })
+    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
+    chooseSpace("Agents")
     expect(screen.queryByText("Ava history")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Show Ava sessions" }))
-    fireEvent.click(screen.getByRole("button", { name: "Ava history" }))
+    openAva()
+    fireEvent.click(avaHistory())
     expect(await screen.findByTestId("agent-panel")).toHaveTextContent("ava:legacy")
     fireEvent.click(screen.getByRole("button", { name: "New session with Ava" }))
-    await screen.findByText("Ava · Draft")
-    expect(screen.getAllByRole("button", { name: "Open Ava chat" })).toHaveLength(1)
-    expect(screen.getByTestId("agent-panel")).not.toHaveTextContent("ava:legacy")
-    expect(new URLSearchParams(window.location.search).get("session")).not.toBe("legacy")
-    expect(fixtures.api.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false)
-    expect(screen.getByRole("button", { name: "Ava history" })).toBeInTheDocument()
-    fireEvent.click(await screen.findByRole("button", { name: /Alice · Bob Direct message/ }))
-    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
-    expect(screen.queryByText("Ava · Draft")).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Open Ava chat" })).not.toHaveAttribute("aria-current")
+    expect(await screen.findByRole("textbox", { name: "Message" })).toBeVisible()
+    expect(new URLSearchParams(window.location.search).get("agent")).toBe("ava")
+    expect(new URLSearchParams(window.location.search).has("session")).toBe(false)
+    expect(screen.queryByTestId("agent-panel")).not.toBeInTheDocument()
+    expect(avaHistory()).toBeVisible()
+    expect(writes()).toHaveLength(0)
   })
-  it("never mistakes unavailable history for a request to create a new session", async () => {
+
+  it("keeps unavailable history distinct from an empty history or a new chat", async () => {
     fixtures.tree.threadErrors = { agent: "503" }
     fixtures.tree.threadsByAgent.agent = []
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     await screen.findByRole("textbox", { name: "Message Alice · Bob" })
-    fireEvent.click(screen.getByRole("button", { name: "Open Ava chat" }))
+    chooseSpace("Agents")
+    openAva()
     expect(screen.queryByTestId("agent-panel")).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Hide Ava sessions" })).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByRole("alert")).toHaveTextContent("Sessions unavailable")
+    expect(screen.queryByText(/No sessions yet/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "New session with Ava" }))
-    await screen.findByText("Ava · Draft")
-    expect(fixtures.api.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false)
+    expect(await screen.findByRole("textbox", { name: "Message" })).toBeVisible()
+    expect(writes()).toHaveLength(0)
   })
-  it("restores collapsed sections and expanded agents only for the same workspace and user", async () => {
-    const view = render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    await screen.findByRole("textbox", { name: "Message Alice · Bob" })
-    fireEvent.click(screen.getByRole("button", { name: "Show Ava sessions" }))
-    fireEvent.click(within(screen.getByRole("region", { name: "Agents" })).getByRole("button", { name: /^Agents/ }))
-    view.unmount()
-    const restored = render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    const section = within(screen.getByRole("region", { name: "Agents" })).getByRole("button", { name: /^Agents/ })
-    expect(section).toHaveAttribute("aria-expanded", "false")
-    fireEvent.click(section)
-    expect(screen.getByRole("button", { name: "Hide Ava sessions" })).toHaveAttribute("aria-expanded", "true")
-    restored.unmount()
-    fixtures.workspaceId = "another-workspace"
-    fixtures.userId = "bob"
-    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
-    expect(within(screen.getByRole("region", { name: "Agents" })).getByRole("button", { name: /^Agents/ })).toHaveAttribute("aria-expanded", "true")
-    expect(screen.getByRole("button", { name: "Show Ava sessions" })).toHaveAttribute("aria-expanded", "false")
-  })
-  it("reveals an explicitly selected agent session even when its saved section was collapsed", async () => {
-    const key = JSON.stringify(["chat-sidebar", "ws", "alice"])
-    sessionStorage.setItem(`${key}:sections`, JSON.stringify({ agents: true }))
-    sessionStorage.setItem(`${key}:agents`, JSON.stringify({ agent: false }))
+
+  it("reveals the selected session in its agent space on a deep link", async () => {
     window.history.replaceState(null, "", "/chat/ava?session=legacy")
     params = new URLSearchParams(window.location.search)
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     await screen.findByTestId("agent-panel")
-    expect(screen.getByRole("button", { name: "Ava history" })).toHaveAttribute("aria-current", "page")
-    expect(screen.getByRole("button", { name: "Hide Ava sessions" })).toHaveAttribute("aria-expanded", "true")
+    chooseSpace("Agents")
+    expect(avaHistory()).toHaveAttribute("aria-current", "page")
   })
+
   it("does not navigate or submit twice when a group creation is dismissed in flight", async () => {
     const onCreated = vi.fn()
     let finish!: (response: Response) => void
