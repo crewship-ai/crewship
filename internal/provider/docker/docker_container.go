@@ -1892,6 +1892,7 @@ func (p *Provider) runByoiSidecarCheck(ctx context.Context, containerID, image s
 	defer cancel()
 	execCfg := client.ExecCreateOptions{
 		Cmd:          []string{"/usr/local/bin/crewship-sidecar", "--version"},
+		Env:          []string{"PATH=" + dockerutil.PrivilegedExecPath},
 		User:         "0:0",
 		AttachStdout: true,
 		AttachStderr: true,
@@ -1942,6 +1943,8 @@ func (p *Provider) forceTeardown(ctx context.Context, containerID, crewID string
 	if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, crewSlugFromInspect(c.Config)); err != nil {
 		return err
 	}
+	// Forced path: a bounded drain that never blocks the teardown.
+	_ = p.drainGatewayAudit(ctx, containerID, false)
 	timeout := 10
 	if _, err := p.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !cerrdefs.IsNotFound(err) {
 		// Force removal is still permitted for crash recovery if graceful
@@ -2100,6 +2103,11 @@ func (p *Provider) stopIdleCrewRuntime(ctx context.Context, containerID string) 
 }
 
 func (p *Provider) stopCrewRuntime(ctx context.Context, containerID string, timeout int) error {
+	// The audit spool dies with the container's tmpfs: store it first, and
+	// keep the runtime running when it cannot be stored (gateway_audit_drain.go).
+	if err := p.drainGatewayAudit(ctx, containerID, true); err != nil {
+		return fmt.Errorf("stop crew runtime %s: %w", provider.ShortID(containerID), err)
+	}
 	p.evictWarmContainer(containerID)
 	if _, err := p.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		return fmt.Errorf("stop crew runtime %s: %w", provider.ShortID(containerID), err)
@@ -2107,8 +2115,12 @@ func (p *Provider) stopCrewRuntime(ctx context.Context, containerID string, time
 	return nil
 }
 
-// RemoveCrewRuntime forcefully removes a crew container.
+// RemoveCrewRuntime forcefully removes a crew container. A running one has
+// its MCP gateway audit spool drained first; see gateway_audit_drain.go.
 func (p *Provider) RemoveCrewRuntime(ctx context.Context, containerID string) error {
+	if err := p.drainGatewayAudit(ctx, containerID, true); err != nil {
+		return fmt.Errorf("remove crew runtime %s: %w", provider.ShortID(containerID), err)
+	}
 	p.forgetFenced(containerID)
 	p.evictWarmContainer(containerID)
 	if _, err := p.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true}); err != nil {

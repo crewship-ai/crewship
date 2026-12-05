@@ -61,6 +61,69 @@ func setupMCPConfig(
 	gridCraftRead bool,
 	logger *slog.Logger,
 ) error {
+	return setupMCPConfigWithPolicy(ctx, container, containerID, agentSlug, runID, crewMCPJSON, agentMCPJSON,
+		servers, gridCraftRead, logger, mcpConfigPolicy{})
+}
+
+// mcpConfigPolicy is the credentials-v2 part of the Claude MCP config: the
+// gateway-routed servers (flag MCPGatewayV1) and the stdio servers refused by
+// creddelivery.Decide. The zero value is today's behaviour.
+type mcpConfigPolicy struct {
+	gatewayV1 bool
+	gateway   map[string]MCPServerConfig
+	skip      map[string]bool
+}
+
+func mcpConfigPolicyFor(req AgentRunRequest) mcpConfigPolicy {
+	p := mcpConfigPolicy{gatewayV1: req.mcpGatewayV1, gateway: mcpGatewayServers(req)}
+	// A gateway server whose upstream host is off the crew allowlist is left
+	// out of the Claude config, as the other adapters' writers do
+	// (resolveMCPSpecs): the gateway would refuse every call, so the entry
+	// would only hand the agent a server that errors on tools/list.
+	for name, srv := range p.gateway {
+		if host, blocked := mcpEndpointBlocked(req, mcpSpec{Name: name, URL: srv.Endpoint}); blocked {
+			slog.Default().Info("MCP server omitted from the agent config: its endpoint host is not on the crew allowlist",
+				"agent_slug", req.AgentSlug, "server", name, "host", host,
+				"hint", "add the host to the crew's allowed domains, or remove the server from the crew")
+			delete(p.gateway, name)
+			if p.skip == nil {
+				p.skip = map[string]bool{}
+			}
+			p.skip[name] = true
+		}
+	}
+	for _, f := range classifyStdioMCPCredentials(req) {
+		if f.Enforced {
+			if p.skip == nil {
+				p.skip = map[string]bool{}
+			}
+			p.skip[f.Server] = true
+		}
+	}
+	return p
+}
+
+func setupMCPConfigWithPolicy(
+	ctx context.Context,
+	container provider.ContainerProvider,
+	containerID string,
+	agentSlug, runID string,
+	crewMCPJSON string,
+	agentMCPJSON string,
+	servers []MCPServerConfig,
+	gridCraftRead bool,
+	logger *slog.Logger,
+	policy mcpConfigPolicy,
+) error {
+	if len(policy.skip) > 0 {
+		kept := make([]MCPServerConfig, 0, len(servers))
+		for _, s := range servers {
+			if !policy.skip[s.Name] {
+				kept = append(kept, s)
+			}
+		}
+		servers = kept
+	}
 	var mcpJSON string
 	hadMCPInput := crewMCPJSON != "" || agentMCPJSON != "" || len(servers) > 0
 
@@ -84,9 +147,24 @@ func setupMCPConfig(
 		servers = filterNpxServers(ctx, container, containerID, servers, logger)
 
 		var err error
-		mcpJSON, err = buildMCPConfig(servers)
+		if policy.gatewayV1 {
+			mcpJSON, err = buildMCPConfigGateway(servers)
+		} else {
+			mcpJSON, err = buildMCPConfig(servers)
+		}
 		if err != nil {
 			return fmt.Errorf("build MCP config: %w", err)
+		}
+	}
+
+	// Credentials v2: gateway entries replace same-name raw entries and are
+	// added for table servers the raw JSON does not name; refused stdio
+	// servers are dropped from the raw JSON too.
+	if len(policy.gateway) > 0 || len(policy.skip) > 0 {
+		var err error
+		mcpJSON, err = applyMCPConfigPolicyToClaudeJSON(mcpJSON, policy)
+		if err != nil {
+			return fmt.Errorf("apply MCP gateway policy: %w", err)
 		}
 	}
 
@@ -168,6 +246,47 @@ func setupMCPConfig(
 
 	logger.Debug("MCP config injected", "container_id", shortID(containerID))
 	return nil
+}
+
+// applyMCPConfigPolicyToClaudeJSON rewrites a Claude .mcp.json document
+// under the credentials-v2 policy. Empty input starts an empty document.
+func applyMCPConfigPolicyToClaudeJSON(in string, policy mcpConfigPolicy) (string, error) {
+	var doc struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if in != "" {
+		if err := json.Unmarshal([]byte(in), &doc); err != nil {
+			return "", err
+		}
+	}
+	if doc.MCPServers == nil {
+		doc.MCPServers = map[string]json.RawMessage{}
+	}
+	for name := range policy.skip {
+		delete(doc.MCPServers, name)
+	}
+	for name, srv := range policy.gateway {
+		b, err := json.Marshal(gatewayClaudeEntry(srv))
+		if err != nil {
+			return "", err
+		}
+		doc.MCPServers[name] = b
+	}
+	if len(doc.MCPServers) == 0 {
+		return "", nil
+	}
+	out, err := json.Marshal(map[string]any{"mcpServers": doc.MCPServers})
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// injectMCPOAuthTokensForRun is the run-path entry: under the credentials-v2
+// flags, gateway-routed servers (and refused stdio servers) get no tokens.json
+// with the access token — the gateway presents it upstream.
+func injectMCPOAuthTokensForRun(ctx context.Context, container provider.ContainerProvider, containerID string, req AgentRunRequest, logger *slog.Logger) error {
+	return injectMCPOAuthTokens(ctx, container, containerID, req.AgentSlug, req.RunID, mcpOAuthTokenServers(req), req.Credentials, logger)
 }
 
 // injectMCPOAuthTokens writes tokens.json files into the container for MCP

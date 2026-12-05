@@ -1,5 +1,5 @@
 method POST
-scheme http
+scheme https
 url.host generativelanguage.googleapis.com
 req.host generativelanguage.googleapis.com
 path /v1/models/gemini-pro:generateContent

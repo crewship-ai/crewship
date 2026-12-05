@@ -370,6 +370,10 @@ func buildDocument(routes []route) map[string]any {
 	for name, schema := range miseComponents {
 		schemas[name] = schema
 	}
+	_, credModeComponents := credentialDeliveryModeSchemaCatalog()
+	for name, schema := range credModeComponents {
+		schemas[name] = schema
+	}
 	_, draftKeyComponents := localDraftKeySchemaCatalog()
 	for name, schema := range draftKeyComponents {
 		schemas[name] = schema
@@ -770,6 +774,10 @@ func routeSchemaCatalog() map[string]DomainSchema {
 	}
 	miseRoutes, _ := crewMiseLockSchemaCatalog()
 	for key, schema := range miseRoutes {
+		result[key] = mergeDomainSchema(result[key], schema)
+	}
+	credModeRoutes, _ := credentialDeliveryModeSchemaCatalog()
+	for key, schema := range credModeRoutes {
 		result[key] = mergeDomainSchema(result[key], schema)
 	}
 	draftKeyRoutes, _ := localDraftKeySchemaCatalog()

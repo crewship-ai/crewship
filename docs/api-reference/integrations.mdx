@@ -26,6 +26,7 @@ requirements and the unauthenticated OAuth callback.
 | `DELETE` | [`/api/v1/integrations/{integrationId}`](#delete-workspace-integration) | Delete a workspace integration |
 | `POST` | [`/api/v1/integrations/{integrationId}/test`](#test-workspace-integration) | Test a workspace MCP connection |
 | `GET` | [`/api/v1/integrations/crews`](#all-crew-integrations) | Cross-crew integration overview |
+| `GET` | [`/api/v1/integrations/binding-approvals`](#mcp-binding-approvals) | Credential approval of every agent MCP binding |
 | `GET` | [`/api/v1/crews/{crewId}/integrations`](#list-crew-integrations) | List crew MCP bindings |
 | `POST` | [`/api/v1/crews/{crewId}/integrations`](#create-crew-integration) | Create a crew MCP binding |
 | `PATCH` | [`/api/v1/crews/{crewId}/integrations/{integrationId}`](#update-crew-integration) | Update a crew binding |
@@ -622,12 +623,14 @@ GET /api/v1/integrations?workspace_id={workspaceId}
 | `endpoint` | string? | Server endpoint URL (required when transport is `streamable-http`) |
 | `command` | string? | Command to execute (required when transport is `stdio`) |
 | `args_json` | string? | JSON array of command arguments |
-| `env_json` | string? | JSON object of environment variables |
-| `config_json` | string? | Additional configuration JSON |
+| `env_json` | string? | JSON object of environment variables. Values are returned only to OWNER and ADMIN; see the note below. |
+| `config_json` | string? | Additional configuration JSON (for HTTP servers, the request headers). Values are returned only to OWNER and ADMIN. |
 | `icon` | string? | Display icon name |
 | `enabled` | boolean | Whether the integration is active |
 | `default_access` | string | Who may use it: `all` (every agent in scope) or `bound-only` (only agents with an explicit binding). See [Who can use an integration](#who-can-use-an-integration). |
 | `agent_binding_count` | integer | Number of agent bindings. Informational only — it does **not** affect who resolves the server. |
+
+**Secret values.** `env_json`, `config_json` and a binding's `config_override_json` often hold API keys and bearer tokens. Every read route (workspace list and get, crew lists, an agent's bindings and resolved integrations) returns their values only to OWNER and ADMIN, the roles that may change an integration. MANAGER, MEMBER and VIEWER receive the same JSON keys with each value replaced by `"[redacted]"`. A create or update that sends `"[redacted]"` as a value is refused with `400`, so an export taken by a non-admin cannot overwrite a real secret when applied.
 | `crew_server_count` | integer | Number of crew-level servers |
 
 ### Create Workspace Integration
@@ -792,6 +795,33 @@ Cross-crew overview of all crew-level integration bindings.
 |---|---|
 | `400` | Missing workspace context |
 | `500` | Database failure while loading the overview |
+
+### MCP Binding Approvals
+
+```
+GET /api/v1/integrations/binding-approvals?workspace_id={workspaceId}
+```
+
+**Auth:** OWNER or ADMIN.
+
+**Request:** No body.
+
+Every agent MCP binding in the workspace that carries a credential, as in
+`GET /api/v1/agents/{agentId}/integrations` plus `agent_name`, with the ones
+that need an approval first (`needs_admin_approval`, then `not_granted`, then
+`legacy`). After the credentials v2 upgrade, a binding of a SEALED credential
+or a provider login is `needs_admin_approval` until an OWNER or ADMIN saves it
+again (`PATCH /api/v1/agents/{agentId}/integrations/{bindingId}` with the same
+`credential_id`). See [Agent Integrations](/api-reference/agents#agent-integrations)
+for the fields.
+
+**Response:** `200 OK` -- array of agent binding objects.
+
+| Status | Condition |
+|---|---|
+| `400` | Missing workspace context |
+| `403` | Caller is not OWNER or ADMIN |
+| `500` | Database failure |
 
 ### List Crew Integrations
 

@@ -13,6 +13,8 @@ import (
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 )
 
 // DockerOps abstracts the Docker operations the backup / restore flow
@@ -361,8 +363,15 @@ func (m *MobyDockerOps) execWithInput(ctx context.Context, containerID, user str
 	if err != nil {
 		return -1, nil, err
 	}
+	// A root or sidecar-UID exec must not resolve its program through the
+	// crew container's PATH, which starts with agent-writable directories.
+	cmd, env, err := dockerutil.ConfineExec(user, cmd, nil)
+	if err != nil {
+		return -1, nil, fmt.Errorf("backup: %s into %s: %w", operation, target, err)
+	}
 	exec, err := m.Client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
 		Cmd:          cmd,
+		Env:          env,
 		User:         user,
 		AttachStdin:  true,
 		AttachStdout: true,
@@ -451,8 +460,15 @@ func (m *MobyDockerOps) ExecAs(ctx context.Context, containerID, user string, cm
 	if err != nil {
 		return -1, nil, err
 	}
+	// See execWithInput: a non-agent exec gets an absolute command and a
+	// pinned PATH.
+	cmd, env, err := dockerutil.ConfineExec(user, cmd, nil)
+	if err != nil {
+		return -1, nil, fmt.Errorf("backup: exec into %s: %w", containerID, err)
+	}
 	exec, err := m.Client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
 		Cmd:          cmd,
+		Env:          env,
 		User:         user,
 		AttachStdout: true,
 		AttachStderr: true,

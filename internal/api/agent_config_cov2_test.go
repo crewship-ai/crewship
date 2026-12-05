@@ -146,6 +146,13 @@ func TestCfg2_Resolve_TableServerEnvAutoResolve(t *testing.T) {
 		wsID, enc); err != nil {
 		t.Fatalf("seed cred: %v", err)
 	}
+	// ${VAR} resolution only reaches credentials granted to the agent; grant
+	// it under a different env name so the reference is what bridges them.
+	if _, err := h.db.Exec(`
+		INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority)
+		VALUES ('ac-cfg2-slack', ?, 'cr-cfg2-slack', 'SLACK_GRANTED', 1)`, agentID); err != nil {
+		t.Fatalf("grant cred: %v", err)
+	}
 	// Crew-scoped MCP server whose env references ${SLACK_BOT_TOKEN}.
 	if _, err := h.db.Exec(`
 		INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, command, env_json, enabled)

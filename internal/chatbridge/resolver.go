@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,6 +161,13 @@ type mcpServerResponse struct {
 	CredType    string            `json:"cred_type,omitempty"`
 	CredHeader  string            `json:"cred_header,omitempty"`
 	EnvVarName  string            `json:"env_var_name,omitempty"`
+	// Delivery metadata of the bound credential for creddelivery.Decide
+	// (credentials v2). Absent from an API that predates it.
+	CredID                     string `json:"cred_id,omitempty"`
+	CredCredentialType         string `json:"cred_credential_type,omitempty"`
+	CredSensitivity            string `json:"cred_sensitivity,omitempty"`
+	CredHandleOnly             bool   `json:"cred_handle_only,omitempty"`
+	CredAgentDeliveryException bool   `json:"cred_agent_delivery_exception,omitempty"`
 	// DisabledTools: switched-off mcp_tool_bindings, enforced by the sidecar
 	// MCP gateway (#2178).
 	DisabledTools []string `json:"disabled_tools,omitempty"`
@@ -255,6 +263,10 @@ type credentialResponse struct {
 	// HandleOnly mirrors mcpCredEntry.HandleOnly (#2376): the value is
 	// deliberately empty and must not be delivered as an empty env value.
 	HandleOnly bool `json:"handle_only,omitempty"`
+	// Sensitivity / AgentDeliveryException feed creddelivery.Decide
+	// (credentials v2): credentials.sensitivity and agent_delivery='exception'.
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
 	// Fields are the credential's additional named parts (PRD-CREDENTIALS-V2
 	// §2.2). Absent for every credential that has none, so an unchanged
 	// credential decodes to an unchanged struct. Dropping this key here would
@@ -673,7 +685,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 
 	if resp.StatusCode != http.StatusOK {
 		r.logger.Error("resolve failed", "url", resolveURL, "status", resp.StatusCode)
-		return nil, &ResolveStatusError{Status: resp.StatusCode}
+		return nil, &ResolveStatusError{Status: resp.StatusCode, Refusal: credentialRefusalFromBody(resp.StatusCode, body)}
 	}
 
 	var data chatResolveResponse
@@ -702,6 +714,9 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 			GraceRotationID: c.GraceRotationID,
 			SourceRevision:  c.SourceRevision,
 			HandleOnly:      c.HandleOnly,
+
+			Sensitivity:            c.Sensitivity,
+			AgentDeliveryException: c.AgentDeliveryException,
 		}
 		for _, f := range c.Fields {
 			creds[i].Fields = append(creds[i].Fields, orchestrator.CredentialField{
@@ -769,6 +784,12 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 				PlainValue: s.CredToken,
 				Type:       s.CredType,
 				Header:     header,
+
+				CredentialID:           s.CredID,
+				CredentialType:         s.CredCredentialType,
+				Sensitivity:            s.CredSensitivity,
+				HandleOnly:             s.CredHandleOnly,
+				AgentDeliveryException: s.CredAgentDeliveryException,
 			}
 		}
 		mcpServers = append(mcpServers, cfg)
@@ -924,6 +945,48 @@ func convertInstalledSkills(in []installedSkillEntry) []orchestrator.SkillBundle
 }
 
 // ResolveStatusError is a resolve the host answered with a non-200 status.
-type ResolveStatusError struct{ Status int }
+type ResolveStatusError struct {
+	Status int
+	// Refusal is the host's credential delivery refusal ("credential delivery
+	// refused: ..."), which names the refused credentials and never carries
+	// a value. Empty for every other failure.
+	Refusal string
+}
 
 func (e *ResolveStatusError) Error() string { return fmt.Sprintf("resolve returned %d", e.Status) }
+
+// credentialDeliveryRefusalPrefix starts the host's 422 message when a run is
+// refused before decryption (internal/api credentialDeliveryRefusedError).
+const credentialDeliveryRefusalPrefix = "credential delivery refused: "
+
+// credentialRefusalFromBody returns the refusal message of a 422 resolve
+// answer, or "" when the body is anything else. The message is bounded so a
+// misbehaving host cannot flood the chat.
+func credentialRefusalFromBody(status int, body []byte) string {
+	if status != http.StatusUnprocessableEntity {
+		return ""
+	}
+	var env struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &env) != nil || !strings.HasPrefix(env.Error, credentialDeliveryRefusalPrefix) {
+		return ""
+	}
+	const maxRefusal = 2000
+	msg := env.Error
+	if len(msg) > maxRefusal {
+		msg = msg[:maxRefusal] + "…"
+	}
+	return msg
+}
+
+// chatResolveFailureMessage is what the user sees when a chat cannot be
+// resolved: the credential refusal when there is one, so the user learns
+// which credential blocked the run, otherwise the generic message.
+func chatResolveFailureMessage(err error) string {
+	var status *ResolveStatusError
+	if errors.As(err, &status) && status.Refusal != "" {
+		return status.Refusal
+	}
+	return "failed to resolve chat"
+}

@@ -1,5 +1,5 @@
 method POST
-scheme http
+scheme https
 url.host api.openai.com
 req.host api.openai.com
 path /v1/chat/completions

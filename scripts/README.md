@@ -136,6 +136,7 @@ name as proof that it never contacts a server.
 | [validate-flow.sh](validate-flow.sh) | CLI → API → Docker flow; includes an optional provider-backed agent run and cleanup |
 | [e2e-agent-run-test.sh](e2e-agent-run-test.sh), [e2e-devcontainer-test.sh](e2e-devcontainer-test.sh), [e2e-connections.sh](e2e-connections.sh) | Live integration scenarios with server/container prerequisites and resource mutations |
 | [e2e-backup-test.sh](e2e-backup-test.sh), [e2e-backup-container-test.sh](e2e-backup-container-test.sh) | Backup tests; the container round-trip deliberately removes/restores a test canary |
+| [credentials-canary/](credentials-canary/README.md) | Credentials K-01 canary on a development VM: controlled MCP upstream in the crew container's network namespace, temporary test CA and hosts overlay in that container only, synthetic credentials and crew setting changes through the API, root scan of the container, database, data directory and journal; prints counts only and undoes every change in `cleanup` / `api-undo` |
 | [verify-memory-bundle.sh](verify-memory-bundle.sh) | Legacy instance/schema probe using direct SQLite writes inside rollback transactions; not read-only, and not for shared/live databases |
 | [verify-sidecar-memory-write.sh](verify-sidecar-memory-write.sh) | Starts a sidecar against temporary storage and exercises writes |
 | [memory-retrieval-bench/](memory-retrieval-bench/) | Memory retrieval measurements; requires the `memorybench` build tag; inspect corpus and scale options |

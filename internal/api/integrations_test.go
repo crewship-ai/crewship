@@ -221,6 +221,8 @@ func TestAgentMCPBindings_CRUD(t *testing.T) {
 	seedCrew(t, db, "crew1", wsID, "Finance", "finance")
 	seedAgent(t, db, "agent1", wsID, "crew1", "Pepa", "pepa")
 	seedCredential(t, db, "cred1", wsID, "pepa-gmail-token")
+	// A MANAGER binds only a credential the agent is granted.
+	grantCredentialForTest(t, db, "agent1", "cred1")
 
 	// Create workspace integration first
 	req := makeReq(t, "POST", "/api/v1/integrations", map[string]string{
@@ -286,6 +288,8 @@ func TestCascadeResolution_TwoAgentsSameServerDifferentCreds(t *testing.T) {
 	seedAgent(t, db, "franta", wsID, "crew1", "Franta", "franta")
 	seedCredential(t, db, "cred-pepa", wsID, "pepa-gmail")
 	seedCredential(t, db, "cred-franta", wsID, "franta-gmail")
+	grantCredentialForTest(t, db, "pepa", "cred-pepa")
+	grantCredentialForTest(t, db, "franta", "cred-franta")
 
 	// Create workspace Gmail integration
 	req := makeReq(t, "POST", "/api/v1/integrations", map[string]string{

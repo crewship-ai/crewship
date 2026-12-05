@@ -26,6 +26,7 @@ import type { VaultGroup } from "@/lib/credentials/vault-url-state"
 import { formatRelativeTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { CredentialTierBadge } from "./credential-tier-badge"
+import { DeliveryModeBadge } from "./credential-delivery-mode"
 
 export const VAULT_PAGE_SIZE = 50
 
@@ -33,6 +34,9 @@ export interface VaultSecret extends CredentialLike {
   name: string
   type: string
   security_level_label?: string | null
+  /** PROTECTED / EXCEPTION / REFUSED (credentials PRD 1.0 §1); absent on an older server. */
+  delivery_mode?: string | null
+  delivery_reason?: string | null
 }
 
 /** The service mark on a neutral tile — the one colourful thing in a row. */
@@ -122,6 +126,7 @@ function Row({
           {cls !== "STANDARD" && (
             <span className="rounded border border-border px-1 text-micro font-semibold text-muted-foreground">{cls.toLowerCase()}</span>
           )}
+          {c.delivery_mode && <DeliveryModeBadge mode={c.delivery_mode} reason={c.delivery_reason} />}
         </span>
       </td>
       <td className="whitespace-nowrap py-2 pl-1 pr-3 text-right align-middle md:text-left">

@@ -195,6 +195,7 @@ type Router struct {
 	// routes 503.
 	govModelJudge       *GovModelResolver
 	composioConfig      *config.ComposioConfig
+	credentialsConfig   *config.CredentialsConfig
 	keeperConvReader    ConversationReader
 	convSearcher        ConversationSearcher
 	missionCallback     MissionCallback

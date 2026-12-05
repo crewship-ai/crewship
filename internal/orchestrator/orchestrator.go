@@ -188,11 +188,16 @@ type AgentRunRequest struct {
 	RequireCompleteChatOutput bool
 	// RecordChatAudit stores bounded, credential-redacted capture under the caller's chat and run.
 	// Privacy-restricted runs pass an omitted status and no content.
-	RecordChatAudit       func(context.Context, string, []byte) error
-	strictContentPrivacy  bool              // Host-only; JSON cannot create or clear this policy.
-	withoutMemory         bool              // Host-only: no memory read, no memory tools (WithoutMemory).
-	mooringDocumentTools  bool              // Host-only actual D1 task: fixed MCP surface, no builtin tools.
-	nativeCraftTools      bool              // Host-only confirmed whole-native-document task.
+	RecordChatAudit      func(context.Context, string, []byte) error
+	strictContentPrivacy bool // Host-only; JSON cannot create or clear this policy.
+	withoutMemory        bool // Host-only: no memory read, no memory tools (WithoutMemory).
+	mooringDocumentTools bool // Host-only actual D1 task: fixed MCP surface, no builtin tools.
+	nativeCraftTools     bool // Host-only confirmed whole-native-document task.
+	// mcpGatewayV1 and credDeliveryV2 are the credentials-v2 rollout flags
+	// (config.CredentialsConfig), stamped from the orchestrator in runAgent.
+	// Host-only: a request body can neither set nor clear them.
+	mcpGatewayV1          bool
+	credDeliveryV2        bool
 	NetworkMode           string            // "free" (default) or "restricted" — crew-level network policy
 	AllowedDomains        []string          // Extra allowed domains for restricted mode
 	AllowPrivateEndpoints bool              // #961: crew opted in to reach a private/LAN model endpoint (RFC1918/loopback). Link-local/metadata stay blocked regardless.
@@ -316,6 +321,14 @@ type MCPCredential struct {
 	PlainValue string `json:"token"`
 	Type       string `json:"type"` // "bearer", "api_key", "basic"
 	Header     string `json:"header,omitempty"`
+	// Delivery metadata for creddelivery.Decide (credentials v2). Readable
+	// without the key; empty for a resolver that predates them, which Decide
+	// treats as an unclassified, non-SEALED credential without an exception.
+	CredentialID           string `json:"credential_id,omitempty"`
+	CredentialType         string `json:"credential_type,omitempty"` // credentials.type
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	HandleOnly             bool   `json:"handle_only,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
 }
 
 // Credential holds a decrypted credential ready for injection into a container
@@ -361,6 +374,12 @@ type Credential struct {
 	// treats an empty value as "not delivered". Carried so a run can tell a
 	// withheld credential from a missing one in its own logs.
 	HandleOnly bool `json:"handle_only,omitempty"`
+	// Sensitivity is credentials.sensitivity and AgentDeliveryException is
+	// credentials.agent_delivery = 'exception' (an admin approved plaintext
+	// delivery to the agent). Both feed creddelivery.Decide; empty/false for a
+	// resolver that predates credentials v2.
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
 	// LeaseExpiresAt is the delivering agent_credentials grant's credential-lease
 	// deadline in RFC3339 UTC, empty for a standing grant (#1373). Passed through
 	// to the sidecar boot payload so the crew's CredStore can refuse and then
@@ -624,6 +643,13 @@ type Orchestrator struct {
 	// (cfg.LocalModels.BaseURL) used only as a deprecated fallback when no
 	// ENDPOINT_URL credential resolved a URL (#955); see SetLocalModelBaseURL.
 	localModelBaseURL string
+	// credDeliveryV2 / mcpGatewayV1 mirror config.CredentialsConfig; see
+	// SetCredentialDeliveryFlags.
+	credDeliveryV2 bool
+	mcpGatewayV1   bool
+	// crewMCPGateway is the per-container union of gateway-routed MCP server
+	// identities, keyed by agent, folded into the sidecar config fingerprint.
+	crewMCPGateway sync.Map // containerID -> *crewMCPGatewayState
 	// localModelEnvFallbackWarned fires the deprecation warning for the
 	// CREWSHIP_LOCAL_MODEL_BASE_URL env fallback at most once per process so
 	// it doesn't spam the log on every run.
@@ -1679,6 +1705,15 @@ func (o *Orchestrator) SetLocalModelBaseURL(baseURL string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.localModelBaseURL = baseURL
+}
+
+// SetCredentialDeliveryFlags applies the credentials-v2 rollout flags
+// (config.CredentialsConfig.DeliveryV2 / MCPGatewayV1) to every later run.
+func (o *Orchestrator) SetCredentialDeliveryFlags(deliveryV2, mcpGatewayV1 bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.credDeliveryV2 = deliveryV2
+	o.mcpGatewayV1 = mcpGatewayV1
 }
 
 // warnLocalModelEnvFallbackOnce logs a one-time deprecation notice when a run

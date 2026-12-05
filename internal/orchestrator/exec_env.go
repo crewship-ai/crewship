@@ -97,6 +97,8 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 			// #2428: a Codex or Gemini login is a file, never an env var —
 			// see auth_delivery.go. Writing the JSON blob into the env would
 			// hand the agent the refresh token for nothing.
+		} else if llmKeyEnvWithheld(req, *activeCred) {
+			// Credentials v2: refused for the agent env (llm_key_agent_env.go).
 		} else if credEnvDeliverable(*activeCred) {
 			envVar := resolveEnvVar(activeCred)
 			env = append(env, envVar+"="+activeCred.PlainValue)
@@ -130,6 +132,12 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 				slog.Default().Warn("credential withheld from agent env: type has no credpolicy delivery row",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			// Credentials v2: there is no sidecar on this path, so an LLM key
+			// the API tier passed as sidecar-held lands in the agent env and
+			// Decide(agent_env) has the last word (llm_key_agent_env.go).
+			if llmKeyEnvWithheld(req, cred) {
 				continue
 			}
 			envVar := resolveEnvVar(&cred)
@@ -380,6 +388,14 @@ func injectMCPCredentialEnvVars(req AgentRunRequest, env []string, keeperEnabled
 		if cred.EnvVarName == "" || cred.PlainValue == "" {
 			continue
 		}
+		// #2428 / M-03: a Codex or Gemini login is a file, never an env var,
+		// on this path too. A legacy AI_CLI_TOKEN login's value is the whole
+		// auth.json / oauth_creds.json, real refresh token included; an MCP
+		// config naming its variable must not copy that into the env the
+		// rendered login file exists to keep it out of.
+		if credentialOAuthKind(cred).fileDelivered() {
+			continue
+		}
 		if cred.Type == "OAUTH2" && (cred.HandleOnly || credentialLeaseLapsed(cred, time.Now())) {
 			continue
 		}
@@ -464,12 +480,22 @@ func extractEnvRefs(s string) []string {
 // collectRequestMCPEnvRefs is shared by explicit value injection and native
 // alias preparation, including workers and migrated table-based MCP bindings.
 func collectRequestMCPEnvRefs(req AgentRunRequest) map[string]bool {
-	refs := collectMCPEnvRefs(req.CrewMCPConfigJSON, req.AgentMCPConfigJSON)
+	// Credentials v2: references that exist only for a gateway-routed server
+	// (its HTTP headers) or for a stdio server creddelivery.Decide refused are
+	// not served from the agent env. Both flags off: excluded is empty.
+	var excluded map[string]bool
+	if req.mcpCredentialPolicyActive() {
+		excluded = mcpExcludedServers(req)
+	}
+	refs := collectMCPEnvRefsExcluding(excluded, req.CrewMCPConfigJSON, req.AgentMCPConfigJSON)
 
 	// Also collect from table-based MCPServers (after JSON blob migration).
 	// Substring-aware scan covers values like "Bearer ${TOKEN}" and bare
 	// $VAR, not just whole-string ${VAR} as before.
 	for _, srv := range req.MCPServers {
+		if excluded[srv.Name] {
+			continue
+		}
 		for _, v := range srv.Env {
 			for _, name := range extractEnvRefs(v) {
 				refs[name] = true
@@ -490,6 +516,11 @@ type credentialMCPReferenceConfig struct {
 }
 
 func collectMCPEnvRefs(configs ...string) map[string]bool {
+	return collectMCPEnvRefsExcluding(nil, configs...)
+}
+
+// collectMCPEnvRefsExcluding is collectMCPEnvRefs that skips the named servers.
+func collectMCPEnvRefsExcluding(excluded map[string]bool, configs ...string) map[string]bool {
 	refs := make(map[string]bool)
 	for _, cfg := range configs {
 		if cfg == "" {
@@ -499,7 +530,10 @@ func collectMCPEnvRefs(configs ...string) map[string]bool {
 		if err := json.Unmarshal([]byte(cfg), &wrapper); err != nil {
 			continue
 		}
-		for _, srv := range wrapper.MCPServers {
+		for name, srv := range wrapper.MCPServers {
+			if excluded[name] {
+				continue
+			}
 			for _, v := range srv.Env {
 				for _, name := range extractEnvRefs(v) {
 					refs[name] = true
@@ -750,15 +784,10 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 			if fileOnlyCredential(cred) || (keeperEnabled && credpolicy.IsKeeperGated(cred.Type)) {
 				continue
 			}
-			if cred.PlainValue == "" {
-				continue
-			}
-			if _, ok := allowed[cred.EnvVarName]; !ok {
-				continue
-			}
-			if isRouted && credentialRoutesTo(cred, routed.Spec) {
-				// The sidecar CredStore holds this one; the config block sends
-				// the CLI to 127.0.0.1 and the proxy injects it mid-flight.
+			// A routed provider's key is skipped here: the sidecar CredStore
+			// holds it, the config block sends the CLI to 127.0.0.1 and the
+			// proxy injects it mid-flight.
+			if !adapterEnvKeyCandidate(cred, allowed, routed, isRouted) {
 				continue
 			}
 			// #2092/#2246: this selector matches by EnvVarName only, never by
@@ -769,6 +798,12 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 				slog.Default().Warn("credential withheld from agent env: env var recognized by adapter but type has no credpolicy delivery row",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type, "adapter", req.CLIAdapter,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			// Credentials v2: the API tier passed this key as sidecar-held,
+			// but here it goes to the agent env, so Decide(agent_env) has the
+			// last word (llm_key_agent_env.go).
+			if llmKeyEnvWithheld(req, cred) {
 				continue
 			}
 			env = overrideEnv(env, cred.EnvVarName, cred.PlainValue)
@@ -1651,19 +1686,15 @@ func AgentEnvCredentialExposures(req AgentRunRequest, keeperEnabled bool) []Cred
 	if allowed := apiKeyEnvVarsForAdapter(req.CLIAdapter); len(allowed) > 0 {
 		routed, isRouted := resolveRoutedProvider(req, true)
 		for _, cred := range req.Credentials {
-			if cred.PlainValue == "" {
+			// A routed key is isolated: the sidecar holds it, the env does not.
+			if !adapterEnvKeyCandidate(cred, allowed, routed, isRouted) {
 				continue
-			}
-			if _, ok := allowed[cred.EnvVarName]; !ok {
-				continue
-			}
-			if isRouted && credentialRoutesTo(cred, routed.Spec) {
-				continue // isolated: the sidecar holds it, the env does not
 			}
 			// #2092/#2246: mirror the credEnvDeliverable gate — an
 			// unclassified credential named after an adapter-recognized env
 			// var is no longer injected, so it must not be reported here.
-			if !credEnvDeliverable(cred) {
+			// Nor is a key the credentials-v2 gate withholds.
+			if !credEnvDeliverable(cred) || llmKeyEnvWithheld(req, cred) {
 				continue
 			}
 			out = append(out, CredentialEnvExposure{

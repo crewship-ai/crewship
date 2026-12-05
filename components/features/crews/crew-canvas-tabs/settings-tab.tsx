@@ -10,6 +10,7 @@ import { AVATAR_STYLES, DEFAULT_AVATAR_STYLE, isAnimatableAvatarStyle, resolveAv
 import { backfillAgentAvatars } from "@/lib/agent-avatar-persist"
 import { AvatarBackfillButton } from "@/components/features/crews/avatar-backfill-button"
 import { ResourceShareDialog } from "@/components/features/settings/resource-share-dialog"
+import { CrewCredentialModes } from "@/components/features/crews/crew-credential-modes"
 
 import { CanvasRow as Row } from "../canvas-base"
 import type { AgentSummary, CrewRecord } from "./types"
@@ -126,6 +127,19 @@ export function SettingsTab({
             </div>
           </Row>
         </div>
+      </section>
+
+      {/* Credentials — how each credential reaches this crew's agents
+          (credentials PRD 1.0 §1). Refused items are called out first: a run
+          that needs one fails before it starts. ADMIN+ may approve an
+          exception; everyone else reads the modes. */}
+      <section className="space-y-3" aria-label="Credential delivery">
+        <h2 className="text-lg font-semibold">Credential delivery</h2>
+        <p className="text-xs text-muted-foreground -mt-1">
+          Whether each credential stays in the sidecar (protected), reaches the agent in plaintext
+          (exception) or stops the run (refused).
+        </p>
+        <CrewCredentialModes workspaceId={workspaceId} crewId={crew.id} canManage={isAdmin} />
       </section>
 
       {/* Policy — PR-G F2 / F4.2 surface. Lives between Profile and Runtime

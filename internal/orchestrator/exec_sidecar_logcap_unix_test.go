@@ -291,7 +291,7 @@ exec "$REAL_SLEEP" "$@"`,
 			cmd.Dir = dir
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "MODE="+mode, "REAL_SLEEP="+realSleep)
-			cmd.Stdin = strings.NewReader(strings.ReplaceAll(sidecarLaunchScript(""), sidecarLogPath, "sidecar.log"))
+			cmd.Stdin = strings.NewReader(hostLaunchScript())
 			start := time.Now()
 			out, err := cmd.CombinedOutput()
 			if cmd.Process != nil {
@@ -336,7 +336,7 @@ exec sleep 30`
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
-	cmd.Stdin = strings.NewReader(refuse + strings.ReplaceAll(sidecarLaunchScript(""), sidecarLogPath, "sidecar.log"))
+	cmd.Stdin = strings.NewReader(refuse + hostLaunchScript())
 	start := time.Now()
 	out, err := cmd.CombinedOutput()
 	elapsed := time.Since(start)
@@ -349,4 +349,13 @@ exec sleep 30`
 	if elapsed > 5*time.Second {
 		t.Fatalf("readiness took %s: the launcher waited for a deadline timer it could not stop", elapsed)
 	}
+}
+
+// hostLaunchScript is the shipped launch script made runnable on the test
+// host: the log in the working directory, and the sidecar resolved through the
+// test's PATH so the fake in the temp directory stands in for the absolute
+// in-container binary.
+func hostLaunchScript() string {
+	s := strings.ReplaceAll(sidecarLaunchScript(""), sidecarLogPath, "sidecar.log")
+	return strings.ReplaceAll(s, sidecarBinaryPath, "crewship-sidecar")
 }

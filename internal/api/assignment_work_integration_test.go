@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -144,8 +145,10 @@ func (p *assignmentWorkContainer) Exec(ctx context.Context, cfg provider.ExecCon
 	}
 	output := ""
 	execID := "assignment-integration-exec"
+	// Privileged execs (sidecar start, health check) now carry a pinned PATH in
+	// Env; only the agent CLI exec carries HOME.
 	switch {
-	case len(cfg.Env) > 0:
+	case slices.ContainsFunc(cfg.Env, func(v string) bool { return strings.HasPrefix(v, "HOME=") }):
 		env := map[string]string{}
 		for _, v := range cfg.Env {
 			k, v, ok := strings.Cut(v, "=")

@@ -25,6 +25,12 @@ package sidecar
 // TestReverseProxy_RecordsRealTokenCounts), and /health gained a trailing
 // provider_creds object (see TestHealth_LegacyPrefixByteIdentical, which pins
 // the eight keys that came before it).
+//
+// One deliberate edit to the fixtures: the three *_forward.golden files (the
+// HTTP_PROXY absolute-form path) recorded "scheme http", i.e. the real key
+// went upstream in cleartext. Their scheme line now reads https and nothing
+// else in them changed: a request that carries an injected credential is
+// always sent over TLS (see handleHTTP and TestForwardProxy_InjectedCredentialNeverPlaintext).
 
 import (
 	"fmt"

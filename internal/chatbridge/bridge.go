@@ -574,7 +574,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	info, err := resolver.ResolveHumanChat(ctx, userID, chatID)
 	if err != nil {
 		b.logger.Debug("ResolveChat failed", "error", err)
-		streamFn(ws.ChatEvent{Type: "error", Content: "failed to resolve chat"})
+		streamFn(ws.ChatEvent{Type: "error", Content: chatResolveFailureMessage(err)})
 		if msgOpt.HumanAuthority != nil && authorityRefusal(err) {
 			return fmt.Errorf("resolve chat: %w: %v", ErrHumanAuthorityRefused, err)
 		}

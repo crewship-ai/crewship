@@ -174,6 +174,14 @@ type Provider struct {
 	runtimeIdleVerifier func(context.Context, string, string) error
 	crewPruneVerifier   func(context.Context, []string) error
 
+	// MCP gateway audit drain (D8, gateway_audit_drain.go): the sink that
+	// stores spool records read out of a crew runtime before it stops, and
+	// how often a drain could not be completed.
+	gatewayAuditMu            sync.RWMutex
+	gatewayAuditSink          provider.GatewayAuditSink
+	gatewayAuditStateDir      string
+	gatewayAuditDrainFailures atomic.Int64
+
 	// Outdated-sidecar recreation (#3964, sidecar_refresh.go): the observer
 	// told about each replacement, and the replacement noted under the crew
 	// lock while its successor is being created.
@@ -2046,6 +2054,9 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	if !cfg.AllowPrivileged && provider.IsPrivilegedExecUser(execCfg.User) {
 		return nil, fmt.Errorf("exec: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
 	}
+	if err := confineExplicitExecUser(cfg.User, &execCfg); err != nil {
+		return nil, fmt.Errorf("exec: %w", err)
+	}
 
 	exec, err := p.client.ExecCreate(ctx, cfg.ContainerID, execCfg)
 	if err != nil {
@@ -2086,6 +2097,23 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 		ExecID: exec.ID,
 		Reader: pr,
 	}, nil
+}
+
+// confineExplicitExecUser pins PATH and an absolute command for an exec whose
+// caller named a user other than the agent (the sidecar UID, root). An empty
+// caller user was resolved to the container's own configured user above,
+// which is the agent and keeps the container PATH. See
+// dockerutil.ConfineExec for why.
+func confineExplicitExecUser(callerUser string, execCfg *client.ExecCreateOptions) error {
+	if callerUser == "" {
+		return nil
+	}
+	cmd, env, err := dockerutil.ConfineExec(execCfg.User, execCfg.Cmd, execCfg.Env)
+	if err != nil {
+		return err
+	}
+	execCfg.Cmd, execCfg.Env = cmd, env
+	return nil
 }
 
 // ExecInspect checks if an exec process is still running and returns its exit code.
@@ -2166,6 +2194,9 @@ func (p *Provider) ExecInteractive(ctx context.Context, cfg provider.Interactive
 	// also catches an explicitly-supplied privileged user (see Exec's comment).
 	if provider.IsPrivilegedExecUser(execCfg.User) {
 		return nil, fmt.Errorf("exec interactive: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
+	}
+	if err := confineExplicitExecUser(cfg.User, &execCfg); err != nil {
+		return nil, fmt.Errorf("exec interactive: %w", err)
 	}
 
 	exec, err := p.client.ExecCreate(ctx, cfg.ContainerID, execCfg)

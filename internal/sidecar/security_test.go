@@ -137,13 +137,13 @@ func TestSecurityCredentialNotInjectedForNonProvider(t *testing.T) {
 func TestSecurityCredentialOverwritesAgentHeader(t *testing.T) {
 	// Agent tries to set its own API key -- proxy must overwrite it
 	var receivedKey string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedKey = r.Header.Get("x-api-key")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
 
-	upstreamHost := strings.TrimPrefix(upstream.URL, "http://")
+	upstreamHost := strings.TrimPrefix(upstream.URL, "https://")
 
 	creds := []Credential{
 		{ID: "c1", Provider: ProviderAnthropic, Token: "sk-ant-real-key"},
@@ -164,6 +164,8 @@ func TestSecurityCredentialOverwritesAgentHeader(t *testing.T) {
 			}
 			return net.Dial(network, addr)
 		},
+		// An injected key always goes upstream over TLS.
+		TLSClientConfig: testUpstreamTLS(upstream),
 	}
 
 	req := httptest.NewRequest("POST", "http://api.anthropic.com/v1/messages", strings.NewReader("{}"))
@@ -281,12 +283,12 @@ func TestSecurityCredentialNotLeakedIn502Response(t *testing.T) {
 
 func TestSecurityHopByHopHeadersStripped(t *testing.T) {
 	var receivedHeaders http.Header
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedHeaders = r.Header.Clone()
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
-	upstreamHost := strings.TrimPrefix(upstream.URL, "http://")
+	upstreamHost := strings.TrimPrefix(upstream.URL, "https://")
 
 	creds := []Credential{{ID: "c1", Provider: ProviderAnthropic, Token: "sk-ant-test"}}
 	cs := NewCredStore()
@@ -305,6 +307,8 @@ func TestSecurityHopByHopHeadersStripped(t *testing.T) {
 			}
 			return net.Dial(network, addr)
 		},
+		// An injected key always goes upstream over TLS.
+		TLSClientConfig: testUpstreamTLS(upstream),
 	}
 
 	req := httptest.NewRequest("POST", "http://api.anthropic.com/v1/messages", strings.NewReader("{}"))

@@ -83,7 +83,7 @@ func execMutationDocument(ctx context.Context, h *MemoryMutationHandler, contain
 		return errors.New("illegal memory document path")
 	}
 	code, out, err := h.dockerOps.ExecAs(ctx, containerID, mutationContainerUser,
-		[]string{"sh", "-c", mutationContainerScript, "crewship-memory-mutate", dest, rel, string(content)})
+		[]string{"/bin/sh", "-c", mutationContainerScript, "crewship-memory-mutate", dest, rel, string(content)})
 	if err != nil {
 		return fmt.Errorf("container memory write: %w", err)
 	}

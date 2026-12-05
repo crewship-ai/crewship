@@ -182,6 +182,10 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 	defer func() { err = privateRunError(req, err) }()
 	req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(req.AllowPrivateEndpoints)
+	// Credentials-v2 rollout flags, host-only (see SetCredentialDeliveryFlags).
+	o.mu.RLock()
+	req.credDeliveryV2, req.mcpGatewayV1 = o.credDeliveryV2, o.mcpGatewayV1
+	o.mu.RUnlock()
 
 	// E0 run identity. Normalised HERE, once, ahead of everything that derives
 	// a runtime name from it — the RunState key, the tmux session and its six
@@ -627,6 +631,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err != nil {
 		return err
 	}
+	env = appendGeminiAgentTokenAlias(env, req)
 	spans.Mark("sidecar")
 
 	// Log auth mode for debugging
@@ -1823,6 +1828,22 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			"agent_id", req.AgentID, "container_id", req.ContainerID)
 	}
 
+	// Credentials v2: an LLM key the API tier passed as sidecar-held but that
+	// this run's env builder would write into the agent env is decided for
+	// the agent env (llm_key_agent_env.go). Enforced refusals fail the run
+	// before the sidecar starts; the rest is delivered and warned about.
+	viaSidecar := sidecarEnabled || (bedrockRun(*req) && req.SkipSidecar)
+	refusals := agentEnvLLMKeyRefusals(*req, viaSidecar, keeperEnabled)
+	for _, r := range refusals {
+		o.loggerForRun(*req).Warn("LLM key reaches the agent env, where credential delivery refuses it",
+			"agent_id", req.AgentID, "credential_id", r.Credential.ID, "env_var", r.Credential.EnvVarName,
+			"adapter", req.CLIAdapter, "reason", r.Decision.Reason, "enforced", r.Enforced)
+	}
+	if err := agentEnvLLMKeyRefusedError(refusals, req.SkipSidecar && !viaSidecar); err != nil {
+		o.failRun(ctx, *req, runID, "error")
+		return nil, err
+	}
+
 	// A peer query reuses the running crew sidecar; it must never restart
 	// that process while its parent waits for the answer. The sidecar resolves
 	// the exact peer account from host authority when it was not boot-loaded.
@@ -1859,7 +1880,8 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		runToken := agentRunAuthToken(runKey, req.WorkspaceID, req.AgentID, req.RunID, o.loggerForRun(*req))
 		routeKey := internaltoken.DeriveLLMRouteKey(ipcToken, req.WorkspaceID, req.CrewID)
 		llmRouteToken := internaltoken.DeriveLLMRunRouteToken(routeKey, req.AgentID, req.RunID)
-		configFingerprint := gridcraftSidecarFingerprint(ipcToken, req.Credentials, o.gridCraftEnabled)
+		configFingerprint := o.mcpGatewaySidecarFingerprint(ipcToken,
+			gridcraftSidecarFingerprint(ipcToken, req.Credentials, o.gridCraftEnabled), *req, true)
 		if credentialIsolationFailedOpen(configFingerprint, req.Credentials) {
 			o.warnCredentialIsolationFailOpenOnce(req.AgentID)
 		}
@@ -2046,6 +2068,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			routeAuth:          routeAuth,
 			members:            sidecarMembers,
 			mcpServers:         req.MCPServers,
+			mcpGatewayV1:       req.mcpGatewayV1,
 			onStale: func(runningHash string) {
 				o.emitStaleSidecarSignal(ctx, *req, runningHash)
 			},
@@ -2206,19 +2229,12 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		}
 	}
 
-	// Pre-create /crew/manifest.json writable by both agent (1001) and sidecar (1002).
+	// Pre-create /crew/manifest.json as the agent. See crewManifestPrecreateScript.
 	manifestCfg := provider.ExecConfig{
 		ContainerID: req.ContainerID,
-		Cmd:         []string{"sh", "-c", `test -f /crew/manifest.json || echo '{"version":1,"packages":{"apt":[],"npm":[],"pip":[]},"credentials":[],"setup_commands":[]}' > /crew/manifest.json; chmod 0666 /crew/manifest.json`},
-		User:        "0:0",
-		// Pre-creating the dual-writer manifest (agent 1001 + sidecar 1002)
-		// needs root to chmod 0666; #1158 opt-in (see ExecConfig).
-		AllowPrivileged: true,
+		Cmd:         []string{"/bin/sh", "-c", crewManifestPrecreateScript(crewManifestPath)},
+		User:        "1001:1001",
 	}
-	// Deliberately NOT merged into the batch (#1646): the merged script runs
-	// as the agent, and widening it to root so this one step could join would
-	// trade a ~4x latency win for a permanently root-privileged preflight.
-	// One extra exec is the cheaper side of that trade.
 	if mfErr := o.execPreflight(ctx, manifestCfg); mfErr != nil {
 		o.loggerForRun(req).Debug("manifest pre-create skipped", "error", mfErr)
 	}
@@ -2327,6 +2343,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	mcpAdapter := getAdapter(req.CLIAdapter)
 	if mcpAdapter.SupportsMCP() {
 		o.reportMCPLaunchDiagnostics(ctx, req)
+		o.reportStdioMCPCredentialFindings(ctx, req)
 		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
@@ -2339,7 +2356,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// Inject OAuth token files for MCP servers that need them.
 	// When Crewship holds access+refresh tokens from OAuth flow, write them
 	// to the location MCP servers expect (e.g. ~/.config/<server>/tokens.json).
-	if err := injectMCPOAuthTokens(ctx, batch, req.ContainerID, req.AgentSlug, req.RunID, req.MCPServers, req.Credentials, o.loggerForRun(req)); err != nil {
+	if err := injectMCPOAuthTokensForRun(ctx, batch, req.ContainerID, req, o.loggerForRun(req)); err != nil {
 		o.loggerForRun(req).Warn("failed to inject MCP OAuth tokens", "error", err, "agent_id", req.AgentID)
 	}
 
@@ -2803,4 +2820,30 @@ func approvalRunCorrelation(ctx context.Context, req AgentRunRequest) map[string
 		c["trigger_type"] = "human_chat"
 	}
 	return c
+}
+
+// crewManifestPath is the crew manifest the sidecar serves (internal/sidecar).
+const crewManifestPath = "/crew/manifest.json"
+
+// crewManifestPrecreateScript seeds an empty crew manifest when none exists.
+//
+// It runs as the agent (1001), not as root. /crew is the agent's own
+// directory, so root writing `>` into it and running chmod on the name
+// followed any symlink the agent had planted there: a write and a 0666 chmod
+// as root on a file of the agent's choosing. Root was never needed: the
+// sidecar replaces the manifest by rename (internal/sidecar writeManifest),
+// which depends on the directory, not on the file's mode, and reads it the
+// same whoever owns it.
+//
+// The agent owns the result. It still refuses to touch anything that is not
+// a plain file it owns, so a planted link is never followed even with the
+// agent's own rights.
+func crewManifestPrecreateScript(path string) string {
+	q := shellJoin(path)
+	return `f=` + q + `
+if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+  printf '%s\n' '{"version":1,"packages":{"apt":[],"npm":[],"pip":[]},"credentials":[],"setup_commands":[]}' >"$f" || exit 1
+fi
+[ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || exit 0
+chmod 0666 "$f"`
 }

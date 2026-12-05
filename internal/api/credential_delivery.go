@@ -130,6 +130,10 @@ var agentDeliveredCredentialsSQL = fmt.Sprintf(`
 	       COALESCE(c.username, '')    AS username,
 	       COALESCE(ac.expires_at, '') AS lease_expires_at,
 	       c.handle_only     AS handle_only,
+	       COALESCE(c.name, '')           AS cred_name,
+	       COALESCE(c.sensitivity, '')    AS sensitivity,
+	       COALESCE(c.agent_delivery, '') AS agent_delivery,
+	       `+credLoginModeColumn+` AS login_mode,
 	       %d AS source_rank
 	FROM agent_credentials ac
 	JOIN credentials c ON c.id = ac.credential_id
@@ -148,6 +152,10 @@ var agentDeliveredCredentialsSQL = fmt.Sprintf(`
 	       COALESCE(c.username, '') AS username,
 	       ''  AS lease_expires_at,
 	       c.handle_only AS handle_only,
+	       COALESCE(c.name, '')           AS cred_name,
+	       COALESCE(c.sensitivity, '')    AS sensitivity,
+	       COALESCE(c.agent_delivery, '') AS agent_delivery,
+	       `+credLoginModeColumn+` AS login_mode,
 	       rb.spec AS source_rank
 	FROM resolved_bindings rb
 	JOIN credentials c ON c.id = rb.credential_id
@@ -170,6 +178,10 @@ var agentDeliveredCredentialsSQL = fmt.Sprintf(`
 	       COALESCE(c.username, '') AS username,
 	       ''  AS lease_expires_at,
 	       c.handle_only AS handle_only,
+	       COALESCE(c.name, '')           AS cred_name,
+	       COALESCE(c.sensitivity, '')    AS sensitivity,
+	       COALESCE(c.agent_delivery, '') AS agent_delivery,
+	       `+credLoginModeColumn+` AS login_mode,
 	       %d AS source_rank
 	FROM agent_scope s
 	JOIN credential_crews cc ON cc.crew_id = s.crew_id
@@ -227,6 +239,14 @@ type deliveredCredential struct {
 	// value empty when this is set, and does so regardless of Keeper state:
 	// it is a property of the secret, not of the instance's configuration.
 	HandleOnly bool
+	// Name, Sensitivity and AgentDelivery are credentials.name, .sensitivity
+	// and .agent_delivery: the metadata creddelivery.Decide reads before any
+	// part of this row is decrypted (credential_delivery_gate.go).
+	Name          string
+	Sensitivity   string
+	AgentDelivery string
+	// LoginMode is a PROVIDER_LOGIN's cleartext mode part (credLoginModeColumn).
+	LoginMode string
 	// Source is one of the credSource* ranks: where this row came from, and
 	// how specific it is. Nothing branches on it today; it exists so a caller
 	// that needs to distinguish an explicit grant from a workspace-wide
@@ -379,7 +399,8 @@ func loadDeliveredCredentialSnapshot(ctx context.Context, db sqlQuerier, agentID
 		// shift every later field into the wrong struct member silently, with
 		// no error from database/sql.
 		if err := rows.Scan(&d.ID, &d.EnvVar, &d.Priority, &d.EncryptedValue,
-			&d.Type, &d.Provider, &d.Username, &d.LeaseExpiresAt, &d.HandleOnly, &d.Source); err != nil {
+			&d.Type, &d.Provider, &d.Username, &d.LeaseExpiresAt, &d.HandleOnly,
+			&d.Name, &d.Sensitivity, &d.AgentDelivery, &d.LoginMode, &d.Source); err != nil {
 			return nil, nil, fmt.Errorf("scan delivered credential: %w", err)
 		}
 		out = append(out, d)

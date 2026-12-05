@@ -411,6 +411,10 @@ const (
 	// its own finished run's token.
 	defaultRunStateDir = "/tmp/crewship-sidecar-state"
 
+	// DefaultRunStateDir exports the default for crewshipd's reader of the
+	// MCP gateway audit spool (internal/provider/docker).
+	DefaultRunStateDir = defaultRunStateDir
+
 	// runJournalMaxRecords triggers compaction. The file is append-only, so a
 	// long-lived container with thousands of runs would otherwise grow a file
 	// that is replayed in full at every restart.

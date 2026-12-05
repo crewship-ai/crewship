@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/encryption"
@@ -747,6 +748,25 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error": "credential is bound to approved hosts and is withheld: " + why,
 		})
+		return
+	}
+
+	// Credentials v2: Keeper is the handle-only use path, but a SEALED
+	// credential never enters an agent container at all. Decided before the
+	// value is read from the boot store or the vault.
+	deliveryMeta, err := loadCredDeliveryMeta(r.Context(), h.db, body.CredentialID)
+	if err != nil {
+		h.logger.Error("keeper execute: load delivery metadata", "credential_id", body.CredentialID, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "credential not available"})
+		return
+	}
+	deliveryGate := newCredDeliveryGate(h.db, h.logger, false, body.RequestingAgentID, "keeper_execute")
+	if !deliveryGate.allowDelivery(r.Context(), deliveryMeta, creddelivery.PartValue, creddelivery.ConsumerKeeper) {
+		msg := "credential delivery refused"
+		if gerr := deliveryGate.err(); gerr != nil {
+			msg = gerr.Error()
+		}
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
 		return
 	}
 

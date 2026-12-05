@@ -295,6 +295,11 @@ func (h *AssignmentHandler) loadAgentCredentials(ctx context.Context, agentID st
 		return nil, fmt.Errorf("query credentials: %w", err)
 	}
 	logDeliveredCredentialNotices(h.logger, agentID, delivered, slotNotices)
+	// Credentials v2: decided before any value below is decrypted.
+	delivered, err = gateDeliveredForHandover(ctx, h.db, h.logger, agentID, "delegation", delivered)
+	if err != nil {
+		return nil, err
+	}
 
 	var creds []orchestrator.Credential
 	for _, d := range delivered {
