@@ -5,13 +5,10 @@ import { useAttachmentScopePrefix } from "@/hooks/use-attachment-scope"
 import { AttachmentLifecycle } from "@/components/features/chat/composer/attachment-lifecycle"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useSearchParams } from "next/navigation"
-import { Brain, LayoutGrid, ListTodo, Menu, MessageSquare } from "lucide-react"
 
-import { UnifiedConversationPanel, UnifiedNewChatMenu, useUnifiedConversations } from "@/components/features/conversations/unified-chat"
-import { SubBar } from "@/components/layout/sub-bar"
+import { UnifiedConversationPanel, useUnifiedConversations } from "@/components/features/conversations/unified-chat"
 import { ChatPanel } from "@/components/features/chat/chat-panel"
 import { ChatV5Layout } from "@/components/features/chat/v5/chat-v5-layout"
-import { useChatV5 } from "@/components/features/chat/v5/use-chat-v5"
 import { V5ConversationList } from "@/components/features/chat/v5/list/v5-conversation-list"
 import type { V5ThreadState } from "@/components/features/chat/v5/list/thread-status"
 import { V5NewChatHost, newChatHref, readNewChatRoute } from "@/components/features/chat/v5/v5-new-chat-host"
@@ -23,29 +20,23 @@ import {
   type ChatTreeThread,
 } from "@/components/features/chat/chat-tree-data"
 import { ChatAgentProvider, type ChatAgent } from "@/components/features/chat/chat-agent-context"
-import {
-  applyReadOverrides,
-  ConversationsSidebar,
-} from "@/components/features/chat/conversations-sidebar"
+import { applyReadOverrides } from "@/components/features/chat/conversations-sidebar"
 import {
   classifyThread,
   scopeForKind,
   scopeKindParam,
   type ChatScope,
 } from "@/components/features/chat/chat-kind"
-import { SidebarCollapseButton, SIDEBAR_WIDTH_COLLAPSED } from "@/components/layout/sidebar-kit"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
-import { Segmented } from "@/components/ui/segmented"
 import { deriveSessionTitle } from "@/lib/chat-title"
 import { useComposerStore } from "@/stores/composer-store"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { emitChatEvent } from "@/lib/telemetry"
 import { useAppStore } from "@/lib/store"
 import { chatBreadcrumbs, chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
-import { cn } from "@/lib/utils"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { apiFetch } from "@/lib/api-fetch"
@@ -106,19 +97,8 @@ function useAgentSlugFromUrl(): string | null {
   return slug
 }
 
-/** Which full-screen panel the phone is showing. ChatPanel has had these
- *  branches since it was written. */
-type MobilePanel = "chat" | "artifacts" | "work" | "memory"
-
 /** How often the list re-reads run states while a chat other than the open one is working. */
 const V5_RUNNING_POLL_MS = 15_000
-
-const MOBILE_PANELS: { value: MobilePanel; label: string; icon: typeof MessageSquare }[] = [
-  { value: "chat", label: "Chat", icon: MessageSquare },
-  { value: "artifacts", label: "Artifacts", icon: LayoutGrid },
-  { value: "work", label: "Work", icon: ListTodo },
-  { value: "memory", label: "Memory", icon: Brain },
-]
 
 /**
  * The chat surface.
@@ -219,7 +199,6 @@ function ChatClientBody() {
    */
   const [leftCollapsed, setLeftCollapsed] = useState(false)
   const artifactFocus = useArtifactStore((s) => s.open && s.focus)
-  const [pickerSignal, setPickerSignal] = useState(0)
   // An artifact in focus or an expanded Sheet takes the surface: the list folds meanwhile and comes back as it was.
   const [sheetExpanded, setSheetExpanded] = useState(false)
   useFoldWhile(artifactFocus || sheetExpanded, leftCollapsed, setLeftCollapsed)
@@ -241,14 +220,9 @@ function ChatClientBody() {
   // The phone bar (below md) is where SubBar takes over the title and the
   // Crews path gives way; the compact chat layout starts wider, at 900 px.
   const isPhone = useIsMobile()
-  const [mobilePanel, setMobilePanel] = useState<MobilePanel>("chat")
-  useEffect(() => { setMobilePanel("chat") }, [humanConversationId])
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  useEffect(() => { setDrawerOpen(false) }, [unified?.selectionVersion])
   const [agentSlug, setAgentSlug] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
-  // Chat v5 (flag): the phone shows the list and the thread as two steps.
-  const v5 = useChatV5()
+  // The phone shows the list and the thread as two steps.
   const [v5Step, setV5Step] = useState<"list" | "thread">("thread")
   useEffect(() => { if (sessionId || humanConversationId) setV5Step("thread") }, [sessionId, humanConversationId])
   // The New chat page (`?new=1`, `?new=1&agent=<slug>`): nothing is created until its Send.
@@ -283,7 +257,7 @@ function ChatClientBody() {
   }, [retryThreads])
   // While a chat other than the open one is working, re-read the list now and then, so its row
   // leaves "Working…" when the run ends (the open chat reports its own run live).
-  const v5OthersRunning = v5 && Object.values(tree.threadsByAgent).some((threads) => threads.some((t) => t.running === true && t.id !== sessionId))
+  const v5OthersRunning = Object.values(tree.threadsByAgent).some((threads) => threads.some((t) => t.running === true && t.id !== sessionId))
   useEffect(() => {
     if (!v5OthersRunning) return
     const timer = setInterval(() => { if (document.visibilityState !== "hidden") retryThreads() }, V5_RUNNING_POLL_MS)
@@ -308,10 +282,9 @@ function ChatClientBody() {
     })
   }, [])
   useEffect(() => {
-    if (!v5) return
     const route = readNewChatRoute(window.location.search, pathAgentSlug)
     setV5NewChat((open) => (route ? (open?.agent === route.agent ? open : route) : null))
-  }, [v5, searchParams, urlRevision, pathAgentSlug])
+  }, [searchParams, urlRevision, pathAgentSlug])
   useMessageAnchor(sessionId)
   const [draftConversation, setDraftConversation] = useState<{ agent: ChatTreeAgent; id: string } | null>(null)
 
@@ -546,7 +519,6 @@ function ChatClientBody() {
   const selectThread = useCallback(
     (a: ChatTreeAgent, t: ChatTreeThread, push = true) => {
       const select = () => {
-        setMobilePanel("chat")
         setAgentSlug(a.slug)
         setSessionId(t.id)
         setPickedThread({ workspaceId, agentId: a.id, thread: t })
@@ -666,7 +638,6 @@ function ChatClientBody() {
         const draft = randomUUIDv4()
         scopeChosenRef.current = true
         setScope("direct")
-        setMobilePanel("chat")
         setDraftConversation({ agent: a, id: draft })
         setAgentSlug(a.slug)
         setSessionId(draft)
@@ -697,7 +668,7 @@ function ChatClientBody() {
    */
   useEffect(() => {
     if (humanConversationId || sessionId || !tree.threadsLoaded || !agents) return
-    if (v5 && new URLSearchParams(window.location.search).get("new") === "1") return
+    if (new URLSearchParams(window.location.search).get("new") === "1") return
 
     const freshestOf = (list: ChatTreeThread[]) =>
       list.reduce<ChatTreeThread | null>((best, t) => {
@@ -738,7 +709,7 @@ function ChatClientBody() {
     // Chat v5 in the compact (phone) layout: `/chat` is the list step (PRD L7,
     // Harbor 4 frame 09). The list and the thread are two steps there, and
     // opening the freshest thread would skip the list the person came for.
-    if (v5 && isMobile) return
+    if (isMobile) return
 
     let best: { agent: ChatTreeAgent; thread: ChatTreeThread; at: number } | null = null
     for (const a of agents) {
@@ -759,7 +730,6 @@ function ChatClientBody() {
     scope,
     selectThread,
     startConversation,
-    v5,
     isMobile,
   ])
 
@@ -877,52 +847,8 @@ function ChatClientBody() {
     ? draftConversation
     : null
 
-  const sidebar = (
-    <ConversationsSidebar
-      agents={agents}
-      threadsByAgent={threadsByAgent}
-      // `useChatTreeData` distinguishes "failed" from "empty" precisely so the
-      // column does not have to guess; dropping these two values on the floor
-      // put the guess back and made every failure look like an empty history.
-      loadError={tree.error}
-      threadErrors={tree.threadErrors}
-      onRetryRoster={tree.retryRoster}
-      onRetryThreads={tree.retryThreads}
-      threadsLoaded={tree.threadsLoaded}
-      scope={scope}
-      onScopeChange={chooseScope}
-      // The fold: how many more each agent has on the server than the page
-      // holds, and the way to fetch them.
-      totalsByAgent={tree.totalsByAgent}
-      onShowAll={tree.loadAllFor}
-      // Totals for the scopes this fetch is deliberately NOT returning, so
-      // every bucket carries a count the way /routines' status buckets do.
-      kindCounts={tree.kindCounts}
-      activeThreadId={humanConversationId ? null : sessionId}
-      onUnifiedSelect={() => { setDrawerOpen(false); setV5Step("thread") }}
-      draftConversation={humanConversationId ? null : activeDraft}
-      onSelectThread={(a, t) => {
-        selectThread(a, t)
-        setDrawerOpen(false)
-        setV5Step("thread")
-      }}
-      onStartConversation={(a) => {
-        startConversation(a)
-        setDrawerOpen(false)
-        setV5Step("thread")
-      }}
-      // Same control, same corner, both sizes — it just puts the column away
-      // in whichever way the column exists here: folded to a rail on desktop,
-      // dismissed on a phone, where the column IS the drawer.
-      onToggleCollapse={isMobile ? () => setDrawerOpen(false) : () => setLeftCollapsed(true)}
-      collapseLabel={isMobile ? "Close conversations" : undefined}
-      pickerSignal={pickerSignal}
-      onPickerHandled={() => setPickerSignal(0)}
-    />
-  )
-
   const conversation =
-    unified?.selectedId ? <UnifiedConversationPanel onBack={() => (v5 ? setV5Step("list") : setDrawerOpen(true))} /> : agent && sessionId ? (
+    unified?.selectedId ? <UnifiedConversationPanel onBack={() => setV5Step("list")} /> : agent && sessionId ? (
       <ChatAgentProvider agent={chatAgent}>
         <ChatPanel
           key={`${workspaceId}:${agent.id}:${sessionId}`}
@@ -955,22 +881,19 @@ function ChatClientBody() {
           autoSendInitial={handoffForThisSession && !handoff?.draft}
           pageContextSlug={pageHandoffForThisSession ? pageHandoff : undefined}
           proposalRequest={proposalHandoffForThisSession ? proposalHandoff : undefined}
-          mobilePanel={isMobile && !v5 ? mobilePanel : undefined}
-          onMobilePanelChange={setMobilePanel}
-          design={v5 ? "v5" : undefined}
-          onSessionAttention={v5 ? onSessionAttention : undefined}
-          onSessionRunning={v5 ? onSessionRunning : undefined}
-          onSessionHeld={v5 ? onSessionHeld : undefined}
-          // F0 recovery screens under v5: "Couldn't load this conversation" / "This conversation isn't available".
-          recoveryStates={v5}
-          onBackToChats={v5 ? () => {
+          design="v5"
+          onSessionAttention={onSessionAttention}
+          onSessionRunning={onSessionRunning}
+          onSessionHeld={onSessionHeld}
+          recoveryStates
+          onBackToChats={() => {
             clearRoom?.()
             setSessionId(null)
             setAgentSlug(null)
             setV5Step("list")
             const workspaceParam = new URLSearchParams(window.location.search).get("workspace_id")
             window.history.pushState(null, "", workspaceParam ? `/chat?${new URLSearchParams({ workspace_id: workspaceParam })}` : "/chat")
-          } : undefined}
+          }}
           sessionTitle={activeThread?.title ?? null}
           onSessionRenamed={() => tree.retryThreads()}
           onNewConversation={() => startConversation(agent)}
@@ -1003,7 +926,7 @@ function ChatClientBody() {
               variant="outline"
               className="mt-3"
               data-testid="chat-empty-show-list"
-              onClick={() => (isMobile ? setDrawerOpen(true) : setLeftCollapsed(false))}
+              onClick={() => { setV5Step("list"); setLeftCollapsed(false) }}
             >
               Open conversation list
             </Button>
@@ -1016,211 +939,94 @@ function ChatClientBody() {
   const allSessions = tree.kindCounts
     ? Object.values(tree.kindCounts).reduce((sum, count) => sum + count, 0)
     : Object.values(threadsByAgent).reduce((sum, threads) => sum + threads.length, 0)
-  const subbar = <SubBar
-    icon={MessageSquare}
-    // On a phone the Crews path gives way to this title, so it names who
-    // you are talking to (#3871); the desktop keeps the path above it.
-    title={isPhone && agent ? agent.name : "Chat"}
-    description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
-    ariaLabel="Chat"
-    leading={isMobile ? <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Show conversations" className="rounded p-1.5 text-muted-foreground hover:text-foreground"><Menu className="size-4" /></button> : undefined}
-    actions={<>
-      <UnifiedNewChatMenu subbar onAgent={() => { setPickerSignal((value) => value + 1); setLeftCollapsed(false); if (isMobile) setDrawerOpen(true) }} />
-    </>}
-  />
-
-  /**
-   * Below 900px a left column is not a column.
-   *
-   * The threshold is the surface's own (`CHAT_TREE_BREAKPOINT`), not the app's
-   * phone breakpoint: 280px of conversations beside a transcript survives an
-   * 800px window and does not survive a 390px one. The column becomes an
-   * overlay drawer reached from a header button, and ChatPanel is handed the
-   * `mobilePanel` prop for chat/artifacts/work/memory — on
-   * desktop those panels live side by side in the panel's own right rail, so
-   * the strip would be a duplicate there.
-   */
-  if (v5) {
-    const openNewChat = (agentRef?: string | null) => {
-      const open = () => {
-        clearRoom?.()
-        setV5NewChat({ agent: agentRef ?? null })
-        setV5Step("thread")
-        window.history.pushState(null, "", newChatHref(agentRef, window.location.search))
-      }
-      if (navigationAllowed(open)) open()
+  const openNewChat = (agentRef?: string | null) => {
+    const open = () => {
+      clearRoom?.()
+      setV5NewChat({ agent: agentRef ?? null })
+      setV5Step("thread")
+      window.history.pushState(null, "", newChatHref(agentRef, window.location.search))
     }
-    const roster = agents ?? []
-    const list = (
-      <V5ConversationList
-        agents={agents}
-        threadsByAgent={threadsByAgent}
-        loadError={tree.error}
-        threadErrors={tree.threadErrors}
-        onRetryRoster={tree.retryRoster}
-        onRetryThreads={tree.retryThreads}
-        threadsLoaded={tree.threadsLoaded}
-        scope={scope}
-        onScopeChange={chooseScope}
-        totalsByAgent={tree.totalsByAgent}
-        onShowAll={tree.loadAllFor}
-        activeThreadId={humanConversationId || v5NewChat ? null : sessionId}
-        draftConversation={humanConversationId || v5NewChat ? null : activeDraft}
-        onUnifiedSelect={() => { setV5NewChat(null); setV5Step("thread") }}
-        onSelectThread={(a, t) => { setV5NewChat(null); selectThread(a, t); setV5Step("thread") }}
-        onStartConversation={(a) => { setV5NewChat(null); startConversation(a); setV5Step("thread") }}
-        // N8: the focused agent's "New session" opens New chat with that agent chosen.
-        onNewSession={(a) => openNewChat(a.slug)}
-        // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
-        threadStates={v5ThreadStates}
-        sessionRunning={v5Running}
-        // Desktop: the SecondaryPanel around the list folds it and draws the collapse control.
-        collapsed={false}
-        onToggleCollapse={isMobile ? () => setLeftCollapsed((c) => !c) : undefined}
-        layout={isPhone ? "phone" : "desktop"}
-      />
-    )
-    // Wait for the roster: the page preselects the agent the URL names from it.
-    const newChatPage = v5NewChat && workspaceId && agents ? (
-      <V5NewChatHost
-        key={v5NewChat.agent ?? ""}
-        workspaceId={workspaceId}
-        agents={roster}
-        initialAgentId={v5NewChat.agent}
-        onStarted={({ chatId, agentId }) => {
-          const a = roster.find((r) => r.id === agentId)
-          setV5NewChat(null)
-          if (!a) return
-          // The chat exists and its first message is saved: open it as any
-          // other thread, so ChatPanel loads its history (no draft, no resend).
-          setAgentSlug(a.slug)
-          setSessionId(chatId)
-          setV5Step("thread")
-          writeUrl(a.slug, chatId, false)
-          tree.retryThreads()
-        }}
-        onOpenRoom={(roomId) => { setV5NewChat(null); unified?.select(roomId); setV5Step("thread") }}
-        onRestrictedMember={({ agentId, text, files }) => {
-          // Restricted members cannot use the one-step start: today's path, a
-          // draft session whose panel sends the message once it is connected.
-          // With files picked the text stays unsent in that composer, next to
-          // the files it uploads (N5a), and the person sends both.
-          const a = roster.find((r) => r.id === agentId)
-          if (!a) return
-          setV5NewChat(null)
-          handoffConsumedRef.current = true
-          handoffSessionRef.current = null
-          setHandoff({ prompt: text, draft: files.length > 0 })
-          startConversation(a, false)
-          setV5Step("thread")
-        }}
-      />
-    ) : null
-    return (
-      <ChatV5Layout
-        list={list}
-        conversation={newChatPage ?? conversation}
-        onNewChat={() => openNewChat(agent?.slug ?? null)}
-        description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
-        compact={isMobile}
-        step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
-        onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
-        collapsed={leftCollapsed}
-        onCollapsedChange={setLeftCollapsed}
-        threadTitle={newChatPage ? "New chat" : agent?.name}
-        phone={isPhone}
-      />
-    )
+    if (navigationAllowed(open)) open()
   }
-
-  if (isMobile) {
-    return (
-      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-card">
-        {subbar}
-
-        {!humanConversationId && <Segmented
-          value={mobilePanel}
-          onChange={setMobilePanel}
-          options={MOBILE_PANELS}
-          ariaLabel="Chat panel"
-          size="xs"
-          fill
-          className="rounded-none border-x-0 border-t-0"
-        />}
-
-        <div className="surface-pane min-h-0 flex-1 overflow-hidden">{conversation}</div>
-
-        {drawerOpen && (
-          <>
-            <button
-              type="button"
-              // Distinct from the toolbar's own "Close conversations", the
-              // way routines-layout names its backdrop "Close routine list":
-              // two controls that do the same thing may share a purpose, but
-              // a reader tabbing through should not hear one name twice with
-              // nothing to tell them apart.
-              aria-label="Close conversation list"
-              className="fixed inset-0 z-30 bg-black/50"
-              onClick={() => setDrawerOpen(false)}
-            />
-            <div className="fixed inset-y-0 left-0 z-40 flex bg-card">
-              {/* No floating close button. It used to sit `absolute right-2
-                  top-3` over the column, which was survivable while the only
-                  thing under it was a search field — and became a collision
-                  the moment the toolbar gained Filter, because that button is
-                  at exactly that corner. Two controls stacked on one tap
-                  target on the surface where taps are least precise.
-
-                  The drawer closes through the toolbar's own collapse button
-                  instead (wired below to `setDrawerOpen`), which is the same
-                  control in the same place as on desktop, plus the backdrop. */}
-              <div className="w-[280px]">{sidebar}</div>
-            </div>
-          </>
-        )}
-      </div>
-    )
-  }
-
+  const roster = agents ?? []
+  const list = (
+    <V5ConversationList
+      agents={agents}
+      threadsByAgent={threadsByAgent}
+      loadError={tree.error}
+      threadErrors={tree.threadErrors}
+      onRetryRoster={tree.retryRoster}
+      onRetryThreads={tree.retryThreads}
+      threadsLoaded={tree.threadsLoaded}
+      scope={scope}
+      onScopeChange={chooseScope}
+      totalsByAgent={tree.totalsByAgent}
+      onShowAll={tree.loadAllFor}
+      activeThreadId={humanConversationId || v5NewChat ? null : sessionId}
+      draftConversation={humanConversationId || v5NewChat ? null : activeDraft}
+      onUnifiedSelect={() => { setV5NewChat(null); setV5Step("thread") }}
+      onSelectThread={(a, t) => { setV5NewChat(null); selectThread(a, t); setV5Step("thread") }}
+      onStartConversation={(a) => { setV5NewChat(null); startConversation(a); setV5Step("thread") }}
+      // N8: the focused agent's "New session" opens New chat with that agent chosen.
+      onNewSession={(a) => openNewChat(a.slug)}
+      // Asks / approval come from each opened chat's decisions; interrupted has no server source yet.
+      threadStates={v5ThreadStates}
+      sessionRunning={v5Running}
+      // Desktop: the SecondaryPanel around the list folds it and draws the collapse control.
+      collapsed={false}
+      onToggleCollapse={isMobile ? () => setLeftCollapsed((c) => !c) : undefined}
+      layout={isPhone ? "phone" : "desktop"}
+    />
+  )
+  // Wait for the roster: the page preselects the agent the URL names from it.
+  const newChatPage = v5NewChat && workspaceId && agents ? (
+    <V5NewChatHost
+      key={v5NewChat.agent ?? ""}
+      workspaceId={workspaceId}
+      agents={roster}
+      initialAgentId={v5NewChat.agent}
+      onStarted={({ chatId, agentId }) => {
+        const a = roster.find((r) => r.id === agentId)
+        setV5NewChat(null)
+        if (!a) return
+        // The chat exists and its first message is saved: open it as any
+        // other thread, so ChatPanel loads its history (no draft, no resend).
+        setAgentSlug(a.slug)
+        setSessionId(chatId)
+        setV5Step("thread")
+        writeUrl(a.slug, chatId, false)
+        tree.retryThreads()
+      }}
+      onOpenRoom={(roomId) => { setV5NewChat(null); unified?.select(roomId); setV5Step("thread") }}
+      onRestrictedMember={({ agentId, text, files }) => {
+        // Restricted members cannot use the one-step start: today's path, a
+        // draft session whose panel sends the message once it is connected.
+        // With files picked the text stays unsent in that composer, next to
+        // the files it uploads (N5a), and the person sends both.
+        const a = roster.find((r) => r.id === agentId)
+        if (!a) return
+        setV5NewChat(null)
+        handoffConsumedRef.current = true
+        handoffSessionRef.current = null
+        setHandoff({ prompt: text, draft: files.length > 0 })
+        startConversation(a, false)
+        setV5Step("thread")
+      }}
+    />
+  ) : null
   return (
-    /**
-     * Chrome is one colour; the conversation is the other.
-     *
-     * `bg-card`, and specifically because that is what the rest of the app
-     * chrome already is: measured in the browser, the app rail, the top bar
-     * and this column all compute to the SAME value. A left column painted
-     * `bg-background` is the one strip of near-black in a row of grey, and it
-     * reads as a hole rather than as part of the frame.
-     *
-     * Which leaves the conversation needing to be the thing that is not
-     * chrome, and it is: `.surface-pane` is lifted above `--card`, so the
-     * centre is a raised reading surface inside a card-coloured frame.
-     */
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-card">
-      {subbar}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-      {/* The column's frame, matching /routines and /issues: the aside owns
-          the width and the rule, the explorer inside owns the content. */}
-      <aside
-        className={cn(
-          "shrink-0 overflow-hidden border-r border-foreground/[0.06] transition-all",
-          leftCollapsed ? SIDEBAR_WIDTH_COLLAPSED : "w-[280px]",
-        )}
-      >
-        {leftCollapsed ? (
-          <div className="flex h-full flex-col items-center pt-1.5">
-            <SidebarCollapseButton collapsed onToggle={() => setLeftCollapsed(false)} />
-          </div>
-        ) : (
-          sidebar
-        )}
-      </aside>
-      {/* The pane is on this element and this element does not scroll — the
-          scroll containers are inside it. On a scroll container the gradient
-          stretches to the full document height and the top highlight, which
-          is the entire point of the treatment, leaves the screen. */}
-      <div className="surface-pane min-h-0 min-w-0 flex-1 overflow-hidden">{conversation}</div>
-      </div>
-    </div>
+    <ChatV5Layout
+      list={list}
+      conversation={newChatPage ?? conversation}
+      onNewChat={() => openNewChat(agent?.slug ?? null)}
+      description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
+      compact={isMobile}
+      step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
+      onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
+      collapsed={leftCollapsed}
+      onCollapsedChange={setLeftCollapsed}
+      threadTitle={newChatPage ? "New chat" : agent?.name}
+      phone={isPhone}
+    />
   )
 }

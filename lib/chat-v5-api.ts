@@ -5,7 +5,6 @@
  * additions inside your own section so merges stay mechanical.
  */
 
-import { chatV5 } from "@/lib/feature-flags"
 import { apiFetch } from "@/lib/api-fetch"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
@@ -393,11 +392,6 @@ export const CHAT_V5_SEND_OPT_INS = {
   stream_reasoning: true,
 } as const
 
-/** The opt-ins when Chat v5 is on in this browser, else nothing. */
-export function chatV5SendOptIns(): Partial<typeof CHAT_V5_SEND_OPT_INS> {
-  return chatV5() ? CHAT_V5_SEND_OPT_INS : {}
-}
-
 /** send_message that is queued instead of refused when the chat has a live run. */
 export function queuedSendFrame(sessionId: string, content: string, receiptId?: string): ChatV5Frame {
   return {
@@ -694,7 +688,7 @@ function chatBase(target: ChatTarget, route: ChatRoute): string {
 
 /** The v5 send opt-ins a rerun honours (a rerun is never kept waiting). */
 function rerunOptIns(): { native_attachments?: true; stream_reasoning?: true } {
-  const { native_attachments, stream_reasoning } = chatV5SendOptIns()
+  const { native_attachments, stream_reasoning } = CHAT_V5_SEND_OPT_INS
   return { ...(native_attachments ? { native_attachments } : {}), ...(stream_reasoning ? { stream_reasoning } : {}) }
 }
 

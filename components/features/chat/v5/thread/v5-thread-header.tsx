@@ -12,7 +12,7 @@ import { V5AgentCardLive, type V5AgentCardAgent } from "./v5-agent-card"
 const HEADER_BUTTON = "inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-label text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px] coarse:min-w-[44px]"
 
 /** Query parameters a session link keeps: the session, its workspace and the Chat v5 preview opt-in. */
-const LINK_PARAMS = ["session", "workspace_id", "chat_v5"] as const
+const LINK_PARAMS = ["session", "workspace_id"] as const
 
 /**
  * The link Copy link puts on the clipboard (PRD M2): the session's address

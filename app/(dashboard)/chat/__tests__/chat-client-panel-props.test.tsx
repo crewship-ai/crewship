@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react"
+import { render, screen, waitFor, fireEvent } from "@testing-library/react"
 
 // =============================================================================
 // Three props the surface rewrite dropped on the floor.
@@ -50,17 +50,11 @@ vi.mock("@/lib/telemetry", () => ({
 // thread's origin. Asserting on the panel's mere presence reads that first
 // frame — which passes in isolation and fails under a loaded suite. Every
 // assertion below waits for this flag first.
-vi.mock("@/components/features/chat/conversations-sidebar", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/components/features/chat/conversations-sidebar")
-  >("@/components/features/chat/conversations-sidebar")
-  return {
-    ...actual,
-    ConversationsSidebar: ({ threadsLoaded, onToggleCollapse }: { threadsLoaded: boolean; onToggleCollapse?: () => void }) => (
-      <div data-testid="sidebar" data-loaded={String(!!threadsLoaded)}><button onClick={onToggleCollapse}>Collapse conversations</button></div>
-    ),
-  }
-})
+vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
+  V5ConversationList: ({ threadsLoaded }: { threadsLoaded: boolean }) => (
+    <div data-testid="sidebar" data-loaded={String(!!threadsLoaded)} />
+  ),
+}))
 
 // Mocked down to the props under test — the real panel opens a WebSocket.
 // `(undefined)` and `(null)` are rendered as distinct strings on purpose: the
@@ -85,7 +79,7 @@ vi.mock("@/components/features/chat/chat-panel", () => ({
 }))
 
 import { ChatClient } from "../chat-client"
-import { measureCollapsedRail, measurePhoneViews } from "@/components/layout/__tests__/measure-collapsed-rail"
+import { measureCollapsedRail } from "@/components/layout/__tests__/measure-collapsed-rail"
 
 const receiptForm = JSON.stringify([
   {
@@ -179,34 +173,20 @@ describe("<ChatClient> — the panel gets what the roster record already holds",
 
   it("keeps the collapsed conversations target inside its rail on touch screens", async () => {
     await panel()
-    fireEvent.click(screen.getByRole("button", { name: "Collapse conversations" }))
-    const expand = screen.getByRole("button", { name: "Expand sidebar" })
+    fireEvent.click(screen.getByRole("button", { name: "Hide Conversations" }))
+    const expand = screen.getByRole("button", { name: "Show Conversations" })
     await measureCollapsedRail(expand.closest("aside")!.outerHTML)
     fireEvent.click(expand)
     expect(screen.getByTestId("sidebar")).toBeInTheDocument()
   }, 60_000)
 
-  it("offers one phone tab row including Memory with arrow-key navigation", async () => {
+  it("opens a linked thread on a phone and returns to the conversation list", async () => {
     window.innerWidth = 390
     render(<ChatClient />)
-    await screen.findByTestId("chat-panel")
-    const group = await screen.findByRole("radiogroup", { name: "Chat panel" })
-    const tabs = within(group).getAllByRole("radio")
-    expect(tabs.map(tab => tab.textContent)).toEqual(["Chat", "Artifacts", "Work", "Memory"])
-    tabs[0].focus()
-    fireEvent.keyDown(tabs[0], { key: "End" })
-    expect(tabs[3]).toHaveFocus()
-    expect(tabs[3]).toHaveAttribute("aria-checked", "true")
-    fireEvent.keyDown(tabs[3], { key: "ArrowRight" })
-    expect(tabs[0]).toHaveFocus()
-    expect(tabs[0]).toHaveAttribute("aria-checked", "true")
-    fireEvent.keyDown(tabs[0], { key: "ArrowLeft" })
-    expect(tabs[3]).toHaveFocus()
-    fireEvent.keyDown(tabs[3], { key: "Home" })
-    expect(tabs[0]).toHaveFocus()
-    expect(tabs.filter(tab => tab.tabIndex === 0)).toEqual([tabs[0]])
-    await measurePhoneViews(group.outerHTML)
-  }, 60_000)
+    await screen.findByTestId("v5-step-thread")
+    fireEvent.click(screen.getByRole("button", { name: "Back to conversations" }))
+    expect(await screen.findByTestId("v5-step-list")).toBeInTheDocument()
+  })
 
   it("passes the record's suggested_prompts, so a configured agent keeps its own chips", async () => {
     expect((await panel()).getAttribute("data-suggested")).toBe(

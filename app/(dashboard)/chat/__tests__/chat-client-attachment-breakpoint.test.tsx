@@ -23,12 +23,9 @@ vi.mock("@/lib/telemetry", async (orig) => ({
 }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
 vi.mock("@/components/features/chat/composer/mention-autocomplete", () => ({ MentionAutocomplete: () => null }))
-vi.mock("@/components/features/chat/conversations-sidebar", async () => {
-  const actual = await vi.importActual<typeof import("@/components/features/chat/conversations-sidebar")>(
-    "@/components/features/chat/conversations-sidebar",
-  )
-  return { ...actual, ConversationsSidebar: () => <div data-testid="sidebar" /> }
-})
+vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
+  V5ConversationList: () => <div data-testid="sidebar" />,
+}))
 // The panel is reduced to the real composer, which is what owns the upload.
 vi.mock("@/components/features/chat/chat-panel", async () => {
   const { ChatComposer } = await import("@/components/features/chat/composer/chat-composer")
@@ -106,7 +103,7 @@ describe("ChatClient: crossing the breakpoint mid-upload", () => {
     // Cross to the compact (phone) layout: the whole tree is replaced.
     Object.defineProperty(window, "innerWidth", { value: 500, writable: true, configurable: true })
     await act(async () => listeners.forEach((cb) => cb()))
-    await waitFor(() => expect(screen.getByRole("radiogroup", { name: "Chat panel" })).toBeTruthy())
+    await waitFor(() => expect(screen.getByTestId("v5-step-thread")).toBeInTheDocument())
 
     expect(calls[0].signal?.aborted).toBe(false)
     const status = () => Object.values(useComposerStore.getState().attachments).flat().map((a) => a.status)

@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button"
 import { ConversationEmptyState } from "@/components/ai-elements/conversation"
 import type { ChatTurn } from "@/hooks/use-chat"
 import { TurnRenderer } from "./turn-renderer"
-import { chatV5 } from "@/lib/feature-flags"
 import { onRevealThreadTurn } from "./v5/thread/v5-thread-window"
 
 /** The virtualized chat list switch. The classic path renders every
@@ -38,7 +37,7 @@ export function virtualChatEnabled(defaultOn = false): boolean {
   } catch {
     // Storage blocked: the default stands.
   }
-  return defaultOn || chatV5()
+  return defaultOn
 }
 
 interface VirtualConversationProps {

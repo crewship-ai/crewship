@@ -114,7 +114,7 @@ export class FakeChat {
   }
 
   get url(): string {
-    return `/chat/${encodeURIComponent(this.scope.agent.slug)}?session=${encodeURIComponent(this.chatId)}&chat_v5=1`
+    return `/chat/${encodeURIComponent(this.scope.agent.slug)}?session=${encodeURIComponent(this.chatId)}`
   }
 
   get running(): boolean { return this.run !== null }

@@ -1,17 +1,11 @@
 # Chat v5
 
 The Chat v5 surface (PRD `crewship-chat-design-2026-12-02`, phases V and F2).
-It sits behind a flag; with the flag off nothing here renders and the classic
-chat is unchanged.
+Chat v5 is the chat surface at `/chat` and `/chat/<agent>`. Existing session and
+workspace links still resolve. Old `chat_v5` query values have no effect.
 
-## Turning it on
+## Browser preferences
 
-- Build: `NEXT_PUBLIC_CHAT_V5=true`.
-- One browser: open any page with `?chat_v5=1` (stored as
-  `localStorage["crewship.chatV5"]="1"`); `?chat_v5=0` clears it.
-- Code: `chatV5()` in `lib/feature-flags.ts`; components use `useChatV5()`
-  (`v5/use-chat-v5.ts`), which reads the browser opt-in after mount so the
-  static export hydrates cleanly.
 - Long threads (V12): under v5 the thread is the react-virtuoso list
   (`virtual-conversation.tsx`) once history has turns; the empty page and the
   first history read stay on `V5Thread`. `localStorage["crewship.virtualChat"]="0"`
@@ -24,8 +18,7 @@ chat is unchanged.
 
 ## Where it plugs in
 
-`app/(dashboard)/chat/chat-client.tsx` renders `ChatV5Layout` when the flag is
-on, and passes `design="v5"` to `ChatPanel`. `ChatPanel` returns
+`app/(dashboard)/chat/chat-client.tsx` renders `ChatV5Layout` and passes `design="v5"` to `ChatPanel`. `ChatPanel` returns
 `V5ChatPanelSurface` from its render section; everything above that (data,
 `useChat`, sending, history) is shared with the classic render.
 

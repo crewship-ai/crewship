@@ -9,7 +9,7 @@ Public reference: `docs/api-reference/websocket.mdx` (send_message opt-ins, queu
 ## Per-send opt-ins (flag-off parity)
 
 Every server behaviour below that would change an old client's experience is gated per `send_message` by a client opt-in.
-`chatV5SendOptIns()` adds them when Chat v5 is on in this browser; `queuedSendFrame` always adds them.
+The Chat v5 panel supplies these capabilities to the send hook. Queued and rerun requests supply their applicable capabilities directly.
 
 | field | gates |
 |---|---|

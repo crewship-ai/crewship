@@ -38,17 +38,11 @@ vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 const emitChatEvent = vi.fn()
 vi.mock("@/lib/telemetry", () => ({ emitChatEvent: (...a: unknown[]) => emitChatEvent(...a) }))
 
-vi.mock("@/components/features/chat/conversations-sidebar", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/components/features/chat/conversations-sidebar")
-  >("@/components/features/chat/conversations-sidebar")
-  return {
-    ...actual,
-    ConversationsSidebar: ({ threadsLoaded }: { threadsLoaded: boolean }) => (
+vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
+  V5ConversationList: ({ threadsLoaded }: { threadsLoaded: boolean }) => (
       <div data-testid="sidebar" data-loaded={String(!!threadsLoaded)} />
     ),
-  }
-})
+}))
 
 // The panel is the thing that calls `onSend`; a button standing in for the
 // composer is enough, and it keeps the test about the page's reaction rather

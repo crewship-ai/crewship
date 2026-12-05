@@ -30,17 +30,11 @@ vi.mock("@/hooks/use-workspace", () => ({
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("@/lib/telemetry", () => ({ emitChatEvent: vi.fn() }))
 
-vi.mock("@/components/features/chat/conversations-sidebar", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/components/features/chat/conversations-sidebar")
-  >("@/components/features/chat/conversations-sidebar")
-  return {
-    ...actual,
-    ConversationsSidebar: ({ threadsLoaded }: { threadsLoaded: boolean }) => (
+vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
+  V5ConversationList: ({ threadsLoaded }: { threadsLoaded: boolean }) => (
       <div data-testid="sidebar" data-loaded={String(!!threadsLoaded)} />
     ),
-  }
-})
+}))
 
 vi.mock("@/components/features/chat/chat-panel", () => ({
   ChatPanel: ({

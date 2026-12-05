@@ -29,13 +29,8 @@ vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("@/lib/telemetry", () => ({ emitChatEvent: vi.fn() }))
 
 // Partial: the page also imports `applyReadOverrides` from this module.
-vi.mock("@/components/features/chat/conversations-sidebar", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/components/features/chat/conversations-sidebar")
-  >("@/components/features/chat/conversations-sidebar")
-  return {
-    ...actual,
-    ConversationsSidebar: ({
+vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
+  V5ConversationList: ({
       threadsLoaded,
       loadError,
       threadErrors,
@@ -51,8 +46,7 @@ vi.mock("@/components/features/chat/conversations-sidebar", async () => {
         data-thread-errors={Object.keys(threadErrors ?? {}).sort().join(",") || "(none)"}
       />
     ),
-  }
-})
+}))
 
 vi.mock("@/components/features/chat/chat-panel", () => ({
   ChatPanel: ({ agentSlug, sessionId }: { agentSlug: string; sessionId: string }) => (
