@@ -88,6 +88,7 @@ func configHash(baseImage string, cfg *Config, miseConfig, dockerfile string) st
 	// Canonicalize miseConfig by parsing + re-marshaling. Falls back to raw
 	// bytes if the config is not valid JSON.
 	if miseConfig != "" {
+		h.Write([]byte(miseBootstrapCacheSalt(miseConfig)))
 		var miseData any
 		if err := json.Unmarshal([]byte(miseConfig), &miseData); err == nil {
 			// Older installers ignored unknown lock input. Never reuse an image
@@ -109,6 +110,15 @@ func configHash(baseImage string, cfg *Config, miseConfig, dockerfile string) st
 	h.Write([]byte(dockerfile))
 
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// miseBootstrapCacheSalt is present only when provisioning installs mise.
+func miseBootstrapCacheSalt(config string) string {
+	mise, err := ParseMiseConfig(config)
+	if err != nil || mise.IsEmpty() {
+		return ""
+	}
+	return "mise-bootstrap:" + miseBootstrapVersion + ":" + miseBootstrapSHA256 + "|"
 }
 
 // dockerfileGenFingerprint returns a deterministic representation of the

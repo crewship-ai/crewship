@@ -534,7 +534,7 @@ func TestInstallMiseMethod_FullPipeline(t *testing.T) {
 	if len(exec.execs) != 7 {
 		t.Fatalf("expected 7 execs, got %d", len(exec.execs))
 	}
-	if !strings.Contains(exec.execCmd(0), "mise.jdx.dev/install.sh") {
+	if !strings.Contains(exec.execCmd(0), miseBootstrapURL) {
 		t.Errorf("exec 0 = %q, want mise installer download", exec.execCmd(0))
 	}
 	if exec.execs[0].User != "0:0" {
@@ -822,5 +822,21 @@ func TestCleanupCaches_Failures(t *testing.T) {
 	p = newCovProvisioner(&mockCommitClient{}, exec, t.TempDir())
 	if err := p.cleanupCaches(context.Background(), "cid", p.installer.execInContainerAsUser, nil); err == nil {
 		t.Error("expected exec error to propagate")
+	}
+}
+
+func TestProvisionUnverifiedMiseBootstrapNeverCommits(t *testing.T) {
+	daemon := &mockCommitClient{existingImages: []string{offlineBaseImage}}
+	exec := newCovExecClient(func(_ int, opts client.ExecCreateOptions) covExecResult {
+		if strings.Contains(strings.Join(opts.Cmd, " "), miseBootstrapURL) {
+			return covExecResult{output: "mise bootstrap checksum mismatch", exitCode: 1}
+		}
+		return covExecResult{}
+	})
+	p := newCovProvisioner(daemon, exec, t.TempDir())
+	cfg := &Config{Image: offlineBaseImage}
+	result, err := p.Provision(t.Context(), cfg.Image, cfg, `{"tools":{"node":"22"}}`)
+	if !errors.Is(err, ErrMiseInstallFailed) || result != nil || len(daemon.commitRefs) != 0 || len(daemon.removedIDs) != 1 {
+		t.Fatalf("unverified bootstrap reached publication or leaked a build container: result=%v err=%v commits=%v removed=%v", result, err, daemon.commitRefs, daemon.removedIDs)
 	}
 }
