@@ -119,15 +119,15 @@ func TestUpdateCrew_PrivilegedWithoutFlag_Forbidden(t *testing.T) {
 	}
 }
 
-// Security review 5, finding 5: a crew's containerEnv may not set a loader
-// variable (any LD_ name, GCONV_PATH and the other C library ones). It acts
-// in the env(1) wrapping every privileged exec before that clears the
-// environment, and a runtime that cannot override it (an older Apple
-// container CLI) would load the crew's code as root. Refused on create and
-// update alike, whatever the provider.
+// Security review 5, finding 5 / review 6, finding 6: a crew's containerEnv
+// may not set a loader variable glibc acts on by its presence: in the env(1)
+// wrapping every privileged exec it would stop the command from running, and
+// no exec Env can unset it. Every other loader variable (LD_PRELOAD,
+// LD_LIBRARY_PATH, LD_AUDIT, GCONV_PATH, RES_OPTIONS, …) is neutralised for
+// privileged steps and stays allowed. Same rule on create and update.
 func TestCrewContainerEnv_LoaderVariablesRefused(t *testing.T) {
 	h, userID, wsID := covCCHandler(t)
-	for _, name := range []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_TRACE_LOADED_OBJECTS", "GCONV_PATH"} {
+	for _, name := range []string{"LD_TRACE_LOADED_OBJECTS", "LD_SHOW_AUXV", "LD_DYNAMIC_WEAK", "LD_TRACE_PRELINKING"} {
 		cfg := `{"image":"debian:bookworm-slim","containerEnv":{"APP_MODE":"x","` + name + `":"/workspace/x"}}`
 		rr := covCCPost(h, userID, wsID, map[string]any{"name": "Env Crew", "slug": "env-" + strings.ToLower(strings.ReplaceAll(name, "_", "-")), "devcontainer_config": cfg})
 		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), name) {
@@ -135,7 +135,7 @@ func TestCrewContainerEnv_LoaderVariablesRefused(t *testing.T) {
 		}
 	}
 	rr := covCCPost(h, userID, wsID, map[string]any{"name": "Env Crew", "slug": "env-ok",
-		"devcontainer_config": `{"image":"debian:bookworm-slim","containerEnv":{"APP_MODE":"x","LANGUAGE":"en"}}`})
+		"devcontainer_config": `{"image":"debian:bookworm-slim","containerEnv":{"APP_MODE":"x","LANGUAGE":"en","LD_LIBRARY_PATH":"/opt/oracle/instantclient","LD_PRELOAD":"/usr/lib/libjemalloc.so.2","RES_OPTIONS":"ndots:2","LOCALDOMAIN":"corp","MALLOC_ARENA_MAX":"2"}}`})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create with a plain containerEnv: %d %s", rr.Code, rr.Body.String())
 	}
@@ -145,13 +145,13 @@ func TestCrewContainerEnv_LoaderVariablesRefused(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(map[string]string{"devcontainer_config": `{"image":"debian:bookworm-slim","containerEnv":{"LD_AUDIT":"/workspace/a.so"}}`})
+	body, _ := json.Marshal(map[string]string{"devcontainer_config": `{"image":"debian:bookworm-slim","containerEnv":{"LD_AUDIT":"/workspace/a.so","LD_SHOW_AUXV":"1"}}`})
 	req := httptest.NewRequest("PATCH", "/api/v1/crews/"+created.ID, bytes.NewReader(body))
 	req.SetPathValue("crewId", created.ID)
 	req = withWorkspaceUser(req, userID, wsID, "OWNER")
 	pr := httptest.NewRecorder()
 	h.Update(pr, req)
-	if pr.Code != http.StatusBadRequest || !strings.Contains(pr.Body.String(), "LD_AUDIT") {
-		t.Fatalf("update with LD_AUDIT: %d %s, want 400 naming it", pr.Code, pr.Body.String())
+	if pr.Code != http.StatusBadRequest || !strings.Contains(pr.Body.String(), "LD_SHOW_AUXV") || strings.Contains(pr.Body.String(), "LD_AUDIT") {
+		t.Fatalf("update with LD_SHOW_AUXV: %d %s, want 400 naming it and not LD_AUDIT", pr.Code, pr.Body.String())
 	}
 }

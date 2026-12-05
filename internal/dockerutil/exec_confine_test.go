@@ -208,6 +208,31 @@ func TestCheckConfinedExecContainerEnv(t *testing.T) {
 	}
 }
 
+// The save-time refusal is exactly the presence-only list: what the wrapper
+// Env cannot neutralise and CheckConfinedExecContainerEnv refuses at run time
+// (security review 6, finding 6).
+func TestIsPresenceLoaderEnvName(t *testing.T) {
+	for _, name := range privilegedExecPresenceLoaderVars {
+		if !IsPresenceLoaderEnvName(name) {
+			t.Errorf("IsPresenceLoaderEnvName(%q) = false", name)
+		}
+		if err := CheckConfinedExecContainerEnv([]string{name + "=1"}); err == nil {
+			t.Errorf("%s allowed at save time and at run time disagree", name)
+		}
+	}
+	for _, name := range append([]string{"LD_ANYTHING", "PATH"}, privilegedExecLoaderVars...) {
+		if IsPresenceLoaderEnvName(name) {
+			t.Errorf("IsPresenceLoaderEnvName(%q) = true; the wrapper Env neutralises it", name)
+		}
+		if err := CheckConfinedExecContainerEnv([]string{name + "=x"}); err != nil {
+			t.Errorf("%s refused at run time: %v", name, err)
+		}
+	}
+	if !IsPresenceLoaderEnvName("LD_TRACE_PRELINKING") {
+		t.Error("LD_TRACE_PRELINKING turns env(1) into ldd on glibc before 2.36")
+	}
+}
+
 // IsLoaderEnvName covers every LD_ name and the C library variables the
 // wrapper Env overrides, and nothing a crew sets for ordinary tools.
 func TestIsLoaderEnvName(t *testing.T) {

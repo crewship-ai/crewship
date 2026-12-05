@@ -85,8 +85,12 @@ var privilegedExecLoaderVars = []string{
 // privilegedExecPresenceLoaderVars are loader variables glibc's ld.so acts on
 // when they are present at all, whatever their value: LD_TRACE_LOADED_OBJECTS
 // turns every dynamically linked program into ldd (it prints its libraries
-// and exits 0 without running), LD_SHOW_AUXV dumps the auxiliary vector, and
-// LD_DYNAMIC_WEAK changes symbol resolution. Setting one to "" in the exec
+// and exits 0 without running), LD_TRACE_PRELINKING does the same on glibc
+// before 2.36 (Debian 11, Ubuntu 22.04), LD_SHOW_AUXV dumps the auxiliary
+// vector, and LD_DYNAMIC_WEAK changes symbol resolution. Every other variable
+// ld.so reads (rtld.c process_envvars) is either overridden by
+// PrivilegedExecWrapperEnv, where an empty value means unset, or only changes
+// diagnostics (LD_WARN, LD_VERBOSE). Setting one to "" in the exec
 // Env therefore switches it ON for env(1). That is what broke every
 // privileged exec on glibc images: the sidecar launcher's env(1) printed its
 // auxv and libraries, exited 0, and never ran /bin/sh.
@@ -102,7 +106,7 @@ var privilegedExecLoaderVars = []string{
 // (security review 4, finding 8). The sidecar launcher additionally requires
 // its ready line.
 var privilegedExecPresenceLoaderVars = []string{
-	"LD_TRACE_LOADED_OBJECTS", "LD_SHOW_AUXV", "LD_DYNAMIC_WEAK",
+	"LD_TRACE_LOADED_OBJECTS", "LD_TRACE_PRELINKING", "LD_SHOW_AUXV", "LD_DYNAMIC_WEAK",
 }
 
 // privilegedExecFixedEnv is the whole environment the confined command runs
@@ -240,11 +244,24 @@ var privilegedExecLibcVars = []string{
 // IsLoaderEnvName reports whether a container environment variable named
 // name acts in a privileged exec's env(1) wrapper before its -i: any LD_
 // name (the dynamic loader's, including the presence-only ones) or one of
-// privilegedExecLibcVars. A crew's containerEnv may not set one (security
-// review 5, finding 5): only PrivilegedExecWrapperEnv keeps them from
-// reaching a root env(1), and not every runtime can apply it.
+// privilegedExecLibcVars. Only PrivilegedExecWrapperEnv keeps them from
+// reaching a root env(1), so a runtime that cannot apply it refuses a
+// privileged exec into a container that sets one
+// (CheckUnoverriddenExecContainerEnv).
 func IsLoaderEnvName(name string) bool {
 	return strings.HasPrefix(name, "LD_") || slices.Contains(privilegedExecLibcVars, name)
+}
+
+// IsPresenceLoaderEnvName reports whether name is a loader variable glibc acts
+// on by its presence, which nothing an exec passes can neutralise: a crew's
+// containerEnv may not set one, because no privileged step (sidecar launch,
+// root preflight) could run in its container (CheckConfinedExecContainerEnv).
+// Every other loader variable (LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH,
+// GCONV_PATH, RES_OPTIONS, …) is set empty for env(1) by
+// PrivilegedExecWrapperEnv and removed for the command by env -i, so a crew may
+// keep it for its own tools (security review 6, finding 6).
+func IsPresenceLoaderEnvName(name string) bool {
+	return slices.Contains(privilegedExecPresenceLoaderVars, name)
 }
 
 // ErrUnoverriddenLoaderEnv refuses a confined exec on a runtime that cannot
