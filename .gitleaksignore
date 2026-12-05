@@ -165,3 +165,10 @@ a8fdf3bb8e16c2cad606149edeff2da498cf826a:internal/artifacts/data_runs_test.go:gc
 a8fdf3bb8e16c2cad606149edeff2da498cf826a:internal/artifacts/data_runs_test.go:private-key:34
 b58556de65fe4ee6dd933b3f61563c85c11cb00d:internal/artifacts/data_runs_test.go:jwt:33
 61425160c15318d87d3fe7b91b7c603d7596c311:internal/api/pages_artifact_data_producer_runs_test.go:generic-api-key:92
+
+# Credentials v2 redaction test fixtures (internal/api/integration_secrets_v2_test.go):
+# synthetic "sk-arg-secret-…" and a hex-like URL path segment used to check that
+# args_json and MCP endpoint URLs are redacted below ADMIN. Not real secrets;
+# HEAD uses gitleaks-stopword placeholders, these entries cover the original commit.
+3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:16
+3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:19
