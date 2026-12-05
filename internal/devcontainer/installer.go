@@ -189,6 +189,9 @@ func (inst *Installer) execInContainerFull(ctx context.Context, containerID stri
 		return buf.String(), -1, fmt.Errorf("exec inspect: %w", err)
 	}
 
+	if memory, _ := ctx.Value(scratchMemoryLimitContextKey{}).(int64); inspect.ExitCode == 137 && memory > 0 {
+		return buf.String(), inspect.ExitCode, fmt.Errorf("build command returned exit 137 (typically SIGKILL); check the engine's OOM events and the %d MiB scratch limit (container.build.scratch_memory_mb)", memory)
+	}
 	return buf.String(), inspect.ExitCode, nil
 }
 

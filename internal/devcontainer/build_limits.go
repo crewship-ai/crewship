@@ -9,6 +9,8 @@ import (
 
 // BuildLimits applies to image provisioning for the whole server. Scratch
 // limits belong to the temporary build container, independently of crew sizing.
+type scratchMemoryLimitContextKey struct{}
+
 type BuildLimits struct {
 	MaxConcurrent   int
 	ScratchMemoryMB int
@@ -46,7 +48,7 @@ func (p *Provisioner) acquireBuild(ctx context.Context, sink ProvisionSink) (fun
 		})
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("waiting for a server build slot: %w", ctx.Err())
 		case p.buildSlots <- struct{}{}:
 		}
 	}

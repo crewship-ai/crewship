@@ -304,7 +304,6 @@ func Default() *Config {
 			// override via crews.container_memory_mb or config.
 			DefaultMemoryMB: 8192,
 			DefaultCPUs:     2.0,
-			Build:           ProvisioningResources{MaxConcurrent: 1, ScratchMemoryMB: 2048, ScratchCPUs: 2},
 		},
 		Storage: StorageConfig{
 			Provider: "localfs",

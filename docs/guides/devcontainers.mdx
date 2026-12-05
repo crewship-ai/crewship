@@ -618,16 +618,18 @@ The entire pipeline is in `internal/devcontainer/provisioner.go:Provision`:
 
 ### Build resource limits
 
-By default the server runs one environment build at a time across workspaces.
+Operators on shared hosts can set a server-wide limit for simultaneous
+environment builds and separate resources for the temporary install container.
 A cache hit for an already built image can still complete while another image
 builds. A request waiting for a build slot reports its wait in provisioning
-progress.
+progress. Waiting counts toward the asynchronous job's 30-minute deadline.
 
-The temporary install container on Docker and Podman gets 2048 MiB of memory
-with swap disabled and a quota of two CPUs. These settings apply to the build
-container. The crew's configured runtime limits still apply when its agents run.
-
-Operators can change these settings in the server configuration.
+The following starting profile fits the measured Terraform and tool-install
+fixtures on a small shared host. It allows one build at once and gives the
+Docker or Podman scratch container 2048 MiB of memory with swap disabled and a
+quota of two CPUs. The crew's configured runtime limits still apply when its
+agents run. All three build settings default to zero, which preserves the
+existing engine behavior until an operator chooses limits.
 
 ```yaml
 container:

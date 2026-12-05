@@ -703,7 +703,8 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// alone is not, because Podman's force removal still stops with the
 	// container's own timeout first.
 	defer func() {
-		cleanupCtx := context.Background()
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 		noGrace := 0
 		_, _ = p.docker.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{Timeout: &noGrace})
 		_, _ = p.docker.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
@@ -718,6 +719,9 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return fail("container_start", fmt.Errorf("starting temp container: %w", err))
 	}
 	spans.Mark("scratch_start")
+	if memory := p.scratchResources.Memory >> 20; memory > 0 {
+		ctx = context.WithValue(ctx, scratchMemoryLimitContextKey{}, memory)
+	}
 
 	// 4. Install features in the container only when BuildKit didn't already
 	// bake them into effectiveBase. installResolvedFeatures emits per-feature
