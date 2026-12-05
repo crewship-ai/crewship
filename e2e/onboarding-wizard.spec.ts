@@ -325,13 +325,10 @@ test.describe("onboarding wizard — first-run flow", () => {
       "wizard fell back to the dashboard — GET /agents/<id> did not yield a slug, so the new agent's chat was never linked",
     ).toMatch(/^\/chat\/[^/]+$/)
 
-    // A route that resolves is not the same as a chat that works. The
-    // composer is the thing the first click exists to reach; its
-    // placeholder is `Message <agent>...`, or "Send a message..." before
-    // the agent name has resolved (chat-composer.tsx).
-    await expect(
-      page.locator('textarea[placeholder^="Message "], textarea[placeholder="Send a message..."]'),
-    ).toBeVisible({ timeout: 15_000 })
+    // The setup receipt must open an editable composer for the new crew's Tech Lead.
+    const chat = page.getByTestId("chat-v5-layout")
+    await expect(chat.getByRole("heading", { name: "New session" })).toBeVisible({ timeout: 15_000 })
+    await expect(chat.getByRole("textbox", { name: "Reply to Tech Lead" })).toBeEditable()
 
     // DB-state assertions
     const statusAfter = await (await request.get(SETUP_STATUS_PATH)).json()
