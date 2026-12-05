@@ -21,11 +21,11 @@ type agentStopOutcomeContainer struct {
 }
 
 func (c *agentStopOutcomeContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
-	if len(cfg.Env) == 0 && strings.Contains(strings.Join(cfg.Cmd, " "), "/bin/kill -TERM") {
+	if !execHasHome(cfg.Env) && strings.Contains(strings.Join(cfg.Cmd, " "), "/bin/kill -TERM") {
 		c.once.Do(func() { close(c.stopped) })
 		return &provider.ExecResult{Reader: io.NopCloser(strings.NewReader("ABSENT"))}, nil
 	}
-	if len(cfg.Env) > 0 && cfg.Stdin == nil {
+	if execHasHome(cfg.Env) && cfg.Stdin == nil {
 		r, w := io.Pipe()
 		go func() {
 			<-c.stopped
