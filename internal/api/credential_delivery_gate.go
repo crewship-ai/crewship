@@ -389,3 +389,31 @@ func (m credDeliveryMeta) annotate(e mcpCredEntry) mcpCredEntry {
 var processCredentialDeliveryV2 atomic.Bool
 
 func setProcessCredentialDeliveryV2(on bool) { processCredentialDeliveryV2.Store(on) }
+
+// gateDeliveredForHandover runs the delivery gate over a delegation / peer-run
+// hand-over before anything is decrypted. It returns the rows that may be
+// opened (handle_only rows included: they travel as handles and are never
+// decrypted by their callers), with refused secret parts already dropped, or
+// the refusal naming the credentials when the hand-over must not happen.
+// The flag is the process-wide delivery_v2 (no handler config reaches these
+// loaders).
+func gateDeliveredForHandover(ctx context.Context, db *sql.DB, logger *slog.Logger, agentID, purpose string, delivered []deliveredCredential) ([]deliveredCredential, error) {
+	gate := newCredDeliveryGate(db, logger, processCredentialDeliveryV2.Load(), agentID, purpose)
+	keep := make([]bool, len(delivered))
+	consumers := make([]creddelivery.Consumer, len(delivered))
+	for i, d := range delivered {
+		consumers[i] = gate.consumerFor(d)
+		ok := gate.allowDelivery(ctx, d.deliveryMeta(), creddelivery.PartValue, consumers[i])
+		keep[i] = ok || d.HandleOnly
+	}
+	if err := gate.err(); err != nil {
+		return nil, err
+	}
+	out := make([]deliveredCredential, 0, len(delivered))
+	for i, d := range delivered {
+		if keep[i] {
+			out = append(out, gate.gateDeliveredFields(ctx, d, consumers[i]))
+		}
+	}
+	return out, nil
+}
