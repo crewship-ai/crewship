@@ -176,9 +176,9 @@ func (d Decision) Enforced(deliveryV2 bool) bool {
 //   - Keeper: handle-only use, never a SEALED credential of any type.
 //   - Agent-side consumers: handle_only is refused; a Claude setup-token to
 //     agent env/file is refused when SEALED and otherwise needs an admin
-//     exception (D6); any other subscription login (PROVIDER_LOGIN,
-//     AI_CLI_TOKEN: Codex, Gemini) to agent env/file is the system exception
-//     regardless of sensitivity; other SEALED credentials are refused;
+//     exception (D6); a Codex or Gemini login (PROVIDER_LOGIN, AI_CLI_TOKEN)
+//     to agent env/file is the system exception regardless of sensitivity;
+//     other SEALED credentials (any other login part included) are refused;
 //     otherwise only an admin-approved exception is delivered.
 func Decide(in Input) Decision {
 	sealed := in.Sensitivity == SensitivitySealed
@@ -231,12 +231,14 @@ func Decide(in Input) Decision {
 			}
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonLongLivedTokenNoException}
 		}
-		// Any other subscription login (Codex/Gemini CLI token or provider
-		// login) is the system exception for the CLI that runs in the agent's
-		// environment or files, sealed or not: refusing the unsealed one
-		// while allowing the sealed one would favour the less protected
-		// credential. Its refresh material is decided above and never goes.
-		if isSubscriptionLogin(in.Type) && agentSide {
+		// A Codex or Gemini subscription login is the system exception for the
+		// CLI login file in the agent's environment or files, sealed or not
+		// (M-03): refusing the unsealed one while allowing the sealed one
+		// would favour the less protected credential. Its refresh material is
+		// decided above and never goes. Every other part of every other login
+		// (an Anthropic login's fields, an api_key-mode login) follows the
+		// ordinary rules below: SEALED refused, otherwise an admin exception.
+		if agentSide && isLoginFileLogin(in) {
 			return Decision{Allow: true, Mode: ModeException, Reason: ReasonProviderLogin}
 		}
 		if sealed {
@@ -255,6 +257,24 @@ func Decide(in Input) Decision {
 // AI_CLI_TOKEN).
 func isSubscriptionLogin(credType string) bool {
 	return credType == "PROVIDER_LOGIN" || credType == "AI_CLI_TOKEN"
+}
+
+// isLoginFileLogin reports whether the credential is a Codex (OPENAI) or
+// Gemini (GOOGLE) subscription login, the ones the orchestrator renders as the
+// CLI's login file with a placeholder refresh token. A PROVIDER_LOGIN in
+// api_key mode is a metered key, not a login file.
+func isLoginFileLogin(in Input) bool {
+	if !isSubscriptionLogin(in.Type) {
+		return false
+	}
+	if in.Type == "PROVIDER_LOGIN" && in.LoginMode == "api_key" {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(in.Provider)) {
+	case "OPENAI", "GOOGLE":
+		return true
+	}
+	return false
 }
 
 // isClaudeSetupToken reports whether the delivered part is a Claude Code
