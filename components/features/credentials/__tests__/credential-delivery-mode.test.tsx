@@ -277,7 +277,7 @@ describe("DeliveryModePanel: crew service line", () => {
 
   it.each([
     ["refused", "withheld – a service's env_refs name it"],
-    ["warned", "delivered into a crew service container's environment with a warning in the audit timeline"],
+    ["warned", "delivered in plaintext to the service image (the crew service container's environment), with a warning in the audit timeline; refused once credentials.delivery_v2 is on"],
     ["exception", "under the approved exception"],
   ])("shows the %s line", (outcome, text) => {
     render(

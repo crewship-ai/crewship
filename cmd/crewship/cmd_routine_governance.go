@@ -65,9 +65,9 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 		// approved destinations only for the version and the credentials
 		// the caller reviewed (expected_definition_hash and
 		// expected_credential_ids). The CLI prints every destination and
-		// credential first, and sends them only after --definition-hash
-		// (the version the caller looked at), --yes or an interactive
-		// confirmation (security review 5, finding 4).
+		// credential first, and sends them only after --credential-ids
+		// (the credentials the caller looked at), --yes or an interactive
+		// confirmation (security review 5, finding 4; review 6, finding 3).
 		review, err := routineReview(cmd, client, ws, slug, action)
 		if err != nil {
 			return err
@@ -141,8 +141,11 @@ var routineApprovalConfirm = func(prompt string) (bool, error) {
 // enable sends: --definition-hash when given, else the current hash, and the
 // credential each http credential step would send. When there are such
 // steps it prints them (to stderr, so -f json stays clean) and goes on only
-// with --definition-hash, --yes or an interactive yes: a credential nobody
-// looked at is never approved by default.
+// with --credential-ids naming exactly those credentials, --yes or an
+// interactive yes: a credential nobody looked at is never approved by
+// default. --definition-hash pins the definition, not the credentials a step
+// resolves to now, so it does not stand in for that review (security review
+// 6, finding 3).
 func routineReview(cmd *cobra.Command, client *cli.Client, ws, slug, action string) (routineReviewed, error) {
 	resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s", url.PathEscape(ws), url.PathEscape(slug)))
 	if err != nil {
@@ -170,7 +173,11 @@ func routineReview(cmd *cobra.Command, client *cli.Client, ws, slug, action stri
 	if out.hash == "" {
 		return routineReviewed{}, fmt.Errorf("routine %s has no definition hash to review", slug)
 	}
+	reviewedIDs, idsGiven := routineCredentialIDsFlag(cmd)
 	if len(routine.CredentialDestinations) == 0 {
+		if idsGiven {
+			return routineReviewed{}, fmt.Errorf("routine %s no longer sends any credential; review it again before you %s it", slug, action)
+		}
 		return out, nil
 	}
 	w := cmd.ErrOrStderr()
@@ -188,18 +195,58 @@ func routineReview(cmd *cobra.Command, client *cli.Client, ws, slug, action stri
 		}
 		fmt.Fprintf(w, "  step %s: %s → %s\n      url %s\n", d.StepID, cred, dest, d.URL)
 	}
-	yes, _ := cmd.Flags().GetBool("yes")
-	if pinned != "" || yes {
+	printed := routineCredentialIDsArg(out.credentialIDs)
+	fmt.Fprintf(w, "To approve exactly these credentials without a prompt: --credential-ids %s\n", printed)
+	if idsGiven {
+		if routineCredentialIDsArg(reviewedIDs) != printed {
+			return routineReviewed{}, fmt.Errorf("the credentials routine %s sends changed since your review: --credential-ids %s, now %s; review the list above and re-run", slug, routineCredentialIDsArg(reviewedIDs), printed)
+		}
+		return out, nil
+	}
+	if yes, _ := cmd.Flags().GetBool("yes"); yes {
 		return out, nil
 	}
 	ok, err := routineApprovalConfirm(fmt.Sprintf("Approve these credential destinations and %s %s?", action, slug))
 	if err != nil {
-		return routineReviewed{}, fmt.Errorf("review the credential destinations above, then re-run with --yes or --definition-hash %s: %w", routine.DefinitionHash, err)
+		return routineReviewed{}, fmt.Errorf("review the credential destinations above, then re-run with --credential-ids %s (and --definition-hash %s to pin the version) or --yes: %w", printed, routine.DefinitionHash, err)
 	}
 	if !ok {
 		return routineReviewed{}, errors.New("aborted")
 	}
 	return out, nil
+}
+
+// routineCredentialIDsFlag reads --credential-ids: the credential of each
+// http credential step in the order listed, "-" for a step without one.
+func routineCredentialIDsFlag(cmd *cobra.Command) ([]string, bool) {
+	f := cmd.Flags().Lookup("credential-ids")
+	if f == nil {
+		return nil, false
+	}
+	raw := strings.TrimSpace(f.Value.String())
+	if raw == "" {
+		return nil, false
+	}
+	ids := strings.Split(raw, ",")
+	for i, id := range ids {
+		ids[i] = strings.TrimSpace(id)
+		if ids[i] == "-" {
+			ids[i] = ""
+		}
+	}
+	return ids, true
+}
+
+// routineCredentialIDsArg is ids as --credential-ids takes them.
+func routineCredentialIDsArg(ids []string) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		if id == "" {
+			id = "-"
+		}
+		parts[i] = id
+	}
+	return strings.Join(parts, ",")
 }
 
 var routineApproveCmd = &cobra.Command{
@@ -216,10 +263,13 @@ to lift a disable.
 An OWNER or ADMIN approving also approves the routine's http credential steps
 as credential destinations, for the definition approved and the credential
 each step sends. The CLI prints every destination and credential first and
-asks for confirmation; --yes skips the question, and --definition-hash pins
-the version you reviewed. A routine or a credential changed since then is
-refused with exit code 5.`,
+asks for confirmation. Without a terminal, pass --credential-ids with the ids
+it printed (the credentials you reviewed; a different list is refused before
+anything is sent) or --yes to accept the list as printed. --definition-hash
+pins the version you reviewed; it does not approve credentials by itself. A
+routine or a credential changed since then is refused with exit code 5.`,
 	Example: `  crewship routine approve email-fetch
+  crewship routine approve email-fetch --definition-hash 6f1e… --credential-ids cred-vendor
   crewship routine approve email-fetch -f json   # {"slug":"email-fetch","status":"active"}`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -266,9 +316,11 @@ var routineEnableCmd = &cobra.Command{
 Enabling also approves the routine's http credential steps as credential
 destinations, for the definition enabled and the credential each step sends.
 The CLI prints every destination and credential first and asks for
-confirmation; --yes skips the question, and --definition-hash pins the version
-you reviewed. A routine or a credential changed since then is refused with
-exit code 5.`,
+confirmation. Without a terminal, pass --credential-ids with the ids it
+printed (a different list is refused before anything is sent) or --yes to
+accept the list as printed. --definition-hash pins the version you reviewed;
+it does not approve credentials by itself. A routine or a credential changed
+since then is refused with exit code 5.`,
 	Example: `  crewship routine enable nightly-sweep
   crewship routine enable nightly-sweep -f json   # {"slug":"nightly-sweep","status":"active"}`,
 	Args: cobra.ExactArgs(1),
@@ -280,6 +332,7 @@ exit code 5.`,
 func init() {
 	for _, c := range []*cobra.Command{routineApproveCmd, routineEnableCmd} {
 		c.Flags().String("definition-hash", "", "definition hash of the routine version you reviewed (default: the current one, after confirmation)")
+		c.Flags().String("credential-ids", "", "comma-separated credential ids of the http credential steps you reviewed, as printed (\"-\" for a step without one); approves only if they still match")
 		c.Flags().BoolP("yes", "y", false, "approve the credential destinations printed without asking")
 	}
 	pipelineCmd.AddCommand(routineApproveCmd)

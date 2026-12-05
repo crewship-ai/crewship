@@ -283,7 +283,11 @@ func TestRoutineGovernancePrintsAndConfirmsCredentialDestinations(t *testing.T) 
 		{"declined", routineEnableCmd, "enable", "", "", func(string) (bool, error) { return false, nil }, false},
 		{"confirmed", routineApproveCmd, "approve", "", "", func(string) (bool, error) { return true, nil }, true},
 		{"--yes", routineEnableCmd, "enable", "yes", "true", nil, true},
-		{"--definition-hash", routineApproveCmd, "approve", "definition-hash", reviewedHashCov, nil, true},
+		// Security review 6, finding 3: a pinned hash pins the definition,
+		// not the credentials; alone it still needs the review.
+		{"--definition-hash alone", routineApproveCmd, "approve", "definition-hash", reviewedHashCov, func(string) (bool, error) { return false, fmt.Errorf("stdin is not a terminal") }, false},
+		{"--credential-ids as printed", routineApproveCmd, "approve", "credential-ids", "cred-vendor", nil, true},
+		{"--credential-ids changed since review", routineEnableCmd, "enable", "credential-ids", "cred-old", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := clitest.NewStubServer()
@@ -320,8 +324,11 @@ func TestRoutineGovernancePrintsAndConfirmsCredentialDestinations(t *testing.T) 
 			}
 			calls := stub.CallsFor("POST", path)
 			if !tc.wantPost {
-				if err == nil || len(calls) != 0 || !asked {
+				if err == nil || len(calls) != 0 || asked != (tc.confirm != nil) {
 					t.Fatalf("err = %v, POSTs = %d, asked = %v; want refused before posting", err, len(calls), asked)
+				}
+				if !strings.Contains(stderr.String(), "--credential-ids cred-vendor") {
+					t.Errorf("stderr does not print the ids to pass:\n%s", stderr.String())
 				}
 				return
 			}

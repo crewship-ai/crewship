@@ -155,7 +155,7 @@ export type CrewServiceLine = PeerQueryLine
 const CREW_SERVICE_OUTCOMES: Record<string, string> = {
   refused: "Crew services: withheld – a service's env_refs name it, and the service starts without it.",
   warned:
-    "Crew services: delivered into a crew service container's environment with a warning in the audit timeline; withheld once credentials.delivery_v2 is on.",
+    "Crew services: delivered in plaintext to the service image (the crew service container's environment), with a warning in the audit timeline; refused once credentials.delivery_v2 is on.",
   exception: "Crew services: delivered into a crew service container's environment under the approved exception.",
 }
 

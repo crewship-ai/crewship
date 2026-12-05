@@ -173,3 +173,53 @@ func TestIntegrationBindingApprovals_ListsApprovalState(t *testing.T) {
 		t.Fatalf("GET calls = %d, want 1", n)
 	}
 }
+
+// Security review 6, finding 4: the CLI crew view shows the peer-query and
+// crew-service lines, in the table output and in -f json, so a PROTECTED key
+// delivered in plaintext on those paths (flag off) is visible.
+func TestCrewCredentialModes_ShowsPeerQueryAndCrewServiceLines(t *testing.T) {
+	body := map[string]any{
+		"crew_id": covCrewIDReadiness,
+		"summary": map[string]int{"PROTECTED": 1, "EXCEPTION": 0, "REFUSED": 0},
+		"credentials": []map[string]any{
+			{"credential_id": "c2", "name": "anthropic", "type": "API_KEY", "delivery_mode": "PROTECTED",
+				"delivery_reason": "sidecar", "delivery_consumers": []string{"sidecar_proxy"}, "agent_delivery_exception": nil,
+				"delivery_peer_query":   map[string]string{"consumer": "peer_query_agent_env", "mode": "REFUSED", "reason": "no_protected_path", "outcome": "warned"},
+				"delivery_crew_service": map[string]string{"consumer": "crew_service", "mode": "REFUSED", "reason": "no_protected_path", "outcome": "warned"}},
+		},
+	}
+	stub := covStub(t)
+	covStubReadinessCrew(stub)
+	stub.OnGet("/api/v1/crews/"+covCrewIDReadiness+"/credential-modes", clitest.JSONResponse(200, body))
+	out := covCaptureStdoutCli3(t, func() {
+		if err := crewCredentialModesCmd.RunE(crewCredentialModesCmd, []string{"ops"}); err != nil {
+			t.Errorf("RunE: %v", err)
+		}
+	})
+	for _, want := range []string{
+		"anthropic – agent-to-agent queries: delivered in plaintext into the queried agent's environment",
+		"anthropic – crew services: delivered in plaintext to the service image, with a warning in the audit timeline; refused once credentials.delivery_v2 is on",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table output missing %q:\n%s", want, out)
+		}
+	}
+
+	stub2 := covStub(t)
+	covStubReadinessCrew(stub2)
+	stub2.OnGet("/api/v1/crews/"+covCrewIDReadiness+"/credential-modes", clitest.JSONResponse(200, body))
+	flagFormat = "json"
+	out = covCaptureStdoutCli3(t, func() {
+		if err := crewCredentialModesCmd.RunE(crewCredentialModesCmd, []string{"ops"}); err != nil {
+			t.Errorf("RunE: %v", err)
+		}
+	})
+	var got crewCredentialModesOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
+	}
+	c := got.Credentials[0]
+	if c.DeliveryPeerQuery == nil || c.DeliveryPeerQuery.Outcome != "warned" || c.DeliveryCrewService == nil || c.DeliveryCrewService.Consumer != "crew_service" {
+		t.Fatalf("json lost the lines: %+v", c)
+	}
+}
