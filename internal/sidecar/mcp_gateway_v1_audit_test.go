@@ -149,9 +149,9 @@ func TestMCPGatewayV1_AuditSpoolSurvivesRestartAndDeliversOnce(t *testing.T) {
 	if got := restarted.Pending(); got != 6 {
 		t.Fatalf("records replayed from spool = %d, want 6 (3 intents + 3 results)", got)
 	}
-	recs := h.authority.waitAudit(t, 6)
+	h.authority.waitAudit(t, 6)
 	time.Sleep(100 * time.Millisecond) // any duplicate delivery would land now
-	recs = h.authority.auditRecords()
+	recs := h.authority.auditRecords()
 	seen := map[string]bool{}
 	for _, r := range recs {
 		key := r.EventID + "/" + r.Phase

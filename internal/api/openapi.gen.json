@@ -7844,6 +7844,81 @@
         ],
         "type": "object"
       },
+      "CredentialAgentDeliveryException": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_delivery": {
+            "enum": [
+              "",
+              "exception"
+            ],
+            "type": "string"
+          },
+          "approved_at": {
+            "type": "string"
+          },
+          "approved_by": {
+            "type": "string"
+          },
+          "credential_id": {
+            "type": "string"
+          },
+          "delivery_mode": {
+            "type": "string"
+          },
+          "delivery_reason": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_id",
+          "agent_delivery",
+          "reason",
+          "approved_by",
+          "approved_at",
+          "delivery_mode",
+          "delivery_reason"
+        ],
+        "type": "object"
+      },
+      "CredentialAgentDeliveryExceptionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Why the agent must receive this credential in plaintext.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "CredentialAgentDeliveryExceptionView": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_at": {
+            "type": "string"
+          },
+          "approved_by": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "approved_by",
+          "approved_at"
+        ],
+        "type": "object"
+      },
       "CredentialBinding": {
         "properties": {
           "agent_id": {
@@ -8676,6 +8751,95 @@
         "required": [
           "agents",
           "members"
+        ],
+        "type": "object"
+      },
+      "CrewCredentialModeItem": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_delivery_exception": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CredentialAgentDeliveryExceptionView"
+              }
+            ],
+            "nullable": true
+          },
+          "credential_id": {
+            "type": "string"
+          },
+          "delivery_consumers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delivery_mode": {
+            "description": "PROTECTED: the value stays in the sidecar. EXCEPTION: the agent's process receives it in plaintext (admin-approved or a subscription login). REFUSED: no protected path and no exception; the run fails before decryption.",
+            "enum": [
+              "PROTECTED",
+              "EXCEPTION",
+              "REFUSED"
+            ],
+            "type": "string"
+          },
+          "delivery_reason": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "sensitivity": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_id",
+          "name",
+          "type",
+          "provider",
+          "sensitivity",
+          "delivery_mode",
+          "delivery_reason",
+          "delivery_consumers",
+          "agent_delivery_exception"
+        ],
+        "type": "object"
+      },
+      "CrewCredentialModes": {
+        "additionalProperties": false,
+        "properties": {
+          "credentials": {
+            "items": {
+              "$ref": "#/components/schemas/CrewCredentialModeItem"
+            },
+            "type": "array"
+          },
+          "crew_id": {
+            "type": "string"
+          },
+          "mcp_gateway_v1": {
+            "type": "boolean"
+          },
+          "summary": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Count of credentials per delivery mode.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "crew_id",
+          "mcp_gateway_v1",
+          "summary",
+          "credentials"
         ],
         "type": "object"
       },
@@ -87490,7 +87654,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/CredentialAgentDeliveryException"
                 }
               }
             },
@@ -87603,17 +87767,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "$ref": "#/components/schemas/CredentialAgentDeliveryExceptionRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/CredentialAgentDeliveryException"
                 }
               }
             },
@@ -95077,7 +95242,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/CrewCredentialModes"
                 }
               }
             },

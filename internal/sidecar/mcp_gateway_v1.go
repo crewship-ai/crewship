@@ -229,8 +229,10 @@ func (g *mcpGatewayV1) serverFor(r *http.Request) *mcp.Server {
 		return nil
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "crewship-mcp-gateway", Version: "1"}, &mcp.ServerOptions{
-		HasTools: true,
-		Logger:   g.logger,
+		// Tools only: the gateway forwards tools/list and tools/call and
+		// advertises no (deprecated) logging capability.
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}},
+		Logger:       g.logger,
 	})
 	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {

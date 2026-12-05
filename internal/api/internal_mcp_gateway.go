@@ -303,7 +303,6 @@ func (h *InternalHandler) mcpGatewayCredential(r *http.Request, wsID, agentID, c
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, "", "", "", err
 	}
-	err = nil
 	if leaseAt.Valid && leaseAt.String != "" {
 		if leaseAt.String <= leaseComparisonNow() {
 			return nil, "", "", "lease_expired", nil

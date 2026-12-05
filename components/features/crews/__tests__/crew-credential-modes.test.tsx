@@ -54,6 +54,17 @@ describe("CrewCredentialModes", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
+  it("reports an unexpected response instead of crashing the Settings tab", async () => {
+    // An old server or a mock that answers with an array must not take the
+    // whole crew Settings tab down with a TypeError.
+    for (const body of [[], {}, { credentials: "x", summary: {} }, { credentials: [], summary: null }]) {
+      h.apiFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => body })
+      const { unmount } = render(<CrewCredentialModes workspaceId="ws1" crewId="crew_1" canManage={false} />)
+      expect(await screen.findByRole("alert")).toHaveTextContent("Unexpected response")
+      unmount()
+    }
+  })
+
   it("offers no Manage control below ADMIN", async () => {
     render(<CrewCredentialModes workspaceId="ws1" crewId="crew_1" canManage={false} />)
     await screen.findByTestId("crew-credential-modes")

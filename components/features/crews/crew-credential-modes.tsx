@@ -62,6 +62,10 @@ export function CrewCredentialModes({ workspaceId, crewId, canManage }: CrewCred
           setError(typeof body.error === "string" ? body.error : `Could not load credential modes (HTTP ${res.status}).`)
           return
         }
+        if (!body || !Array.isArray(body.credentials) || typeof body.summary !== "object" || body.summary === null) {
+          setError("Unexpected response: credential modes are unknown.")
+          return
+        }
         setData(body as CrewCredentialModesResponse)
       })
       .catch(() => { if (!cancelled) setError("Network error: credential modes are unknown.") })

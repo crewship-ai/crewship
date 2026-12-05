@@ -49,7 +49,7 @@ export function DeliveryModeBadge({ mode, reason, className }: DeliveryModeBadge
     return (
       <Badge
         variant="outline"
-        className={cn("h-4 shrink-0 border-dashed border-foreground/15 px-1 font-sans text-[9px] font-semibold text-muted-foreground-soft", className)}
+        className={cn("h-4 shrink-0 border-dashed border-foreground/15 px-1 font-sans text-micro font-semibold text-muted-foreground-soft", className)}
         title="This server did not report how this credential reaches an agent."
       >
         Mode ?
@@ -63,7 +63,7 @@ export function DeliveryModeBadge({ mode, reason, className }: DeliveryModeBadge
     <Badge
       variant="outline"
       data-mode={mode}
-      className={cn("h-4 shrink-0 gap-0.5 px-1 font-sans text-[9px] font-semibold", meta.badgeClass, className)}
+      className={cn("h-4 shrink-0 gap-0.5 px-1 font-sans text-micro font-semibold", meta.badgeClass, className)}
       title={why ? `${meta.label} — ${why}` : `${meta.label} — ${meta.consequence}`}
     >
       <Icon className="size-2.5" aria-hidden />

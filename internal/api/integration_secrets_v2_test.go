@@ -13,10 +13,10 @@ import (
 // verbatim only to OWNER / ADMIN; writes carrying the placeholder are refused.
 
 const (
-	argSecret      = "sk-arg-secret-0123456789"
+	argSecret      = "sk-arg-placeholder-0123456789"
 	urlQuerySecret = "querysecret0123456789"
 	urlUserSecret  = "userpass-secret"
-	urlPathSecret  = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4"
+	urlPathSecret  = "placeholder0path1segment2token3"
 	blobEnvSecret  = "blob-env-secret-value"
 	blobHdrSecret  = "blob-header-secret-value"
 )
