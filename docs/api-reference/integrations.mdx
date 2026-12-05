@@ -817,6 +817,15 @@ until an OWNER or ADMIN saves it again (`PATCH /api/v1/agents/{agentId}/integrat
 `credential_id`). See [Agent Integrations](/api-reference/agents#agent-integrations)
 for the fields.
 
+An approval of a host is for the whole origin, `scheme://host[:port]`, not
+for a path on it. On a multi-tenant MCP host that routes tenants by path
+(`https://mcp.vendor.example/<tenant>/mcp`), approving one tenant's server for
+a credential lets a MANAGER bind that granted credential to a server on another
+path of the same host. For such hosts, bind the credential as an OWNER or ADMIN
+on each server instead of relying on the host approval, or keep the credential
+out of MANAGER-created crew servers. A MANAGER who changes a binding's
+`cred_type`, `cred_header` or `env_var_name` clears its OWNER/ADMIN approval.
+
 **Response:** `200 OK` -- array of agent binding objects.
 
 | Status | Condition |

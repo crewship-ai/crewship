@@ -2147,7 +2147,11 @@ MCP server, and where it would go:
 An OWNER or ADMIN approves a binding by sending its credential again:
 `PATCH … {"credential_id": "<same id>"}`. A MANAGER may bind only an ordinary
 credential already granted to the agent or its crew, and a MANAGER's re-save
-drops an earlier approval.
+drops an earlier approval. So does a MANAGER's change to `cred_type`,
+`cred_header` or `env_var_name`, which decide how the credential is presented;
+sending the same values again keeps it. The host approval is per origin
+(`scheme://host[:port]`), not per path: see
+[binding approvals](/api-reference/integrations) for multi-tenant hosts.
 
 **Auth:** Authenticated workspace member.
 

@@ -763,16 +763,20 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// routine_step_overrides = per-step prompt/model overrides (v123);
 	// run_tags = per-run labels (v122). Both durable workspace state.
 	"routine_step_overrides": IntentInclude,
-	"run_tags":               IntentInclude,
-	"skill_invocations":      IntentExcludeOperational, // telemetry
-	"subscriptions":          IntentInclude,
-	"user_models":            IntentInclude, // durable per-operator model
-	"user_model_provenance":  IntentInclude, // where each operator-model fact came from (#1693); rides with the model
-	"user_peer_consent":      IntentInclude,
-	"workflow_states":        IntentInclude,
-	"workspace_invitations":  IntentInclude,
-	"workspace_mcp_servers":  IntentInclude,
-	"workspace_members":      IntentInclude, // who can access — must restore
+	// routine_http_credential_approvals = which http steps an OWNER/ADMIN
+	// approved to send a credential to their URL (credentials v2). Durable
+	// governance state: dropping it would refuse those steps after restore.
+	"routine_http_credential_approvals": IntentInclude,
+	"run_tags":                          IntentInclude,
+	"skill_invocations":                 IntentExcludeOperational, // telemetry
+	"subscriptions":                     IntentInclude,
+	"user_models":                       IntentInclude, // durable per-operator model
+	"user_model_provenance":             IntentInclude, // where each operator-model fact came from (#1693); rides with the model
+	"user_peer_consent":                 IntentInclude,
+	"workflow_states":                   IntentInclude,
+	"workspace_invitations":             IntentInclude,
+	"workspace_mcp_servers":             IntentInclude,
+	"workspace_members":                 IntentInclude, // who can access — must restore
 }
 
 // NonBackedUpTables is the explicit deny-list: every real table that is NOT

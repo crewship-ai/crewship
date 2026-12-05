@@ -44,6 +44,11 @@ const (
 	ConsumerChat         Consumer = "chat"          // chat bridge / channel integration
 	ConsumerOAuthRefresh Consumer = "oauth_refresh" // server-side OAuth refresh, value never leaves crewshipd
 	ConsumerServer       Consumer = "server"        // other server-side use that never leaves crewshipd
+	// ConsumerOutboundHTTP: crewshipd itself sends the value to a host a
+	// routine names (an http step's credential_ref). It leaves crewshipd, to
+	// a destination the routine's author chose, so it needs an OWNER/ADMIN
+	// approval of that destination (third security review, #5).
+	ConsumerOutboundHTTP Consumer = "outbound_http"
 )
 
 // Part identifies which secret part of a credential is delivered.
@@ -88,6 +93,13 @@ type Input struct {
 	// ExceptionApproved is true when an admin approved plaintext delivery to
 	// the agent for this credential (credentials.agent_delivery = 'exception').
 	ExceptionApproved bool
+	// RoutineStepApproved (ConsumerOutboundHTTP only): an OWNER/ADMIN
+	// approved this routine step sending this credential type to its URL.
+	RoutineStepApproved bool
+	// HostApproved (ConsumerOutboundHTTP only): the credential is bound to
+	// approved hosts (credentials.allowed_hosts, set by an OWNER/ADMIN) and
+	// they include the request's host.
+	HostApproved bool
 }
 
 // Decision is the result of Decide.
@@ -126,6 +138,17 @@ const (
 	ReasonSealedLongLivedToken      = "sealed_long_lived_agent_token"
 	ReasonLongLivedTokenNoException = "long_lived_agent_token_no_exception"
 	ReasonLongLivedTokenException   = "long_lived_agent_token_exception"
+	// Routine http steps (ConsumerOutboundHTTP):
+	//   - ReasonApprovedDestination: an OWNER/ADMIN approved the routine step
+	//     or bound the credential to the request's host.
+	//   - ReasonUnapprovedDestination: neither; refused with delivery_v2 on,
+	//     a warning with it off.
+	//   - ReasonSealedUnapprovedDestination: a SEALED credential without an
+	//     OWNER/ADMIN approval of the routine step (a host binding alone is
+	//     not enough); refused whatever the flag.
+	ReasonApprovedDestination         = "approved_destination"
+	ReasonUnapprovedDestination       = "unapproved_destination"
+	ReasonSealedUnapprovedDestination = "sealed_unapproved_destination"
 )
 
 // LongLivedTokenLabel is how the mode view names a Claude setup-token that
@@ -154,7 +177,7 @@ func (d Decision) Enforced(deliveryV2 bool) bool {
 		return false
 	}
 	switch d.Reason {
-	case ReasonSealedNoHuman, ReasonSealedAgent, ReasonSealedLongLivedToken, ReasonHandleOnly:
+	case ReasonSealedNoHuman, ReasonSealedAgent, ReasonSealedLongLivedToken, ReasonHandleOnly, ReasonSealedUnapprovedDestination:
 		return true
 	}
 	return deliveryV2
@@ -172,6 +195,8 @@ func (d Decision) Enforced(deliveryV2 bool) bool {
 //   - Refresh material (PartRefreshToken) goes only to server-side refresh
 //     and the MCP gateway; everywhere else it is refused.
 //   - Sidecar proxy / MCP gateway are Protected; server-side use is Protected.
+//   - Outbound HTTP (routine http steps): only to a destination an OWNER/ADMIN
+//     approved, the routine step or (not for SEALED) the credential's hosts.
 //   - Human reveal: never SEALED.
 //   - Keeper: handle-only use, never a SEALED credential of any type; a
 //     non-SEALED Claude setup-token needs an admin exception (D6).
@@ -198,6 +223,14 @@ func Decide(in Input) Decision {
 	switch in.Consumer {
 	case ConsumerSidecarProxy, ConsumerMCPGateway:
 		return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonSidecar}
+	case ConsumerOutboundHTTP:
+		switch {
+		case in.RoutineStepApproved, in.HostApproved && !sealed:
+			return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonApprovedDestination}
+		case sealed:
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedUnapprovedDestination}
+		}
+		return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonUnapprovedDestination}
 	case ConsumerOAuthRefresh, ConsumerServer:
 		return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonServerSide}
 	case ConsumerHumanReveal:

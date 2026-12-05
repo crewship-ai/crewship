@@ -261,7 +261,7 @@ var TableCategory = map[string]string{
 	"pipeline_step_executions": CategoryRoutines, "pipeline_run_artifacts": CategoryRoutines,
 	"pipeline_run_step_outputs": CategoryRoutines, "routine_step_effects": CategoryRoutines, "pipeline_routine_state": CategoryRoutines,
 	"pending_runs": CategoryRoutines, "pipeline_tags": CategoryRoutines, "pipeline_waitpoints": CategoryRoutines,
-	"waitpoint_trust_grants": CategoryRoutines, "run_tags": CategoryRoutines, "routine_step_overrides": CategoryRoutines,
+	"waitpoint_trust_grants": CategoryRoutines, "run_tags": CategoryRoutines, "routine_step_overrides": CategoryRoutines, "routine_http_credential_approvals": CategoryRoutines,
 	"scheduled_jobs": CategoryRoutines, "recurring_issues": CategoryRoutines, "workflow_templates": CategoryRoutines,
 	"workflow_states": CategoryRoutines, "eval_runs": CategoryRoutines, "gate_reward_history": CategoryRoutines,
 
