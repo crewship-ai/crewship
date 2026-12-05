@@ -113,13 +113,13 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 // routineCredentialDestination is one http credential step as the server
 // shows it to an approver (GET …/pipelines/{slug} credential_destinations).
 type routineCredentialDestination struct {
-	StepID          string `json:"step_id"`
-	URL             string `json:"url"`
-	Origin          string `json:"origin"`
-	TemplatedOrigin bool   `json:"templated_origin"`
-	CredentialType  string `json:"credential_type"`
-	CredentialID    string `json:"credential_id"`
-	CredentialName  string `json:"credential_name"`
+	StepID          string `json:"step_id" yaml:"step_id"`
+	URL             string `json:"url" yaml:"url"`
+	Origin          string `json:"origin" yaml:"origin"`
+	TemplatedOrigin bool   `json:"templated_origin" yaml:"templated_origin"`
+	CredentialType  string `json:"credential_type" yaml:"credential_type"`
+	CredentialID    string `json:"credential_id" yaml:"credential_id"`
+	CredentialName  string `json:"credential_name" yaml:"credential_name"`
 }
 
 // routineReviewed is what approve and enable send as reviewed.
@@ -153,8 +153,8 @@ func routineReview(cmd *cobra.Command, client *cli.Client, ws, slug, action stri
 		return routineReviewed{}, fmt.Errorf("load routine %s to review its definition: %w", slug, err)
 	}
 	var routine struct {
-		DefinitionHash         string                         `json:"definition_hash"`
-		CredentialDestinations []routineCredentialDestination `json:"credential_destinations"`
+		DefinitionHash         string                         `json:"definition_hash" yaml:"definition_hash"`
+		CredentialDestinations []routineCredentialDestination `json:"credential_destinations" yaml:"credential_destinations"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&routine); err != nil {
 		return routineReviewed{}, fmt.Errorf("decode routine %s: %w", slug, err)

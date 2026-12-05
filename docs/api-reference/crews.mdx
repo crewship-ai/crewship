@@ -39,6 +39,7 @@ workspace ID or slug.
 | POST | [`/api/v1/crews/{crewId}/container-stop`](#stop-container) | Stop the crew's runtime container and sidecars |
 | GET | [`/api/v1/crews/{crewId}/container-status`](#container-status) | Get the crew's runtime container status |
 | GET | [`/api/v1/crews/{crewId}/credential-readiness`](#credential-readiness) | Report credentials whose CLI is missing from the container |
+| GET | [`/api/v1/crews/{crewId}/credential-modes`](#credential-modes) | Delivery mode of every credential the crew's agents would receive |
 | GET | [`/api/v1/crews/{crewId}/capabilities`](#crew-capabilities) | Return the crew's authoring capabilities bundle |
 | GET | [`/api/v1/crew-connections`](#list-connections) | List crew connections |
 | POST | [`/api/v1/crew-connections`](#create-connection) | Create a crew connection |
@@ -1102,6 +1103,75 @@ counts: `docker-outside-of-docker` satisfies a `DOCKER` credential, and a mise
 
 ```
 crewship crew credential-readiness <slug-or-id>
+```
+
+---
+
+### Credential Modes
+
+```
+GET /api/v1/crews/{crewId}/credential-modes?workspace_id={workspaceId}
+```
+
+Every credential the crew's agents would receive (assigned to an agent, granted
+to the crew, bound to a slot in its scope, or bound to an agent's MCP server),
+with the delivery mode it would have at run start, so an admin sees before a
+run which ones fail it. Refused credentials sort first.
+
+| Mode | Meaning |
+|---|---|
+| `PROTECTED` | The agent never holds the value: the sidecar proxy or the MCP gateway uses it |
+| `EXCEPTION` | An OWNER/ADMIN approved plaintext delivery ([Agent Delivery Exception](/api-reference/credentials#agent-delivery-exception)), or a provider login's system exception |
+| `REFUSED` | No protected path and no exception: the run fails once `CREWSHIP_CRED_DELIVERY_V2` is on; until then it is logged and audited as a warning |
+
+**Auth:** any workspace member. Visibility follows `GET /api/v1/credentials`:
+MEMBER and VIEWER see only the credentials they could list there.
+
+**Request:** `crewId` is a required path parameter and `workspace_id` selects
+the workspace. No request body.
+
+**Response:** `200 OK`
+
+```json
+{
+  "crew_id": "ccrew0123456789abcdefghij",
+  "mcp_gateway_v1": true,
+  "summary": { "PROTECTED": 1, "EXCEPTION": 0, "REFUSED": 1 },
+  "credentials": [
+    {
+      "credential_id": "ccred0123456789abcdefghij",
+      "name": "legacy-db",
+      "type": "SECRET",
+      "provider": "",
+      "sensitivity": "STANDARD",
+      "delivery_mode": "REFUSED",
+      "delivery_reason": "no_protected_path",
+      "delivery_consumers": ["agent_env"],
+      "agent_delivery_exception": null
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `mcp_gateway_v1` | boolean | Whether HTTP MCP servers go through the sidecar MCP gateway (`CREWSHIP_MCP_GATEWAY_V1`) |
+| `summary` | object | Count per mode; all three keys are always present |
+| `credentials[].delivery_mode` | string | `PROTECTED`, `EXCEPTION` or `REFUSED`; the worst consumer decides |
+| `credentials[].delivery_reason` | string | Why, e.g. `sidecar`, `admin_exception`, `no_protected_path` |
+| `credentials[].delivery_consumers` | string[] | Where the value would go, e.g. `sidecar_proxy`, `mcp_gateway`, `agent_env`, `stdio_mcp` |
+| `credentials[].agent_delivery_exception` | object \| null | `reason`, `approved_by`, `approved_at` of an approved exception |
+
+| Status | Condition |
+|---|---|
+| `401` | Not signed in |
+| `404` | Crew not found in this workspace |
+| `500` | The credentials could not be read |
+
+**CLI:**
+
+```
+crewship crew credential-modes <slug-or-id>
 ```
 
 ---
