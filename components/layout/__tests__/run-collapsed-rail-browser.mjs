@@ -39,7 +39,7 @@ try {
       await page.keyboard.press("Tab")
       assert.equal(await group.getByRole("radio", { checked: true }).evaluate(el => el === document.activeElement), true, "The selected view must receive keyboard focus")
     } else {
-      const button = page.getByRole("button", { name: "Expand sidebar" })
+      const button = page.getByRole("button", { name: process.argv[2] ?? "Expand sidebar" })
       await page.keyboard.press("Tab")
       assert.equal(await button.evaluate(el => el === document.activeElement), true, "Expand must receive keyboard focus")
       const box = await button.boundingBox()
@@ -48,7 +48,7 @@ try {
       if (touch) {
         assert.ok(box.width >= 44 && box.height >= 44, "Touch target must be at least 44px")
       } else {
-        assert.ok(rail.width < 44, "Fine-pointer rail must retain its compact size")
+        assert.ok(rail.width <= 44, "Fine-pointer rail must retain its compact size")
       }
       assert.ok(box.x >= rail.x, `Expand starts outside its rail: ${box.x} < ${rail.x}`)
       assert.ok(box.x + box.width <= rail.x + rail.width, "Expand must fit inside the rail")

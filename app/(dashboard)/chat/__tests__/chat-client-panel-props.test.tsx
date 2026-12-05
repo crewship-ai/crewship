@@ -175,7 +175,7 @@ describe("<ChatClient> — the panel gets what the roster record already holds",
     await panel()
     fireEvent.click(screen.getByRole("button", { name: "Hide Conversations" }))
     const expand = screen.getByRole("button", { name: "Show Conversations" })
-    await measureCollapsedRail(expand.closest("aside")!.outerHTML)
+    await measureCollapsedRail(expand.closest("aside")!.outerHTML, "Show Conversations")
     fireEvent.click(expand)
     expect(screen.getByTestId("sidebar")).toBeInTheDocument()
   }, 60_000)

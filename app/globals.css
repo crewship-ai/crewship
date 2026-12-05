@@ -1497,6 +1497,13 @@ body {
     border-radius: 6px;
     color: var(--muted-foreground);
   }
+  @media (pointer: coarse) {
+    .secondary-panel[data-panel-id="chat"][data-collapsed="true"] { width: 45px; }
+    .secondary-panel[data-panel-id="chat"][data-collapsed="true"] .secondary-panel-toggle {
+      width: 44px;
+      height: 44px;
+    }
+  }
   .secondary-panel-toggle:hover { background: var(--row-hover-bg); color: var(--foreground); }
   .secondary-panel-toggle > svg { width: 16px; height: 16px; }
   /* Page states (Harbor 2 kit, components/layout/page-state.tsx). */
