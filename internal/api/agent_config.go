@@ -922,6 +922,14 @@ func (h *InternalHandler) resolveAgentCredentialsGated(r *http.Request, agentID 
 func (h *InternalHandler) newRunDeliveryGate(agentID string) *credDeliveryGate {
 	g := newCredDeliveryGate(h.db, h.logger, h.credDeliveryV2.Load(), agentID, "agent_run")
 	g.dedup = h.deliveryAuditDedup
+	// Best effort: without the shape an LLM key is judged by the credential
+	// alone, and the orchestrator still decides it for the agent env before
+	// writing it there (llm_key_agent_env.go).
+	if run, err := loadAgentRunShape(context.Background(), h.db, agentID); err != nil {
+		h.logger.Warn("delivery gate: load agent adapter and model", "agent_id", agentID, "error", err)
+	} else {
+		g.run = run
+	}
 	return g
 }
 

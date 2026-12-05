@@ -41,6 +41,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/llmroute"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
@@ -200,7 +201,34 @@ type credDeliveryGate struct {
 	// consumerOverride, when set, is the consumer of every delivered row
 	// (server-side uses such as proxy admission) instead of agentRunConsumer.
 	consumerOverride creddelivery.Consumer
-	refused          []credDeliveryRefusal
+	// run is the adapter and model of the agent whose run this gate resolves,
+	// when known: an LLM key the run's CLI reads from its env is decided for
+	// the agent env, not the sidecar (agentRunConsumer).
+	run     agentRunShape
+	refused []credDeliveryRefusal
+}
+
+// agentRunShape is what decides whether a run's CLI reads an LLM key from its
+// env: the agent's adapter and model. Zero when the gate is not for a run.
+type agentRunShape struct {
+	CLIAdapter  string
+	LLMProvider string
+	LLMModel    string
+}
+
+// loadAgentRunShape reads the agent's adapter and model. A missing agent is
+// the zero shape; the delivery query then finds no credentials either.
+func loadAgentRunShape(ctx context.Context, q *sql.DB, agentID string) (agentRunShape, error) {
+	var s agentRunShape
+	if q == nil {
+		return s, nil
+	}
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(cli_adapter,''), COALESCE(llm_provider,''), COALESCE(llm_model,'')
+		FROM agents WHERE id = ?`, agentID).Scan(&s.CLIAdapter, &s.LLMProvider, &s.LLMModel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return agentRunShape{}, nil
+	}
+	return s, err
 }
 
 // consumerFor is where a delivered row's value goes under this gate.
@@ -208,7 +236,7 @@ func (g *credDeliveryGate) consumerFor(d deliveredCredential) creddelivery.Consu
 	if g.consumerOverride != "" {
 		return g.consumerOverride
 	}
-	return agentRunConsumer(d)
+	return agentRunConsumer(d, g.run)
 }
 
 // replyDeliveryRefused writes a 422 naming the refused credentials when err is
@@ -315,7 +343,26 @@ func (g *credDeliveryGate) audit(ctx context.Context, m credDeliveryMeta, part c
 // serves is held by the sidecar proxy; a provider login is rendered into a
 // login file (Bedrock goes to the sidecar's Bedrock proxy); everything else is
 // exported into the agent's environment or /secrets files.
-func agentRunConsumer(d deliveredCredential) creddelivery.Consumer {
+//
+// An LLM key is held by the sidecar only when the run's CLI does not read it
+// from its env: OpenCode gets the real key in its env for every provider its
+// model is not proxy-routed to (orchestrator.LLMKeyInAgentEnv), and such a key
+// is the agent env's, so SEALED is refused and anything else needs an
+// exception.
+func agentRunConsumer(d deliveredCredential, run agentRunShape) creddelivery.Consumer {
+	c := agentRunConsumerByCredential(d)
+	if c == creddelivery.ConsumerSidecarProxy && d.Type != providerlogin.Type && !d.HandleOnly &&
+		orchestrator.LLMKeyInAgentEnv(run.CLIAdapter, run.LLMProvider, run.LLMModel, orchestrator.Credential{
+			ID: d.ID, EnvVarName: d.EnvVar, Type: d.Type, Provider: d.Provider,
+		}) {
+		return creddelivery.ConsumerAgentEnv
+	}
+	return c
+}
+
+// agentRunConsumerByCredential is agentRunConsumer without the run: what the
+// credential alone says.
+func agentRunConsumerByCredential(d deliveredCredential) creddelivery.Consumer {
 	switch d.Type {
 	case providerlogin.Type:
 		if providerlogin.Canonical(d.Provider) == bedrock.Provider {
@@ -399,6 +446,11 @@ func setProcessCredentialDeliveryV2(on bool) { processCredentialDeliveryV2.Store
 // loaders).
 func gateDeliveredForHandover(ctx context.Context, db *sql.DB, logger *slog.Logger, agentID, purpose string, delivered []deliveredCredential) ([]deliveredCredential, error) {
 	gate := newCredDeliveryGate(db, logger, processCredentialDeliveryV2.Load(), agentID, purpose)
+	run, err := loadAgentRunShape(ctx, db, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("load agent run shape: %w", err)
+	}
+	gate.run = run
 	keep := make([]bool, len(delivered))
 	consumers := make([]creddelivery.Consumer, len(delivered))
 	for i, d := range delivered {

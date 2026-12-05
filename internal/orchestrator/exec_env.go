@@ -97,6 +97,8 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 			// #2428: a Codex or Gemini login is a file, never an env var —
 			// see auth_delivery.go. Writing the JSON blob into the env would
 			// hand the agent the refresh token for nothing.
+		} else if llmKeyEnvWithheld(req, *activeCred) {
+			// Credentials v2: refused for the agent env (llm_key_agent_env.go).
 		} else if credEnvDeliverable(*activeCred) {
 			envVar := resolveEnvVar(activeCred)
 			env = append(env, envVar+"="+activeCred.PlainValue)
@@ -130,6 +132,12 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 				slog.Default().Warn("credential withheld from agent env: type has no credpolicy delivery row",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			// Credentials v2: there is no sidecar on this path, so an LLM key
+			// the API tier passed as sidecar-held lands in the agent env and
+			// Decide(agent_env) has the last word (llm_key_agent_env.go).
+			if llmKeyEnvWithheld(req, cred) {
 				continue
 			}
 			envVar := resolveEnvVar(&cred)
@@ -776,15 +784,10 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 			if fileOnlyCredential(cred) || (keeperEnabled && credpolicy.IsKeeperGated(cred.Type)) {
 				continue
 			}
-			if cred.PlainValue == "" {
-				continue
-			}
-			if _, ok := allowed[cred.EnvVarName]; !ok {
-				continue
-			}
-			if isRouted && credentialRoutesTo(cred, routed.Spec) {
-				// The sidecar CredStore holds this one; the config block sends
-				// the CLI to 127.0.0.1 and the proxy injects it mid-flight.
+			// A routed provider's key is skipped here: the sidecar CredStore
+			// holds it, the config block sends the CLI to 127.0.0.1 and the
+			// proxy injects it mid-flight.
+			if !adapterEnvKeyCandidate(cred, allowed, routed, isRouted) {
 				continue
 			}
 			// #2092/#2246: this selector matches by EnvVarName only, never by
@@ -795,6 +798,12 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 				slog.Default().Warn("credential withheld from agent env: env var recognized by adapter but type has no credpolicy delivery row",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type, "adapter", req.CLIAdapter,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			// Credentials v2: the API tier passed this key as sidecar-held,
+			// but here it goes to the agent env, so Decide(agent_env) has the
+			// last word (llm_key_agent_env.go).
+			if llmKeyEnvWithheld(req, cred) {
 				continue
 			}
 			env = overrideEnv(env, cred.EnvVarName, cred.PlainValue)
@@ -1677,19 +1686,15 @@ func AgentEnvCredentialExposures(req AgentRunRequest, keeperEnabled bool) []Cred
 	if allowed := apiKeyEnvVarsForAdapter(req.CLIAdapter); len(allowed) > 0 {
 		routed, isRouted := resolveRoutedProvider(req, true)
 		for _, cred := range req.Credentials {
-			if cred.PlainValue == "" {
+			// A routed key is isolated: the sidecar holds it, the env does not.
+			if !adapterEnvKeyCandidate(cred, allowed, routed, isRouted) {
 				continue
-			}
-			if _, ok := allowed[cred.EnvVarName]; !ok {
-				continue
-			}
-			if isRouted && credentialRoutesTo(cred, routed.Spec) {
-				continue // isolated: the sidecar holds it, the env does not
 			}
 			// #2092/#2246: mirror the credEnvDeliverable gate — an
 			// unclassified credential named after an adapter-recognized env
 			// var is no longer injected, so it must not be reported here.
-			if !credEnvDeliverable(cred) {
+			// Nor is a key the credentials-v2 gate withholds.
+			if !credEnvDeliverable(cred) || llmKeyEnvWithheld(req, cred) {
 				continue
 			}
 			out = append(out, CredentialEnvExposure{
