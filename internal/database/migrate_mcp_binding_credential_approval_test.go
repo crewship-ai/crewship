@@ -1,0 +1,73 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"testing"
+)
+
+const migrationVersionMCPBindingCredentialApproval = 20261205151434
+
+// Existing bindings cannot say who made them. An ordinary credential is
+// marked 'legacy' so the integration keeps working; a SEALED credential or a
+// provider login stays unapproved and is refused until an admin re-saves it.
+func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
+	t.Parallel()
+	db, err := Open("file:" + filepath.Join(t.TempDir(), "mcp_binding_approval.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := context.Background()
+
+	if err := applyMigrationsUpTo(ctx, db.DB, migrationVersionMCPBindingCredentialApproval-1, logger); err != nil {
+		t.Fatalf("apply migrations before the approval column: %v", err)
+	}
+	if found, _ := columnInfo(t, db.DB, "agent_mcp_bindings", "credential_approved_by"); found {
+		t.Fatal("credential_approved_by present before its migration — the version pin is wrong")
+	}
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`PRAGMA foreign_keys = OFF`)
+	for _, c := range []struct{ id, typ, provider, sensitivity string }{
+		{"c-plain", "API_KEY", "CUSTOM", "STANDARD"},
+		{"c-sealed", "API_KEY", "CUSTOM", "SEALED"},
+		{"c-login", "PROVIDER_LOGIN", "ANTHROPIC", "STANDARD"},
+		{"c-cli", "AI_CLI_TOKEN", "CUSTOM", "STANDARD"},
+		{"c-provider-key", "API_KEY", " anthropic ", "STANDARD"},
+	} {
+		exec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, sensitivity, created_by, created_at, updated_at)
+			VALUES (?, 'ws', ?, 'enc', ?, ?, ?, 'u', datetime('now'), datetime('now'))`, c.id, c.id, c.typ, c.provider, c.sensitivity)
+		exec(`INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport, endpoint) VALUES (?, 'ws', ?, 'd', 'streamable-http', 'https://mcp.example.com')`,
+			"s-"+c.id, "s-"+c.id)
+		exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id) VALUES (?, 'agent', ?, 'workspace', ?)`,
+			"b-"+c.id, "s-"+c.id, c.id)
+	}
+	exec(`INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport, endpoint) VALUES ('s-none', 'ws', 's-none', 'd', 'streamable-http', 'https://mcp.example.com')`)
+	exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope) VALUES ('b-none', 'agent', 's-none', 'workspace')`)
+
+	if err := Migrate(ctx, db.DB, logger); err != nil {
+		t.Fatalf("Migrate rest of chain: %v", err)
+	}
+	want := map[string]string{
+		"b-c-plain": "legacy", "b-c-sealed": "", "b-c-login": "", "b-c-cli": "", "b-c-provider-key": "", "b-none": "",
+	}
+	for id, w := range want {
+		var got sql.NullString
+		if err := db.QueryRow(`SELECT credential_approved_by FROM agent_mcp_bindings WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatalf("read %s: %v", id, err)
+		}
+		if got.String != w || (w == "" && got.Valid) {
+			t.Errorf("%s credential_approved_by = %v, want %q", id, got, w)
+		}
+	}
+}

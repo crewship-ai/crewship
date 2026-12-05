@@ -65,14 +65,16 @@ func (f mcpGwFixture) credential(t *testing.T, id, plaintext, sensitivity string
 		VALUES (?, ?, ?, ?, 'API_KEY', 'NONE', 'WORKSPACE', 'ACTIVE', ?, ?, datetime('now'), datetime('now'))`, id, f.ws, "cred-"+id, enc, sensitivity, f.user)
 }
 
+// bind inserts a binding as an OWNER/ADMIN makes it: a credential on it carries
+// the admin's approval (mcp_binding_authz.go).
 func (f mcpGwFixture) bind(t *testing.T, agent, server, cred string, enabled int, credType, header string) {
 	t.Helper()
-	var credArg any
+	var credArg, approvedBy any
 	if cred != "" {
-		credArg = cred
+		credArg, approvedBy = cred, f.user
 	}
-	mustExec(t, f.db, `INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, enabled, cred_type, cred_header)
-		VALUES (?, ?, ?, 'workspace', ?, ?, ?, ?)`, "b-"+agent+"-"+server, agent, server, credArg, enabled, credType, header)
+	mustExec(t, f.db, `INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, enabled, cred_type, cred_header, credential_approved_by)
+		VALUES (?, ?, ?, 'workspace', ?, ?, ?, ?, ?)`, "b-"+agent+"-"+server, agent, server, credArg, enabled, credType, header, approvedBy)
 }
 
 type mcpGwResponse struct {

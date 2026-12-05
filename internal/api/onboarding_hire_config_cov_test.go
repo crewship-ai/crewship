@@ -1199,8 +1199,8 @@ func TestCovOHCResolveAgentMCPServers_CredAttachment(t *testing.T) {
 		t.Fatalf("cred: %v", err)
 	}
 	// Agent binding enables the server and attaches the credential.
-	_, err = db.Exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, enabled, cred_type, cred_header)
-		VALUES ('bnd', 'agent-mcp', 'ws-srv', 'workspace', 'cr-mcp', 1, '', 'Authorization')`)
+	_, err = db.Exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, enabled, cred_type, cred_header, credential_approved_by)
+		VALUES ('bnd', 'agent-mcp', 'ws-srv', 'workspace', 'cr-mcp', 1, '', 'Authorization', ?)`, userID) // admin-approved binding
 	if err != nil {
 		t.Fatalf("binding: %v", err)
 	}

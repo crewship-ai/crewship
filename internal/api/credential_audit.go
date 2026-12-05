@@ -141,6 +141,11 @@ const (
 	// Metadata carries the action (set|changed|cleared), the reason, the
 	// previous reason and the actor; never the value.
 	AuditEventAgentDeliveryException CredentialAuditEvent = "AGENT_DELIVERY_EXCEPTION"
+
+	// AuditEventMCPBinding records a decision to put the credential on an
+	// agent's MCP binding (allowed or refused, with the caller's role),
+	// mcp_binding_authz.go.
+	AuditEventMCPBinding CredentialAuditEvent = "MCP_BINDING"
 )
 
 var validAuditEvents = map[CredentialAuditEvent]struct{}{
@@ -166,6 +171,7 @@ var validAuditEvents = map[CredentialAuditEvent]struct{}{
 
 	AuditEventDeliveryDecision:       {},
 	AuditEventAgentDeliveryException: {},
+	AuditEventMCPBinding:             {},
 }
 
 // credentialAuditDropped counts audit events that a best-effort call

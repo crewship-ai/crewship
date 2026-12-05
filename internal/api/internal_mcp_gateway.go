@@ -191,22 +191,24 @@ func (h *InternalHandler) resolveMCPGatewayServers(r *http.Request, wsID, crewID
 	type binding struct {
 		credID               string
 		credType, credHeader string
+		approvedBy           string
 		enabled              bool
 	}
 	bindings := map[string]binding{}
 	rows, err := h.db.QueryContext(ctx, `SELECT mcp_server_id, COALESCE(credential_id, ''), enabled,
-		COALESCE(cred_type, ''), COALESCE(cred_header, '') FROM agent_mcp_bindings WHERE agent_id = ?`, agentID)
+		COALESCE(cred_type, ''), COALESCE(cred_header, ''), COALESCE(credential_approved_by, '')
+		FROM agent_mcp_bindings WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return nil, nil, err
 	}
 	for rows.Next() {
-		var sid, cid, ct, ch string
+		var sid, cid, ct, ch, approved string
 		var enabled int
-		if err := rows.Scan(&sid, &cid, &enabled, &ct, &ch); err != nil {
+		if err := rows.Scan(&sid, &cid, &enabled, &ct, &ch, &approved); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		bindings[sid] = binding{credID: cid, credType: ct, credHeader: ch, enabled: enabled == 1}
+		bindings[sid] = binding{credID: cid, credType: ct, credHeader: ch, approvedBy: approved, enabled: enabled == 1}
 	}
 	if err := rows.Close(); err != nil {
 		return nil, nil, err
@@ -261,7 +263,7 @@ func (h *InternalHandler) resolveMCPGatewayServers(r *http.Request, wsID, crewID
 				refused = append(refused, mcpGatewayRefusalJSON{ID: s.id, Name: s.name, Reason: "credential_host_bound"})
 				continue
 			}
-			cred, rev, lease, reason, err := h.mcpGatewayCredential(r, wsID, agentID, b.credID, *s.endpoint, b.credType, b.credHeader)
+			cred, rev, lease, reason, err := h.mcpGatewayCredential(r, wsID, agentID, s.id, b.credID, b.approvedBy, *s.endpoint, b.credType, b.credHeader)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -287,7 +289,7 @@ func (h *InternalHandler) resolveMCPGatewayServers(r *http.Request, wsID, crewID
 
 // mcpGatewayCredential decides, then decrypts. reason != "" means the server
 // is refused for this agent (no value was decrypted unless Decide allowed it).
-func (h *InternalHandler) mcpGatewayCredential(r *http.Request, wsID, agentID, credID, endpoint, credType, credHeader string) (cred *mcpGatewayCredentialJSON, revision, lease, reason string, err error) {
+func (h *InternalHandler) mcpGatewayCredential(r *http.Request, wsID, agentID, serverID, credID, approvedBy, endpoint, credType, credHeader string) (cred *mcpGatewayCredentialJSON, revision, lease, reason string, err error) {
 	var (
 		typ, provider, sensitivity, updatedAt, encValue string
 		handleOnly                                      int
@@ -301,6 +303,16 @@ func (h *InternalHandler) mcpGatewayCredential(r *http.Request, wsID, agentID, c
 	}
 	if err != nil {
 		return nil, "", "", "", err
+	}
+	// The binding alone is not enough: the credential must still be granted
+	// to this agent or its crew, or an OWNER/ADMIN must have bound it
+	// (mcp_binding_authz.go). Decided before anything is decrypted.
+	if refusal, rerr := mcpBindingDeliveryRefusal(r.Context(), h.db, agentID, credID, approvedBy, typ, provider, sensitivity); rerr != nil {
+		return nil, "", "", "", rerr
+	} else if refusal != "" {
+		auditMCPBindingDeliveryRefusal(r.Context(), h.db, h.logger, h.deliveryAuditDedup, agentID, credID, serverID,
+			string(creddelivery.ConsumerMCPGateway), refusal)
+		return nil, "", "", refusal, nil
 	}
 	// Lease: an agent_credentials grant with an expiry bounds the binding.
 	var leaseAt sql.NullString

@@ -953,22 +953,15 @@ func TestCovIntUpdateAgentBinding(t *testing.T) {
 	}
 	// Pass all field-validation, then reach the UPDATE. This exercises every
 	// ub.Set/SetNull branch (credential_id, enabled, cred_type, cred_header,
-	// env_var_name, config_override_json).
-	//
-	// LATENT BUG: newUpdate() always emits an "updated_at = ?" clause, but the
-	// agent_mcp_bindings table has NO updated_at column (only created_at — see
-	// migrate_consts_v26_v32.go). So the generated UPDATE fails with
-	// "no such column: updated_at" and the handler returns 500. This means the
-	// success path of UpdateAgentBinding is unreachable in production today.
-	// We assert the real (broken) behaviour rather than papering over it.
+	// env_var_name, config_override_json). agent_mcp_bindings has no
+	// updated_at column; the handler drops that clause, so the update lands.
 	rec := mk(agentID, "bind-ub",
 		`{"credential_id":"`+credOK+`","cred_type":"basic","cred_header":"X-H","env_var_name":"TOK","enabled":false,"config_override_json":"{}"}`, "OWNER")
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("update (no updated_at column): want 500, got %d: %s", rec.Code, rec.Body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update: want 200, got %d: %s", rec.Code, rec.Body)
 	}
-	// SetNull branch is also reached before the failing UPDATE.
-	if rec := mk(agentID, "bind-ub", `{"env_var_name":""}`, "OWNER"); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("clear env (no updated_at column): want 500, got %d", rec.Code)
+	if rec := mk(agentID, "bind-ub", `{"env_var_name":""}`, "OWNER"); rec.Code != http.StatusOK {
+		t.Fatalf("clear env: want 200, got %d", rec.Code)
 	}
 }
 

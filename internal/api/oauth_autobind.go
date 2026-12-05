@@ -16,6 +16,18 @@ func (h *OAuthHandler) autoBindCredentialToMCPServers(ctx context.Context, crede
 		return
 	}
 
+	// The OWNER/ADMIN who connected the account approves the binding
+	// (mcp_binding_authz.go). Anyone else's token is served only while it is
+	// granted to the agent or its crew.
+	var approvedBy any
+	var creator, creatorRole string
+	if err := h.db.QueryRowContext(ctx, `
+		SELECT COALESCE(c.created_by, ''), COALESCE(wm.role, '') FROM credentials c
+		LEFT JOIN workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = c.created_by
+		WHERE c.id = ?`, credentialID).Scan(&creator, &creatorRole); err == nil && creator != "" && canRole(creatorRole, "manage") {
+		approvedBy = creator
+	}
+
 	// Extract server name: "linear-oauth-abc12" → "linear"
 	serverName := credName
 	if idx := strings.Index(credName, "-oauth"); idx > 0 {
@@ -74,9 +86,9 @@ func (h *OAuthHandler) autoBindCredentialToMCPServers(ctx context.Context, crede
 	for _, m := range matches {
 		// Update existing bindings that have no credential
 		res, err := h.db.ExecContext(ctx, `
-			UPDATE agent_mcp_bindings SET credential_id = ?, cred_type = 'bearer'
+			UPDATE agent_mcp_bindings SET credential_id = ?, cred_type = 'bearer', credential_approved_by = ?
 			WHERE mcp_server_id = ? AND mcp_server_scope = ? AND (credential_id IS NULL OR credential_id = '')`,
-			credentialID, m.serverID, m.scope)
+			credentialID, approvedBy, m.serverID, m.scope)
 		if err != nil {
 			h.logger.Warn("auto-bind: update existing bindings", "error", err)
 			continue
@@ -103,9 +115,9 @@ func (h *OAuthHandler) autoBindCredentialToMCPServers(ctx context.Context, crede
 				continue
 			}
 			if _, err := h.db.ExecContext(ctx, `
-				INSERT OR IGNORE INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, enabled, created_at)
-				VALUES (?, ?, ?, ?, ?, 'bearer', 1, datetime('now'))`,
-				generateCUID(), agentID, m.serverID, m.scope, credentialID); err == nil {
+				INSERT OR IGNORE INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, enabled, created_at, credential_approved_by)
+				VALUES (?, ?, ?, ?, ?, 'bearer', 1, datetime('now'), ?)`,
+				generateCUID(), agentID, m.serverID, m.scope, credentialID, approvedBy); err == nil {
 				count++
 			}
 		}
