@@ -121,6 +121,13 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   }, [overlay, open, onOpenChange])
   useEffect(() => { if (overlay && open) closeRef.current?.focus({ preventScroll: true }) }, [overlay, open])
 
+  // The Files button is hidden while its preview is open. Move the keyboard
+  // into the reader so Escape and the download link are reachable immediately.
+  useLayoutEffect(() => {
+    if (!showsFile || !open) return
+    asideRef.current?.querySelector<HTMLButtonElement>('[data-v5-document-host] button[aria-label="Back to chat"]')?.focus({ preventScroll: true })
+  }, [showsFile, open, file])
+
   // P15: when the document goes, the keyboard goes back to the thread card that opened it, and the thread stays put.
   const previousDoc = useRef<{ id: string; opener: Element | null | undefined } | null>(null)
   useLayoutEffect(() => {
