@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -55,7 +56,22 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 	}
 	client := newAPIClient()
 	ws := client.GetWorkspaceID()
-	resp, err := client.Post(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/%s", url.PathEscape(ws), url.PathEscape(slug), action), nil)
+	var body any
+	reviewed := ""
+	if action == "approve" || action == "enable" {
+		// Approve and enable record the routine's http credential steps as
+		// approved destinations only for the version the caller reviewed
+		// (the server's expected_definition_hash). --definition-hash pins
+		// the version the caller looked at; without it the CLI reviews the
+		// routine as it is now, and a change between that read and the
+		// POST is refused with 409 instead of approved unseen.
+		var err error
+		if reviewed, err = routineReviewedDefinitionHash(cmd, client, ws, slug); err != nil {
+			return err
+		}
+		body = map[string]string{"expected_definition_hash": reviewed}
+	}
+	resp, err := client.Post(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/%s", url.PathEscape(ws), url.PathEscape(slug), action), body)
 	if err != nil {
 		return err
 	}
@@ -76,7 +92,40 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 		if cancelled, ok := out["cancelled_runs"].(float64); ok && cancelled > 0 {
 			fmt.Printf("  cancelled %d in-flight run(s)\n", int(cancelled))
 		}
+		if approved, ok := out["credential_destinations_approved"].(bool); ok {
+			if approved {
+				fmt.Printf("  credential destinations approved for definition %s\n", reviewed)
+			} else if hint, _ := out["hint"].(string); hint != "" {
+				fmt.Printf("  %s\n", hint)
+			}
+		}
 	})
+}
+
+// routineReviewedDefinitionHash is the definition hash approve and enable
+// send: --definition-hash when given, else the routine's current one.
+func routineReviewedDefinitionHash(cmd *cobra.Command, client *cli.Client, ws, slug string) (string, error) {
+	if f := cmd.Flags().Lookup("definition-hash"); f != nil && strings.TrimSpace(f.Value.String()) != "" {
+		return strings.ToLower(strings.TrimSpace(f.Value.String())), nil
+	}
+	resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s", url.PathEscape(ws), url.PathEscape(slug)))
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if err := cli.CheckError(resp); err != nil {
+		return "", fmt.Errorf("load routine %s to review its definition: %w", slug, err)
+	}
+	var routine struct {
+		DefinitionHash string `json:"definition_hash"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&routine); err != nil {
+		return "", fmt.Errorf("decode routine %s: %w", slug, err)
+	}
+	if routine.DefinitionHash == "" {
+		return "", fmt.Errorf("routine %s has no definition hash to review", slug)
+	}
+	return routine.DefinitionHash, nil
 }
 
 var routineApproveCmd = &cobra.Command{
@@ -88,7 +137,12 @@ becomes active and its inbox review item is resolved.
 
 Needs the MANAGER, ADMIN or OWNER role. A routine that is not awaiting approval
 (already active, or disabled) is refused with exit code 5; use "routine enable"
-to lift a disable.`,
+to lift a disable.
+
+An OWNER or ADMIN approving also approves the routine's http credential steps
+as credential destinations, for the definition approved: the CLI sends the
+routine's current definition hash, or --definition-hash to pin the version
+you reviewed (a routine changed since then is refused with exit code 5).`,
 	Example: `  crewship routine approve email-fetch
   crewship routine approve email-fetch -f json   # {"slug":"email-fetch","status":"active"}`,
 	Args: cobra.ExactArgs(1),
@@ -131,7 +185,12 @@ Needs the ADMIN or OWNER role. The JSON output reports cancelled_runs.`,
 var routineEnableCmd = &cobra.Command{
 	Use:   "enable <slug>",
 	Short: "Re-enable a disabled routine (OWNER/ADMIN)",
-	Long:  `Return a routine to "active". Needs the ADMIN or OWNER role.`,
+	Long: `Return a routine to "active". Needs the ADMIN or OWNER role.
+
+Enabling also approves the routine's http credential steps as credential
+destinations, for the definition enabled: the CLI sends the routine's current
+definition hash, or --definition-hash to pin the version you reviewed (a
+routine changed since then is refused with exit code 5).`,
 	Example: `  crewship routine enable nightly-sweep
   crewship routine enable nightly-sweep -f json   # {"slug":"nightly-sweep","status":"active"}`,
 	Args: cobra.ExactArgs(1),
@@ -141,6 +200,9 @@ var routineEnableCmd = &cobra.Command{
 }
 
 func init() {
+	for _, c := range []*cobra.Command{routineApproveCmd, routineEnableCmd} {
+		c.Flags().String("definition-hash", "", "definition hash of the routine version you reviewed (default: the current one)")
+	}
 	pipelineCmd.AddCommand(routineApproveCmd)
 	pipelineCmd.AddCommand(routineRejectCmd)
 	pipelineCmd.AddCommand(routineDisableCmd)

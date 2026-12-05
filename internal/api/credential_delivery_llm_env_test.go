@@ -116,8 +116,7 @@ func TestResolveDeliveryGate_OpenCodeRoutedKeyProtected(t *testing.T) {
 func TestCredentialDeliveryMode_AdapterAwareLLMKey(t *testing.T) {
 	claude := credentialModeRun{EnvVar: "ANTHROPIC_API_KEY", Shape: agentRunShape{CLIAdapter: "CLAUDE_CODE"}}
 	opencode := credentialModeRun{EnvVar: "ANTHROPIC_API_KEY", Shape: agentRunShape{CLIAdapter: "OPENCODE", LLMModel: "anthropic/claude-sonnet-4-5"}}
-	// delivery_v2 on: run paths; flag off: TestModeViewPeerQueryExposure.
-	base := credentialModeFacts{Type: "API_KEY", Provider: "ANTHROPIC", EnvVars: []string{"ANTHROPIC_API_KEY"}, DirectDelivery: true, DeliveryV2: true}
+	base := credentialModeFacts{Type: "API_KEY", Provider: "ANTHROPIC", EnvVars: []string{"ANTHROPIC_API_KEY"}, DirectDelivery: true}
 	cases := []struct {
 		name     string
 		mut      func(*credentialModeFacts)

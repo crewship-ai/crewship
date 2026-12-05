@@ -38,9 +38,7 @@ func TestCredentialDeliveryMode_KeeperListedWhenEnabled(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := tc.facts
-			f.DeliveryV2 = true // run paths; flag off: TestModeViewPeerQueryExposure
-			got := computeCredentialDeliveryMode(f, false)
+			got := computeCredentialDeliveryMode(tc.facts, false)
 			if got.Mode != tc.wantMode || got.Reason != tc.wantReason {
 				t.Fatalf("got %s/%s via %s (%v), want %s/%s", got.Mode, got.Reason, got.Consumer, got.Consumers, tc.wantMode, tc.wantReason)
 			}
@@ -53,7 +51,6 @@ func TestCredentialDeliveryMode_KeeperListedWhenEnabled(t *testing.T) {
 
 // The handler reads Keeper's instance setting and the agent grant.
 func TestCredentialDeliveryMode_HandlerFollowsKeeperSetting(t *testing.T) {
-	withProcessDeliveryV2(t, true) // run paths; flag off: TestModeViewPeerQueryExposure
 	db := setupTestDB(t)
 	ownerID := seedTestUser(t, db)
 	wsID := seedTestWorkspace(t, db, ownerID)

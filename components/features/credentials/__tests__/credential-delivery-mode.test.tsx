@@ -226,3 +226,38 @@ describe("Claude setup-token (long-lived token)", () => {
     expect(screen.getByText(/cannot be given to the agent process/i)).toBeInTheDocument()
   })
 })
+
+// Security review 4, finding 2: an agent-to-agent query is its own line. A
+// routed LLM key stays Protected (the crew's runs keep it in the sidecar);
+// the line says what a peer query does with it.
+describe("DeliveryModePanel: agent-to-agent query line", () => {
+  const protectedKey = {
+    id: "cred_2",
+    name: "ANTHROPIC_API_KEY",
+    sensitivity: "STANDARD",
+    delivery_mode: "PROTECTED",
+    delivery_reason: "sidecar",
+    delivery_consumers: ["sidecar_proxy"],
+    agent_delivery_exception: null,
+  }
+
+  it.each([
+    ["refused", "refused – the key would have to go into the queried agent's environment"],
+    ["warned", "with a warning in the audit timeline"],
+  ])("shows the %s line without changing the mode", (outcome, text) => {
+    render(
+      <DeliveryModePanel
+        workspaceId="ws_1"
+        credential={{ ...protectedKey, delivery_peer_query: { consumer: "peer_query_agent_env", mode: "REFUSED", reason: "no_protected_path", outcome } }}
+        canManage={false}
+      />,
+    )
+    expect(screen.getByText("Protected")).toBeInTheDocument()
+    expect(screen.getByTestId("delivery-peer-query")).toHaveTextContent(text)
+  })
+
+  it("shows no line when a peer query does not move the key", () => {
+    render(<DeliveryModePanel workspaceId="ws_1" credential={protectedKey} canManage={false} />)
+    expect(screen.queryByTestId("delivery-peer-query")).not.toBeInTheDocument()
+  })
+})

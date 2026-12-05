@@ -67,7 +67,7 @@ import { ProviderLoginActions, ProviderLoginCards } from "./provider-login-detai
 import { CredentialTierBadge } from "./credential-tier-badge"
 import { DeliveryModeBadge, DeliveryModePanel } from "./credential-delivery-mode"
 import { useAbilities } from "@/hooks/use-abilities"
-import type { AgentDeliveryException } from "@/lib/credentials/delivery-mode"
+import type { AgentDeliveryException, PeerQueryLine } from "@/lib/credentials/delivery-mode"
 import { useCredentialFolders } from "@/hooks/use-credential-folders"
 import { buildFolderTree } from "@/lib/credentials/folders"
 import { BrandTile } from "./secrets-table"
@@ -143,6 +143,8 @@ interface CredentialSummary {
   delivery_mode?: string | null
   delivery_reason?: string | null
   delivery_consumers?: string[] | null
+  /** The agent-to-agent query line, absent when a peer query would not move it. */
+  delivery_peer_query?: PeerQueryLine | null
   /** The admin-approved plaintext exception, null when none. */
   agent_delivery_exception?: AgentDeliveryException | null
 }

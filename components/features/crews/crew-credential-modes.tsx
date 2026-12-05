@@ -16,7 +16,13 @@ import { ShieldOff } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { apiFetch } from "@/lib/api-fetch"
-import { deliveryReasonText, type AgentDeliveryException, type DeliveryMode } from "@/lib/credentials/delivery-mode"
+import {
+  deliveryReasonText,
+  peerQueryLineText,
+  type AgentDeliveryException,
+  type DeliveryMode,
+  type PeerQueryLine,
+} from "@/lib/credentials/delivery-mode"
 import { DeliveryModeBadge, DeliveryModePanel } from "@/components/features/credentials/credential-delivery-mode"
 
 export interface CrewCredentialModeItem {
@@ -28,6 +34,7 @@ export interface CrewCredentialModeItem {
   delivery_mode: DeliveryMode | ""
   delivery_reason: string
   delivery_consumers: string[]
+  delivery_peer_query?: PeerQueryLine | null
   agent_delivery_exception: AgentDeliveryException | null
 }
 
@@ -116,6 +123,11 @@ export function CrewCredentialModes({ workspaceId, crewId, canManage }: CrewCred
                   </button>
                 )}
               </div>
+              {c.delivery_peer_query && c.delivery_peer_query.outcome !== "exception" && (
+                <p className="mt-1 pl-1 text-micro text-muted-foreground" data-testid="crew-peer-query-line">
+                  {peerQueryLineText(c.delivery_peer_query)}
+                </p>
+              )}
               {canManage && expanded === c.credential_id && (
                 <div className="mt-2 pl-1">
                   <DeliveryModePanel
@@ -127,6 +139,7 @@ export function CrewCredentialModes({ workspaceId, crewId, canManage }: CrewCred
                       delivery_mode: c.delivery_mode,
                       delivery_reason: c.delivery_reason,
                       delivery_consumers: c.delivery_consumers,
+                      delivery_peer_query: c.delivery_peer_query,
                       agent_delivery_exception: c.agent_delivery_exception,
                     }}
                     canManage

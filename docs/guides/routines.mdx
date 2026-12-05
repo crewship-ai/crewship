@@ -1790,6 +1790,8 @@ crewship routine enable  <slug>   # status → active
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/disable` — `OWNER/ADMIN`. Flips to `disabled` **and cancels any in-flight runs** of that routine immediately.
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/enable` — `OWNER/ADMIN`. Returns it to `active`.
 
+`approve` and `enable` send the routine's current `definition_hash` as `expected_definition_hash` (`--definition-hash` pins the version you reviewed). From an OWNER or ADMIN this also approves the http credential steps of that version as credential destinations; a routine edited since is refused with `409`.
+
 List responses (and `crewship routine list`) carry `status`; filter the queue with:
 
 ```bash

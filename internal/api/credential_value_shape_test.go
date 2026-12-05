@@ -156,11 +156,14 @@ func TestResolveLocalModelEndpoint_WorkspaceDefaultDecidedBeforeDecrypt(t *testi
 	}
 }
 
-// The orchestrator side agrees with the API mode view: whatever the view
-// calls PROTECTED for an agent-run credential, the orchestrator's writers put
-// nowhere on the agent side, with delivery_v2 on and off (security review 4,
-// finding 2: with the flag off a peer query, via=false, wrote a key the view
-// called PROTECTED into the queried agent's env).
+// The orchestrator side agrees with the API mode view, line by line. Whatever
+// the view calls PROTECTED, the orchestrator's writers never put on the agent
+// side of the crew's own runs (via the sidecar). A peer query (no sidecar,
+// via=false) is shown on its own line (security review 4, finding 2): when it
+// writes the value into the queried agent's env, that line says so (an
+// exception, or delivered with a warning with delivery_v2 off) and is not
+// PROTECTED; with delivery_v2 on a PROTECTED credential reaches no agent at
+// all, the peer query included.
 func TestModeViewProtectedNeverReachesAgent(t *testing.T) {
 	for _, v2 := range []bool{true, false} {
 		t.Run(fmt.Sprintf("delivery_v2=%v", v2), func(t *testing.T) { modeViewProtectedNeverReachesAgent(t, v2) })
@@ -182,87 +185,104 @@ func modeViewProtectedNeverReachesAgent(t *testing.T, v2 bool) {
 	envFor := map[string]string{"ANTHROPIC": "ANTHROPIC_API_KEY", "OPENAI": "OPENAI_API_KEY", "GOOGLE": "GEMINI_API_KEY", "ZAI_CODING_PLAN": "ZAI_CODING_PLAN_API_KEY", "": "OPENAI_API_KEY"}
 	adapters := [][3]string{{"CLAUDE_CODE", "ANTHROPIC", "claude-sonnet-4-5"}, {"CODEX_CLI", "OPENAI", "gpt-5"}, {"GEMINI_CLI", "GOOGLE", "gemini-2.5-pro"},
 		{"OPENCODE", "ANTHROPIC", "anthropic/claude-sonnet-4-5"}, {"OPENCODE", "ZAI_CODING_PLAN", "zai-coding-plan/glm-4.6"}}
-	protected := 0
-	for _, f := range cases {
-		f.EnvVars = []string{envFor[f.Provider]}
-		f.DirectDelivery = true
-		f.DeliveryV2 = v2
-		m := computeCredentialDeliveryMode(f, false)
-		if m.Mode != creddelivery.ModeProtected {
-			continue
-		}
-		protected++
-		value := "MODEVIEW-PROTECTED-SYNTH"
-		if f.ValueShape == creddelivery.ValueShapeClaudeSetupToken {
-			value = "sk-ant-oat01-" + value
-		}
-		c := orchestrator.Credential{ID: "c", EnvVarName: f.EnvVars[0], PlainValue: value, Type: f.Type, Provider: f.Provider, Sensitivity: f.Sensitivity}
-		if f.LoginMode != "" {
-			c.Fields = []orchestrator.CredentialField{{Key: "mode", Value: f.LoginMode}}
-		}
+	protected, peerWrites := 0, 0
+	for _, base := range cases {
 		for _, a := range adapters {
+			f := base
+			f.EnvVars = []string{envFor[f.Provider]}
+			f.DirectDelivery = true
+			f.DeliveryV2 = v2
+			// The view for this agent's adapter and model, as the run decides it.
+			f.Runs = []credentialModeRun{{EnvVar: f.EnvVars[0], Shape: agentRunShape{CLIAdapter: a[0], LLMProvider: a[1], LLMModel: a[2]}}}
+			m := computeCredentialDeliveryMode(f, false)
+			if m.Mode != creddelivery.ModeProtected {
+				continue
+			}
+			protected++
+			value := "MODEVIEW-PROTECTED-SYNTH"
+			if f.ValueShape == creddelivery.ValueShapeClaudeSetupToken {
+				value = "sk-ant-oat01-" + value
+			}
+			c := orchestrator.Credential{ID: "c", EnvVarName: f.EnvVars[0], PlainValue: value, Type: f.Type, Provider: f.Provider, Sensitivity: f.Sensitivity}
+			if f.LoginMode != "" {
+				c.Fields = []orchestrator.CredentialField{{Key: "mode", Value: f.LoginMode}}
+			}
 			for _, via := range []bool{true, false} {
 				req := orchestrator.AgentRunRequest{AgentSlug: "a", RunID: "r", CLIAdapter: a[0], LLMProvider: a[1], LLMModel: a[2], Credentials: []orchestrator.Credential{c}, SkipSidecar: !via}
 				out := orchestrator.SimulateAgentCredentialWrites(req, via, false, v2)
+				var where []string
 				for _, e := range out.Env {
 					if strings.Contains(e, value) {
-						t.Errorf("%+v (%s, via=%v): mode view PROTECTED, value in agent env", f, a[0], via)
+						where = append(where, "agent env")
 					}
 				}
 				for sink, bodies := range out.Files {
 					for _, b := range bodies {
 						if strings.Contains(b, value) {
-							t.Errorf("%+v (%s, via=%v): mode view PROTECTED, value in %s", f, a[0], via, sink)
+							where = append(where, sink)
 						}
 					}
+				}
+				if len(where) == 0 {
+					continue
+				}
+				pq := m.PeerQuery
+				switch {
+				case via:
+					t.Errorf("%+v (%s): mode view PROTECTED, the crew's own run writes it to %v", f, a[0], where)
+				case v2:
+					t.Errorf("%+v (%s): mode view PROTECTED under delivery_v2, a peer query writes it to %v", f, a[0], where)
+				case pq == nil || pq.Mode == string(creddelivery.ModeProtected) || pq.Outcome == "refused":
+					t.Errorf("%+v (%s): a peer query writes it to %v, but the peer-query line is %+v", f, a[0], where, pq)
+				default:
+					peerWrites++
 				}
 			}
 		}
 	}
-	// With the flag off only SEALED stays PROTECTED: every other routed key
-	// reaches the env of a peer-queried agent (with a warning).
-	want := 5
-	if !v2 {
-		want = 1
-	}
-	if protected < want {
+	if protected < 5 {
 		t.Fatalf("only %d PROTECTED cases exercised", protected)
+	}
+	if !v2 && peerWrites == 0 {
+		t.Fatal("no peer-query write exercised with delivery_v2 off")
 	}
 }
 
-// The mode view names the peer-query path: with delivery_v2 off a routed LLM
-// key without an exception is not PROTECTED and lists the queried agent's env;
-// with the flag on (query refused before decryption) it stays PROTECTED; with
-// an exception it is an EXCEPTION through that path. SEALED never moves.
+// The mode view names the peer-query path on its own line, with what really
+// happens, and only an allowed delivery counts in the aggregate (the Keeper
+// precedent): a refused peer query fails no run of the crew.
+//   - flag off, no exception: PROTECTED, line "warned" (delivered with a
+//     warning and an audit row);
+//   - flag on, no exception: PROTECTED, line "refused";
+//   - exception: EXCEPTION through the line;
+//   - SEALED: PROTECTED, line "refused" with the flag off too.
 func TestModeViewPeerQueryExposure(t *testing.T) {
 	base := credentialModeFacts{Type: "API_KEY", Provider: "ANTHROPIC", EnvVars: []string{"ANTHROPIC_API_KEY"}, DirectDelivery: true,
 		Runs: []credentialModeRun{{EnvVar: "ANTHROPIC_API_KEY", Shape: agentRunShape{CLIAdapter: "CLAUDE_CODE", LLMProvider: "ANTHROPIC"}}}}
-	has := func(m credentialDeliveryMode) bool {
-		for _, c := range m.Consumers {
-			if c == consumerPeerQueryAgentEnv {
-				return true
-			}
+	check := func(name string, f credentialModeFacts, mode creddelivery.Mode, outcome, lineMode string) {
+		t.Helper()
+		m := computeCredentialDeliveryMode(f, false)
+		if m.Mode != mode || m.PeerQuery == nil || m.PeerQuery.Outcome != outcome || m.PeerQuery.Mode != lineMode ||
+			m.PeerQuery.Consumer != string(consumerPeerQueryAgentEnv) {
+			t.Errorf("%s: %s, line %+v; want %s, line %s/%s", name, m.Mode, m.PeerQuery, mode, lineMode, outcome)
 		}
-		return false
 	}
-	off := computeCredentialDeliveryMode(base, false)
-	if off.Mode == creddelivery.ModeProtected || !has(off) {
-		t.Errorf("flag off: %+v, want not PROTECTED with the peer-query line", off)
-	}
+	P, E, R := creddelivery.ModeProtected, creddelivery.ModeException, creddelivery.ModeRefused
+	check("flag off", base, P, "warned", string(R))
 	on := base
 	on.DeliveryV2 = true
-	if m := computeCredentialDeliveryMode(on, false); m.Mode != creddelivery.ModeProtected || has(m) {
-		t.Errorf("flag on: %+v, want PROTECTED without the peer-query line", m)
-	}
+	check("flag on", on, P, "refused", string(R))
 	exc := on
 	exc.AgentDelivery = agentDeliveryException
-	if m := computeCredentialDeliveryMode(exc, false); m.Mode != creddelivery.ModeException || !has(m) {
-		t.Errorf("exception: %+v, want EXCEPTION through the peer-query line", m)
-	}
+	check("exception", exc, E, "exception", string(E))
 	sealed := base
 	sealed.Sensitivity = creddelivery.SensitivitySealed
-	if m := computeCredentialDeliveryMode(sealed, false); m.Mode != creddelivery.ModeProtected || has(m) {
-		t.Errorf("SEALED: %+v, want PROTECTED (a peer query refuses it before decryption)", m)
+	check("SEALED", sealed, P, "refused", string(R))
+
+	// No line where a peer query does not move the key: a SECRET already
+	// reaches the agent env on every run.
+	if m := computeCredentialDeliveryMode(credentialModeFacts{Type: "SECRET", EnvVars: []string{"X"}, DirectDelivery: true}, false); m.PeerQuery != nil {
+		t.Errorf("SECRET: peer-query line %+v, want none", m.PeerQuery)
 	}
 }
 

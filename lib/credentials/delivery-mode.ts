@@ -116,6 +116,33 @@ export function deliveryConsumerText(consumer: string): string {
 }
 
 /**
+ * The agent-to-agent query line (server: credentialPeerQueryLine). A peer
+ * query runs the queried agent without a sidecar path, so a key the crew's
+ * runs keep in the sidecar would go into that agent's environment. Shown on
+ * its own line; a refusal fails only that query, not the crew's runs, so it
+ * does not change the credential's mode.
+ */
+export interface PeerQueryLine {
+  consumer: string
+  mode: string
+  reason: string
+  /** exception | warned | refused: what happens under the current rollout flag. */
+  outcome: string
+}
+
+const PEER_QUERY_OUTCOMES: Record<string, string> = {
+  refused: "Agent-to-agent queries: refused – the key would have to go into the queried agent's environment.",
+  warned:
+    "Agent-to-agent queries: delivered into the queried agent's environment with a warning in the audit timeline; refused once credentials.delivery_v2 is on.",
+  exception: "Agent-to-agent queries: delivered into the queried agent's environment under the approved exception.",
+}
+
+export function peerQueryLineText(line: PeerQueryLine | null | undefined): string {
+  if (!line) return ""
+  return PEER_QUERY_OUTCOMES[line.outcome] ?? `Agent-to-agent queries: ${line.outcome}`
+}
+
+/**
  * Whether an exception can be approved for this credential at all. The server
  * refuses SEALED (M-03) and handle-only with 422; the UI does not offer it.
  */

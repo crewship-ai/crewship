@@ -29,6 +29,8 @@ import {
   deliveryConsumerText,
   deliveryModeLabel,
   deliveryReasonText,
+  peerQueryLineText,
+  type PeerQueryLine,
   isDeliveryMode,
   isLongLivedTokenReason,
   withdrawAgentDeliveryException,
@@ -83,6 +85,7 @@ export interface DeliveryModeCredential {
   delivery_mode?: string | null
   delivery_reason?: string | null
   delivery_consumers?: string[] | null
+  delivery_peer_query?: PeerQueryLine | null
   agent_delivery_exception?: AgentDeliveryException | null
 }
 
@@ -139,6 +142,11 @@ export function DeliveryModePanel({ workspaceId, credential, canManage, onChange
       {reason && <p className="text-label text-foreground/80">{deliveryReasonText(reason)}</p>}
       {consumers.length > 0 && (
         <p className="text-label text-muted-foreground">Delivered to: {consumers.map(deliveryConsumerText).join(", ")}</p>
+      )}
+      {credential.delivery_peer_query && (
+        <p className="text-label text-muted-foreground" data-testid="delivery-peer-query">
+          {peerQueryLineText(credential.delivery_peer_query)}
+        </p>
       )}
       {exception && (
         <div className="rounded-md border border-warn/40 bg-warn/[0.06] px-3 py-2 text-label" data-testid="delivery-exception">

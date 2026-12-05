@@ -573,7 +573,7 @@ Approve a routine sitting in `proposed` status — the maker-checker checkpoint 
 crewship routine approve monthly-billing-digest
 ```
 
-Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve`. Output: `Routine <slug> → <status>`. A `403` role error or `409` "routine is awaiting approval" run refusal is rendered from the server's Problem Details response.
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve`. Output: `Routine <slug> → <status>`. A `403` role error or `409` "routine is awaiting approval" run refusal is rendered from the server's Problem Details response. The CLI first reads the routine and sends its `definition_hash` as `expected_definition_hash`; `--definition-hash <hash>` pins the version you reviewed instead. When an OWNER or ADMIN runs it, that version's http credential steps become approved credential destinations (a second line says so); a routine changed since the hash was read is refused with `409` (exit code 5).
 
 ---
 
@@ -609,7 +609,7 @@ Re-enable a disabled routine so it accepts invocations again. Requires the **OWN
 crewship routine enable runaway-routine
 ```
 
-Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/enable`. Output: `Routine <slug> → <status>`.
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/enable`. Output: `Routine <slug> → <status>`. The CLI first reads the routine and sends its `definition_hash` as `expected_definition_hash`; `--definition-hash <hash>` pins the version you reviewed instead. When an OWNER or ADMIN runs it, that version's http credential steps become approved credential destinations (a second line says so); a routine changed since the hash was read is refused with `409` (exit code 5).
 
 ---
 

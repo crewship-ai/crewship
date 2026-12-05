@@ -102,6 +102,24 @@ type credentialDeliveryMode struct {
 	Consumer creddelivery.Consumer
 	// Consumers is every consumer the credential would be handed to, sorted.
 	Consumers []creddelivery.Consumer
+	// PeerQuery is the agent-to-agent query line, nil when a peer query
+	// would not move the credential out of the sidecar.
+	PeerQuery *credentialPeerQueryLine
+}
+
+// credentialPeerQueryLine is the mode view's own line for an agent-to-agent
+// query (security review 4, finding 2). Like a Keeper refusal it never makes
+// the credential REFUSED: a refused peer query fails no run of the crew, only
+// that query. An allowed one (an exception) does put the value in an agent's
+// env, so it counts in the aggregate mode. Outcome is what actually happens
+// under the current delivery_v2 flag: "exception" (delivered, audited as
+// one), "warned" (delivered with a warning and an audit row, flag off) or
+// "refused" (the query fails before decryption).
+type credentialPeerQueryLine struct {
+	Consumer string `json:"consumer"`
+	Mode     string `json:"mode"`
+	Reason   string `json:"reason"`
+	Outcome  string `json:"outcome"`
 }
 
 // modeRank orders modes from best to worst; the worst consumer decides the
@@ -266,17 +284,27 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 	}
 	// An agent-to-agent query (security review 4, finding 2) runs the queried
 	// agent without a sidecar path: a key its runs keep in the sidecar goes to
-	// its env (peerQueryConsumer). Listed, and counted in the mode, whenever
-	// the value would really get there: under an exception, or, without one,
-	// while delivery_v2 is off (warned and audited). With the flag on such a
-	// query is refused before decryption and the key stays PROTECTED.
-	if d, ok := peerQueryEnvDecision(f); ok && (d.Allow || !d.Enforced(f.DeliveryV2)) {
-		out.Consumers = append(out.Consumers, consumerPeerQueryAgentEnv)
-		sort.Slice(out.Consumers, func(i, j int) bool { return out.Consumers[i] < out.Consumers[j] })
-		if first || modeRank[d.Mode] > modeRank[out.Mode] {
-			out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, consumerPeerQueryAgentEnv
-			first = false
+	// its env (peerQueryConsumer). It is shown on its own line with what really
+	// happens under the current flag. Only an allowed delivery (an exception)
+	// counts in the aggregate mode; a refusal, enforced or warned, fails no run
+	// of the crew and only adds the line (the Keeper precedent below). With
+	// delivery_v2 on, a PROTECTED aggregate therefore still never reaches an
+	// agent: such a peer query is refused before decryption.
+	if d, ok := peerQueryEnvDecision(f); ok {
+		line := &credentialPeerQueryLine{Consumer: string(consumerPeerQueryAgentEnv), Mode: string(d.Mode), Reason: d.Reason, Outcome: "refused"}
+		switch {
+		case d.Allow:
+			line.Outcome = "exception"
+			out.Consumers = append(out.Consumers, consumerPeerQueryAgentEnv)
+			sort.Slice(out.Consumers, func(i, j int) bool { return out.Consumers[i] < out.Consumers[j] })
+			if first || modeRank[d.Mode] > modeRank[out.Mode] {
+				out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, consumerPeerQueryAgentEnv
+				first = false
+			}
+		case !d.Enforced(f.DeliveryV2):
+			line.Outcome = "warned"
 		}
+		out.PeerQuery = line
 	}
 	// Keeper (third security review, #7): with Keeper on, an agent holding a
 	// grant can have /keeper/execute inject the value into a command in its
@@ -619,6 +647,7 @@ func (h *CredentialHandler) attachDeliveryModes(ctx context.Context, result []cr
 		result[i].DeliveryMode = string(m.Mode)
 		result[i].DeliveryReason = m.Reason
 		result[i].DeliveryConsumers = consumerStrings(m.Consumers)
+		result[i].DeliveryPeerQuery = m.PeerQuery
 		result[i].AgentDeliveryException = r.exception
 	}
 }
@@ -641,6 +670,7 @@ type crewCredentialModeItem struct {
 	DeliveryMode           string                       `json:"delivery_mode"`
 	DeliveryReason         string                       `json:"delivery_reason"`
 	DeliveryConsumers      []string                     `json:"delivery_consumers"`
+	DeliveryPeerQuery      *credentialPeerQueryLine     `json:"delivery_peer_query,omitempty"`
 	AgentDeliveryException *credentialModeExceptionView `json:"agent_delivery_exception"`
 }
 
@@ -735,6 +765,7 @@ func (h *CredentialHandler) CrewCredentialModes(w http.ResponseWriter, r *http.R
 		items[i].DeliveryMode = string(m.Mode)
 		items[i].DeliveryReason = m.Reason
 		items[i].DeliveryConsumers = consumerStrings(m.Consumers)
+		items[i].DeliveryPeerQuery = m.PeerQuery
 		items[i].AgentDeliveryException = fr.exception
 		summary[string(m.Mode)]++
 	}
