@@ -126,7 +126,8 @@ test.describe("short chat viewport", () => {
     await editor.fill(Array.from({ length: 12 }, (_, i) => `Draft line ${i + 1}`).join("\n"))
     const put = page.waitForRequest(request => request.method() === "POST" && request.url().includes("/attachments?"))
     const chooser = page.waitForEvent("filechooser")
-    await page.getByRole("button", { name: "Attach files" }).click()
+    await page.getByRole("button", { name: "Add files and more", exact: true }).click()
+    await page.getByRole("menuitem", { name: /^Add files or photos/ }).click()
     await (await chooser).setFiles({ name: "sample.txt", mimeType: "text/plain", buffer: Buffer.from("local test attachment") })
     await put
     const failed = page.locator('[data-status="error"]').filter({ hasText: "sample.txt" })

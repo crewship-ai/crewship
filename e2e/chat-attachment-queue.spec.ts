@@ -99,7 +99,8 @@ async function openChat(page: Page, slug: string) {
 /** Through the paperclip, as a person does: its click opens the file chooser. */
 async function pick(page: Page, files: ReturnType<typeof file>[]) {
   const chooser = page.waitForEvent("filechooser")
-  await page.getByRole("button", { name: "Attach files" }).click()
+  await page.getByRole("button", { name: "Add files and more", exact: true }).click()
+  await page.getByRole("menuitem", { name: /^Add files or photos/ }).click()
   await (await chooser).setFiles(files)
 }
 const chip = (page: Page, name: string) => page.locator("[data-status]", { hasText: name })
