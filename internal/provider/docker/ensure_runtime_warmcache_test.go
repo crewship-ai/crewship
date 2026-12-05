@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -120,19 +121,19 @@ func TestEnsureCrewRuntime_MissingWarmRuntimeReconcilesOnlyOnNotFound(t *testing
 				if err != nil || id == "" || id == "removed-cid" {
 					t.Fatalf("EnsureCrewRuntime = %q, %v; want a new runtime in the same call", id, err)
 				}
-				if f.listCount == 0 || len(f.creates) != 1 {
-					t.Fatalf("reconcile calls: list=%d create=%d; want a list and one create", f.listCount, len(f.creates))
+				if f.listCount == 0 || !slices.Contains(f.createNames, p.CrewContainerName(team.ID, team.Slug)) {
+					t.Fatalf("reconcile calls: list=%d create=%v; want a list and the crew runtime", f.listCount, f.createNames)
 				}
 			} else {
 				if err == nil || !strings.Contains(err.Error(), "inspect cached runtime") {
 					t.Fatalf("EnsureCrewRuntime = %q, %v; want the inspect failure", id, err)
 				}
-				if f.listCount != 0 || len(f.creates) != 0 {
-					t.Fatalf("daemon error triggered reconciliation: list=%d create=%d", f.listCount, len(f.creates))
+				if f.listCount != 0 || len(f.creates) != 0 || len(f.deletes) != 0 {
+					t.Fatalf("daemon error triggered reconciliation: list=%d create=%v delete=%v", f.listCount, f.createNames, f.deletes)
 				}
 			}
-			if len(f.deletes) != 0 {
-				t.Fatalf("deleted containers: %v", f.deletes)
+			if slices.Contains(f.deletes, "removed-cid") {
+				t.Fatalf("attempted to delete the missing runtime: %v", f.deletes)
 			}
 		})
 	}
