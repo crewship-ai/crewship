@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { UnifiedChatProvider } from "../unified-chat"
 import { LegacyConversationRedirect } from "../legacy-conversation-redirect"
@@ -83,7 +83,7 @@ describe("unified Chat v5", () => {
     chooseSpace("Agents")
     openAva()
     expect(screen.queryByRole("link", { name: "Activity" })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Filter chats" }))
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }))
     expect(screen.getByRole("button", { name: "Direct conversations" })).toHaveAttribute("aria-pressed", "true")
     fireEvent.click(screen.getByRole("button", { name: "Unread" }))
     expect(screen.getByText("No matching sessions.")).toBeVisible()
@@ -101,7 +101,7 @@ describe("unified Chat v5", () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     await screen.findByRole("textbox", { name: "Message Alice · Bob" })
     chooseSpace("Agents")
-    fireEvent.click(screen.getByRole("button", { name: "Filter chats" }))
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }))
     const picker = await screen.findByRole("combobox", { name: "Filter agents by crew" })
     fireEvent.click(picker)
     const crew = await screen.findByRole("option", { name: /Copy site/ })
@@ -120,10 +120,13 @@ describe("unified Chat v5", () => {
     await screen.findByRole("textbox", { name: "Message Alice · Bob" })
     chooseSpace("People")
     fireEvent.click(await screen.findByRole("button", { name: "Pin Alice · Bob" }))
-    expect(within(screen.getByRole("region", { name: "Favorites" })).getByRole("button", { name: /Alice · Bob Direct message/ })).toBeVisible()
+    expect(screen.getByText("Favorites", { exact: true })).toBeVisible()
+    expect(screen.getAllByRole("button", { name: /Alice · Bob Direct message/ })).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Unpin Alice · Bob" })).toHaveAttribute("aria-pressed", "true")
     chooseSpace("Agents")
     fireEvent.click(screen.getByRole("button", { name: "Pin Ava" }))
-    expect(within(screen.getByRole("region", { name: "Favorites" })).getByRole("button", { name: /^Ava(?:,|$)/ })).toBeVisible()
+    expect(screen.getByText("Favorites", { exact: true })).toHaveClass("text-muted-foreground-soft")
+    expect(screen.getByRole("button", { name: "Unpin Ava" })).toHaveAttribute("aria-pressed", "true")
     expect(screen.getAllByRole("button", { name: /^Ava(?:,|$)/ })).toHaveLength(1)
     view.unmount()
     const restored = render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
@@ -134,7 +137,7 @@ describe("unified Chat v5", () => {
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     chooseSpace("Agents")
     expect(await screen.findByRole("button", { name: "Pin Ava" })).toBeVisible()
-    expect(screen.queryByRole("region", { name: "Favorites" })).not.toBeInTheDocument()
+    expect(screen.queryByText("Favorites", { exact: true })).not.toBeInTheDocument()
   })
 
   it("searches channels within their space without navigating or changing other spaces", async () => {
