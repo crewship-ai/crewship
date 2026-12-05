@@ -440,7 +440,7 @@ func TestDecryptOrder_CrewServiceEnv(t *testing.T) {
 			}
 			execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope, crew_id) VALUES ('hb-bind', ?, 'hb-cred', 'GH_TOKEN', 'CREW', 'hb-crew')`, wsID)
 			spy := spyDecrypts(t)
-			got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew")
+			got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew", map[string]bool{"GH_TOKEN": true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -492,14 +492,14 @@ func TestDecryptOrder_KeeperExecute(t *testing.T) {
 	}
 }
 
-// ---- delegation / peer-query hand-over (assignments.go, query_handler.go) ----
+// ---- delegation / peer-query hand-over (the agent and peer-query resolves) ----
 
 func TestDecryptOrder_Handover(t *testing.T) {
 	for name, load := range delegationLoaders {
 		t.Run(name, func(t *testing.T) {
 			t.Run("sealed", func(t *testing.T) {
-				withProcessDeliveryV2(t, false)
 				h, wsID, _, agentID := covCfg2Rig(t)
+				setHandoverDeliveryV2(t, h, false)
 				seedRunCredential(t, h, wsID, agentID, "cr-d-sealed", "prod-db-password", "DB_PASSWORD", "GENERIC_SECRET", "NONE", "SEALED", false, credAgentDeliveryException)
 				seedRunCredential(t, h, wsID, agentID, "cr-d-llm", "anthropic", "ANTHROPIC_API_KEY", "API_KEY", "ANTHROPIC", "", false, "")
 				spy := spyDecrypts(t)
@@ -509,8 +509,8 @@ func TestDecryptOrder_Handover(t *testing.T) {
 				assertNotOpened(t, spy, h.db, "cr-d-sealed", "cr-d-llm")
 			})
 			t.Run("handle_only", func(t *testing.T) {
-				withProcessDeliveryV2(t, true)
 				h, wsID, _, agentID := covCfg2Rig(t)
+				setHandoverDeliveryV2(t, h, true)
 				seedRunCredential(t, h, wsID, agentID, "cr-d-handle", "deploy-key", "DEPLOY_KEY", "GENERIC_SECRET", "NONE", "", true, credAgentDeliveryException)
 				spy := spyDecrypts(t)
 				if _, err := load(t, h, agentID); err != nil {
@@ -519,8 +519,8 @@ func TestDecryptOrder_Handover(t *testing.T) {
 				assertNotOpened(t, spy, h.db, "cr-d-handle")
 			})
 			t.Run("no protected path with delivery_v2", func(t *testing.T) {
-				withProcessDeliveryV2(t, true)
 				h, wsID, _, agentID := covCfg2Rig(t)
+				setHandoverDeliveryV2(t, h, true)
 				seedRunCredential(t, h, wsID, agentID, "cr-d-plain", "gh-pat", "GH_TOKEN", "GENERIC_SECRET", "GITHUB", "", false, "")
 				spy := spyDecrypts(t)
 				if _, err := load(t, h, agentID); err == nil || !strings.Contains(err.Error(), "gh-pat") {
@@ -529,8 +529,8 @@ func TestDecryptOrder_Handover(t *testing.T) {
 				assertNotOpened(t, spy, h.db, "cr-d-plain")
 			})
 			t.Run("positive: sidecar key", func(t *testing.T) {
-				withProcessDeliveryV2(t, true)
 				h, wsID, _, agentID := covCfg2Rig(t)
+				setHandoverDeliveryV2(t, h, true)
 				seedRunCredential(t, h, wsID, agentID, "cr-d-llm", "anthropic", "ANTHROPIC_API_KEY", "API_KEY", "ANTHROPIC", "SEALED", false, "")
 				spy := spyDecrypts(t)
 				_, err := load(t, h, agentID)
