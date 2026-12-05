@@ -305,6 +305,10 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusBadRequest, errIntegrationRedactedWrite)
 			return
 		}
+		if mcpBlobWriteRefused(role, *req.MCPConfigJSON) {
+			replyError(w, http.StatusForbidden, errMCPBlobCredentialRefs)
+			return
+		}
 		if *req.MCPConfigJSON != "" {
 			var mcpCheck struct {
 				MCPServers map[string]json.RawMessage `json:"mcpServers"`

@@ -145,6 +145,11 @@ func primaryAgentConsumer(f credentialModeFacts) creddelivery.Consumer {
 	case CredTypeSSHKey, CredTypeCertificate:
 		return creddelivery.ConsumerAgentFile
 	}
+	// Same rule as agentRunConsumerByCredential: only a sidecar-held type can
+	// stay in the sidecar, whatever its name or provider says.
+	if !orchestrator.SidecarHeldType(f.Type) {
+		return creddelivery.ConsumerAgentEnv
+	}
 	if agentEnvOnlyProviders[provider] {
 		return creddelivery.ConsumerAgentEnv
 	}
@@ -236,7 +241,28 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 			first = false
 		}
 	}
+	// The gateway does not serve SSE servers (internal_mcp_gateway.go, the
+	// orchestrator's mcpGatewayRouted): with the flag on, a credential bound
+	// to one is not delivered anywhere, so the server runs without it. Say so
+	// instead of PROTECTED (security review 2, finding 10).
+	if mcpGatewayV1 {
+		for _, t := range f.MCPTransports {
+			if isMCPSSETransport(t) {
+				out.Mode, out.Reason, out.Consumer = creddelivery.ModeRefused, reasonMCPGatewaySSE, creddelivery.ConsumerMCPGateway
+				break
+			}
+		}
+	}
 	return out
+}
+
+// reasonMCPGatewaySSE: the credential is bound to an SSE MCP server, which the
+// MCP gateway does not serve, so with the gateway flag on it is withheld.
+const reasonMCPGatewaySSE = "mcp_gateway_sse_unsupported"
+
+// isMCPSSETransport reports whether an MCP transport is SSE.
+func isMCPSSETransport(transport string) bool {
+	return strings.EqualFold(strings.TrimSpace(transport), "sse")
 }
 
 // credentialModeExceptionView is the approved exception as the API shows it.

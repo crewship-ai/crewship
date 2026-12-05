@@ -40,7 +40,9 @@ func TestCredentialDeliveryMode_Catalog(t *testing.T) {
 		{"openrouter api key", credentialModeFacts{Type: "API_KEY", Provider: "OPENROUTER"}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
 		{"openai-compat endpoint", credentialModeFacts{Type: "API_KEY", Provider: "OPENAI_COMPAT"}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
 		{"provider column lower case", credentialModeFacts{Type: "API_KEY", Provider: "anthropic"}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
-		{"routed by env var name", credentialModeFacts{Type: "SECRET", Provider: "", EnvVars: []string{"OPENAI_API_KEY"}, DirectDelivery: true}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
+		{"routed by env var name", credentialModeFacts{Type: "API_KEY", Provider: "", EnvVars: []string{"OPENAI_API_KEY"}, DirectDelivery: true}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
+		// A SECRET is written to /secrets whatever its name (security review 2, finding 3).
+		{"secret named like an llm key", credentialModeFacts{Type: "SECRET", Provider: "", EnvVars: []string{"OPENAI_API_KEY"}, DirectDelivery: true}, false, R, creddelivery.ReasonNoProtectedPath, creddelivery.ConsumerAgentEnv},
 		{"sealed api key stays protected", credentialModeFacts{Type: "API_KEY", Provider: "ANTHROPIC", Sensitivity: "SEALED"}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
 		{"provider login in api_key mode", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", LoginMode: "api_key"}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
 
@@ -67,7 +69,8 @@ func TestCredentialDeliveryMode_Catalog(t *testing.T) {
 
 		// HTTP MCP: gateway when the flag is on, agent MCP config otherwise.
 		{"http mcp via gateway", credentialModeFacts{Type: "API_KEY", Provider: "NONE", MCPTransports: []string{"streamable-http"}}, true, P, creddelivery.ReasonSidecar, creddelivery.ConsumerMCPGateway},
-		{"sse mcp via gateway", credentialModeFacts{Type: "SECRET", MCPTransports: []string{"sse"}}, true, P, creddelivery.ReasonSidecar, creddelivery.ConsumerMCPGateway},
+		// The gateway does not serve SSE (security review 2, finding 10).
+		{"sse mcp via gateway", credentialModeFacts{Type: "SECRET", MCPTransports: []string{"sse"}}, true, R, reasonMCPGatewaySSE, creddelivery.ConsumerMCPGateway},
 		{"http mcp without gateway", credentialModeFacts{Type: "API_KEY", Provider: "NONE", MCPTransports: []string{"streamable-http"}}, false, R, creddelivery.ReasonNoProtectedPath, creddelivery.ConsumerAgentFile},
 		{"http mcp without gateway, approved", credentialModeFacts{Type: "API_KEY", Provider: "NONE", MCPTransports: []string{"streamable-http"}, AgentDelivery: "exception"}, false, E, creddelivery.ReasonAdminException, creddelivery.ConsumerAgentFile},
 		{"sealed http mcp via gateway", credentialModeFacts{Type: "SECRET", Sensitivity: "SEALED", MCPTransports: []string{"streamable-http"}}, true, P, creddelivery.ReasonSidecar, creddelivery.ConsumerMCPGateway},

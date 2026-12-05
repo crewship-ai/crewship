@@ -173,8 +173,7 @@ func (d Decision) Enforced(deliveryV2 bool) bool {
 //     and the MCP gateway; everywhere else it is refused.
 //   - Sidecar proxy / MCP gateway are Protected; server-side use is Protected.
 //   - Human reveal: never SEALED.
-//   - Keeper: handle-only use, never a SEALED non-login credential and never
-//     a SEALED Claude setup-token.
+//   - Keeper: handle-only use, never a SEALED credential of any type.
 //   - Agent-side consumers: handle_only is refused; a Claude setup-token to
 //     agent env/file is refused when SEALED and otherwise needs an admin
 //     exception (D6); any other subscription login (PROVIDER_LOGIN,
@@ -209,7 +208,9 @@ func Decide(in Input) Decision {
 		if sealed && isClaudeSetupToken(in) {
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedLongLivedToken}
 		}
-		if sealed && !isSubscriptionLogin(in.Type) {
+		// Keeper runs the command in the agent's container: a SEALED value of
+		// any type, a subscription login included, never goes there.
+		if sealed {
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
 		}
 		return Decision{Allow: true, Mode: ModeException, Reason: ReasonKeeperHandleOnly}

@@ -294,7 +294,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		var envJsons []string
 		for _, srv := range mcpServers {
 			if len(srv.Env) > 0 {
-				if b, err := json.Marshal(map[string]interface{}{"mcpServers": map[string]interface{}{srv.Name: map[string]interface{}{"env": srv.Env}}}); err == nil {
+				if b, err := json.Marshal(map[string]interface{}{"mcpServers": map[string]interface{}{srv.Name: map[string]interface{}{"env": srv.Env, "transport": srv.Transport}}}); err == nil {
 					envJsons = append(envJsons, string(b))
 				}
 			}
@@ -1088,7 +1088,8 @@ func dropHostBoundCreds(ctx context.Context, db sqlQuerier, logger *slog.Logger,
 // (loadDeliveredCredentials: explicit grants, bindings, crew links, leases,
 // ACTIVE, host-bound), and each part passes gate before decryption.
 func (h *InternalHandler) autoResolveMCPCredentialsGated(ctx context.Context, agentID, wsID string, creds []mcpCredEntry, gate *credDeliveryGate, configs ...string) []mcpCredEntry {
-	if len(collectMCPEnvVarRefs(configs...)) == 0 {
+	consumers := collectMCPEnvVarRefConsumers(configs...)
+	if len(collectMCPEnvVarRefs(configs...)) == 0 && len(consumers) == 0 {
 		return creds
 	}
 	granted := map[string]bool{}
@@ -1103,7 +1104,7 @@ func (h *InternalHandler) autoResolveMCPCredentialsGated(ctx context.Context, ag
 	if gate == nil {
 		gate = h.newRunDeliveryGate(agentID)
 	}
-	creds = autoResolveMCPCredentials(ctx, h.db, h.logger, mcpRefScope{workspaceID: wsID, granted: granted, gate: gate}, creds, configs...)
+	creds = autoResolveMCPCredentials(ctx, h.db, h.logger, mcpRefScope{workspaceID: wsID, granted: granted, gate: gate, consumers: consumers}, creds, configs...)
 	return dropHostBoundCreds(ctx, h.db, h.logger, agentID, creds)
 }
 
@@ -1654,6 +1655,20 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 			consumer := h.mcpCredConsumer(srv.transport)
 			auditMCPBindingDeliveryRefusal(r.Context(), h.db, h.logger, h.deliveryAuditDedup, agentID, *b.credID, sid, string(consumer), refusal)
 			b.credID = nil
+			continue
+		}
+		// Security review 2, finding 10: with the gateway flag on, an SSE
+		// server is neither served by the gateway nor given the credential
+		// directly. Withhold it visibly (log + audit) instead of silently.
+		if h.mcpGatewayV1.Load() {
+			for _, srv := range merged {
+				if srv.id == sid && isMCPSSETransport(srv.transport) {
+					auditMCPBindingDeliveryRefusal(r.Context(), h.db, h.logger, h.deliveryAuditDedup, agentID, *b.credID, sid,
+						string(creddelivery.ConsumerMCPGateway), reasonMCPGatewaySSE)
+					b.credID = nil
+					break
+				}
+			}
 		}
 	}
 

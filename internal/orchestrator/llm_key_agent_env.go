@@ -28,11 +28,30 @@ import (
 // (Decision.Enforced). ensureSidecar fails the run on an enforced refusal
 // before anything starts, naming the credentials.
 
-// proxyClassifiedKey mirrors the API tier's agentRunConsumer for the rows it
-// calls ConsumerSidecarProxy: an LLM key named by its provider column or by its
-// env-var name. Logins and OAuth tokens are decided as agent env/file there
-// already, so they are not re-decided here.
-func proxyClassifiedKey(cred Credential) bool {
+// SidecarHeldType reports whether a credential of this type, when it is an LLM
+// key, is held by the sidecar CredStore and by no other delivery path of the
+// run: API_KEY (credpolicy DeliveryProxy) and ENDPOINT_URL. Their only route
+// into the agent is the adapter env override (LLMKeyInAgentEnv) and the
+// no-sidecar env builder, both decided here.
+//
+// Every other type is delivered to the agent whatever its name says: SECRET,
+// GENERIC_SECRET, CLI_TOKEN, USERPASS, SSH_KEY and CERTIFICATE are written
+// under /secrets (buildCredFilePlan), CLI_TOKEN and Keeper-off SECRET are also
+// exported into the env. The sidecar loading the same value as well does not
+// make them protected, so the API tier must not call them sidecar_proxy
+// (security review 2, finding 3).
+func SidecarHeldType(credType string) bool {
+	switch credType {
+	case "API_KEY", "ENDPOINT_URL":
+		return true
+	}
+	return false
+}
+
+// LLMShapedKey reports whether cred looks like an LLM key: named by its provider
+// column or by its env-var name. Logins and OAuth tokens are decided as agent
+// env/file by the API tier already, so they are not LLM keys here.
+func LLMShapedKey(cred Credential) bool {
 	switch cred.Type {
 	case "PROVIDER_LOGIN", "AI_CLI_TOKEN", "OAUTH2":
 		return false
@@ -44,7 +63,38 @@ func proxyClassifiedKey(cred Credential) bool {
 	return ok
 }
 
-// agentEnvKeyDecision is creddelivery.Decide for cred's value in the agent env.
+// proxyClassifiedKey mirrors the API tier's agentRunConsumer for the rows it
+// calls ConsumerSidecarProxy: an LLM key of a sidecar-held type.
+func proxyClassifiedKey(cred Credential) bool {
+	return SidecarHeldType(cred.Type) && LLMShapedKey(cred)
+}
+
+// fileDeliveredLLMKey reports whether cred is an LLM-shaped key of a type this
+// run writes under /secrets (and, for CLI_TOKEN and Keeper-off SECRET, into
+// the env) regardless of the sidecar. The API tier decides it for the agent;
+// the backstop re-decides it here so a stale or bypassed API answer cannot put
+// it in the agent's files.
+func fileDeliveredLLMKey(cred Credential, keeperEnabled bool) bool {
+	if SidecarHeldType(cred.Type) || !LLMShapedKey(cred) || cred.EnvVarName == "" || cred.PlainValue == "" {
+		return false
+	}
+	if keeperEnabled && credpolicy.IsKeeperGated(cred.Type) {
+		return false
+	}
+	return credpolicy.For(cred.Type).FileMounted()
+}
+
+// llmKeyAgentConsumer is where an LLM key that reaches the agent lands: its
+// files for a file-delivered type, its env otherwise.
+func llmKeyAgentConsumer(cred Credential) creddelivery.Consumer {
+	if !SidecarHeldType(cred.Type) && credpolicy.For(cred.Type).FileMounted() {
+		return creddelivery.ConsumerAgentFile
+	}
+	return creddelivery.ConsumerAgentEnv
+}
+
+// agentEnvKeyDecision is creddelivery.Decide for cred's value in the agent env
+// (or, for a file-delivered type, the agent's files).
 func agentEnvKeyDecision(cred Credential) creddelivery.Decision {
 	return creddelivery.Decide(creddelivery.Input{
 		CredentialID:      cred.ID,
@@ -53,7 +103,7 @@ func agentEnvKeyDecision(cred Credential) creddelivery.Decision {
 		Sensitivity:       cred.Sensitivity,
 		HandleOnly:        cred.HandleOnly,
 		Part:              creddelivery.PartValue,
-		Consumer:          creddelivery.ConsumerAgentEnv,
+		Consumer:          llmKeyAgentConsumer(cred),
 		Purpose:           "agent_run",
 		ExceptionApproved: cred.AgentDeliveryException,
 	})
@@ -94,18 +144,21 @@ func LLMKeyInAgentEnv(cliAdapter, llmProvider, llmModel string, cred Credential)
 	return adapterEnvKeyCandidate(cred, allowed, routed, isRouted) && credEnvDeliverable(cred)
 }
 
-// agentEnvLLMKeys lists the sidecar-classified LLM keys the env builder of this
-// path would write into the agent env, before the Decide gate.
+// agentEnvLLMKeys lists the LLM keys this path would hand to the agent before
+// the Decide gate: the sidecar-classified keys the env builder writes into the
+// agent env, and every LLM-shaped key of a file-delivered type
+// (fileDeliveredLLMKey), on either path.
 func agentEnvLLMKeys(req AgentRunRequest, viaSidecar, keeperEnabled bool) []Credential {
 	var out []Credential
 	if viaSidecar {
 		allowed := apiKeyEnvVarsForAdapter(req.CLIAdapter)
-		if len(allowed) == 0 {
-			return nil
-		}
 		routed, isRouted := resolveRoutedProvider(req, true)
 		for _, cred := range req.Credentials {
-			if fileOnlyCredential(cred) || (keeperEnabled && credpolicy.IsKeeperGated(cred.Type)) {
+			if fileDeliveredLLMKey(cred, keeperEnabled) {
+				out = append(out, cred)
+				continue
+			}
+			if len(allowed) == 0 || fileOnlyCredential(cred) || (keeperEnabled && credpolicy.IsKeeperGated(cred.Type)) {
 				continue
 			}
 			if adapterEnvKeyCandidate(cred, allowed, routed, isRouted) && credEnvDeliverable(cred) && proxyClassifiedKey(cred) {
@@ -118,7 +171,11 @@ func agentEnvLLMKeys(req AgentRunRequest, viaSidecar, keeperEnabled bool) []Cred
 		return nil
 	}
 	for _, cred := range req.Credentials {
-		if cred.PlainValue == "" || fileOnlyCredential(cred) || (keeperEnabled && credpolicy.IsKeeperGated(cred.Type)) {
+		if fileDeliveredLLMKey(cred, keeperEnabled) {
+			out = append(out, cred)
+			continue
+		}
+		if cred.PlainValue == "" || (keeperEnabled && credpolicy.IsKeeperGated(cred.Type)) {
 			continue
 		}
 		if credentialOAuthKind(cred).fileDelivered() || !credEnvDeliverable(cred) || !proxyClassifiedKey(cred) {
@@ -160,7 +217,7 @@ func agentEnvLLMKeyRefusedError(refusals []agentEnvLLMKeyRefusal, peerQuery bool
 	var parts []string
 	for _, r := range refusals {
 		if r.Enforced {
-			parts = append(parts, fmt.Sprintf("%s (%s) to %s: %s", r.Credential.ID, r.Credential.EnvVarName, creddelivery.ConsumerAgentEnv, r.Decision.Reason))
+			parts = append(parts, fmt.Sprintf("%s (%s) to %s: %s", r.Credential.ID, r.Credential.EnvVarName, llmKeyAgentConsumer(r.Credential), r.Decision.Reason))
 		}
 	}
 	if len(parts) == 0 {

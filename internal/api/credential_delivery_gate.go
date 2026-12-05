@@ -386,6 +386,13 @@ func agentRunConsumerByCredential(d deliveredCredential) creddelivery.Consumer {
 	case "AI_CLI_TOKEN", CredTypeOAuth2:
 		return creddelivery.ConsumerAgentEnv
 	}
+	// Only a type the sidecar alone holds can be sidecar_proxy. A SECRET,
+	// GENERIC_SECRET, CLI_TOKEN, ... named OPENAI_API_KEY is still written to
+	// /secrets (and CLI_TOKEN / Keeper-off SECRET to env): it is the agent's
+	// (security review 2, finding 3).
+	if !orchestrator.SidecarHeldType(d.Type) {
+		return creddelivery.ConsumerAgentEnv
+	}
 	if s, ok := llmroute.LookupProvider(d.Provider); ok && s.UpstreamFromCredential {
 		return creddelivery.ConsumerSidecarProxy
 	}
