@@ -23,6 +23,7 @@ vi.mock("@/hooks/use-websocket", async (importOriginal) => {
 })
 
 import { renderHook, act } from "@testing-library/react"
+import { CHAT_V5_SEND_OPT_INS } from "@/lib/chat-v5-api"
 import { useChat, messagesToTurns, type ChatMessage } from "@/hooks/use-chat"
 import {
   ASK_SUBMISSION_METADATA_KEY,
@@ -79,6 +80,20 @@ describe("the submission envelope reaches the wire", () => {
     // of the same content would carry. Every CLI adapter depends on this.
     expect(payload.content).toBe("Receipt from Acme for 12.50")
     expect(payload.metadata).toEqual({ [ASK_SUBMISSION_METADATA_KEY]: env })
+  })
+
+  it("sends the Chat v5 capabilities when the chat surface provides them", () => {
+    const { result } = renderHook(() =>
+      useChat({ wsUrl: "ws://x/ws", getToken: async () => "t", sessionId: "chat-1", sendOptIns: CHAT_V5_SEND_OPT_INS }),
+    )
+    act(() => { result.current.sendMessage("hello") })
+    expect(lastSentPayload()).toEqual({
+      session_id: "chat-1",
+      content: "hello",
+      defer_on_missing_credential: true,
+      native_attachments: true,
+      stream_reasoning: true,
+    })
   })
 
   it("sends a plain message with a payload byte-identical to one with no envelope", () => {

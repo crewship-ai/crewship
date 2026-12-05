@@ -217,8 +217,8 @@ function ChatClientBody() {
     const apply = () => setCompactLayout(latestCompactRequest.current)
     if (navigationAllowed(apply)) apply()
   }, [compactRequested, isMobile])
-  // The phone bar (below md) is where SubBar takes over the title and the
-  // Crews path gives way; the compact chat layout starts wider, at 900 px.
+  // The phone top bar takes over the title below md. The compact chat
+  // layout starts wider, at 900 px.
   const isPhone = useIsMobile()
   const [agentSlug, setAgentSlug] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
@@ -911,9 +911,7 @@ function ChatClientBody() {
       <div className="grid h-full place-items-center px-6 text-center">
         <div className="max-w-sm">
           <p className="text-body text-foreground">Pick a conversation</p>
-          {/* The list is a closed drawer on a phone and a folded column on
-              a desktop: point at it only while it is on screen, and open it
-              otherwise (#3869). */}
+          {/* Compact layouts open the list as its own step. */}
           <p className="mt-1 text-label text-muted-foreground">
             {isMobile || leftCollapsed
               ? "Or start one with an agent."

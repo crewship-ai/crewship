@@ -60,7 +60,5 @@ Channels and People read `useUnifiedConversations()`, so the list must sit insid
 
 ## Not done here
 
-- The chat page uses this list and
-  owns the phone list/detail step.
 - `asks` / `approval` / `interrupted` need a server source (run state or the
   inbox); until one is wired those rows show their day.
