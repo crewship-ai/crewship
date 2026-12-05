@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/policy"
@@ -356,6 +357,16 @@ func NewInternalHandler(db *sql.DB, internalToken string, logger *slog.Logger) *
 // SetCredentialDeliveryV2 applies Config.Credentials.DeliveryV2: when true,
 // every creddelivery.Decide refusal fails the run; when false only SEALED and
 // handle_only refusals are enforced and the rest are warned and audited.
+// applyCredentialsConfig sets the credentials v2 rollout flags from config;
+// nil leaves both off.
+func (h *InternalHandler) applyCredentialsConfig(cfg *config.CredentialsConfig) {
+	if cfg == nil {
+		return
+	}
+	h.SetCredentialDeliveryV2(cfg.DeliveryV2)
+	h.SetMCPGatewayV1(cfg.MCPGatewayV1)
+}
+
 func (h *InternalHandler) SetCredentialDeliveryV2(enabled bool) {
 	h.credDeliveryV2.Store(enabled)
 }

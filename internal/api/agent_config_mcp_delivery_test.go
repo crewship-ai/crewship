@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
@@ -268,5 +269,22 @@ func TestComposioDefaultKey_GatewayV1NotDecrypted(t *testing.T) {
 	}
 	if err := g.err(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The rollout flags reach the internal handler from config; nil config leaves
+// both off (today's behaviour).
+func TestInternalHandler_ApplyCredentialsConfig(t *testing.T) {
+	h := &InternalHandler{}
+	h.applyCredentialsConfig(nil)
+	if h.credDeliveryV2.Load() || h.mcpGatewayV1.Load() {
+		t.Fatalf("nil config armed a flag")
+	}
+	h.applyCredentialsConfig(&config.CredentialsConfig{DeliveryV2: true, MCPGatewayV1: true})
+	if !h.credDeliveryV2.Load() || !h.mcpGatewayV1.Load() {
+		t.Fatalf("flags not applied: v2=%v gw=%v", h.credDeliveryV2.Load(), h.mcpGatewayV1.Load())
+	}
+	if g := h.newRunDeliveryGate("a"); !g.deliverV2 {
+		t.Fatalf("run gate does not see delivery_v2")
 	}
 }
