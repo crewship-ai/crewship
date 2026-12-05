@@ -1,5 +1,6 @@
 import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { VirtuosoMockContext } from "react-virtuoso"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import fixture from "@/internal/api/testdata/chat-e2/decision-escalation-pending.json"
@@ -193,7 +194,7 @@ it("keeps the phone Memory tab within the restricted conversation surface", asyn
 it("under v5 the decision is one v5 card (not the old chat card) and the list hears what the chat waits on", async () => {
   const onSessionAttention = vi.fn()
   const client = new QueryClient()
-  render(<QueryClientProvider client={client}><ChatPanel {...props} design="v5" onSessionAttention={onSessionAttention} /></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}><ChatPanel {...props} design="v5" onSessionAttention={onSessionAttention} /></VirtuosoMockContext.Provider></QueryClientProvider>)
   await waitFor(() => expect(screen.getAllByTestId("v5-turn").at(-1)).toHaveAttribute("data-card-decisions", "1"))
   const reply = screen.getAllByTestId("v5-turn").at(-1)!
   expect(reply).toHaveAttribute("data-exchange-end", "true")

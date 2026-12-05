@@ -7,6 +7,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { apiFetch } from "@/lib/api-fetch"
 import { statesCredential } from "@/lib/memory-credential"
 
+import { PreferencesTab } from "../../../right-panel-tabs/preferences-tab"
 import type { DeleteMemoryEntry } from "../../../right-panel-tabs/agent-memory-tab"
 import { V5MemoryList } from "./memory-list"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -174,6 +175,7 @@ export function V5MemoryTab({ agentId, workspaceId }: { agentId: string; workspa
         </ul>
       </section>}
     </form>}
+    {workspaceId && <PreferencesTab agentId={agentId} workspaceId={workspaceId} />}
     <V5MemoryList agentId={agentId} workspaceId={workspaceId} onDeleteEntry={onDeleteEntry} addedNow={added.length + chatSaved.length} refreshKey={String(memoryRevision)} />
   </div>
 }

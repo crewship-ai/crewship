@@ -112,6 +112,7 @@ import { PARTICIPANTS_MAX_AGE_MS, deriveChatPrivacy, type ParticipantsLoad } fro
 import { useConversationLinks } from "./artifact-context/use-artifact-context-data"
 import { checkChatMessageSize } from "./hooks/use-message-submit"
 import { VirtualConversation, virtualChatEnabled } from "./virtual-conversation"
+import { v5LayoutFor } from "./v5/panel/use-panel-layout"
 import { ArtifactPane } from "./artifact/artifact-pane"
 import { RestrictedFiles } from "./files/restricted-files"
 import { RestrictedMemory } from "./restricted-memory"
@@ -133,7 +134,7 @@ import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
 import { findAttachmentTarget, V5AttachmentPreview, type V5AttachmentTarget } from "./v5/panel/attachment-preview"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
-import { MEMORY_REVIEW_TEXT, MODEL_CREDENTIAL_MISSING, memoryReviewOf, waitsForCredential, type MemoryReviewScope } from "@/lib/chat-v5-api"
+import { CHAT_V5_SEND_OPT_INS, MEMORY_REVIEW_TEXT, MODEL_CREDENTIAL_MISSING, memoryReviewOf, waitsForCredential, type MemoryReviewScope } from "@/lib/chat-v5-api"
 import { ExportDialog } from "./export/export-dialog"
 import { ReconnectBanner } from "./messages/reconnect-banner"
 import { AgentStrip, withRunStatus, type AgentStripAgent } from "./agent-strip"
@@ -475,8 +476,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (mobilePanel) {
       useArtifactStore.getState().setOpen(false)
       onMobilePanelChange?.("chat")
+    } else if (design === "v5" && v5LayoutFor(window.innerWidth) !== "desktop") {
+      useArtifactStore.getState().setOpen(false)
+      useDrawerStore.getState().setOpen(false)
     }
-  }, [agentId, workspaceId, artifactScope, mobilePanel, onMobilePanelChange])
+  }, [agentId, workspaceId, artifactScope, mobilePanel, onMobilePanelChange, design])
   // A restricted account has no WebSocket in any workspace (#2861).
   const sessionRealtime = useAccessMode() === "trusted"
   const canChat = sessionRealtime || agentMeta?.current_user_can_chat === true
@@ -577,6 +581,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
   const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
     canSend: canChat,
+    sendOptIns: design === "v5" ? CHAT_V5_SEND_OPT_INS : undefined,
     realtimeEnabled: sessionRealtime,
     executionProfile,
     getExecutionProfile: () => executionProfileRef.current,
@@ -1414,10 +1419,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     window.addEventListener(AUTH_EVENT, clear)
     return () => window.removeEventListener(AUTH_EVENT, clear)
   }, [])
+  const v5SavedDocumentOnPhone = design === "v5" && isPhone
   const savedDocumentPanel = <SavedDocumentPanel workspaceId={workspaceId ?? ""} chatId={sessionId ?? ""} currentUserId={currentUserId}
     activationKey={documentPreview ? String(documentPreview.activation) : ""} target={documentTarget} enabled={documentPreviewEnabled}
-    layout={mobilePanel === "chat" ? "mobile" : "side"} expanded={documentExpanded} onExpandedChange={setDocumentExpanded}
-    onClose={() => setDocumentPreview(null)} openerRef={documentOpener} />
+    layout={mobilePanel === "chat" || v5SavedDocumentOnPhone ? "mobile" : "side"} expanded={documentExpanded} onExpandedChange={setDocumentExpanded}
+    onClose={() => {
+      setDocumentPreview(null)
+      if (v5SavedDocumentOnPhone) useDrawerStore.getState().setOpen(false)
+    }} openerRef={documentOpener} />
   // Conversation-linked artifacts (flag off: none of this renders or requests anything).
   const artifactContextOn = artifactComposer.enabled && verifiedChatReadScope && Boolean(workspaceId && sessionId && currentUserId)
   const linkedTarget = artifactContextOn && linked?.scope === artifactScope ? linked : null
@@ -1889,8 +1898,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // an experimental gate; flipping the flag still requires a reload.
   const [useVirtualChat, setUseVirtualChat] = useState(false)
   useEffect(() => {
-    if (virtualChatEnabled()) setUseVirtualChat(true)
-  }, [])
+    setUseVirtualChat(virtualChatEnabled(design === "v5"))
+  }, [design])
 
   // One conversation surface, rendered by both the mobile-chat and desktop
   // branches — the two copies had already drifted once; don't re-fork them.
@@ -2087,7 +2096,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     </>,
   } : null
   // Escape in the panel closes the document through the viewer's own Close, so its unsaved-changes check runs.
-  const closeV5Document = () => window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label^="Close"])')?.click()
+  const closeV5Document = () => window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label="Back to chat"], [aria-label^="Close"])')?.click()
   const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}
     executionProfile={executionProfile} workspaceId={workspaceId ?? null} viewerId={currentUserId ?? null} runActive={v5RunActive}
     artifactDrafts={v5ArtifactDrafts}

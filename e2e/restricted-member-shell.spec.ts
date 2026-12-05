@@ -168,6 +168,7 @@ for (const width of [1280, 390]) {
       else if (path === "/api/v1/crews") body = [{ id: "memory-crew", slug: "memory-crew", name: "Memory crew" }]
       else if (path.endsWith("/chats")) body = [{ id: "memory-chat", title: "Feedback preferences", status: "IDLE", mode: "CHAT", origin: "UI", created_by: "memory-user", visibility: "private", message_count: 1, started_at: "2026-10-15T08:00:00Z" }]
       else if (path.endsWith("/execution-profile")) body = { mode: "trusted", audience: "private" }
+      else if (path === "/api/v1/chats/memory-chat/participants") body = { participants: [{ user_id: "memory-user" }] }
       else if (path === "/api/v1/chats/memory-chat/messages") body = { messages: [{ id: "memory-message", role: "assistant", content: "Here is the completed summary.", ts: "2026-10-15T08:00:00Z" }] }
       else if (path === "/api/v1/feedback") {
         if (req.method() === "POST") {
@@ -285,7 +286,7 @@ test("phone Home tab leads to the restricted home and Chat is not offered twice"
 // selected source context to an actionable composer, without sending it.
 test.describe("mobile artifact selection", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-  test("Chat and Work uncover the composer; Ask selection preserves its draft", async ({ page }) => {
+  test("Closing the side panel and asking about a selection preserves the draft", async ({ page }) => {
     let sendAttempts = 0
     const agent = { id: "entity-agent", slug: "_", name: "Jamie", status: "IDLE", crew_id: "crew", crew_name: "Platform", role: "lead", current_user_can_chat: true }
     await page.route("**/api/**", async (route) => {
@@ -308,31 +309,32 @@ test.describe("mobile artifact selection", () => {
       await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) })
     })
     await page.goto("/chat/_?session=chat-1")
-    const composer = page.getByPlaceholder("Message Jamie...")
+    const composer = page.getByTestId("v5-composer").locator("textarea[name=message]")
     await expect(composer).toBeVisible({ timeout: 30_000 })
     await composer.fill("Keep this existing draft.")
-    const tabs = page.getByRole("radiogroup", { name: "Chat panel", exact: true })
-    const artifacts = tabs.getByRole("radio", { name: "Artifacts", exact: true })
-    const chat = tabs.getByRole("radio", { name: "Chat", exact: true })
+    const panel = page.getByTestId("v5-right-panel")
+    const openPanel = page.getByRole("button", { name: "Show side panel", exact: true })
+    const artifacts = panel.getByRole("tab", { name: "Artifacts", exact: true })
+    const file = panel.getByRole("button", { name: /^selection\.csv/ })
+    const grid = panel.getByRole("region", { name: "Spreadsheet preview", exact: true })
+    await openPanel.click()
     await artifacts.click()
-    await page.getByRole("button", { name: /^selection\.csv/ }).click()
-    const grid = page.getByRole("region", { name: "Spreadsheet preview", exact: true })
+    await file.click()
     await expect(grid).toBeVisible({ timeout: 30_000 })
-    await chat.click()
-    await expect(page.getByRole("complementary", { name: "Live artifact", exact: true })).toHaveCount(0)
+    await panel.getByRole("button", { name: "Close side panel", exact: true }).click()
+    await expect(panel).toBeHidden()
     await composer.click({ trial: true })
     await expect(composer).toHaveValue("Keep this existing draft.")
-    await artifacts.click()
+    await openPanel.click()
     await expect(grid).toBeVisible()
-    await tabs.getByRole("radio", { name: "Work", exact: true }).click()
-    await expect(page.getByRole("complementary", { name: "Live artifact", exact: true })).toHaveCount(0)
+    await panel.getByRole("tab", { name: "Work", exact: true }).click()
+    await expect(grid).toBeHidden()
     await artifacts.click()
     await expect(grid).toBeVisible()
     await grid.getByRole("checkbox", { name: "Select source row 2", exact: true }).check()
     await grid.getByRole("button", { name: "Ask about selection (1)", exact: true }).focus()
     await page.keyboard.press("Enter")
-    await expect(chat).toHaveAttribute("aria-checked", "true")
-    await expect(page.getByRole("complementary", { name: "Live artifact", exact: true })).toHaveCount(0)
+    await expect(panel).toBeHidden()
     await composer.click({ trial: true })
     await expect(composer).toHaveValue(/Keep this existing draft\.[\s\S]*A2:B2/)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -400,6 +402,7 @@ for (const width of [1280, 390]) {
         : { feedback: [] }
       else if (path === "/api/v1/agents/entity-agent/chats") body = [{ id: "chat-1", title: "Issue cards", mode: "private", kind: "direct", status: "active", message_count: 2, started_at: "2026-10-13T09:00:00Z", updated_at: "2026-10-13T09:01:00Z" }]
       else if (path.endsWith("/execution-profile")) body = { mode: "trusted" }
+      else if (path.endsWith("/participants")) body = { participants: [{ user_id: "viewer" }] }
       else if (path.endsWith("/messages")) body = { messages: [
         { id: "trigger-message", role: "user", content: "Show the issue", ts: "2026-10-13T09:00:00Z" },
         ...(hasReply ? [{ id: "reply", role: "assistant", content: "Here is the result.", run_id: "entity-run", ts: "2026-10-13T09:01:00Z" }] : []),
@@ -429,7 +432,7 @@ for (const width of [1280, 390]) {
     // Cold static-export hydration includes profile, history and reference requests.
     // Keep this startup budget separate from the default bounded mutation/revocation checks.
     await expect(card).toBeVisible({ timeout: 30_000 })
-    await expect(page.locator('[data-turn-id="trigger-message"] + div').getByText("ENG-1")).toBeVisible()
+    await expect(page.locator('[data-entity-card-anchor="trigger-message"]').getByText("ENG-1")).toBeVisible()
     await expect(page.getByText("Run ended without a reply · failed")).toBeVisible()
     // Permission controls come from the viewer projection, including in detail.
     await expect(card.getByRole("button", { name: "Edit", exact: true })).toBeVisible()
@@ -443,7 +446,7 @@ for (const width of [1280, 390]) {
     expect(writes).toBe(1)
     hasReply = true
     await page.reload()
-    await expect(page.locator('[data-turn-id="reply"] + div').getByText("ENG-1")).toBeVisible()
+    await expect(page.locator('[data-entity-card-anchor="reply"]').getByText("ENG-1")).toBeVisible()
     await expect(card.getByText("In Progress", { exact: true })).toBeVisible()
     await card.getByRole("button", { name: "Comment", exact: true }).click()
     const inlineComment = card.getByRole("textbox", { name: "Comment", exact: true })
@@ -517,31 +520,32 @@ for (const width of [1280, 390]) {
 
     if (width === 1280) {
       // An open Issue belongs to Work and must not cover other side panels.
-      await page.getByRole("tab", { name: "Artifacts", exact: true }).click()
-      await expect(page.getByText("No output files yet.")).toBeVisible()
+      await page.getByTestId("v5-rail-artifacts").click()
+      await expect(page.getByTestId("v5-artifacts-empty-made")).toBeVisible()
       await expect(page.getByRole("button", { name: "Back to Work" })).toHaveCount(0)
-      await page.getByRole("tab", { name: "Work", exact: true }).click()
+      await page.getByTestId("v5-rail-work").click()
       await expect(page.getByRole("button", { name: "Back to Work" })).toBeVisible()
-      await page.getByRole("tab", { name: "Memory", exact: true }).click()
+      await page.getByTestId("v5-rail-memory").click()
       await expect(page.getByRole("region", { name: "Your preferences for this agent" })).toBeVisible()
       await expect(page.getByRole("button", { name: "Back to Work" })).toHaveCount(0)
       await page.keyboard.press("Escape")
-      await page.getByRole("tab", { name: "Work", exact: true }).click()
+      await page.getByTestId("v5-rail-work").click()
       await expect(page.getByRole("button", { name: "Back to Work" })).toBeVisible()
       await page.getByRole("button", { name: "Good response", exact: true }).click()
       await page.getByRole("button", { name: /What should change next time/ }).click()
       await page.getByRole("button", { name: "Manage my preferences", exact: true }).click()
       await expect(page.getByRole("region", { name: "Your preferences for this agent" })).toBeVisible()
-      await page.getByRole("tab", { name: "Work", exact: true }).focus()
+      await page.getByTestId("v5-rail-work").focus()
       await page.keyboard.press("Enter")
       await expect(page.getByRole("button", { name: "Back to Work" })).toBeVisible()
       await expect(page.getByRole("button", { name: "Change status" })).toBeVisible()
     }
     if (width === 390) {
-      await expect(page.getByRole("dialog", { name: "Issue detail" })).toBeVisible()
+      const issue = page.getByTestId("v5-right-panel")
+      await expect(issue.getByRole("button", { name: "Back to Work" })).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await page.keyboard.press("Escape")
-      await expect(page.getByRole("dialog", { name: "Issue detail" })).toHaveCount(0)
+      await expect(issue).toBeHidden()
       await opener.click()
     }
     revoked = true
@@ -620,20 +624,18 @@ for (const width of [1280, 390]) {
       await expect(page.getByText("Output partial", { exact: true })).toBeVisible()
       await expect(page.getByText("legacy private content must not render")).toHaveCount(0)
       await expect(page.getByText("Thought for a few seconds")).toHaveCount(0)
-      await page.getByRole("button", { name: /Thought for 2 seconds/ }).click()
-      await expect(page.getByText("Checked the public sources", { exact: true })).toBeVisible()
-      await page.getByRole("button", { name: /Reasoning duration unavailable/ }).click()
-      await expect(page.getByText("Reasoning unavailable", { exact: true })).toBeVisible()
+      const activity = page.locator('[data-turn-id="turn-h0"]').getByTestId("v5-activity")
+      await activity.getByRole("button", { name: /Used Search · 3 steps Show steps/ }).click()
+      const steps = activity.getByRole("list", { name: "Steps" })
+      await expect(steps.getByRole("listitem")).toHaveCount(3)
+      await steps.getByRole("button", { name: /Thought for 2 seconds/ }).click()
+      await expect(steps.getByText("Checked the public sources", { exact: true })).toBeVisible()
+      await expect(steps.getByRole("button", { name: /Search.*failed/i })).toBeVisible()
+      const legacy = page.locator('[data-turn-id="legacy-message-h0"]').getByTestId("v5-activity")
+      await legacy.getByRole("button", { name: /Thought · 1 step Show steps/ }).click()
+      await expect(legacy.getByRole("listitem")).toHaveCount(1)
+      await expect(legacy.getByRole("button", { name: "Thought", exact: true })).toBeDisabled()
       await expect(page.getByText("legacy private content must not render")).toHaveCount(0)
-      // The activity line reports the failed turn before the Steps dialog is opened.
-      const activity = page.getByTestId("turn-activity").getByRole("button")
-      await expect(activity).toHaveText(/^Failed · .*2 steps · 1 failed$/)
-      await expect(activity).toHaveAttribute("data-activity-tone", "attention")
-      await activity.click()
-      const steps = page.getByRole("dialog", { name: "Steps" })
-      await expect(steps.getByTestId("activity-step")).toHaveCount(2)
-      await expect(steps.getByTestId("step-state")).toHaveText("Failed")
-      await expect(steps.getByText("legacy private content must not render")).toHaveCount(0)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
     }
   })

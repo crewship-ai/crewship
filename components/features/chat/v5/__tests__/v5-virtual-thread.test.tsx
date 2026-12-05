@@ -35,11 +35,9 @@ describe("V12 the virtual list is the v5 default", () => {
 
   it("is on under v5 unless this browser turned it off, and stays off for the classic chat", () => {
     expect(virtualChatEnabled()).toBe(false)
-    store.set("crewship.chatV5", "1")
-    expect(virtualChatEnabled()).toBe(true)
+    expect(virtualChatEnabled(true)).toBe(true)
     store.set("crewship.virtualChat", "0")
-    expect(virtualChatEnabled()).toBe(false)
-    store.delete("crewship.chatV5")
+    expect(virtualChatEnabled(true)).toBe(false)
     store.set("crewship.virtualChat", "1")
     expect(virtualChatEnabled()).toBe(true)
     store.delete("crewship.virtualChat")

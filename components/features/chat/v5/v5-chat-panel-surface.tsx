@@ -281,6 +281,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       chatId={sessionId}
       workspaceId={workspaceId}
       executionProfile={executionProfile}
+      canRememberFeedback={verifiedChatReadScope && isPrivate}
       onCopy={onCopy}
       onAnswerAgain={idx === turns.length - 1 && newest && (turn.role === "assistant" || (turn.role === "system" && turn.parts[0]?.type === "error")) ? onAnswerAgain : undefined}
       onEditMessage={onEditLast && live.role === "user" && live.id === lastUserId ? (content) => onEditLast(live.id, content) : undefined}

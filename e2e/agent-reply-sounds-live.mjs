@@ -28,11 +28,11 @@ try{
  const chat=await api(`agents/${agent.id}/chats`,{origin:'WEB'});assert.ok(chat.id);report.chat_id=chat.id;report.agent_id=agent.id;
  const url=base+`/chat/${agent.slug}?session=${chat.id}&workspace_id=${state.workspace_id}`;
  const a=await ctx.newPage(),b=await ctx.newPage();pages=[a,b];
- for(const p of pages){p.on('pageerror',e=>report.page_errors.push(e.message));await p.goto(url);await expect(p.getByPlaceholder('Message Mařena...')).toBeVisible({timeout:30000});}
+ for(const p of pages){p.on('pageerror',e=>report.page_errors.push(e.message));await p.goto(url);await expect(p.getByTestId("v5-composer").getByRole("textbox", { name: "Reply to Mařena" })).toBeVisible({timeout:30000});}
  assert.equal(await count(),0);passed('Two normal Emma agent-chat tabs open an empty dedicated session without audio');
- for(const p of pages){await settings(p);const enable=p.getByRole('button',{name:'Enable sounds',exact:true});if(await enable.count())await enable.click();else{const activate=p.getByRole('button',{name:'Activate audio',exact:true});if(await activate.count())await activate.click();}await expect(p.getByRole('status').filter({hasText:'Audio is ready'})).toBeVisible();await p.getByRole('combobox',{name:'Chat sound'}).selectOption('soft-pop');await p.getByRole('combobox',{name:'Inbox sound'}).selectOption('chime');await p.goBack();await p.waitForURL(url);await expect(p.getByPlaceholder('Message Mařena...')).toBeVisible();}
+ for(const p of pages){await settings(p);const enable=p.getByRole('button',{name:'Enable sounds',exact:true});if(await enable.count())await enable.click();else{const activate=p.getByRole('button',{name:'Activate audio',exact:true});if(await activate.count())await activate.click();}await expect(p.getByRole('status').filter({hasText:'Audio is ready'})).toBeVisible();await p.getByRole('combobox',{name:'Chat sound'}).selectOption('soft-pop');await p.getByRole('combobox',{name:'Inbox sound'}).selectOption('chime');await p.goBack();await p.waitForURL(url);await expect(p.getByTestId("v5-composer").getByRole("textbox", { name: "Reply to Mařena" })).toBeVisible();}
  assert.equal(await count(),0);passed('Both tabs activate saved Chat sounds via profile menu without any preview or automatic cue');
- await a.bringToFront();const input=a.getByPlaceholder('Message Mařena...');await input.fill('Reply exactly SOUND_OK');await input.press('Enter');
+ await a.bringToFront();const input=a.getByTestId("v5-composer").getByRole("textbox", { name: "Reply to Mařena" });await input.fill('Reply exactly SOUND_OK');await input.press('Enter');
  await expect(a.getByText('SOUND_OK',{exact:true})).toBeVisible({timeout:120000});
  await expect.poll(count,{timeout:15000}).toBe(1);await wait(3500);assert.equal(await count(),1);
  assert.ok((await Promise.all(pages.map(p=>p.evaluate(()=>window.__agentReplySounds)))).flat().every(entry=>entry.state==='running'));

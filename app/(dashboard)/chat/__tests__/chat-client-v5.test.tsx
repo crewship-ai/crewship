@@ -7,13 +7,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 // draft-and-send path.
 
 let searchParams = new URLSearchParams()
-const flags = vi.hoisted(() => ({ v5: true }))
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => searchParams }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-1", loading: false }) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("@/lib/telemetry", () => ({ emitChatEvent: vi.fn() }))
-vi.mock("@/components/features/chat/v5/use-chat-v5", () => ({ useChatV5: () => flags.v5 }))
 
 vi.mock("@/components/features/chat/conversations-sidebar", async () => {
   const actual = await vi.importActual<typeof import("@/components/features/chat/conversations-sidebar")>("@/components/features/chat/conversations-sidebar")
@@ -65,7 +63,6 @@ function setUrl(pathname: string, search: string) {
 const listLoaded = () => waitFor(() => expect(screen.getByTestId("v5-list").getAttribute("data-loaded")).toBe("true"))
 
 beforeEach(() => {
-  flags.v5 = true
   page.props = null
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })))
   Object.defineProperty(window, "innerWidth", { value: 1280, writable: true, configurable: true })
@@ -163,12 +160,13 @@ describe("<ChatClient> under Chat v5", () => {
     expect(p.getAttribute("data-autosend")).toBe("false")
   })
 
-  it("flag off keeps the old sidebar", async () => {
-    flags.v5 = false
-    setUrl("/chat/riley", "?session=riley-1")
+  it("opens legacy deep links even when the retired query explicitly requests old chat", async () => {
+    setUrl("/chat/riley", "?session=riley-1&chat_v5=0")
     render(<ChatClient />)
-    expect(await screen.findByTestId("old-sidebar")).toBeInTheDocument()
-    expect(screen.queryByTestId("v5-list")).toBeNull()
+    await listLoaded()
+    const panel = await screen.findByTestId("chat-panel")
+    expect(panel).toHaveAttribute("data-session", "riley-1")
+    expect(panel).toHaveAttribute("data-design", "v5")
   })
 
   it("the open chat's live attention overrides the list only until the next server read", async () => {
@@ -263,11 +261,27 @@ describe("<ChatClient> under Chat v5 · /chat on a phone", () => {
     expect(window.history.replaceState).not.toHaveBeenCalledWith(expect.anything(), "", expect.stringContaining("session="))
   })
 
-  it("still opens the session a phone URL names", async () => {
+  it("opens the phone deep link with the agent name in the header and returns to the list", async () => {
     phone()
     setUrl("/chat/riley", "?session=riley-1")
     render(<ChatClient />)
     await waitFor(() => expect(screen.getByTestId("chat-panel").getAttribute("data-session")).toBe("riley-1"))
+    expect(screen.getByText("Riley", { exact: true })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Back to conversations" }))
+    expect(screen.getByTestId("v5-step-list")).toBeVisible()
+    expect(screen.queryByTestId("chat-panel")).toBeNull()
+  })
+
+  it("opens a folded list from the desktop empty state", async () => {
+    apiFetchMock.mockImplementation((url: string) => ok(String(url).includes("/agents?") ? [morgan] : []))
+    setUrl("/chat", "")
+    render(<ChatClient />)
+    await listLoaded()
+    fireEvent.click(screen.getByRole("button", { name: "Hide Conversations" }))
+    expect(screen.getByText("Or start one with an agent.")).toBeVisible()
+    expect(screen.queryByText("Or start one with an agent from the list on the left.")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Open conversation list" }))
+    expect(screen.getByText("Or start one with an agent from the list on the left.")).toBeVisible()
   })
 
   it("on a desktop /chat still opens the freshest session", async () => {

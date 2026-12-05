@@ -32,13 +32,8 @@ vi.mock("@/lib/telemetry", () => ({ emitChatEvent: vi.fn() }))
 
 // The column is stubbed down to the two things this file is about: which
 // scope it was handed, and whether the open session is among its rows.
-vi.mock("@/components/features/chat/conversations-sidebar", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/components/features/chat/conversations-sidebar")
-  >("@/components/features/chat/conversations-sidebar")
-  return {
-    ...actual,
-    ConversationsSidebar: ({
+vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
+  V5ConversationList: ({
       scope,
       onScopeChange,
       threadsByAgent,
@@ -64,8 +59,7 @@ vi.mock("@/components/features/chat/conversations-sidebar", async () => {
         <button data-testid="scope-routine" onClick={() => onScopeChange("routine")} />
       </div>
     ),
-  }
-})
+}))
 
 vi.mock("@/components/features/chat/chat-panel", () => ({
   ChatPanel: ({

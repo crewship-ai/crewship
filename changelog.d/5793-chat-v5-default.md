@@ -1,0 +1,1 @@
+- Chat v5 now opens by default on the usual chat routes. Existing conversation links and browser preferences still work.

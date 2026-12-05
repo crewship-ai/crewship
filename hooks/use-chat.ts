@@ -18,7 +18,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
-import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, chatV5SendOptIns, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
+import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -240,6 +240,7 @@ const RENDERABLE_PART_TYPES: ReadonlySet<string> = new Set<TurnPartType>([
 ])
 
 interface UseChatOptions {
+  sendOptIns?: typeof CHAT_V5_SEND_OPT_INS
   canSend?: boolean
   /** False for a session with no realtime at all (a restricted account: the
    *  allowlist refuses /ws-token). The socket is then never opened and the
@@ -411,7 +412,7 @@ export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
  * Handles streaming text/thinking/tool events, turn grouping, history loading,
  * message editing, regeneration, and stop/cancel.
  */
-export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId, agentId }: UseChatOptions) {
+export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, wsUrl, getToken, sessionId, currentUserId, onStreamReset, onReplyCompleted, onOwnMessageSaved, onSendRefused, validateSheetConsent, executionProfile, getExecutionProfile, workspaceId, agentId }: UseChatOptions) {
   const completedReplyRef = useRef(onReplyCompleted)
   completedReplyRef.current = onReplyCompleted
   const ownMessageSavedRef = useRef(onOwnMessageSaved)
@@ -2140,7 +2141,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
           content: content.trim(),
           ...(receiptId ? { receipt_id: receiptId } : {}),
           ...(metadata ? { metadata } : {}),
-          ...chatV5SendOptIns(),
+          ...sendOptIns,
         }),
       })
       if (sent === false) {
@@ -2173,7 +2174,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
 
       return confirmation ?? true
     },
-    [canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend, patchRunStatus],
+    [sendOptIns, canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend, patchRunStatus],
   )
 
   const sendMessage = useCallback((content: string, metadata?: Record<string, unknown>) => {
@@ -2222,7 +2223,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     const sent = send({
       type: "send_message",
       channel: "session:" + sessionId,
-      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) }, ...chatV5SendOptIns() }),
+      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) }, ...sendOptIns }),
     })
     if (sent === false) return false
     setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))
@@ -2235,7 +2236,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     setStopPending(false)
     replyHasTextRef.current = false
     return true
-  }, [canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent])
+  }, [sendOptIns, canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent])
 
   const stopGeneration = useCallback(() => {
     if (!isCurrentAuthority() || stopPendingRef.current) return
@@ -2357,13 +2358,13 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
       const revision = viewRevision(turns)
       if (!answer?.localId) {
         const turnId = answer ? (answer.originalMessageId ?? answer.id) : (userTurn.originalMessageId ?? userTurn.id)
-        runServerRerun(answerAgain(target, turnId, revision, { idempotencyKey }), () => undefined)
+        runServerRerun(answerAgain(target, turnId, revision, { idempotencyKey, sendOptIns }), () => undefined)
         return
       }
       // A live error (or a reply the server gave no id for) has only this
       // page's id: name the turn the server saved, read from its history.
       const fallback = answer.runId ?? userTurn.originalMessageId ?? userTurn.id
-      runServerRerun(savedTail(sessionId, workspaceId).then((tail) => answerAgain(target, tail?.id ?? fallback, tail ? tail.revision : revision, { idempotencyKey })), () => undefined)
+      runServerRerun(savedTail(sessionId, workspaceId).then((tail) => answerAgain(target, tail?.id ?? fallback, tail ? tail.revision : revision, { idempotencyKey, sendOptIns })), () => undefined)
       return
     }
 
@@ -2426,7 +2427,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
     setStopPending(false)
     replyHasTextRef.current = false
 
-  }, [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, sendMessage, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision])
+  }, [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, sendMessage, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision, sendOptIns])
 
   // Edit a user message and resend — removes all subsequent turns.
   const editAndResend = useCallback(
@@ -2468,7 +2469,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         // The files stay with the edited message (the server keeps them): their size and type show without a reload.
         const keptFiles = replacedMetadata?.attachments !== undefined ? { attachments: replacedMetadata.attachments } : {}
         runServerRerun(
-          editLastMessage({ agentId, chatId: sessionId, workspaceId }, prior.originalMessageId ?? prior.id, trimmed, viewRevision(turns), { idempotencyKey: newIdempotencyKey() }),
+          editLastMessage({ agentId, chatId: sessionId, workspaceId }, prior.originalMessageId ?? prior.id, trimmed, viewRevision(turns), { idempotencyKey: newIdempotencyKey(), sendOptIns }),
           (accepted) => ({
             ...prior,
             id: accepted.trigger_message_id,
@@ -2512,7 +2513,7 @@ export function useChat({ canSend = true, realtimeEnabled = true, wsUrl, getToke
         }),
       })
     },
-    [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision],
+    [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision, sendOptIns],
   )
 
   const loadHistory = useCallback((history: ChatMessage[], options: { reset?: boolean; revision?: number; runState?: ChatRunState | null; context?: ContextReport | null } = {}) => {

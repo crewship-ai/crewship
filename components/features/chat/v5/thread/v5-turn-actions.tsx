@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { feedbackTurnKey, useFeedbackStore } from "@/stores/feedback-store"
 import { useSession } from "@/hooks/use-auth"
 import { useCurrentWorkspaceId } from "@/hooks/use-workspace"
+import { TurnPreferenceFeedback } from "../../turn-preference-feedback"
 import type { ChatTurn } from "@/hooks/use-chat"
 import { cn } from "@/lib/utils"
 import { V5VersionSwitch, type V5VersionSwitchProps } from "./v5-version-switch"
@@ -38,6 +39,7 @@ export interface V5TurnActionsProps {
   meta?: string | null
   chatId?: string
   workspaceId?: string
+  preferenceAgentId?: string
   /** ‹ 2 / 2 › (V8). `turn` is the version on screen, so feedback goes to that version's message. */
   versions?: V5VersionSwitchProps
   /** The run failed before any answer: there is nothing to rate, only Answer again. */
@@ -50,7 +52,7 @@ export interface V5TurnActionsProps {
  * last finished turn only. Always visible, quiet: muted icons that a pointer,
  * a keyboard and a finger reach the same way.
  */
-export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId, workspaceId: chatWorkspaceId, versions, failed = false }: V5TurnActionsProps) {
+export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId, workspaceId: chatWorkspaceId, preferenceAgentId, versions, failed = false }: V5TurnActionsProps) {
   // Bind votes to the signed-in person (the store clears on a user switch).
   const session = useSession()
   const setUser = useFeedbackStore((s) => s.setUser)
@@ -62,6 +64,7 @@ export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId,
 
   const selectedWorkspaceId = useCurrentWorkspaceId()
   const workspaceId = chatWorkspaceId ?? selectedWorkspaceId ?? undefined
+  const userId = session.data?.user.id
   const submitted = useFeedbackStore((s) => s.byTurn[feedbackTurnKey(turn.id, workspaceId)]) ?? {}
   const submit = useFeedbackStore((s) => s.submit)
   const reset = useFeedbackStore((s) => s.reset)
@@ -105,6 +108,10 @@ export function V5TurnActions({ turn, text, onCopy, onAnswerAgain, meta, chatId,
         </ActionButton>
       )}
       {meta && <span className="ml-1.5 text-label text-muted-foreground tabular-nums" data-testid="v5-turn-meta">{meta}</span>}
+      {!failed && preferenceAgentId && workspaceId && userId && (submitted.helpful || submitted.not_helpful) && <TurnPreferenceFeedback
+        key={JSON.stringify([userId, workspaceId, turn.id, !!submitted.not_helpful])}
+        agentId={preferenceAgentId} workspaceId={workspaceId} userId={userId} messageId={turn.id}
+        signal={submitted.not_helpful ? "not_helpful" : "helpful"} chatId={chatId} traceId={turn.metadata?.trace_id} />}
       {copy !== "idle" && (
         <span role="status" className={copy === "failed" ? "basis-full text-label text-muted-foreground" : "sr-only"}>
           {copy === "copied" ? "Copied to clipboard" : "Copy failed. Select the text and copy it with your keyboard."}

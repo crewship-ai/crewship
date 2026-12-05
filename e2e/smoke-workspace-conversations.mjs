@@ -20,28 +20,28 @@ async function user(id) { const c = await browser.newContext({ viewport: { width
     failures.push(m.text()); }); return { c, p }; }
 const owner = await user('test-user-id'), alice = await user('alice'), bob = await user('bob');
 async function api(u, path, body, method) { const response = await u.c.request.fetch(cfg.url + '/api/v1/' + path + (path.includes('?') ? '&' : '?') + 'workspace_id=' + cfg.workspace_id, { method: method || (body ? 'POST' : 'GET'), data: body }); return { status: response.status(), body: response.status() === 204 ? null : await response.json() }; }
+const newComposer = page => page.locator("#v5-new-chat-composer");
+const sendNew = page => page.locator('main[aria-labelledby=v5-new-chat-greeting]').getByRole('button', { name: 'Send', exact: true });
+const selectPerson = page => page.getByRole("combobox", { name: "Person", exact: true }).click();
+const colleague = (page, email) => page.getByRole("option").filter({hasText: email});
+const namedAgent = page => page.getByTestId("v5-composer").getByRole("textbox", { name: "Reply to Ava" });
+const openAva = page => page.getByRole('button', { name: /^Ava(?:,|$)/ }).click();
 async function newChat(page, kind) {
-    await page.mouse.move(700, 400);
-    await page.getByRole('button', { name: 'New chat', exact: true }).and(page.locator('[aria-haspopup="menu"]')).click();
-    await page.getByRole('menuitem', { name: kind, exact: true }).click();
+    await page.getByTestId("v5-new-chat").click();
+    await page.getByRole("radio", { name: kind, exact: true }).click();
 }
 
 async function sidebarSection(page, name) {
-    const region = page.getByRole('region', { name, exact: true });
-    await region.waitFor();
-    const toggle = region.locator(':scope > button');
-    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    if (name === 'Agents') {
-        const expand = page.getByRole('button', { name: 'Show Ava sessions', exact: true });
-        if (await expand.count()) await expand.click();
-    }
+    await page.getByRole("tab", { name: new RegExp(`^${name}`) }).click();
+    if (name === "Agents" && !(await page.getByRole("button", { name: "All agents", exact: true }).isVisible())) await openAva(page);
 }
 try {
     await owner.p.goto(cfg.url + '/chat', { waitUntil: 'networkidle' });
     await newChat(owner.p, 'Group');
-    await owner.p.getByRole('textbox', { name: 'Name', exact: true }).fill('Private planning');
-    await owner.p.getByRole('checkbox', { name: 'alice', exact: true }).check();
-    await owner.p.getByRole('button', { name: 'Create conversation', exact: true }).click();
+    await owner.p.getByRole("combobox", { name: "Add a member" }).click();
+    await colleague(owner.p, "alice@example.test").click();
+    await newComposer(owner.p).fill("Private planning");
+    await sendNew(owner.p).click();
     await owner.p.getByRole('textbox', { name: /^Message / }).waitFor();
     const groupID = new URL(owner.p.url()).searchParams.get('conversation');
     assert.ok(groupID);
@@ -87,10 +87,10 @@ try {
     await alice.p.getByText('This conversation is unavailable or you no longer have access.', { exact: true }).first().waitFor({ timeout: 10000 });
     assert.equal(await alice.p.getByText('Hello Alice, this is private.', { exact: true }).count(), 0);
     check('Revoked participant UI hides cached transcript on invalidation');
-    await newChat(owner.p, 'Workspace channel');
+    await newChat(owner.p, "Channel");
     await owner.p.getByRole('textbox', { name: 'Name', exact: true }).fill('Workspace lounge');
-    await owner.p.getByLabel('Who can access this conversation?').selectOption('channel');
-    await owner.p.getByRole('button', { name: 'Create conversation', exact: true }).click();
+    await expect(owner.p.getByRole("radio", { name: "Public" })).toBeChecked();
+    await owner.p.getByRole("button", { name: "Create channel", exact: true }).click();
     await owner.p.waitForURL(url => url.searchParams.get('conversation') !== groupID);
     await owner.p.getByRole('textbox', { name: /^Message / }).waitFor();
     const channelID = new URL(owner.p.url()).searchParams.get('conversation');
@@ -177,8 +177,9 @@ try {
     assert.ok(Object.values(byMessage).some(pair => pair.length === 2 && pair.map(job => job.agent_id).sort().join(',') === 'browser-agent,browser-agent-theo'));
     check('Mixed channel with two humans and two agents queues one job per mentioned agent');
     assert.equal(await owner.p.getByLabel('Conversation types').count(), 0);
-    for (const name of ['People', 'Agents', 'Team spaces']) await expect(owner.p.getByRole('region', { name, exact: true })).toBeVisible();
-    assert.equal(await owner.p.getByRole('button', { name: 'Open Ava chat', exact: true }).count(), 1);
+    for (const name of ["People", "Agents", "Channels"]) await expect(owner.p.getByRole("tab", { name: new RegExp(`^${name}`) })).toBeVisible();
+    await owner.p.getByRole("tab", { name: /^Agents/ }).click();
+    assert.equal(await owner.p.getByRole("button", { name: /^Ava(?:,|$)/ }).count(), 1);
     const overflowingTranscript = await owner.p.getByRole('article').evaluateAll(articles => articles.some(article => {
         const box = article.getBoundingClientRect();
         return Array.from(article.querySelectorAll('p,time')).some(child => child.getBoundingClientRect().bottom > box.bottom + 1);
@@ -198,30 +199,30 @@ try {
     const members = await api(owner, `workspaces/${cfg.workspace_id}/members`);
     assert.equal(members.status, 200);
     const self = members.body.find(({ user }) => user.id === 'test-user-id').user;
-    const colleagueButton = (page, email) => page.getByRole('dialog').getByRole('button').filter({ hasText: email });
     await newChat(owner.p, 'Person');
-    await owner.p.getByRole('textbox', { name: 'Find a colleague' }).waitFor();
-    await colleagueButton(owner.p, 'alice@example.test').waitFor();
-    assert.equal(await colleagueButton(owner.p, self.email).count(), 0);
+    await selectPerson(owner.p);
+    await colleague(owner.p, "alice@example.test").waitFor();
+    assert.equal(await colleague(owner.p, self.email).count(), 0);
     check('Direct colleague picker omits current user');
-    await owner.p.getByRole('textbox', { name: 'Find a colleague' }).fill('alice@example.test');
-    assert.equal(await colleagueButton(owner.p, 'bob@example.test').count(), 0);
-    await colleagueButton(owner.p, 'alice@example.test').click();
+    await owner.p.getByRole("combobox", { name: "Search Person" }).fill('alice@example.test');
+    assert.equal(await colleague(owner.p, 'bob@example.test').count(), 0);
+    await colleague(owner.p, 'alice@example.test').click();
+    await newComposer(owner.p).fill("Private direct history for Alice");
+    await sendNew(owner.p).click();
     await owner.p.waitForURL(url => url.searchParams.get('conversation') !== channelID);
     await owner.p.getByText('Direct message · Only the two participants have access', { exact: true }).waitFor();
     const directID = new URL(owner.p.url()).searchParams.get('conversation');
     assert.ok(directID);
-    await owner.p.getByRole('textbox', { name: /^Message / }).fill('Private direct history for Alice');
-    await owner.p.getByRole('button', { name: 'Send', exact: true }).click();
     await owner.p.getByText('Private direct history for Alice', { exact: true }).waitFor();
     check('Search colleague and create a human direct message through UI');
     await alice.p.goto(cfg.url + '/chat', { waitUntil: 'networkidle' });
     await newChat(alice.p, 'Person');
-    await colleagueButton(alice.p, self.email).click();
+    await selectPerson(alice.p);
+    await colleague(alice.p, self.email).click();
+    await newComposer(alice.p).fill("Direct reply from Alice");
+    await sendNew(alice.p).click();
     await alice.p.waitForURL(url => url.searchParams.get('conversation') === directID);
     await alice.p.getByText('Private direct history for Alice', { exact: true }).waitFor();
-    await alice.p.getByRole('textbox', { name: /^Message / }).fill('Direct reply from Alice');
-    await alice.p.getByRole('button', { name: 'Send', exact: true }).click();
     await owner.p.getByText('Direct reply from Alice', { exact: true }).waitFor({ timeout: 10000 });
     check('Reverse participant opens same direct ID and history with live reply');
     for (const suffix of ['', '/messages', '/participants', '/agents', '/agent-jobs']) {
@@ -333,10 +334,13 @@ try {
     await alice.p.setViewportSize({ width: 390, height: 844 });
     await alice.p.getByRole('button', { name: 'Back to conversations', exact: true }).click();
     await newChat(alice.p, 'Person');
-    await colleagueButton(alice.p, self.email).click();
+    await selectPerson(alice.p);
+    await colleague(alice.p, self.email).click();
+    await newComposer(alice.p).fill("Reopen from a phone");
+    await sendNew(alice.p).click();
     await alice.p.getByText('Private direct history for Alice', { exact: true }).waitFor();
     assert.equal(new URL(alice.p.url()).searchParams.get('conversation'), directID);
-    await alice.p.getByRole('dialog', { name: 'New direct message', exact: true }).waitFor({ state: 'hidden' });
+    await newComposer(alice.p).waitFor({ state: "hidden" });
     await alice.p.screenshot({ path: path.join(artifacts, 'mobile-direct.png'), fullPage: true });
     check('Mobile colleague picker reopens existing direct history');
     await owner.p.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -379,7 +383,7 @@ try {
     await owner.p.goto(cfg.url + '/chat/' + cfg.agent_slug + '?session=' + cfg.agent_session_id, { waitUntil: 'networkidle' });
     await owner.p.getByText('Existing Ava session history', { exact: true }).first().waitFor();
     await owner.p.screenshot({ path: path.join(artifacts, 'desktop-legacy-agent.png'), fullPage: true });
-    const agentInput = owner.p.getByPlaceholder('Message Ava...');
+    const agentInput = namedAgent(owner.p);
     await agentInput.waitFor();
     assert.equal(new URL(owner.p.url()).searchParams.get('session'), cfg.agent_session_id);
     assert.equal(await agentInput.inputValue(), '');
@@ -407,29 +411,31 @@ try {
     await owner.p.getByRole('button').filter({ hasText: 'Ava browser history' }).click();
     await owner.p.getByText('Existing Ava session history', { exact: true }).first().waitFor();
     check('One Chat sidebar switches human and agent history with working Back and Forward');
-    await owner.p.getByRole('button', { name: 'Hide Ava sessions', exact: true }).click();
-    assert.equal(await owner.p.getByRole('button').filter({ hasText: 'Ava browser history' }).count(), 0);
-    await owner.p.getByRole('button', { name: 'Open Ava chat', exact: true }).click();
-    await owner.p.getByText('Existing Ava session history', { exact: true }).first().waitFor();
-    assert.equal(new URL(owner.p.url()).searchParams.get('session'), cfg.agent_session_id);
-    await owner.p.getByRole('button', { name: 'New session with Ava', exact: true }).click();
-    await owner.p.getByText('Ava · Draft', { exact: true }).waitFor();
+    await owner.p.getByRole("button", { name: "All agents", exact: true }).click();
+    assert.equal(await owner.p.getByRole("button").filter({ hasText: "Ava browser history" }).count(), 0);
+    await openAva(owner.p);
+    await owner.p.getByRole("button").filter({ hasText: "Ava browser history" }).click();
+    await owner.p.getByText("Existing Ava session history", { exact: true }).first().waitFor();
+    assert.equal(new URL(owner.p.url()).searchParams.get("session"), cfg.agent_session_id);
+    await owner.p.getByRole("button", { name: "New session with Ava", exact: true }).click();
+    await expect(newComposer(owner.p)).toBeEditable();
     assert.deepEqual(writesOnArrival, []);
-    check('Agent hierarchy collapses history, opens existing chat and starts a local session via plus');
-    await newChat(owner.p, 'Agent');
-    await owner.p.getByRole('button', { name: 'Ava', exact: true }).click();
-    await owner.p.getByText('Ava · Draft', { exact: true }).waitFor();
-    assert.equal(await agentInput.inputValue(), '');
-    assert.notEqual(new URL(owner.p.url()).searchParams.get('session'), cfg.agent_session_id);
-    assert.equal(await owner.p.getByText('Existing Ava session history', { exact: true }).count(), 0);
+    check("Agent space hides other history, opens the existing chat and opens a fresh composer");
+    await newChat(owner.p, "Agent");
+    await owner.p.getByTestId("agent-chip").click();
+    await owner.p.getByRole("option", { name: /Ava/ }).click();
+    await expect(newComposer(owner.p)).toHaveValue("");
+    assert.equal(new URL(owner.p.url()).searchParams.has("session"), false);
+    assert.equal(await owner.p.getByText("Existing Ava session history", { exact: true }).count(), 0);
     const chatsAfter = await api(owner, 'agents/browser-agent/chats');
     assert.deepEqual(chatsAfter.body.map(chat => chat.id).sort(), chatsBefore.body.map(chat => chat.id).sort());
     assert.deepEqual(writesOnArrival, []);
     owner.p.off('request', recordAgentWrites);
     check('Agent and human drafts stay isolated; new agent session is visible and remains local until send');
     await owner.p.setViewportSize({ width: 390, height: 844 });
-    await owner.p.getByRole('button', { name: 'Show conversations', exact: true }).click();
-    await sidebarSection(owner.p, 'People');
+    const back = owner.p.getByRole("button", { name: "Back to conversations", exact: true });
+    if (await back.isVisible()) await back.click();
+    await sidebarSection(owner.p, "People");
     await owner.p.getByRole('button').filter({ hasText: directDetail.body.direct_user_name || directDetail.body.title }).filter({ hasText: 'Direct message' }).click();
     await owner.p.getByRole('textbox', { name: /^Message / }).waitFor();
     assert.equal(await owner.p.getByRole('textbox', { name: /^Message / }).inputValue(), 'Unsent private direct draft');
@@ -441,14 +447,14 @@ try {
     await owner.p.screenshot({ path: path.join(artifacts, 'mobile-unified-agent.png'), fullPage: true });
     check('Mobile shared drawer switches agent and human threads while preserving scoped drafts');
     await owner.p.setViewportSize({ width: 850, height: 1000 });
-    await owner.p.getByRole('button', { name: 'Show conversations', exact: true }).click();
+    await owner.p.getByRole("button", { name: "Back to conversations", exact: true }).click();
     await sidebarSection(owner.p, 'People');
     await owner.p.getByRole('button').filter({ hasText: directDetail.body.direct_user_name || directDetail.body.title }).filter({ hasText: 'Direct message' }).click();
     await owner.p.getByRole('textbox', { name: /^Message / }).waitFor();
     assert.equal(await owner.p.getByRole('tab', { name: /Files|Team/ }).count(), 0);
     assert.ok(await owner.p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-    await owner.p.getByRole('button', { name: 'Show conversations', exact: true }).click();
-    await owner.p.getByRole('region', { name: 'People', exact: true }).waitFor();
+    await owner.p.getByRole("button", { name: "Back to conversations", exact: true }).click();
+    await expect(owner.p.getByRole("tab", { name: /^People/ })).toHaveAttribute("aria-selected", "true");
     await owner.p.getByRole('button').filter({ hasText: directDetail.body.direct_user_name || directDetail.body.title }).filter({ hasText: 'Direct message' }).click();
     await owner.p.getByRole('textbox', { name: /^Message / }).waitFor();
     await owner.p.screenshot({ path: path.join(artifacts, 'tablet-unified-human.png'), fullPage: true });

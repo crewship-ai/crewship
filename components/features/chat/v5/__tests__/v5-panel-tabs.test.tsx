@@ -13,6 +13,7 @@ vi.mock("../../artifact-context/sheet/conversation-sheets", () => ({ conversatio
 vi.mock("../../right-panel-tabs/chat-document-access", () => ({ ChatDocumentAccess: () => null }))
 vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ id: "a1", name: "Scout", crewId: "c1", slug: "scout" }) }))
 
+import { useArtifactStore } from "@/stores/artifact-store"
 import { V5ArtifactsTab, ARTIFACTS_EMPTY_MADE, ARTIFACTS_NEUTRAL_FOOTER, artifactsEmptyShared } from "../panel/tabs/artifacts-tab"
 import { V5FilesTab, dropStatus, fileKindIcon } from "../panel/tabs/files-tab"
 import { formatFileSize } from "../panel/tabs/format"
@@ -62,6 +63,26 @@ describe("Artifacts (P6)", () => {
     expect(await screen.findByText("report.pdf")).toBeTruthy()
     expect(screen.getByText("PDF · 212 KB")).toBeTruthy()
     expect(screen.getByTestId("v5-artifacts-footer").textContent).toBe(ARTIFACTS_NEUTRAL_FOOTER)
+  })
+
+  it("opens the first selected file under the current viewer and discards an earlier viewer's tabs", async () => {
+    const store = useArtifactStore.getState()
+    const previous = { id: "previous", agentId: "a1", path: "c1/scout/outputs/previous.csv", title: "Previous file" }
+    store.setOwnerScope(JSON.stringify(["previous-viewer", "ws"]))
+    store.openFile(previous)
+    api.fetch.mockImplementation(() => json([{ path: "c1/scout/outputs/report.pdf", name: "report.pdf", size: 12, is_dir: false, mod_time: "" }]))
+    try {
+      render(tab())
+      fireEvent.click(await screen.findByRole("button", { name: /report.pdf/ }))
+      expect(useArtifactStore.getState()).toMatchObject({
+        ownerScope: JSON.stringify(["u", "ws"]),
+        open: true,
+        activeId: "a1:c1/scout/outputs/report.pdf",
+        tabs: [{ path: "c1/scout/outputs/report.pdf" }],
+      })
+    } finally {
+      store.closeAll()
+    }
   })
 
   it("says who can open these only when the server confirmed the audience", async () => {
@@ -134,14 +155,20 @@ describe("Files (P9)", () => {
   it("shows the crew folder as a tree with sizes, folders open and close, and + adds the file to the message", async () => {
     crew()
     const add = vi.fn()
-    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={add} />)
+    const preview = vi.fn()
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={add} onPreviewFile={preview} />)
     expect(await screen.findByText("notes.md")).toBeTruthy()
     expect(screen.getByText("6 KB")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /inputs/ }))
     expect(await screen.findByText("Loan book.xlsx")).toBeTruthy()
     expect(screen.getByText("2.4 MB")).toBeTruthy()
+    const previewButton = screen.getByRole("button", { name: "Preview Loan book.xlsx" })
+    fireEvent.click(previewButton)
+    expect(preview).toHaveBeenCalledWith({ path: "c1/inputs/Loan book.xlsx", name: "Loan book.xlsx", size: 2516582, crewId: "c1" }, previewButton)
+    expect(add).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Add Loan book.xlsx to your message" }))
     expect(add).toHaveBeenCalledWith({ path: "c1/inputs/Loan book.xlsx", name: "Loan book.xlsx", size: 2516582, crewId: "c1" })
+    expect(preview).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole("button", { name: /inputs/ }))
     expect(screen.queryByText("Loan book.xlsx")).toBeNull()
   })

@@ -5,7 +5,6 @@
  * additions inside your own section so merges stay mechanical.
  */
 
-import { chatV5 } from "@/lib/feature-flags"
 import { apiFetch } from "@/lib/api-fetch"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
@@ -393,11 +392,6 @@ export const CHAT_V5_SEND_OPT_INS = {
   stream_reasoning: true,
 } as const
 
-/** The opt-ins when Chat v5 is on in this browser, else nothing. */
-export function chatV5SendOptIns(): Partial<typeof CHAT_V5_SEND_OPT_INS> {
-  return chatV5() ? CHAT_V5_SEND_OPT_INS : {}
-}
-
 /** send_message that is queued instead of refused when the chat has a live run. */
 export function queuedSendFrame(sessionId: string, content: string, receiptId?: string): ChatV5Frame {
   return {
@@ -652,6 +646,7 @@ export interface ChatTarget {
 }
 
 export interface RerunOptions {
+  sendOptIns?: typeof CHAT_V5_SEND_OPT_INS
   /** Reuse one key for every retry of the same action. Generated when absent. */
   idempotencyKey?: string
   /** Retries after a network failure or a 503 "still starting"; default 2. */
@@ -693,8 +688,8 @@ function chatBase(target: ChatTarget, route: ChatRoute): string {
 }
 
 /** The v5 send opt-ins a rerun honours (a rerun is never kept waiting). */
-function rerunOptIns(): { native_attachments?: true; stream_reasoning?: true } {
-  const { native_attachments, stream_reasoning } = chatV5SendOptIns()
+function rerunOptIns(sendOptIns?: typeof CHAT_V5_SEND_OPT_INS): { native_attachments?: true; stream_reasoning?: true } {
+  const { native_attachments, stream_reasoning } = sendOptIns ?? {}
   return { ...(native_attachments ? { native_attachments } : {}), ...(stream_reasoning ? { stream_reasoning } : {}) }
 }
 
@@ -743,12 +738,12 @@ async function postRerun(target: ChatTarget, route: "answer-again" | "edit-last"
 /** Answer the last finished turn again. turnId: the answer's message or run
  *  id, or the person's last message id when it has no answer. */
 export function answerAgain(target: ChatTarget, turnId: string, expectedRevision?: number, options?: RerunOptions): Promise<RerunResult> {
-  return postRerun(target, "answer-again", { turn_id: turnId, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns() }, options)
+  return postRerun(target, "answer-again", { turn_id: turnId, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns(options?.sendOptIns) }, options)
 }
 
 /** Replace the person's last message (and its answer) and run the edit. */
 export function editLastMessage(target: ChatTarget, messageId: string, content: string, expectedRevision?: number, options?: RerunOptions): Promise<RerunResult> {
-  return postRerun(target, "edit-last", { message_id: messageId, content, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns() }, options)
+  return postRerun(target, "edit-last", { message_id: messageId, content, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns(options?.sendOptIns) }, options)
 }
 
 export interface ContextSummary {

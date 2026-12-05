@@ -1,9 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
-import { EditorState } from "@codemirror/state"
-import { EditorView } from "@codemirror/view"
 import { ArrowLeft, Download, Pencil, Save, X } from "lucide-react"
 import { AuthenticatedDownload } from "./authenticated-download"
 import { apiFetch } from "@/lib/api-fetch"
@@ -35,6 +33,7 @@ export interface FileWorkspaceProps {
   workspaceId: string
   /** Parent checks unsaved edits before changing selection or closing. */
   onDirtyChange?: (dirty: boolean) => void
+  readOnly?: boolean
   onClose: () => void
 }
 
@@ -49,7 +48,7 @@ export function FileWorkspace(props: FileWorkspaceProps) {
 function FileWorkspaceContent(props: FileWorkspaceProps) {
   const { file, agentId, workspaceId, onDirtyChange, onClose } = props
   const { role } = useWorkspace()
-  const canEdit = isManagerTier(role) && isPreviewable(file.name)
+  const canEdit = !props.readOnly && isManagerTier(role) && isPreviewable(file.name)
   const textFile = isPreviewable(file.name)
   const route = fileRoute(file.scope, agentId, "download", workspaceId, file.path)
   const [content, setContent] = useState<string | null>(null)
@@ -87,11 +86,6 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
     // The selected file identity and retry attempt are the only read dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, textFile, attempt])
-
-  const editorExtensions = useMemo(() => [], [])
-  // CodeMirror renders the same syntax-highlighted document in both states.
-  // Read-only is the default; the user explicitly enters edit mode.
-  const readOnlyExtensions = useMemo(() => [EditorState.readOnly.of(true), EditorView.editable.of(false)], [])
 
   const onEditorDirty = useCallback((value: boolean) => {
     setDirty(value)
@@ -159,8 +153,8 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
           onSave={(next) => { if (editing) void save(next) }}
           onDirtyChange={onEditorDirty}
           saveRef={saveRef}
-          readOnly={saving}
-          extraExtensions={editing ? editorExtensions : readOnlyExtensions}
+          readOnly={saving || !editing}
+          autoFocus={!props.readOnly}
         />}
       </> : <FilePreview url={route} name={file.name} onClose={onClose} showHeader={false} />}
     </div>

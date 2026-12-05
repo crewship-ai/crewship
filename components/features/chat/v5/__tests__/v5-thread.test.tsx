@@ -372,7 +372,7 @@ describe("V2 header and V3 agent card", () => {
 describe("M2 Copy link", () => {
   it("keeps the session, workspace and preview opt-in, and drops what only this tab needs", () => {
     expect(sessionLink("https://crew.example/chat/sam?session=c1&prompt=Send%20this&new=1&chat_v5=1&workspace_id=w1&draft=1"))
-      .toBe("https://crew.example/chat/sam?session=c1&workspace_id=w1&chat_v5=1")
+      .toBe("https://crew.example/chat/sam?session=c1&workspace_id=w1")
     expect(sessionLink("https://crew.example/chat/sam?session=c1")).toBe("https://crew.example/chat/sam?session=c1")
   })
 })

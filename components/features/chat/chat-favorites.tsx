@@ -5,15 +5,19 @@ import { Star } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 /** Browser preference only; IDs never grant access or cache conversation content. */
-export function useChatFavorites(scope: string) {
+export function useChatFavorites(scope: string, previousScope?: string) {
   const key = `${scope}:favorites:v1`
   const [favorites, setFavorites] = useState<string[]>([])
   useEffect(() => {
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem(key) || "[]")
+      const current = localStorage.getItem(key)
+      // Use classic favorites on the first V5 visit. An explicit V5 choice,
+      // including an empty list, always wins on subsequent visits.
+      const prior = current === null && previousScope ? localStorage.getItem(`${previousScope}:favorites:v1`) : null
+      const saved: unknown = JSON.parse(current ?? prior ?? "[]")
       setFavorites(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [])
     } catch { setFavorites([]) }
-  }, [key])
+  }, [key, previousScope])
   function toggle(id: string) {
     setFavorites((old) => {
       const next = old.includes(id) ? old.filter((value) => value !== id) : [...old, id]

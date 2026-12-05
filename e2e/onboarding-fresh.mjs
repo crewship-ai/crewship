@@ -432,6 +432,8 @@ try {
   // Chat is /chat/<slug> now; handleLaunch resolves the slug with one
   // GET /agents/<id> and falls back to the dashboard when it can't, so
   // wait for either and report which one we got.
+  await page.getByRole("heading", { name: /your crew is ready|your \d+ crews are ready/i }).waitFor({ timeout: 15000 })
+  await page.getByRole("button", { name: "Start chatting", exact: true }).click()
   await page
     .waitForURL((url) => /^\/chat\/[^/]+$/.test(url.pathname) || url.pathname === "/", { timeout: 10000 })
     .catch(() => {})
@@ -445,14 +447,12 @@ try {
     `landed on ${page.url()} ("/" would mean the agent-slug lookup came back empty)`,
   )
 
-  // T25b — the chat that loaded is usable, not an empty shell. Placeholder
-  // is `Message <agent>...` (chat-composer.tsx), or the nameless variant
-  // while the agent is still resolving.
-  const composer = page.locator('textarea[placeholder^="Message "], textarea[placeholder="Send a message..."]')
-  await composer.first().waitFor({ state: "visible", timeout: 15000 }).catch(() => {})
+  // T25b — the setup receipt opens an editable draft for the new Tech Lead.
+  const composer = page.getByTestId("chat-v5-layout").getByRole("textbox", { name: "Reply to Tech Lead" })
+  await composer.waitFor({ state: "visible", timeout: 15000 }).catch(() => {})
   await expect(
-    "T25b composer is on screen in the new agent's chat",
-    await composer.first().isVisible().catch(() => false),
+    "T25b composer is visible and editable in the new agent's chat",
+    await composer.isVisible() && await composer.isEditable().catch(() => false),
     `at ${page.url()}`,
   )
 

@@ -13,10 +13,10 @@ vi.mock("./file-preview-data", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }))
 vi.mock("@/components/features/files/file-editor", () => ({
-  FileEditor: ({ code, onDirtyChange, onSave, extraExtensions, readOnly }: {
-    code: string; onDirtyChange: (dirty: boolean) => void; onSave: (text: string) => void; extraExtensions: unknown[]; readOnly?: boolean
+  FileEditor: ({ code, onDirtyChange, onSave, readOnly }: {
+    code: string; onDirtyChange: (dirty: boolean) => void; onSave: (text: string) => void; readOnly?: boolean
   }) => <div>
-    <span data-testid="editor-mode">{extraExtensions.length ? "read only" : "editable"}</span>
+    <span data-testid="editor-mode">{readOnly ? "read only" : "editable"}</span>
     <textarea readOnly={readOnly} aria-label="File content" defaultValue={code} onChange={() => onDirtyChange(true)} />
     <button onClick={() => onSave("updated content")}>Editor save</button>
   </div>,
@@ -55,6 +55,15 @@ describe("FileWorkspace", () => {
       expect.objectContaining({ method: "PUT", body: "updated content" }),
     ))
     await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false))
+  })
+
+  it("does not grant editing or write requests to a manager opening a preview-only FileWorkspace", async () => {
+    render(<FileWorkspace {...base} file={file} readOnly />)
+    const editor = await screen.findByRole("textbox", { name: "File content" })
+    expect(editor).toHaveAttribute("readonly")
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Editor save" }))
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it("asks in the page before cancelling unsaved edits and keeps them on refusal", async () => {

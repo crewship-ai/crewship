@@ -33,7 +33,7 @@ test.describe("Chat v5 browser contract · states and cards", () => {
   test("a session that does not exist says it isn't available, names nobody, and Back to chats leaves it", async ({ page }) => {
     const missing = `e2e-missing-${randomUUID()}`
     const read = page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/chats/${missing}/messages`)
-    await page.goto(`/chat/${encodeURIComponent(scope.agent.slug)}?session=${encodeURIComponent(missing)}&chat_v5=1`)
+    await page.goto(`/chat/${encodeURIComponent(scope.agent.slug)}?session=${encodeURIComponent(missing)}`)
     expect((await read).status()).toBe(404)
     const notice = page.locator("[data-slot=conversation-unavailable]")
     await expect(notice).toBeVisible({ timeout: 20_000 })
@@ -138,7 +138,7 @@ test.describe("Chat v5 browser contract · states and cards", () => {
 
   test("private channel (N4): agents can't be added and the reason is next to the picker; a public channel takes agents", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto("/chat?new=1&chat_v5=1")
+    await page.goto("/chat?new=1")
     const form = page.locator("main[aria-labelledby=v5-new-chat-greeting]")
     await expect(form).toBeVisible({ timeout: 20_000 })
     await form.getByRole("radio", { name: "Channel" }).click()

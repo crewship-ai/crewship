@@ -1,6 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render as testingRender, screen, waitFor, within } from "@testing-library/react"
+import { VirtuosoMockContext } from "react-virtuoso"
+import type { ReactElement } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const render = (ui: ReactElement) => testingRender(ui, {
+  wrapper: ({ children }) => (
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
+      {children}
+    </VirtuosoMockContext.Provider>
+  ),
+})
 
 const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER", decisions: [] as unknown[] }))
 const chat = vi.hoisted(() => ({
@@ -159,8 +169,10 @@ describe("ChatPanel design", () => {
     chat.turns = [{ id: "u1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
     chat.runState = { status: "interrupted", partialSaved: true }
     setup("v5")
-    expect(await screen.findByText("This reply was interrupted before Native finished.")).toBeInTheDocument()
-    expect(screen.getByText("Everything above is saved.")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByText("This reply was interrupted before Native finished.")).toBeVisible()
+      expect(screen.getByText("Everything above is saved.")).toBeVisible()
+    })
   })
 
   it("design=v5 says a stopped run once, on its turn: no 'incomplete record' line for the chat (PRD kap. 7)", async () => {
@@ -341,7 +353,7 @@ describe("ChatPanel design", () => {
     chat.turns = [{ id: "u1", originalMessageId: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Go", timestamp: new Date() }], isStreaming: false, timestamp: new Date() }]
     chat.runState = { status: "running" }
     const view = setup("v5")
-    expect(await screen.findByText("Working on it…")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId("v5-working")).toBeVisible())
     expect(screen.getByTestId("composer-streaming")).toHaveTextContent("true")
     // The working row counts from the person's message, and the header says Working.
     expect(screen.getByTestId("v5-working")).toHaveTextContent(/Working on it….*\d/)

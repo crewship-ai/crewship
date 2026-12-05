@@ -74,7 +74,12 @@ export function hiddenFileName(name: string): boolean {
 }
 
 /** P9: the crew folder as a tree with collapse and sizes; "+" adds a file to the message; a drop uploads into the folder. */
-export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agentId: string; workspaceId: string | null; onAddFileToMessage: (file: V5PanelFile) => void }) {
+export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreviewFile }: {
+  agentId: string
+  workspaceId: string | null
+  onAddFileToMessage: (file: V5PanelFile) => void
+  onPreviewFile?: (file: V5PanelFile, opener: HTMLButtonElement) => void
+}) {
   const { nonce, retry } = useRetry()
   const [listing, setListing] = useState<Listing>({ status: "loading" })
   const [open, setOpen] = useState<Set<string>>(new Set())
@@ -190,13 +195,20 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage }: { agent
         {expanded && node.children.length > 0 && <ul role="group">{rows(node.children, depth + 1)}</ul>}
       </li>
     }
+    const file = { path: node.path, name: node.name, size: node.size, crewId }
+    const label = <>
+      <FileIcon name={file.name} />
+      <span className="min-w-0 flex-1 truncate">{file.name}</span>
+      <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(file.size)}</small>
+    </>
     return <li key={node.path} role="treeitem" aria-selected={false} className="group/file flex items-center gap-1 rounded-md hover:bg-accent">
-      <span style={{ paddingLeft: 26 + depth * 14 }} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-body">
-        <FileIcon name={node.name} /><span className="min-w-0 flex-1 truncate">{node.name}</span>
-        <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(node.size)}</small>
-      </span>
-      <button type="button" aria-label={`Add ${node.name} to your message`} title="Add to chat" data-testid="v5-file-add"
-        onClick={() => onAddFileToMessage({ path: node.path, name: node.name, size: node.size, crewId })}
+      {onPreviewFile
+        ? <button type="button" aria-label={`Preview ${file.name}`} onClick={event => onPreviewFile(file, event.currentTarget)}
+          style={{ paddingLeft: 26 + depth * 14 }}
+          className="kit-tap flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">{label}</button>
+        : <span style={{ paddingLeft: 26 + depth * 14 }} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-body">{label}</span>}
+      <button type="button" aria-label={`Add ${file.name} to your message`} title="Add to chat" data-testid="v5-file-add"
+        onClick={() => onAddFileToMessage(file)}
         className="mr-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
         <Plus className="size-3.5" aria-hidden />
       </button>
