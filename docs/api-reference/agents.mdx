@@ -2140,8 +2140,8 @@ MCP server, and where it would go:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `credential_approval` | string | `none` (no credential), `approved` (an OWNER or ADMIN set it), `legacy` (made before approvals were recorded; an ordinary credential keeps working), `granted` (no approval; served while the credential is granted to the agent or its crew), `needs_admin_approval` (a SEALED credential or provider login without an OWNER/ADMIN approval: not served), `not_granted` (no approval and no grant: not served) |
-| `credential_approved_by` | string \| null | The approving user's id, `legacy`, or `null` |
+| `credential_approval` | string | `none` (no credential), `approved` (an OWNER or ADMIN set it, or the pre-upgrade Composio pair), `legacy` (a workspace-server binding made before approvals were recorded; served while the credential is granted to the agent or its crew), `granted` (no approval of its own; served while the credential is granted and an OWNER or ADMIN approved this host for it), `needs_admin_approval` (a SEALED credential or provider login without an OWNER/ADMIN approval: not served), `origin_not_approved` (granted, but no OWNER or ADMIN approved this host for the credential: not served), `not_granted` (no approval and no grant: not served) |
+| `credential_approved_by` | string \| null | The approving user's id, `legacy`, `legacy-composio`, or `null` |
 | `server_endpoint_origin` | string | `scheme://host[:port]` the credential is sent to; empty for a stdio server |
 
 An OWNER or ADMIN approves a binding by sending its credential again:

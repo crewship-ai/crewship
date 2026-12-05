@@ -260,6 +260,7 @@ function ConnectPanel({ workspaceId, tool, onDone }: { workspaceId: string; tool
         {oauthPossible ? (
           <OAuthAutoConnect
             serverName={tool.name}
+            serverId={tool.id}
             mcpURL={tool.endpoint ?? ""}
             workspaceId={workspaceId}
             authStatus={tool.auth_status as "connected" | "missing" | "expired" | "none"}

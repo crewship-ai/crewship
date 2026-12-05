@@ -3243,14 +3243,16 @@ func TestAgentBinding_CrewScopeAndCreds(t *testing.T) {
 	var server crewMCPServerResponse
 	json.NewDecoder(cRR.Body).Decode(&server)
 
-	// Create binding with crew scope + valid credential
+	// Create binding with crew scope + valid credential. A stdio server has
+	// no endpoint origin an admin could have approved, so only an
+	// OWNER/ADMIN may put a credential on it (mcp_binding_authz.go).
 	credID := "cred-cs"
 	bindReq := makeReq(t, "POST", "/api/v1/agents/agent-cs/integrations", map[string]interface{}{
 		"mcp_server_id":    server.ID,
 		"mcp_server_scope": "crew",
 		"credential_id":    credID,
 		"cred_type":        "api_key",
-	}, wsID, "MANAGER")
+	}, wsID, "ADMIN")
 	bindReq.SetPathValue("agentId", "agent-cs")
 	bRR := httptest.NewRecorder()
 	h.CreateAgentBinding(bRR, bindReq)
@@ -3321,10 +3323,11 @@ func TestListAgentBindings_Populated(t *testing.T) {
 	json.NewDecoder(cRR.Body).Decode(&ws)
 
 	credID := "cred-lab"
+	// Only an OWNER/ADMIN may put a credential on a stdio server.
 	bReq := makeReq(t, "POST", "/api/v1/agents/agent-lab/integrations", map[string]interface{}{
 		"mcp_server_id": ws.ID, "mcp_server_scope": "workspace",
 		"credential_id": credID,
-	}, wsID, "MANAGER")
+	}, wsID, "ADMIN")
 	bReq.SetPathValue("agentId", "agent-lab")
 	bRR := httptest.NewRecorder()
 	h.CreateAgentBinding(bRR, bReq)

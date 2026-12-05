@@ -455,6 +455,7 @@ export function ExpandedPanel({
       {canManage && ENDPOINT_TRANSPORTS.has(transport) && (url || server.endpoint) && (server.auth_status !== "none" || oauthDiscovered) && (
         <OAuthAutoConnect
           serverName={server.name}
+          serverId={server.id}
           mcpURL={url || server.endpoint || ""}
           workspaceId={workspaceId}
           authStatus={server.auth_status}

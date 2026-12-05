@@ -570,7 +570,7 @@ func TestOAuth_StoreAndLoadCredential(t *testing.T) {
 func TestOAuth_StoreStateWithPKCE_RoundTrip(t *testing.T) {
 	t.Parallel()
 	h, db := newOAuthHandler(t)
-	if err := h.storeStateWithPKCE(context.Background(), "st-1", "cr-1", "ws-1", "https://app/cb", "verifier-plain", ""); err != nil {
+	if err := h.storeStateWithPKCE(context.Background(), "st-1", "cr-1", "ws-1", "https://app/cb", "verifier-plain", oauthBindTarget{}); err != nil {
 		t.Fatalf("store: %v", err)
 	}
 	var encVer string
@@ -893,7 +893,7 @@ func TestAutoBindCredentialToMCPServers_NoOp(t *testing.T) {
 	h := NewOAuthHandler(db, logger)
 
 	// No matching servers — should silently succeed.
-	h.autoBindCredentialToMCPServers(context.Background(), "missing-cred", "ws-x", "https://mcp.linear.app")
+	h.autoBindCredentialToMCPServers(context.Background(), "missing-cred", "ws-x", oauthBindTarget{origin: "https://mcp.linear.app", serverID: "srv-x", scope: "crew"})
 }
 
 func TestAutoBindCredentialToMCPServers_CrewScoped(t *testing.T) {
@@ -925,7 +925,7 @@ func TestAutoBindCredentialToMCPServers_CrewScoped(t *testing.T) {
 		t.Fatalf("seed mcp server: %v", err)
 	}
 
-	h.autoBindCredentialToMCPServers(context.Background(), "cred-ab", wsID, "https://mcp.linear.app")
+	h.autoBindCredentialToMCPServers(context.Background(), "cred-ab", wsID, oauthBindTarget{origin: "https://mcp.linear.app", serverID: "srv-1", scope: "crew"})
 
 	// Verify a binding was created
 	var count int

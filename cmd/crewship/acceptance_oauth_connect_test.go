@@ -532,7 +532,7 @@ func TestAcceptance_OAuthAutoConnectReportsCredentialID(t *testing.T) {
 	cfg := oauthStubConfig(t, srv.URL)
 
 	out, err := runOAuthCLI(t, cfg, "oauth", "auto-connect", "https://mcp.example/sse",
-		"--name", "example-mcp")
+		"--name", "example-mcp", "--server", "srv-crew-1")
 	if err != nil {
 		t.Fatalf("auto-connect: %v\noutput: %s", err, out)
 	}
@@ -540,6 +540,10 @@ func TestAcceptance_OAuthAutoConnectReportsCredentialID(t *testing.T) {
 	body := stub.body(t, "/api/v1/oauth/auto-connect")
 	if body["mcp_url"] != "https://mcp.example/sse" {
 		t.Errorf("mcp_url = %v", body["mcp_url"])
+	}
+	// The server binds the new token only to the server the flow names.
+	if body["mcp_server_id"] != "srv-crew-1" {
+		t.Errorf("mcp_server_id = %v, want srv-crew-1", body["mcp_server_id"])
 	}
 	if body["server_name"] != "example-mcp" {
 		t.Errorf("server_name = %v, want example-mcp", body["server_name"])

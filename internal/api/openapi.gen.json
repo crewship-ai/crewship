@@ -1327,6 +1327,7 @@
               "legacy",
               "granted",
               "needs_admin_approval",
+              "origin_not_approved",
               "not_granted"
             ],
             "type": "string"
@@ -15190,6 +15191,9 @@
       },
       "IntegrationsAuthOAuthAutoConnectRequest": {
         "properties": {
+          "mcp_server_id": {
+            "type": "string"
+          },
           "mcp_url": {
             "type": "string"
           },

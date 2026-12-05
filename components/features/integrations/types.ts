@@ -56,6 +56,7 @@ export type CredentialApproval =
   | "legacy"
   | "granted"
   | "needs_admin_approval"
+  | "origin_not_approved"
   | "not_granted"
 
 export interface AgentBinding {

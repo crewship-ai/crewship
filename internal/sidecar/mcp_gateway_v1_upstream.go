@@ -218,6 +218,35 @@ func (p *mcpUpstreamPool) get(ctx context.Context, runID string, spec mcpV1Serve
 	return e.conn, e.err
 }
 
+// cachedTools returns the listing the run's open session for this server
+// revision already holds, without touching the upstream: ok is false when
+// there is no ready session or its listing has expired.
+func (p *mcpUpstreamPool) cachedTools(runID string, spec mcpV1ServerSpec) ([]*mcp.Tool, bool) {
+	p.mu.Lock()
+	e := p.entries[mcpUpstreamKey{run: runID, server: spec.ID, revision: spec.Revision}]
+	if e != nil {
+		e.lastUsed = time.Now()
+	}
+	p.mu.Unlock()
+	if e == nil {
+		return nil, false
+	}
+	select {
+	case <-e.ready:
+	default:
+		return nil, false // still connecting
+	}
+	if e.conn == nil {
+		return nil, false
+	}
+	e.conn.toolsMu.Lock()
+	defer e.conn.toolsMu.Unlock()
+	if e.conn.tools == nil || time.Since(e.conn.toolsAt) >= mcpToolCatalogTTL {
+		return nil, false
+	}
+	return e.conn.tools, true
+}
+
 func (p *mcpUpstreamPool) evictOldestLocked() *mcpUpstreamEntry {
 	var oldestKey mcpUpstreamKey
 	var oldest *mcpUpstreamEntry

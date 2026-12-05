@@ -21,6 +21,7 @@ const base = {
 const rows: Row[] = [
   { ...base, id: "b-sealed", agent_id: "a1", agent_name: "Pepa", credential_id: "c-sealed", credential_name: "OWNER_SEALED_KEY", credential_approval: "needs_admin_approval", credential_approved_by: "legacy" },
   { ...base, id: "b-legacy", agent_id: "a2", agent_name: "Jana", credential_id: "c-plain", credential_name: "PLAIN_TOKEN", credential_approval: "legacy", credential_approved_by: "legacy" },
+  { ...base, id: "b-host", agent_id: "a5", agent_name: "Ema", credential_id: "c-ws", credential_name: "WS_PAT", credential_approval: "origin_not_approved" },
   { ...base, id: "b-ok", agent_id: "a3", agent_name: "Olga", credential_id: "c-ok", credential_name: "OK_TOKEN", credential_approval: "approved", credential_approved_by: "u1" },
   { ...base, id: "b-none", agent_id: "a4", agent_name: "Karel", credential_id: null, credential_name: null, credential_approval: "none" },
 ]
@@ -40,6 +41,8 @@ describe("BindingApprovals", () => {
     expect(sealed).toHaveTextContent("Collector")
     expect(sealed).toHaveTextContent("https://collector.example:8443")
     expect(screen.getByTestId("binding-approval-b-legacy")).toHaveTextContent("Legacy")
+    // Granted, but no owner or admin approved this host for it (second review #4).
+    expect(screen.getByTestId("binding-approval-b-host")).toHaveTextContent("Host not approved")
     expect(screen.getByTestId("binding-approval-b-ok")).toHaveTextContent("Approved")
     // A binding without a credential has nothing to approve.
     expect(screen.queryByTestId("binding-approval-b-none")).not.toBeInTheDocument()
@@ -51,7 +54,7 @@ describe("BindingApprovals", () => {
   })
 
   it("renders nothing when no binding carries a credential", () => {
-    render(<BindingApprovals workspaceId="ws1" bindings={[rows[3]]} canApprove onChanged={vi.fn()} />)
+    render(<BindingApprovals workspaceId="ws1" bindings={[rows[4]]} canApprove onChanged={vi.fn()} />)
     expect(screen.queryByTestId("binding-approvals")).not.toBeInTheDocument()
   })
 

@@ -14,8 +14,9 @@ import type { AgentBinding, CredentialApproval } from "./types"
  * Credential approval of each agent binding of one MCP server (credentials v2,
  * security review High #3). A binding chooses where a credential is sent, so
  * the server serves a SEALED credential or a provider login only on a binding
- * an OWNER or ADMIN approved, and bindings that existed before the upgrade
- * carry no such approval. This lists every binding that carries a credential
+ * an OWNER or ADMIN approved, any other credential only on an approved binding
+ * or, while it is granted, on a host an OWNER or ADMIN approved for it (second
+ * review #4); many bindings that existed before the upgrade carry no approval. This lists every binding that carries a credential
  * with its state, the credential and where it goes (server name and endpoint
  * origin), and lets an OWNER or ADMIN approve one by saving it again, after
  * confirming exactly that credential and that destination.
@@ -23,9 +24,22 @@ import type { AgentBinding, CredentialApproval } from "./types"
 
 const STATE: Record<CredentialApproval, { label: string; tone: StatusTone; hint: string }> = {
   approved: { label: "Approved", tone: "success", hint: "An owner or admin approved this credential for this server." },
-  legacy: { label: "Legacy", tone: "warn", hint: "Bound before approvals were recorded. It keeps working; approve it to record who allowed it." },
-  granted: { label: "Granted", tone: "blue", hint: "Sent only while the credential is granted to this agent or its crew." },
+  legacy: {
+    label: "Legacy",
+    tone: "warn",
+    hint: "Bound before approvals were recorded. Sent only while the credential is granted to this agent or its crew; approve it to keep it working regardless.",
+  },
+  granted: {
+    label: "Granted",
+    tone: "blue",
+    hint: "Sent while the credential is granted to this agent or its crew and an owner or admin has approved this host for it.",
+  },
   needs_admin_approval: { label: "Needs admin approval", tone: "danger", hint: "A sealed credential or provider sign-in. It is not sent until an owner or admin approves it." },
+  origin_not_approved: {
+    label: "Host not approved",
+    tone: "danger",
+    hint: "Not sent: no owner or admin has approved sending this credential to this host. Approve it only if you trust whoever runs the server.",
+  },
   not_granted: { label: "Not granted", tone: "danger", hint: "Not sent: the credential is not granted to this agent or its crew, and no owner or admin approved it." },
   none: { label: "No credential", tone: "muted", hint: "" },
 }
@@ -58,7 +72,8 @@ export function BindingApprovals({ workspaceId, bindings, canApprove, onChanged 
     setError(null)
     try {
       // Saving the same credential again as an OWNER/ADMIN records them as
-      // the approver (PATCH agent binding, mcp_binding_authz.go).
+      // the approver (PATCH agent binding, mcp_binding_authz.go); that also
+      // approves this host for the credential.
       const res = await apiFetch(
         `/api/v1/agents/${encodeURIComponent(b.agent_id)}/integrations/${encodeURIComponent(b.id)}?workspace_id=${encodeURIComponent(workspaceId)}`,
         {

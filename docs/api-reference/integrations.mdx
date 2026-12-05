@@ -808,10 +808,12 @@ GET /api/v1/integrations/binding-approvals?workspace_id={workspaceId}
 
 Every agent MCP binding in the workspace that carries a credential, as in
 `GET /api/v1/agents/{agentId}/integrations` plus `agent_name`, with the ones
-that need an approval first (`needs_admin_approval`, then `not_granted`, then
-`legacy`). After the credentials v2 upgrade, a binding of a SEALED credential
-or a provider login is `needs_admin_approval` until an OWNER or ADMIN saves it
-again (`PATCH /api/v1/agents/{agentId}/integrations/{bindingId}` with the same
+that need an approval first (`needs_admin_approval` and `origin_not_approved`,
+then `not_granted`, then `legacy`). After the credentials v2 upgrade, a binding
+of a SEALED credential or a provider login is `needs_admin_approval`, and a
+granted credential on a host no OWNER or ADMIN approved for it (every
+crew-server binding the upgrade could not attribute) is `origin_not_approved`,
+until an OWNER or ADMIN saves it again (`PATCH /api/v1/agents/{agentId}/integrations/{bindingId}` with the same
 `credential_id`). See [Agent Integrations](/api-reference/agents#agent-integrations)
 for the fields.
 
@@ -1418,11 +1420,17 @@ Automatically creates an integration from an OAuth connection.
 **Request Body:**
 
 ```json
-{ "mcp_url": "https://mcp.example.com", "server_name": "linear", "provider_hint": "linear" }
+{ "mcp_url": "https://mcp.example.com", "mcp_server_id": "srv_123", "server_name": "linear", "provider_hint": "linear" }
 ```
 
 `mcp_url` is required; `server_name` defaults to `mcp-server` and
-`provider_hint` is optional. With dynamic client registration, the response is
+`provider_hint` is optional. `mcp_server_id` names the MCP server the account
+is connected for (`400` when it is not a live server of the workspace). When
+the OAuth callback completes, the token is bound to that server only, only
+while its endpoint is still on the origin of `mcp_url`, and only for the agents
+of its crew: their empty bindings are filled, or each gets a binding when none
+exists. A workspace-level server, or a flow without `mcp_server_id`, binds
+nothing; bind the agents explicitly. With dynamic client registration, the response is
 `{ "status": "authorize", "auth_url": "...", "credential_id": "..." }`.
 When client registration is unavailable it returns `200` with
 `status: "needs_client_id"`, `auth_url`, `token_url`, `scopes`, and a message

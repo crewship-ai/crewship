@@ -2,38 +2,91 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/url"
 	"strings"
 )
 
-// autoBindCredentialToMCPServers finds MCP servers matching the credential's
-// name prefix and binds the credential to their agent bindings.
-// E.g., credential "linear-oauth-abc12" matches server "linear".
+// oauthBindTarget is the MCP server an OAuth flow was started for, carried on
+// the OAuth state from POST /oauth/auto-connect to the callback. Origin is
+// the origin of the MCP URL the account was connected for.
+type oauthBindTarget struct {
+	origin   string
+	serverID string
+	scope    string // "crew" or "workspace"
+}
+
+// autoBindCredentialToMCPServers puts a freshly connected OAuth credential on
+// the bindings of the one MCP server the flow was started for.
 //
-// The name alone is not enough: a MANAGER may create a crew server called
-// "linear" on a host they control, and an OWNER connecting Linear would then
-// hand that server their token with their approval. So a server is bound only
-// when its endpoint has the same origin as mcpOrigin, the MCP URL the OAuth
-// flow was started for (POST /oauth/auto-connect, carried on the OAuth state).
-// A flow started without one (re-authorizing an existing credential through
-// /oauth/initiate or /oauth/loopback) binds nothing: its credential is already
-// on the bindings it was connected for. Every skipped server is logged and
-// audited.
-func (h *OAuthHandler) autoBindCredentialToMCPServers(ctx context.Context, credentialID, workspaceID, mcpOrigin string) {
-	// Get credential name to derive server name prefix
-	var credName string
-	if err := h.db.QueryRowContext(ctx,
-		"SELECT name FROM credentials WHERE id = ?", credentialID).Scan(&credName); err != nil {
+// Matching servers by name, or even by name and origin, made the OWNER's
+// connect a confused deputy: a MANAGER could create a crew server called
+// "linear" on Linear's real host (or an empty binding to the workspace
+// "linear" server) and every agent of their crew would then act as the OWNER
+// in Linear, with the OWNER's approval stamped on the binding (second review,
+// #5). So the rule is the narrowest that still serves the UI and the CLI:
+//
+//   - Only the server named on the flow (auto-connect's mcp_server_id), and
+//     only while its endpoint still has the origin the account was connected
+//     for.
+//   - Only a crew server, and only for agents of that server's crew: their
+//     empty bindings are filled, or, when none exists, every crew agent gets
+//     one. That is what the crew integration panels show the admin when they
+//     click Connect.
+//   - A workspace server binds nothing here. It has no crew boundary, so any
+//     binding filled server-side would sit in some crew the admin did not
+//     look at; the admin binds the agents explicitly (the integration panel
+//     PATCHes each binding it lists, or `crewship agents integrations`).
+//   - A flow without a server (re-authorizing through /oauth/initiate or
+//     /oauth/loopback, or an older client) binds nothing: its credential is
+//     already on the bindings it was connected for.
+//
+// Every skipped target is logged and audited.
+func (h *OAuthHandler) autoBindCredentialToMCPServers(ctx context.Context, credentialID, workspaceID string, target oauthBindTarget) {
+	if target.origin == "" || target.serverID == "" {
+		h.logger.Info("auto-bind skipped: the OAuth flow names no MCP server", "credential_id", credentialID)
 		return
 	}
-	if mcpOrigin == "" {
-		h.logger.Info("auto-bind skipped: the OAuth flow names no MCP server origin", "credential_id", credentialID)
+	skip := func(reason, serverOrigin string) {
+		h.logger.Warn("auto-bind skipped", "reason", reason, "credential_id", credentialID,
+			"mcp_server_id", target.serverID, "scope", target.scope,
+			"server_origin", serverOrigin, "connected_origin", target.origin)
+		recordCredentialEventBestEffort(ctx, h.db, h.logger, credentialID, AuditEventMCPBinding, "", "", map[string]any{
+			"outcome":          "skipped",
+			"reason":           reason,
+			"action":           "oauth_autobind",
+			"mcp_server_id":    target.serverID,
+			"mcp_server_scope": target.scope,
+			"server_origin":    serverOrigin,
+			"connected_origin": target.origin,
+		})
+	}
+	if target.scope != "crew" {
+		skip("workspace_server_needs_explicit_binding", "")
+		return
+	}
+
+	var crewID, endpoint string
+	err := h.db.QueryRowContext(ctx, `
+		SELECT cs.crew_id, COALESCE(cs.endpoint, '') FROM crew_mcp_servers cs
+		JOIN crews c ON c.id = cs.crew_id AND c.workspace_id = ? AND c.deleted_at IS NULL
+		WHERE cs.id = ? AND cs.deleted_at IS NULL`, workspaceID, target.serverID).Scan(&crewID, &endpoint)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			h.logger.Warn("auto-bind: load MCP server", "error", err)
+		}
+		skip("server_not_found", "")
+		return
+	}
+	if got := mcpEndpointOrigin(endpoint); got == "" || got != target.origin {
+		skip("origin_mismatch", got)
 		return
 	}
 
 	// The OWNER/ADMIN who connected the account approves the binding
 	// (mcp_binding_authz.go). Anyone else's token is served only while it is
-	// granted to the agent or its crew.
+	// granted to the agent or its crew and its origin is approved.
 	var approvedBy any
 	var creator, creatorRole string
 	if err := h.db.QueryRowContext(ctx, `
@@ -43,124 +96,68 @@ func (h *OAuthHandler) autoBindCredentialToMCPServers(ctx context.Context, crede
 		approvedBy = creator
 	}
 
-	// Extract server name: "linear-oauth-abc12" → "linear"
-	serverName := credName
-	if idx := strings.Index(credName, "-oauth"); idx > 0 {
-		serverName = credName[:idx]
-	}
-
-	// Find matching MCP servers (both crew and workspace scoped)
-	type mcpMatch struct {
-		serverID string
-		scope    string
-		crewID   string // only set for crew scope
-		endpoint string
-	}
-	var matches []mcpMatch
-
-	// Crew-scoped servers
-	crewRows, err := h.db.QueryContext(ctx, `
-		SELECT cs.id, cs.crew_id, COALESCE(cs.endpoint, '') FROM crew_mcp_servers cs
-		JOIN crews c ON c.id = cs.crew_id AND c.workspace_id = ?
-		WHERE cs.name = ? AND cs.deleted_at IS NULL`, workspaceID, serverName)
+	// Fill the crew's empty bindings to this server.
+	res, err := h.db.ExecContext(ctx, `
+		UPDATE agent_mcp_bindings SET credential_id = ?, cred_type = 'bearer', credential_approved_by = ?
+		WHERE mcp_server_id = ? AND mcp_server_scope = 'crew' AND (credential_id IS NULL OR credential_id = '')
+		  AND agent_id IN (SELECT id FROM agents WHERE crew_id = ? AND deleted_at IS NULL)`,
+		credentialID, approvedBy, target.serverID, crewID)
 	if err != nil {
-		h.logger.Warn("auto-bind: find crew MCP servers", "error", err)
-	} else {
-		for crewRows.Next() {
-			var m mcpMatch
-			if crewRows.Scan(&m.serverID, &m.crewID, &m.endpoint) == nil {
-				m.scope = "crew"
-				matches = append(matches, m)
-			}
-		}
-		if err := crewRows.Err(); err != nil {
-			h.logger.Warn("auto-bind: iterate crew MCP servers", "error", err)
-		}
-		crewRows.Close()
+		h.logger.Warn("auto-bind: update existing bindings", "error", err)
+		return
+	}
+	if affected, _ := res.RowsAffected(); affected > 0 {
+		h.logger.Info("auto-bound credential to existing bindings",
+			"credential_id", credentialID, "mcp_server_id", target.serverID, "count", affected)
+		return
 	}
 
-	// Workspace-scoped servers
-	wsRows, err := h.db.QueryContext(ctx, `
-		SELECT id, COALESCE(endpoint, '') FROM workspace_mcp_servers
-		WHERE workspace_id = ? AND name = ? AND deleted_at IS NULL`, workspaceID, serverName)
+	// No existing bindings: create one for every agent of the crew.
+	agentRows, err := h.db.QueryContext(ctx,
+		"SELECT id FROM agents WHERE crew_id = ? AND deleted_at IS NULL", crewID)
 	if err != nil {
-		h.logger.Warn("auto-bind: find workspace MCP servers", "error", err)
-	} else {
-		for wsRows.Next() {
-			var m mcpMatch
-			if wsRows.Scan(&m.serverID, &m.endpoint) == nil {
-				m.scope = "workspace"
-				matches = append(matches, m)
-			}
-		}
-		if err := wsRows.Err(); err != nil {
-			h.logger.Warn("auto-bind: iterate workspace MCP servers", "error", err)
-		}
-		wsRows.Close()
+		return
 	}
-
-	for _, m := range matches {
-		if got := mcpEndpointOrigin(m.endpoint); got == "" || got != mcpOrigin {
-			h.logger.Warn("auto-bind skipped: server endpoint is not the origin the account was connected for",
-				"credential_id", credentialID, "mcp_server_id", m.serverID, "scope", m.scope,
-				"server_origin", got, "connected_origin", mcpOrigin)
-			recordCredentialEventBestEffort(ctx, h.db, h.logger, credentialID, AuditEventMCPBinding, "", "", map[string]any{
-				"outcome":          "skipped",
-				"reason":           "origin_mismatch",
-				"action":           "oauth_autobind",
-				"mcp_server_id":    m.serverID,
-				"mcp_server_scope": m.scope,
-				"server_origin":    got,
-				"connected_origin": mcpOrigin,
-			})
-			continue
-		}
-		// Update existing bindings that have no credential
-		res, err := h.db.ExecContext(ctx, `
-			UPDATE agent_mcp_bindings SET credential_id = ?, cred_type = 'bearer', credential_approved_by = ?
-			WHERE mcp_server_id = ? AND mcp_server_scope = ? AND (credential_id IS NULL OR credential_id = '')`,
-			credentialID, approvedBy, m.serverID, m.scope)
-		if err != nil {
-			h.logger.Warn("auto-bind: update existing bindings", "error", err)
-			continue
-		}
-		if affected, _ := res.RowsAffected(); affected > 0 {
-			h.logger.Info("auto-bound credential to existing bindings",
-				"credential_id", credentialID, "server", serverName, "scope", m.scope, "count", affected)
-			continue
-		}
-
-		// No existing bindings — create bindings for agents in the crew (crew scope only)
-		if m.scope != "crew" || m.crewID == "" {
-			continue
-		}
-		agentRows, err := h.db.QueryContext(ctx,
-			"SELECT id FROM agents WHERE crew_id = ? AND deleted_at IS NULL", m.crewID)
-		if err != nil {
-			continue
-		}
-		var count int
-		for agentRows.Next() {
-			var agentID string
-			if agentRows.Scan(&agentID) != nil {
-				continue
-			}
-			if _, err := h.db.ExecContext(ctx, `
-				INSERT OR IGNORE INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, enabled, created_at, credential_approved_by)
-				VALUES (?, ?, ?, ?, ?, 'bearer', 1, datetime('now'), ?)`,
-				generateCUID(), agentID, m.serverID, m.scope, credentialID, approvedBy); err == nil {
-				count++
-			}
-		}
-		if err := agentRows.Err(); err != nil {
-			h.logger.Warn("auto-bind: iterate agents", "error", err)
-		}
-		agentRows.Close()
-		if count > 0 {
-			h.logger.Info("auto-created bindings with credential",
-				"credential_id", credentialID, "server", serverName, "scope", m.scope, "agents", count)
+	defer agentRows.Close()
+	var agentIDs []string
+	for agentRows.Next() {
+		var agentID string
+		if agentRows.Scan(&agentID) == nil {
+			agentIDs = append(agentIDs, agentID)
 		}
 	}
+	if err := agentRows.Err(); err != nil {
+		h.logger.Warn("auto-bind: iterate agents", "error", err)
+	}
+	var count int
+	for _, agentID := range agentIDs {
+		if _, err := h.db.ExecContext(ctx, `
+			INSERT OR IGNORE INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, enabled, created_at, credential_approved_by)
+			VALUES (?, ?, ?, 'crew', ?, 'bearer', 1, datetime('now'), ?)`,
+			generateCUID(), agentID, target.serverID, credentialID, approvedBy); err == nil {
+			count++
+		}
+	}
+	if count > 0 {
+		h.logger.Info("auto-created bindings with credential",
+			"credential_id", credentialID, "mcp_server_id", target.serverID, "agents", count)
+	}
+}
+
+// oauthTargetScope returns the scope ("crew" or "workspace") of a live MCP
+// server of the workspace, or "" when there is none with that id.
+func oauthTargetScope(ctx context.Context, db *sql.DB, workspaceID, serverID string) (string, error) {
+	var scope string
+	err := db.QueryRowContext(ctx, `
+		SELECT 'workspace' FROM workspace_mcp_servers WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL
+		UNION ALL
+		SELECT 'crew' FROM crew_mcp_servers cs JOIN crews c ON c.id = cs.crew_id AND c.deleted_at IS NULL
+		WHERE cs.id = ? AND c.workspace_id = ? AND cs.deleted_at IS NULL
+		LIMIT 1`, serverID, workspaceID, serverID, workspaceID).Scan(&scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return scope, err
 }
 
 // matchKnownProvider checks if an MCP server URL matches a known OAuth provider.

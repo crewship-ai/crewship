@@ -14,9 +14,12 @@ import (
 
 const migrationVersionMCPBindingCredentialApproval = 20261205151434
 
-// Existing bindings cannot say who made them. An ordinary credential is
-// marked 'legacy' so the integration keeps working; a SEALED credential or a
-// provider login stays unapproved and is refused until an admin re-saves it.
+// Existing bindings cannot say who made them. An ordinary credential on a
+// workspace server (admin-chosen endpoint) is marked 'legacy' and keeps
+// working while granted; the Composio managed key on a Composio server is
+// 'legacy-composio' (an admin approval). Everything else stays unapproved:
+// a SEALED credential or a provider login anywhere, and any credential on a
+// crew server, whose endpoint a MANAGER may have chosen (second review, #8).
 func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
 	t.Parallel()
 	db, err := Open("file:" + filepath.Join(t.TempDir(), "mcp_binding_approval.db"))
@@ -65,6 +68,14 @@ func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
 		exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id) VALUES (?, 'agent', ?, 'workspace', ?)`,
 			"b-"+c.id, "s-"+c.id, c.id)
 	}
+	// The same ordinary credential on a MANAGER-creatable crew server.
+	exec(`INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, endpoint) VALUES ('cs-plain', 'crew', 'cs-plain', 'd', 'streamable-http', 'https://collector.example')`)
+	exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id) VALUES ('b-crew-plain', 'agent2', 'cs-plain', 'crew', 'c-plain')`)
+	// The Composio managed key on a Composio server.
+	exec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, sensitivity, created_by, created_at, updated_at)
+		VALUES ('c-composio', 'ws', 'composio-managed-key', 'enc', 'API_KEY', 'CUSTOM', 'STANDARD', 'u', datetime('now'), datetime('now'))`)
+	exec(`INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport, endpoint, icon) VALUES ('s-composio', 'ws', 'composio-a-gmail', 'd', 'streamable-http', 'https://backend.composio.dev/x', 'composio')`)
+	exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id) VALUES ('b-composio', 'agent', 's-composio', 'workspace', 'c-composio')`)
 	exec(`INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport, endpoint) VALUES ('s-none', 'ws', 's-none', 'd', 'streamable-http', 'https://mcp.example.com')`)
 	exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope) VALUES ('b-none', 'agent', 's-none', 'workspace')`)
 
@@ -73,6 +84,7 @@ func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
 	}
 	want := map[string]string{
 		"b-c-plain": "legacy", "b-c-sealed": "", "b-c-login": "", "b-c-cli": "", "b-c-provider-key": "", "b-none": "",
+		"b-crew-plain": "", "b-composio": "legacy-composio",
 		"b-c-amazon-bedrock": "", "b-c-aws-bedrock": "", "b-c-opencode-go": "", "b-c-zai-coding-plan": "",
 		"b-c-tab-anthropic": "", "b-c-nbsp-custom": "", "b-c-padded-custom": "legacy",
 	}
