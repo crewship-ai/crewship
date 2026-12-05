@@ -2,14 +2,83 @@ package chatbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
+
+type podmanBindRefusingContainer struct {
+	scriptedContainer
+	refuse bool
+}
+
+func (c *podmanBindRefusingContainer) EnsureCrewRuntime(ctx context.Context, cc provider.CrewConfig) (string, error) {
+	if c.refuse {
+		cc.ProvisionSink(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepRuntimeUpgrade})
+		return "", fmt.Errorf("cannot inspect /private/fixture/mount: %w", dockerutil.ErrPodmanBindViewUnavailable)
+	}
+	return c.scriptedContainer.EnsureCrewRuntime(ctx, cc)
+}
+
+func TestPodmanBindRefusalPersistsGuidanceAndResendsSavedMessage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const chat, author, message = "chat-bind-refusal", "user-1", "Check the total"
+	resolver := &capResolver{info: baseInfo()}
+	container := &podmanBindRefusingContainer{scriptedContainer: scriptedContainer{agentOutput: claudeSuccessOutput(0)}, refuse: true}
+	b := testBridgeWithContainer(t, resolver, container)
+	var liveNotice string
+	err := b.HandleChatMessage(ctx, author, chat, message, func(event ws.ChatEvent) {
+		if meta, ok := event.Metadata.(map[string]any); event.Type == "error" && ok && meta["code"] == "runtime_update_pending" {
+			liveNotice = event.Content
+		}
+	})
+	var kept *ws.MessageNotRun
+	if !errors.Is(err, dockerutil.ErrPodmanBindViewUnavailable) || !errors.As(err, &kept) || kept.MessageID == "" {
+		t.Fatalf("want a typed refusal with the saved message ID, got %v", err)
+	}
+	if !strings.Contains(liveNotice, "storage mounts in Podman") ||
+		!strings.Contains(liveNotice, "Reference "+kept.MessageID+".") ||
+		strings.Contains(liveNotice, "/private/fixture/mount") {
+		t.Fatalf("unexpected live notice %q", liveNotice)
+	}
+	history, err := b.convStore.Read(ctx, chat, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 || history[0].ID != kept.MessageID || history[0].Content != message ||
+		history[1].ID != "notrun-"+kept.MessageID || history[1].Content != liveNotice ||
+		len(history[1].Parts) != 1 || history[1].Parts[0].Content != liveNotice {
+		t.Fatalf("history must retain the saved message and the same safe notice: %+v", history)
+	}
+
+	container.refuse = false
+	opt := ws.ChatMessageOption{Metadata: map[string]any{ResendOfMetadataKey: history[0].ID}}
+	if err := b.HandleChatMessage(ctx, author, chat, "Do not replace the original", func(ws.ChatEvent) {}, opt); err != nil {
+		t.Fatalf("send again from saved history: %v", err)
+	}
+	if err := b.HandleChatMessage(ctx, author, chat, message, func(ws.ChatEvent) {}, opt); !errors.Is(err, ErrResendUnavailable) {
+		t.Fatalf("answered message must refuse a second replay: %v", err)
+	}
+	if len(resolver.triggerMessageIDs) != 1 || resolver.triggerMessageIDs[0] != kept.MessageID {
+		t.Fatalf("run must use the original trigger: %v", resolver.triggerMessageIDs)
+	}
+	history, err = b.convStore.Read(ctx, chat, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 3 || history[0].Role != conversation.RoleUser || history[0].ID != kept.MessageID ||
+		history[1].ID != "notrun-"+kept.MessageID || history[2].Role != conversation.RoleAssistant {
+		t.Fatalf("wanted one original, one deterministic note, one reply: %+v", history)
+	}
+}
 
 // legacyVolumeContainer passes the cached-image gate (present) then fails
 // EnsureCrewRuntime with the real legacy-volume migration error — the exact
