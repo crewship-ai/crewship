@@ -88,6 +88,10 @@ const REASONS: Record<string, string> = {
   admin_exception: "An admin approved plaintext delivery.",
   no_protected_path: "No protected path exists for this use, and no exception is approved.",
   unknown_consumer: "Crewship does not know how this credential would be delivered.",
+  approved_destination: "Sent by a routine to a destination an owner or admin approved.",
+  unapproved_destination: "A routine step would send it to a destination no owner or admin approved.",
+  sealed_unapproved_destination: "Sealed: a routine step may send it only after an owner or admin approved that step.",
+  keeper_handle: "Keeper is on: an agent holding this credential can have Keeper put it into one command in its container.",
 }
 
 export function deliveryReasonText(reason: string | null | undefined): string {
@@ -102,6 +106,8 @@ const CONSUMERS: Record<string, string> = {
   agent_env: "agent environment",
   agent_file: "agent file",
   stdio_mcp: "stdio MCP server",
+  keeper: "Keeper command",
+  outbound_http: "routine HTTP request",
 }
 
 export function deliveryConsumerText(consumer: string): string {

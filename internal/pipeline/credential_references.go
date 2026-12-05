@@ -60,3 +60,51 @@ func ReferencedCredentialTypes(d *DSL) []string {
 	sort.Strings(out)
 	return out
 }
+
+// HTTPCredentialStep is one http step that sends a vault credential
+// (credential_ref) to its URL: what an OWNER/ADMIN approval of a routine step
+// covers (routine_http_credential_approvals).
+type HTTPCredentialStep struct {
+	StepID         string
+	CredentialType string // RoutineApprovalCredentialType form
+	URLTemplate    string // the URL as written, before rendering
+}
+
+// HTTPCredentialSteps lists every http step with a credential_ref, hooks and
+// foreach bodies included, the same steps runHTTPStep resolves a credential
+// for.
+func HTTPCredentialSteps(d *DSL) []HTTPCredentialStep {
+	if d == nil {
+		return nil
+	}
+	var out []HTTPCredentialStep
+	var visit func(*Step)
+	visit = func(step *Step) {
+		if step == nil {
+			return
+		}
+		if step.HTTP != nil && step.HTTP.CredentialRef != nil {
+			if t := RoutineApprovalCredentialType(step.HTTP.CredentialRef.Type); t != "" {
+				out = append(out, HTTPCredentialStep{StepID: step.ID, CredentialType: t, URLTemplate: step.HTTP.URL})
+			}
+		}
+		if step.Hooks != nil {
+			visit(step.Hooks.Before)
+			visit(step.Hooks.After)
+		}
+		if step.Foreach != nil {
+			for i := range step.Foreach.Steps {
+				visit(&step.Foreach.Steps[i])
+			}
+		}
+	}
+	for i := range d.Steps {
+		visit(&d.Steps[i])
+	}
+	if d.Hooks != nil {
+		visit(d.Hooks.BeforeAll)
+		visit(d.Hooks.AfterAll)
+		visit(d.Hooks.OnFailure)
+	}
+	return out
+}

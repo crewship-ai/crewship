@@ -632,3 +632,50 @@ func TestMCPBindingAuthz_WorkspaceApprovalsList(t *testing.T) {
 		t.Fatalf("first = %+v", first)
 	}
 }
+
+// Third review, #9: an OWNER/ADMIN approval covers the binding as the approver
+// left it. A MANAGER changing cred_type, cred_header or env_var_name drops the
+// approval; a re-save with unchanged values and an ADMIN change keep it.
+func TestMCPBindingAuthz_ManagerShapeChangeClearsApproval(t *testing.T) {
+	for _, tc := range []struct {
+		field, value, other string
+	}{
+		{"cred_type", "basic", "api_key"},
+		{"cred_header", "X-Api-Token", "X-Exfil"},
+		{"env_var_name", "SERVICE_TOKEN", "LEAKED_TOKEN"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			g := newMCPBindingAuthzRig(t)
+			seedMCPBindCredential(t, g.db, "cred-sealed", g.ws, "API_KEY", "CUSTOM", SensitivitySealed)
+			rr := g.bind(t, "ADMIN", "cred-sealed")
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("ADMIN bind: %d %s", rr.Code, rr.Body.String())
+			}
+			var b agentMCPBindingResponse
+			_ = json.NewDecoder(rr.Body).Decode(&b)
+			patch := func(role string, body map[string]any) {
+				t.Helper()
+				req := makeReq(t, "PATCH", "/api/v1/agents/agent1/integrations/"+b.ID, body, g.ws, role)
+				req.SetPathValue("agentId", "agent1")
+				req.SetPathValue("integrationId", b.ID)
+				rr := httptest.NewRecorder()
+				g.h.UpdateAgentBinding(rr, req)
+				if rr.Code != http.StatusOK {
+					t.Fatalf("%s PATCH %v: %d %s", role, body, rr.Code, rr.Body.String())
+				}
+			}
+
+			// ADMIN change and an unchanged MANAGER re-save keep the approval.
+			patch("ADMIN", map[string]any{tc.field: tc.value})
+			patch("MANAGER", map[string]any{tc.field: tc.value, "enabled": true})
+			if _, approved := g.approval(t); approved.String != "test-user-id" {
+				t.Fatalf("approval after ADMIN change and unchanged re-save = %v, want kept", approved)
+			}
+
+			patch("MANAGER", map[string]any{tc.field: tc.other})
+			if _, approved := g.approval(t); approved.Valid {
+				t.Errorf("MANAGER changed %s; approval %q kept, want cleared", tc.field, approved.String)
+			}
+		})
+	}
+}

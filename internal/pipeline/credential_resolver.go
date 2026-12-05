@@ -122,8 +122,18 @@ func NewVaultCredentialResolver(db *sql.DB) func(ctx context.Context, scope RunS
 			}
 			target.bound, target.hosts = true, hosts
 		}
-		// Credentials v2: decided before decryption.
-		if err := decidePipelineDelivery(ctx, meta); err != nil {
+		// Credentials v2: decided before decryption. An http step's
+		// destination needs an OWNER/ADMIN approval of the routine step, or
+		// (not for SEALED) the credential's approved hosts, checked above.
+		var approval destinationApproval
+		if target, ok := credentialTargetFrom(ctx); ok {
+			approval.host = target.bound
+			approval.step, err = routineStepApproved(ctx, db, scope.WorkspaceID, target.pipelineID, credType, target.urlTemplate)
+			if err != nil {
+				return "", fmt.Errorf("routine step approval for type %q: %w", credType, err)
+			}
+		}
+		if err := decidePipelineDelivery(ctx, db, meta, approval); err != nil {
 			return "", err
 		}
 		plain, err := encryption.Decrypt(encryptedValue)
@@ -297,6 +307,12 @@ type credentialTarget struct {
 	host  string
 	bound bool
 	hosts []string
+	// pipelineID and urlTemplate name the routine step that sends the
+	// credential (the saved routine's id, "" for an unsaved draft, and the
+	// step's URL as written), for its OWNER/ADMIN approval (third security
+	// review, #5).
+	pipelineID  string
+	urlTemplate string
 }
 
 type credentialTargetKey struct{}

@@ -892,6 +892,31 @@ failure between preflight and execution from sending an anonymous write.
 Injection schemes: `bearer`
 (default), `header` with explicit name, `query` with explicit name.
 
+**Who approves where the credential goes.** The step's URL decides where a
+vault secret is sent, and MANAGERs can author, import and run routines, so a
+credential is sent only to a destination an OWNER or ADMIN approved:
+
+- **The routine step.** An OWNER or ADMIN approves every `http` step with a
+  `credential_ref` in a routine by saving, importing, approving, enabling or
+  rolling it back. The approval covers that routine, the credential type and
+  the step's URL **as written** (before `{{ ... }}` is rendered). If the URL is
+  a template, the approval covers whatever the template renders to at run
+  time. A MANAGER, an agent or an import approves nothing, and a later edit by
+  anyone other than an OWNER or ADMIN that changes a step's URL or credential
+  type leaves that step unapproved until an OWNER or ADMIN saves the routine
+  again.
+- **The credential's approved hosts.** A credential bound to approved hosts
+  (`allowed_hosts`, set by an OWNER or ADMIN) may also be sent to a step
+  whose real target host is on the list. This does not apply to a SEALED
+  credential, which needs the routine step approval.
+
+A SEALED credential with no approved destination fails the step before
+decryption (`sealed_unapproved_destination`), whatever the rollout flags say.
+Any other credential fails with `unapproved_destination` when
+`credentials.delivery_v2` is on; until then it is sent with a warning in the
+credential's audit timeline. The step error names the reason and what to do.
+`{{ secrets.<type> }}` templates are decided separately, as routine-code use.
+
 ### `wait`
 
 ```json

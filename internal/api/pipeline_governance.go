@@ -336,6 +336,7 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "approve routine")
 		return
 	}
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, p.ID, p.DefinitionJSON, "approve")
 	actorID := ""
 	if user := UserFromContext(r.Context()); user != nil {
 		actorID = user.ID
@@ -476,6 +477,7 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "enable routine")
 		return
 	}
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, p.ID, p.DefinitionJSON, "enable")
 	h.broadcastRoutinesChanged(workspaceID, "enabled")
 	writeJSON(w, http.StatusOK, map[string]string{"slug": slug, "status": "active"})
 }

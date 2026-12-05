@@ -382,12 +382,13 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 	}
 
 	// Verify binding exists and agent belongs to workspace
-	var serverID, serverScope string
+	var serverID, serverScope, curCredType, curCredHeader, curEnvVar string
 	if err := h.db.QueryRowContext(r.Context(), `
-		SELECT b.mcp_server_id, b.mcp_server_scope FROM agent_mcp_bindings b
+		SELECT b.mcp_server_id, b.mcp_server_scope, COALESCE(b.cred_type, ''), COALESCE(b.cred_header, ''), COALESCE(b.env_var_name, '')
+		FROM agent_mcp_bindings b
 		JOIN agents a ON a.id = b.agent_id
 		WHERE b.id = ? AND b.agent_id = ? AND a.workspace_id = ?`,
-		id, agentID, workspaceID).Scan(&serverID, &serverScope); err != nil {
+		id, agentID, workspaceID).Scan(&serverID, &serverScope, &curCredType, &curCredHeader, &curEnvVar); err != nil {
 		replyError(w, http.StatusNotFound, "Agent binding not found")
 		return
 	}
@@ -446,6 +447,16 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 	if req.ConfigOverride != nil {
 		ub.Set("config_override_json", *req.ConfigOverride)
 	}
+	// cred_type, cred_header and env_var_name decide how the bound credential
+	// is presented (which header, which env var without the gateway). An
+	// OWNER/ADMIN approval covers the binding as the approver left it, so a
+	// non-admin change to any of them drops it (third security review, #9):
+	// the binding then serves only while granted on an admin-approved origin,
+	// like any MANAGER binding. A re-save with the same values keeps it.
+	if req.CredentialID == nil && !mcpBindingCallerApproves(r) &&
+		(bindingFieldChanged(req.CredType, curCredType) || bindingFieldChanged(req.CredHeader, curCredHeader) || bindingFieldChanged(req.EnvVarName, curEnvVar)) {
+		ub.SetNull("credential_approved_by")
+	}
 
 	if ub.Empty() {
 		replyError(w, http.StatusBadRequest, "No fields to update")
@@ -463,6 +474,12 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// bindingFieldChanged reports whether a PATCH field is present and differs
+// from the stored value.
+func bindingFieldChanged(req *string, current string) bool {
+	return req != nil && *req != current
 }
 
 // DeleteAgentBinding removes an MCP server binding from an agent.

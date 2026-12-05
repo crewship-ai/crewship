@@ -360,6 +360,9 @@ func NewInternalHandler(db *sql.DB, internalToken string, logger *slog.Logger) *
 // applyCredentialsConfig sets the credentials v2 rollout flags from config;
 // nil leaves both off.
 func (h *InternalHandler) applyCredentialsConfig(cfg *config.CredentialsConfig) {
+	// Routine credential refusals land in the credential's audit timeline
+	// whatever the flags say.
+	pipeline.SetCredentialDecisionAuditor(auditRoutineCredentialDecision)
 	if cfg == nil {
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"io"
@@ -185,8 +186,14 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 		// apply the credential's approved hosts; without it a host-bound
 		// credential is never resolved.
 		credCtx, credTarget := withCredentialTarget(rctx, parsed.Hostname())
+		credTarget.pipelineID, credTarget.urlTemplate = statePipelineID(in), step.HTTP.URL
 		credValue, credErr := e.credentialByType(credCtx, scope, ref.Type)
 		credHosts = credTarget
+		var refused *CredentialDeliveryRefusedError
+		if errors.As(credErr, &refused) {
+			return "", 0, 0, fmt.Errorf("http step %q: required credential %q was refused (%s): %s; no request was sent",
+				step.ID, ref.Type, refused.Reason, refusalHint(refused.Reason))
+		}
 		if credErr != nil || credValue == "" {
 			return "", 0, 0, fmt.Errorf("http step %q: required credential %q is unavailable; no request was sent", step.ID, ref.Type)
 		}

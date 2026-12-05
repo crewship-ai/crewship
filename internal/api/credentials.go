@@ -34,6 +34,18 @@ type CredentialHandler struct {
 	// server's credential is computed as reaching the sidecar gateway
 	// (protected) only when it is on. Set via WithCredentialsConfig.
 	mcpGatewayV1 bool
+	// keeperEnabled reports whether Keeper is on for the instance
+	// (keepercfg). With it on, a credential granted to an agent can be
+	// injected by /keeper/execute into a command in that agent's container,
+	// which the mode view shows. nil means off (tests).
+	keeperEnabled func() bool
+}
+
+// deliveryMode computes a credential's mode with this handler's rollout
+// flags and Keeper setting.
+func (h *CredentialHandler) deliveryMode(f credentialModeFacts) credentialDeliveryMode {
+	f.KeeperOn = h.keeperEnabled != nil && h.keeperEnabled()
+	return computeCredentialDeliveryMode(f, h.mcpGatewayV1)
 }
 
 // decryptEndpointURLForRead returns the decrypted endpoint URL for an

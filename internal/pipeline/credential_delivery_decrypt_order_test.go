@@ -14,13 +14,14 @@ import (
 func TestDecryptOrder_VaultCredentialResolver(t *testing.T) {
 	cases := []struct {
 		name, set, target string
-		v2, want          bool
+		v2, want, approve bool
 	}{
 		{name: "sealed secret template", set: `sensitivity = 'SEALED', agent_delivery = 'exception'`},
 		{name: "handle_only secret template", set: `handle_only = 1, agent_delivery = 'exception'`},
 		{name: "no protected path with delivery_v2", v2: true},
 		{name: "positive: exception", set: `agent_delivery = 'exception'`, v2: true, want: true},
-		{name: "positive: sealed http step is server-side", set: `sensitivity = 'SEALED'`, target: "api.partner.com", v2: true, want: true},
+		{name: "sealed http step without an approved destination", set: `sensitivity = 'SEALED'`, target: "api.partner.com"},
+		{name: "positive: sealed http step approved by an admin", set: `sensitivity = 'SEALED'`, target: "api.partner.com", v2: true, want: true, approve: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,7 +55,15 @@ func TestDecryptOrder_VaultCredentialResolver(t *testing.T) {
 			}))
 			ctx := context.Background()
 			if tc.target != "" {
-				ctx, _ = withCredentialTarget(ctx, tc.target)
+				var target *credentialTarget
+				ctx, target = withCredentialTarget(ctx, tc.target)
+				target.pipelineID, target.urlTemplate = "p1", "https://api.partner.com/v1"
+			}
+			if tc.approve {
+				if _, err := db.Exec(`INSERT INTO routine_http_credential_approvals (pipeline_id, workspace_id, credential_type, url_template, approved_by, approved_at)
+					VALUES ('p1', 'ws_test', 'api_key', 'https://api.partner.com/v1', 'admin-1', '2026-12-05T00:00:00Z')`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			got, err := NewVaultCredentialResolver(db)(ctx, RunScope{WorkspaceID: "ws_test"}, "API_KEY")
 			mu.Lock()

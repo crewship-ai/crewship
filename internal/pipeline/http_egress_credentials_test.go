@@ -62,7 +62,10 @@ CREATE TABLE IF NOT EXISTS credentials (
 	agent_delivery TEXT,
 	created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE TABLE credential_crews (credential_id TEXT NOT NULL, crew_id TEXT NOT NULL, PRIMARY KEY (credential_id, crew_id));`); err != nil {
+CREATE TABLE credential_crews (credential_id TEXT NOT NULL, crew_id TEXT NOT NULL, PRIMARY KEY (credential_id, crew_id));
+CREATE TABLE routine_http_credential_approvals (pipeline_id TEXT NOT NULL, workspace_id TEXT NOT NULL, credential_type TEXT NOT NULL,
+	url_template TEXT NOT NULL, step_id TEXT, approved_by TEXT NOT NULL, approved_at TEXT NOT NULL,
+	PRIMARY KEY (pipeline_id, credential_type, url_template));`); err != nil {
 		_ = db.Close()
 		t.Fatalf("policy schema: %v", err)
 	}

@@ -17,3 +17,28 @@ func TestDecide_KeeperRefusesSealedLogins(t *testing.T) {
 		}
 	}
 }
+
+// Third security review, #7: a non-SEALED Claude setup-token injected by
+// Keeper into a command in the agent's container is the long-lived token of
+// D6. It needs an admin exception; without one it is refused (enforced with
+// delivery_v2, a warning without). Other unsealed credentials stay Keeper's
+// handle use.
+func TestDecide_KeeperClaudeSetupTokenNeedsException(t *testing.T) {
+	for _, in := range []Input{
+		{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", Part: PartValue, Consumer: ConsumerKeeper},
+		{Type: "AI_CLI_TOKEN", Provider: "ANTHROPIC", Part: PartValue, Consumer: ConsumerKeeper},
+	} {
+		d := Decide(in)
+		if d.Allow || d.Reason != ReasonLongLivedTokenNoException || d.Enforced(false) || !d.Enforced(true) {
+			t.Errorf("%s without exception via keeper = %+v, want %s enforced only with delivery_v2", in.Type, d, ReasonLongLivedTokenNoException)
+		}
+		in.ExceptionApproved = true
+		if d := Decide(in); !d.Allow || d.Mode != ModeException || d.Reason != ReasonLongLivedTokenException {
+			t.Errorf("%s with exception via keeper = %+v, want %s", in.Type, d, ReasonLongLivedTokenException)
+		}
+	}
+	apiMode := Decide(Input{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", LoginMode: "api_key", Part: PartValue, Consumer: ConsumerKeeper})
+	if !apiMode.Allow || apiMode.Reason != ReasonKeeperHandleOnly {
+		t.Errorf("api_key-mode Anthropic login via keeper = %+v, want keeper handle", apiMode)
+	}
+}

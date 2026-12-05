@@ -257,7 +257,7 @@ func (h *CredentialHandler) writeAgentDeliveryState(w http.ResponseWriter, r *ht
 		if row.exception != nil {
 			resp.Reason, resp.ApprovedBy, resp.ApprovedAt = row.exception.Reason, row.exception.ApprovedBy, row.exception.ApprovedAt
 		}
-		m := computeCredentialDeliveryMode(row.facts, h.mcpGatewayV1)
+		m := h.deliveryMode(row.facts)
 		resp.DeliveryMode, resp.DeliveryReason = string(m.Mode), m.Reason
 	}
 	writeJSON(w, http.StatusOK, resp)
