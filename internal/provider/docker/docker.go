@@ -2054,7 +2054,7 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	if !cfg.AllowPrivileged && provider.IsPrivilegedExecUser(execCfg.User) {
 		return nil, fmt.Errorf("exec: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
 	}
-	if err := confineExplicitExecUser(cfg.User, &execCfg); err != nil {
+	if err := p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, &execCfg); err != nil {
 		return nil, fmt.Errorf("exec: %w", err)
 	}
 
@@ -2104,9 +2104,18 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 // caller user was resolved to the container's own configured user above,
 // which is the agent and keeps the container PATH. See
 // dockerutil.ConfineExec for why.
-func confineExplicitExecUser(callerUser string, execCfg *client.ExecCreateOptions) error {
+//
+// A confined exec into a container whose own environment sets a
+// presence-only loader variable is refused: it would exit 0 without running
+// (dockerutil.CheckConfinedExecContainerEnv).
+func (p *Provider) confineExplicitExecUser(ctx context.Context, containerID, callerUser string, execCfg *client.ExecCreateOptions) error {
 	if callerUser == "" {
 		return nil
+	}
+	if !dockerutil.IsAgentExecUser(execCfg.User) {
+		if err := p.checkConfinedExecContainerEnv(ctx, containerID); err != nil {
+			return err
+		}
 	}
 	cmd, env, err := dockerutil.ConfineExec(execCfg.User, execCfg.Cmd, execCfg.Env)
 	if err != nil {
@@ -2114,6 +2123,19 @@ func confineExplicitExecUser(callerUser string, execCfg *client.ExecCreateOption
 	}
 	execCfg.Cmd, execCfg.Env = cmd, env
 	return nil
+}
+
+// checkConfinedExecContainerEnv reads the container's configured Env and
+// refuses a confined exec into it when a presence-only loader variable is set.
+func (p *Provider) checkConfinedExecContainerEnv(ctx context.Context, containerID string) error {
+	insp, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("inspect container %s before a privileged exec: %w", containerID, err)
+	}
+	if insp.Container.Config == nil {
+		return nil
+	}
+	return dockerutil.CheckConfinedExecContainerEnv(insp.Container.Config.Env)
 }
 
 // ExecInspect checks if an exec process is still running and returns its exit code.
@@ -2195,7 +2217,7 @@ func (p *Provider) ExecInteractive(ctx context.Context, cfg provider.Interactive
 	if provider.IsPrivilegedExecUser(execCfg.User) {
 		return nil, fmt.Errorf("exec interactive: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
 	}
-	if err := confineExplicitExecUser(cfg.User, &execCfg); err != nil {
+	if err := p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, &execCfg); err != nil {
 		return nil, fmt.Errorf("exec interactive: %w", err)
 	}
 
