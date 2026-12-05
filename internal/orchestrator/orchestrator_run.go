@@ -182,6 +182,10 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 	defer func() { err = privateRunError(req, err) }()
 	req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(req.AllowPrivateEndpoints)
+	// Credentials-v2 rollout flags, host-only (see SetCredentialDeliveryFlags).
+	o.mu.RLock()
+	req.credDeliveryV2, req.mcpGatewayV1 = o.credDeliveryV2, o.mcpGatewayV1
+	o.mu.RUnlock()
 
 	// E0 run identity. Normalised HERE, once, ahead of everything that derives
 	// a runtime name from it — the RunState key, the tmux session and its six
@@ -627,6 +631,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err != nil {
 		return err
 	}
+	env = appendGeminiAgentTokenAlias(env, req)
 	spans.Mark("sidecar")
 
 	// Log auth mode for debugging
@@ -1859,7 +1864,8 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		runToken := agentRunAuthToken(runKey, req.WorkspaceID, req.AgentID, req.RunID, o.loggerForRun(*req))
 		routeKey := internaltoken.DeriveLLMRouteKey(ipcToken, req.WorkspaceID, req.CrewID)
 		llmRouteToken := internaltoken.DeriveLLMRunRouteToken(routeKey, req.AgentID, req.RunID)
-		configFingerprint := gridcraftSidecarFingerprint(ipcToken, req.Credentials, o.gridCraftEnabled)
+		configFingerprint := o.mcpGatewaySidecarFingerprint(ipcToken,
+			gridcraftSidecarFingerprint(ipcToken, req.Credentials, o.gridCraftEnabled), *req, true)
 		if credentialIsolationFailedOpen(configFingerprint, req.Credentials) {
 			o.warnCredentialIsolationFailOpenOnce(req.AgentID)
 		}
@@ -2046,6 +2052,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			routeAuth:          routeAuth,
 			members:            sidecarMembers,
 			mcpServers:         req.MCPServers,
+			mcpGatewayV1:       req.mcpGatewayV1,
 			onStale: func(runningHash string) {
 				o.emitStaleSidecarSignal(ctx, *req, runningHash)
 			},
@@ -2327,6 +2334,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	mcpAdapter := getAdapter(req.CLIAdapter)
 	if mcpAdapter.SupportsMCP() {
 		o.reportMCPLaunchDiagnostics(ctx, req)
+		o.reportStdioMCPCredentialFindings(ctx, req)
 		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
@@ -2339,7 +2347,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// Inject OAuth token files for MCP servers that need them.
 	// When Crewship holds access+refresh tokens from OAuth flow, write them
 	// to the location MCP servers expect (e.g. ~/.config/<server>/tokens.json).
-	if err := injectMCPOAuthTokens(ctx, batch, req.ContainerID, req.AgentSlug, req.RunID, req.MCPServers, req.Credentials, o.loggerForRun(req)); err != nil {
+	if err := injectMCPOAuthTokensForRun(ctx, batch, req.ContainerID, req, o.loggerForRun(req)); err != nil {
 		o.loggerForRun(req).Warn("failed to inject MCP OAuth tokens", "error", err, "agent_id", req.AgentID)
 	}
 

@@ -1189,6 +1189,34 @@ func startSidecar(
 	configFingerprint string,
 	logger *slog.Logger,
 ) error {
+	return startSidecarWithOptions(ctx, container, containerID, runID, creds, memoryCfg, ipcCfg, routeAuth,
+		crewMembers, networkPolicy, mcpServers, configFingerprint, logger, sidecarStartOptions{})
+}
+
+// sidecarStartOptions carries the credentials-v2 switches of the boot payload.
+// The zero value is today's payload.
+type sidecarStartOptions struct {
+	// MCPGatewayV1 marks the payload mcp_gateway_v1=true and pushes no MCP
+	// servers: the sidecar fetches each agent's servers and upstream
+	// credentials from crewshipd, so none travel in the boot payload.
+	MCPGatewayV1 bool
+}
+
+func startSidecarWithOptions(
+	ctx context.Context,
+	container provider.ContainerProvider,
+	containerID, runID string,
+	creds []Credential,
+	memoryCfg *SidecarMemoryConfig,
+	ipcCfg *SidecarIPCConfig,
+	routeAuth *SidecarRouteAuth,
+	crewMembers []SidecarCrewMember,
+	networkPolicy *SidecarNetworkPolicy,
+	mcpServers []MCPServerConfig,
+	configFingerprint string,
+	logger *slog.Logger,
+	opts sidecarStartOptions,
+) error {
 	sc := buildSidecarCreds(creds, logger)
 
 	// Build the input payload (new object format that includes memory config and IPC config)
@@ -1214,12 +1242,16 @@ func startSidecar(
 		NetworkPolicy     *SidecarNetworkPolicy `json:"network_policy,omitempty"`
 		MCPServers        []sidecarMCPServer    `json:"mcp_servers,omitempty"`
 		ConfigFingerprint string                `json:"config_fingerprint,omitempty"`
+		MCPGatewayV1      bool                  `json:"mcp_gateway_v1,omitempty"`
 	}
 
 	// Only pass HTTP servers to sidecar — stdio servers are handled
 	// by Claude Code directly via .mcp.json, not the gateway.
 	var mcpInput []sidecarMCPServer
 	for _, s := range mcpServers {
+		if opts.MCPGatewayV1 {
+			break
+		}
 		if s.Transport != "streamable-http" {
 			continue
 		}
@@ -1240,6 +1272,7 @@ func startSidecar(
 		NetworkPolicy:     networkPolicy,
 		MCPServers:        mcpInput,
 		ConfigFingerprint: configFingerprint,
+		MCPGatewayV1:      opts.MCPGatewayV1,
 	}
 
 	credsJSON, err := json.Marshal(input)

@@ -90,13 +90,33 @@ func normaliseMCPInputs(req AgentRunRequest) ([]mcpSpec, error) {
 		}
 	}
 
+	// Credentials v2: a gateway-routed table server replaces any raw entry
+	// of the same name (so a raw "Bearer ${LINEAR_TOKEN}" cannot bypass the
+	// gateway), and a stdio server refused by creddelivery.Decide is skipped.
+	// Both are no-ops with the rollout flags off.
+	gateway := mcpGatewayServers(req)
+	for name, srv := range gateway {
+		specs[name] = gatewayMCPSpec(srv)
+	}
+	for _, f := range classifyStdioMCPCredentials(req) {
+		if f.Enforced {
+			delete(specs, f.Server)
+		}
+	}
+
 	if len(specs) == 0 {
 		return nil, nil
 	}
 
 	out := make([]mcpSpec, 0, len(specs))
 	for _, s := range specs {
-		if host, blocked := mcpEndpointBlocked(req, s); blocked {
+		// The crew allowlist applies to the upstream the gateway will dial,
+		// not to the loopback gateway URL the CLI sees.
+		check := s
+		if srv, ok := gateway[s.Name]; ok {
+			check.URL = srv.Endpoint
+		}
+		if host, blocked := mcpEndpointBlocked(req, check); blocked {
 			// The sidecar already refuses this server ("MCP server endpoint
 			// blocked by crew network policy, not connecting"), so writing it
 			// into the CLI's config only tells the CLI to dial a host the
@@ -192,8 +212,9 @@ func writeMCPClaude(
 	if req.mooringDocumentTools || req.nativeCraftTools {
 		return writeMooringDocumentMCP(ctx, container, containerID, req)
 	}
-	return setupMCPConfig(ctx, container, containerID, req.AgentSlug, req.RunID,
-		req.CrewMCPConfigJSON, req.AgentMCPConfigJSON, req.MCPServers, req.GridCraftMCPRead, logger)
+	return setupMCPConfigWithPolicy(ctx, container, containerID, req.AgentSlug, req.RunID,
+		req.CrewMCPConfigJSON, req.AgentMCPConfigJSON, req.MCPServers, req.GridCraftMCPRead, logger,
+		mcpConfigPolicyFor(req))
 }
 
 // writeMCPCursor writes <workdir>/.cursor/mcp.json. Cursor reuses Anthropic's
@@ -333,6 +354,11 @@ func writeMCPGemini(
 	}
 	servers := map[string]any{}
 	for _, s := range specs {
+		if req.mcpGatewayV1 {
+			// Gemini redacts env vars named *TOKEN* before expanding MCP
+			// headers; see geminiAgentTokenAliasEnv.
+			s.Headers = rewriteGeminiAgentTokenRefs(s.Headers)
+		}
 		entry := map[string]any{}
 		if s.Command != "" {
 			entry["command"] = s.Command
