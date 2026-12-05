@@ -139,7 +139,11 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
           const ext = file.name.split(".").pop()?.toUpperCase() ?? ""
           return <Row key={file.path} kind={/^(XLSX|XLS|CSV|TSV)$/.test(ext) ? "sheet" : "file"} title={file.name}
             meta={[ext, formatFileSize(file.size)].filter(Boolean).join(" · ")}
-            onOpen={() => openArtifact({ id: `${agentId}:${file.path}`, agentId, path: file.path, title: file.name })} />
+            onOpen={() => {
+              if (!viewerId || !workspaceId) return
+              useArtifactStore.getState().setOwnerScope(JSON.stringify([viewerId, workspaceId]))
+              openArtifact({ id: `${agentId}:${file.path}`, agentId, path: file.path, title: file.name })
+            }} />
         })}</ul>
         : <p data-testid="v5-artifacts-empty-shared" className={hint}>{artifactsEmptyShared(agentName)}</p>}
     </section>

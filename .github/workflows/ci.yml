@@ -4,126 +4,31 @@ on:
     branches: [agent/dev1/chat-v5-browser-probe]
 permissions:
   contents: read
-env:
-  NODE_VERSION: '22'
-  PNPM_VERSION: '10'
-  GO_VERSION: '1.27.4'
 jobs:
-  playwright-pr:
-    name: Playwright PR subset
+  restricted:
+    name: Restricted Chat Chromium
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 18
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          pnpm-version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version: ${{ env.GO_VERSION }}
+          node-version: "22"
+          pnpm-version: "10"
       - name: Build this checkout
-        run: |
-          pnpm build
-          cp -a out/. web/out/
-          go build -o crewship ./cmd/crewship
-      - name: Generate ephemeral instance secrets
-        run: |
-          set -euo pipefail
-          nextauth="$(openssl rand -hex 32)"
-          enckey="$(openssl rand -hex 32)"
-          echo "::add-mask::$nextauth"
-          echo "::add-mask::$enckey"
-          {
-            echo "NEXTAUTH_SECRET=$nextauth"
-            echo "ENCRYPTION_KEY=$enckey"
-          } >> "$GITHUB_ENV"
-      #
-      # ⚠ INVARIANT: the action's own per-attempt deadlines (12m30s worst
-      #   case, added up in its header) < this step's timeout-minutes < the
-      #   job's timeout-minutes.
-      #   Same rule, same reason, as the API contract gate at :285 — and this
-      #   is the step that proved the rule by not having it. #1998: this job
-      #   died at exactly its 40-minute budget, reported as `cancelled`, with
-      #   17 minutes of silence inside apt-get.
-      #
-      - name: Install Playwright Chromium (cached)
-        timeout-minutes: 14
+        run: pnpm build
+      - name: Install Chromium
         uses: ./.github/actions/setup-playwright-browser
         with:
           browser: chromium
-      - name: Start ephemeral browser server
-        env:
-          CREWSHIP_STORAGE_BASE_PATH: ${{ github.workspace }}/.crewship-data
-          CREWSHIP_LOG_PATH: ${{ github.workspace }}/.crewship-logs
-          CREWSHIP_BOLT_PATH: ${{ github.workspace }}/.crewship-data/state.db
-          DATABASE_URL: file:${{ github.workspace }}/.crewship-data/crewship.db
-          CREWSHIP_NEXTJS_URL: http://localhost:8080
-          CREWSHIP_SKIP_SIDECAR: "1"
-          # #2403: registers the browser-test seed door under /api/v1/e2e/
-          # (internal/api/e2e_fixtures.go) so pr-contract.spec.ts can plant
-          # a real run_needs_human card and act on it without a provider.
-          # Test-only — the route does not exist without this variable.
-          CREWSHIP_E2E_FIXTURES: "1"
-        run: |
-          set -euo pipefail
-          mkdir -p "$CREWSHIP_STORAGE_BASE_PATH" "$CREWSHIP_LOG_PATH"
-          ./crewship start >/tmp/crewship-pr-playwright.log 2>&1 &
-          echo $! >/tmp/crewship-pr-playwright.pid
-          for i in $(seq 1 90); do
-            if curl -sf -o /dev/null http://localhost:8080/healthz; then exit 0; fi
-            sleep 1
-          done
-          tail -300 /tmp/crewship-pr-playwright.log >&2
-          exit 1
-      - name: Seed browser fixture
-        env:
-          CREWSHIP_SERVER: http://localhost:8080
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            if ./crewship seed --offline-demo --server "$CREWSHIP_SERVER"; then exit 0; fi
-            sleep 5
-          done
-          tail -300 /tmp/crewship-pr-playwright.log >&2
-          exit 1
-      # The subset is one browser on one IP, about 150 tests in five minutes.
-      # 1000 req/min was headroom over the old 120 default; it is now below the
-      # shipped 12000 (internal/ratelimitcfg), and the last specs of a run got
-      # 429 on every read (runs 47137769770, 47196651103). Pin the shipped value.
-      - name: Give browser fixture deterministic API headroom
-        env:
-          CREWSHIP_SERVER: http://localhost:8080
-        run: |
-          set -euo pipefail
-          ws="$(./crewship whoami --format json --server "$CREWSHIP_SERVER" | jq -r '.workspace.id')"
-          CREWSHIP_WORKSPACE="$ws" ./crewship admin ratelimits set http.api_per_min 12000 --server "$CREWSHIP_SERVER"
-      - name: Run named Playwright PR subset
-        # Five deterministic checks with retries: 0. Twelve minutes is ~10x
-        # their observed cost and still 28 minutes clear of the job budget, so
-        # a hung browser is reported as a hung browser.
-        timeout-minutes: 12
-        env:
-          CI: "1"
-          PLAYWRIGHT_BASE_URL: http://localhost:8080
-          E2E_EMAIL: demo@crewship.ai
-          E2E_PASSWORD: password123
-          CREWSHIP_INSTANCE_ID: pr-playwright
-        run: >-
-          pnpm exec playwright test --config=playwright.pr.config.ts
-          --grep 'opens a crew file from the keyboard|current saved content preserves' 
-      - name: Upload targeted browser evidence
+      - name: Run the entire restricted UI suite
+        run: pnpm exec playwright test --config=playwright.restricted.config.ts --output=restricted-test-results
+      - name: Upload restricted browser evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: isolated-browser-evidence
-          path: test-results/
+          name: isolated-restricted-browser-evidence
+          path: restricted-test-results/
           if-no-files-found: warn
-      - name: Stop ephemeral server
-        if: always()
-        run: |
-          if [ -f /tmp/crewship-pr-playwright.pid ]; then
-            kill "$(cat /tmp/crewship-pr-playwright.pid)" || true
-          fi
