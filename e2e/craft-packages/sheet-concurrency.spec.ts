@@ -519,10 +519,11 @@ for (const transition of ["switch chat", "narrow window"] as const) {
       await editCell(page, frame, marker, "B2")
 
       if (transition === "switch chat") {
-        await page.getByRole("button", { name: otherTitle, exact: true }).click()
+        const conversation = (name: string) => page.getByRole("button").filter({ has: page.getByText(name, { exact: true }) })
+        await conversation(otherTitle).click({ timeout: 30_000 })
         await expect(page).toHaveURL(new RegExp(`session=${otherChat}`))
         await expect(panel).toBeHidden()
-        await page.getByRole("button", { name: title, exact: true }).click()
+        await conversation(title).click({ timeout: 30_000 })
         await expect(page).toHaveURL(new RegExp(`session=${chat}`))
       } else {
         await page.setViewportSize({ width: 600, height: 1000 })
