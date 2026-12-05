@@ -21,6 +21,20 @@ type agentMCPBindingResponse struct {
 	ServerName     string  `json:"server_name"`
 	ServerDisplay  string  `json:"server_display_name"`
 	CredentialName *string `json:"credential_name"`
+	// CredentialApproval says whether the bound credential is served to the
+	// MCP server (mcp_binding_authz.go): "none" (no credential), "approved"
+	// (an OWNER/ADMIN set it), "legacy" (made before approvals were recorded;
+	// an ordinary credential keeps working), "granted" (no approval, served
+	// while the credential is granted to the agent or its crew),
+	// "needs_admin_approval" (a SEALED credential or provider login without
+	// an OWNER/ADMIN approval: refused until one saves the binding again) or
+	// "not_granted" (no approval and no grant: refused).
+	CredentialApproval string `json:"credential_approval"`
+	// CredentialApprovedBy is the approving user's id, "legacy", or null.
+	CredentialApprovedBy *string `json:"credential_approved_by"`
+	// ServerEndpointOrigin is scheme://host[:port] of the MCP server's
+	// endpoint: where the credential is sent. Empty for a stdio server.
+	ServerEndpointOrigin string `json:"server_endpoint_origin"`
 }
 
 // --- Request types ---
@@ -78,7 +92,13 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 				WHEN b.mcp_server_scope = 'workspace' THEN COALESCE(ws.display_name, '')
 				WHEN b.mcp_server_scope = 'crew' THEN COALESCE(cs.display_name, '')
 			END AS server_display,
-			c.name AS credential_name
+			c.name AS credential_name,
+			b.credential_approved_by,
+			COALESCE(c.type, ''), COALESCE(c.provider, ''), COALESCE(c.sensitivity, ''),
+			CASE
+				WHEN b.mcp_server_scope = 'workspace' THEN COALESCE(ws.endpoint, '')
+				WHEN b.mcp_server_scope = 'crew' THEN COALESCE(cs.endpoint, '')
+			END AS server_endpoint
 		FROM agent_mcp_bindings b
 		LEFT JOIN workspace_mcp_servers ws ON b.mcp_server_id = ws.id AND b.mcp_server_scope = 'workspace'
 		LEFT JOIN crew_mcp_servers cs ON b.mcp_server_id = cs.id AND b.mcp_server_scope = 'crew'
@@ -91,27 +111,57 @@ func (h *IntegrationHandler) ListAgentBindings(w http.ResponseWriter, r *http.Re
 	}
 	defer rows.Close()
 
-	var results []agentMCPBindingResponse
+	type pendingApproval struct {
+		b                                              agentMCPBindingResponse
+		credID, approvedBy, typ, provider, sensitivity string
+	}
+	var bindings []pendingApproval
 	for rows.Next() {
 		var b agentMCPBindingResponse
 		var enabled int
+		var credType, credProvider, credSensitivity, endpoint string
 		if err := rows.Scan(&b.ID, &b.AgentID, &b.MCPServerID, &b.MCPServerScope,
 			&b.CredentialID, &b.CredType, &b.CredHeader, &enabled, &b.ConfigOverride, &b.CreatedAt,
-			&b.ServerName, &b.ServerDisplay, &b.CredentialName); err != nil {
+			&b.ServerName, &b.ServerDisplay, &b.CredentialName,
+			&b.CredentialApprovedBy, &credType, &credProvider, &credSensitivity, &endpoint); err != nil {
 			h.logger.Error("scan agent binding", "error", err)
 			continue
 		}
 		b.Enabled = enabled == 1
+		b.ServerEndpointOrigin = mcpEndpointOrigin(endpoint)
+		credID, approvedBy := "", ""
+		if b.CredentialID != nil {
+			credID = *b.CredentialID
+		}
+		if b.CredentialApprovedBy != nil {
+			approvedBy = *b.CredentialApprovedBy
+		}
+		bindings = append(bindings, pendingApproval{b: b, credID: credID, approvedBy: approvedBy,
+			typ: credType, provider: credProvider, sensitivity: credSensitivity})
+	}
+	if err := rows.Err(); err != nil {
+		replyInternalError(w, h.logger, "iterate agent bindings", err)
+		return
+	}
+	rows.Close()
+
+	// The approval state re-checks grants with their own queries: after the
+	// rows are closed, so a single-connection pool cannot deadlock.
+	var results []agentMCPBindingResponse
+	for _, p := range bindings {
+		b := p.b
+		state, err := mcpBindingApprovalState(r.Context(), h.db, agentID, p.credID, p.approvedBy, p.typ, p.provider, p.sensitivity)
+		if err != nil {
+			replyInternalError(w, h.logger, "binding approval state", err)
+			return
+		}
+		b.CredentialApproval = state
 		if !canReadSecrets {
 			// config_override_json replaces the server's config_json
 			// (its headers) for this agent, so it is as secret.
 			b.ConfigOverride = redactIntegrationJSON(b.ConfigOverride)
 		}
 		results = append(results, b)
-	}
-	if err := rows.Err(); err != nil {
-		replyInternalError(w, h.logger, "iterate agent bindings", err)
-		return
 	}
 	if results == nil {
 		results = []agentMCPBindingResponse{}
@@ -236,11 +286,21 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 	if !canReadIntegrationSecrets(role) {
 		override = redactIntegrationJSON(override)
 	}
+	// The create was authorized just now: an OWNER/ADMIN approved it, anyone
+	// else bound a credential granted to the agent.
+	approval := mcpBindingApprovalNone
+	switch {
+	case approvedBy != nil:
+		approval = mcpBindingApprovalApproved
+	case req.CredentialID != nil && *req.CredentialID != "":
+		approval = mcpBindingApprovalGranted
+	}
 	writeJSON(w, http.StatusCreated, agentMCPBindingResponse{
 		ID: id, AgentID: agentID, MCPServerID: req.MCPServerID,
 		MCPServerScope: req.MCPServerScope, CredentialID: req.CredentialID,
 		CredType: &credType, CredHeader: req.CredHeader,
 		Enabled: enabled == 1, ConfigOverride: override, CreatedAt: now,
+		CredentialApproval: approval, CredentialApprovedBy: approvedBy,
 	})
 }
 

@@ -206,6 +206,40 @@ func mcpBindingDeliveryRefusal(ctx context.Context, db *sql.DB, agentID, credID,
 	return "", nil
 }
 
+// Values of agentMCPBindingResponse.CredentialApproval.
+const (
+	mcpBindingApprovalNone       = "none"
+	mcpBindingApprovalApproved   = "approved"
+	mcpBindingApprovalLegacy     = "legacy"
+	mcpBindingApprovalGranted    = "granted"
+	mcpBindingApprovalNeedsAdmin = "needs_admin_approval"
+	mcpBindingApprovalNotGranted = "not_granted"
+)
+
+// mcpBindingApprovalState is the approval state of one binding, from the same
+// rule the delivery applies (mcpBindingDeliveryRefusal), so the list never
+// says a binding works when the next run would refuse it.
+func mcpBindingApprovalState(ctx context.Context, db *sql.DB, agentID, credID, approvedBy, typ, provider, sensitivity string) (string, error) {
+	if credID == "" {
+		return mcpBindingApprovalNone, nil
+	}
+	refusal, err := mcpBindingDeliveryRefusal(ctx, db, agentID, credID, approvedBy, typ, provider, sensitivity)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case refusal == mcpRefusalCredentialNeedsAdmin:
+		return mcpBindingApprovalNeedsAdmin, nil
+	case refusal != "":
+		return mcpBindingApprovalNotGranted, nil
+	case approvedBy == mcpBindingApprovedLegacy:
+		return mcpBindingApprovalLegacy, nil
+	case approvedBy != "":
+		return mcpBindingApprovalApproved, nil
+	}
+	return mcpBindingApprovalGranted, nil
+}
+
 // auditMCPBindingDeliveryRefusal writes a refused delivery to the credential's
 // timeline, once per (agent, credential, reason) and hour when dedup is set.
 func auditMCPBindingDeliveryRefusal(ctx context.Context, db *sql.DB, logger *slog.Logger, dedup *credDeliveryAuditDedup, agentID, credID, serverID, consumer, reason string) {

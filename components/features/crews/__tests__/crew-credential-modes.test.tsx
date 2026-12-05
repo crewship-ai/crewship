@@ -83,6 +83,35 @@ describe("CrewCredentialModes", () => {
     expect(screen.queryByRole("button", { name: /allow exception/i })).not.toBeInTheDocument()
   })
 
+  // OpenCode puts the key of every provider its model is not routed to into
+  // the agent env: that key needs an exception (REFUSED without one), while
+  // the routed provider's key stays in the sidecar (PROTECTED). The view must
+  // keep the two apart, down to where each is delivered.
+  it("tells an OpenCode env-delivered key apart from a sidecar-only key", async () => {
+    const opencode = {
+      ...payload,
+      summary: { PROTECTED: 1, REFUSED: 1 },
+      credentials: [
+        { credential_id: "c-env", name: "ANTHROPIC_KEY", type: "API_KEY", provider: "ANTHROPIC", sensitivity: "STANDARD", delivery_mode: "REFUSED", delivery_reason: "no_protected_path", delivery_consumers: ["agent_env"], agent_delivery_exception: null },
+        { credential_id: "c-routed", name: "OPENROUTER_KEY", type: "API_KEY", provider: "OPENROUTER", sensitivity: "STANDARD", delivery_mode: "PROTECTED", delivery_reason: "sidecar", delivery_consumers: ["sidecar_proxy"], agent_delivery_exception: null },
+      ],
+    }
+    h.apiFetch.mockResolvedValue({ ok: true, status: 200, json: async () => opencode })
+    render(<CrewCredentialModes workspaceId="ws1" crewId="crew_1" canManage />)
+    await screen.findByTestId("crew-credential-modes")
+    const [envRow, routedRow] = screen.getAllByRole("listitem")
+    expect(envRow).toHaveTextContent("Refused")
+    expect(envRow).toHaveTextContent("No protected path exists for this use, and no exception is approved.")
+    expect(routedRow).toHaveTextContent("Protected")
+    expect(routedRow).toHaveTextContent("Delivered through the sidecar.")
+    fireEvent.click(screen.getAllByRole("button", { name: "Manage" })[0])
+    expect(screen.getByText("Delivered to: agent environment")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /allow exception/i })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Close" }))
+    fireEvent.click(screen.getAllByRole("button", { name: "Manage" })[1])
+    expect(screen.getByText("Delivered to: LLM proxy")).toBeInTheDocument()
+  })
+
   it("reports a load failure instead of an empty list", async () => {
     h.apiFetch.mockResolvedValue({ ok: false, status: 404, json: async () => ({ error: "Crew not found" }) })
     render(<CrewCredentialModes workspaceId="ws1" crewId="crew_1" canManage />)

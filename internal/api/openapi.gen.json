@@ -1317,6 +1317,21 @@
             "nullable": true,
             "type": "string"
           },
+          "credential_approval": {
+            "enum": [
+              "none",
+              "approved",
+              "legacy",
+              "granted",
+              "needs_admin_approval",
+              "not_granted"
+            ],
+            "type": "string"
+          },
+          "credential_approved_by": {
+            "nullable": true,
+            "type": "string"
+          },
           "credential_id": {
             "nullable": true,
             "type": "string"
@@ -1340,6 +1355,9 @@
           "server_display_name": {
             "type": "string"
           },
+          "server_endpoint_origin": {
+            "type": "string"
+          },
           "server_name": {
             "type": "string"
           }
@@ -1357,7 +1375,10 @@
           "created_at",
           "server_name",
           "server_display_name",
-          "credential_name"
+          "credential_name",
+          "credential_approval",
+          "credential_approved_by",
+          "server_endpoint_origin"
         ],
         "type": "object"
       },

@@ -1839,7 +1839,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			"agent_id", req.AgentID, "credential_id", r.Credential.ID, "env_var", r.Credential.EnvVarName,
 			"adapter", req.CLIAdapter, "reason", r.Decision.Reason, "enforced", r.Enforced)
 	}
-	if err := agentEnvLLMKeyRefusedError(refusals); err != nil {
+	if err := agentEnvLLMKeyRefusedError(refusals, req.SkipSidecar && !viaSidecar); err != nil {
 		o.failRun(ctx, *req, runID, "error")
 		return nil, err
 	}

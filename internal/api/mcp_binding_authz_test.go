@@ -7,6 +7,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -289,5 +290,127 @@ func TestMCPBindingDelivery_LegacyPathWithholdsUngrantedBinding(t *testing.T) {
 	}
 	if a := deliveryAuditRows(t, h.db, "cr-mcp-ungranted"); len(a) != 1 || a[0]["reason"] != mcpRefusalCredentialNotGranted {
 		t.Errorf("refusal audit = %v", a)
+	}
+}
+
+// crewServer adds one more crew MCP server to the rig and returns its id.
+func (g mcpBindingAuthzRig) crewServer(t *testing.T, name, endpoint string) string {
+	t.Helper()
+	req := makeReq(t, "POST", "/api/v1/crews/crew1/integrations", map[string]string{
+		"name": name, "display_name": name, "transport": "streamable-http", "endpoint": endpoint,
+	}, g.ws, "ADMIN")
+	req.SetPathValue("crewId", "crew1")
+	rr := httptest.NewRecorder()
+	g.h.CreateCrewIntegration(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create crew integration %s: %d %s", name, rr.Code, rr.Body.String())
+	}
+	var srv crewMCPServerResponse
+	if err := json.NewDecoder(rr.Body).Decode(&srv); err != nil {
+		t.Fatal(err)
+	}
+	return srv.ID
+}
+
+func (g mcpBindingAuthzRig) list(t *testing.T, role string) map[string]agentMCPBindingResponse {
+	t.Helper()
+	req := makeReq(t, "GET", "/api/v1/agents/agent1/integrations", nil, g.ws, role)
+	req.SetPathValue("agentId", "agent1")
+	rr := httptest.NewRecorder()
+	g.h.ListAgentBindings(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list bindings as %s: %d %s", role, rr.Code, rr.Body.String())
+	}
+	var rows []agentMCPBindingResponse
+	if err := json.NewDecoder(rr.Body).Decode(&rows); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]agentMCPBindingResponse{}
+	for _, b := range rows {
+		out[b.MCPServerID] = b
+	}
+	return out
+}
+
+// Stream docs8, item 3: before an OWNER/ADMIN re-approves a binding they see
+// its approval state, the credential and where it goes (server name and
+// endpoint origin). The state follows the delivery rule, so a binding the
+// next run refuses never lists as working; a re-save by an ADMIN approves it.
+func TestMCPBindingAuthz_ListShowsApprovalState(t *testing.T) {
+	g := newMCPBindingAuthzRig(t)
+	seedMCPBindCredential(t, g.db, "cred-sealed", g.ws, "API_KEY", "CUSTOM", SensitivitySealed)
+	seedMCPBindCredential(t, g.db, "cred-login", g.ws, "API_KEY", "ANTHROPIC", "STANDARD")
+	seedCredential(t, g.db, "cred-granted", g.ws, "granted-token")
+	grantCredentialForTest(t, g.db, "agent1", "cred-granted")
+	seedCredential(t, g.db, "cred-plain", g.ws, "plain-token")
+
+	servers := map[string]string{}
+	cases := []struct {
+		name, cred string
+		approvedBy any
+		want       string
+	}{
+		{"sealed-legacy", "cred-sealed", "legacy", mcpBindingApprovalNeedsAdmin},
+		{"login-unapproved", "cred-login", nil, mcpBindingApprovalNeedsAdmin},
+		{"sealed-approved", "cred-sealed", "admin-user", mcpBindingApprovalApproved},
+		{"plain-legacy", "cred-plain", "legacy", mcpBindingApprovalLegacy},
+		{"granted", "cred-granted", nil, mcpBindingApprovalGranted},
+		{"ungranted", "cred-plain", nil, mcpBindingApprovalNotGranted},
+		{"no-credential", "", nil, mcpBindingApprovalNone},
+	}
+	for i, c := range cases {
+		id := g.crewServer(t, c.name, "https://"+c.name+".example:8443/mcp?token=hidden")
+		servers[c.name] = id
+		var cred any
+		if c.cred != "" {
+			cred = c.cred
+		}
+		if _, err := g.db.Exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, enabled, created_at, credential_approved_by)
+			VALUES (?, 'agent1', ?, 'crew', ?, 'bearer', 1, datetime('now', ?), ?)`,
+			"b-"+c.name, id, cred, fmt.Sprintf("-%d seconds", i), c.approvedBy); err != nil {
+			t.Fatalf("seed binding %s: %v", c.name, err)
+		}
+	}
+
+	for _, role := range []string{"ADMIN", "MANAGER"} {
+		got := g.list(t, role)
+		for _, c := range cases {
+			b, ok := got[servers[c.name]]
+			if !ok {
+				t.Fatalf("%s: binding %s missing", role, c.name)
+			}
+			if b.CredentialApproval != c.want {
+				t.Errorf("%s: %s credential_approval = %q, want %q", role, c.name, b.CredentialApproval, c.want)
+			}
+			if want := "https://" + c.name + ".example:8443"; b.ServerEndpointOrigin != want {
+				t.Errorf("%s: %s server_endpoint_origin = %q, want %q", role, c.name, b.ServerEndpointOrigin, want)
+			}
+			if b.ServerName != c.name {
+				t.Errorf("%s: %s server_name = %q", role, c.name, b.ServerName)
+			}
+			if c.cred != "" && (b.CredentialName == nil || *b.CredentialName == "") {
+				t.Errorf("%s: %s credential_name missing", role, c.name)
+			}
+		}
+		if b := got[servers["sealed-legacy"]]; b.CredentialApprovedBy == nil || *b.CredentialApprovedBy != "legacy" {
+			t.Errorf("%s: sealed-legacy credential_approved_by = %v, want legacy", role, b.CredentialApprovedBy)
+		}
+		if b := got[servers["granted"]]; b.CredentialApprovedBy != nil {
+			t.Errorf("%s: granted credential_approved_by = %v, want null", role, *b.CredentialApprovedBy)
+		}
+	}
+
+	// Re-approval is a re-save of the same credential by an ADMIN.
+	req := makeReq(t, "PATCH", "/api/v1/agents/agent1/integrations/b-sealed-legacy", map[string]any{"credential_id": "cred-sealed"}, g.ws, "ADMIN")
+	req.SetPathValue("agentId", "agent1")
+	req.SetPathValue("integrationId", "b-sealed-legacy")
+	rr := httptest.NewRecorder()
+	g.h.UpdateAgentBinding(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("ADMIN re-save: %d %s", rr.Code, rr.Body.String())
+	}
+	b := g.list(t, "ADMIN")[servers["sealed-legacy"]]
+	if b.CredentialApproval != mcpBindingApprovalApproved || b.CredentialApprovedBy == nil || *b.CredentialApprovedBy != "test-user-id" {
+		t.Fatalf("after re-save: %q by %v, want approved by test-user-id", b.CredentialApproval, b.CredentialApprovedBy)
 	}
 }

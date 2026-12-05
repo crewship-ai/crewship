@@ -110,9 +110,12 @@ func credentialsConnectorsAuthProfileSchemaCatalog() (map[string]map[string]Doma
 			"id": str(), "agent_id": str(), "mcp_server_id": str(), "mcp_server_scope": str(), "credential_id": nullableString(),
 			"cred_type": nullableString(), "cred_header": nullableString(), "enabled": boolean(), "config_override_json": nullableString(),
 			"created_at": str(), "server_name": str(), "server_display_name": str(), "credential_name": nullableString(),
+			"credential_approval":    map[string]any{"type": "string", "enum": []string{"none", "approved", "legacy", "granted", "needs_admin_approval", "not_granted"}},
+			"credential_approved_by": nullableString(), "server_endpoint_origin": str(),
 		},
 			"id", "agent_id", "mcp_server_id", "mcp_server_scope", "credential_id", "cred_type", "cred_header",
-			"enabled", "config_override_json", "created_at", "server_name", "server_display_name", "credential_name"),
+			"enabled", "config_override_json", "created_at", "server_name", "server_display_name", "credential_name",
+			"credential_approval", "credential_approved_by", "server_endpoint_origin"),
 		"AgentIntegrationBindingRequest": request(map[string]any{
 			"mcp_server_id": str(), "mcp_server_scope": str(), "credential_id": nullableString(), "cred_type": nullableString(),
 			"cred_header": nullableString(), "env_var_name": nullableString(), "enabled": map[string]any{"type": "boolean", "nullable": true}, "config_override_json": nullableString(),
