@@ -69,6 +69,7 @@ func (info ChatInfo) ToAgentRunRequest(o AgentRunOverrides) orchestrator.AgentRu
 		LocalModelBaseURL:     info.LocalModelBaseURL,
 		LocalModelAPIKey:      info.LocalModelAPIKey,
 		LocalModelHeaders:     info.LocalModelHeaders,
+		LocalModelCredential:  info.LocalModelCredential,
 		SystemPrompt:          info.SystemPrompt,
 		UserMessage:           o.UserMessage,
 		ToolProfile:           info.ToolProfile,

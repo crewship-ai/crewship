@@ -119,13 +119,16 @@ type ChatInfo struct {
 	// LocalModelAPIKey / LocalModelHeaders carry optional endpoint auth (#961).
 	LocalModelAPIKey  string
 	LocalModelHeaders map[string]string
-	SystemPrompt      string
-	ToolProfile       string
-	Credentials       []orchestrator.Credential
-	TimeoutSecs       int
-	WorkspaceID       string
-	MemoryEnabled     bool
-	CrewMembers       []orchestrator.CrewMember
+	// LocalModelCredential is the delivery metadata of the key's source
+	// credential (no value); see orchestrator.AgentRunRequest.
+	LocalModelCredential *orchestrator.Credential
+	SystemPrompt         string
+	ToolProfile          string
+	Credentials          []orchestrator.Credential
+	TimeoutSecs          int
+	WorkspaceID          string
+	MemoryEnabled        bool
+	CrewMembers          []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew

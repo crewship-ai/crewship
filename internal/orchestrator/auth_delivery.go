@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/codexauth"
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/geminiauth"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
@@ -207,19 +208,53 @@ func syncLoginFile(
 	req AgentRunRequest,
 	logger *slog.Logger,
 ) error {
-	d, login, ok := fileLogin(req)
-	if !d.FileDelivered() {
+	f, err := renderRunLoginFile(req)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !f.delivery.FileDelivered():
 		return nil
+	case f.body == nil:
+		return removeLoginFile(ctx, container, containerID, req.AgentSlug, req.RunID, f.delivery.File, logger)
+	}
+	if err := writeFileViaContainer(ctx, container, containerID, agentHomeDir(req.AgentSlug, req.RunID), f.delivery.File, string(f.body), containerFileSecret, logger); err != nil {
+		return err
+	}
+	if logger != nil && f.login.ID != "" {
+		logger.Info("login delivered",
+			"agent_slug", req.AgentSlug, "cli_adapter", req.CLIAdapter, "credential_id", f.login.ID,
+			"plan", loginPlanLabel(f.delivery, f.login), "path", f.delivery.File)
+	}
+	return nil
+}
+
+// renderedLoginFile is the login file one run gets: body nil means the file is
+// removed (no login of the adapter's kind, or the write gate refused it).
+type renderedLoginFile struct {
+	delivery AuthDelivery
+	body     []byte
+	login    Credential
+}
+
+// renderRunLoginFile renders the adapter's login file for this run, without
+// touching the container. The rendered login passes the credential write gate
+// as the login-file sink, the one place a Codex or Gemini login may go
+// (placeholder refresh token); a multi-provider key file (OpenCode auth.json)
+// gates each key in its renderer.
+func renderRunLoginFile(req AgentRunRequest) (renderedLoginFile, error) {
+	d, login, ok := fileLogin(req)
+	out := renderedLoginFile{delivery: d}
+	if !d.FileDelivered() {
+		return out, nil
 	}
 	if d.RenderSet != nil {
 		body, err := d.RenderSet(req)
-		if err != nil {
-			return err
-		}
-		return writeFileViaContainer(ctx, container, containerID, agentHomeDir(req.AgentSlug, req.RunID), d.File, string(body), containerFileSecret, logger)
+		out.body = body
+		return out, err
 	}
-	if !ok {
-		return removeLoginFile(ctx, container, containerID, req.AgentSlug, req.RunID, d.File, logger)
+	if !ok || !req.allowCredentialWrite(login, creddelivery.ConsumerAgentFile, sinkLoginFile) {
+		return out, nil
 	}
 	var body []byte
 	var err error
@@ -242,17 +277,10 @@ func syncLoginFile(
 		body, err = d.Render(login.PlainValue, time.Now())
 	}
 	if err != nil {
-		return fmt.Errorf("%s login %s: %w", req.CLIAdapter, login.ID, err)
+		return out, fmt.Errorf("%s login %s: %w", req.CLIAdapter, login.ID, err)
 	}
-	if err := writeFileViaContainer(ctx, container, containerID, agentHomeDir(req.AgentSlug, req.RunID), d.File, string(body), containerFileSecret, logger); err != nil {
-		return err
-	}
-	if logger != nil {
-		logger.Info("login delivered",
-			"agent_slug", req.AgentSlug, "cli_adapter", req.CLIAdapter, "credential_id", login.ID,
-			"plan", loginPlanLabel(d, login), "path", d.File)
-	}
-	return nil
+	out.body, out.login = body, login
+	return out, nil
 }
 
 // removeLoginFile deletes a previously delivered login. Best-effort in the

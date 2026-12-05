@@ -1,0 +1,237 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/creddelivery"
+	"github.com/crewship-ai/crewship/internal/encryption"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
+)
+
+// Security review 3 (credentials v2). Synthetic values only.
+
+const shapedSetupToken = "sk-ant-oat01-SYNTHETIC-API-KEY-ROW"
+
+func valueShapeOf(t *testing.T, db *sql.DB, id string) sql.NullString {
+	t.Helper()
+	var s sql.NullString
+	if err := db.QueryRow(`SELECT value_shape FROM credentials WHERE id = ?`, id).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Finding 2: the marker is classified lazily from the value, reset by the
+// database when the value changes, and only for sidecar-held types.
+func TestCredentialValueShape_ClassifiedAndReset(t *testing.T) {
+	db := setupTestDB(t)
+	ensureEncryptionKey(t)
+	userID := seedTestUser(t, db)
+	wsID := seedTestWorkspace(t, db, userID)
+	seedGateCredential(t, db, wsID, userID, "vs-key", "vs-key", "API_KEY", "", false, "", shapedSetupToken)
+	seedGateCredential(t, db, wsID, userID, "vs-plain", "vs-plain", "API_KEY", "", false, "", "sk-ant-api03-SYNTH")
+	seedGateCredential(t, db, wsID, userID, "vs-secret", "vs-secret", "GENERIC_SECRET", "", false, "", shapedSetupToken)
+
+	if s := valueShapeOf(t, db, "vs-key"); s.Valid {
+		t.Fatalf("new row classified before ensure: %v", s)
+	}
+	if err := ensureCredentialValueShapes(context.Background(), db, nil); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"vs-key": creddelivery.ValueShapeClaudeSetupToken, "vs-plain": "", "vs-secret": ""} {
+		if s := valueShapeOf(t, db, id); !s.Valid || s.String != want {
+			t.Errorf("%s value_shape = %v, want %q", id, s, want)
+		}
+	}
+	// Rotating the value resets the marker (trigger), and the next pass
+	// classifies the new value.
+	enc, err := encryption.Encrypt("sk-ant-api03-ROTATED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execOrFatal(t, db, `UPDATE credentials SET encrypted_value = ? WHERE id = 'vs-key'`, enc)
+	if s := valueShapeOf(t, db, "vs-key"); s.Valid {
+		t.Fatalf("value_shape survived a value change: %v", s)
+	}
+	if err := ensureCredentialValueShapes(context.Background(), db, []string{"vs-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := valueShapeOf(t, db, "vs-key"); !s.Valid || s.String != "" {
+		t.Errorf("rotated value_shape = %v, want ''", s)
+	}
+	// A type change resets it too.
+	execOrFatal(t, db, `UPDATE credentials SET type = 'SECRET' WHERE id = 'vs-plain'`)
+	if s := valueShapeOf(t, db, "vs-plain"); s.Valid {
+		t.Errorf("value_shape survived a type change: %v", s)
+	}
+}
+
+// Finding 2: an API_KEY row holding a setup-token is decided by D6 on both
+// sides of the API: the delivery gate and the mode view.
+func TestCredentialValueShape_APIKeySetupTokenIsD6(t *testing.T) {
+	db := setupTestDB(t)
+	ensureEncryptionKey(t)
+	userID := seedTestUser(t, db)
+	wsID := seedTestWorkspace(t, db, userID)
+	seedGateCredential(t, db, wsID, userID, "d6-key", "d6-key", "API_KEY", "", false, "", shapedSetupToken)
+	execOrFatal(t, db, `UPDATE credentials SET provider = 'ANTHROPIC' WHERE id = 'd6-key'`)
+
+	if err := ensureCredentialValueShapes(context.Background(), db, nil); err != nil {
+		t.Fatal(err)
+	}
+	metas, err := loadCredDeliveryMetaMany(context.Background(), db, []string{"d6-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := metas["d6-key"]
+	if meta.ValueShape != creddelivery.ValueShapeClaudeSetupToken {
+		t.Fatalf("gate metadata value shape = %q", meta.ValueShape)
+	}
+	d := deliveredCredential{ID: "d6-key", Type: "API_KEY", Provider: "ANTHROPIC", EnvVar: "ANTHROPIC_API_KEY", ValueShape: meta.ValueShape}
+	if c := agentRunConsumerByCredential(d); c != creddelivery.ConsumerAgentEnv {
+		t.Fatalf("consumer = %s, want agent_env", c)
+	}
+	g := newCredDeliveryGate(db, newTestLogger(), true, "", "agent_run")
+	if g.allowDelivery(context.Background(), meta, creddelivery.PartValue, creddelivery.ConsumerAgentEnv) {
+		t.Error("gate delivered a setup-token stored as API_KEY without an exception, flag on")
+	}
+
+	rows, err := loadCredentialModeRows(context.Background(), db, []string{"d6-key"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := computeCredentialDeliveryMode(rows["d6-key"].facts, false)
+	if m.Mode == creddelivery.ModeProtected || m.Reason != creddelivery.ReasonLongLivedTokenNoException {
+		t.Errorf("mode view = %+v, want %s (not PROTECTED)", m, creddelivery.ReasonLongLivedTokenNoException)
+	}
+}
+
+// Finding 3: every loader hands the orchestrator the full delivery metadata.
+func TestDeliveredCredential_OrchestratorCredentialCarriesMetadata(t *testing.T) {
+	d := deliveredCredential{ID: "k", EnvVar: "ANTHROPIC_API_KEY", Type: "API_KEY", Provider: "ANTHROPIC",
+		Sensitivity: creddelivery.SensitivitySealed, HandleOnly: true, AgentDelivery: credAgentDeliveryException}
+	c := d.orchestratorCredential()
+	if c.Sensitivity != creddelivery.SensitivitySealed || !c.HandleOnly || !c.AgentDeliveryException {
+		t.Fatalf("orchestratorCredential dropped metadata: %+v", c)
+	}
+	pl := deliveredCredential{ID: "p", Type: "PROVIDER_LOGIN", Provider: "OPENAI", LoginMode: "api_key"}.orchestratorCredential()
+	if len(pl.Fields) != 1 || pl.Fields[0].Value != "api_key" {
+		t.Fatalf("provider login mode part missing: %+v", pl.Fields)
+	}
+}
+
+// Finding 6: the workspace-default endpoint is decided before it is opened,
+// and its delivery metadata travels with the key.
+func TestResolveLocalModelEndpoint_WorkspaceDefaultDecidedBeforeDecrypt(t *testing.T) {
+	setTestEncryptionKeyParallelSafe(t)
+	db := setupTestDB(t)
+	mustExec(t, db, `INSERT INTO users (id, email) VALUES ('u1', 'u1@ex.com')`)
+	mustExec(t, db, `INSERT INTO workspaces (id, name, slug) VALUES ('ws-g', 'G', 'g')`)
+	enc, err := encryption.Encrypt(`{"baseURL":"http://10.0.0.5:11434/v1","apiKey":"LOCALKEY-SYNTH"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, status, created_by, sensitivity)
+		VALUES ('ep', 'ws-g', 'ep', ?, 'ENDPOINT_URL', 'OLLAMA', 'ACTIVE', 'u1', 'SEALED')`, enc)
+
+	gate := newCredDeliveryGate(db, newTestLogger(), false, "", "agent_run")
+	got := resolveLocalModelEndpoint(context.Background(), db, discardLogger(), "", "ws-g", nil, gate, creddelivery.ConsumerAgentEnv)
+	if got.BaseURL != "" || got.APIKey != "" {
+		t.Fatalf("SEALED endpoint delivered to agent_env: %+v", got)
+	}
+	if gate.err() == nil {
+		t.Error("refusal not surfaced by the gate")
+	}
+
+	mustExec(t, db, `UPDATE credentials SET sensitivity = 'STANDARD' WHERE id = 'ep'`)
+	got = resolveLocalModelEndpoint(context.Background(), db, discardLogger(), "", "ws-g", nil,
+		newCredDeliveryGate(db, newTestLogger(), true, "", "agent_run"), creddelivery.ConsumerSidecarProxy)
+	if got.BaseURL == "" || got.CredentialID != "ep" || got.Type != CredTypeEndpointURL {
+		t.Fatalf("endpoint metadata not carried: %+v", got)
+	}
+}
+
+// The orchestrator side agrees with the API mode view: whatever the view
+// calls PROTECTED for an agent-run credential, the orchestrator's writers put
+// nowhere on the agent side (delivery_v2 on).
+func TestModeViewProtectedNeverReachesAgent(t *testing.T) {
+	cases := []credentialModeFacts{
+		{Type: "API_KEY", Provider: "ANTHROPIC"},
+		{Type: "API_KEY", Provider: "OPENAI"},
+		{Type: "API_KEY", Provider: "GOOGLE"},
+		{Type: "API_KEY", Provider: "ZAI_CODING_PLAN"},
+		{Type: "API_KEY", Provider: "ANTHROPIC", ValueShape: creddelivery.ValueShapeClaudeSetupToken},
+		{Type: "API_KEY", Provider: "ANTHROPIC", Sensitivity: creddelivery.SensitivitySealed},
+		{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", LoginMode: "api_key"},
+		{Type: "SECRET", Provider: ""},
+		{Type: "CLI_TOKEN", Provider: "OPENAI"},
+	}
+	envFor := map[string]string{"ANTHROPIC": "ANTHROPIC_API_KEY", "OPENAI": "OPENAI_API_KEY", "GOOGLE": "GEMINI_API_KEY", "ZAI_CODING_PLAN": "ZAI_CODING_PLAN_API_KEY", "": "OPENAI_API_KEY"}
+	adapters := [][3]string{{"CLAUDE_CODE", "ANTHROPIC", "claude-sonnet-4-5"}, {"CODEX_CLI", "OPENAI", "gpt-5"}, {"GEMINI_CLI", "GOOGLE", "gemini-2.5-pro"},
+		{"OPENCODE", "ANTHROPIC", "anthropic/claude-sonnet-4-5"}, {"OPENCODE", "ZAI_CODING_PLAN", "zai-coding-plan/glm-4.6"}}
+	protected := 0
+	for _, f := range cases {
+		f.EnvVars = []string{envFor[f.Provider]}
+		f.DirectDelivery = true
+		m := computeCredentialDeliveryMode(f, false)
+		if m.Mode != creddelivery.ModeProtected {
+			continue
+		}
+		protected++
+		value := "MODEVIEW-PROTECTED-SYNTH"
+		if f.ValueShape == creddelivery.ValueShapeClaudeSetupToken {
+			value = "sk-ant-oat01-" + value
+		}
+		c := orchestrator.Credential{ID: "c", EnvVarName: f.EnvVars[0], PlainValue: value, Type: f.Type, Provider: f.Provider, Sensitivity: f.Sensitivity}
+		if f.LoginMode != "" {
+			c.Fields = []orchestrator.CredentialField{{Key: "mode", Value: f.LoginMode}}
+		}
+		for _, a := range adapters {
+			for _, via := range []bool{true, false} {
+				req := orchestrator.AgentRunRequest{AgentSlug: "a", RunID: "r", CLIAdapter: a[0], LLMProvider: a[1], LLMModel: a[2], Credentials: []orchestrator.Credential{c}, SkipSidecar: !via}
+				out := orchestrator.SimulateAgentCredentialWrites(req, via, false, true)
+				for _, e := range out.Env {
+					if strings.Contains(e, value) {
+						t.Errorf("%+v (%s, via=%v): mode view PROTECTED, value in agent env", f, a[0], via)
+					}
+				}
+				for sink, bodies := range out.Files {
+					for _, b := range bodies {
+						if strings.Contains(b, value) {
+							t.Errorf("%+v (%s, via=%v): mode view PROTECTED, value in %s", f, a[0], via, sink)
+						}
+					}
+				}
+			}
+		}
+	}
+	if protected < 5 {
+		t.Fatalf("only %d PROTECTED cases exercised", protected)
+	}
+}
+
+// Finding 2 on the run path: a row stored before the marker existed is
+// decided by its metadata before it is opened, and by its shape right after,
+// before anything is delivered. A SEALED "API key" holding a setup-token
+// fails the run naming the credential, and the marker is recorded.
+func TestResolve_UnclassifiedSetupTokenRecheckedAfterOpen(t *testing.T) {
+	h, wsID, _, agentID := covCfg2Rig(t)
+	enc, err := encryption.Encrypt(shapedSetupToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execOrFatal(t, h.db, `INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, status, created_by, sensitivity, agent_delivery)
+		VALUES ('cr-shaped', ?, 'shaped-anthropic-key', ?, 'API_KEY', 'ANTHROPIC', 'ACTIVE', 'test-user-id', 'SEALED', ?)`, wsID, enc, credAgentDeliveryException)
+	execOrFatal(t, h.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority) VALUES ('ac-shaped', ?, 'cr-shaped', 'ANTHROPIC_API_KEY', 1)`, agentID)
+
+	rr := covCfg2Resolve(t, h, agentID)
+	if rr.Code != 422 || !strings.Contains(rr.Body.String(), "shaped-anthropic-key") || strings.Contains(rr.Body.String(), shapedSetupToken) {
+		t.Fatalf("resolve = %d %s, want 422 naming the credential, without its value", rr.Code, rr.Body.String())
+	}
+	if s := valueShapeOf(t, h.db, "cr-shaped"); s.String != creddelivery.ValueShapeClaudeSetupToken {
+		t.Errorf("marker not recorded after open: %v", s)
+	}
+}

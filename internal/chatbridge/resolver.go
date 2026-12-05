@@ -137,6 +137,31 @@ type chatResolveResponse struct {
 	// agent env and never on a user-facing credential read path.
 	LocalModelAPIKey  string            `json:"local_model_api_key,omitempty"`
 	LocalModelHeaders map[string]string `json:"local_model_headers,omitempty"`
+	// LocalModelCredential is the value-less delivery metadata of the
+	// credential the key came from; the orchestrator's write gate decides an
+	// inlined key on it (credentials v2, security review 3 finding 6).
+	LocalModelCredential *localModelCredentialEntry `json:"local_model_credential,omitempty"`
+}
+
+// localModelCredentialEntry mirrors internal/api.localModelCredentialMeta.
+type localModelCredentialEntry struct {
+	ID                     string `json:"id,omitempty"`
+	Type                   string `json:"type,omitempty"`
+	Provider               string `json:"provider,omitempty"`
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
+}
+
+// orchestratorCredential is the value-less orchestrator.Credential the write
+// gate decides the local-model key as; nil stays nil.
+func (e *localModelCredentialEntry) orchestratorCredential() *orchestrator.Credential {
+	if e == nil {
+		return nil
+	}
+	return &orchestrator.Credential{
+		ID: e.ID, Type: e.Type, Provider: e.Provider,
+		Sensitivity: e.Sensitivity, AgentDeliveryException: e.AgentDeliveryException,
+	}
 }
 
 // installedSkillEntry mirrors internal/api.installedSkillResponse.
@@ -915,6 +940,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		LocalModelBaseURL:     data.LocalModelBaseURL,
 		LocalModelAPIKey:      data.LocalModelAPIKey,
 		LocalModelHeaders:     data.LocalModelHeaders,
+		LocalModelCredential:  data.LocalModelCredential.orchestratorCredential(),
 		OpenedByUserID:        data.OpenedByUserID,
 		RoleTitle:             data.RoleTitle,
 		Visibility:            data.Visibility,

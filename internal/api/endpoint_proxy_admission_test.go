@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
 
@@ -32,7 +33,7 @@ func TestEndpointProxySourceAdmission(t *testing.T) {
 	mustExec(t, db, `INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name) VALUES('endpoint-grant',?,'endpoint-source','OWN_ENDPOINT')`, agent)
 	h := NewInternalHandler(db, bindTestMaster, testLogger())
 	original := mcpCredEntry{ID: "endpoint-source", Type: CredTypeEndpointURL, EnvVar: "OWN_ENDPOINT", Value: value, SourceRevision: endpointSourceRevision(enc), AgentIDs: []string{agent}, AgentGrants: map[string]string{agent: ""}}
-	ep := resolveLocalModelEndpoint(context.Background(), db, testLogger(), agent, ws, []mcpCredEntry{original})
+	ep := resolveLocalModelEndpoint(context.Background(), db, testLogger(), agent, ws, []mcpCredEntry{original}, nil, creddelivery.ConsumerSidecarProxy)
 	projected, added := h.appendProxiedEndpointCredential([]mcpCredEntry{original}, ep)
 	if !added || len(projected) != 1 {
 		t.Fatalf("authenticated endpoint not projected exactly once: %d entries", len(projected))

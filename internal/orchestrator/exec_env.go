@@ -99,12 +99,15 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 			// #2428: a Codex or Gemini login is a file, never an env var —
 			// see auth_delivery.go. Writing the JSON blob into the env would
 			// hand the agent the refresh token for nothing.
-		} else if llmKeyEnvWithheld(req, *activeCred) {
-			// Credentials v2: refused for the agent env (llm_key_agent_env.go).
 		} else if credEnvDeliverable(*activeCred) {
-			envVar := resolveEnvVar(activeCred)
-			env = append(env, envVar+"="+activeCred.PlainValue)
-			env = appendCredentialFields(env, *activeCred, true)
+			// Credentials v2: there is no sidecar on this path, so the value
+			// lands in the agent env and the write gate has the last word
+			// (credential_write_gate.go).
+			if req.allowCredentialWrite(*activeCred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
+				envVar := resolveEnvVar(activeCred)
+				env = append(env, envVar+"="+activeCred.PlainValue)
+				env = appendCredentialFields(env, *activeCred, true)
+			}
 		} else {
 			slog.Default().Warn("credential withheld from agent env: type has no credpolicy delivery row",
 				"agent_slug", req.AgentSlug, "cred_type", activeCred.Type,
@@ -136,10 +139,10 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
 				continue
 			}
-			// Credentials v2: there is no sidecar on this path, so an LLM key
-			// the API tier passed as sidecar-held lands in the agent env and
-			// Decide(agent_env) has the last word (llm_key_agent_env.go).
-			if llmKeyEnvWithheld(req, cred) {
+			// Credentials v2: there is no sidecar on this path, so every value
+			// here lands in the agent env, whatever the API tier classified it
+			// as, and the write gate has the last word.
+			if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 				continue
 			}
 			envVar := resolveEnvVar(&cred)
@@ -636,22 +639,12 @@ func mcpEnvRefRefusal(req AgentRunRequest, cred Credential, consumers map[credde
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
 	for _, c := range order {
-		d := creddelivery.Decide(creddelivery.Input{
-			CredentialID:      cred.ID,
-			Type:              cred.Type,
-			Provider:          cred.Provider,
-			Sensitivity:       cred.Sensitivity,
-			HandleOnly:        cred.HandleOnly,
-			Part:              creddelivery.PartValue,
-			Consumer:          c,
-			Purpose:           "agent_run",
-			LoginMode:         cred.decideLoginMode(),
-			ExceptionApproved: cred.AgentDeliveryException,
-		})
+		// The write gate, per consumer that receives the value.
+		d, ok := req.gateCredentialWrite(cred, c, sinkMCPEnvReference)
 		if d.Allow {
 			continue
 		}
-		if d.Enforced(req.credDeliveryV2) {
+		if !ok {
 			return true, c, d.Reason, true
 		}
 		consumer, reason = c, d.Reason
@@ -796,6 +789,13 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 			slog.Default().Warn("credential withheld from agent env: OAuth-shaped value but type has no credpolicy delivery row",
 				"agent_slug", req.AgentSlug, "cred_type", cred.Type,
 				"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+			continue
+		}
+		// Credentials v2 (security review 3, finding 2): the token goes into
+		// the agent env, so the write gate decides it as the long-lived token
+		// it is (D6), whatever its type says: an API_KEY holding a setup-token
+		// is selected here by its value.
+		if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 			continue
 		}
 		hasOAuth = true
@@ -944,10 +944,10 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
 				continue
 			}
-			// Credentials v2: the API tier passed this key as sidecar-held,
-			// but here it goes to the agent env, so Decide(agent_env) has the
-			// last word (llm_key_agent_env.go).
-			if llmKeyEnvWithheld(req, cred) {
+			// Credentials v2: the API tier may have passed this key as
+			// sidecar-held, but here it goes to the agent env, so the write
+			// gate has the last word.
+			if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 				continue
 			}
 			env = overrideEnv(env, cred.EnvVarName, cred.PlainValue)
@@ -967,14 +967,16 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 	// CLI tools (gh, glab, vercel...) read credentials from env vars, not HTTP proxy.
 	// The sidecar proxy cannot inject credentials into HTTPS CONNECT tunnels.
 	for _, cred := range req.Credentials {
-		if cred.Type == "CLI_TOKEN" && cred.EnvVarName != "" && cred.PlainValue != "" {
+		if cred.Type == "CLI_TOKEN" && cred.EnvVarName != "" && cred.PlainValue != "" &&
+			req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 			env = overrideEnv(env, cred.EnvVarName, cred.PlainValue)
 		}
 	}
 	// Primary OAuth access tokens use their explicit consumer slot. MCP
 	// companions are not primary and retain their separately requested channel.
 	for _, cred := range req.Credentials {
-		if name, ok := nativeOAuthSlot(cred, keeperEnabled, time.Now()); ok {
+		if name, ok := nativeOAuthSlot(cred, keeperEnabled, time.Now()); ok &&
+			req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 			env = append(env, name+"="+cred.PlainValue)
 		}
 	}
@@ -1010,6 +1012,9 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 				slog.Default().Warn("credential withheld from agent env: unclassified type has no credpolicy delivery row, so it cannot be delivered by any path with Keeper off",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 				continue
 			}
 			env = append(env, cred.EnvVarName+"="+cred.PlainValue)
@@ -1606,9 +1611,16 @@ func localModelConfigEnv(req AgentRunRequest, viaSidecar bool) (string, bool) {
 		// this branch they DO land in the agent environment — reported by
 		// AgentEnvCredentialExposures and redacted from logs by the scrubber's
 		// (case-insensitive) apiKey pattern.
-		p.Options.APIKey = req.LocalModelAPIKey
-		if len(req.LocalModelHeaders) > 0 {
-			p.Headers = req.LocalModelHeaders
+		//
+		// Credentials v2 (security review 3, finding 6): that makes the key and
+		// the headers an agent-env delivery of the ENDPOINT_URL credential
+		// they came from, so the write gate decides them; refused, the block
+		// keeps the endpoint and carries no auth material.
+		if localModelAuthAllowed(req) {
+			p.Options.APIKey = req.LocalModelAPIKey
+			if len(req.LocalModelHeaders) > 0 {
+				p.Headers = req.LocalModelHeaders
+			}
 		}
 	}
 
@@ -1838,7 +1850,7 @@ func AgentEnvCredentialExposures(req AgentRunRequest, keeperEnabled bool) []Cred
 			// unclassified credential named after an adapter-recognized env
 			// var is no longer injected, so it must not be reported here.
 			// Nor is a key the credentials-v2 gate withholds.
-			if !credEnvDeliverable(cred) || llmKeyEnvWithheld(req, cred) {
+			if !credEnvDeliverable(cred) || decideCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv).Enforced(req.credDeliveryV2) {
 				continue
 			}
 			out = append(out, CredentialEnvExposure{
@@ -1995,28 +2007,9 @@ func apiKeyEnvVarsForAdapter(adapter string) map[string]struct{} {
 		// OpenCode is BYOK across 75+ providers via models.dev. Accept all
 		// the common provider env vars so users can route to whichever
 		// upstream their opencode.json chose without us blocking the cred at
-		// the sidecar layer. The list is the union of the most-deployed
-		// providers in the wild — Anthropic, OpenAI, Google, plus the
-		// alternative model gateways (OpenRouter, xAI, Groq, DeepSeek) and
-		// Cursor's BYO key for users routing through Cursor.
-		return map[string]struct{}{
-			"ANTHROPIC_API_KEY":   {},
-			"OPENAI_API_KEY":      {},
-			"GOOGLE_API_KEY":      {},
-			"GEMINI_API_KEY":      {},
-			"OPENROUTER_API_KEY":  {},
-			"OPENCODE_API_KEY":    {},
-			"OPENCODE_GO_API_KEY": {},
-			"XAI_API_KEY":         {},
-			"GROQ_API_KEY":        {},
-			"DEEPSEEK_API_KEY":    {},
-			// #944: remaining providers the OPENCODE model registry
-			// advertises (lib/cli-adapters.ts) — env-var names follow the
-			// models.dev/AI-SDK provider conventions OpenCode reads.
-			"MOONSHOT_API_KEY": {},
-			"ZAI_API_KEY":      {},
-			"MINIMAX_API_KEY":  {},
-		}
+		// the sidecar layer: the Env entries of opencodeKeySlots, the one
+		// table that also says what auth.json carries.
+		return opencodeEnvKeySlots()
 	case "CURSOR_CLI":
 		// #1030 residual: cursor-agent has no endpoint / base-URL override in
 		// its configuration surface (cursor.com/docs/cli/reference/

@@ -286,7 +286,7 @@ func applyMCPConfigPolicyToClaudeJSON(in string, policy mcpConfigPolicy) (string
 // flags, gateway-routed servers (and refused stdio servers) get no tokens.json
 // with the access token — the gateway presents it upstream.
 func injectMCPOAuthTokensForRun(ctx context.Context, container provider.ContainerProvider, containerID string, req AgentRunRequest, logger *slog.Logger) error {
-	return injectMCPOAuthTokens(ctx, container, containerID, req.AgentSlug, req.RunID, mcpOAuthTokenServers(req), req.Credentials, logger)
+	return injectMCPOAuthTokens(ctx, container, containerID, req.AgentSlug, req.RunID, mcpOAuthTokenServers(req), gatedMCPOAuthTokenCredentials(req), logger)
 }
 
 // injectMCPOAuthTokens writes tokens.json files into the container for MCP

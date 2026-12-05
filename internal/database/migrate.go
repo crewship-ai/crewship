@@ -2135,6 +2135,9 @@ END;
 	// Explicit plaintext exception for agent delivery. See
 	// migrate_consts_credential_agent_delivery.go.
 	{version: 20261205120000, name: "credential_agent_delivery", sql: migrationCredentialAgentDelivery},
+	// Cleartext value-shape marker for the delivery decision. See
+	// migrate_consts_credential_value_shape.go.
+	{version: 20261205190000, name: "credential_value_shape", sql: migrationCredentialValueShape},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

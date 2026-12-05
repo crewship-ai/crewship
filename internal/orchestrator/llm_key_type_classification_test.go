@@ -62,7 +62,7 @@ func TestLLMKeyClassification_SidecarHeldOnlyWhenNoAgentChannel(t *testing.T) {
 		}
 		for _, n := range namings {
 			cred := Credential{ID: "c-" + typ, EnvVarName: n.env, Provider: n.provider, Type: typ, PlainValue: typedLLMValue}
-			if !proxyClassifiedKey(cred) {
+			if !(SidecarHeldCredential(cred) && LLMShapedKey(cred)) {
 				continue
 			}
 			if reachesAgent(t, cred) {
@@ -84,7 +84,7 @@ func TestLLMKeyBackstop_FileDeliveredTypesDecided(t *testing.T) {
 		for _, viaSidecar := range []bool{true, false} {
 			sealed := Credential{ID: "c-sealed", EnvVarName: "OPENAI_API_KEY", Provider: "OPENAI", Type: typ, PlainValue: typedLLMValue, Sensitivity: creddelivery.SensitivitySealed}
 			req := AgentRunRequest{AgentSlug: "fixture", RunID: "run-one", CLIAdapter: "CLAUDE_CODE", Credentials: []Credential{sealed}}
-			err := agentEnvLLMKeyRefusedError(agentEnvLLMKeyRefusals(req, viaSidecar, false), false)
+			err := credentialWriteRefusedError(credentialWriteRefusals(req, viaSidecar, false, nil), false)
 			if err == nil || !strings.Contains(err.Error(), "c-sealed") || !strings.Contains(err.Error(), string(creddelivery.ConsumerAgentFile)) {
 				t.Errorf("%s viaSidecar=%v: err = %v, want an agent_file refusal naming c-sealed", typ, viaSidecar, err)
 			}
@@ -92,12 +92,17 @@ func TestLLMKeyBackstop_FileDeliveredTypesDecided(t *testing.T) {
 			plain := sealed
 			plain.Sensitivity = ""
 			req.Credentials = []Credential{plain}
-			refusals := agentEnvLLMKeyRefusals(req, viaSidecar, false)
-			if len(refusals) != 1 || refusals[0].Enforced {
-				t.Errorf("%s viaSidecar=%v flag off: refusals = %+v, want one warning", typ, viaSidecar, refusals)
+			refusals := credentialWriteRefusals(req, viaSidecar, false, nil)
+			if len(refusals) == 0 {
+				t.Errorf("%s viaSidecar=%v flag off: no refusal, want warnings", typ, viaSidecar)
+			}
+			for _, r := range refusals {
+				if r.Enforced {
+					t.Errorf("%s viaSidecar=%v flag off: refusal %+v enforced, want a warning", typ, viaSidecar, r)
+				}
 			}
 			req.credDeliveryV2 = true
-			if err := agentEnvLLMKeyRefusedError(agentEnvLLMKeyRefusals(req, viaSidecar, false), false); err == nil {
+			if err := credentialWriteRefusedError(credentialWriteRefusals(req, viaSidecar, false, nil), false); err == nil {
 				t.Errorf("%s viaSidecar=%v flag on: want an enforced refusal", typ, viaSidecar)
 			}
 		}
@@ -105,7 +110,7 @@ func TestLLMKeyBackstop_FileDeliveredTypesDecided(t *testing.T) {
 	// Keeper on withholds SECRET from every channel, so there is nothing to
 	// decide.
 	sec := Credential{ID: "c-sec", EnvVarName: "OPENAI_API_KEY", Provider: "OPENAI", Type: "SECRET", PlainValue: typedLLMValue, Sensitivity: creddelivery.SensitivitySealed}
-	if r := agentEnvLLMKeyRefusals(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", Credentials: []Credential{sec}}, true, true); len(r) != 0 {
+	if r := credentialWriteRefusals(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", Credentials: []Credential{sec}}, true, true, nil); len(r) != 0 {
 		t.Errorf("Keeper on: refusals = %+v, want none", r)
 	}
 }

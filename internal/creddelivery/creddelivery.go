@@ -88,6 +88,27 @@ type Input struct {
 	// ExceptionApproved is true when an admin approved plaintext delivery to
 	// the agent for this credential (credentials.agent_delivery = 'exception').
 	ExceptionApproved bool
+	// ValueShape is what the stored value looks like, when that changes where
+	// the orchestrator puts it (ValueShapeOf). The orchestrator computes it
+	// from the value it holds; the API tier reads the cleartext marker stored
+	// for the row (credentials.value_shape), so both decide the same way
+	// without the API decrypting before Decide.
+	ValueShape string
+}
+
+// ValueShapeClaudeSetupToken marks a value that is a Claude subscription
+// setup-token (`claude setup-token`, sk-ant-oat…) whatever type the row was
+// stored as. The orchestrator delivers such a value as CLAUDE_CODE_OAUTH_TOKEN
+// (credentialOAuthKind's value-shape arm), so Decide treats it as the
+// long-lived token it is (D6), not as the API key its type claims.
+const ValueShapeClaudeSetupToken = "claude_setup_token"
+
+// ValueShapeOf classifies a plaintext value. "" means nothing special.
+func ValueShapeOf(value string) string {
+	if strings.HasPrefix(strings.TrimSpace(value), "sk-ant-oat") {
+		return ValueShapeClaudeSetupToken
+	}
+	return ""
 }
 
 // Decision is the result of Decide.
@@ -126,6 +147,12 @@ const (
 	ReasonSealedLongLivedToken      = "sealed_long_lived_agent_token"
 	ReasonLongLivedTokenNoException = "long_lived_agent_token_no_exception"
 	ReasonLongLivedTokenException   = "long_lived_agent_token_exception"
+	// ReasonLoginFileOnly: a Codex or Gemini subscription login is the system
+	// exception only as the CLI's rendered login file (placeholder refresh
+	// token). Anywhere else (an env var, auth.json of another CLI, an MCP
+	// reference) its value is the whole login, refresh token included for a
+	// legacy row, so it is refused whatever the sensitivity or the flag.
+	ReasonLoginFileOnly = "login_file_only"
 )
 
 // LongLivedTokenLabel is how the mode view names a Claude setup-token that
@@ -154,7 +181,7 @@ func (d Decision) Enforced(deliveryV2 bool) bool {
 		return false
 	}
 	switch d.Reason {
-	case ReasonSealedNoHuman, ReasonSealedAgent, ReasonSealedLongLivedToken, ReasonHandleOnly:
+	case ReasonSealedNoHuman, ReasonSealedAgent, ReasonSealedLongLivedToken, ReasonHandleOnly, ReasonLoginFileOnly:
 		return true
 	}
 	return deliveryV2
@@ -281,11 +308,18 @@ func isLoginFileLogin(in Input) bool {
 // subscription setup-token (`claude setup-token`, sk-ant-oat…), the value the
 // orchestrator puts into CLAUDE_CODE_OAUTH_TOKEN. It mirrors the
 // orchestrator's credentialOAuthKind:
+//
 //   - PROVIDER_LOGIN with provider ANTHROPIC in subscription mode (an empty
 //     mode is the stored default, subscription); in api_key mode the value is
 //     a metered key, not a setup-token;
+//
 //   - AI_CLI_TOKEN of any provider except the Codex (OPENAI) and Gemini
 //     (GOOGLE) logins, which are rendered as the CLI's login file.
+//
+//   - any other type whose value is shaped like a setup-token
+//     (ValueShape, security review 3 finding 2): the orchestrator writes it
+//     to CLAUDE_CODE_OAUTH_TOKEN exactly like an AI_CLI_TOKEN, so an
+//     "API key" holding one is the same long-lived token.
 //
 // Only the credential's value is the token; its other parts are not.
 func isClaudeSetupToken(in Input) bool {
@@ -299,5 +333,5 @@ func isClaudeSetupToken(in Input) bool {
 	case "AI_CLI_TOKEN":
 		return provider != "OPENAI" && provider != "GOOGLE"
 	}
-	return false
+	return in.ValueShape == ValueShapeClaudeSetupToken
 }

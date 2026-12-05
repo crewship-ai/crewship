@@ -1828,21 +1828,27 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			"agent_id", req.AgentID, "container_id", req.ContainerID)
 	}
 
-	// Credentials v2: an LLM key the API tier passed as sidecar-held but that
-	// this run's env builder would write into the agent env is decided for
-	// the agent env (llm_key_agent_env.go). Enforced refusals fail the run
-	// before the sidecar starts; the rest is delivered and warned about.
+	// Credentials v2: every writer of credential material to the agent side
+	// asks the write gate (credential_write_gate.go). A dry run of all of them
+	// collects the gate's refusals here, before the sidecar starts: an
+	// enforced refusal of the run's own credential fails the run naming the
+	// credential; the rest is logged (unenforced refusals are delivered with
+	// delivery_v2 off, refused MCP credentials are withheld from their server).
 	viaSidecar := sidecarEnabled || (bedrockRun(*req) && req.SkipSidecar)
-	refusals := agentEnvLLMKeyRefusals(*req, viaSidecar, keeperEnabled)
+	refusals := credentialWriteRefusals(*req, viaSidecar, keeperEnabled, cred)
 	for _, r := range refusals {
-		o.loggerForRun(*req).Warn("LLM key reaches the agent env, where credential delivery refuses it",
-			"agent_id", req.AgentID, "credential_id", r.Credential.ID, "env_var", r.Credential.EnvVarName,
-			"adapter", req.CLIAdapter, "reason", r.Decision.Reason, "enforced", r.Enforced)
+		o.loggerForRun(*req).Warn("credential write refused by credential delivery",
+			"agent_id", req.AgentID, "credential_id", r.CredentialID, "env_var", r.EnvVar,
+			"sink", string(r.Sink), "consumer", string(r.Consumer), "adapter", req.CLIAdapter,
+			"reason", r.Decision.Reason, "enforced", r.Enforced)
 	}
-	if err := agentEnvLLMKeyRefusedError(refusals, req.SkipSidecar && !viaSidecar); err != nil {
+	if err := credentialWriteRefusedError(refusals, req.SkipSidecar && !viaSidecar); err != nil {
 		o.failRun(ctx, *req, runID, "error")
 		return nil, err
 	}
+	// The MCP writers and the sidecar read the servers from here on, with
+	// every credential the gate refuses already removed.
+	req.MCPServers = gatedMCPServers(*req)
 
 	// A peer query reuses the running crew sidecar; it must never restart
 	// that process while its parent waits for the answer. The sidecar resolves
@@ -2288,7 +2294,9 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		unlockSecrets = func() { once.Do(lk.Unlock) }
 		defer unlockSecrets()
 	}
-	credWriteErr := writeCredentialFiles(ctx, batch, req.ContainerID, req.AgentSlug, req.Credentials, secretsAgentDir, secretsSharedDir, keeperEnabled, o.loggerForRun(req))
+	// Credentials v2: only what the write gate allows reaches /secrets.
+	fileCredentials := gatedSecretFileCredentials(req, keeperEnabled)
+	credWriteErr := writeCredentialFiles(ctx, batch, req.ContainerID, req.AgentSlug, fileCredentials, secretsAgentDir, secretsSharedDir, keeperEnabled, o.loggerForRun(req))
 	if credWriteErr != nil {
 		// Same fail-loud posture as the mkdir preflight above: a run that
 		// carries file-mounted credentials must not start without them.
@@ -2312,7 +2320,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		return nil, "", fmt.Errorf("deliver %s login for %s: %w", req.CLIAdapter, req.AgentSlug, err)
 	}
 	var credentialEnvErr error
-	env, credentialEnvErr = appendCredentialFileEnv(env, req.Credentials, secretsAgentDir, keeperEnabled, collectRequestMCPEnvRefs(req))
+	env, credentialEnvErr = appendCredentialFileEnv(env, fileCredentials, secretsAgentDir, keeperEnabled, collectRequestMCPEnvRefs(req))
 	if credentialEnvErr != nil {
 		o.failRun(ctx, req, runID, "error")
 		return nil, "", fmt.Errorf("prepare credential environment: %w", credentialEnvErr)

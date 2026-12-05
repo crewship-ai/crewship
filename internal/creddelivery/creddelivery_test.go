@@ -119,3 +119,32 @@ func TestReasonMessageNamesTheClaudeToken(t *testing.T) {
 		t.Errorf("ReasonMessage of an unrelated reason must be empty")
 	}
 }
+
+// Security review 3, finding 2: a sidecar-held type holding a Claude
+// setup-token (by value shape) is decided by D6 like the login types.
+func TestDecide_ValueShapedSetupTokenIsD6(t *testing.T) {
+	if ValueShapeOf("sk-ant-oat01-SYNTH") != ValueShapeClaudeSetupToken || ValueShapeOf("sk-ant-api03-SYNTH") != "" {
+		t.Fatal("ValueShapeOf misclassifies")
+	}
+	in := Input{CredentialID: "c", Type: "API_KEY", Provider: "ANTHROPIC", Part: PartValue, Consumer: ConsumerAgentEnv, Purpose: "agent_run", ValueShape: ValueShapeClaudeSetupToken}
+	d := Decide(in)
+	if d.Allow || d.Reason != ReasonLongLivedTokenNoException {
+		t.Fatalf("shaped API_KEY without exception: %+v", d)
+	}
+	in.Sensitivity = SensitivitySealed
+	in.ExceptionApproved = true
+	if d := Decide(in); d.Allow || !d.Enforced(false) {
+		t.Fatalf("SEALED shaped API_KEY: %+v, want an always-enforced refusal", d)
+	}
+	in.Sensitivity = ""
+	if d := Decide(in); !d.Allow {
+		t.Fatalf("excepted shaped API_KEY refused: %+v", d)
+	}
+}
+
+// ReasonLoginFileOnly is enforced with the flag off.
+func TestEnforced_LoginFileOnlyAlways(t *testing.T) {
+	if !(Decision{Allow: false, Mode: ModeRefused, Reason: ReasonLoginFileOnly}).Enforced(false) {
+		t.Fatal("login_file_only not enforced with delivery_v2 off")
+	}
+}
