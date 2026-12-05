@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -118,10 +119,44 @@ func TestHostedTerraformProvisionBenchmark(t *testing.T) {
 		}
 		t.Logf("BENCH runtime=%s graph=%s base=%s phase=%s ms=%d cache_hit=%t intermediate_cache_hit=%t image=%s",
 			mode, graph, baseRef, phase, elapsed.Milliseconds(), warm, featureLayerHit, result.CachedImage)
+		featureSteps := make(map[string]string)
+		var cachedSteps []string
 		for _, line := range strings.Split(out.String(), "\n") {
-			if strings.Contains(line, "\"msg\":\"provisioning timings\"") {
+			var entry struct {
+				Message string `json:"msg"`
+				Line    string `json:"line"`
+			}
+			if json.Unmarshal([]byte(line), &entry) != nil {
+				continue
+			}
+			if entry.Message == "provisioning timings" {
 				t.Log(line)
 			}
+			if entry.Message != "docker build" {
+				continue
+			}
+			id, step, ok := strings.Cut(entry.Line, " ")
+			if !ok || !strings.HasPrefix(id, "#") {
+				continue
+			}
+			if strings.Contains(step, "] COPY features/") || strings.Contains(step, "] RUN cd /tmp/devcontainer-features/") {
+				featureSteps[id] = step
+			}
+			if fields := strings.Fields(step); len(fields) > 0 && fields[0] == "CACHED" {
+				if description := featureSteps[id]; description != "" {
+					cachedSteps = append(cachedSteps, description)
+				}
+			}
+		}
+		t.Logf("BENCH buildkit_feature_steps=%d cached=%d", len(featureSteps), len(cachedSteps))
+		for _, description := range cachedSteps {
+			t.Logf("BENCH reused_layer=%s", description)
+		}
+		if force && (featureLayerHit || len(cachedSteps) != 0) {
+			t.Fatal("a forced-cold sample reused a feature image or feature build step")
+		}
+		if force && mode == "docker" && len(featureSteps) == 0 {
+			t.Fatal("Docker forced-cold run produced no auditable feature-step telemetry")
 		}
 		if cfg.Features[hostedTerraformFeature] != nil {
 			want := map[string]string{

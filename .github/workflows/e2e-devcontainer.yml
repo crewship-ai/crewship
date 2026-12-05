@@ -102,8 +102,8 @@ jobs:
             TERRAFORM_PROBE_PHASE="$phase" TERRAFORM_PROBE_GRAPH="$graph" \
               "$RUNNER_TEMP/terraform-$label.test" -test.run '^TestHostedTerraformProvisionBenchmark$' -test.v
           }
+          run_sample baseline additive explicit
+          run_sample candidate additive explicit
           run_sample baseline cold explicit
           run_sample candidate cold explicit
-          run_sample candidate additive explicit
-          run_sample baseline additive explicit
-          run_sample candidate additive implicit
+          run_sample candidate cold implicit
