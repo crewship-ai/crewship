@@ -46,7 +46,7 @@ const (
 	k01OpenAICanary    = "K01CANARY-OPENAI-8d2f6a0c37"
 	k01GoogleCanary    = "K01CANARY-GOOGLE-1a7e9c4b62"
 	k01BearerCanary    = "K01CANARY-MCPBEARER-9a2c71f4e0"
-	k01APIKeyCanary    = "K01CANARY-MCPAPIKEY-0e6b58c3d7"
+	k01HeaderCanary    = "K01CANARY-MCPHEADER-0e6b58c3d7"
 	k01BasicCanary     = "K01CANARY-MCPBASIC-73d1a0f9b4"
 	k01ExceptionCanary = "K01CANARY-EXCEPTION-2b9e4c7a15"
 	k01LogMarker       = "K01CANARY-LOGMARKER-6c3f0a8e2d"
@@ -74,7 +74,7 @@ func k01MCPServers() []MCPServerConfig {
 	}
 	return []MCPServerConfig{
 		mk("srv_k01_bearer", "k01bearer", "bearer", "", k01BearerCanary),
-		mk("srv_k01_apikey", "k01apikey", "api_key", "X-K01-Key", k01APIKeyCanary),
+		mk("srv_k01_apikey", "k01apikey", "api_key", "X-K01-Key", k01HeaderCanary),
 		mk("srv_k01_basic", "k01basic", "basic", "", k01BasicCanary),
 	}
 }
@@ -82,7 +82,7 @@ func k01MCPServers() []MCPServerConfig {
 func k01MCPItems() []k01Item {
 	return []k01Item{
 		{"HTTP MCP bearer", k01BearerCanary},
-		{"HTTP MCP api_key", k01APIKeyCanary},
+		{"HTTP MCP api_key", k01HeaderCanary},
 		{"HTTP MCP basic", k01BasicCanary},
 	}
 }
