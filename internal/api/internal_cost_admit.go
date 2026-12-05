@@ -97,7 +97,7 @@ func (r *Router) handleSidecarCostAdmit(w http.ResponseWriter, req *http.Request
 			// authorize a removed grant, changed selection or foreign crew.
 			delivered, _, loadErr := loadDeliveredCredentialSnapshot(req.Context(), tx, body.Agent)
 			if loadErr == nil {
-				assigned := resolvedDeliveredCredentialEntries(r.logger, body.Agent, delivered)
+				assigned := resolvedDeliveredCredentialEntries(req.Context(), r.logger, body.Agent, delivered, nil)
 				ep := resolveLocalModelEndpoint(req.Context(), tx, r.logger, body.Agent, ws, assigned)
 				collision := false
 				for _, c := range assigned {

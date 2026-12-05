@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
 
@@ -63,14 +65,21 @@ func isReservedMCPEnvVar(name string) bool {
 // References whose name matches reservedMCPEnvVarPrefixes are rejected with
 // a WARN log — those namespaces are owned by crewshipd-internal config and
 // must not be exfiltrated through MCP server env injection.
+// Scope (credentials v2, matrix row A2): a reference resolves only to a
+// credential the agent actually receives (scope.granted — the delivered set of
+// agentDeliveredCredentialsSQL, which already applies grants, leases, ACTIVE
+// and the host-bound gate), only while it is ACTIVE, and only after the
+// delivery gate allowed the part. The lookup used to run `name LIKE` across the
+// whole workspace and accept PENDING rows.
 func autoResolveMCPCredentials(
 	ctx context.Context,
 	db *sql.DB,
 	logger *slog.Logger,
-	workspaceID string,
+	scope mcpRefScope,
 	existing []mcpCredEntry,
 	configs ...string,
 ) []mcpCredEntry {
+	workspaceID := scope.workspaceID
 	// Collect ${VAR} references from MCP configs.
 	refs := collectMCPEnvVarRefs(configs...)
 	if len(refs) == 0 {
@@ -99,7 +108,7 @@ func autoResolveMCPCredentials(
 	}
 
 	for _, envVar := range missing {
-		entry, ok := resolveOneEnvVar(ctx, db, logger, workspaceID, envVar)
+		entry, ok := resolveOneEnvVar(ctx, db, logger, scope, envVar)
 		if ok {
 			existing = append(existing, entry)
 		}
@@ -113,8 +122,23 @@ func resolveOneEnvVar(
 	ctx context.Context,
 	db *sql.DB,
 	logger *slog.Logger,
-	workspaceID, envVar string,
+	scope mcpRefScope,
+	envVar string,
 ) (mcpCredEntry, bool) {
+	workspaceID := scope.workspaceID
+	if len(scope.granted) == 0 {
+		return mcpCredEntry{}, false
+	}
+	grantedIDs := make([]string, 0, len(scope.granted))
+	for id := range scope.granted {
+		grantedIDs = append(grantedIDs, id)
+	}
+	sort.Strings(grantedIDs)
+	grantedSQL := " AND c.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(grantedIDs)), ",") + ")"
+	grantedArgs := make([]interface{}, len(grantedIDs))
+	for i, id := range grantedIDs {
+		grantedArgs[i] = id
+	}
 	prefix := strings.ToLower(strings.ReplaceAll(envVar, "_", "-"))
 
 	// For CLIENT_ID/CLIENT_SECRET env vars, also search OAUTH2 credentials
@@ -138,32 +162,34 @@ func resolveOneEnvVar(
 		// Scope the OAUTH2 fallback to credentials whose name matches the provider prefix,
 		// not any arbitrary OAUTH2 credential in the workspace.
 		query = `
-			SELECT id, encrypted_value, type,
-				oauth_client_id, oauth_client_secret_enc, oauth_token_url,
-				oauth_refresh_token_enc, oauth_token_expires_at, COALESCE(oauth_resource, '')
-			FROM credentials
-			WHERE workspace_id = ? AND deleted_at IS NULL AND status != 'REVOKED'
-			  AND (name LIKE ? OR (type = 'OAUTH2' AND name LIKE ? AND oauth_client_id != '' AND oauth_client_id IS NOT NULL))
-			ORDER BY created_at DESC LIMIT 1`
-		queryArgs = []interface{}{workspaceID, prefix + "%", oauthNamePrefix + "%"}
+			SELECT ` + credDeliveryMetaColumns + `, c.encrypted_value,
+				c.oauth_client_id, c.oauth_client_secret_enc, c.oauth_token_url,
+				c.oauth_refresh_token_enc, c.oauth_token_expires_at, COALESCE(c.oauth_resource, '')
+			FROM credentials c
+			WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND c.status = 'ACTIVE'
+			  AND (c.name LIKE ? OR (c.type = 'OAUTH2' AND c.name LIKE ? AND c.oauth_client_id != '' AND c.oauth_client_id IS NOT NULL))` + grantedSQL + `
+			ORDER BY c.created_at DESC LIMIT 1`
+		queryArgs = append([]interface{}{workspaceID, prefix + "%", oauthNamePrefix + "%"}, grantedArgs...)
 	} else {
 		query = `
-			SELECT id, encrypted_value, type,
-				oauth_client_id, oauth_client_secret_enc, oauth_token_url,
-				oauth_refresh_token_enc, oauth_token_expires_at, COALESCE(oauth_resource, '')
-			FROM credentials
-			WHERE workspace_id = ? AND name LIKE ? AND deleted_at IS NULL
-			  AND status != 'REVOKED'
-			ORDER BY created_at DESC LIMIT 1`
-		queryArgs = []interface{}{workspaceID, prefix + "%"}
+			SELECT ` + credDeliveryMetaColumns + `, c.encrypted_value,
+				c.oauth_client_id, c.oauth_client_secret_enc, c.oauth_token_url,
+				c.oauth_refresh_token_enc, c.oauth_token_expires_at, COALESCE(c.oauth_resource, '')
+			FROM credentials c
+			WHERE c.workspace_id = ? AND c.name LIKE ? AND c.deleted_at IS NULL
+			  AND c.status = 'ACTIVE'` + grantedSQL + `
+			ORDER BY c.created_at DESC LIMIT 1`
+		queryArgs = append([]interface{}{workspaceID, prefix + "%"}, grantedArgs...)
 	}
 
 	row := db.QueryRowContext(ctx, query, queryArgs...)
 
-	var id, encValue, credType string
+	var encValue string
 	var oaClientID, oaSecretEnc, oaTokenURL, oaRefreshEnc, oaExpiresAt, oaResource sql.NullString
-	if err := row.Scan(&id, &encValue, &credType,
-		&oaClientID, &oaSecretEnc, &oaTokenURL, &oaRefreshEnc, &oaExpiresAt, &oaResource); err != nil {
+	meta, err := scanCredDeliveryMeta(row, &encValue,
+		&oaClientID, &oaSecretEnc, &oaTokenURL, &oaRefreshEnc, &oaExpiresAt, &oaResource)
+	id, credType := meta.ID, meta.Type
+	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			logger.Warn("auto-resolve MCP credential", "env_var", envVar, "error", err)
 		}
@@ -171,12 +197,18 @@ func resolveOneEnvVar(
 	}
 
 	// For OAUTH2 credentials, map env var names to the correct fields.
+	valueDecided := false
 	if credType == "OAUTH2" {
 		if isClientID && oaClientID.Valid && oaClientID.String != "" {
 			logger.Debug("auto-resolved MCP credential (oauth_client_id)", "env_var", envVar, "credential_id", id)
 			return mcpCredEntry{ID: id, EnvVar: envVar, Value: oaClientID.String, Type: credType}, true
 		}
 		if isClientSecret && oaSecretEnc.Valid && oaSecretEnc.String != "" {
+			// The client secret is refresh material: Decide refuses it for the
+			// agent's environment (warned only while delivery_v2 is off).
+			if !scope.gate.allowDelivery(ctx, meta, creddelivery.PartRefreshToken, creddelivery.ConsumerAgentEnv) {
+				return mcpCredEntry{}, false
+			}
 			dec, err := encryption.Decrypt(oaSecretEnc.String)
 			if err != nil {
 				logger.Warn("decrypt oauth_client_secret", "id", id, "error", err)
@@ -185,6 +217,12 @@ func resolveOneEnvVar(
 			logger.Debug("auto-resolved MCP credential (oauth_client_secret)", "env_var", envVar, "credential_id", id)
 			return mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}, true
 		}
+		// The access token is the credential's value: decide before the
+		// pre-run refresh, so a refused token is not refreshed either.
+		if !scope.gate.allowDelivery(ctx, meta, creddelivery.PartValue, creddelivery.ConsumerAgentEnv) {
+			return mcpCredEntry{}, false
+		}
+		valueDecided = true
 		// For access token env vars, refresh if needed.
 		if oaRefreshEnc.Valid && oaRefreshEnc.String != "" && oaTokenURL.Valid {
 			encValue = ensureFreshOAuthToken(ctx, db, logger, id, encValue,
@@ -193,6 +231,9 @@ func resolveOneEnvVar(
 		}
 	}
 
+	if !valueDecided && !scope.gate.allowDelivery(ctx, meta, creddelivery.PartValue, creddelivery.ConsumerAgentEnv) {
+		return mcpCredEntry{}, false
+	}
 	dec, err := encryption.Decrypt(encValue)
 	if err != nil {
 		logger.Warn("decrypt auto-resolved MCP credential", "id", id, "error", err)
@@ -207,6 +248,14 @@ func resolveOneEnvVar(
 	// resolveAgentCredentials is not the only producer of mcpCredEntry and a
 	// reader who assumes it is will conclude every entry carries ownership.
 	return mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}, true
+}
+
+// mcpRefScope is what a ${VAR} reference may resolve against: the workspace,
+// the credential ids the agent receives, and the run's delivery gate.
+type mcpRefScope struct {
+	workspaceID string
+	granted     map[string]bool
+	gate        *credDeliveryGate
 }
 
 // collectMCPEnvVarRefs extracts ${VAR} references from the "env" blocks of
@@ -258,6 +307,13 @@ func ensureFreshOAuthToken(
 		}
 	}
 
+	// The refresh runs inside crewshipd (the value never leaves it), which
+	// Decide allows for any credential; asked anyway so this decrypt site is
+	// registered with the delivery decision like every other one.
+	if !creddelivery.Decide(creddelivery.Input{CredentialID: credID, Type: CredTypeOAuth2,
+		Part: creddelivery.PartRefreshToken, Consumer: creddelivery.ConsumerOAuthRefresh, Purpose: "pre_run_refresh"}).Allow {
+		return currentEncValue
+	}
 	// Decrypt client secret (may be empty for public/PKCE OAuth clients).
 	clientSecret := ""
 	if clientSecretEnc != "" {

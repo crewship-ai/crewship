@@ -14,6 +14,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/composio"
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/credpolicy"
 	"github.com/crewship-ai/crewship/internal/database"
@@ -201,8 +202,15 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		}
 	}
 
-	creds, err := h.resolveAgentCredentials(r, agentID)
+	// One delivery gate for the whole resolution: every credential path below
+	// asks it before decrypting, and an enforced refusal fails the run with an
+	// error naming the credential (credential_delivery_gate.go).
+	gate := h.newRunDeliveryGate(agentID)
+	creds, err := h.resolveAgentCredentialsGated(r, agentID, gate)
 	if err != nil {
+		if replyDeliveryRefused(w, err) {
+			return
+		}
 		replyError(w, http.StatusInternalServerError, "Internal server error")
 		return
 	}
@@ -228,7 +236,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	// entirely when blocked — creds is already nil and there's no point
 	// paying for the DB round-trip just to discard the result.
 	if !blockPrivilegedCreds {
-		creds = h.autoResolveMCPCredentialsGated(r.Context(), agentID, data.wsID, creds,
+		creds = h.autoResolveMCPCredentialsGated(r.Context(), agentID, data.wsID, creds, gate,
 			data.crewMCPConfigJSON.String, data.agentMCPConfigJSON.String)
 	}
 
@@ -254,7 +262,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 
 	memoryMB, cpus, ttlHours := h.resolveContainerResources(data)
 
-	mcpServers := h.resolveAgentMCPServers(r, data, agentID)
+	mcpServers := h.resolveAgentMCPServersGated(r, data, agentID, gate)
 	// #1032: resolveAgentMCPServers has its OWN independent credential path
 	// (agent_mcp_bindings.credential_id, decrypted into CredToken) — entirely
 	// separate from the agent_credentials path blockPrivilegedCreds already
@@ -282,7 +290,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 			}
 		}
 		if len(envJsons) > 0 && !blockPrivilegedCreds {
-			creds = h.autoResolveMCPCredentialsGated(r.Context(), agentID, data.wsID, creds, envJsons...)
+			creds = h.autoResolveMCPCredentialsGated(r.Context(), agentID, data.wsID, creds, gate, envJsons...)
 		}
 	}
 
@@ -290,7 +298,15 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	// also include the access token so the orchestrator can write tokens.json.
 	// Skipped when blocked, same reasoning as above.
 	if !blockPrivilegedCreds {
-		creds = h.resolveOAuthAccessTokens(r, agentID, creds)
+		creds = h.resolveOAuthAccessTokensGated(r, agentID, creds, gate)
+	}
+
+	// Every credential path of this run has now asked the gate. An enforced
+	// refusal fails the run here, naming the credentials; the refused parts
+	// were never decrypted.
+	if err := gate.err(); err != nil {
+		replyDeliveryRefused(w, err)
+		return
 	}
 
 	// [KEEPER] section — credential access control instructions
@@ -872,6 +888,12 @@ func (h *InternalHandler) lookupCrewNamesForWorkspace(r *http.Request, workspace
 // predicate /keeper/execute enforces (credentialLeaseGateSQL); NULL expires_at is
 // a standing grant and is unaffected.
 func (h *InternalHandler) resolveAgentCredentials(r *http.Request, agentID string) ([]mcpCredEntry, error) {
+	return h.resolveAgentCredentialsGated(r, agentID, h.newRunDeliveryGate(agentID))
+}
+
+// resolveAgentCredentialsGated is resolveAgentCredentials under the caller's
+// delivery gate, so one run resolution collects every refusal in one place.
+func (h *InternalHandler) resolveAgentCredentialsGated(r *http.Request, agentID string, gate *credDeliveryGate) ([]mcpCredEntry, error) {
 	delivered, slotNotices, err := loadDeliveredCredentialsForRun(r.Context(), h.db, agentID, h.loginRefresher)
 	if err != nil {
 		h.logger.Error("resolve agent credentials", "error", err)
@@ -879,14 +901,53 @@ func (h *InternalHandler) resolveAgentCredentials(r *http.Request, agentID strin
 	}
 
 	logDeliveredCredentialNotices(h.logger, agentID, delivered, slotNotices)
-	return resolvedDeliveredCredentialEntries(h.logger, agentID, delivered), nil
+	creds := resolvedDeliveredCredentialEntries(r.Context(), h.logger, agentID, delivered, gate)
+	if err := gate.err(); err != nil {
+		return nil, err
+	}
+	return creds, nil
+}
+
+// newRunDeliveryGate is the delivery gate for one agent run resolution.
+func (h *InternalHandler) newRunDeliveryGate(agentID string) *credDeliveryGate {
+	g := newCredDeliveryGate(h.db, h.logger, h.credDeliveryV2.Load(), agentID, "agent_run")
+	g.dedup = h.deliveryAuditDedup
+	return g
 }
 
 // The runtime and transactional proxy admission must apply the same decoding,
 // sentinel and endpoint-shape rules to the already-authorized snapshot.
-func resolvedDeliveredCredentialEntries(logger *slog.Logger, agentID string, delivered []deliveredCredential) []mcpCredEntry {
+//
+// gate decides every row BEFORE anything is decrypted (credential_delivery_gate.go).
+// When any row is refused in a way that fails the run, nothing is decrypted at
+// all and the caller reads the refusal from gate.err(). A nil gate is the
+// server-side use (proxy admission): the values never leave crewshipd.
+func resolvedDeliveredCredentialEntries(ctx context.Context, logger *slog.Logger, agentID string, delivered []deliveredCredential, gate *credDeliveryGate) []mcpCredEntry {
+	if gate == nil {
+		gate = newCredDeliveryGate(nil, logger, false, agentID, "server")
+		gate.consumerOverride = creddelivery.ConsumerServer
+	}
+	// Pass 1: decide every row before decrypting any.
+	allowed := make([]bool, len(delivered))
+	consumers := make([]creddelivery.Consumer, len(delivered))
+	for i, d := range delivered {
+		consumers[i] = gate.consumerFor(d)
+		if d.HandleOnly {
+			// The handle travels; the value is never decrypted (#2376).
+			gate.allowDelivery(ctx, d.deliveryMeta(), creddelivery.PartValue, consumers[i])
+			continue
+		}
+		allowed[i] = gate.allowDelivery(ctx, d.deliveryMeta(), creddelivery.PartValue, consumers[i])
+	}
+	if gate.err() != nil {
+		return nil
+	}
 	creds := []mcpCredEntry{}
-	for _, d := range delivered {
+	for i, d := range delivered {
+		if !d.HandleOnly && !allowed[i] {
+			continue
+		}
+		d = gate.gateDeliveredFields(ctx, d, consumers[i])
 		ce := mcpCredEntry{
 			ID:             d.ID,
 			EnvVar:         d.EnvVar,
@@ -1001,14 +1062,40 @@ func dropHostBoundCreds(ctx context.Context, db sqlQuerier, logger *slog.Logger,
 // autoResolveMCPCredentialsGated is autoResolveMCPCredentials followed by the
 // host-bound check, so a ${VAR} reference cannot pull a host-bound credential
 // around the delivery gate.
-func (h *InternalHandler) autoResolveMCPCredentialsGated(ctx context.Context, agentID, wsID string, creds []mcpCredEntry, configs ...string) []mcpCredEntry {
-	creds = autoResolveMCPCredentials(ctx, h.db, h.logger, wsID, creds, configs...)
+//
+// A reference resolves only to a credential in the agent's delivered set
+// (loadDeliveredCredentials: explicit grants, bindings, crew links, leases,
+// ACTIVE, host-bound), and each part passes gate before decryption.
+func (h *InternalHandler) autoResolveMCPCredentialsGated(ctx context.Context, agentID, wsID string, creds []mcpCredEntry, gate *credDeliveryGate, configs ...string) []mcpCredEntry {
+	if len(collectMCPEnvVarRefs(configs...)) == 0 {
+		return creds
+	}
+	granted := map[string]bool{}
+	delivered, _, err := loadDeliveredCredentials(ctx, h.db, agentID)
+	if err != nil {
+		h.logger.Warn("auto-resolve MCP credentials: load the agent's delivered set", "agent_id", agentID, "error", err)
+		return creds
+	}
+	for _, d := range delivered {
+		granted[d.ID] = true
+	}
+	if gate == nil {
+		gate = h.newRunDeliveryGate(agentID)
+	}
+	creds = autoResolveMCPCredentials(ctx, h.db, h.logger, mcpRefScope{workspaceID: wsID, granted: granted, gate: gate}, creds, configs...)
 	return dropHostBoundCreds(ctx, h.db, h.logger, agentID, creds)
 }
 
 // resolveOAuthAccessTokens ensures OAUTH2 credentials include their access tokens
 // so the orchestrator can write tokens.json.
 func (h *InternalHandler) resolveOAuthAccessTokens(r *http.Request, agentID string, creds []mcpCredEntry) []mcpCredEntry {
+	return h.resolveOAuthAccessTokensGated(r, agentID, creds, h.newRunDeliveryGate(agentID))
+}
+
+// resolveOAuthAccessTokensGated is resolveOAuthAccessTokens under the run's
+// delivery gate: the access token lands in the run's MCP tokens.json, a file
+// the agent can read (matrix row A3).
+func (h *InternalHandler) resolveOAuthAccessTokensGated(r *http.Request, agentID string, creds []mcpCredEntry, gate *credDeliveryGate) []mcpCredEntry {
 	// #5045: never mint an access-token entry for a host-bound credential the
 	// agent's crew boundary does not satisfy.
 	creds = dropHostBoundCreds(r.Context(), h.db, h.logger, agentID, creds)
@@ -1054,8 +1141,9 @@ func (h *InternalHandler) resolveOAuthAccessTokens(r *http.Request, agentID stri
 		// of the resolver's output the same way
 		// resolveAgentCredentials does.
 		var encVal string
-		if err := h.db.QueryRowContext(r.Context(),
-			"SELECT encrypted_value FROM credentials WHERE id = ? AND deleted_at IS NULL AND status = 'ACTIVE'", credID).Scan(&encVal); err == nil {
+		meta, err := scanCredDeliveryMeta(h.db.QueryRowContext(r.Context(),
+			"SELECT "+credDeliveryMetaColumns+", c.encrypted_value FROM credentials c WHERE c.id = ? AND c.deleted_at IS NULL AND c.status = 'ACTIVE'", credID), &encVal)
+		if err == nil && gate.allowDelivery(r.Context(), meta, creddelivery.PartValue, creddelivery.ConsumerAgentFile) {
 			if dec, err := decryptCredential(encVal); err == nil && dec != "" && !isPendingSentinel(dec) {
 				// No AgentIDs, deliberately: this entry is crew-wide (#2052).
 				// resolveAgentCredentials is NOT the only producer of
@@ -1402,6 +1490,26 @@ func yamlQuote(s string) string {
 
 // resolveAgentMCPServers resolves MCP servers using workspace -> crew -> agent cascade.
 func (h *InternalHandler) resolveAgentMCPServers(r *http.Request, data *agentConfigData, agentID string) []mcpServerEntry {
+	return h.resolveAgentMCPServersGated(r, data, agentID, h.newRunDeliveryGate(agentID))
+}
+
+// mcpCredConsumer is where an MCP server's bound credential ends up: the
+// environment of a stdio server in the agent container, the sidecar MCP
+// gateway when credentials.mcp_gateway_v1 routes HTTP servers through it, or
+// otherwise the agent-readable MCP config (.mcp.json headers / ${VAR} env).
+func (h *InternalHandler) mcpCredConsumer(transport string) creddelivery.Consumer {
+	if transport == "stdio" {
+		return creddelivery.ConsumerStdioMCP
+	}
+	if h.mcpGatewayV1.Load() {
+		return creddelivery.ConsumerMCPGateway
+	}
+	return creddelivery.ConsumerAgentFile
+}
+
+// resolveAgentMCPServersGated is resolveAgentMCPServers under the run's
+// delivery gate (matrix rows A4, A5).
+func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *agentConfigData, agentID string, gate *credDeliveryGate) []mcpServerEntry {
 	var mcpServers []mcpServerEntry
 
 	// Step 1: Workspace MCP servers (keyed by name)
@@ -1494,6 +1602,17 @@ func (h *InternalHandler) resolveAgentMCPServers(r *http.Request, data *agentCon
 		}
 	}
 	credTokens := make(map[string]string) // credID -> plaintext
+	// The most exposed consumer among the servers a credential is bound to.
+	credConsumer := make(map[string]creddelivery.Consumer, len(credIDs))
+	for _, srv := range merged {
+		if b, ok := agentBindings[srv.id]; ok && b.enabled && b.credID != nil && *b.credID != "" {
+			c := h.mcpCredConsumer(srv.transport)
+			if prev, seen := credConsumer[*b.credID]; !seen || prev == creddelivery.ConsumerMCPGateway ||
+				(prev == creddelivery.ConsumerAgentFile && c == creddelivery.ConsumerStdioMCP) {
+				credConsumer[*b.credID] = c
+			}
+		}
+	}
 	if len(credIDs) > 0 {
 		// #5045: host-bound credentials the crew boundary does not satisfy are
 		// not bound to the MCP server; the server then looks unbound.
@@ -1514,11 +1633,24 @@ func (h *InternalHandler) resolveAgentMCPServers(r *http.Request, data *agentCon
 			args[i] = id
 		}
 		if credRows, err := h.db.QueryContext(r.Context(),
-			"SELECT id, encrypted_value FROM credentials WHERE id IN ("+strings.Join(placeholders, ",")+") AND deleted_at IS NULL AND status = 'ACTIVE'",
+			"SELECT "+credDeliveryMetaColumns+", c.encrypted_value FROM credentials c WHERE c.id IN ("+strings.Join(placeholders, ",")+") AND c.deleted_at IS NULL AND c.status = 'ACTIVE'",
 			args...); err == nil {
+			type boundCred struct {
+				meta   credDeliveryMeta
+				encVal string
+			}
+			var bound []boundCred
 			for credRows.Next() {
-				var cid, encVal string
-				if credRows.Scan(&cid, &encVal) == nil {
+				var b boundCred
+				if m, err := scanCredDeliveryMeta(credRows, &b.encVal); err == nil {
+					b.meta = m
+					bound = append(bound, b)
+				}
+			}
+			credRows.Close()
+			for _, b := range bound {
+				cid, encVal := b.meta.ID, b.encVal
+				if gate.allowDelivery(r.Context(), b.meta, creddelivery.PartValue, credConsumer[cid]) {
 					// Skip empty bodies — they pass the later
 					// `_, ok := credTokens[cid]` membership check
 					// and would have the MCP server look bound
@@ -1529,7 +1661,6 @@ func (h *InternalHandler) resolveAgentMCPServers(r *http.Request, data *agentCon
 					}
 				}
 			}
-			credRows.Close()
 		}
 	}
 
@@ -1602,7 +1733,7 @@ func (h *InternalHandler) resolveAgentMCPServers(r *http.Request, data *agentCon
 			}
 		}
 		if !hasComposioBinding {
-			if entry, ok := h.buildDefaultComposioEntry(r, agentID, data.wsID, defaultSrvID, defaultUserID); ok {
+			if entry, ok := h.buildDefaultComposioEntryGated(r, agentID, data.wsID, defaultSrvID, defaultUserID, gate); ok {
 				mcpServers = append(mcpServers, entry)
 			}
 		}
@@ -1676,14 +1807,22 @@ func (h *InternalHandler) attachToolBindings(r *http.Request, servers []mcpServe
 // returns ok=false so the agent still resolves without the default rather than
 // failing the whole config.
 func (h *InternalHandler) buildDefaultComposioEntry(r *http.Request, agentID, wsID, serverID, userID string) (mcpServerEntry, bool) {
+	return h.buildDefaultComposioEntryGated(r, agentID, wsID, serverID, userID, h.newRunDeliveryGate(agentID))
+}
+
+// buildDefaultComposioEntryGated is buildDefaultComposioEntry under the run's
+// delivery gate (matrix row A5): the managed key is a streamable-http
+// credential, so it is Protected only when the MCP gateway holds it.
+func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentID, wsID, serverID, userID string, gate *credDeliveryGate) (mcpServerEntry, bool) {
 	if serverID == "" || userID == "" {
 		return mcpServerEntry{}, false
 	}
-	var credID, encVal string
-	err := h.db.QueryRowContext(r.Context(),
-		`SELECT id, encrypted_value FROM credentials
-		 WHERE workspace_id = ? AND name = ? AND deleted_at IS NULL AND status = 'ACTIVE'`,
-		wsID, composioManagedKeyName).Scan(&credID, &encVal)
+	var encVal string
+	meta, err := scanCredDeliveryMeta(h.db.QueryRowContext(r.Context(),
+		`SELECT `+credDeliveryMetaColumns+`, c.encrypted_value FROM credentials c
+		 WHERE c.workspace_id = ? AND c.name = ? AND c.deleted_at IS NULL AND c.status = 'ACTIVE'`,
+		wsID, composioManagedKeyName), &encVal)
+	credID := meta.ID
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			h.logger.Warn("default composio: read managed key", "workspace_id", wsID, "error", err)
@@ -1695,6 +1834,9 @@ func (h *InternalHandler) buildDefaultComposioEntry(r *http.Request, agentID, ws
 	// #5045: the managed key is delivered to the sidecar as CredToken.
 	if ok, why := credhostgate.Deliverable(r.Context(), h.db, agentID, credID); !ok {
 		h.logger.Warn("default composio: managed key withheld (host-bound)", "credential_id", credID, "reason", why)
+		return mcpServerEntry{}, false
+	}
+	if !gate.allowDelivery(r.Context(), meta, creddelivery.PartValue, h.mcpCredConsumer("streamable-http")) {
 		return mcpServerEntry{}, false
 	}
 	token, derr := decryptCredential(encVal)

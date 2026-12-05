@@ -317,6 +317,18 @@ type InternalHandler struct {
 	// by UpdateRun so tests can wait for them instead of sleeping (same
 	// idiom as reconcileWG above).
 	verdictWG sync.WaitGroup
+	// credDeliveryV2 is Config.Credentials.DeliveryV2: enforce every
+	// creddelivery.Decide refusal, not only SEALED and handle_only ones.
+	// Wired via SetCredentialDeliveryV2 (credential_delivery_gate.go).
+	credDeliveryV2 atomic.Bool
+	// mcpGatewayV1 is Config.Credentials.MCPGatewayV1: HTTP MCP credentials
+	// are held by the sidecar MCP gateway (Protected) instead of being written
+	// into the agent's MCP config. Only changes the delivery decision here;
+	// the routing itself lives in the orchestrator and sidecar.
+	mcpGatewayV1 atomic.Bool
+	// deliveryAuditDedup keeps repeated delivery-decision audit rows to one
+	// per hour per (agent, credential, part, consumer, outcome).
+	deliveryAuditDedup *credDeliveryAuditDedup
 }
 
 // postRunTriggerHook is the narrow interface UpdateRun calls. The
@@ -331,7 +343,21 @@ type postRunTriggerHook interface {
 // Callers that want journal emits wire them after construction with SetJournal;
 // the default is a no-op so tests stay simple.
 func NewInternalHandler(db *sql.DB, internalToken string, logger *slog.Logger) *InternalHandler {
-	return &InternalHandler{db: db, internalToken: internalToken, logger: logger, journal: noopEmitter{}}
+	return &InternalHandler{db: db, internalToken: internalToken, logger: logger, journal: noopEmitter{},
+		deliveryAuditDedup: newCredDeliveryAuditDedup()}
+}
+
+// SetCredentialDeliveryV2 applies Config.Credentials.DeliveryV2: when true,
+// every creddelivery.Decide refusal fails the run; when false only SEALED and
+// handle_only refusals are enforced and the rest are warned and audited.
+func (h *InternalHandler) SetCredentialDeliveryV2(enabled bool) {
+	h.credDeliveryV2.Store(enabled)
+}
+
+// SetMCPGatewayV1 applies Config.Credentials.MCPGatewayV1 to the delivery
+// decision for HTTP MCP credentials.
+func (h *InternalHandler) SetMCPGatewayV1(enabled bool) {
+	h.mcpGatewayV1.Store(enabled)
 }
 
 // SetHub attaches a WebSocket hub for broadcasting events from internal endpoints.
