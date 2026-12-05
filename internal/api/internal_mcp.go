@@ -318,13 +318,25 @@ func (s mcpRefScope) allowDelivery(ctx context.Context, meta credDeliveryMeta, p
 	return ok
 }
 
+// loginMode is a delivered provider login's cleartext mode part ("" for
+// every other credential, and for a login delivered without it).
+func (e mcpCredEntry) loginMode() string {
+	if e.Type != providerlogin.Type {
+		return ""
+	}
+	for _, f := range e.Fields {
+		if f.Key == providerlogin.PartMode && !f.IsSecret {
+			return f.Value
+		}
+	}
+	return ""
+}
+
 // mcpRefLLMKey reports whether a ${VAR} reference resolves to an LLM key
 // (orchestrator.LLMShapedKey, the rule the orchestrator applies before it
 // writes a referenced value into the agent env).
 func mcpRefLLMKey(meta credDeliveryMeta, envVar string) bool {
-	return orchestrator.LLMShapedKey(orchestrator.Credential{
-		ID: meta.ID, Type: meta.Type, Provider: providerlogin.Canonical(meta.Provider), EnvVarName: envVar,
-	})
+	return orchestrator.LLMShapedKey(classificationCredential(meta.ID, meta.Type, providerlogin.Canonical(meta.Provider), envVar, meta.LoginMode))
 }
 
 // refuseLLMKeyRef logs and audits an LLM key withheld from an MCP reference.
@@ -384,7 +396,8 @@ func (s mcpRefScope) auditDeliveredRefs(ctx context.Context, logger *slog.Logger
 			continue
 		}
 		seen[e.EnvVar] = true
-		meta := credDeliveryMeta{ID: e.ID, Type: e.Type, Provider: e.Provider, Sensitivity: e.Sensitivity, HandleOnly: e.HandleOnly}
+		meta := credDeliveryMeta{ID: e.ID, Type: e.Type, Provider: e.Provider, Sensitivity: e.Sensitivity, HandleOnly: e.HandleOnly,
+			LoginMode: e.loginMode()}
 		if e.AgentDeliveryException {
 			meta.AgentDelivery = credAgentDeliveryException
 		}

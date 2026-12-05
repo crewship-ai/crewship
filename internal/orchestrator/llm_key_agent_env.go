@@ -5,9 +5,11 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credpolicy"
 	"github.com/crewship-ai/crewship/internal/llmroute"
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 // LLM keys that end up in the agent's own environment (credentials v2, K-01).
@@ -48,13 +50,46 @@ func SidecarHeldType(credType string) bool {
 	return false
 }
 
+// SidecarHeldCredential is SidecarHeldType for a whole credential: a provider
+// login in api_key mode is a metered key delivered exactly like an API_KEY
+// (credentialOAuthKind returns oauthNone for it, so it takes the CredStore and
+// adapter-env paths an API_KEY takes), and is sidecar-held on the same terms.
+// The API tier and this package classify it by this function, so the gate,
+// the mode view and the backstop agree (M-03). cred needs no value; its mode
+// part decides.
+func SidecarHeldCredential(cred Credential) bool {
+	return SidecarHeldType(cred.Type) || meteredLogin(cred)
+}
+
+// meteredLogin reports whether cred is a PROVIDER_LOGIN in api_key mode,
+// other than Bedrock (which has its own sidecar proxy and never reaches the
+// agent env).
+func meteredLogin(cred Credential) bool {
+	return cred.isProviderLogin() && cred.loginMode() == providerlogin.ModeAPIKey &&
+		providerlogin.Canonical(cred.Provider) != bedrock.Provider
+}
+
+// decideLoginMode is the creddelivery.Input LoginMode of cred: its mode part
+// for a provider login (subscription when missing), "" for every other type.
+func (c Credential) decideLoginMode() string {
+	if !c.isProviderLogin() {
+		return ""
+	}
+	return c.loginMode()
+}
+
 // LLMShapedKey reports whether cred looks like an LLM key: named by its provider
-// column or by its env-var name. Logins and OAuth tokens are decided as agent
-// env/file by the API tier already, so they are not LLM keys here.
+// column or by its env-var name. Subscription logins and OAuth tokens are
+// decided as agent env/file by the API tier already, so they are not LLM keys
+// here; a provider login in api_key mode is one (meteredLogin).
 func LLMShapedKey(cred Credential) bool {
 	switch cred.Type {
-	case "PROVIDER_LOGIN", "AI_CLI_TOKEN", "OAUTH2":
+	case "AI_CLI_TOKEN", "OAUTH2":
 		return false
+	case "PROVIDER_LOGIN":
+		if !meteredLogin(cred) {
+			return false
+		}
 	}
 	if _, ok := llmroute.LookupProvider(cred.Provider); ok {
 		return true
@@ -64,9 +99,10 @@ func LLMShapedKey(cred Credential) bool {
 }
 
 // proxyClassifiedKey mirrors the API tier's agentRunConsumer for the rows it
-// calls ConsumerSidecarProxy: an LLM key of a sidecar-held type.
+// calls ConsumerSidecarProxy: an LLM key of a sidecar-held type, or a provider
+// login in api_key mode.
 func proxyClassifiedKey(cred Credential) bool {
-	return SidecarHeldType(cred.Type) && LLMShapedKey(cred)
+	return SidecarHeldCredential(cred) && LLMShapedKey(cred)
 }
 
 // fileDeliveredLLMKey reports whether cred is an LLM-shaped key of a type this
@@ -105,6 +141,7 @@ func agentEnvKeyDecision(cred Credential) creddelivery.Decision {
 		Part:              creddelivery.PartValue,
 		Consumer:          llmKeyAgentConsumer(cred),
 		Purpose:           "agent_run",
+		LoginMode:         cred.decideLoginMode(),
 		ExceptionApproved: cred.AgentDeliveryException,
 	})
 }

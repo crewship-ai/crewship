@@ -235,7 +235,8 @@ func classifyStdioMCPCredentials(req AgentRunRequest) []stdioMCPCredentialFindin
 			seen[name] = true
 			decide(s.name, name, creddelivery.Input{
 				CredentialID: c.ID, Type: c.Type, Provider: c.Provider, Sensitivity: c.Sensitivity,
-				HandleOnly: c.HandleOnly, Part: creddelivery.PartValue, ExceptionApproved: c.AgentDeliveryException,
+				HandleOnly: c.HandleOnly, Part: creddelivery.PartValue, LoginMode: c.decideLoginMode(),
+				ExceptionApproved: c.AgentDeliveryException,
 			})
 		}
 		if mc := s.cred; mc != nil && mc.PlainValue != "" {

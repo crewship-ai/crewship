@@ -354,9 +354,11 @@ func (g *credDeliveryGate) audit(ctx context.Context, m credDeliveryMeta, part c
 // agentRunConsumer classifies where a delivered row's value ends up in an
 // agent run. It mirrors the orchestrator's routing (credTypeToProvider in
 // internal/orchestrator/exec_sidecar.go): an LLM key the sidecar CredStore
-// serves is held by the sidecar proxy; a provider login is rendered into a
-// login file (Bedrock goes to the sidecar's Bedrock proxy); everything else is
-// exported into the agent's environment or /secrets files.
+// serves is held by the sidecar proxy; a subscription login is rendered into a
+// login file or the CLI's env (Bedrock goes to the sidecar's Bedrock proxy); a
+// provider login in api_key mode is a metered key and is routed exactly like
+// an API_KEY of its provider (orchestrator.SidecarHeldCredential); everything
+// else is exported into the agent's environment or /secrets files.
 //
 // An LLM key is held by the sidecar only when the run's CLI does not read it
 // from its env: OpenCode gets the real key in its env for every provider its
@@ -365,10 +367,9 @@ func (g *credDeliveryGate) audit(ctx context.Context, m credDeliveryMeta, part c
 // exception.
 func agentRunConsumer(d deliveredCredential, run agentRunShape) creddelivery.Consumer {
 	c := agentRunConsumerByCredential(d)
-	if c == creddelivery.ConsumerSidecarProxy && d.Type != providerlogin.Type && !d.HandleOnly &&
-		orchestrator.LLMKeyInAgentEnv(run.CLIAdapter, run.LLMProvider, run.LLMModel, orchestrator.Credential{
-			ID: d.ID, EnvVarName: d.EnvVar, Type: d.Type, Provider: d.Provider,
-		}) {
+	if c == creddelivery.ConsumerSidecarProxy && !d.HandleOnly &&
+		orchestrator.LLMKeyInAgentEnv(run.CLIAdapter, run.LLMProvider, run.LLMModel,
+			classificationCredential(d.ID, d.Type, d.Provider, d.EnvVar, d.LoginMode)) {
 		return creddelivery.ConsumerAgentEnv
 	}
 	return c
@@ -382,7 +383,9 @@ func agentRunConsumerByCredential(d deliveredCredential) creddelivery.Consumer {
 		if providerlogin.Canonical(d.Provider) == bedrock.Provider {
 			return creddelivery.ConsumerSidecarProxy
 		}
-		return creddelivery.ConsumerAgentFile
+		if d.LoginMode != providerlogin.ModeAPIKey {
+			return creddelivery.ConsumerAgentFile
+		}
 	case "AI_CLI_TOKEN", CredTypeOAuth2:
 		return creddelivery.ConsumerAgentEnv
 	}
@@ -390,7 +393,7 @@ func agentRunConsumerByCredential(d deliveredCredential) creddelivery.Consumer {
 	// GENERIC_SECRET, CLI_TOKEN, ... named OPENAI_API_KEY is still written to
 	// /secrets (and CLI_TOKEN / Keeper-off SECRET to env): it is the agent's
 	// (security review 2, finding 3).
-	if !orchestrator.SidecarHeldType(d.Type) {
+	if !orchestrator.SidecarHeldCredential(classificationCredential(d.ID, d.Type, d.Provider, d.EnvVar, d.LoginMode)) {
 		return creddelivery.ConsumerAgentEnv
 	}
 	if s, ok := llmroute.LookupProvider(d.Provider); ok && s.UpstreamFromCredential {
@@ -403,6 +406,17 @@ func agentRunConsumerByCredential(d deliveredCredential) creddelivery.Consumer {
 		return creddelivery.ConsumerSidecarProxy
 	}
 	return creddelivery.ConsumerAgentEnv
+}
+
+// classificationCredential is the value-less orchestrator.Credential the API
+// tier hands the orchestrator's classifiers. A provider login carries its
+// cleartext mode part, which decides whether it is a metered key.
+func classificationCredential(id, credType, provider, envVar, loginMode string) orchestrator.Credential {
+	c := orchestrator.Credential{ID: id, EnvVarName: envVar, Type: credType, Provider: provider}
+	if credType == providerlogin.Type && loginMode != "" {
+		c.Fields = []orchestrator.CredentialField{{Key: providerlogin.PartMode, Value: loginMode}}
+	}
+	return c
 }
 
 // deliveredMeta is the delivery metadata carried by a delivered row.
@@ -427,9 +441,19 @@ func fieldPart(credType, key string) creddelivery.Part {
 // gateDeliveredFields drops every secret part of d that the gate refuses,
 // before decryptDeliveredFields opens them. Non-secret parts are cleartext
 // identifiers and pass through.
+//
+// A provider login's secret parts (other than Bedrock's) go to the agent's
+// files when its value goes to the sidecar: the only thing in a run that ever
+// uses one is the CLI login file the orchestrator renders (the id token of a
+// Codex login). The sidecar holding an api_key login's value does not make
+// its parts protected; the sidecar never receives them (M-03).
 func (g *credDeliveryGate) gateDeliveredFields(ctx context.Context, d deliveredCredential, consumer creddelivery.Consumer) deliveredCredential {
 	if len(d.Fields) == 0 {
 		return d
+	}
+	if consumer == creddelivery.ConsumerSidecarProxy && d.Type == providerlogin.Type &&
+		providerlogin.Canonical(d.Provider) != bedrock.Provider {
+		consumer = creddelivery.ConsumerAgentFile
 	}
 	meta := d.deliveryMeta()
 	kept := make([]deliveredCredentialField, 0, len(d.Fields))

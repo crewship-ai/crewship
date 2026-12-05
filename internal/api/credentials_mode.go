@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/codexauth"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credname"
@@ -124,19 +125,20 @@ func primaryAgentConsumer(f credentialModeFacts) creddelivery.Consumer {
 	provider := strings.ToUpper(strings.TrimSpace(f.Provider))
 	switch f.Type {
 	case CredTypeProviderLogin:
-		if f.LoginMode == providerlogin.ModeAPIKey {
-			if _, ok := llmroute.LookupProvider(providerlogin.Canonical(f.Provider)); ok {
-				return creddelivery.ConsumerSidecarProxy
+		if providerlogin.Canonical(f.Provider) == bedrock.Provider {
+			return creddelivery.ConsumerSidecarProxy
+		}
+		if f.LoginMode != providerlogin.ModeAPIKey {
+			// A subscription seat: Claude's setup-token goes to env, a
+			// ChatGPT or Gemini login is rendered as the CLI's auth file.
+			switch providerlogin.Canonical(f.Provider) {
+			case codexauth.ProviderID, geminiauth.ProviderID:
+				return creddelivery.ConsumerAgentFile
 			}
 			return creddelivery.ConsumerAgentEnv
 		}
-		// A subscription seat: Claude's setup-token goes to env, a ChatGPT
-		// or Gemini login is rendered as the CLI's auth file.
-		switch providerlogin.Canonical(f.Provider) {
-		case codexauth.ProviderID, geminiauth.ProviderID:
-			return creddelivery.ConsumerAgentFile
-		}
-		return creddelivery.ConsumerAgentEnv
+		// api_key mode: a metered key, routed exactly like an API_KEY of
+		// its provider (the rule below, as agentRunConsumerByCredential).
 	case CredTypeAICLIToken:
 		if codexauth.IsLogin(f.Type, f.Provider) || geminiauth.IsLogin(f.Type, f.Provider) {
 			return creddelivery.ConsumerAgentFile
@@ -147,7 +149,7 @@ func primaryAgentConsumer(f credentialModeFacts) creddelivery.Consumer {
 	}
 	// Same rule as agentRunConsumerByCredential: only a sidecar-held type can
 	// stay in the sidecar, whatever its name or provider says.
-	if !orchestrator.SidecarHeldType(f.Type) {
+	if !orchestrator.SidecarHeldCredential(classificationCredential(f.CredentialID, f.Type, f.Provider, "", f.LoginMode)) {
 		return creddelivery.ConsumerAgentEnv
 	}
 	if agentEnvOnlyProviders[provider] {
@@ -171,12 +173,11 @@ func primaryAgentConsumer(f credentialModeFacts) creddelivery.Consumer {
 // key the credential alone would leave in the sidecar: the same question
 // agentRunConsumer asks at delivery.
 func llmKeyInRunEnv(f credentialModeFacts, r credentialModeRun) bool {
-	if f.Type == CredTypeProviderLogin || f.HandleOnly {
+	if f.HandleOnly {
 		return false
 	}
-	return orchestrator.LLMKeyInAgentEnv(r.Shape.CLIAdapter, r.Shape.LLMProvider, r.Shape.LLMModel, orchestrator.Credential{
-		ID: f.CredentialID, EnvVarName: r.EnvVar, Type: f.Type, Provider: f.Provider,
-	})
+	return orchestrator.LLMKeyInAgentEnv(r.Shape.CLIAdapter, r.Shape.LLMProvider, r.Shape.LLMModel,
+		classificationCredential(f.CredentialID, f.Type, f.Provider, r.EnvVar, f.LoginMode))
 }
 
 // credentialAgentConsumers lists every consumer the credential would be
