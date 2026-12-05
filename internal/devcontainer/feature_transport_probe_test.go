@@ -135,10 +135,11 @@ func startFeatureProbeScratch(t *testing.T, ctx context.Context, api *client.Cli
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		cleanup, finish := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupProvisioningContainer(api, created.ID, 10*time.Second)
+		cleanup, finish := context.WithTimeout(context.Background(), 5*time.Second)
 		defer finish()
-		if _, err := api.ContainerRemove(cleanup, created.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
-			t.Error(err)
+		if _, err := api.ContainerInspect(cleanup, created.ID, client.ContainerInspectOptions{}); !isImageNotFound(err) {
+			t.Errorf("owned scratch removal not verified: %v", err)
 		}
 	})
 	if _, err := api.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
