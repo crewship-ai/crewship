@@ -19,7 +19,7 @@ import (
 
 func TestToolchainCaptureIsSharedWithBuildOnlyProvisioning(t *testing.T) {
 	rec := &dockerfileRecorder{}
-	if err := writeToolchainInventory(context.Background(), "", []string{"claude", "codex"}, nil, rec.exec); err != nil {
+	if err := writeToolchainInventory(context.Background(), "", []string{"claude", "codex"}, nil, rec.exec, ""); err != nil {
 		t.Fatal(err)
 	}
 	steps := strings.Join(rec.steps(), "\n")
@@ -88,7 +88,7 @@ func TestManagedArtifactCaptureRejectsArchiveSubstitution(t *testing.T) {
 
 func TestToolchainCapturePreservesCustomBinaryVerification(t *testing.T) {
 	rec := &dockerfileRecorder{}
-	if err := writeToolchainInventory(context.Background(), "", []string{"custom-binary"}, nil, rec.exec); err != nil {
+	if err := writeToolchainInventory(context.Background(), "", []string{"custom-binary"}, nil, rec.exec, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(rec.steps()) != 0 {
@@ -181,7 +181,7 @@ func TestToolchainCaptureUsesRuntimeMiseLocationsWithoutUnrelatedEnv(t *testing.
 		}
 		return "", 0, nil
 	}
-	err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"MISE_DATA_DIR": "/custom/mise-data", "UNRELATED_SECRET": "EXAMPLE-NOT-A-REAL-SECRET"}, exec)
+	err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"MISE_DATA_DIR": "/custom/mise-data", "UNRELATED_SECRET": "EXAMPLE-NOT-A-REAL-SECRET"}, exec, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestManagedNativeEvidenceDoesNotChangeLegacyInventory(t *testing.T) {
 				}
 				return string(out), 0, nil
 			}
-			if err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"PATH": filepath.Dir(shadow) + ":" + utilities + ":/usr/bin:/bin"}, run); err != nil {
+			if err := writeToolchainInventory(context.Background(), "fixture", []string{"codex"}, map[string]string{"PATH": filepath.Dir(shadow) + ":" + utilities + ":/usr/bin:/bin"}, run, ""); err != nil {
 				t.Fatal(err)
 			}
 			baseline := filepath.Join(dir, "baseline")
@@ -334,5 +334,46 @@ func TestManagedToolchainCandidateRejectsShimAndMise(t *testing.T) {
 	}
 	if captureLaunchArtifact("/usr/local/bin/mise", strings.NewReader("irrelevant")) != nil {
 		t.Fatal("mise misattributed as CLI")
+	}
+}
+
+func TestToolchainCaptureVerifiesClaudeFeatureVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		passed       bool
+	}{
+		{"matches", "2.1.325 (Claude Code)", true},
+		{"drifted", "2.1.326 (Claude Code)", false},
+		{"unrecognized", "2.1.325 (different CLI)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, script := range map[string]string{
+				"claude":  "#!/bin/sh\nprintf '%s\\n' " + shellQuote(tc.output) + "\n",
+				"timeout": "#!/bin/sh\nshift 3\nexec \"$@\"\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inventory := filepath.Join(dir, "inventory")
+			if err := os.Mkdir(inventory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			run := func(ctx context.Context, _ string, cmd []string, user string, env []string) (string, int, error) {
+				if user != "1001:1001" {
+					return "", 0, nil
+				}
+				script := strings.ReplaceAll(cmd[2], toolchainDirectory, inventory)
+				command := exec.CommandContext(ctx, "sh", "-c", script)
+				command.Env = append(os.Environ(), env...)
+				output, err := command.CombinedOutput()
+				return string(output), command.ProcessState.ExitCode(), err
+			}
+			err := writeToolchainInventory(t.Context(), "", []string{"claude"}, map[string]string{"PATH": dir + ":/usr/bin:/bin"}, run, "2.1.325")
+			if (err == nil) != tc.passed {
+				t.Fatalf("version=%q error=%v", tc.output, err)
+			}
+		})
 	}
 }

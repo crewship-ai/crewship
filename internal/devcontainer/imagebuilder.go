@@ -439,7 +439,8 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, podman *podmanFeatu
 		emitProvision(sink, ProvisionEvent{Step: ProvStepFeatureInstall, Feature: f.Metadata.ID, Status: ProvStatusStarted})
 	}
 	if usePodman {
-		p.logger.Info("building feature image via Podman", "tag", featTag, "features", featureRefsSummary(features), "rebuild", force)
+		p.logger.Info("building feature image via Podman", "tag", featTag, "features", featureRefsSummary(features),
+			"rebuild", force, "resource_policy", "daemon_worker")
 	} else {
 		p.logger.Info("building feature image via BuildKit", "tag", featTag, "features", featureRefsSummary(features),
 			"rebuild", force, "agent_cli_layer_rebuilt", targetedRebuild)

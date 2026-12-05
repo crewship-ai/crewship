@@ -38,8 +38,8 @@ func TestProvisionStatusToolchainEvidenceRequiresBuiltImage(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if got := response.Toolchain.Requested; len(got) != 1 || got[0].Binary != "claude" || got[0].Source != "devcontainer_feature" || got[0].Selector != "" || got[0].Exact {
-			t.Fatalf("default feature reported a CLI pin: %+v", got)
+		if got := response.Toolchain.Requested; len(got) != 1 || got[0].Binary != "claude" || got[0].Source != "devcontainer_feature" || got[0].Selector != "2.1.325" || !got[0].Exact {
+			t.Fatalf("default feature pin missing from requested toolchain: %+v", got)
 		}
 		if image == "" {
 			if response.Toolchain.Built != nil {

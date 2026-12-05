@@ -216,7 +216,7 @@ func testCodexNativePackaging(t *testing.T, ctx context.Context, image, cliBinar
 	if err := InstallMiseTools(ctx, created.ID, cfg, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeToolchainInventory(ctx, created.ID, []string{"codex"}, nil, run); err != nil {
+	if err := writeToolchainInventory(ctx, created.ID, []string{"codex"}, nil, run, ""); err != nil {
 		t.Fatal(err)
 	}
 	result, err := docker.ContainerCommit(ctx, created.ID, client.ContainerCommitOptions{})

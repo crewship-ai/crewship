@@ -19,7 +19,7 @@ This guide explains the whole pipeline end-to-end, from setting a base image on 
     Use `debian:bookworm-slim`, `ubuntu:24.04`, `mcr.microsoft.com/devcontainers/base:bookworm`, or any other glibc Linux image. Musl/Alpine is unsupported (the Go sidecar binary is CGO-free but still glibc-linked).
   </Card>
   <Card title="Community Features" icon="puzzle-piece">
-    Declarative tooling via the open [devcontainer Features spec](https://containers.dev/implementors/features/). Dependencies sort automatically (`installsAfter`).
+    Declarative tooling via the open [devcontainer Features spec](https://containers.dev/implementors/features/). Hard dependencies use `dependsOn`; `installsAfter` supplies ordering hints.
   </Card>
   <Card title="mise Runtime Tools" icon="layer-group">
     Pin exact language versions (Node 22, Python 3.12, Terraform 1.9) via a `mise.json` block — no Dockerfile required.
@@ -282,6 +282,19 @@ To fall back to the existing installer, unset the variable and restart
 Crewship. Existing selected image IDs remain valid. Trigger an explicit
 rebuild if a crew needs a fresh image from the existing installer after
 switching back.
+
+### Feature dependencies
+
+A feature's `dependsOn` declares required OCI features and their options.
+Crewship resolves required features before their dependents and includes the
+resolved manifest digests and options in the image cache key.
+
+An implicit dependency must come from the parent feature's OCI collection.
+Declare a dependency from a different collection explicitly in the crew config
+with the same reference and options. A feature can have one reference and
+option set per build. Provisioning stops on conflicting selections, hard
+dependency cycles, or missing manifest proof. Refresh a legacy feature cache
+that lacks recorded digests before provisioning its dependency graph.
 
 ### mise config
 
@@ -633,7 +646,7 @@ The entire pipeline is in `internal/devcontainer/provisioner.go:Provision`:
     3. Write the tar stream into `/tmp/devcontainer-features/{featureId}/` inside the container via `CopyToContainer`.
     4. Exec `install.sh` with the feature options injected as env vars (e.g. `USERNAME=agent USERUID=1001 /tmp/devcontainer-features/common-utils/install.sh`).
 
-    Ordering honours `installsAfter` (topological sort on feature IDs) — see `features.go:SortFeatures`. Legacy wild-form `[{id: string}]` metadata is accepted alongside the spec-compliant `[]string`.
+    The installer resolves hard `dependsOn` edges before applying compatible `installsAfter` hints. Legacy wild-form `[{id: string}]` metadata is accepted alongside the spec-compliant `[]string`.
   </Accordion>
 
   <Accordion title="6. Install mise tools (if declared)">
@@ -662,6 +675,38 @@ The entire pipeline is in `internal/devcontainer/provisioner.go:Provision`:
 </AccordionGroup>
 
 ---
+
+### Build resource limits
+
+Operators on shared hosts can set a server-wide limit for simultaneous
+environment builds and separate resources for the temporary install container.
+A cache hit for an already built image can still complete while another image
+builds. A request waiting for a build slot reports its wait in provisioning
+progress. Waiting counts toward the asynchronous job's 30-minute deadline.
+
+The following example allows one build at once and gives the
+Docker or Podman scratch container 2048 MiB of memory with swap disabled and a
+quota of two CPUs. The crew's configured runtime limits still apply when its
+agents run. All three build settings default to zero, which preserves the
+existing engine behavior until an operator chooses limits.
+
+```yaml
+container:
+  build:
+    max_concurrent: 1
+    scratch_memory_mb: 2048
+    scratch_cpus: 2
+```
+
+The corresponding environment overrides are
+`CREWSHIP_BUILD_MAX_CONCURRENT`, `CREWSHIP_BUILD_SCRATCH_MEMORY_MB` and
+`CREWSHIP_BUILD_SCRATCH_CPUS`. A value of zero disables the corresponding
+limit. Size the memory and CPU settings for the host and the most demanding
+supported build.
+
+Docker BuildKit, experimental Podman feature layers and build-only workers
+run outside the scratch container. Those builds still use a server build
+slot, and their worker memory and CPU are controlled by the engine settings.
 
 ## Running agents on the cached image
 

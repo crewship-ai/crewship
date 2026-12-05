@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/admission"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/apple"
 	"github.com/crewship-ai/crewship/internal/ws"
@@ -144,6 +145,14 @@ func TestClassifyCrewRuntimeError_OtherCausesUnchangedByTheCapacityCase(t *testi
 				t.Errorf("code = %q, want %q", code, tc.want)
 			}
 		})
+	}
+}
+
+func TestClassifyCrewRuntimeErrorShowsSanitizedPodmanBindFailure(t *testing.T) {
+	err := fmt.Errorf("container create at /private/storage: %w", dockerutil.ErrPodmanBindViewUnavailable)
+	code, message := classifyCrewRuntimeError(err)
+	if code != "provision_failed" || !strings.Contains(message, "storage mounts in Podman") || strings.Contains(message, "/private/storage") {
+		t.Fatalf("code=%q message=%q", code, message)
 	}
 }
 

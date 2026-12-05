@@ -74,6 +74,7 @@ func (p *Provisioner) createTempContainer(ctx context.Context, baseImage string)
 			// Parity with runtime — some feature install scripts dial the host
 			// (local registry mirrors, air-gapped package servers).
 			ExtraHosts: []string{"host.docker.internal:host-gateway"},
+			Resources:  p.scratchResources,
 		},
 		Name: tempContainerName(),
 	})
@@ -181,7 +182,7 @@ func (p *Provisioner) ensureImage(ctx context.Context, ref string) error {
 // callback. Receives the resolved feature ID (e.g. "common-utils"), not the
 // full ref. May be called from the same goroutine as the install itself.
 
-// resolveFeatures downloads and dependency-sorts the features declared in cfg,
+// resolveFeatures downloads configured features and their hard dependencies,
 // returning the sorted features and the per-ref options map. It performs no
 // container work, so both the BuildKit and container-commit provisioning paths
 // share it (and the result feeds aggregateFeatureRequirements either way).
@@ -256,7 +257,8 @@ func (p *Provisioner) resolveFeatures(ctx context.Context, cfg *Config) ([]*Reso
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	return SortFeatures(resolved), optionsByRef, nil
+	resolved, err := p.resolveFeatureDependencies(ctx, resolved, optionsByRef)
+	return resolved, optionsByRef, err
 }
 
 // installResolvedFeatures runs each feature's install.sh inside containerID in
@@ -440,7 +442,7 @@ func (p *Provisioner) containerEnvSnapshot(ctx context.Context, containerID stri
 	if p.installer == nil {
 		return nil
 	}
-	out, exitCode, err := p.installer.execInContainerAsUser(ctx, containerID, []string{"sh", "-c", "env"}, "0:0", nil)
+	out, exitCode, err := p.installer.execCaptureInContainerAsUser(ctx, containerID, []string{"sh", "-c", "env"}, "0:0", nil)
 	if err != nil || exitCode != 0 {
 		return nil
 	}
@@ -497,7 +499,7 @@ func (p *Provisioner) captureLoginPath(ctx context.Context, containerID string) 
 	}
 	// printf (no trailing newline) keeps the value clean; bash -lc forces a
 	// login shell so profile.d contributions are applied.
-	out, exitCode, err := p.installer.execInContainerAsUser(ctx, containerID,
+	out, exitCode, err := p.installer.execCaptureInContainerAsUser(ctx, containerID,
 		[]string{"bash", "-lc", `printf %s "$PATH"`},
 		"1001:1001",
 		[]string{"HOME=/home/agent", "USER=agent"},
