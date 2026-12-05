@@ -1808,7 +1808,7 @@ crewship routine enable  <slug>   # status → active
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/disable` — `OWNER/ADMIN`. Flips to `disabled` **and cancels any in-flight runs** of that routine immediately.
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/enable` — `OWNER/ADMIN`. Returns it to `active`.
 
-From an OWNER or ADMIN, `approve` and `enable` also approve the routine's http credential steps as credential destinations. The CLI first prints every step's destination and the credential it would send, then asks for confirmation; `--yes` skips the question and `--definition-hash` pins the version you reviewed. It sends that hash as `expected_definition_hash` and the credentials printed as `expected_credential_ids`; a routine edited since, or a step that would now send a different credential, is refused with `409`.
+From an OWNER or ADMIN, `approve` and `enable` also approve the routine's http credential steps as credential destinations. The CLI first prints every step's destination and the credential it would send, then asks for confirmation; `--yes` skips the question, and in a script `--credential-ids` with the ids it printed approves exactly the credentials you reviewed (it stops if a step now sends another one). `--definition-hash` pins the version you reviewed, but does not approve credentials on its own. It sends that hash as `expected_definition_hash` and the credentials printed as `expected_credential_ids`; a routine edited since, or a step that would now send a different credential, is refused with `409`.
 
 List responses (and `crewship routine list`) carry `status`; filter the queue with:
 

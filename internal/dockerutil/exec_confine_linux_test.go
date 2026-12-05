@@ -62,7 +62,7 @@ func TestConfineExec_WrapperEnvNeutralisesCodeLoadingVariables(t *testing.T) {
 		t.Fatalf("control run: %v (%s)", err, ctlErr)
 	}
 	if !strings.Contains(ctlErr, "r6-preload.so") {
-		t.Skipf("the dynamic loader here does not report an unloadable LD_PRELOAD (%q); the probe cannot tell", ctlErr)
+		t.Fatalf("the dynamic loader here does not report an unloadable LD_PRELOAD (%q): the probe needs glibc, which every Linux CI image has", ctlErr)
 	}
 
 	cmd, env, err := ConfineExec("0:0", []string{"/bin/sh", "-c", "echo confined-command-ran"}, nil)
@@ -91,9 +91,9 @@ func TestConfineExec_PresenceLoaderVariablesStopEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, _, err := runMerged(t, cmd, []string{"PATH=/usr/bin:/bin", "LD_TRACE_LOADED_OBJECTS=1"}, env)
+	stdout, _, err := runMerged(t, cmd, []string{"PATH=/usr/bin:/bin", "LD_TRACE_LOADED_OBJECTS="}, env)
 	if err == nil && strings.TrimSpace(stdout) == "confined-command-ran" {
-		t.Skip("this host's loader ignores LD_TRACE_LOADED_OBJECTS (not glibc)")
+		t.Fatal("LD_TRACE_LOADED_OBJECTS, even empty, did not stop env(1): the probe needs glibc, which every Linux CI image has")
 	}
 	for _, name := range []string{"LD_TRACE_LOADED_OBJECTS", "LD_TRACE_PRELINKING"} {
 		stdout, stderr, err := runMerged(t, cmd, []string{"PATH=/usr/bin:/bin", name + "=1"}, env)

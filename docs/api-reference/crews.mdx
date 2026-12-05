@@ -1161,6 +1161,8 @@ the workspace. No request body.
 | `credentials[].delivery_reason` | string | Why, e.g. `sidecar`, `admin_exception`, `no_protected_path` |
 | `credentials[].delivery_consumers` | string[] | Where the value would go, e.g. `sidecar_proxy`, `mcp_gateway`, `agent_env`, `stdio_mcp` |
 | `credentials[].agent_delivery_exception` | object \| null | `reason`, `approved_by`, `approved_at` of an approved exception |
+| `credentials[].delivery_peer_query` | object, optional | Agent-to-agent query line: `consumer` (`peer_query_agent_env`), `mode`, `reason`, `outcome` (`exception`, `warned` = delivered in plaintext with an audit warning while delivery v2 is off, `refused`) |
+| `credentials[].delivery_crew_service` | object, optional | Crew service line, same shape with `consumer` `crew_service`: whether a service whose `env_refs` name the credential gets it |
 
 | Status | Condition |
 |---|---|

@@ -800,9 +800,13 @@ Crew engineering: 1 protected, 0 exception, 1 refused.
 CREDENTIAL  TYPE     MODE       CONSUMERS      WHY
 legacy-db   SECRET   REFUSED    agent_env      no_protected_path
 anthropic   API_KEY  PROTECTED  sidecar_proxy  sidecar
+
+Other paths (not runs of the crew's agents):
+  anthropic – agent-to-agent queries: delivered in plaintext into the queried agent's environment, with a warning in the audit timeline; refused once credentials.delivery_v2 is on
+  anthropic – crew services: delivered in plaintext to the service image, with a warning in the audit timeline; refused once credentials.delivery_v2 is on
 ```
 
-Refused credentials are listed first. MEMBER and VIEWER see only the credentials they could list with `crewship credential list`. `--format json` prints the API response (`crew_id`, `mcp_gateway_v1`, `summary`, `credentials`).
+Refused credentials are listed first. "Other paths" lists agent-to-agent queries and crew service containers that would get a credential: their outcome does not change the mode unless an exception allows them, so while credential delivery v2 is off a `PROTECTED` key can still go there in plaintext. The workspace's default local-model endpoint is listed when one of the crew's agents runs a local model. MEMBER and VIEWER see only the credentials they could list with `crewship credential list`. `--format json` prints the API response (`crew_id`, `mcp_gateway_v1`, `summary`, `credentials`, with `delivery_peer_query` and `delivery_crew_service` on a credential that has those paths).
 
 ## `crewship crew services`
 
