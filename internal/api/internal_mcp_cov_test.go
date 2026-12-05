@@ -26,6 +26,16 @@ func covMCPRig(t *testing.T) (db *sql.DB, wsID, userID string) {
 	return
 }
 
+// covMCPScope is a ${VAR} resolution scope granting exactly ids (the agent's
+// delivered set) under a flag-off delivery gate without audit.
+func covMCPScope(wsID string, ids ...string) mcpRefScope {
+	granted := map[string]bool{}
+	for _, id := range ids {
+		granted[id] = true
+	}
+	return mcpRefScope{workspaceID: wsID, granted: granted, gate: newCredDeliveryGate(nil, nil, false, "", "agent_run")}
+}
+
 func covEnc(t *testing.T, plain string) string {
 	t.Helper()
 	enc, err := encryption.Encrypt(plain)
@@ -122,7 +132,7 @@ func covSeedMCPCred(t *testing.T, db *sql.DB, wsID, userID, id, name, credType, 
 
 func TestResolveOneEnvVar_NoMatch(t *testing.T) {
 	db, wsID, _ := covMCPRig(t)
-	_, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "NOPE_TOKEN")
+	_, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-none"), "NOPE_TOKEN")
 	if ok {
 		t.Error("expected no match")
 	}
@@ -131,7 +141,7 @@ func TestResolveOneEnvVar_NoMatch(t *testing.T) {
 func TestResolveOneEnvVar_PlainSecretByNamePrefix(t *testing.T) {
 	db, wsID, userID := covMCPRig(t)
 	covSeedMCPCred(t, db, wsID, userID, "cred-slack", "slack-bot-token-1", "SECRET", covEnc(t, "xoxb-123"), nil)
-	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "SLACK_BOT_TOKEN")
+	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-slack"), "SLACK_BOT_TOKEN")
 	if !ok {
 		t.Fatal("expected match")
 	}
@@ -143,7 +153,7 @@ func TestResolveOneEnvVar_PlainSecretByNamePrefix(t *testing.T) {
 func TestResolveOneEnvVar_PlainSecretDecryptFailure(t *testing.T) {
 	db, wsID, userID := covMCPRig(t)
 	covSeedMCPCred(t, db, wsID, userID, "cred-bad", "badenc-token", "SECRET", "garbage", nil)
-	_, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "BADENC_TOKEN")
+	_, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-bad"), "BADENC_TOKEN")
 	if ok {
 		t.Error("undecryptable credential must not resolve")
 	}
@@ -153,7 +163,7 @@ func TestResolveOneEnvVar_OAuthClientID(t *testing.T) {
 	db, wsID, userID := covMCPRig(t)
 	covSeedMCPCred(t, db, wsID, userID, "cred-g", "google-oauth-abc", "OAUTH2", covEnc(t, "access"),
 		map[string]string{"oauth_client_id": "google-client-id.apps"})
-	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "GOOGLE_CLIENT_ID")
+	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-g"), "GOOGLE_CLIENT_ID")
 	if !ok {
 		t.Fatal("expected match")
 	}
@@ -169,7 +179,7 @@ func TestResolveOneEnvVar_OAuthClientSecret(t *testing.T) {
 			"oauth_client_id":         "cid",
 			"oauth_client_secret_enc": covEnc(t, "the-secret"),
 		})
-	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "GOOGLE_CLIENT_SECRET")
+	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-g2"), "GOOGLE_CLIENT_SECRET")
 	if !ok {
 		t.Fatal("expected match")
 	}
@@ -185,7 +195,7 @@ func TestResolveOneEnvVar_OAuthClientSecret_DecryptFails(t *testing.T) {
 			"oauth_client_id":         "cid",
 			"oauth_client_secret_enc": "garbage",
 		})
-	_, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "GITHUB_CLIENT_SECRET")
+	_, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-g3"), "GITHUB_CLIENT_SECRET")
 	if ok {
 		t.Error("undecryptable client secret must not resolve")
 	}
@@ -201,7 +211,7 @@ func TestResolveOneEnvVar_OAuthAccessToken_FreshSkipsRefresh(t *testing.T) {
 			"oauth_refresh_token_enc": covEnc(t, "refresh"),
 			"oauth_token_expires_at":  expiry,
 		})
-	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "LINEAR_ACCESS_TOKEN")
+	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-at"), "LINEAR_ACCESS_TOKEN")
 	if !ok {
 		t.Fatal("expected match")
 	}
@@ -220,7 +230,7 @@ func TestResolveOneEnvVar_OAuthAccessToken_FailedRefreshFallsBack(t *testing.T) 
 			"oauth_refresh_token_enc": covEnc(t, "refresh"),
 			"oauth_token_expires_at":  expired,
 		})
-	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "NOTION_ACCESS_TOKEN")
+	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-at2"), "NOTION_ACCESS_TOKEN")
 	if !ok {
 		t.Fatal("expected match")
 	}
@@ -242,7 +252,7 @@ func TestAutoResolveMCPCredentials_EndToEnd(t *testing.T) {
 		"UNKNOWN_REF":"${UNKNOWN_REF}"
 	}}}}`
 	existing := []mcpCredEntry{{ID: "explicit", EnvVar: "ALREADY_COVERED", Value: "x", Type: "SECRET"}}
-	out := autoResolveMCPCredentials(context.Background(), db, newTestLogger(), wsID, existing, cfg)
+	out := autoResolveMCPCredentials(context.Background(), db, newTestLogger(), covMCPScope(wsID, "cred-r"), existing, cfg)
 	if len(out) != 2 {
 		t.Fatalf("entries = %d, want 2 (explicit + resolved): %+v", len(out), out)
 	}

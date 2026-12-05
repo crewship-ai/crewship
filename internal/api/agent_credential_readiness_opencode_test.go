@@ -38,7 +38,7 @@ func runVerdict(t *testing.T, db *sql.DB, agentID string) orchestrator.ModelCred
 		t.Fatalf("load delivered: %v", err)
 	}
 	var creds []orchestrator.Credential
-	for _, e := range resolvedDeliveredCredentialEntries(newTestLogger(), agentID, delivered) {
+	for _, e := range resolvedDeliveredCredentialEntries(t.Context(), newTestLogger(), agentID, delivered, nil) {
 		c := orchestrator.Credential{ID: e.ID, EnvVarName: e.EnvVar, PlainValue: e.Value, Priority: e.Priority, Type: e.Type,
 			OAuthPrimary: e.OAuthPrimary, Provider: e.Provider, HandleOnly: e.HandleOnly, AgentIDs: e.AgentIDs, AgentGrants: e.AgentGrants}
 		for _, f := range e.Fields {

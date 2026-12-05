@@ -100,7 +100,27 @@ const (
 	ReasonUnknownConsumer  = "unknown_consumer"
 	ReasonHumanAllowed     = "human_allowed"
 	ReasonKeeperHandleOnly = "keeper_handle"
+	// ReasonRefreshMaterial: refresh material (a provider login's or an OAuth
+	// credential's refresh token, an OAuth client secret) may only be used by
+	// the server-side refresh, the server or the MCP gateway that holds the
+	// refresh; it never reaches the agent, the sidecar LLM proxy or a person.
+	ReasonRefreshMaterial = "refresh_material"
 )
+
+// Enforced reports whether a refusal must be enforced regardless of the
+// delivery-v2 rollout flag. SEALED and handle_only refusals are always
+// enforced; every other refusal is a warning (log + audit) while the flag is
+// off. Allowed decisions are never "enforced".
+func (d Decision) Enforced(deliveryV2 bool) bool {
+	if d.Allow {
+		return false
+	}
+	switch d.Reason {
+	case ReasonSealedNoHuman, ReasonSealedAgent, ReasonHandleOnly:
+		return true
+	}
+	return deliveryV2
+}
 
 // Decide returns whether the given secret part may be delivered to the
 // consumer, and in which mode. It must be called before decryption.
@@ -109,8 +129,31 @@ const (
 // ModeRefused decision for non-SEALED, non-handle_only credentials as a
 // warning (log + audit) instead of failing the run. SEALED and handle_only
 // refusals are always enforced.
+//
+// Rules, in order:
+//   - Refresh material (PartRefreshToken) goes only to server-side refresh
+//     and the MCP gateway; everywhere else it is refused.
+//   - Sidecar proxy / MCP gateway are Protected; server-side use is Protected.
+//   - Human reveal: never SEALED.
+//   - Keeper: handle-only use, never a SEALED non-login credential.
+//   - Agent-side consumers: handle_only is refused; a subscription login
+//     (PROVIDER_LOGIN, AI_CLI_TOKEN) to agent env/file is the system
+//     exception regardless of sensitivity; other SEALED credentials are
+//     refused; otherwise only an admin-approved exception is delivered.
 func Decide(in Input) Decision {
 	sealed := in.Sensitivity == SensitivitySealed
+	if in.Part == PartRefreshToken {
+		switch in.Consumer {
+		case ConsumerOAuthRefresh, ConsumerServer:
+			return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonServerSide}
+		case ConsumerMCPGateway:
+			return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonSidecar}
+		}
+		if sealed {
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
+		}
+		return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonRefreshMaterial}
+	}
 	switch in.Consumer {
 	case ConsumerSidecarProxy, ConsumerMCPGateway:
 		return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonSidecar}
@@ -122,7 +165,7 @@ func Decide(in Input) Decision {
 		}
 		return Decision{Allow: true, Mode: ModeException, Reason: ReasonHumanAllowed}
 	case ConsumerKeeper:
-		if sealed && in.Type != "PROVIDER_LOGIN" {
+		if sealed && !isSubscriptionLogin(in.Type) {
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
 		}
 		return Decision{Allow: true, Mode: ModeException, Reason: ReasonKeeperHandleOnly}
@@ -130,10 +173,15 @@ func Decide(in Input) Decision {
 		if in.HandleOnly {
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonHandleOnly}
 		}
+		// A subscription login (Claude/Codex/... CLI token or provider login)
+		// is the system exception for the CLI that runs in the agent's
+		// environment or files, sealed or not: refusing the unsealed one
+		// while allowing the sealed one would favour the less protected
+		// credential. Its refresh material is decided above and never goes.
+		if isSubscriptionLogin(in.Type) && (in.Consumer == ConsumerAgentEnv || in.Consumer == ConsumerAgentFile) {
+			return Decision{Allow: true, Mode: ModeException, Reason: ReasonProviderLogin}
+		}
 		if sealed {
-			if in.Type == "PROVIDER_LOGIN" {
-				return Decision{Allow: true, Mode: ModeException, Reason: ReasonProviderLogin}
-			}
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
 		}
 		if in.ExceptionApproved {
@@ -142,4 +190,11 @@ func Decide(in Input) Decision {
 		return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonNoProtectedPath}
 	}
 	return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonUnknownConsumer}
+}
+
+// isSubscriptionLogin reports whether the credential type is a subscription
+// login the agent CLI itself consumes (credentials.type PROVIDER_LOGIN or
+// AI_CLI_TOKEN).
+func isSubscriptionLogin(credType string) bool {
+	return credType == "PROVIDER_LOGIN" || credType == "AI_CLI_TOKEN"
 }

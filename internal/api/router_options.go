@@ -228,6 +228,14 @@ func WithComposioConfig(cfg *config.ComposioConfig) RouterOption {
 	}
 }
 
+// WithCredentialsConfig carries the credentials v2 rollout flags
+// (delivery_v2, mcp_gateway_v1) to the handlers that deliver credentials.
+func WithCredentialsConfig(cfg *config.CredentialsConfig) RouterOption {
+	return func(r *Router) {
+		r.credentialsConfig = cfg
+	}
+}
+
 // WithKeeperConversations attaches a conversation reader so Keeper can inspect
 // the agent's actual chat history before making access decisions.
 // WithPublicPagePasswords configures nonblocking password-work admission.

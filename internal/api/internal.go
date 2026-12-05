@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/policy"
@@ -208,6 +209,12 @@ type mcpCredEntry struct {
 	// when set — blanked at the loader, not here, so a prompt builder cannot
 	// un-blank it. omitempty keeps the pre-#2376 payload byte-identical.
 	HandleOnly bool `json:"handle_only,omitempty"`
+	// Sensitivity (credentials.sensitivity) and AgentDeliveryException
+	// (credentials.agent_delivery = 'exception') feed creddelivery.Decide on
+	// the orchestrator side (credentials v2). omitempty: a payload without
+	// them reads as STANDARD / no exception, the pre-v2 behaviour.
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
 	// LeaseExpiresAt is the delivering grant's credential-lease deadline in
 	// RFC3339 UTC, empty for a standing grant (#1373). It rides the boot payload
 	// into the sidecar's CredStore, which refuses and then evicts a credential
@@ -317,6 +324,18 @@ type InternalHandler struct {
 	// by UpdateRun so tests can wait for them instead of sleeping (same
 	// idiom as reconcileWG above).
 	verdictWG sync.WaitGroup
+	// credDeliveryV2 is Config.Credentials.DeliveryV2: enforce every
+	// creddelivery.Decide refusal, not only SEALED and handle_only ones.
+	// Wired via SetCredentialDeliveryV2 (credential_delivery_gate.go).
+	credDeliveryV2 atomic.Bool
+	// mcpGatewayV1 is Config.Credentials.MCPGatewayV1: HTTP MCP credentials
+	// are held by the sidecar MCP gateway (Protected) instead of being written
+	// into the agent's MCP config. Only changes the delivery decision here;
+	// the routing itself lives in the orchestrator and sidecar.
+	mcpGatewayV1 atomic.Bool
+	// deliveryAuditDedup keeps repeated delivery-decision audit rows to one
+	// per hour per (agent, credential, part, consumer, outcome).
+	deliveryAuditDedup *credDeliveryAuditDedup
 }
 
 // postRunTriggerHook is the narrow interface UpdateRun calls. The
@@ -331,7 +350,33 @@ type postRunTriggerHook interface {
 // Callers that want journal emits wire them after construction with SetJournal;
 // the default is a no-op so tests stay simple.
 func NewInternalHandler(db *sql.DB, internalToken string, logger *slog.Logger) *InternalHandler {
-	return &InternalHandler{db: db, internalToken: internalToken, logger: logger, journal: noopEmitter{}}
+	return &InternalHandler{db: db, internalToken: internalToken, logger: logger, journal: noopEmitter{},
+		deliveryAuditDedup: newCredDeliveryAuditDedup()}
+}
+
+// SetCredentialDeliveryV2 applies Config.Credentials.DeliveryV2: when true,
+// every creddelivery.Decide refusal fails the run; when false only SEALED and
+// handle_only refusals are enforced and the rest are warned and audited.
+// applyCredentialsConfig sets the credentials v2 rollout flags from config;
+// nil leaves both off.
+func (h *InternalHandler) applyCredentialsConfig(cfg *config.CredentialsConfig) {
+	if cfg == nil {
+		return
+	}
+	h.SetCredentialDeliveryV2(cfg.DeliveryV2)
+	h.SetMCPGatewayV1(cfg.MCPGatewayV1)
+	setProcessCredentialDeliveryV2(cfg.DeliveryV2)
+	pipeline.SetCredentialDeliveryV2(cfg.DeliveryV2)
+}
+
+func (h *InternalHandler) SetCredentialDeliveryV2(enabled bool) {
+	h.credDeliveryV2.Store(enabled)
+}
+
+// SetMCPGatewayV1 applies Config.Credentials.MCPGatewayV1 to the delivery
+// decision for HTTP MCP credentials.
+func (h *InternalHandler) SetMCPGatewayV1(enabled bool) {
+	h.mcpGatewayV1.Store(enabled)
 }
 
 // SetHub attaches a WebSocket hub for broadcasting events from internal endpoints.

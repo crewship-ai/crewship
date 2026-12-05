@@ -1118,7 +1118,7 @@ func TestCollectMCPEnvVarRefs(t *testing.T) {
 func TestAutoResolveMCPCredentials_NoConfig(t *testing.T) {
 	setTestEncryptionKey(t)
 	db := setupTestDB(t)
-	got := autoResolveMCPCredentials(context.Background(), db, testLogger(), "ws", nil, "")
+	got := autoResolveMCPCredentials(context.Background(), db, testLogger(), mcpRefScope{workspaceID: "ws"}, nil, "")
 	if len(got) != 0 {
 		t.Errorf("expected empty, got %v", got)
 	}
@@ -1129,7 +1129,7 @@ func TestAutoResolveMCPCredentials_AllCovered(t *testing.T) {
 	db := setupTestDB(t)
 	cfg := `{"mcpServers":{"a":{"env":{"X":"${MY_VAR}"}}}}`
 	existing := []mcpCredEntry{{ID: "x", EnvVar: "MY_VAR", Value: "v", Type: "API_KEY"}}
-	got := autoResolveMCPCredentials(context.Background(), db, testLogger(), "ws", existing, cfg)
+	got := autoResolveMCPCredentials(context.Background(), db, testLogger(), mcpRefScope{workspaceID: "ws"}, existing, cfg)
 	if len(got) != 1 {
 		t.Errorf("expected 1 (existing), got %d", len(got))
 	}

@@ -127,6 +127,15 @@ const (
 	// (set|changed|cleared), the previous and new lists and the actor; never
 	// the value.
 	AuditEventAllowedHosts CredentialAuditEvent = "ALLOWED_HOSTS_CHANGED"
+
+	// AuditEventDeliveryDecision (credentials v2, creddelivery.Decide): a
+	// delivery path asked whether a credential part may reach a consumer and
+	// the answer was worth a trace — an admin or system EXCEPTION delivered in
+	// plaintext, a refusal enforced before decryption, a handle_only/refresh
+	// part withheld, or (delivery-v2 flag off) a refusal only warned about.
+	// Metadata carries outcome, mode, reason, part, consumer and purpose;
+	// never the value.
+	AuditEventDeliveryDecision CredentialAuditEvent = "DELIVERY_DECISION"
 )
 
 var validAuditEvents = map[CredentialAuditEvent]struct{}{
@@ -149,6 +158,8 @@ var validAuditEvents = map[CredentialAuditEvent]struct{}{
 	AuditEventMoved:        {},
 
 	AuditEventAllowedHosts: {},
+
+	AuditEventDeliveryDecision: {},
 }
 
 // credentialAuditDropped counts audit events that a best-effort call

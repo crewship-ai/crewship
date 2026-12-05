@@ -17,7 +17,7 @@ func TestMCP2_ResolveOneEnvVar_ScanError(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = db.Exec(`ALTER TABLE credentials_hidden_mcp2 RENAME TO credentials`) })
 
-	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), wsID, "SLACK_BOT_TOKEN")
+	entry, ok := resolveOneEnvVar(context.Background(), db, newTestLogger(), covMCPScope(wsID, "x"), "SLACK_BOT_TOKEN")
 	if ok {
 		t.Errorf("expected no match on DB error, got %+v", entry)
 	}

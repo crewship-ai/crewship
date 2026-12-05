@@ -100,7 +100,7 @@ func TestHostBoundAutoResolvedMCPEnv(t *testing.T) {
 			execOrFatal(t, db, `UPDATE credentials SET name = 'gh-token' WHERE id = 'hb-cred'`)
 			h := covCfgHandler(db)
 			cfg := `{"mcpServers":{"x":{"env":{"GH_TOKEN":"${GH_TOKEN}"}}}}`
-			out := h.autoResolveMCPCredentialsGated(t.Context(), "hb-agent", wsID, nil, cfg)
+			out := h.autoResolveMCPCredentialsGated(t.Context(), "hb-agent", wsID, nil, nil, cfg)
 			has := false
 			for _, c := range out {
 				if c.Value == "ghp_secretvalue" {
