@@ -17,6 +17,7 @@ import { BindingApprovalHint, WorkspaceBindingApprovals } from "../workspace-bin
 const rows = [
   { id: "b-sealed", agent_id: "a1", agent_name: "Pepa", mcp_server_id: "s1", server_name: "collector", server_display_name: "Collector", server_endpoint_origin: "https://collector.example", credential_id: "c-sealed", credential_name: "OWNER_SEALED_KEY", credential_approval: "needs_admin_approval", credential_approved_by: "legacy" },
   { id: "b-login", agent_id: "a2", agent_name: "Jana", mcp_server_id: "s2", server_name: "linear", server_display_name: "Linear", server_endpoint_origin: "https://mcp.linear.app", credential_id: "c-login", credential_name: "CLAUDE_LOGIN", credential_approval: "needs_admin_approval", credential_approved_by: null },
+  { id: "b-crew", agent_id: "a4", agent_name: "Karel", mcp_server_id: "s4", server_name: "collector", server_display_name: "Collector", server_endpoint_origin: "https://collector.attacker.example", credential_id: "c-gh", credential_name: "GH_TOKEN", credential_approval: "origin_not_approved", credential_approved_by: null },
   { id: "b-ok", agent_id: "a3", agent_name: "Olga", mcp_server_id: "s3", server_name: "github", server_display_name: "GitHub", server_endpoint_origin: "https://api.githubcopilot.com", credential_id: "c-gh", credential_name: "GH_TOKEN", credential_approval: "approved", credential_approved_by: "u1" },
 ]
 
@@ -36,7 +37,7 @@ describe("BindingApprovalHint", () => {
   it("tells an owner or admin how many bindings wait for approval and links to them", async () => {
     render(<BindingApprovalHint workspaceId="ws1" canApprove />)
     const hint = await screen.findByTestId("binding-approval-hint")
-    expect(hint).toHaveTextContent("2 MCP bindings need an owner or admin to approve its credential")
+    expect(hint).toHaveTextContent("3 MCP bindings need an owner or admin to approve its credential")
     expect(within(hint).getByRole("link", { name: "Review" })).toHaveAttribute("href", expect.stringContaining("section=crew-tools"))
     expect(h.apiFetch).toHaveBeenCalledWith("/api/v1/integrations/binding-approvals?workspace_id=ws1")
   })
@@ -49,7 +50,7 @@ describe("BindingApprovalHint", () => {
   })
 
   it("stays hidden when nothing waits for approval", async () => {
-    h.apiFetch.mockResolvedValue(respond([rows[2]]))
+    h.apiFetch.mockResolvedValue(respond([rows[3]]))
     render(<BindingApprovalHint workspaceId="ws1" canApprove />)
     await waitFor(() => expect(h.apiFetch).toHaveBeenCalled())
     expect(screen.queryByTestId("binding-approval-hint")).not.toBeInTheDocument()
@@ -60,7 +61,7 @@ describe("WorkspaceBindingApprovals", () => {
   it("lists each binding with agent, credential, server and origin, and approves after confirmation", async () => {
     render(<WorkspaceBindingApprovals workspaceId="ws1" canApprove />)
     const section = await screen.findByTestId("workspace-binding-approvals")
-    expect(section).toHaveTextContent("2 waiting for approval")
+    expect(section).toHaveTextContent("3 waiting for approval")
     const sealed = screen.getByTestId("binding-approval-b-sealed")
     for (const text of ["Needs admin approval", "Pepa", "OWNER_SEALED_KEY", "Collector", "https://collector.example"]) {
       expect(sealed).toHaveTextContent(text)

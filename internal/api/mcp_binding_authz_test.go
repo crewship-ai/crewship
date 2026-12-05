@@ -489,8 +489,13 @@ func TestMCPBindingAuthz_ListShowsApprovalState(t *testing.T) {
 		{"sealed-legacy", "cred-sealed", "legacy", mcpBindingApprovalNeedsAdmin},
 		{"login-unapproved", "cred-login", nil, mcpBindingApprovalNeedsAdmin},
 		{"sealed-approved", "cred-sealed", "admin-user", mcpBindingApprovalApproved},
-		{"plain-legacy", "cred-plain", "legacy", mcpBindingApprovalLegacy},
+		{"plain-legacy", "cred-granted", "legacy", mcpBindingApprovalLegacy},
+		// A legacy binding is served only while granted (second review #8).
+		{"legacy-ungranted", "cred-plain", "legacy", mcpBindingApprovalNotGranted},
 		{"granted", "cred-granted", nil, mcpBindingApprovalGranted},
+		// Granted, but no admin approved this host for the credential:
+		// refused (second review #4), so never listed as working.
+		{"granted-new-host", "cred-granted", nil, mcpBindingApprovalOriginNotApproved},
 		{"ungranted", "cred-plain", nil, mcpBindingApprovalNotGranted},
 		{"no-credential", "", nil, mcpBindingApprovalNone},
 	}
@@ -506,6 +511,15 @@ func TestMCPBindingAuthz_ListShowsApprovalState(t *testing.T) {
 			"b-"+c.name, id, cred, fmt.Sprintf("-%d seconds", i), c.approvedBy); err != nil {
 			t.Fatalf("seed binding %s: %v", c.name, err)
 		}
+	}
+
+	// An admin's binding of cred-granted, for another agent, to the "granted"
+	// case's host approves that host (and only that one).
+	seedAgent(t, g.db, "agent-admin", g.ws, "crew1", "Admin", "admin-agent")
+	anchor := g.crewServer(t, "anchor", "https://granted.example:8443/other")
+	if _, err := g.db.Exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, enabled, credential_approved_by)
+		VALUES ('b-anchor', 'agent-admin', ?, 'crew', 'cred-granted', 'bearer', 1, 'admin-user')`, anchor); err != nil {
+		t.Fatal(err)
 	}
 
 	for _, role := range []string{"ADMIN", "MANAGER"} {

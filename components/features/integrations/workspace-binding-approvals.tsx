@@ -14,9 +14,10 @@ import type { AgentBinding } from "./types"
 
 /**
  * The workspace's MCP binding approvals, for OWNER/ADMIN (credentials v2,
- * security review High #3). After the upgrade a binding of a SEALED
- * credential or a provider login sends nothing until an owner or admin saves
- * it again; GET /api/v1/integrations/binding-approvals lists every binding
+ * security review High #3 and the second review's #4/#8). After the upgrade
+ * a binding of a SEALED credential or a provider login, and a crew-server
+ * binding whose host no owner or admin approved, sends nothing until an owner
+ * or admin saves it again; GET /api/v1/integrations/binding-approvals lists every binding
  * that carries a credential, the ones needing approval first, so they can be
  * found and approved without opening each agent.
  */
@@ -30,8 +31,11 @@ export function bindingApprovalsHref(): string {
   return entityHref({ kind: "integrations", tab: "tools", section: "crew-tools" })
 }
 
+/** Refused until an OWNER/ADMIN approves (saves) the binding again. */
+const WAITING = new Set(["needs_admin_approval", "origin_not_approved", "not_granted"])
+
 export function needsAdminApproval(rows: ApprovalRow[]): ApprovalRow[] {
-  return rows.filter((r) => r.credential_approval === "needs_admin_approval")
+  return rows.filter((r) => WAITING.has(r.credential_approval ?? ""))
 }
 
 /** Loads the list when enabled (OWNER/ADMIN); null while loading or disabled. */
@@ -71,7 +75,8 @@ function needsText(n: number): string {
 
 /**
  * A workspace-level hint for OWNER/ADMIN: shown only while some binding is
- * needs_admin_approval, linking to the approval list. Renders nothing for
+ * refused until approved (needs_admin_approval, origin_not_approved,
+ * not_granted), linking to the approval list. Renders nothing for
  * other roles, while loading, on an error, or when nothing is waiting.
  */
 export function BindingApprovalHint({ workspaceId, canApprove }: { workspaceId: string | null; canApprove: boolean }) {

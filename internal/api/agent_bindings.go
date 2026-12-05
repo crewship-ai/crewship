@@ -25,14 +25,18 @@ type agentMCPBindingResponse struct {
 	CredentialName *string `json:"credential_name"`
 	// CredentialApproval says whether the bound credential is served to the
 	// MCP server (mcp_binding_authz.go): "none" (no credential), "approved"
-	// (an OWNER/ADMIN set it), "legacy" (made before approvals were recorded;
-	// an ordinary credential keeps working), "granted" (no approval, served
-	// while the credential is granted to the agent or its crew),
-	// "needs_admin_approval" (a SEALED credential or provider login without
-	// an OWNER/ADMIN approval: refused until one saves the binding again) or
-	// "not_granted" (no approval and no grant: refused).
+	// (an OWNER/ADMIN set it, or the pre-upgrade Composio pair), "legacy"
+	// (a workspace-server binding made before approvals were recorded;
+	// served while the credential is granted to the agent or its crew),
+	// "granted" (no approval of its own: served while granted, on a host an
+	// OWNER/ADMIN approved for this credential), "needs_admin_approval" (a
+	// SEALED credential or provider login without an OWNER/ADMIN approval),
+	// "origin_not_approved" (granted, but no OWNER/ADMIN approved this host
+	// for the credential) or "not_granted" (no approval and no grant). The
+	// last three are refused until an OWNER/ADMIN saves the binding again.
 	CredentialApproval string `json:"credential_approval"`
-	// CredentialApprovedBy is the approving user's id, "legacy", or null.
+	// CredentialApprovedBy is the approving user's id, "legacy",
+	// "legacy-composio", or null.
 	CredentialApprovedBy *string `json:"credential_approved_by"`
 	// ServerEndpointOrigin is scheme://host[:port] of the MCP server's
 	// endpoint: where the credential is sent. Empty for a stdio server.
@@ -132,8 +136,8 @@ func (h *IntegrationHandler) queryMCPBindings(ctx context.Context, canReadSecret
 	defer rows.Close()
 
 	type pendingApproval struct {
-		b                                              agentMCPBindingResponse
-		credID, approvedBy, typ, provider, sensitivity string
+		b                                                        agentMCPBindingResponse
+		credID, approvedBy, endpoint, typ, provider, sensitivity string
 	}
 	var bindings []pendingApproval
 	for rows.Next() {
@@ -156,7 +160,7 @@ func (h *IntegrationHandler) queryMCPBindings(ctx context.Context, canReadSecret
 		if b.CredentialApprovedBy != nil {
 			approvedBy = *b.CredentialApprovedBy
 		}
-		bindings = append(bindings, pendingApproval{b: b, credID: credID, approvedBy: approvedBy,
+		bindings = append(bindings, pendingApproval{b: b, credID: credID, approvedBy: approvedBy, endpoint: endpoint,
 			typ: credType, provider: credProvider, sensitivity: credSensitivity})
 	}
 	if err := rows.Err(); err != nil {
@@ -169,7 +173,7 @@ func (h *IntegrationHandler) queryMCPBindings(ctx context.Context, canReadSecret
 	results := make([]agentMCPBindingResponse, 0, len(bindings))
 	for _, p := range bindings {
 		b := p.b
-		state, err := mcpBindingApprovalState(ctx, h.db, b.AgentID, p.credID, p.approvedBy, p.typ, p.provider, p.sensitivity)
+		state, err := mcpBindingApprovalState(ctx, h.db, b.AgentID, p.credID, p.approvedBy, p.endpoint, p.typ, p.provider, p.sensitivity)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +191,8 @@ func (h *IntegrationHandler) queryMCPBindings(ctx context.Context, canReadSecret
 // ListMCPBindingApprovals lists every agent MCP binding of the workspace that
 // carries a credential, with its approval state, the agent and where the
 // credential goes, so an OWNER or ADMIN finds the bindings the upgrade left
-// unapproved (needs_admin_approval) without opening each agent. Bindings that
+// unapproved (needs_admin_approval, origin_not_approved) without opening
+// each agent. Bindings that
 // need an approval sort first. OWNER/ADMIN only: approving is theirs, and the
 // list names credentials a MANAGER may not see.
 // GET /api/v1/integrations/binding-approvals
@@ -206,7 +211,7 @@ func (h *IntegrationHandler) ListMCPBindingApprovals(w http.ResponseWriter, r *h
 	}
 	rank := func(s string) int {
 		switch s {
-		case mcpBindingApprovalNeedsAdmin:
+		case mcpBindingApprovalNeedsAdmin, mcpBindingApprovalOriginNotApproved:
 			return 0
 		case mcpBindingApprovalNotGranted:
 			return 1
@@ -337,7 +342,7 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 		override = redactIntegrationJSON(override)
 	}
 	// The create was authorized just now: an OWNER/ADMIN approved it, anyone
-	// else bound a credential granted to the agent.
+	// else bound a granted credential on a host an OWNER/ADMIN approved for it.
 	approval := mcpBindingApprovalNone
 	switch {
 	case approvedBy != nil:

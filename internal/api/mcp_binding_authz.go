@@ -316,28 +316,35 @@ const (
 	mcpBindingApprovalGranted    = "granted"
 	mcpBindingApprovalNeedsAdmin = "needs_admin_approval"
 	mcpBindingApprovalNotGranted = "not_granted"
+	// The credential is granted, but no OWNER/ADMIN approved sending it to
+	// this server's endpoint origin (a crew server's binding after the
+	// upgrade, or a MANAGER's binding to a new host).
+	mcpBindingApprovalOriginNotApproved = "origin_not_approved"
 )
 
 // mcpBindingApprovalState is the approval state of one binding, from the same
-// rule the delivery applies (mcpBindingDeliveryRefusal), so the list never
-// says a binding works when the next run would refuse it.
-func mcpBindingApprovalState(ctx context.Context, db *sql.DB, agentID, credID, approvedBy, typ, provider, sensitivity string) (string, error) {
+// rule the delivery applies (mcpBindingDeliveryRefusal, against the server's
+// endpoint), so the list never says a binding works when the next run would
+// refuse it.
+func mcpBindingApprovalState(ctx context.Context, db *sql.DB, agentID, credID, approvedBy, endpoint, typ, provider, sensitivity string) (string, error) {
 	if credID == "" {
 		return mcpBindingApprovalNone, nil
 	}
-	refusal, err := mcpBindingDeliveryRefusal(ctx, db, agentID, credID, approvedBy, typ, provider, sensitivity)
+	refusal, err := mcpBindingDeliveryRefusal(ctx, db, agentID, credID, approvedBy, endpoint, typ, provider, sensitivity)
 	if err != nil {
 		return "", err
 	}
 	switch {
 	case refusal == mcpRefusalCredentialNeedsAdmin:
 		return mcpBindingApprovalNeedsAdmin, nil
+	case refusal == mcpRefusalCredentialOriginNotApproved:
+		return mcpBindingApprovalOriginNotApproved, nil
 	case refusal != "":
 		return mcpBindingApprovalNotGranted, nil
 	case approvedBy == mcpBindingApprovedLegacy:
 		return mcpBindingApprovalLegacy, nil
 	case approvedBy != "":
-		return mcpBindingApprovalApproved, nil
+		return mcpBindingApprovalApproved, nil // an admin, or the Composio pair
 	}
 	return mcpBindingApprovalGranted, nil
 }

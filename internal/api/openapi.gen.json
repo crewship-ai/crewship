@@ -1327,6 +1327,7 @@
               "legacy",
               "granted",
               "needs_admin_approval",
+              "origin_not_approved",
               "not_granted"
             ],
             "type": "string"
