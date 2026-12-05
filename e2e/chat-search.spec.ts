@@ -204,7 +204,7 @@ test.beforeAll(async ({ browser }) => {
 
 async function openSearch(page: Page, slug: string) {
   await page.goto(`/chat/${slug}`)
-  await expect(page.getByPlaceholder(/^Message /)).toBeVisible({ timeout: TIMEOUT })
+  await expect(page.getByTestId("v5-composer").locator("textarea[name=message]")).toBeVisible({ timeout: TIMEOUT })
   const dialog = page.getByRole("dialog")
   // The shortcut is registered on hydration; a key pressed before that is lost, so press again until it opens.
   await expect(async () => {
@@ -302,10 +302,10 @@ test.describe("phone", () => {
 
   test("search targets are touch sized on a coarse pointer", async ({ page }) => {
     await page.goto(`/chat/${seed.agents[0].slug}`)
-    await expect(page.getByPlaceholder(/^Message /)).toBeVisible({ timeout: TIMEOUT })
+    await expect(page.getByTestId("v5-composer").locator("textarea[name=message]")).toBeVisible({ timeout: TIMEOUT })
     expect(await page.evaluate(() => window.matchMedia("(pointer: coarse)").matches), "not a coarse pointer").toBe(true)
     const open = page.getByRole("button", { name: /^Search all chats/ })
-    if (!(await open.isVisible())) await page.getByRole("button", { name: "Show conversations" }).click()
+    if (!(await open.isVisible())) await page.getByRole("button", { name: "Back to conversations" }).click()
     const trigger = (await open.boundingBox())!
     expect(Math.min(trigger.width, trigger.height), "search button is under 44px").toBeGreaterThanOrEqual(44)
     await open.click()

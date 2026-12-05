@@ -93,7 +93,7 @@ async function agentSlug(page: Page, nth: number): Promise<string> {
 
 async function openChat(page: Page, slug: string) {
   await page.goto(`/chat/${slug}`)
-  await expect(page.getByPlaceholder(/^Message /)).toBeVisible({ timeout: TIMEOUT })
+  await expect(composer(page)).toBeVisible({ timeout: TIMEOUT })
 }
 
 /** Through the paperclip, as a person does: its click opens the file chooser. */
@@ -103,7 +103,8 @@ async function pick(page: Page, files: ReturnType<typeof file>[]) {
   await (await chooser).setFiles(files)
 }
 const chip = (page: Page, name: string) => page.locator("[data-status]", { hasText: name })
-const sendButton = (page: Page) => page.locator('button[type="submit"]').last()
+const composer = (page: Page) => page.getByTestId("v5-composer").locator("textarea[name=message]")
+const sendButton = (page: Page) => page.getByTestId("v5-composer").locator('button[type="submit"]').last()
 /** Text on the page that is not the composer's own textarea. */
 const shown = (page: Page, text: string) => page.getByText(text).locator("xpath=self::*[not(self::textarea)]")
 const notice = (page: Page) => page.getByRole("note")
@@ -139,7 +140,7 @@ async function failRetrySendReload(page: Page, tag: string) {
   expect(gate.seen).toEqual([a, bad, c])
 
   // The failed file blocks Send and says why on screen.
-  const text = page.getByPlaceholder(/^Message /)
+  const text = composer(page)
   await text.fill(`files from ${tag}`)
   await expect(sendButton(page)).toHaveAttribute("aria-disabled", "true")
   await expect(notice(page)).toBeVisible()
@@ -227,7 +228,7 @@ test.describe("chat attachment queue (real backend)", () => {
     await pick(page, [file(first)])
     await expect(chip(page, first)).toHaveAttribute("data-status", "uploading", { timeout: TIMEOUT })
 
-    const textarea = page.getByPlaceholder(/^Message /)
+    const textarea = composer(page)
     await dispatchFiles(page, textarea, "drop", [dropped])
     await dispatchFiles(page, textarea, "paste", [pasted])
     await expect(chip(page, dropped)).toHaveAttribute("data-status", "validating", { timeout: TIMEOUT })
@@ -255,7 +256,7 @@ test.describe("chat attachment queue (real backend)", () => {
     await page.getByRole("button", { name: `Cancel ${second}` }).click()
     await expect(chip(page, second)).toHaveAttribute("data-status", "cancelled")
     // Cancelled keeps Send off with the reason on screen.
-    await page.getByPlaceholder(/^Message /).fill("cancel check")
+    await composer(page).fill("cancel check")
     await expect(sendButton(page)).toHaveAttribute("aria-disabled", "true")
     await expect(notice(page)).toContainText(`${second} is not attached`)
 
@@ -276,7 +277,7 @@ test.describe("chat attachment queue (real backend)", () => {
     await noHorizontalScroll(page)
   })
 
-  test("phone: switching to Artifacts and back mid-upload does not cancel it", async ({ page }) => {
+  test("phone: opening and closing the side panel does not cancel uploads", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await openChat(page, slugs[2])
     const tag = `t${Date.now().toString(36)}`
@@ -289,13 +290,14 @@ test.describe("chat attachment queue (real backend)", () => {
     await expect(chip(page, second)).toHaveAttribute("data-status", "validating")
     await expect.poll(() => gate.seen, { timeout: TIMEOUT }).toEqual([first])
 
-    // The composer unmounts on the Artifacts tab and mounts again on Chat.
-    const tabs = page.getByRole("radiogroup", { name: "Chat panel" })
-    await tabs.getByRole("radio", { name: "Artifacts" }).click()
-    await expect(page.getByPlaceholder(/^Message /)).toHaveCount(0)
-    await tabs.getByRole("radio", { name: "Work" }).click()
-    await tabs.getByRole("radio", { name: "Chat" }).click()
-    await expect(page.getByPlaceholder(/^Message /)).toBeVisible({ timeout: TIMEOUT })
+    const panel = page.getByTestId("v5-right-panel")
+    await page.getByRole("button", { name: "Show side panel", exact: true }).click()
+    await panel.getByRole("tab", { name: "Artifacts", exact: true }).click()
+    await expect(panel).toBeVisible()
+    await panel.getByRole("tab", { name: "Work", exact: true }).click()
+    await panel.getByRole("button", { name: "Close side panel", exact: true }).click()
+    await expect(panel).toBeHidden()
+    await expect(composer(page)).toBeVisible({ timeout: TIMEOUT })
 
     // Nothing was cancelled: the held upload is still running, the second waits.
     await expect(chip(page, first)).toHaveAttribute("data-status", "uploading")
@@ -305,7 +307,7 @@ test.describe("chat attachment queue (real backend)", () => {
     await expect(chip(page, second)).toHaveAttribute("data-status", "ready", { timeout: TIMEOUT })
     expect(gate.seen).toEqual([first, second])
     // Cancelled chips would have blocked Send.
-    await page.getByPlaceholder(/^Message /).fill("tab switch check")
+    await composer(page).fill("tab switch check")
     await expect(sendButton(page)).not.toHaveAttribute("aria-disabled", "true")
     await expect(notice(page)).toHaveCount(0)
     await noHorizontalScroll(page)
