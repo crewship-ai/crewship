@@ -504,6 +504,12 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return p.provisionByBuild(ctx, baseImage, cfg, miseConfig, o, runStart)
 	}
 
+	if o.acquireImage != nil {
+		if err := o.acquireImage(ctx, baseImage); err != nil {
+			return fail(ProvStepStart, err)
+		}
+	}
+
 	// The final image key includes verified hard dependency inputs. Resolve
 	// once, before looking up an image whose key could predate that graph.
 	spans := phasetime.New()
@@ -521,7 +527,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	hash := configHash(baseImage, cfg, miseConfig, dockerfileGenFingerprint(baseImage, cfg)+requiredBinariesHashSalt(o.requiredBinaries)+graphSalt)
 	tag := p.cacheTag(hash)
 	if o.acquireImage != nil {
-		if err := o.acquireImage(ctx, baseImage, tag); err != nil {
+		if err := o.acquireImage(ctx, tag); err != nil {
 			return fail(ProvStepStart, err)
 		}
 	}
