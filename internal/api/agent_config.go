@@ -492,13 +492,27 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	// case the orchestrator applies the deprecated env fallback. api_key/headers
 	// carry optional auth for an authenticated endpoint and travel only on this
 	// internal resolve channel (never on a user-facing read path).
-	localEndpoint := resolveLocalModelEndpoint(r.Context(), h.db, h.logger, agentID, data.wsID, creds)
+	localEndpoint := resolveLocalModelEndpoint(r.Context(), h.db, h.logger, agentID, data.wsID, creds, gate, creddelivery.ConsumerSidecarProxy)
+	if blockPrivilegedCreds {
+		// #1032 / security review 3, finding 6: a privileged crew gets no
+		// credential material at all, so the endpoint's auth does not travel
+		// either (the URL alone is not a secret).
+		localEndpoint.APIKey, localEndpoint.Headers = "", nil
+	}
 	resp["local_model_base_url"] = localEndpoint.BaseURL
 	if localEndpoint.APIKey != "" {
 		resp["local_model_api_key"] = localEndpoint.APIKey
 	}
 	if len(localEndpoint.Headers) > 0 {
 		resp["local_model_headers"] = localEndpoint.Headers
+	}
+	if localEndpoint.APIKey != "" || len(localEndpoint.Headers) > 0 {
+		// The source credential's delivery metadata, so the orchestrator's
+		// write gate decides the key when it has to inline it.
+		resp["local_model_credential"] = localModelCredentialMeta{
+			ID: localEndpoint.CredentialID, Type: localEndpoint.Type, Provider: localEndpoint.Provider,
+			Sensitivity: localEndpoint.Sensitivity, AgentDeliveryException: localEndpoint.AgentDeliveryException,
+		}
 	}
 	// The same endpoint, delivered a second way: as an OPENAI_COMPAT entry in
 	// the credential list so the sidecar's CredStore holds the key and the
@@ -1001,6 +1015,11 @@ func resolvedDeliveredCredentialEntries(ctx context.Context, logger *slog.Logger
 		if isPendingSentinel(dec) {
 			continue
 		}
+		// The value's shape, now that it is open, may say more than the
+		// row's marker did (security review 3, finding 2).
+		if !gate.allowOpenedValue(ctx, d, consumers[i], dec) {
+			continue
+		}
 		ce.Value = dec
 		if d.Type == CredTypeEndpointURL {
 			ce.SourceRevision = endpointSourceRevision(d.EncryptedValue)
@@ -1048,6 +1067,9 @@ func resolvedDeliveredCredentialEntries(ctx context.Context, logger *slog.Logger
 			})
 		}
 		creds = append(creds, ce)
+	}
+	if gate.err() != nil {
+		return nil
 	}
 	return creds
 }

@@ -54,16 +54,16 @@ func TestLLMKeyLogin_SealedAPIKeyLoginNeverInAgentEnv(t *testing.T) {
 			if envHas(BuildEnvVars(req, &active, false), tc.cred.PlainValue) {
 				t.Errorf("%s v2=%v no-sidecar path, active credential: SEALED api_key login in agent env", name, v2)
 			}
-			refusals := agentEnvLLMKeyRefusals(req, true, false)
+			refusals := credentialWriteRefusals(req, true, false, nil)
 			if tc.envBound {
-				if len(refusals) != 1 || !refusals[0].Enforced || refusals[0].Decision.Reason != creddelivery.ReasonSealedAgent {
-					t.Errorf("%s v2=%v: sidecar refusals = %+v, want one enforced %s", name, v2, refusals, creddelivery.ReasonSealedAgent)
+				if !allRefusalsEnforced(refusals, creddelivery.ReasonSealedAgent) {
+					t.Errorf("%s v2=%v: sidecar refusals = %+v, want only enforced %s", name, v2, refusals, creddelivery.ReasonSealedAgent)
 				}
 			} else if len(refusals) != 0 {
 				t.Errorf("%s v2=%v: refusals %+v for a sidecar-held login", name, v2, refusals)
 			}
-			if r := agentEnvLLMKeyRefusals(req, false, false); len(r) != 1 || !r[0].Enforced {
-				t.Errorf("%s v2=%v: no-sidecar refusals = %+v, want one enforced", name, v2, r)
+			if r := credentialWriteRefusals(req, false, false, nil); !allRefusalsEnforced(r, "") {
+				t.Errorf("%s v2=%v: no-sidecar refusals = %+v, want only enforced ones", name, v2, r)
 			}
 		}
 	}
@@ -95,4 +95,19 @@ func TestLLMKeyLogin_MCPReferenceNeverResolvesAPIKeyLogin(t *testing.T) {
 			}
 		}
 	}
+}
+
+// allRefusalsEnforced reports whether refusals is not empty and every refusal
+// is enforced (with the given reason, unless it is empty). One credential is
+// refused once per sink it would have been written to.
+func allRefusalsEnforced(refusals []credWriteEvent, reason string) bool {
+	if len(refusals) == 0 {
+		return false
+	}
+	for _, r := range refusals {
+		if !r.Enforced || (reason != "" && r.Decision.Reason != reason) {
+			return false
+		}
+	}
+	return true
 }

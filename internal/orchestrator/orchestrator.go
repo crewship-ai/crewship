@@ -196,22 +196,33 @@ type AgentRunRequest struct {
 	// mcpGatewayV1 and credDeliveryV2 are the credentials-v2 rollout flags
 	// (config.CredentialsConfig), stamped from the orchestrator in runAgent.
 	// Host-only: a request body can neither set nor clear them.
-	mcpGatewayV1          bool
-	credDeliveryV2        bool
+	mcpGatewayV1   bool
+	credDeliveryV2 bool
+	// credWrites, when set, records every decision of the credential write
+	// gate (credential_write_gate.go). The run's preflight attaches one to a
+	// dry run of every writer, so the refusals that fail the run come from the
+	// writers themselves and not from a second copy of their selection rules.
+	credWrites            *credWriteLog
 	NetworkMode           string            // "free" (default) or "restricted" — crew-level network policy
 	AllowedDomains        []string          // Extra allowed domains for restricted mode
 	AllowPrivateEndpoints bool              // #961: crew opted in to reach a private/LAN model endpoint (RFC1918/loopback). Link-local/metadata stay blocked regardless.
 	LocalModelBaseURL     string            // OpenAI-compatible local model endpoint; resolved from an ENDPOINT_URL credential by the chat resolver (#955), with the CREWSHIP_LOCAL_MODEL_BASE_URL env as a deprecated fallback applied in RunAgent. Empty = local models disabled.
 	LocalModelAPIKey      string            // Optional bearer token for an authenticated local endpoint (#961). On the sidecar-routed path it is NOT emitted at all — options.apiKey carries a dummy and the real key is held by the sidecar's CredStore. On the direct path it is inlined into OPENCODE_CONFIG_CONTENT, which IS an agent env var, so the key is visible in the container. See localModelConfigEnv.
 	LocalModelHeaders     map[string]string // Optional custom headers for the local endpoint (#961); injected into OPENCODE_CONFIG_CONTENT options.headers.
-	MemoryMB              int
-	CPUs                  float64
-	TTLHours              int
-	MCPServers            []MCPServerConfig // Resolved MCP server configs for this agent
-	CrewMCPConfigJSON     string            // Raw crew .mcp.json (merged with agent's at runtime)
-	AgentMCPConfigJSON    string            // Raw agent .mcp.json additions
-	PreferredLanguage     string            // Workspace language (e.g. "Czech", "English")
-	Skills                []SkillBundle     // Installed skills, written to per-CLI discovery paths in addition to the [SKILLS AVAILABLE] system-prompt block
+	// LocalModelCredential is the delivery metadata (no value) of the
+	// ENDPOINT_URL credential LocalModelAPIKey/LocalModelHeaders came from, so
+	// the write gate decides the inlined key like any other credential
+	// (security review 3, finding 6). Nil for an API tier that predates it,
+	// which the gate decides as an unclassified credential.
+	LocalModelCredential *Credential
+	MemoryMB             int
+	CPUs                 float64
+	TTLHours             int
+	MCPServers           []MCPServerConfig // Resolved MCP server configs for this agent
+	CrewMCPConfigJSON    string            // Raw crew .mcp.json (merged with agent's at runtime)
+	AgentMCPConfigJSON   string            // Raw agent .mcp.json additions
+	PreferredLanguage    string            // Workspace language (e.g. "Czech", "English")
+	Skills               []SkillBundle     // Installed skills, written to per-CLI discovery paths in addition to the [SKILLS AVAILABLE] system-prompt block
 
 	// PR-E F6 — PERSONA + per-user peer card injection. RoleTitle
 	// seeds the DefaultPersona fallback when both PERSONA layers

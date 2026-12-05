@@ -798,18 +798,9 @@ func (h *QueryHandler) loadAgentCredentials(ctx context.Context, agentID string)
 
 	var creds []orchestrator.Credential
 	for _, d := range delivered {
-		c := orchestrator.Credential{
-			ID:             d.ID,
-			EnvVarName:     d.EnvVar,
-			Priority:       d.Priority,
-			Type:           d.Type,
-			OAuthPrimary:   d.Type == CredTypeOAuth2,
-			Provider:       d.Provider,
-			LeaseExpiresAt: d.LeaseExpiresAt,
-			AgentIDs:       d.GrantedAgentIDs,
-			AgentGrants:    d.AgentGrants,
-			HandleOnly:     d.HandleOnly,
-		}
+		// Every piece of delivery metadata travels: the orchestrator's write
+		// gate decides each write on it (security review 3, finding 3).
+		c := d.orchestratorCredential()
 		// A handle-only credential is delivered as its NAME and nothing else
 		// (#2376): the value is never decrypted on a delivery path, so there is
 		// nothing for a later gate to forget to withhold.

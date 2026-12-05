@@ -303,18 +303,9 @@ func (h *AssignmentHandler) loadAgentCredentials(ctx context.Context, agentID st
 
 	var creds []orchestrator.Credential
 	for _, d := range delivered {
-		c := orchestrator.Credential{
-			ID:             d.ID,
-			EnvVarName:     d.EnvVar,
-			Priority:       d.Priority,
-			Type:           d.Type,
-			OAuthPrimary:   d.Type == CredTypeOAuth2,
-			Provider:       d.Provider,
-			LeaseExpiresAt: d.LeaseExpiresAt,
-			AgentIDs:       d.GrantedAgentIDs,
-			AgentGrants:    d.AgentGrants,
-			HandleOnly:     d.HandleOnly,
-		}
+		// Every piece of delivery metadata travels: the orchestrator's write
+		// gate decides each write on it (security review 3, finding 3).
+		c := d.orchestratorCredential()
 		// Handle-only (#2376): the name crosses the sub-agent boundary, the
 		// value does not — this is the path #2261 found handing SECRET plaintext
 		// to a sub-agent regardless of Keeper, and a handle-only row must not

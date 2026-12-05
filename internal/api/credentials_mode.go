@@ -54,6 +54,8 @@ type credentialModeFacts struct {
 	// LoginMode is the provider-login mode (subscription | api_key) of a
 	// PROVIDER_LOGIN row; "" means the stored default, subscription.
 	LoginMode string
+	// ValueShape is the cleartext value-shape marker (credential_value_shape.go).
+	ValueShape string
 	// EnvVars are the variable names the credential is delivered under
 	// (agent_credentials.env_var_name, credential_bindings.slot). The
 	// orchestrator routes a key to the sidecar by its variable name when the
@@ -127,6 +129,11 @@ func isMCPHTTPTransport(transport string) bool {
 // to an agent directly (grant, binding, crew link). It follows the
 // orchestrator's routing order (credTypeToProvider, credentialOAuthKind).
 func primaryAgentConsumer(f credentialModeFacts) creddelivery.Consumer {
+	// A sidecar-held row holding a Claude setup-token is delivered as
+	// CLAUDE_CODE_OAUTH_TOKEN, as agentRunConsumerByCredential says.
+	if claudeSetupTokenShaped(f.Type, f.ValueShape) {
+		return creddelivery.ConsumerAgentEnv
+	}
 	provider := strings.ToUpper(strings.TrimSpace(f.Provider))
 	switch f.Type {
 	case CredTypeProviderLogin:
@@ -241,6 +248,7 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 			Purpose:           "agent_run",
 			LoginMode:         f.LoginMode,
 			ExceptionApproved: f.AgentDelivery == agentDeliveryException,
+			ValueShape:        f.ValueShape,
 		})
 		if first || modeRank[d.Mode] > modeRank[out.Mode] {
 			out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, c
@@ -319,6 +327,9 @@ func loadCredentialModeRows(ctx context.Context, db *sql.DB, credIDs []string, c
 	if len(credIDs) == 0 {
 		return out, nil
 	}
+	if err := ensureCredentialValueShapes(ctx, db, credIDs); err != nil {
+		return nil, err
+	}
 	ph := sqlPlaceholders(len(credIDs))
 	args := make([]any, len(credIDs))
 	for i, id := range credIDs {
@@ -328,7 +339,8 @@ func loadCredentialModeRows(ctx context.Context, db *sql.DB, credIDs []string, c
 		SELECT c.id, c.type, COALESCE(c.provider,''), COALESCE(c.sensitivity,'STANDARD'),
 			COALESCE(c.handle_only,0), COALESCE(c.agent_delivery,''),
 			COALESCE(c.agent_delivery_reason,''), COALESCE(c.agent_delivery_by,''), COALESCE(c.agent_delivery_at,''),
-			COALESCE((SELECT f.value FROM credential_fields f WHERE f.credential_id = c.id AND f.key = ? LIMIT 1),'')
+			COALESCE((SELECT f.value FROM credential_fields f WHERE f.credential_id = c.id AND f.key = ? LIMIT 1),''),
+			`+valueShapeColumn+`
 		FROM credentials c WHERE c.id IN (`+ph+`)`, append([]any{providerlogin.PartMode}, args...)...)
 	if err != nil {
 		return nil, err
@@ -338,7 +350,7 @@ func loadCredentialModeRows(ctx context.Context, db *sql.DB, credIDs []string, c
 		var handleOnly int
 		var reason, by, at string
 		if err := rows.Scan(&r.facts.CredentialID, &r.facts.Type, &r.facts.Provider, &r.facts.Sensitivity,
-			&handleOnly, &r.facts.AgentDelivery, &reason, &by, &at, &r.facts.LoginMode); err != nil {
+			&handleOnly, &r.facts.AgentDelivery, &reason, &by, &at, &r.facts.LoginMode, &r.facts.ValueShape); err != nil {
 			rows.Close()
 			return nil, err
 		}

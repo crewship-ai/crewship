@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/httpsafe"
@@ -189,7 +190,7 @@ func (h *ModelsHandler) resolveModels(ctx context.Context, wsID, provider string
 	// cap is on). Fail-open: a blocked or unreachable workspace endpoint falls
 	// through to the server-global path / curated, never rejecting an edit.
 	if provider == "OLLAMA" && h.workspaceOllamaLister != nil {
-		if ep := resolveLocalModelEndpoint(ctx, h.db, h.logger, "", wsID, nil); ep.BaseURL != "" {
+		if ep := resolveLocalModelEndpoint(ctx, h.db, h.logger, "", wsID, nil, nil, creddelivery.ConsumerServer); ep.BaseURL != "" {
 			if wl, ok := h.workspaceOllamaLister(ep.BaseURL); ok {
 				if live, err := wl.ListModels(ctx); err == nil {
 					return live, "live"

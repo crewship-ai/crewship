@@ -65,7 +65,7 @@ func TestLLMKeyAgentEnv_PerAdapterNoRealKeyWithoutDecision(t *testing.T) {
 				}
 			}
 
-			refusals := agentEnvLLMKeyRefusals(req, true, false)
+			refusals := credentialWriteRefusals(req, true, false, nil)
 			if a.adapter != "OPENCODE" {
 				if len(refusals) != 0 {
 					t.Errorf("%s v2=%v: refusals %+v for a sidecar-held key", a.adapter, v2, refusals)
@@ -81,16 +81,16 @@ func TestLLMKeyAgentEnv_PerAdapterNoRealKeyWithoutDecision(t *testing.T) {
 			if got := envHas(plainEnv, plainLLMValue); got != !v2 {
 				t.Errorf("%s v2=%v no-sidecar path: plain key in env = %v, want %v", a.adapter, v2, got, !v2)
 			}
-			assertLLMKeyRefusals(t, a.adapter+" no-sidecar", agentEnvLLMKeyRefusals(req, false, false), v2)
+			assertLLMKeyRefusals(t, a.adapter+" no-sidecar", credentialWriteRefusals(req, false, false, nil), v2)
 		}
 	}
 }
 
-func assertLLMKeyRefusals(t *testing.T, label string, refusals []agentEnvLLMKeyRefusal, v2 bool) {
+func assertLLMKeyRefusals(t *testing.T, label string, refusals []credWriteEvent, v2 bool) {
 	t.Helper()
-	got := map[string]agentEnvLLMKeyRefusal{}
+	got := map[string]credWriteEvent{}
 	for _, r := range refusals {
-		got[r.Credential.ID] = r
+		got[r.CredentialID] = r
 	}
 	if r, ok := got["cred-sealed"]; !ok || !r.Enforced || r.Decision.Reason != creddelivery.ReasonSealedAgent {
 		t.Errorf("%s v2=%v: SEALED refusal = %+v (present=%v), want enforced %s", label, v2, r, ok, creddelivery.ReasonSealedAgent)
@@ -98,7 +98,7 @@ func assertLLMKeyRefusals(t *testing.T, label string, refusals []agentEnvLLMKeyR
 	if r, ok := got["cred-plain"]; !ok || r.Enforced != v2 || r.Decision.Reason != creddelivery.ReasonNoProtectedPath {
 		t.Errorf("%s v2=%v: plain refusal = %+v (present=%v), want enforced=%v %s", label, v2, r, ok, v2, creddelivery.ReasonNoProtectedPath)
 	}
-	err := agentEnvLLMKeyRefusedError(refusals, false)
+	err := credentialWriteRefusedError(refusals, false)
 	if err == nil || !strings.Contains(err.Error(), "cred-sealed") {
 		t.Errorf("%s v2=%v: run error = %v, want one naming cred-sealed", label, v2, err)
 	}
@@ -123,8 +123,8 @@ func TestLLMKeyAgentEnv_AdminExceptionDeliversNonSealed(t *testing.T) {
 			t.Errorf("%s: SEALED key delivered on an exception", name)
 		}
 	}
-	for _, r := range agentEnvLLMKeyRefusals(req, true, false) {
-		if r.Credential.ID == "cred-plain" {
+	for _, r := range credentialWriteRefusals(req, true, false, nil) {
+		if r.CredentialID == "cred-plain" {
 			t.Errorf("excepted plain key refused: %+v", r)
 		}
 	}
@@ -150,7 +150,7 @@ func TestLLMKeyAgentEnv_OpenCodeRoutedProviderStaysProtected(t *testing.T) {
 	if envHas(BuildEnvVarsSidecar(req, false), sealedLLMValue) {
 		t.Fatal("routed SEALED key in the agent env")
 	}
-	if r := agentEnvLLMKeyRefusals(req, true, false); len(r) != 0 {
+	if r := credentialWriteRefusals(req, true, false, nil); len(r) != 0 {
 		t.Fatalf("routed key refused: %+v", r)
 	}
 }
@@ -220,15 +220,15 @@ const peerQueryProtectedKeyText = "an agent-to-agent query cannot use a protecte
 // whose sidecar is merely switched off gets the plain refusal.
 func TestAgentEnvLLMKeyRefusedError_PeerQueryWording(t *testing.T) {
 	req := AgentRunRequest{AgentSlug: "fixture", RunID: "run-one", CLIAdapter: "CLAUDE_CODE", Credentials: llmKeyCreds(false)}
-	refusals := agentEnvLLMKeyRefusals(req, false, false)
-	peer := agentEnvLLMKeyRefusedError(refusals, true)
+	refusals := credentialWriteRefusals(req, false, false, nil)
+	peer := credentialWriteRefusedError(refusals, true)
 	if peer == nil || !strings.Contains(peer.Error(), peerQueryProtectedKeyText) || !strings.Contains(peer.Error(), "cred-sealed") {
 		t.Fatalf("peer query error = %v, want the agent-to-agent wording naming cred-sealed", peer)
 	}
 	if strings.Contains(peer.Error(), sealedLLMValue) {
 		t.Fatalf("peer query error carries a value: %v", peer)
 	}
-	plain := agentEnvLLMKeyRefusedError(refusals, false)
+	plain := credentialWriteRefusedError(refusals, false)
 	if plain == nil || strings.Contains(plain.Error(), "agent-to-agent") {
 		t.Fatalf("non-peer error = %v, want the plain refusal", plain)
 	}

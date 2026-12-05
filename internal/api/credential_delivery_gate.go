@@ -62,13 +62,15 @@ type credDeliveryMeta struct {
 	// LoginMode is a PROVIDER_LOGIN's cleartext mode part (subscription |
 	// api_key): Decide tells a Claude setup-token from a metered key by it.
 	LoginMode string
+	// ValueShape is the cleartext value-shape marker (credential_value_shape.go).
+	ValueShape string
 }
 
 // credDeliveryMetaColumns is the SELECT list scanned by scanCredDeliveryMeta,
 // for a credentials table aliased as c.
 const credDeliveryMetaColumns = `c.id, COALESCE(c.name,''), COALESCE(c.type,''), COALESCE(c.provider,''),
 	COALESCE(c.sensitivity,''), COALESCE(c.handle_only,0), COALESCE(c.agent_delivery,''),
-	` + credLoginModeColumn
+	` + credLoginModeColumn + `, ` + valueShapeColumn
 
 // credLoginModeColumn selects a PROVIDER_LOGIN's mode part (cleartext, never a
 // secret) for credentials aliased as c; "" for every other credential.
@@ -79,7 +81,7 @@ type rowScanner interface{ Scan(dest ...any) error }
 
 func scanCredDeliveryMeta(r rowScanner, extra ...any) (credDeliveryMeta, error) {
 	var m credDeliveryMeta
-	dest := append([]any{&m.ID, &m.Name, &m.Type, &m.Provider, &m.Sensitivity, &m.HandleOnly, &m.AgentDelivery, &m.LoginMode}, extra...)
+	dest := append([]any{&m.ID, &m.Name, &m.Type, &m.Provider, &m.Sensitivity, &m.HandleOnly, &m.AgentDelivery, &m.LoginMode, &m.ValueShape}, extra...)
 	err := r.Scan(dest...)
 	return m, err
 }
@@ -136,6 +138,7 @@ func (m credDeliveryMeta) decideInput(part creddelivery.Part, consumer creddeliv
 		Purpose:           purpose,
 		LoginMode:         m.LoginMode,
 		ExceptionApproved: m.AgentDelivery == credAgentDeliveryException,
+		ValueShape:        m.ValueShape,
 	}
 }
 
@@ -378,6 +381,12 @@ func agentRunConsumer(d deliveredCredential, run agentRunShape) creddelivery.Con
 // agentRunConsumerByCredential is agentRunConsumer without the run: what the
 // credential alone says.
 func agentRunConsumerByCredential(d deliveredCredential) creddelivery.Consumer {
+	// A sidecar-held row whose value is a Claude setup-token goes to
+	// CLAUDE_CODE_OAUTH_TOKEN in the agent env, not to the sidecar (security
+	// review 3, finding 2): Decide then applies D6 through Input.ValueShape.
+	if claudeSetupTokenShaped(d.Type, d.ValueShape) {
+		return creddelivery.ConsumerAgentEnv
+	}
 	switch d.Type {
 	case providerlogin.Type:
 		if providerlogin.Canonical(d.Provider) == bedrock.Provider {
@@ -419,12 +428,49 @@ func classificationCredential(id, credType, provider, envVar, loginMode string) 
 	return c
 }
 
+// orchestratorCredential is the value-less orchestrator.Credential of a
+// delivered row, carrying every piece of delivery metadata the orchestrator's
+// credential write gate decides on (sensitivity, handle_only, the admin
+// exception, the login mode part). Every loader that hands a delivered row to
+// the orchestrator builds it here, so none can drop the metadata again
+// (security review 3, finding 3: the peer-query and delegation loaders lost
+// Sensitivity and the exception, and the orchestrator decided blind).
+func (d deliveredCredential) orchestratorCredential() orchestrator.Credential {
+	c := orchestrator.Credential{
+		ID:                     d.ID,
+		EnvVarName:             d.EnvVar,
+		Priority:               d.Priority,
+		Type:                   d.Type,
+		OAuthPrimary:           d.Type == CredTypeOAuth2,
+		Provider:               d.Provider,
+		Username:               d.Username,
+		LeaseExpiresAt:         d.LeaseExpiresAt,
+		AgentIDs:               d.GrantedAgentIDs,
+		AgentGrants:            d.AgentGrants,
+		HandleOnly:             d.HandleOnly,
+		Sensitivity:            d.Sensitivity,
+		AgentDeliveryException: d.AgentDelivery == credAgentDeliveryException,
+	}
+	// A provider login's cleartext mode part decides whether it is a seat or a
+	// metered key; loaders that do not deliver the parts still carry it.
+	if d.Type == providerlogin.Type && d.LoginMode != "" {
+		hasMode := false
+		for _, f := range d.Fields {
+			hasMode = hasMode || f.Key == providerlogin.PartMode
+		}
+		if !hasMode {
+			c.Fields = []orchestrator.CredentialField{{Key: providerlogin.PartMode, Value: d.LoginMode}}
+		}
+	}
+	return c
+}
+
 // deliveredMeta is the delivery metadata carried by a delivered row.
 func (d deliveredCredential) deliveryMeta() credDeliveryMeta {
 	return credDeliveryMeta{
 		ID: d.ID, Name: d.Name, Type: d.Type, Provider: d.Provider,
 		Sensitivity: d.Sensitivity, HandleOnly: d.HandleOnly, AgentDelivery: d.AgentDelivery,
-		LoginMode: d.LoginMode,
+		LoginMode: d.LoginMode, ValueShape: d.ValueShape,
 	}
 }
 

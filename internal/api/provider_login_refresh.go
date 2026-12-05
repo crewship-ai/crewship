@@ -737,7 +737,8 @@ func rerenderLoginCredential(ctx context.Context, gate *credDeliveryGate, delive
 		if err != nil {
 			return nil
 		}
-		c := orchestrator.Credential{ID: d.ID, EnvVarName: d.EnvVar, PlainValue: dec, Type: d.Type, Provider: d.Provider}
+		c := d.orchestratorCredential()
+		c.PlainValue = dec
 		fields, err := decryptDeliveredFields(d, encryption.Decrypt)
 		if err != nil {
 			return nil
