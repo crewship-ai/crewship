@@ -112,3 +112,25 @@ func TestObservedOpenCodeV2Version(t *testing.T) {
 		t.Fatal("diagnostic accepted as version")
 	}
 }
+
+func TestRequestedToolchainRecognizesClaudeFeaturePin(t *testing.T) {
+	if v := expectedClaudeFeatureVersion(nil, `{"tools":{"claude":"2.1.280"}}`, []string{"claude"}); v != "" {
+		t.Fatalf("mise-only config supplied a feature pin: %q", v)
+	}
+	cfg := &Config{Features: map[string]map[string]any{
+		"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.325"},
+	}}
+	got, err := RequestedToolchain(cfg, "", []string{"CLAUDE_CODE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Source != "devcontainer_feature" || got[0].Selector != "2.1.325" || !got[0].Exact {
+		t.Fatalf("feature pin lost: %+v", got)
+	}
+	if version := expectedClaudeFeatureVersion(cfg, `{"tools":{"node":"22"}}`, []string{"claude"}); version != "2.1.325" {
+		t.Fatalf("unrelated override suppressed feature pin: %q", version)
+	}
+	if version := expectedClaudeFeatureVersion(cfg, `{"tools":{"claude":"2.1.280"}}`, []string{"claude"}); version != "" {
+		t.Fatalf("feature verification would override explicit mise selection: %q", version)
+	}
+}

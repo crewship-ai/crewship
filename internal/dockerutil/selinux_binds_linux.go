@@ -1,7 +1,6 @@
 package dockerutil
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -11,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +22,37 @@ import (
 func dialPodmanBinds(ctx context.Context, socket string, binds []string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	return retryPodmanBindView(ctx, func(ctx context.Context) (net.Conn, error) {
+		return dialPodmanBindsOnce(ctx, socket, binds)
+	})
+}
+
+// Nothing has been sent to ContainerCreate yet. The retry opens a new socket
+// and repeats the complete local-peer and pathname verification.
+func retryPodmanBindView(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	conn, err := dial(ctx)
+	if !retryablePodmanBindView(err) {
+		return conn, err
+	}
+	timer := time.NewTimer(75 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return dial(ctx)
+}
+
+func retryablePodmanBindView(err error) bool {
+	var refusal *relabelRefusal
+	return errors.As(err, &refusal) && errors.Is(refusal.cause, ErrPodmanBindViewUnavailable)
+}
+
+func dialPodmanBindsOnce(ctx context.Context, socket string, binds []string) (net.Conn, error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	if err != nil {
 		return nil, err
@@ -83,54 +114,61 @@ func verifyPodmanBindPeer(control []byte, binds []string) error {
 		return errors.New("SELinux relabel peer is not a local Podman system service")
 	}
 	if err := verifyRelabelSources(filepath.Join(dir, "root"), binds); err != nil {
-		slog.Warn("Podman SELinux bind validation failed", "error", err,
-			"crewship", relabelMountView("/proc/self", os.Getpid(), binds),
-			"podman", relabelMountView(dir, int(cred.Pid), binds))
+		var viewFailure *podmanBindLookupError
+		missingPeerView := errors.As(err, &viewFailure) && errors.Is(err, os.ErrNotExist)
+		slog.Warn("Podman SELinux bind validation failed",
+			"missing_peer_view", missingPeerView,
+			"crewship", relabelThreadMountViews("/proc/self"),
+			"podman", relabelThreadMountViews(dir))
+		if missingPeerView && cred.Uid != 0 {
+			return fmt.Errorf("%w: %w", ErrPodmanBindViewUnavailable, err)
+		}
 		return err
 	}
 	return nil
 }
 
-// Log only mount IDs, device, root and mount point for mounts covering a
-// relabel source. Filesystem options and unrelated host mounts stay private.
-func relabelMountView(procDir string, pid int, binds []string) slog.Value {
-	ns, err := os.Readlink(filepath.Join(procDir, "ns/mnt"))
+// These bounded observations are diagnostics only. A matching sibling's
+// namespace never authorizes a request from a failing peer.
+func relabelThreadMountViews(procDir string) slog.Value {
+	const maxThreads = 32
+	task, err := os.Open(filepath.Join(procDir, "task"))
 	if err != nil {
-		ns = err.Error()
+		return slog.GroupValue(slog.String("status", "tasks_unavailable"))
 	}
-	var mounts []string
-	f, err := os.Open(filepath.Join(procDir, "mountinfo"))
-	if err == nil {
-		defer f.Close()
-		lines := bufio.NewScanner(f)
-		for lines.Scan() {
-			fields := strings.Fields(lines.Text())
-			if len(fields) < 6 {
-				continue
-			}
-			for _, bind := range binds {
-				if !sharedCrewRelabel(bind) {
-					continue
-				}
-				src, _, _ := strings.Cut(bind, ":")
-				// mountinfo escapes spaces, tabs, newlines and backslashes.
-				point := mountInfoUnescape.Replace(fields[4])
-				if src == point || strings.HasPrefix(src, strings.TrimSuffix(point, "/")+"/") {
-					mounts = append(mounts, strings.Join(fields[:5], " "))
-					break
-				}
-			}
+	defer task.Close()
+	threads, _ := task.Readdirnames(maxThreads + 1)
+	views := make([]slog.Attr, 0, min(len(threads), maxThreads))
+	for _, tid := range threads[:min(len(threads), maxThreads)] {
+		if _, err := strconv.ParseUint(tid, 10, 32); err != nil {
+			continue
 		}
-		err = lines.Err()
+		thread := filepath.Join(procDir, "task", tid)
+		link, _ := os.Readlink(filepath.Join(thread, "ns/mnt"))
+		ns, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(link, "mnt:["), "]"), 10, 64)
+		if err != nil || link != fmt.Sprintf("mnt:[%d]", ns) {
+			views = append(views, slog.String(tid, "namespace_unavailable"))
+			continue
+		}
+		info, err := os.Stat(filepath.Join(thread, "root"))
+		if err != nil {
+			views = append(views, slog.Group(tid, slog.Uint64("ns", ns), slog.String("root", "unavailable")))
+			continue
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			views = append(views, slog.Group(tid, slog.Uint64("ns", ns),
+				slog.Uint64("root_dev", uint64(stat.Dev)), slog.Uint64("root_ino", stat.Ino)))
+		}
 	}
-	attrs := []slog.Attr{slog.Int("pid", pid), slog.String("mnt_ns", ns), slog.Any("mountinfo", mounts)}
-	if err != nil {
-		attrs = append(attrs, slog.String("mountinfo_error", err.Error()))
-	}
-	return slog.GroupValue(attrs...)
+	return slog.GroupValue(slog.Bool("truncated", len(threads) > maxThreads), slog.Attr{Key: "threads", Value: slog.GroupValue(views...)})
 }
 
-var mountInfoUnescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+// Only a lookup in the authenticated peer's view can be transient. Local
+// absence, unsafe ancestors and a different existing inode still fail closed.
+type podmanBindLookupError struct{ cause error }
+
+func (e *podmanBindLookupError) Error() string { return e.cause.Error() }
+func (e *podmanBindLookupError) Unwrap() error { return e.cause }
 
 func localPodmanServiceCommand(cmdline []byte) bool {
 	args := strings.Split(string(bytes.TrimSuffix(cmdline, []byte{0})), "\x00")
@@ -146,7 +184,7 @@ func localPodmanServiceCommand(cmdline []byte) bool {
 func verifyRelabelSources(serviceRoot string, binds []string) error {
 	root, err := os.OpenRoot(serviceRoot)
 	if err != nil {
-		return err
+		return &podmanBindLookupError{err}
 	}
 	defer root.Close()
 	for _, bind := range binds {
@@ -175,7 +213,7 @@ func verifyRelabelSources(serviceRoot string, binds []string) error {
 			remote, err := root.Lstat(relative)
 			if err != nil {
 				stat := local.Sys().(*syscall.Stat_t)
-				return fmt.Errorf("inspect Podman SELinux bind path %q (local dev=%d ino=%d): %w", child, stat.Dev, stat.Ino, err)
+				return &podmanBindLookupError{fmt.Errorf("inspect Podman SELinux bind path %q (local dev=%d ino=%d): %w", child, stat.Dev, stat.Ino, err)}
 			}
 			if !os.SameFile(local, remote) {
 				here, peer := local.Sys().(*syscall.Stat_t), remote.Sys().(*syscall.Stat_t)

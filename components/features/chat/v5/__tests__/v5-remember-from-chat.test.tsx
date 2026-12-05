@@ -6,6 +6,7 @@ vi.mock("@/lib/api-fetch", async (orig) => ({ ...(await orig<typeof import("@/li
 const mobile = vi.hoisted(() => ({ phone: false }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => mobile.phone }))
 vi.mock("@/lib/toast", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn(), dismiss: vi.fn() }) }))
+vi.mock("../../right-panel-tabs/preferences-tab", () => ({ PreferencesTab: () => null }))
 vi.mock("../panel/tabs/memory-list", () => ({ V5MemoryList: (props: { refreshKey?: string }) => <div data-testid="agent-memory" data-refresh={props.refreshKey} /> }))
 
 import type { TurnPart } from "@/hooks/use-chat"

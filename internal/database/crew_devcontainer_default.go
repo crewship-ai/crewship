@@ -73,6 +73,12 @@ const DefaultCrewDevcontainerConfig = `{
   }
 }`
 
+// Keep the legacy literal intact. Only implicit stock crews adopt the pinned
+// feature; copying that literal into an explicit config remains an override.
+var effectiveDefaultCrewDevcontainerConfig = strings.Replace(DefaultCrewDevcontainerConfig,
+	`"ghcr.io/devcontainers-extra/features/claude-code:2": {}`,
+	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.325"}`, 1)
+
 // EffectiveCrewDevcontainerConfig returns the devcontainer config a crew should
 // actually be provisioned with: its own if it has one, otherwise the default.
 //
@@ -94,7 +100,7 @@ const DefaultCrewDevcontainerConfig = `{
 // creation paths produce by accident.
 func EffectiveCrewDevcontainerConfig(stored string, ok bool) string {
 	if !ok || strings.TrimSpace(stored) == "" {
-		return DefaultCrewDevcontainerConfig
+		return effectiveDefaultCrewDevcontainerConfig
 	}
 	return stored
 }
