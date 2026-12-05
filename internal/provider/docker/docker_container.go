@@ -1890,9 +1890,13 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 func (p *Provider) runByoiSidecarCheck(ctx context.Context, containerID, image string) error {
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	cmd, env, err := dockerutil.ConfineExec("0:0", []string{"/usr/local/bin/crewship-sidecar", "--version"}, nil)
+	if err != nil {
+		return nil
+	}
 	execCfg := client.ExecCreateOptions{
-		Cmd:          []string{"/usr/local/bin/crewship-sidecar", "--version"},
-		Env:          []string{"PATH=" + dockerutil.PrivilegedExecPath},
+		Cmd:          cmd,
+		Env:          env,
 		User:         "0:0",
 		AttachStdout: true,
 		AttachStderr: true,

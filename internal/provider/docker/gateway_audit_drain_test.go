@@ -148,11 +148,14 @@ func TestStopCrewRuntime_DrainsGatewayAuditSpoolBeforeStop(t *testing.T) {
 	}
 	// Review finding 1: as the sidecar UID, nothing may resolve through the
 	// container PATH, whose first entries the agent can write.
-	if d.execReq.Cmd[0] != "/bin/sh" || !strings.Contains(script, "exec /bin/cat -- ") {
-		t.Fatalf("spool read resolves a program through PATH: %q", d.execReq.Cmd)
+	// Nor may it inherit the container environment (HOME, loader variables):
+	// the read runs under env -i (dockerutil.ConfineExec).
+	if !slices.Equal(d.execReq.Cmd[:2], []string{"/usr/bin/env", "-i"}) || !slices.Contains(d.execReq.Cmd, "/bin/sh") ||
+		!slices.Contains(d.execReq.Cmd, "PATH="+dockerutil.PrivilegedExecPath) || !strings.Contains(script, "exec /bin/cat -- ") {
+		t.Fatalf("spool read resolves a program through PATH or keeps the container env: %q", d.execReq.Cmd)
 	}
-	if !slices.Equal(d.execReq.Env, []string{"PATH=" + dockerutil.PrivilegedExecPath}) {
-		t.Fatalf("spool read Env = %q, want only the system PATH", d.execReq.Env)
+	if !slices.Equal(d.execReq.Env, dockerutil.PrivilegedExecWrapperEnv()) {
+		t.Fatalf("spool read Env = %q, want the confined wrapper env", d.execReq.Env)
 	}
 }
 
@@ -217,6 +220,28 @@ func TestStopCrewRuntime_UnreadableSpoolIsCountedAndStopProceeds(t *testing.T) {
 	}
 	if !slices.Contains(d.seen(), "stop") || p.GatewayAuditDrainFailures() != 1 {
 		t.Fatalf("calls %v failures %d, want stop and one counted failure", d.seen(), p.GatewayAuditDrainFailures())
+	}
+}
+
+// Review 2 finding 6: a spool past the drain limit still holds records. A
+// voluntary stop is refused (the sidecar keeps delivering and compacting), a
+// forced stop proceeds and counts it.
+func TestStopCrewRuntime_OversizedSpoolRefusesVoluntaryStop(t *testing.T) {
+	big := strings.Repeat(`{"rec":{"event_id":"e","phase":"intent"}}`+"\n", mcpauditspool.MaxSpoolBytes/40+1)
+	p, d, s := newDrainRig(t, "running")
+	d.stdout = big
+	if err := p.StopCrewRuntime(t.Context(), "rt"); !errors.Is(err, ErrGatewayAuditUndrained) {
+		t.Fatalf("StopCrewRuntime err = %v, want ErrGatewayAuditUndrained", err)
+	}
+	if slices.Contains(d.seen(), "stop") || len(s.spools) != 0 || p.GatewayAuditDrainFailures() != 1 {
+		t.Fatalf("calls %v sink %d failures %d, want no stop, no partial store, one failure", d.seen(), len(s.spools), p.GatewayAuditDrainFailures())
+	}
+
+	p, d, _ = newDrainRig(t, "running")
+	d.stdout = big
+	p.stopCrewContainer(t.Context(), covTeam(), "rt", errors.New("fence missing"))
+	if !slices.Contains(d.seen(), "stop") || p.GatewayAuditDrainFailures() != 1 {
+		t.Fatalf("forced stop: calls %v failures %d, want stop and one counted failure", d.seen(), p.GatewayAuditDrainFailures())
 	}
 }
 

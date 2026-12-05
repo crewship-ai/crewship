@@ -72,6 +72,28 @@ const (
 		`echo "sidecar did not stop" >&2; exit 1`
 )
 
+// sidecarHealthScript prints the running sidecar's /health body as the
+// sidecar UID; see sidecarHealthProbeScript.
+var sidecarHealthScript = sidecarHealthProbeScript(sidecarBinaryPath)
+
+// sidecarHealthProbeScript is the state probe checkSidecar and the private
+// document task run as the sidecar UID. It asks the bind-mounted sidecar
+// binary (--health-json), which reads no configuration at all. It used to be
+// `curl || wget`, which read ~/.curlrc and ~/.wgetrc from the container's HOME,
+// /home/agent in most images: a planted `use_askpass` made wget run agent code
+// as UID 1002, and a planted curlrc wrote and read files as that UID.
+//
+// curl and wget remain only for a container still running a sidecar binary
+// older than --health-json, which rejects the flag with the flag package's
+// exit status 2; the new binary exits 1 when the sidecar does not answer, so
+// the fallback never runs beside it. The fallback runs with the confined
+// environment (HOME=/nonexistent, dockerutil.ConfineExec), and curl -q skips
+// any curlrc as well.
+func sidecarHealthProbeScript(bin string) string {
+	return bin + ` --health-json --addr 127.0.0.1:9119 2>/dev/null; rc=$?; [ "$rc" -eq 2 ] || exit "$rc"; ` +
+		`curl -q -sf --max-time 2 http://127.0.0.1:9119/health 2>/dev/null || wget -q -T 2 -O - http://127.0.0.1:9119/health 2>/dev/null`
+}
+
 // sidecarExecEnv pins PATH for an exec as sidecarExecUser, including every
 // bare name inside its script (curl, wget, pkill, tail, ...).
 func sidecarExecEnv() []string {
@@ -178,9 +200,11 @@ func sidecarLaunchScript(credsB64 string) string {
 			// crewship-sidecar is bind-mounted read-only at
 			// /usr/local/bin/crewship-sidecar by the container provider, so
 			// unlike wget/curl it is present by construction. wget/curl stay
-			// as fallbacks: a container may still be running an older
-			// bind-mounted sidecar that predates --health-check, and on that
-			// binary the flag exits non-zero as an unknown flag.
+			// as fallbacks only for an older bind-mounted sidecar that
+			// predates --health-check: on that binary the flag exits 2 as an
+			// unknown flag. The current binary exits 1 when the sidecar is
+			// not up yet, so the fallbacks, which read config from HOME, do
+			// not run beside it (see sidecarHealthProbeScript).
 			// One elapsed-time deadline covers all probes, including a stuck one.
 			// Counting polling sleeps also counts fork and scheduler delays.
 			//
@@ -209,10 +233,14 @@ probe() {
   done
   wait "$probe_pid" && kill -0 "$SIDECAR_PID" 2>/dev/null
 }
+health() {
+  probe `+sidecarBinaryPath+` --health-check --addr 127.0.0.1:9119
+  rc=$?
+  [ "$rc" -eq 2 ] || return "$rc"
+  probe wget -q -O /dev/null http://127.0.0.1:9119/health || probe curl -q -sf http://127.0.0.1:9119/health
+}
 while pause; do
-  probe `+sidecarBinaryPath+` --health-check --addr 127.0.0.1:9119 && exit 0
-  probe wget -q -O /dev/null http://127.0.0.1:9119/health && exit 0
-  probe curl -sf http://127.0.0.1:9119/health && exit 0
+  health && exit 0
 done
 if kill -0 "$SIDECAR_PID" 2>/dev/null; then
   kill "$SIDECAR_PID" 2>/dev/null
@@ -1003,7 +1031,7 @@ func checkSidecar(ctx context.Context, ctr provider.ContainerProvider, container
 	}
 	result, err := ctr.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"/bin/sh", "-c", "curl -sf http://127.0.0.1:9119/health 2>/dev/null || wget -q -O - http://127.0.0.1:9119/health 2>/dev/null"},
+		Cmd:         []string{"/bin/sh", "-c", sidecarHealthScript},
 		Env:         sidecarExecEnv(),
 		User:        sidecarExecUser,
 	})

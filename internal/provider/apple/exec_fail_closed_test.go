@@ -104,9 +104,11 @@ func TestExec_AllowPrivilegedPermitsRoot(t *testing.T) {
 	}
 	drainExec(t, res)
 
-	want := "exec --user root cid-1 /usr/bin/env PATH=" + dockerutil.PrivilegedExecPath + " /usr/bin/id"
-	if !fake.hasCall(t, want) {
-		t.Errorf("expected CLI call %q, got %v", want, fake.calls(t))
+	// The command runs under env -i with only the fixed environment; the
+	// loader overrides for env(1) itself travel in the env file, not argv.
+	want := "--user root cid-1 /usr/bin/env -i PATH=" + dockerutil.PrivilegedExecPath + " HOME=" + dockerutil.PrivilegedExecHome + " LANG=C.UTF-8 /usr/bin/id"
+	if !fake.hasCall(t, "exec --env-file /dev/fd/3 "+want) {
+		t.Errorf("expected CLI call ending %q, got %v", want, fake.calls(t))
 	}
 }
 

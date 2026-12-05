@@ -62,6 +62,15 @@ import (
 //     admitted intent, so they are bounded by the quota too.
 //   - Every record is clamped (bounded) so it always fits crewshipd's
 //     per-record limit (mcpauditspool.MaxRecordBytes).
+//   - Intent also waits while the pending records take mcpAuditMaxLiveBytes
+//     of spool, and the spool is compacted to the pending records whenever
+//     the delivered records and acks in it outweigh the pending ones (and
+//     mcpAuditSpoolCompactMinBytes). Results follow admitted intents, so the
+//     pending bytes stay within about twice the limit and the file within
+//     about four times it, below the drain's mcpauditspool.MaxSpoolBytes.
+//     Without the compaction the spool only shrank when the queue emptied,
+//     and a queue that never empties (sustained calls, crewshipd slow) grew
+//     it past what the drain reads, so a stop lost the records.
 
 const (
 	mcpAuditEnqueueWait           = 100 * time.Millisecond
@@ -74,6 +83,11 @@ const (
 	// name and server id are validated to mcpMaxToolNameLen and
 	// mcpMaxServerIDLen before that.
 	mcpAuditMaxFieldLen = 256
+	// mcpAuditMaxLiveBytes bounds the spool bytes of pending records for
+	// Intent; see the bounds above.
+	mcpAuditMaxLiveBytes = mcpauditspool.MaxSpoolBytes / 5
+	// mcpAuditSpoolCompactMinBytes is the smallest spool worth compacting.
+	mcpAuditSpoolCompactMinBytes = 1 << 20
 )
 
 var (
@@ -148,6 +162,8 @@ type mcpAuditor struct {
 
 	maxPending         int
 	maxPendingPerAgent int
+	maxLiveBytes       int64
+	compactMinBytes    int64
 	denialWindow       time.Duration
 	retryBase          time.Duration
 
@@ -157,6 +173,10 @@ type mcpAuditor struct {
 	spool     *os.File
 	spoolPath string
 	failing   bool
+	// spoolBytes is the spool file's size, liveBytes the part of it the
+	// pending records take (compactLocked).
+	spoolBytes int64
+	liveBytes  int64
 
 	denials    map[mcpDenialKey]*mcpDenialBucket
 	flushTimer *time.Timer
@@ -199,6 +219,8 @@ func newMCPAuditor(ipc *IPCConfig, logger *slog.Logger) *mcpAuditor {
 		logger:             logger,
 		maxPending:         mcpAuditMaxPending,
 		maxPendingPerAgent: mcpAuditMaxPendingPerAgent,
+		maxLiveBytes:       mcpAuditMaxLiveBytes,
+		compactMinBytes:    mcpAuditSpoolCompactMinBytes,
 		denialWindow:       mcpAuditDenialWindow,
 		retryBase:          time.Second,
 		spoolPath:          mcpAuditSpoolPath(ipc),
@@ -259,13 +281,8 @@ func (a *mcpAuditor) openSpool() error {
 		f.Close()
 		return err
 	}
-	var buf bytes.Buffer
-	for i := range a.pending {
-		b, _ := json.Marshal(mcpAuditSpoolLine{Rec: &a.pending[i]})
-		buf.Write(b)
-		buf.WriteByte('\n')
-	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
+	buf := a.pendingLinesLocked()
+	if _, err := f.Write(buf); err != nil {
 		f.Close()
 		return err
 	}
@@ -274,7 +291,78 @@ func (a *mcpAuditor) openSpool() error {
 		return err
 	}
 	a.spool = f
+	a.compactedLocked(int64(len(buf)))
 	return nil
+}
+
+// spoolLine is one spool line, newline included.
+func spoolLine(line mcpAuditSpoolLine) ([]byte, error) {
+	b, err := json.Marshal(line)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// recordLineBytes is the spool size of rec's line, for liveBytes.
+func recordLineBytes(rec *mcpAuditRecord) int64 {
+	b, _ := spoolLine(mcpAuditSpoolLine{Rec: rec})
+	return int64(len(b))
+}
+
+// pendingLinesLocked is the spool content holding exactly the pending records.
+func (a *mcpAuditor) pendingLinesLocked() []byte {
+	var buf bytes.Buffer
+	for i := range a.pending {
+		b, _ := spoolLine(mcpAuditSpoolLine{Rec: &a.pending[i]})
+		buf.Write(b)
+	}
+	return buf.Bytes()
+}
+
+// compactedLocked records a spool that now holds exactly the pending records.
+func (a *mcpAuditor) compactedLocked(size int64) {
+	a.spoolBytes, a.liveBytes = size, size
+}
+
+// compactLocked rewrites the spool to the pending records once the delivered
+// records and acks in it take at least as many bytes as the pending ones and
+// compactMinBytes, so the file stays within twice the larger of the two and
+// each rewrite is paid for by as many bytes appended. The new file is written beside the spool, synced and renamed
+// over it, so a sidecar killed mid-compaction leaves either spool intact,
+// never a truncated one; the drain reads the path, so it sees one or the
+// other. On failure the old file stays in use and only the next ack retries.
+func (a *mcpAuditor) compactLocked() {
+	if a.spool == nil || a.spoolBytes-a.liveBytes < max(a.compactMinBytes, a.liveBytes) {
+		return
+	}
+	buf := a.pendingLinesLocked()
+	tmp := a.spoolPath + ".compact"
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		a.logger.Warn("MCP gateway audit spool compaction failed", "error", err)
+		return
+	}
+	if _, err = f.Write(buf); err == nil {
+		err = f.Sync()
+	}
+	if err == nil {
+		err = os.Rename(tmp, a.spoolPath)
+	}
+	if err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		a.logger.Warn("MCP gateway audit spool compaction failed", "error", err)
+		return
+	}
+	if d, derr := os.Open(filepath.Dir(a.spoolPath)); derr == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	_ = a.spool.Close()
+	a.spool = f
+	a.compactedLocked(int64(len(buf)))
 }
 
 // Pending reports the number of records not yet delivered.
@@ -296,7 +384,7 @@ func (a *mcpAuditor) Intent(rec mcpAuditRecord) error {
 	rec = rec.bounded()
 	deadline := time.Now().Add(mcpAuditEnqueueWait)
 	a.mu.Lock()
-	for len(a.pending) >= a.maxPending || a.pendingBy[rec.AgentID] >= a.maxPendingPerAgent {
+	for len(a.pending) >= a.maxPending || a.pendingBy[rec.AgentID] >= a.maxPendingPerAgent || a.liveBytes >= a.maxLiveBytes {
 		a.mu.Unlock()
 		if !time.Now().Before(deadline) {
 			return errMCPAuditFull
@@ -313,6 +401,7 @@ func (a *mcpAuditor) Intent(rec mcpAuditRecord) error {
 	}
 	a.pending = append(a.pending, rec)
 	a.pendingBy[rec.AgentID]++
+	a.liveBytes += recordLineBytes(&rec)
 	a.signal()
 	return nil
 }
@@ -342,6 +431,7 @@ func (a *mcpAuditor) queueLocked(rec mcpAuditRecord) {
 	}
 	a.pending = append(a.pending, rec)
 	a.pendingBy[rec.AgentID]++
+	a.liveBytes += recordLineBytes(&rec)
 	a.signal()
 }
 
@@ -451,12 +541,13 @@ func (a *mcpAuditor) armFlushLocked() {
 }
 
 func (a *mcpAuditor) appendLocked(line mcpAuditSpoolLine) error {
-	b, err := json.Marshal(line)
+	b, err := spoolLine(line)
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
-	if _, err := a.spool.Write(b); err != nil {
+	n, err := a.spool.Write(b)
+	a.spoolBytes += int64(n)
+	if err != nil {
 		return err
 	}
 	return a.spool.Sync()
@@ -547,6 +638,7 @@ func (a *mcpAuditor) worker() {
 			if a.pendingBy[head.AgentID]--; a.pendingBy[head.AgentID] <= 0 {
 				delete(a.pendingBy, head.AgentID)
 			}
+			a.liveBytes = max(0, a.liveBytes-recordLineBytes(&head))
 		}
 		if a.spool != nil {
 			if len(a.pending) == 0 {
@@ -554,9 +646,11 @@ func (a *mcpAuditor) worker() {
 				if a.spool.Truncate(0) == nil {
 					_, _ = a.spool.Seek(0, io.SeekStart)
 					_ = a.spool.Sync()
+					a.compactedLocked(0)
 				}
 			} else {
 				_ = a.appendLocked(mcpAuditSpoolLine{Ack: head.key()})
+				a.compactLocked()
 			}
 		}
 		a.mu.Unlock()

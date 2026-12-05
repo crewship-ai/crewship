@@ -69,7 +69,7 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Cmd, cfg.Env, err = confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
 		return nil, fmt.Errorf("exec: %w", err)
 	}
 
@@ -142,16 +142,16 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	}, nil
 }
 
-// confineExplicitExecUser pins PATH and an absolute command for an exec whose
-// caller named a non-agent user (the sidecar UID, root); see
-// dockerutil.ConfineExec. An empty caller user resolved to the container's own
-// configured user, the agent, which keeps the container PATH.
-//
-// PATH is not a secret, so it travels on argv through /usr/bin/env rather than
-// in the exec environment: an environment needs a CLI version that can carry
-// it off argv (execEnvFor), and a root step must not start failing on an older
-// CLI. env runs the absolute command directly, without a PATH search.
-func confineExplicitExecUser(callerUser, resolvedUser string, cmd, env []string) ([]string, []string, error) {
+// confineExplicitExecUser confines an exec whose caller named a non-agent
+// user (the sidecar UID, root); see dockerutil.ConfineExec. The command runs
+// under `/usr/bin/env -i` with a fixed environment. The returned Env
+// overrides the loader variables for env(1) itself; it carries no secret and
+// travels off argv like any other exec environment (execEnvFor). On a CLI
+// whose environment transport is not verified it is left out rather than
+// failing a root step: the command itself still starts from env -i. An empty
+// caller user resolved to the container's own configured user, the agent,
+// which keeps the container environment.
+func (p *Provider) confineExplicitExecUser(callerUser, resolvedUser string, cmd, env []string) ([]string, []string, error) {
 	if callerUser == "" {
 		return cmd, env, nil
 	}
@@ -159,14 +159,10 @@ func confineExplicitExecUser(callerUser, resolvedUser string, cmd, env []string)
 	if err != nil || dockerutil.IsAgentExecUser(resolvedUser) {
 		return confinedCmd, confinedEnv, err
 	}
-	pinned := "PATH=" + dockerutil.PrivilegedExecPath
-	rest := make([]string, 0, len(confinedEnv))
-	for _, kv := range confinedEnv {
-		if kv != pinned {
-			rest = append(rest, kv)
-		}
+	if checkExecEnvCLIVersion(p.cliVersion) != nil {
+		return confinedCmd, nil, nil
 	}
-	return append([]string{"/usr/bin/env", pinned}, confinedCmd...), rest, nil
+	return confinedCmd, confinedEnv, nil
 }
 
 // resolveExecUser returns the user an exec must run as, or an error refusing to
@@ -278,7 +274,7 @@ func (p *Provider) ExecInteractive(ctx context.Context, cfg provider.Interactive
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Cmd, cfg.Env, err = confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
 		return nil, fmt.Errorf("exec interactive: %w", err)
 	}
 

@@ -40,6 +40,10 @@ import (
 //     stopping an unfenced crew) proceed after a shorter budget: their reason
 //     to stop outranks the audit backlog, and refusing would keep a broken or
 //     unfenced container alive. The loss is logged and counted.
+//   - The spool is larger than the drain reads (mcpauditspool.MaxSpoolBytes;
+//     the sidecar compacts it to stay well below): a voluntary stop is refused
+//     like a store failure, because the records are there and would be lost.
+//     A forced path proceeds and counts it.
 //   - The spool cannot be read at all (exec refused, container paused):
 //     logged and counted, the stop proceeds. A container that already exited
 //     (including one in restart backoff) has lost its tmpfs already. A
@@ -56,8 +60,7 @@ import (
 const (
 	gatewayAuditDrainTimeout       = 15 * time.Second
 	gatewayAuditDrainForcedTimeout = 5 * time.Second
-	// The sidecar caps the in-memory queue at 10000 records of well under 1 KiB.
-	gatewayAuditSpoolMaxBytes = 32 << 20
+	gatewayAuditSpoolMaxBytes      = mcpauditspool.MaxSpoolBytes
 	// sidecarExecUser owns the spool (see startSidecar in internal/orchestrator).
 	sidecarExecUser = "1002:1002"
 )
@@ -65,6 +68,9 @@ const (
 // ErrGatewayAuditUndrained refuses a voluntary stop while records pending in
 // the crew runtime's audit spool could not be stored.
 var ErrGatewayAuditUndrained = errors.New("MCP gateway audit records pending in the crew runtime could not be stored")
+
+// errGatewayAuditSpoolTooLarge is a spool past gatewayAuditSpoolMaxBytes.
+var errGatewayAuditSpoolTooLarge = errors.New("audit spool exceeds the drain limit")
 
 // gatewayAuditSpoolScript prints the spool when it exists, nothing when it
 // does not, and exits 3 when the directory or file is not the sidecar's own:
@@ -144,6 +150,13 @@ func (p *Provider) drainGatewayAudit(ctx context.Context, containerID string, st
 		return nil
 	}
 	spool, err := p.readGatewayAuditSpool(dctx, c.ID, crewID)
+	if errors.Is(err, errGatewayAuditSpoolTooLarge) {
+		p.gatewayAuditDrainFailed(containerID, crewID, "too_large", err)
+		if strict {
+			return fmt.Errorf("%w (crew %s): %w", ErrGatewayAuditUndrained, crewID, err)
+		}
+		return nil
+	}
 	if err != nil {
 		p.gatewayAuditDrainFailed(containerID, crewID, "read_failed", err)
 		return nil
@@ -190,7 +203,7 @@ func (p *Provider) readGatewayAuditSpool(ctx context.Context, containerID, crewI
 	if err != nil {
 		return nil, fmt.Errorf("exec attach: %w", err)
 	}
-	stdout := &cappedBuffer{max: gatewayAuditSpoolMaxBytes}
+	stdout := &cappedBuffer{max: gatewayAuditSpoolMaxBytes, overflow: errGatewayAuditSpoolTooLarge}
 	stderr := &cappedBuffer{max: 4 << 10}
 	done := make(chan error, 1)
 	go func() {
@@ -222,13 +235,18 @@ func (p *Provider) readGatewayAuditSpool(ctx context.Context, containerID, crewI
 }
 
 // cappedBuffer fails a write past max instead of growing without bound.
+// The error wraps overflow when it is set.
 type cappedBuffer struct {
 	bytes.Buffer
-	max int
+	max      int
+	overflow error
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	if b.Len()+len(p) > b.max {
+		if b.overflow != nil {
+			return 0, fmt.Errorf("%w: output exceeds %d bytes", b.overflow, b.max)
+		}
 		return 0, fmt.Errorf("output exceeds %d bytes", b.max)
 	}
 	return b.Buffer.Write(p)

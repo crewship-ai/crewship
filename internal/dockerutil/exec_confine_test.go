@@ -1,6 +1,8 @@
 package dockerutil
 
 import (
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -20,34 +22,155 @@ func pathEntries(env []string) []string {
 	return out
 }
 
+// splitConfined returns the variables env(1) sets and the command it runs, for
+// a confined `/usr/bin/env -i VAR=... cmd args...` argv.
+func splitConfined(t *testing.T, cmd []string) (vars, target []string) {
+	t.Helper()
+	if len(cmd) < 2 || cmd[0] != "/usr/bin/env" || cmd[1] != "-i" {
+		t.Fatalf("cmd = %q, want it wrapped in /usr/bin/env -i", cmd)
+	}
+	i := 2
+	for i < len(cmd) && strings.Contains(cmd[i], "=") && !strings.HasPrefix(cmd[i], "/") {
+		i++
+	}
+	return cmd[2:i], cmd[i:]
+}
+
 // A privileged exec (sidecar UID, root, or a user the runtime resolves itself)
-// gets an absolute command and exactly one PATH, the system one, whatever PATH
-// the caller passed.
+// gets an absolute command that starts from an empty environment: exactly one
+// PATH, the system one, whatever PATH the caller passed, and the caller's other
+// variables.
 func TestConfineExec_PrivilegedUserGetsAbsoluteCommandAndPinnedPath(t *testing.T) {
 	for _, user := range []string{"1002:1002", "1002", "0:0", "0", "root", ""} {
 		cmd, env, err := ConfineExec(user, []string{"sh", "-c", "base64 -d | crewship-sidecar"}, []string{hostileContainerPath, "KEEP=1"})
 		if err != nil {
 			t.Fatalf("user %q: %v", user, err)
 		}
-		if want := []string{"/bin/sh", "-c", "base64 -d | crewship-sidecar"}; !slices.Equal(cmd, want) {
-			t.Errorf("user %q: cmd = %q, want %q", user, cmd, want)
+		vars, target := splitConfined(t, cmd)
+		if want := []string{"/bin/sh", "-c", "base64 -d | crewship-sidecar"}; !slices.Equal(target, want) {
+			t.Errorf("user %q: command = %q, want %q", user, target, want)
 		}
-		if got := pathEntries(env); !slices.Equal(got, []string{"PATH=" + PrivilegedExecPath}) {
+		if got := pathEntries(vars); !slices.Equal(got, []string{"PATH=" + PrivilegedExecPath}) {
 			t.Errorf("user %q: PATH entries = %q, want only the system PATH", user, got)
 		}
-		if !slices.Contains(env, "KEEP=1") {
-			t.Errorf("user %q: other variables dropped: %q", user, env)
+		if got := pathEntries(env); !slices.Equal(got, []string{"PATH=" + PrivilegedExecPath}) {
+			t.Errorf("user %q: wrapper PATH entries = %q, want only the system PATH", user, got)
 		}
-	}
-	// No Env at all: the exec would inherit the container PATH, so one is added.
-	_, env, err := ConfineExec("1002:1002", []string{"/bin/sh"}, nil)
-	if err != nil || !slices.Equal(env, []string{"PATH=" + PrivilegedExecPath}) {
-		t.Fatalf("env = %q, err = %v; want the pinned PATH", env, err)
+		if !slices.Contains(vars, "KEEP=1") {
+			t.Errorf("user %q: caller variable dropped: %q", user, vars)
+		}
 	}
 	for _, dir := range strings.Split(PrivilegedExecPath, ":") {
 		if strings.HasPrefix(dir, "/home/") || strings.HasPrefix(dir, "/opt/") || strings.Contains(dir, "npm-global") || strings.Contains(dir, "py-utils") {
 			t.Fatalf("PrivilegedExecPath contains agent-writable %s", dir)
 		}
+	}
+}
+
+// hostileContainerEnv is a container environment an image or a crew's
+// containerEnv can carry: every entry points a program the privileged exec
+// runs at a file the agent (UID 1001) can write.
+var hostileContainerEnv = []string{
+	hostileContainerPath,
+	"HOME=/home/agent",
+	"XDG_CONFIG_HOME=/home/agent/.config",
+	"CURL_HOME=/home/agent",
+	"WGETRC=/home/agent/.wgetrc",
+	"BASH_ENV=/home/agent/.x",
+	"ENV=/home/agent/.x",
+	"LD_PRELOAD=/home/agent/x.so",
+	"LD_LIBRARY_PATH=/home/agent/lib",
+	"LD_AUDIT=/home/agent/a.so",
+	"GCONV_PATH=/home/agent/gconv",
+	"GLIBC_TUNABLES=glibc.malloc.check=3",
+	"LC_ALL=xx_XX.UTF-8",
+}
+
+// A privileged exec must not see anything of the container environment. The
+// runtime adds its Env to the container's, so the command runs under env -i
+// and the wrapper's own Env overrides every loader variable. Neither a caller
+// nor the container can put HOME, a config-file variable or a loader variable
+// in front of the command; running the confined argv under a hostile inherited
+// environment leaves exactly the fixed variables.
+func TestConfineExec_PrivilegedExecDropsTheContainerEnvironment(t *testing.T) {
+	cmd, env, err := ConfineExec("1002:1002", []string{"/usr/bin/printenv"}, append([]string{"KEEP=1"}, hostileContainerEnv...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars, _ := splitConfined(t, cmd)
+	want := []string{"KEEP=1", "PATH=" + PrivilegedExecPath, "HOME=" + PrivilegedExecHome, "LANG=C.UTF-8"}
+	if !slices.Equal(vars, want) {
+		t.Fatalf("command environment = %q, want exactly %q", vars, want)
+	}
+	// The wrapper's Env is applied over the container's: every variable that
+	// acts before env(1)'s main must be overridden there.
+	overridden := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		overridden[k] = v
+	}
+	for _, kv := range hostileContainerEnv {
+		k, _, _ := strings.Cut(kv, "=")
+		v, ok := overridden[k]
+		if !ok {
+			t.Errorf("wrapper Env leaves container %s in place", k)
+			continue
+		}
+		if strings.Contains(v, "/home/agent") || strings.HasPrefix(k, "LD_") && v != "" {
+			t.Errorf("wrapper Env sets %s=%q", k, v)
+		}
+	}
+}
+
+// Run the confined argv for real, the way a runtime does: the container
+// environment merged with the exec Env, then the command. Only the fixed
+// variables reach the command.
+func TestConfineExec_ConfinedCommandSeesOnlyFixedEnvironment(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/env"); err != nil {
+		t.Skip("no /usr/bin/env")
+	}
+	cmd, env, err := ConfineExec("0:0", []string{"/usr/bin/env"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := exec.Command(cmd[0], cmd[1:]...)
+	merged := map[string]string{}
+	for _, kv := range append(append([]string{}, hostileContainerEnv...), env...) {
+		k, v, _ := strings.Cut(kv, "=")
+		merged[k] = v
+	}
+	for k, v := range merged {
+		run.Env = append(run.Env, k+"="+v)
+	}
+	out, err := run.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(strings.TrimSpace(string(out)))
+	slices.Sort(got)
+	want := []string{"HOME=" + PrivilegedExecHome, "LANG=C.UTF-8", "PATH=" + PrivilegedExecPath}
+	if !slices.Equal(got, want) {
+		t.Fatalf("command environment = %q, want %q", got, want)
+	}
+}
+
+// A caller cannot reintroduce a pinned or loader variable, and an entry
+// without a value (which env(1) would take as the command) is dropped.
+func TestConfineExec_CallerCannotSetPinnedOrLoaderVariables(t *testing.T) {
+	cmd, _, err := ConfineExec("1002:1002", []string{"/bin/true"}, []string{
+		"HOME=/home/agent", "PATH=/home/agent/bin", "LANG=x", "LD_PRELOAD=/home/agent/x.so", "LD_FOO=1",
+		"LC_ALL=x", "BASH_ENV=/home/agent/.x", "WGETRC=/home/agent/.wgetrc", "CURL_HOME=/home/agent",
+		"/home/agent/.local/bin/sh", "1BAD=1", "OK_1=yes",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars, target := splitConfined(t, cmd)
+	if want := []string{"OK_1=yes", "PATH=" + PrivilegedExecPath, "HOME=" + PrivilegedExecHome, "LANG=C.UTF-8"}; !slices.Equal(vars, want) {
+		t.Fatalf("command environment = %q, want %q", vars, want)
+	}
+	if !slices.Equal(target, []string{"/bin/true"}) {
+		t.Fatalf("command = %q", target)
 	}
 }
 
