@@ -263,3 +263,78 @@ func TestRoutineGovernanceRunE_AuthGates(t *testing.T) {
 		})
 	}
 }
+
+// Security review 5, finding 4: approve and enable print every credential
+// destination and the credential each step sends, and go on only with
+// --definition-hash, --yes or a confirmation. They send the credentials
+// printed, so the approval binds exactly those.
+func TestRoutineGovernancePrintsAndConfirmsCredentialDestinations(t *testing.T) {
+	dest := map[string]any{"step_id": "call", "url": "https://api.partner.com/v1", "origin": "https://api.partner.com:443",
+		"credential_type": "api_key", "credential_id": "cred-vendor", "credential_name": "vendor-key"}
+	for _, tc := range []struct {
+		name      string
+		cmd       *cobra.Command
+		action    string
+		flag, val string
+		confirm   func(string) (bool, error)
+		wantPost  bool
+	}{
+		{"no terminal, no flag", routineApproveCmd, "approve", "", "", func(string) (bool, error) { return false, fmt.Errorf("stdin is not a terminal") }, false},
+		{"declined", routineEnableCmd, "enable", "", "", func(string) (bool, error) { return false, nil }, false},
+		{"confirmed", routineApproveCmd, "approve", "", "", func(string) (bool, error) { return true, nil }, true},
+		{"--yes", routineEnableCmd, "enable", "yes", "true", nil, true},
+		{"--definition-hash", routineApproveCmd, "approve", "definition-hash", reviewedHashCov, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setupStubCLICov(t, stub)
+			path := governancePath("r1", tc.action)
+			stub.OnGet(routinePathCov("r1"), clitest.JSONResponse(200, map[string]any{"slug": "r1", "definition_hash": reviewedHashCov,
+				"credential_destinations": []any{dest}}))
+			stub.OnPost(path, clitest.JSONResponse(200, map[string]any{"status": "active", "credential_destinations_approved": true}))
+			prev := routineApprovalConfirm
+			asked := false
+			routineApprovalConfirm = func(p string) (bool, error) {
+				asked = true
+				if tc.confirm == nil {
+					t.Fatalf("asked to confirm with %s", tc.flag)
+				}
+				return tc.confirm(p)
+			}
+			t.Cleanup(func() { routineApprovalConfirm = prev })
+			if tc.flag != "" {
+				if err := tc.cmd.Flags().Set(tc.flag, tc.val); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tc.cmd.Flags().Set(tc.flag, map[string]string{"yes": "false"}[tc.flag]) })
+			}
+			var stderr strings.Builder
+			tc.cmd.SetErr(&stderr)
+			t.Cleanup(func() { tc.cmd.SetErr(nil) })
+			_, err := captureStdoutCov(t, func() error { return tc.cmd.RunE(tc.cmd, []string{"r1"}) })
+			for _, want := range []string{"step call", `"vendor-key"`, "cred-vendor", "https://api.partner.com:443"} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr does not list %q:\n%s", want, stderr.String())
+				}
+			}
+			calls := stub.CallsFor("POST", path)
+			if !tc.wantPost {
+				if err == nil || len(calls) != 0 || !asked {
+					t.Fatalf("err = %v, POSTs = %d, asked = %v; want refused before posting", err, len(calls), asked)
+				}
+				return
+			}
+			if err != nil || len(calls) != 1 {
+				t.Fatalf("err = %v, POSTs = %d", err, len(calls))
+			}
+			var body struct {
+				Hash string   `json:"expected_definition_hash"`
+				IDs  []string `json:"expected_credential_ids"`
+			}
+			if err := clitest.DecodeJSONBody(calls[0].Body, &body); err != nil || body.Hash != reviewedHashCov || len(body.IDs) != 1 || body.IDs[0] != "cred-vendor" {
+				t.Fatalf("body %s (%v), want the reviewed hash and the credential printed", calls[0].Body, err)
+			}
+		})
+	}
+}

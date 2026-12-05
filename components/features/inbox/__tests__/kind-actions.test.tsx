@@ -180,24 +180,56 @@ describe("routine proposals", () => {
     })
   })
 
+  const approveCall = () => apiFetch.mock.calls.find(([u]) => String(u).endsWith("/pipelines/nightly/approve"))
+
   it("approves the version the proposal was raised for", async () => {
-    apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) })
     mount(item({ kind: "escalation", payload: { kind: "routine_proposal", slug: "nightly", definition_hash: "h-reviewed" } }))
+    await waitFor(() => expect(screen.getByRole("button", { name: /Approve/ })).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: /Approve/ }))
 
     await waitFor(() => {
-      expect(apiFetch.mock.calls[0][0]).toContain("/pipelines/nightly/approve")
-      expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ expected_definition_hash: "h-reviewed" })
+      expect(approveCall()).toBeDefined()
+      expect(JSON.parse(approveCall()![1].body)).toEqual({ expected_definition_hash: "h-reviewed" })
     })
   })
 
+  // Security review 5, #4: the card lists what Approve approves — each http
+  // credential step's destination and the credential it would send — and
+  // sends those credential ids, so the server binds exactly what was shown.
+  it("lists the credential destinations and approves the credentials shown", async () => {
+    const dest = {
+      step_id: "call", url: "https://api.partner.com/v1", origin: "https://api.partner.com:443",
+      credential_type: "api_key", credential_id: "cred-vendor", credential_name: "vendor-key",
+    }
+    apiFetch.mockImplementation(async (u: string) =>
+      String(u).endsWith("/pipelines/nightly")
+        ? { ok: true, json: async () => ({ definition_hash: "h-reviewed", credential_destinations: [dest] }) }
+        : String(u).endsWith("/approve") && apiFetch.mock.calls.filter(([x]) => String(x).endsWith("/approve")).length === 1
+          ? { ok: false, status: 409, json: async () => ({ error: "credentials changed", definition_hash: "h-reviewed",
+              credential_destinations: [{ ...dest, credential_id: "cred-newer", credential_name: "newer-key" }] }) }
+          : { ok: true, json: async () => ({}) },
+    )
+    mount(item({ kind: "escalation", payload: { kind: "routine_proposal", slug: "nightly", definition_hash: "h-reviewed" } }))
+    expect(await screen.findByTestId("routine-credential-destinations")).toHaveTextContent("vendor-key (api_key) → https://api.partner.com:443")
+    fireEvent.click(screen.getByRole("button", { name: /Approve/ }))
+    await waitFor(() => expect(screen.getByTestId("routine-credential-destinations")).toHaveTextContent("newer-key (api_key)"))
+    const approvals = () => apiFetch.mock.calls.filter(([u]) => String(u).endsWith("/approve"))
+    expect(JSON.parse(approvals()[0][1].body)).toEqual({ expected_definition_hash: "h-reviewed", expected_credential_ids: ["cred-vendor"] })
+    expect(onRefresh).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve/ }))
+    await waitFor(() => expect(approvals()).toHaveLength(2))
+    expect(JSON.parse(approvals()[1][1].body)).toEqual({ expected_definition_hash: "h-reviewed", expected_credential_ids: ["cred-newer"] })
+  })
+
   it("says the routine changed when the reviewed version is stale", async () => {
-    apiFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 409,
-      json: async () => ({ error: "routine changed since it was reviewed", status: "proposed", definition_hash: "h-new" }),
-    })
+    apiFetch.mockImplementation(async (u: string) =>
+      String(u).endsWith("/approve")
+        ? { ok: false, status: 409, json: async () => ({ error: "routine changed since it was reviewed", status: "proposed", definition_hash: "h-new" }) }
+        : { ok: true, json: async () => ({}) },
+    )
     mount(item({ kind: "escalation", payload: { kind: "routine_proposal", slug: "nightly", definition_hash: "h-old" } }))
+    await waitFor(() => expect(screen.getByRole("button", { name: /Approve/ })).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: /Approve/ }))
 
     await waitFor(() =>

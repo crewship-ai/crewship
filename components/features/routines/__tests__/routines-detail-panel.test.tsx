@@ -831,6 +831,38 @@ it("sends the reviewed definition hash with Approve", async () => {
   })
 })
 
+// Security review 5, #4: Approve shows what it approves. When the routine has
+// http credential steps, Approve and Turn on list each destination and the
+// credential it would send, and send those credential ids, so the server
+// binds exactly the credentials shown.
+it("lists the credential destinations before Approve and sends the credentials shown", async () => {
+  cleanup()
+  vi.mocked(apiFetch).mockClear()
+  vi.mocked(apiFetch).mockResolvedValue(okJSON({
+    ...ROUTINE,
+    status: "proposed",
+    definition_hash: "reviewed-hash",
+    credential_destinations: [{
+      step_id: "call", url: "https://api.partner.com/v1", origin: "https://api.partner.com:443",
+      credential_type: "api_key", credential_id: "cred-vendor", credential_name: "vendor-key",
+    }],
+  }))
+  render(<RoutinesDetailPanel {...defaultProps} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Approve routine" }))
+  const dialog = await screen.findByTestId("confirm-dialog")
+  expect(within(dialog).getByTestId("routine-credential-destinations")).toHaveTextContent("vendor-key (api_key) → https://api.partner.com:443")
+  expect(vi.mocked(apiFetch).mock.calls.some(([u]) => String(u).endsWith("/approve"))).toBe(false)
+  fireEvent.click(within(dialog).getByRole("button", { name: "Approve routine" }))
+  await waitFor(() => {
+    const call = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith("/approve"))
+    expect(call).toBeDefined()
+    expect(JSON.parse(String((call![1] as RequestInit).body))).toEqual({
+      expected_definition_hash: "reviewed-hash",
+      expected_credential_ids: ["cred-vendor"],
+    })
+  })
+})
+
 describe("proposed routine actions", () => {
   it.each([
     ["MANAGER", true],

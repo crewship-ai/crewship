@@ -337,7 +337,11 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if reviewedDefinitionChanged(w, p, reviewed) {
+	if reviewedDefinitionChanged(w, p, reviewed.hash) {
+		return
+	}
+	approval, ok := h.reviewedCredentialDestinations(w, r, workspaceID, p, reviewed)
+	if !ok {
 		return
 	}
 	if err := h.store.SetStatus(r.Context(), p.ID, "active"); err != nil {
@@ -350,7 +354,7 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"slug": slug, "status": "active"}
-	h.approveReviewedCredentialSteps(r, workspaceID, p, reviewed, "approve", resp)
+	h.approveReviewedCredentialSteps(r, workspaceID, p, approval, "approve", resp)
 	actorID := ""
 	if user := UserFromContext(r.Context()); user != nil {
 		actorID = user.ID
@@ -486,7 +490,11 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "load routine")
 		return
 	}
-	if reviewedDefinitionChanged(w, p, reviewed) {
+	if reviewedDefinitionChanged(w, p, reviewed.hash) {
+		return
+	}
+	approval, ok := h.reviewedCredentialDestinations(w, r, workspaceID, p, reviewed)
+	if !ok {
 		return
 	}
 	if err := h.store.SetStatus(r.Context(), p.ID, "active"); err != nil {
@@ -499,38 +507,108 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"slug": slug, "status": "active"}
-	h.approveReviewedCredentialSteps(r, workspaceID, p, reviewed, "enable", resp)
+	h.approveReviewedCredentialSteps(r, workspaceID, p, approval, "enable", resp)
 	h.broadcastRoutinesChanged(workspaceID, "enabled")
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // governanceReview is the optional body of approve and enable: the
 // definition hash of the routine version the reviewer actually saw (fourth
-// security review, #7). Approve and enable record the routine's http
-// credential steps as admin-approved destinations only for that version.
+// security review, #7) and the credential each of its http credential steps
+// was shown to send, in the order of the routine's credential_destinations
+// (fifth security review, #4). Approve and enable record the steps as
+// admin-approved destinations only for that version and those credentials.
 type governanceReview struct {
-	ExpectedDefinitionHash string `json:"expected_definition_hash,omitempty"`
+	ExpectedDefinitionHash string   `json:"expected_definition_hash,omitempty"`
+	ExpectedCredentialIDs  []string `json:"expected_credential_ids,omitempty"`
 }
 
-// readGovernanceReview reads the reviewed definition hash ("" when the
-// request carries none). It answers 400 and returns false on a malformed
-// body or hash.
-func readGovernanceReview(w http.ResponseWriter, r *http.Request) (string, bool) {
+// reviewedRoutine is a validated governanceReview. credentialIDs is nil when
+// the request named none.
+type reviewedRoutine struct {
+	hash          string
+	credentialIDs []string
+}
+
+// readGovernanceReview reads what the reviewer saw (zero when the request
+// carries nothing). It answers 400 and returns false on a malformed body,
+// hash or credential list.
+func readGovernanceReview(w http.ResponseWriter, r *http.Request) (reviewedRoutine, bool) {
 	var body governanceReview
 	if r.Body != nil {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 			replyError(w, http.StatusBadRequest, "invalid request body")
-			return "", false
+			return reviewedRoutine{}, false
 		}
 	}
 	hash := strings.ToLower(strings.TrimSpace(body.ExpectedDefinitionHash))
 	if hash != "" {
 		if decoded, err := hex.DecodeString(hash); err != nil || len(decoded) != sha256.Size {
 			replyError(w, http.StatusBadRequest, "expected_definition_hash must be a SHA-256 hex digest")
-			return "", false
+			return reviewedRoutine{}, false
 		}
 	}
-	return hash, true
+	if len(body.ExpectedCredentialIDs) > 256 {
+		replyError(w, http.StatusBadRequest, "expected_credential_ids lists too many steps")
+		return reviewedRoutine{}, false
+	}
+	for _, id := range body.ExpectedCredentialIDs {
+		if len(id) > 128 {
+			replyError(w, http.StatusBadRequest, "expected_credential_ids holds an invalid id")
+			return reviewedRoutine{}, false
+		}
+	}
+	return reviewedRoutine{hash: hash, credentialIDs: body.ExpectedCredentialIDs}, true
+}
+
+// credentialStepApproval is what approve or enable may record for a
+// routine's http credential steps: the steps and the credential the reviewer
+// was shown for each. steps is nil when nothing is to be recorded.
+type credentialStepApproval struct {
+	hasSteps      bool
+	reviewedHash  string
+	steps         []pipeline.HTTPCredentialStep
+	credentialIDs []string
+}
+
+// reviewedCredentialDestinations checks, before anything changes, that each
+// http credential step of the reviewed version still resolves to the
+// credential the reviewer was shown, and answers 409 with the current list
+// when one does not (a newer credential of the type appeared, one was
+// deleted). The approval then binds exactly the credentials shown. Only an
+// OWNER/ADMIN approves destinations; for anyone else nothing is checked.
+func (h *PipelineHandler) reviewedCredentialDestinations(w http.ResponseWriter, r *http.Request, workspaceID string, p *pipeline.Pipeline, reviewed reviewedRoutine) (credentialStepApproval, bool) {
+	out := credentialStepApproval{reviewedHash: reviewed.hash}
+	if !mcpBindingCallerApproves(r) {
+		return out, true
+	}
+	steps, dests, err := routineCredentialDestinations(r.Context(), h.db, workspaceID, p)
+	if err != nil {
+		h.logger.Error("routine approval: resolve credential destinations", "error", err, "slug", p.Slug)
+		replyError(w, http.StatusInternalServerError, "resolve credential destinations")
+		return out, false
+	}
+	out.hasSteps = len(steps) > 0
+	if !out.hasSteps || reviewed.hash == "" || reviewed.credentialIDs == nil {
+		return out, true
+	}
+	current := destinationCredentialIDs(dests)
+	same := len(current) == len(reviewed.credentialIDs)
+	for i := 0; same && i < len(current); i++ {
+		same = current[i] == reviewed.credentialIDs[i]
+	}
+	if !same {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":                   "credentials changed since the routine was reviewed",
+			"status":                  p.Status,
+			"definition_hash":         p.DefinitionHash,
+			"credential_destinations": dests,
+			"hint":                    "review the credential each step would send now and approve again",
+		})
+		return out, false
+	}
+	out.steps, out.credentialIDs = steps, current
+	return out, true
 }
 
 // reviewedDefinitionChanged answers 409, changing nothing, when the reviewer
@@ -551,24 +629,26 @@ func reviewedDefinitionChanged(w http.ResponseWriter, p *pipeline.Pipeline, revi
 
 // approveReviewedCredentialSteps records the routine's http credential steps
 // as approved destinations when an OWNER/ADMIN approves or enables the
-// version they reviewed (reviewed matches p.DefinitionHash, checked before).
-// Without a reviewed hash nothing is approved: the routine's status changes,
-// but a step the admin never saw does not start receiving credentials. resp
-// tells the caller which happened when the routine has such steps.
-func (h *PipelineHandler) approveReviewedCredentialSteps(r *http.Request, workspaceID string, p *pipeline.Pipeline, reviewed, action string, resp map[string]any) {
-	if !mcpBindingCallerApproves(r) {
+// version and the credentials they reviewed (both checked before the status
+// changed). Without them nothing is approved: the routine's status changes,
+// but a step the admin never saw, or a credential they were not shown, does
+// not start receiving credentials. resp tells the caller which happened when
+// the routine has such steps.
+func (h *PipelineHandler) approveReviewedCredentialSteps(r *http.Request, workspaceID string, p *pipeline.Pipeline, approval credentialStepApproval, action string, resp map[string]any) {
+	if !mcpBindingCallerApproves(r) || !approval.hasSteps {
 		return
 	}
-	dsl, err := pipeline.Parse([]byte(p.DefinitionJSON))
-	if err != nil || len(pipeline.HTTPCredentialSteps(dsl)) == 0 {
-		return
-	}
-	if reviewed == "" {
+	switch {
+	case approval.reviewedHash == "":
 		resp["credential_destinations_approved"] = false
-		resp["hint"] = "credential destinations were not approved: approve or enable with the expected_definition_hash you reviewed, or save the routine as owner or admin"
+		resp["hint"] = "credential destinations were not approved: approve or enable with the expected_definition_hash and expected_credential_ids you reviewed, or save the routine as owner or admin"
+		return
+	case approval.steps == nil:
+		resp["credential_destinations_approved"] = false
+		resp["hint"] = "credential destinations were not approved: send expected_credential_ids, the credential of each step in credential_destinations you reviewed"
 		return
 	}
-	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, p, action)
+	recordReviewedRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, p, action, approval.steps, approval.credentialIDs)
 	resp["credential_destinations_approved"] = true
 	resp["definition_hash"] = p.DefinitionHash
 }

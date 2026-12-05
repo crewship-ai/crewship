@@ -421,6 +421,10 @@ type pipelineResponse struct {
 	// banner that says "awaiting approval" and nothing else asks someone
 	// to approve something they cannot see.
 	RiskReasons []string `json:"risk_reasons,omitempty"`
+	// CredentialDestinations is every http credential step with where it
+	// sends which credential; detail only, OWNER/ADMIN only (approve and
+	// enable send the ids back as expected_credential_ids).
+	CredentialDestinations []routineCredentialDestination `json:"credential_destinations,omitempty"`
 
 	// InboxItemID deep-links the routine's "awaiting approval" banner
 	// straight at the review row instead of the inbox root. Empty once

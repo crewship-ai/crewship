@@ -150,9 +150,21 @@ func TestRoutineHTTPCredentialApproval_ApproveAndEnablePinTheReviewedVersion(t *
 		t.Fatalf("stale enable recorded %v", got)
 	}
 
+	// Fifth security review, #4: the version alone is not what was
+	// reviewed. Without the credentials the reviewer was shown, nothing is
+	// approved.
 	rr = call("enable", `{"expected_definition_hash":"`+strings.ToUpper(hash)+`"}`)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"credential_destinations_approved":false`) ||
+		!strings.Contains(rr.Body.String(), "expected_credential_ids") {
+		t.Fatalf("enable with the hash only: %d %s, want 200 reporting nothing approved", rr.Code, rr.Body.String())
+	}
+	if got := routineHTTPApprovals(t, h.db, wsID, "pin-r"); len(got) != 0 {
+		t.Fatalf("enable without the reviewed credentials recorded %v", got)
+	}
+	ids, _ := json.Marshal([]string{"cred-vendor"})
+	rr = call("enable", `{"expected_definition_hash":"`+strings.ToUpper(hash)+`","expected_credential_ids":`+string(ids)+`}`)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"credential_destinations_approved":true`) {
-		t.Fatalf("enable with the reviewed hash: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("enable with the reviewed hash and credentials: %d %s", rr.Code, rr.Body.String())
 	}
 	if got := routineHTTPApprovals(t, h.db, wsID, "pin-r"); len(got) != 1 || got["api_key https://api.partner.com/v1 cred-vendor"] != userID {
 		t.Fatalf("approvals after a reviewed enable = %v", got)
@@ -182,5 +194,79 @@ func TestRoutineHTTPCredentialApproval_ProposalCarriesDefinitionHash(t *testing.
 	}
 	if !strings.Contains(payload, `"definition_hash":"`+hash+`"`) {
 		t.Fatalf("proposal payload %s does not carry definition_hash %s", payload, hash)
+	}
+}
+
+// Fifth security review, #4: the approver is shown what is approved, and the
+// approval binds exactly that. The routine detail lists, for an OWNER/ADMIN
+// only, each http credential step's destination and the credential it would
+// send; approve and enable send those credential ids back. When a newer
+// credential of the type appears between the review and the click, the step
+// would send a credential the admin never saw: 409 with the current list,
+// nothing approved, the status unchanged.
+func TestRoutineHTTPCredentialApproval_BindsTheCredentialShown(t *testing.T) {
+	h, userID, wsID := newPipelineHandlerForCRUDTest(t)
+	crewID := seedCrewRow(t, h.db, "crew_shown", wsID, "Eng", "eng")
+	_ = seedAgentRow(t, h.db, "ag_shown", wsID, crewID, "Eva", "eva", "LEAD")
+	seedCredentialEncTyped(t, h.db, wsID, userID, "cred-vendor", "vendor-key", "tok-vendor", "API_KEY")
+	execOrFatal(t, h.db, `UPDATE credentials SET created_at = '2026-01-01T00:00:00Z' WHERE id = 'cred-vendor'`)
+	def := `{"dsl_version":"1.0","name":"shown-r","inputs":[{"name":"bucket","type":"string","required":true}],"steps":[{"id":"call","type":"http","http":{"method":"GET",` +
+		`"url":"https://api.partner.com/{{ inputs.bucket }}/x","credential_ref":{"type":"API_KEY"}}}]}`
+	if rr := doInternalSave(t, h, internalSaveBody(t, wsID, "shown-r", crewID, def)); rr.Code != http.StatusCreated {
+		t.Fatalf("save status=%d; body=%s", rr.Code, rr.Body.String())
+	}
+	var hash string
+	if err := h.db.QueryRow(`SELECT definition_hash FROM pipelines WHERE workspace_id = ? AND slug = 'shown-r'`, wsID).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	get := func(role string) pipelineResponse {
+		t.Helper()
+		req := withWorkspaceUser(httptest.NewRequest("GET", "/x", nil), userID, wsID, role)
+		req.SetPathValue("slug", "shown-r")
+		rr := httptest.NewRecorder()
+		h.Get(rr, req)
+		var out pipelineResponse
+		if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &out) != nil {
+			t.Fatalf("get as %s: %d %s", role, rr.Code, rr.Body.String())
+		}
+		return out
+	}
+	if d := get("MANAGER").CredentialDestinations; len(d) != 0 {
+		t.Errorf("MANAGER is shown credential destinations %+v", d)
+	}
+	shown := get("OWNER").CredentialDestinations
+	if len(shown) != 1 || shown[0].StepID != "call" || shown[0].Origin != "https://api.partner.com:443" || shown[0].TemplatedOrigin ||
+		shown[0].CredentialID != "cred-vendor" || shown[0].CredentialName != "vendor-key" || shown[0].CredentialType != "api_key" {
+		t.Fatalf("destinations shown = %+v", shown)
+	}
+
+	approve := func(ids ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"expected_definition_hash": hash, "expected_credential_ids": ids})
+		req := withWorkspaceUser(httptest.NewRequest("POST", "/x", strings.NewReader(string(b))), userID, wsID, "OWNER")
+		req.SetPathValue("slug", "shown-r")
+		rr := httptest.NewRecorder()
+		h.Approve(rr, req)
+		return rr
+	}
+	// A newer API key appears after the review: the step would now send it.
+	seedCredentialEncTyped(t, h.db, wsID, userID, "cred-newer", "newer-key", "tok-newer", "API_KEY")
+	execOrFatal(t, h.db, `UPDATE credentials SET created_at = '2026-06-01T00:00:00Z' WHERE id = 'cred-newer'`)
+	rr := approve(shown[0].CredentialID)
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "cred-newer") {
+		t.Fatalf("approve with a credential no longer selected: %d %s, want 409 listing the current one", rr.Code, rr.Body.String())
+	}
+	if got := routineStatus(t, h, wsID, "shown-r"); got != "proposed" {
+		t.Fatalf("status after a refused approve = %q, want proposed", got)
+	}
+	if got := routineHTTPApprovals(t, h.db, wsID, "shown-r"); len(got) != 0 {
+		t.Fatalf("refused approve recorded %v", got)
+	}
+	rr = approve("cred-newer")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"credential_destinations_approved":true`) {
+		t.Fatalf("approve with the credential shown now: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := routineHTTPApprovals(t, h.db, wsID, "shown-r"); len(got) != 1 || got["api_key https://api.partner.com/{{ inputs.bucket }}/x cred-newer"] != userID {
+		t.Fatalf("approvals = %v, want the step bound to cred-newer", got)
 	}
 }

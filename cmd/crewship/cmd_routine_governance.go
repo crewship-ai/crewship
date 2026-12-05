@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
@@ -60,16 +62,22 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 	reviewed := ""
 	if action == "approve" || action == "enable" {
 		// Approve and enable record the routine's http credential steps as
-		// approved destinations only for the version the caller reviewed
-		// (the server's expected_definition_hash). --definition-hash pins
-		// the version the caller looked at; without it the CLI reviews the
-		// routine as it is now, and a change between that read and the
-		// POST is refused with 409 instead of approved unseen.
-		var err error
-		if reviewed, err = routineReviewedDefinitionHash(cmd, client, ws, slug); err != nil {
+		// approved destinations only for the version and the credentials
+		// the caller reviewed (expected_definition_hash and
+		// expected_credential_ids). The CLI prints every destination and
+		// credential first, and sends them only after --definition-hash
+		// (the version the caller looked at), --yes or an interactive
+		// confirmation (security review 5, finding 4).
+		review, err := routineReview(cmd, client, ws, slug, action)
+		if err != nil {
 			return err
 		}
-		body = map[string]string{"expected_definition_hash": reviewed}
+		reviewed = review.hash
+		b := map[string]any{"expected_definition_hash": review.hash}
+		if review.credentialIDs != nil {
+			b["expected_credential_ids"] = review.credentialIDs
+		}
+		body = b
 	}
 	resp, err := client.Post(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/%s", url.PathEscape(ws), url.PathEscape(slug), action), body)
 	if err != nil {
@@ -102,30 +110,96 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 	})
 }
 
-// routineReviewedDefinitionHash is the definition hash approve and enable
-// send: --definition-hash when given, else the routine's current one.
-func routineReviewedDefinitionHash(cmd *cobra.Command, client *cli.Client, ws, slug string) (string, error) {
-	if f := cmd.Flags().Lookup("definition-hash"); f != nil && strings.TrimSpace(f.Value.String()) != "" {
-		return strings.ToLower(strings.TrimSpace(f.Value.String())), nil
+// routineCredentialDestination is one http credential step as the server
+// shows it to an approver (GET …/pipelines/{slug} credential_destinations).
+type routineCredentialDestination struct {
+	StepID          string `json:"step_id"`
+	URL             string `json:"url"`
+	Origin          string `json:"origin"`
+	TemplatedOrigin bool   `json:"templated_origin"`
+	CredentialType  string `json:"credential_type"`
+	CredentialID    string `json:"credential_id"`
+	CredentialName  string `json:"credential_name"`
+}
+
+// routineReviewed is what approve and enable send as reviewed.
+type routineReviewed struct {
+	hash          string
+	credentialIDs []string // nil when the routine has no credential steps
+}
+
+// routineApprovalConfirm asks the caller to confirm the destinations
+// printed above. It fails without a terminal; a variable for tests.
+var routineApprovalConfirm = func(prompt string) (bool, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return false, errors.New("stdin is not a terminal")
 	}
+	return confirmInteractive(prompt), nil
+}
+
+// routineReview reads the routine as it is now and returns what approve or
+// enable sends: --definition-hash when given, else the current hash, and the
+// credential each http credential step would send. When there are such
+// steps it prints them (to stderr, so -f json stays clean) and goes on only
+// with --definition-hash, --yes or an interactive yes: a credential nobody
+// looked at is never approved by default.
+func routineReview(cmd *cobra.Command, client *cli.Client, ws, slug, action string) (routineReviewed, error) {
 	resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s", url.PathEscape(ws), url.PathEscape(slug)))
 	if err != nil {
-		return "", err
+		return routineReviewed{}, err
 	}
 	defer resp.Body.Close()
 	if err := cli.CheckError(resp); err != nil {
-		return "", fmt.Errorf("load routine %s to review its definition: %w", slug, err)
+		return routineReviewed{}, fmt.Errorf("load routine %s to review its definition: %w", slug, err)
 	}
 	var routine struct {
-		DefinitionHash string `json:"definition_hash"`
+		DefinitionHash         string                         `json:"definition_hash"`
+		CredentialDestinations []routineCredentialDestination `json:"credential_destinations"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&routine); err != nil {
-		return "", fmt.Errorf("decode routine %s: %w", slug, err)
+		return routineReviewed{}, fmt.Errorf("decode routine %s: %w", slug, err)
 	}
-	if routine.DefinitionHash == "" {
-		return "", fmt.Errorf("routine %s has no definition hash to review", slug)
+	out := routineReviewed{hash: routine.DefinitionHash}
+	pinned := ""
+	if f := cmd.Flags().Lookup("definition-hash"); f != nil {
+		pinned = strings.ToLower(strings.TrimSpace(f.Value.String()))
 	}
-	return routine.DefinitionHash, nil
+	if pinned != "" {
+		out.hash = pinned
+	}
+	if out.hash == "" {
+		return routineReviewed{}, fmt.Errorf("routine %s has no definition hash to review", slug)
+	}
+	if len(routine.CredentialDestinations) == 0 {
+		return out, nil
+	}
+	w := cmd.ErrOrStderr()
+	fmt.Fprintf(w, "Routine %s (definition %s) sends credentials from these http steps; %s approves each destination for the credential shown:\n", slug, routine.DefinitionHash, action)
+	out.credentialIDs = make([]string, len(routine.CredentialDestinations))
+	for i, d := range routine.CredentialDestinations {
+		out.credentialIDs[i] = d.CredentialID
+		cred := "no credential of this type yet (not approved)"
+		if d.CredentialID != "" {
+			cred = fmt.Sprintf("%q (%s, id %s)", d.CredentialName, d.CredentialType, d.CredentialID)
+		}
+		dest := d.Origin
+		if d.TemplatedOrigin {
+			dest = "a destination a template chooses"
+		}
+		fmt.Fprintf(w, "  step %s: %s → %s\n      url %s\n", d.StepID, cred, dest, d.URL)
+	}
+	yes, _ := cmd.Flags().GetBool("yes")
+	if pinned != "" || yes {
+		return out, nil
+	}
+	ok, err := routineApprovalConfirm(fmt.Sprintf("Approve these credential destinations and %s %s?", action, slug))
+	if err != nil {
+		return routineReviewed{}, fmt.Errorf("review the credential destinations above, then re-run with --yes or --definition-hash %s: %w", routine.DefinitionHash, err)
+	}
+	if !ok {
+		return routineReviewed{}, errors.New("aborted")
+	}
+	return out, nil
 }
 
 var routineApproveCmd = &cobra.Command{
@@ -140,9 +214,11 @@ Needs the MANAGER, ADMIN or OWNER role. A routine that is not awaiting approval
 to lift a disable.
 
 An OWNER or ADMIN approving also approves the routine's http credential steps
-as credential destinations, for the definition approved: the CLI sends the
-routine's current definition hash, or --definition-hash to pin the version
-you reviewed (a routine changed since then is refused with exit code 5).`,
+as credential destinations, for the definition approved and the credential
+each step sends. The CLI prints every destination and credential first and
+asks for confirmation; --yes skips the question, and --definition-hash pins
+the version you reviewed. A routine or a credential changed since then is
+refused with exit code 5.`,
 	Example: `  crewship routine approve email-fetch
   crewship routine approve email-fetch -f json   # {"slug":"email-fetch","status":"active"}`,
 	Args: cobra.ExactArgs(1),
@@ -188,9 +264,11 @@ var routineEnableCmd = &cobra.Command{
 	Long: `Return a routine to "active". Needs the ADMIN or OWNER role.
 
 Enabling also approves the routine's http credential steps as credential
-destinations, for the definition enabled: the CLI sends the routine's current
-definition hash, or --definition-hash to pin the version you reviewed (a
-routine changed since then is refused with exit code 5).`,
+destinations, for the definition enabled and the credential each step sends.
+The CLI prints every destination and credential first and asks for
+confirmation; --yes skips the question, and --definition-hash pins the version
+you reviewed. A routine or a credential changed since then is refused with
+exit code 5.`,
 	Example: `  crewship routine enable nightly-sweep
   crewship routine enable nightly-sweep -f json   # {"slug":"nightly-sweep","status":"active"}`,
 	Args: cobra.ExactArgs(1),
@@ -201,7 +279,8 @@ routine changed since then is refused with exit code 5).`,
 
 func init() {
 	for _, c := range []*cobra.Command{routineApproveCmd, routineEnableCmd} {
-		c.Flags().String("definition-hash", "", "definition hash of the routine version you reviewed (default: the current one)")
+		c.Flags().String("definition-hash", "", "definition hash of the routine version you reviewed (default: the current one, after confirmation)")
+		c.Flags().BoolP("yes", "y", false, "approve the credential destinations printed without asking")
 	}
 	pipelineCmd.AddCommand(routineApproveCmd)
 	pipelineCmd.AddCommand(routineRejectCmd)

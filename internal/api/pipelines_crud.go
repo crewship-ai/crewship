@@ -154,6 +154,17 @@ func (h *PipelineHandler) Get(w http.ResponseWriter, r *http.Request) {
 		out.RiskReasons = h.riskReasonsForRoutine(r.Context(), workspaceID, p.Slug)
 		out.InboxItemID = h.inboxItemForRoutine(r.Context(), workspaceID, p.Slug)
 	}
+	// What approving or enabling would approve (security review 5, finding
+	// 4): every http credential step's destination and the credential it
+	// would send. Shown to the OWNER/ADMIN who approves them; they send the
+	// credential ids back, and the approval binds exactly those.
+	if mcpBindingCallerApproves(r) {
+		if _, dests, derr := routineCredentialDestinations(r.Context(), h.db, workspaceID, p); derr != nil {
+			h.logger.Warn("pipeline get: credential destinations", "error", derr, "slug", slug)
+		} else if len(dests) > 0 {
+			out.CredentialDestinations = dests
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

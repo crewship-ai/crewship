@@ -2,7 +2,7 @@
 
 import { HumanDecisionForm } from "@/components/features/approvals/human-decision-form"
 import { isDecisionForm } from "@/lib/decision-form"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import {
   CheckCircle2,
@@ -27,6 +27,12 @@ import { decideApproval } from "@/hooks/use-approvals"
 import type { InboxItem } from "@/hooks/use-inbox"
 
 import { safeChatURL } from "./inbox-derive"
+import { RoutineCredentialDestinations } from "@/components/features/routines/routine-credential-destinations"
+import {
+  readCredentialDestinations,
+  reviewedApprovalBody,
+  type RoutineCredentialDestination,
+} from "@/lib/routine-credential-destinations"
 import { RunNeedsHumanActions, type InboxActFn } from "./run-needs-human-actions"
 
 // The chat_url guard lives in inbox-derive now — jumpFor needs the same rule
@@ -515,66 +521,15 @@ export function KindActions({
             </span>
           )
         }
-        const resolveRoutine = (action: "approve" | "reject") =>
-          wrap(action, async () => {
-            let res: Response
-            try {
-              // Approve covers the version this proposal was raised for: the
-              // server refuses (409) if the routine changed since.
-              const reviewedHash = typeof item.payload?.definition_hash === "string" ? (item.payload.definition_hash as string) : ""
-              res = await apiFetch(
-                `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipelines/${encodeURIComponent(slug)}/${action}`,
-                action === "approve" && reviewedHash
-                  ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_definition_hash: reviewedHash }) }
-                  : { method: "POST" },
-              )
-            } catch (e) {
-              toast.error(
-                e instanceof Error ? `${action} failed: ${e.message}` : `${action} failed`,
-              )
-              return
-            }
-            if (!res.ok) {
-              const b = await res.json().catch(() => null)
-              // 409 is the other reviewer having got there first. That is
-              // the queue working, not a failure, so it must not read as
-              // one.
-              toast.error(
-                res.status === 409 && b?.definition_hash
-                  ? "The routine changed since this request. Open the routine and review the current version."
-                  : res.status === 409
-                  ? `Already decided — this routine is ${b?.status ?? "no longer awaiting approval"}.`
-                  : (b?.error ?? `${action} failed (${res.status})`),
-              )
-              await onRefresh("resolved")
-              return
-            }
-            toast.success(action === "approve" ? "Routine approved" : "Routine rejected")
-            await onRefresh(action === "approve" ? "approved" : "rejected")
-          })
-
         return (
-          <div className={DOCK_ROW}>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={disabled || busy !== null}
-              onClick={() => resolveRoutine("reject")}
-              className="gap-1.5"
-            >
-              <XCircle className="h-3 w-3" />
-              {busy === "reject" ? "Rejecting…" : "Reject"}
-            </Button>
-            <Button
-              size="sm"
-              disabled={disabled || busy !== null}
-              onClick={() => resolveRoutine("approve")}
-              className="gap-1.5"
-            >
-              <CheckCircle2 className="h-3 w-3" />
-              {busy === "approve" ? "Approving…" : "Approve"}
-            </Button>
-          </div>
+          <RoutineProposalActions
+            item={item}
+            slug={slug}
+            disabled={disabled}
+            busy={busy}
+            wrap={wrap}
+            onRefresh={onRefresh}
+          />
         )
       }
 
@@ -1299,6 +1254,121 @@ function SupplyCredential({ disabled, rejecting, onReject, onSupply }: {
         <Button size="sm" disabled={disabled || value === ""} onClick={send} className="gap-1.5">
           <KeyRound className="h-3 w-3" />
           Supply credential
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Approve or reject a routine proposal. Approving also approves the
+ * routine's http credential steps, so the card lists each destination and
+ * the credential it would send (read from the routine detail, which shows
+ * them to OWNER/ADMIN) and sends those credential ids with the reviewed
+ * definition hash: the server binds exactly the credentials shown, and
+ * answers 409 with the current list when a step would now send another one
+ * (security review 5, #4).
+ */
+function RoutineProposalActions({ item, slug, disabled, busy, wrap, onRefresh }: {
+  item: InboxItem
+  slug: string
+  disabled: boolean
+  busy: string | null
+  wrap: (action: string, fn: () => Promise<void>) => Promise<void>
+  onRefresh: (action?: string) => void | Promise<void>
+}) {
+  const reviewedHash = typeof item.payload?.definition_hash === "string" ? (item.payload.definition_hash as string) : ""
+  const routinePath = `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipelines/${encodeURIComponent(slug)}`
+  const [destinations, setDestinations] = useState<RoutineCredentialDestination[]>([])
+  // Without a reviewed hash nothing is approved but the status, so there
+  // is nothing to list.
+  const [loading, setLoading] = useState(reviewedHash !== "")
+  useEffect(() => {
+    if (!reviewedHash) return
+    let live = true
+    void (async () => {
+      try {
+        const res = await apiFetch(routinePath)
+        const body = res.ok ? await res.json().catch(() => null) : null
+        if (live) setDestinations(readCredentialDestinations(body))
+      } catch {
+        // Unreadable: approve sends no credential ids and approves no
+        // credential destination.
+      } finally {
+        if (live) setLoading(false)
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [routinePath, reviewedHash])
+
+  const resolveRoutine = (action: "approve" | "reject") =>
+    wrap(action, async () => {
+      let res: Response
+      try {
+        // Approve covers the version this proposal was raised for and the
+        // credentials listed: the server refuses (409) if either changed.
+        res = await apiFetch(
+          `${routinePath}/${action}`,
+          action === "approve" && reviewedHash
+            ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reviewedApprovalBody(reviewedHash, destinations)) }
+            : { method: "POST" },
+        )
+      } catch (e) {
+        toast.error(
+          e instanceof Error ? `${action} failed: ${e.message}` : `${action} failed`,
+        )
+        return
+      }
+      if (!res.ok) {
+        const b = await res.json().catch(() => null)
+        if (res.status === 409 && Array.isArray(b?.credential_destinations)) {
+          // A step would now send a credential the reviewer was not shown.
+          // Show the current list and let them approve again.
+          setDestinations(readCredentialDestinations(b))
+          toast.error("A credential this routine sends changed since you reviewed it. Check the updated list and approve again.")
+          return
+        }
+        // 409 is the other reviewer having got there first. That is
+        // the queue working, not a failure, so it must not read as
+        // one.
+        toast.error(
+          res.status === 409 && b?.definition_hash
+            ? "The routine changed since this request. Open the routine and review the current version."
+            : res.status === 409
+            ? `Already decided — this routine is ${b?.status ?? "no longer awaiting approval"}.`
+            : (b?.error ?? `${action} failed (${res.status})`),
+        )
+        await onRefresh("resolved")
+        return
+      }
+      toast.success(action === "approve" ? "Routine approved" : "Routine rejected")
+      await onRefresh(action === "approve" ? "approved" : "rejected")
+    })
+
+  return (
+    <div className="flex flex-col gap-2">
+      <RoutineCredentialDestinations destinations={destinations} />
+      <div className={DOCK_ROW}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled || busy !== null}
+          onClick={() => resolveRoutine("reject")}
+          className="gap-1.5"
+        >
+          <XCircle className="h-3 w-3" />
+          {busy === "reject" ? "Rejecting…" : "Reject"}
+        </Button>
+        <Button
+          size="sm"
+          disabled={disabled || busy !== null || loading}
+          onClick={() => resolveRoutine("approve")}
+          className="gap-1.5"
+        >
+          <CheckCircle2 className="h-3 w-3" />
+          {busy === "approve" ? "Approving…" : "Approve"}
         </Button>
       </div>
     </div>
