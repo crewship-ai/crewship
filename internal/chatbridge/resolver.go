@@ -104,10 +104,15 @@ type chatResolveResponse struct {
 	DevcontainerConfig    string                   `json:"devcontainer_config"`
 	MiseConfig            string                   `json:"mise_config"`
 	ServicesJSON          string                   `json:"services_json"`
-	MCPServers            []mcpServerResponse      `json:"mcp_servers,omitempty"`
-	CrewMCPConfigJSON     string                   `json:"crew_mcp_config_json"`
-	AgentMCPConfigJSON    string                   `json:"agent_mcp_config_json"`
-	InstalledSkills       []installedSkillEntry    `json:"installed_skills,omitempty"`
+	// ServiceEnv is the value of every env_ref the crew's services name,
+	// resolved by the server from the CREW's delivery set and decided as
+	// crew_service (internal/api crewServiceEnvForRefs). The agent's own
+	// credentials above are never a service's env source.
+	ServiceEnv         map[string]string     `json:"service_env,omitempty"`
+	MCPServers         []mcpServerResponse   `json:"mcp_servers,omitempty"`
+	CrewMCPConfigJSON  string                `json:"crew_mcp_config_json"`
+	AgentMCPConfigJSON string                `json:"agent_mcp_config_json"`
+	InstalledSkills    []installedSkillEntry `json:"installed_skills,omitempty"`
 
 	// PR-E F6 — opener identity + role title for PERSONA / peer
 	// card injection. Resolver populates from chats.created_by and
@@ -929,7 +934,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		DevcontainerConfig:    data.DevcontainerConfig,
 		MiseConfig:            data.MiseConfig,
 		ServicesJSON:          data.ServicesJSON,
-		ServiceEnvLookup:      buildServiceEnvLookup(creds),
+		ServiceEnvLookup:      serviceEnvLookup(data.ServiceEnv),
 		ContainerEnv:          containerEnv,
 		CachedRequirements:    cachedReqs,
 		RootPostStart:         rootPostStart,

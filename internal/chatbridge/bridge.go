@@ -143,11 +143,11 @@ type ChatInfo struct {
 	DevcontainerConfig    string
 	MiseConfig            string
 	ServicesJSON          string
-	// ServiceEnvLookup resolves a credential env-var name to its
-	// plaintext value (for env_refs in services_json). Nil is a
-	// safe default — env_refs that can't be resolved are simply
-	// not injected. Provided by the agent-config loader which has
-	// access to the credential vault.
+	// ServiceEnvLookup resolves an env_ref in services_json to its value,
+	// from the crew-service env the server decided (service_env on the
+	// resolve response), never from the agent's run credentials. Nil is a
+	// safe default — env_refs that can't be resolved are simply not
+	// injected.
 	ServiceEnvLookup func(envVar string) string
 	ContainerEnv     map[string]string
 	// CachedRequirements are aggregated feature requirements (privileged,

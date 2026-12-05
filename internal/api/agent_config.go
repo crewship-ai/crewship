@@ -481,6 +481,25 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		"crew_resources":        crewResources,
 		"approval_mode":         approvalMode,
 	}
+	// The crew's services resolve their env_refs here, from the crew's own
+	// delivery set decided as crew_service (crewServiceEnvForRefs), exactly as
+	// the DB-side start paths do. The agent's run credentials above were
+	// decided for the agent's run and are never a service's env source
+	// (security review 4, finding 1).
+	if crewIDStr != "" && strings.TrimSpace(data.crewServicesJSON.String) != "" {
+		serviceEnv, err := crewServiceEnvForRefs(r.Context(), h.db, crewIDStr, data.crewServicesJSON.String)
+		switch {
+		case errors.Is(err, errCrewServiceEnvUnreadable):
+			// As on the DB path: the crew starts without its sidecars rather
+			// than with sidecars missing their secrets.
+			h.logger.Warn("crew services withheld: env_refs could not be resolved", "crew_id", crewIDStr, "error", err)
+			resp["services_json"] = ""
+		case err != nil:
+			// An undecodable column: the chat path reports it when it decodes.
+		case len(serviceEnv) > 0:
+			resp["service_env"] = serviceEnv
+		}
+	}
 	// Only when there is something to explain — mirrors the omitempty on the
 	// crew response so an enforcing instance's payload is unchanged.
 	if egress.Reason != "" {
