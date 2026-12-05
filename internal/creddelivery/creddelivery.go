@@ -1,0 +1,145 @@
+// Package creddelivery is the single decision point for handing a credential
+// secret (or any secret part of it) to a consumer.
+//
+// Every path that decrypts or forwards a credential value must call Decide
+// BEFORE decrypting. The decision depends only on metadata that is readable
+// without the key: type, provider, sensitivity, handle_only, the part being
+// delivered, the consumer, the purpose, and whether an admin approved a
+// plaintext exception.
+//
+// Modes (what an admin sees per credential and per crew):
+//   - ModeProtected: the value stays in the sidecar (LLM proxy or MCP gateway);
+//     the agent gets a placeholder or a sidecar URL.
+//   - ModeException: the value reaches the agent's process in plaintext, either
+//     because an admin explicitly approved it (with a reason) or because it is a
+//     provider login that has no protected path yet (system exception).
+//   - ModeRefused: no protected path exists and no exception applies; the run
+//     must fail before decryption, naming the credential.
+//
+// Sensitivity SEALED means "no human ever sees the value". For agent delivery
+// a SEALED credential may only go to the sidecar; the single exception is a
+// provider login (subscription refresh material), which is delivered as a
+// system exception until a protected path exists.
+package creddelivery
+
+// Consumer identifies who receives the decrypted value.
+type Consumer string
+
+const (
+	ConsumerSidecarProxy Consumer = "sidecar_proxy" // LLM reverse/forward proxy in the sidecar
+	ConsumerMCPGateway   Consumer = "mcp_gateway"   // sidecar MCP gateway (upstream auth)
+	ConsumerAgentEnv     Consumer = "agent_env"     // env var of the agent container/process
+	ConsumerAgentFile    Consumer = "agent_file"    // file readable by the agent (.mcp.json, /secrets, config)
+	ConsumerStdioMCP     Consumer = "stdio_mcp"     // env of a stdio MCP server started in the agent container
+	ConsumerKeeper       Consumer = "keeper"        // /keeper/execute single-command injection
+	ConsumerHumanReveal  Consumer = "human_reveal"  // a person viewing the value in UI/API
+	ConsumerCrewService  Consumer = "crew_service"  // crew service container env
+	ConsumerPipeline     Consumer = "pipeline"      // pipeline / routine step
+	ConsumerChat         Consumer = "chat"          // chat bridge / channel integration
+	ConsumerOAuthRefresh Consumer = "oauth_refresh" // server-side OAuth refresh, value never leaves crewshipd
+	ConsumerServer       Consumer = "server"        // other server-side use that never leaves crewshipd
+)
+
+// Part identifies which secret part of a credential is delivered.
+type Part string
+
+const (
+	PartValue        Part = "value"         // credentials.encrypted_value
+	PartRefreshToken Part = "refresh_token" // OAuth / provider-login refresh material
+	PartField        Part = "field"         // one credential_fields.encrypted_value
+	PartHeaders      Part = "headers"       // credential-supplied auth headers
+)
+
+// Mode is the admin-visible delivery mode.
+type Mode string
+
+const (
+	ModeProtected Mode = "PROTECTED"
+	ModeException Mode = "EXCEPTION"
+	ModeRefused   Mode = "REFUSED"
+)
+
+// Sensitivity values mirror credentials.sensitivity (see internal/api).
+const (
+	SensitivitySealed = "SEALED"
+)
+
+// Input is everything Decide may look at. All fields are readable without the
+// encryption key.
+type Input struct {
+	CredentialID string
+	Type         string // credentials.type (API_KEY, SECRET, OAUTH2, PROVIDER_LOGIN, ...)
+	Provider     string // canonical provider (credprovider.Canonical)
+	Sensitivity  string // credentials.sensitivity
+	HandleOnly   bool   // credentials.handle_only
+	Part         Part
+	Consumer     Consumer
+	Purpose      string // free-form: "agent_run", "delegation", "routine", "reveal", ...
+	// ExceptionApproved is true when an admin approved plaintext delivery to
+	// the agent for this credential (credentials.agent_delivery = 'exception').
+	ExceptionApproved bool
+}
+
+// Decision is the result of Decide.
+type Decision struct {
+	Allow  bool   // the value may be decrypted and handed to the consumer
+	Mode   Mode   // admin-visible mode for this delivery
+	Reason string // stable machine-readable reason, also used in audit
+}
+
+// Reasons (stable strings, used in audit and API).
+const (
+	ReasonSidecar          = "sidecar"
+	ReasonServerSide       = "server_side"
+	ReasonSealedNoHuman    = "sealed_no_human"
+	ReasonSealedAgent      = "sealed_agent_plaintext"
+	ReasonProviderLogin    = "provider_login_system_exception"
+	ReasonHandleOnly       = "handle_only"
+	ReasonAdminException   = "admin_exception"
+	ReasonNoProtectedPath  = "no_protected_path"
+	ReasonUnknownConsumer  = "unknown_consumer"
+	ReasonHumanAllowed     = "human_allowed"
+	ReasonKeeperHandleOnly = "keeper_handle"
+)
+
+// Decide returns whether the given secret part may be delivered to the
+// consumer, and in which mode. It must be called before decryption.
+//
+// Compatibility: while the delivery-v2 flag is off, callers may treat a
+// ModeRefused decision for non-SEALED, non-handle_only credentials as a
+// warning (log + audit) instead of failing the run. SEALED and handle_only
+// refusals are always enforced.
+func Decide(in Input) Decision {
+	sealed := in.Sensitivity == SensitivitySealed
+	switch in.Consumer {
+	case ConsumerSidecarProxy, ConsumerMCPGateway:
+		return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonSidecar}
+	case ConsumerOAuthRefresh, ConsumerServer:
+		return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonServerSide}
+	case ConsumerHumanReveal:
+		if sealed {
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedNoHuman}
+		}
+		return Decision{Allow: true, Mode: ModeException, Reason: ReasonHumanAllowed}
+	case ConsumerKeeper:
+		if sealed && in.Type != "PROVIDER_LOGIN" {
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
+		}
+		return Decision{Allow: true, Mode: ModeException, Reason: ReasonKeeperHandleOnly}
+	case ConsumerAgentEnv, ConsumerAgentFile, ConsumerStdioMCP, ConsumerCrewService, ConsumerPipeline, ConsumerChat:
+		if in.HandleOnly {
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonHandleOnly}
+		}
+		if sealed {
+			if in.Type == "PROVIDER_LOGIN" {
+				return Decision{Allow: true, Mode: ModeException, Reason: ReasonProviderLogin}
+			}
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
+		}
+		if in.ExceptionApproved {
+			return Decision{Allow: true, Mode: ModeException, Reason: ReasonAdminException}
+		}
+		return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonNoProtectedPath}
+	}
+	return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonUnknownConsumer}
+}

@@ -2132,6 +2132,9 @@ END;
 	{version: 20261124213500, name: "convert_waitpoint_identities", fn: func(ctx context.Context, tx *sql.Tx, _ *slog.Logger) error {
 		return ConvertWaitpointIdentities(ctx, tx)
 	}},
+	// Explicit plaintext exception for agent delivery. See
+	// migrate_consts_credential_agent_delivery.go.
+	{version: 20261205120000, name: "credential_agent_delivery", sql: migrationCredentialAgentDelivery},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the
