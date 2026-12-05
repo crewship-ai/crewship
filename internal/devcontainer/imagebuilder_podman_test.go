@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,15 +171,72 @@ func TestPodmanFeatureBuildAcceptsCrewshipCommonUtilsDefaults(t *testing.T) {
 	var config Config
 	config.EnsureAgentUser()
 	options := config.Features[commonUtilsFeatureRef]
-	if !featureOptionsSafeForImageHistory(commonUtilsFeatureRef, options) {
+	if !featureOptionsSafeForImageHistory(ResolvedFeature{Ref: commonUtilsFeatureRef}, options) {
 		t.Fatal("canonical agent account and options were rejected")
 	}
-	if featureOptionsSafeForImageHistory("example.com/other/common-utils:2", options) {
+	if featureOptionsSafeForImageHistory(ResolvedFeature{Ref: "example.com/other/common-utils:2"}, options) {
 		t.Fatal("accepted options for an unrelated feature")
 	}
 	options["username"] = "custom-account"
-	if featureOptionsSafeForImageHistory(commonUtilsFeatureRef, options) {
+	if featureOptionsSafeForImageHistory(ResolvedFeature{Ref: commonUtilsFeatureRef}, options) {
 		t.Fatal("accepted a noncanonical account whose value would reach image history")
+	}
+}
+
+func TestPodmanFeatureBuildAcceptsOnlyReviewedCatalogOptions(t *testing.T) {
+	tests := []struct {
+		feature ResolvedFeature
+		options map[string]any
+	}{
+		{
+			feature: ResolvedFeature{
+				Ref:      "ghcr.io/devcontainers/features/terraform@sha256:bc1c2b37b85835269260a71914cfc70a6ca2e3d6f601f9a1769386f6f4e63390",
+				Digest:   "sha256:bc1c2b37b85835269260a71914cfc70a6ca2e3d6f601f9a1769386f6f4e63390",
+				Metadata: FeatureMetadata{ID: "terraform"},
+			},
+			options: map[string]any{"version": "1.11.4", "tflint": "none", "terragrunt": "none"},
+		},
+		{
+			feature: ResolvedFeature{
+				Ref:      "ghcr.io/devcontainers/features/github-cli:1",
+				Digest:   "sha256:bd7ab48a832228f633239277552c30b353867fef2e5b037e064b4e64f0b843f2",
+				Metadata: FeatureMetadata{ID: "github-cli"},
+			},
+			options: map[string]any{"version": "latest"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.feature.Metadata.ID, func(t *testing.T) {
+			if !featureOptionsSafeForImageHistory(tc.feature, tc.options) {
+				t.Fatal("reviewed manifest and exact options were rejected")
+			}
+			for _, value := range []any{"private-value", []string{"private-value"}} {
+				options := maps.Clone(tc.options)
+				options["version"] = value
+				if featureOptionsSafeForImageHistory(tc.feature, options) {
+					t.Fatal("caller-controlled version would reach image history")
+				}
+			}
+			options := maps.Clone(tc.options)
+			options["extra"] = "private-value"
+			if featureOptionsSafeForImageHistory(tc.feature, options) {
+				t.Fatal("unreviewed option would reach image history")
+			}
+			changed := tc.feature
+			changed.Digest = ""
+			if featureOptionsSafeForImageHistory(changed, tc.options) {
+				t.Fatal("manifest with unknown provenance accepted")
+			}
+			changed.Digest = "sha256:" + strings.Repeat("a", 64)
+			if featureOptionsSafeForImageHistory(changed, tc.options) {
+				t.Fatal("an unreviewed digest for the same feature reference was accepted")
+			}
+			changed = tc.feature
+			changed.Ref = "example.invalid/features/" + changed.Metadata.ID
+			if featureOptionsSafeForImageHistory(changed, tc.options) {
+				t.Fatal("unrelated collection accepted")
+			}
+		})
 	}
 }
 
