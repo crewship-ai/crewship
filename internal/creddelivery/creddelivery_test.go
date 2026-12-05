@@ -148,3 +148,24 @@ func TestEnforced_LoginFileOnlyAlways(t *testing.T) {
 		t.Fatal("login_file_only not enforced with delivery_v2 off")
 	}
 }
+
+// Security review 4, finding 5: Keeper decides a Claude setup-token by shape
+// for every type a value can be stored as (the API passes the shape of the
+// opened value), not only for the typed logins: refused without an exception,
+// never when SEALED.
+func TestDecide_KeeperSetupTokenByShapeForEveryType(t *testing.T) {
+	for _, typ := range []string{"SECRET", "GENERIC_SECRET", "API_KEY", "CLI_TOKEN"} {
+		in := Input{CredentialID: "c", Type: typ, Provider: "ANTHROPIC", Part: PartValue, Consumer: ConsumerKeeper, ValueShape: ValueShapeClaudeSetupToken}
+		if d := Decide(in); d.Allow || d.Reason != ReasonLongLivedTokenNoException {
+			t.Errorf("%s without exception: %+v, want refused %s", typ, d, ReasonLongLivedTokenNoException)
+		}
+		in.ExceptionApproved = true
+		if d := Decide(in); !d.Allow || d.Reason != ReasonLongLivedTokenException {
+			t.Errorf("%s with exception: %+v, want %s", typ, d, ReasonLongLivedTokenException)
+		}
+		in.Sensitivity = SensitivitySealed
+		if d := Decide(in); d.Allow || !d.Enforced(false) {
+			t.Errorf("%s SEALED: %+v, want an enforced refusal", typ, d)
+		}
+	}
+}

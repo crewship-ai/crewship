@@ -533,7 +533,17 @@ func TestDecryptOrder_Handover(t *testing.T) {
 				h, wsID, _, agentID := covCfg2Rig(t)
 				seedRunCredential(t, h, wsID, agentID, "cr-d-llm", "anthropic", "ANTHROPIC_API_KEY", "API_KEY", "ANTHROPIC", "SEALED", false, "")
 				spy := spyDecrypts(t)
-				if _, err := load(t, h, agentID); err != nil {
+				_, err := load(t, h, agentID)
+				if name == "peer_query" {
+					// No sidecar path: decided as agent_env, a SEALED key is
+					// refused before it is opened (security review 4, #2).
+					if err == nil || !strings.Contains(err.Error(), "anthropic") {
+						t.Fatalf("err = %v, want a refusal naming anthropic", err)
+					}
+					assertNotOpened(t, spy, h.db, "cr-d-llm")
+					return
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 				assertOpened(t, spy, h.db, "cr-d-llm")

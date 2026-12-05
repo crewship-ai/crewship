@@ -43,12 +43,14 @@ import (
 // ensureCredentialValueShapes first.
 const valueShapeColumn = `COALESCE(c.value_shape, '')`
 
-// valueShapeClassified reports whether the shape of a value of this type can
-// change where the orchestrator delivers it: only the sidecar-held types,
-// which would otherwise stay in the sidecar. Every other type reaches the
-// agent anyway and is decided the same way whatever its shape.
+// valueShapeClassified reports whether a value of this type is classified by
+// shape: every type, because any value an agent-side consumer (the agent env,
+// /secrets, Keeper) can receive may be a Claude setup-token, and D6 is about
+// the token, not the type it was stored as (security review 4, finding 5).
+// A SECRET or GENERIC_SECRET used to stay unclassified, so Keeper and the mode
+// view never saw one holding a setup-token.
 func valueShapeClassified(credType string) bool {
-	return orchestrator.SidecarHeldType(credType)
+	return credType != ""
 }
 
 // valueShapeOfStored is the shape of a decrypted stored value: for a provider
@@ -124,8 +126,12 @@ func ensureCredentialValueShapes(ctx context.Context, db *sql.DB, ids []string) 
 // claudeSetupTokenShaped reports whether a row of this type and marker is a
 // Claude setup-token by shape only: its type is not a login (a login is
 // classified by type and mode) and its value looks like one.
+//
+// Only a sidecar-held type changes consumer by it (the sidecar would otherwise
+// keep it); every other type reaches the agent anyway, and Decide applies D6 to
+// it through Input.ValueShape.
 func claudeSetupTokenShaped(credType, valueShape string) bool {
-	return valueShape == creddelivery.ValueShapeClaudeSetupToken && valueShapeClassified(credType)
+	return valueShape == creddelivery.ValueShapeClaudeSetupToken && orchestrator.SidecarHeldType(credType)
 }
 
 // allowOpenedValue re-decides a row the gate allowed, once its value is open,
@@ -134,22 +140,34 @@ func claudeSetupTokenShaped(credType, valueShape string) bool {
 // (agent env, D6). It records the marker for the mode view. Server-side uses
 // (a consumer override) never reach the agent and are not re-decided.
 func (g *credDeliveryGate) allowOpenedValue(ctx context.Context, d deliveredCredential, consumer creddelivery.Consumer, plain string) bool {
-	if g == nil || !valueShapeClassified(d.Type) {
+	return g.allowOpenedMeta(ctx, d.deliveryMeta(), d.EncryptedValue, consumer, plain)
+}
+
+// allowOpenedMeta is allowOpenedValue for any delivery path that opened one
+// credential's value: the main resolve, the peer-query and delegation
+// hand-overs, Keeper and the workspace local-model endpoint (security review
+// 4, finding 6). encrypted is the ciphertext the value came from, used to
+// record the marker only while the row still holds it; "" records nothing.
+// A false return is a refusal recorded on the gate like any other.
+func (g *credDeliveryGate) allowOpenedMeta(ctx context.Context, meta credDeliveryMeta, encrypted string, consumer creddelivery.Consumer, plain string) bool {
+	if g == nil || !valueShapeClassified(meta.Type) {
 		return true
 	}
-	shape := valueShapeOfStored(d.Provider, plain)
-	if g.db != nil {
+	shape := valueShapeOfStored(meta.Provider, plain)
+	if shape == meta.ValueShape {
+		return true
+	}
+	if g.db != nil && encrypted != "" {
 		if _, err := g.db.ExecContext(ctx, `UPDATE credentials SET value_shape = ? WHERE id = ? AND value_shape IS NULL AND COALESCE(encrypted_value,'') = ?`,
-			shape, d.ID, d.EncryptedValue); err != nil && g.logger != nil {
-			g.logger.Warn("store credential value shape", "credential_id", d.ID, "error", err)
+			shape, meta.ID, encrypted); err != nil && g.logger != nil {
+			g.logger.Warn("store credential value shape", "credential_id", meta.ID, "error", err)
 		}
 	}
-	if shape == d.ValueShape || g.consumerOverride != "" {
+	if g.consumerOverride != "" {
 		return true
 	}
-	meta := d.deliveryMeta()
 	meta.ValueShape = shape
-	if claudeSetupTokenShaped(d.Type, shape) {
+	if claudeSetupTokenShaped(meta.Type, shape) && consumer == creddelivery.ConsumerSidecarProxy {
 		consumer = creddelivery.ConsumerAgentEnv
 	}
 	return g.allowDelivery(ctx, meta, creddelivery.PartValue, consumer)

@@ -175,6 +175,13 @@ func resolveLocalModelEndpoint(ctx context.Context, db endpointQuerier, logger *
 		return localModelEndpoint{}
 	}
 	ep, _ := endpointFromValue(dec)
+	// Rechecked by the shape of the key once open, like every delivered row
+	// (security review 4, finding 6): the key, not the endpoint object, is
+	// what the orchestrator may inline. Not recorded as the row's marker,
+	// which classifies the stored value as a whole.
+	if !gate.allowOpenedMeta(ctx, meta, "", consumer, ep.APIKey) {
+		return localModelEndpoint{}
+	}
 	ep.CredentialID = credID
 	ep.SourceRevision = endpointSourceRevision(encValue)
 	ep.Type, ep.Provider, ep.Sensitivity = meta.Type, meta.Provider, meta.Sensitivity

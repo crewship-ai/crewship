@@ -25,3 +25,13 @@ BEGIN
 	UPDATE credentials SET value_shape = NULL WHERE id = NEW.id;
 END;
 `
+
+// credential_value_shape_all_types — the marker used to be classified only for
+// the sidecar-held types (API_KEY, ENDPOINT_URL); every other row was marked
+// ” without its value being looked at. Every type is classified now (security
+// review 4, finding 5: a SECRET holding a Claude setup-token went to Keeper
+// without the D6 exception), so the rows marked ” unseen are reset and the API
+// classifies them again (ensureCredentialValueShapes, startup backfill).
+const migrationCredentialValueShapeAllTypes = `
+UPDATE credentials SET value_shape = NULL WHERE value_shape = '';
+`

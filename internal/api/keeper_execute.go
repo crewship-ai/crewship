@@ -877,6 +877,19 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 		denyAdmitted("credential delivery refused: "+creddelivery.ReasonRefreshMaterial, "credential delivery refused: "+creddelivery.ReasonRefreshMaterial)
 		return
 	}
+	// The value's shape, now that it is open: a Claude setup-token stored as
+	// a SECRET, GENERIC_SECRET or not-yet-classified API_KEY is the long-lived
+	// token of D6 and needs an admin exception like a typed one (security
+	// review 4, finding 5). Under the same flag semantics as the decision
+	// above: with delivery_v2 off a missing exception is warned and audited.
+	if !deliveryGate.allowOpenedMeta(r.Context(), deliveryMeta, "", creddelivery.ConsumerKeeper, plainValue) {
+		msg := "credential delivery refused"
+		if gerr := deliveryGate.err(); gerr != nil {
+			msg = gerr.Error()
+		}
+		denyAdmitted(msg, msg)
+		return
+	}
 
 	// #1016: pin the exec target to the requesting agent's OWN crew container,
 	// derived server-side from its crew (CrewContainerName is the exact

@@ -90,7 +90,12 @@ func TestCredentialDeliveryMode_Catalog(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := computeCredentialDeliveryMode(tc.facts, tc.gateway)
+			// delivery_v2 on: these cases are about the run paths; the
+			// peer-query exposure with the flag off is
+			// TestModeViewPeerQueryExposure.
+			f := tc.facts
+			f.DeliveryV2 = true
+			got := computeCredentialDeliveryMode(f, tc.gateway)
 			if got.Mode != tc.wantMode || got.Reason != tc.wantReason || got.Consumer != tc.wantConsumer {
 				t.Fatalf("got %s/%s via %s, want %s/%s via %s (consumers %v)",
 					got.Mode, got.Reason, got.Consumer, tc.wantMode, tc.wantReason, tc.wantConsumer, got.Consumers)
@@ -149,6 +154,9 @@ type modeRig struct {
 
 func seedModeRig(t *testing.T, opts ...RouterOption) modeRig {
 	t.Helper()
+	// delivery_v2 on: the mode-view rig tests the run paths; the peer-query
+	// exposure with the flag off is TestModeViewPeerQueryExposure.
+	withProcessDeliveryV2(t, true)
 	db := setupTestDB(t)
 	ensureEncryptionKey(t)
 	ownerID := seedTestUser(t, db)
