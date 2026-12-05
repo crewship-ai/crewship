@@ -170,3 +170,42 @@ func TestFeatureHardDependencyIsInstalledBeforeRoot(t *testing.T) {
 	}
 	t.Fatal("no execution of the dependency installer was observed")
 }
+
+func TestFeatureHardDependencyChecksCollectionIndependentOfRootOrder(t *testing.T) {
+	d := NewFeatureDownloader(t.TempDir(), testLogger())
+	const otherRoot = "ghcr.io/other/features/parent:1"
+	const otherChild = "ghcr.io/other/features/dependency:1"
+	const metadata = `{"id":"parent","dependsOn":{"ghcr.io/other/features/dependency:1":{}}}`
+	seedVerifiedDependency(t, d, dependencyParent, dependencyDigest, metadata)
+	seedVerifiedDependency(t, d, otherRoot, dependencyDigest, strings.Replace(metadata, "parent", "other", 1))
+	seedVerifiedDependency(t, d, otherChild, dependencyDigest, `{"id":"dependency"}`)
+	p := NewProvisioner(nil, nil, d, testLogger())
+	for _, order := range [][]string{{dependencyParent, otherRoot}, {otherRoot, dependencyParent}} {
+		var roots []*ResolvedFeature
+		options := map[string]map[string]any{}
+		for _, ref := range order {
+			feature, err := d.Download(t.Context(), ref, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots = append(roots, feature)
+		}
+		if _, err := p.resolveFeatureDependencies(t.Context(), roots, options); err == nil || !strings.Contains(err.Error(), "outside its OCI collection") {
+			t.Fatalf("order %v: cross-collection implicit dependency error = %v", order, err)
+		}
+	}
+}
+
+func TestFeatureHardDependencyRequiresProofForUnrelatedRootInSameBuild(t *testing.T) {
+	d := NewFeatureDownloader(t.TempDir(), testLogger())
+	const unrelated = "ghcr.io/other/features/unrelated:1"
+	seedVerifiedDependency(t, d, dependencyParent, dependencyDigest,
+		`{"id":"parent","dependsOn":{"ghcr.io/example/features/dependency:1":{}}}`)
+	seedVerifiedDependency(t, d, dependencyChild, dependencyDigest, `{"id":"dependency"}`)
+	covSeedFeature(t, d.cacheDir, unrelated, `{"id":"unrelated"}`)
+	p := NewProvisioner(nil, nil, d, testLogger())
+	cfg := &Config{Features: map[string]map[string]any{dependencyParent: {}, unrelated: {}}}
+	if _, _, err := p.resolveFeatures(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "no verified OCI manifest digest") {
+		t.Fatalf("unrelated root without manifest proof: %v", err)
+	}
+}

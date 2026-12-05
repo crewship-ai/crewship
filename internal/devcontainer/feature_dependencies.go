@@ -44,6 +44,7 @@ func requireFeatureDigest(feature *ResolvedFeature) error {
 
 type featureDependencyGraph struct {
 	features map[string]*ResolvedFeature
+	explicit map[string]bool
 	options  map[string]map[string]any
 	visiting map[string]bool
 	done     map[string]bool
@@ -57,6 +58,7 @@ func (p *Provisioner) resolveFeatureDependencies(ctx context.Context, roots []*R
 	}
 	graph := featureDependencyGraph{
 		features: make(map[string]*ResolvedFeature, len(roots)),
+		explicit: make(map[string]bool, len(roots)),
 		options:  options,
 		visiting: make(map[string]bool),
 		done:     make(map[string]bool),
@@ -67,9 +69,10 @@ func (p *Provisioner) resolveFeatureDependencies(ctx context.Context, roots []*R
 			return nil, fmt.Errorf("feature dependency graph has conflicting references %q and %q", prior.Ref, root.Ref)
 		}
 		graph.features[ref] = root
+		graph.explicit[root.Ref] = true
 	}
 	for _, feature := range roots {
-		if err := graph.visit(ctx, p, feature, false); err != nil {
+		if err := graph.visit(ctx, p, feature); err != nil {
 			return nil, err
 		}
 	}
@@ -86,18 +89,16 @@ func (p *Provisioner) resolveFeatureDependencies(ctx context.Context, roots []*R
 	return orderFeatureDependencies(graph.order), nil
 }
 
-func (g *featureDependencyGraph) visit(ctx context.Context, p *Provisioner, feature *ResolvedFeature, required bool) error {
+func (g *featureDependencyGraph) visit(ctx context.Context, p *Provisioner, feature *ResolvedFeature) error {
 	ref := featureRefKey(feature.Ref)
 	if g.visiting[ref] {
 		return fmt.Errorf("feature dependency cycle at %q", feature.Ref)
 	}
-	if required || len(feature.Metadata.DependsOn) != 0 {
-		if err := requireFeatureDigest(feature); err != nil {
-			return err
-		}
-	}
 	if g.done[ref] {
 		return nil
+	}
+	if err := requireFeatureDigest(feature); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -108,7 +109,7 @@ func (g *featureDependencyGraph) visit(ctx context.Context, p *Provisioner, feat
 		if err != nil {
 			return err
 		}
-		if err := g.visit(ctx, p, child, true); err != nil {
+		if err := g.visit(ctx, p, child); err != nil {
 			return err
 		}
 	}
@@ -122,6 +123,13 @@ func (g *featureDependencyGraph) dependency(ctx context.Context, p *Provisioner,
 	child, err := featureGraphReference(childRef)
 	if err != nil {
 		return nil, err
+	}
+	parent, err := featureGraphReference(parentRef)
+	if err != nil {
+		return nil, err
+	}
+	if !g.explicit[childRef] && !sameFeatureCollection(parent, child) {
+		return nil, fmt.Errorf("feature %q requires %q outside its OCI collection; declare that dependency explicitly", parentRef, childRef)
 	}
 	if isCommonUtilsRef(childRef) {
 		cfg := &Config{Features: map[string]map[string]any{childRef: maps.Clone(options)}}
@@ -143,13 +151,6 @@ func (g *featureDependencyGraph) dependency(ctx context.Context, p *Provisioner,
 			return nil, fmt.Errorf("feature %q requires conflicting options for %q", parentRef, childRef)
 		}
 		return existing, nil
-	}
-	parent, err := featureGraphReference(parentRef)
-	if err != nil {
-		return nil, err
-	}
-	if !sameFeatureCollection(parent, child) {
-		return nil, fmt.Errorf("feature %q requires %q outside its OCI collection; declare that dependency explicitly", parentRef, childRef)
 	}
 	if g.added >= 64 {
 		return nil, fmt.Errorf("feature dependency graph exceeds 64 transitive declarations")
