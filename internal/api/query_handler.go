@@ -501,6 +501,16 @@ Question: %s`, body.FromSlug, body.Question)
 
 	req, buildErr := h.buildPeerQueryRequest(r.Context(), body, target, containerID, peerQueryBlock, runID)
 	req.RuntimeUse = runtimeUse
+	var refused *peerQueryRefusedError
+	if errors.As(buildErr, &refused) {
+		// The server refused a credential before decrypting it. Its message
+		// names the credentials and what would let the query use them, never
+		// a value (security review 6, finding 7).
+		h.logger.Warn("peer query refused by credential delivery", "error", buildErr, "query_id", convID)
+		h.finishQuery(r.Context(), convID, runID, body.ChatID, body.FromSlug, body.TargetSlug, body.WorkspaceID, body.CrewID, target.ID, "", refused.msg, startTime, acc)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": refused.msg, "query_id": convID})
+		return
+	}
 	if buildErr != nil {
 		// Fail closed: the single builder could not assemble the request (no
 		// resolver / resolve failure). Fail the query loudly rather than answer
@@ -588,6 +598,10 @@ func (h *QueryHandler) buildPeerQueryRequest(
 	// sidecar-less run before it decrypts anything (SkipSidecar below).
 	info, rerr := h.resolver.ResolveAgentForPeerQuery(ctx, target.ID, body.WorkspaceID)
 	if rerr != nil {
+		var rs *chatbridge.ResolveStatusError
+		if errors.As(rerr, &rs) && rs.Refusal != "" {
+			return orchestrator.AgentRunRequest{}, &peerQueryRefusedError{msg: rs.Refusal}
+		}
 		return orchestrator.AgentRunRequest{}, fmt.Errorf("peer query dispatch: resolve agent %s: %w", target.ID, rerr)
 	}
 	if info == nil {
@@ -832,3 +846,9 @@ func (h *QueryHandler) ListPeerConversations(w http.ResponseWriter, r *http.Requ
 
 	writeJSON(w, http.StatusOK, items)
 }
+
+// peerQueryRefusedError is the server's credential delivery refusal of a peer
+// query's resolve, relayed as the query's answer.
+type peerQueryRefusedError struct{ msg string }
+
+func (e *peerQueryRefusedError) Error() string { return e.msg }

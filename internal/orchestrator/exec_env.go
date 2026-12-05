@@ -1167,6 +1167,16 @@ func localEndpointModel(req AgentRunRequest) (string, bool) {
 	return modelID, true
 }
 
+// UsesLocalEndpointModel reports whether a run of this adapter and model would
+// target the local-model endpoint once one is resolved (localEndpointModel
+// without the base URL). The API tier asks it before it decides or opens the
+// workspace-default endpoint for a run that cannot proxy it (a peer query): an
+// agent that never uses the endpoint is not handed its key.
+func UsesLocalEndpointModel(cliAdapter, llmModel string) bool {
+	_, ok := localEndpointModel(AgentRunRequest{CLIAdapter: cliAdapter, LLMModel: llmModel, LocalModelBaseURL: "x"})
+	return ok
+}
+
 // routedProvider is the OpenCode provider block for a run whose LLM traffic goes
 // through the sidecar reverse proxy instead of straight out of the container.
 type routedProvider struct {

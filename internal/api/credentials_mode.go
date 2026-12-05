@@ -23,6 +23,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/codexauth"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
+	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/geminiauth"
 	"github.com/crewship-ai/crewship/internal/llmroute"
@@ -85,6 +87,11 @@ type credentialModeFacts struct {
 	// credential holds (crewServiceSlotHolders): its value goes into that
 	// service container's env, decided as crew_service.
 	CrewService bool
+	// LocalModelDefault is true when the credential is the workspace-default
+	// local-model endpoint (resolveLocalModelEndpoint, branch 2) of an agent
+	// that runs a local model. A peer query to that agent inlines the
+	// endpoint's key into OPENCODE_CONFIG_CONTENT, the agent's env.
+	LocalModelDefault bool
 }
 
 // consumerPeerQueryAgentEnv is the mode view's name for the queried agent's
@@ -401,7 +408,16 @@ func lineOutcome(d creddelivery.Decision, deliveryV2 bool) string {
 // agent-to-agent query, when that query would move the credential there from
 // the sidecar; ok is false when it would not.
 func peerQueryEnvDecision(f credentialModeFacts) (creddelivery.Decision, bool) {
-	if f.HandleOnly || (len(f.MCPTransports) > 0 && !f.DirectDelivery) {
+	if f.HandleOnly {
+		return creddelivery.Decision{}, false
+	}
+	// The workspace-default local-model endpoint: a run proxies its key, a
+	// peer query to an agent on a local model writes it to that agent's env
+	// (credDeliveryGate.endpointConsumer, security review 6, finding 1).
+	if f.LocalModelDefault {
+		return peerQueryAgentEnvDecision(f), true
+	}
+	if len(f.MCPTransports) > 0 && !f.DirectDelivery {
 		return creddelivery.Decision{}, false
 	}
 	primary := primaryAgentConsumer(f)
@@ -421,6 +437,12 @@ func peerQueryEnvDecision(f credentialModeFacts) (creddelivery.Decision, bool) {
 	if !moved {
 		return creddelivery.Decision{}, false
 	}
+	return peerQueryAgentEnvDecision(f), true
+}
+
+// peerQueryAgentEnvDecision is Decide for the credential in the queried
+// agent's env.
+func peerQueryAgentEnvDecision(f credentialModeFacts) creddelivery.Decision {
 	return creddelivery.Decide(creddelivery.Input{
 		CredentialID:      f.CredentialID,
 		Type:              f.Type,
@@ -432,7 +454,7 @@ func peerQueryEnvDecision(f credentialModeFacts) (creddelivery.Decision, bool) {
 		LoginMode:         f.LoginMode,
 		ExceptionApproved: f.AgentDelivery == agentDeliveryException,
 		ValueShape:        f.ValueShape,
-	}), true
+	})
 }
 
 // reasonMCPGatewaySSE: the credential is bound to an SSE MCP server, which the
@@ -566,6 +588,15 @@ func loadCredentialModeRows(ctx context.Context, db *sql.DB, credIDs []string, c
 	if err := loadCredentialModeCrewServices(ctx, db, out, ph, args, crewID); err != nil {
 		return nil, err
 	}
+	defaults, err := localModelDefaultEndpoints(ctx, db, credIDs, crewID)
+	if err != nil {
+		return nil, err
+	}
+	for id := range defaults {
+		if r, ok := out[id]; ok {
+			r.facts.LocalModelDefault = true
+		}
+	}
 	for _, p := range paths {
 		r, ok := out[p.credID]
 		if !ok {
@@ -689,6 +720,71 @@ func loadCredentialModeCrewServices(ctx context.Context, db *sql.DB, out map[str
 	return nil
 }
 
+// localModelDefaultEndpoints returns the credentials that are the
+// workspace-default local-model endpoint of an agent running a local model:
+// for each such agent (of crewID, or of the workspaces holding credIDs when
+// crewID is ""), the row resolveLocalModelEndpoint would pick, if it passes
+// the approved-hosts gate. credIDs nil with a crewID lists them for that crew.
+// Metadata only; nothing is decrypted.
+func localModelDefaultEndpoints(ctx context.Context, db *sql.DB, credIDs []string, crewID string) (map[string]bool, error) {
+	var q string
+	var args []any
+	switch {
+	case crewID != "":
+		q = `SELECT a.id, a.workspace_id, COALESCE(a.cli_adapter,''), COALESCE(a.llm_model,'') FROM agents a
+			WHERE a.deleted_at IS NULL AND a.crew_id = ?`
+		args = []any{crewID}
+	case len(credIDs) > 0:
+		q = `SELECT a.id, a.workspace_id, COALESCE(a.cli_adapter,''), COALESCE(a.llm_model,'') FROM agents a
+			WHERE a.deleted_at IS NULL AND a.workspace_id IN (SELECT c.workspace_id FROM credentials c
+				WHERE c.type = ? AND c.id IN (` + sqlPlaceholders(len(credIDs)) + `))`
+		args = []any{CredTypeEndpointURL}
+		for _, id := range credIDs {
+			args = append(args, id)
+		}
+	default:
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	type agentRow struct{ id, ws string }
+	var agents []agentRow
+	for rows.Next() {
+		var a agentRow
+		var adapter, model string
+		if err := rows.Scan(&a.id, &a.ws, &adapter, &model); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if orchestrator.UsesLocalEndpointModel(adapter, model) {
+			agents = append(agents, a)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, a := range agents {
+		var id string
+		err := db.QueryRowContext(ctx, `SELECT c.id FROM credentials c WHERE `+workspaceDefaultEndpointWhere+`
+			ORDER BY c.created_at DESC, c.id ASC LIMIT 1`, workspaceDefaultEndpointArgs(a.ws, a.id)...).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ok, _ := credhostgate.Deliverable(ctx, db, a.id, id); ok {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
 // bindingCrewFilter narrows credential_bindings to the ones that reach a crew:
 // workspace-wide bindings, the crew's own, and those of the crew's agents.
 func bindingCrewFilter(crewID string) string {
@@ -802,8 +898,27 @@ func (h *CredentialHandler) CrewCredentialModes(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// The workspace-default local-model endpoint reaches the crew's agents on
+	// a local model without any grant, binding or link (security review 6,
+	// finding 1): list it with the rest.
+	defaults, err := localModelDefaultEndpoints(ctx, h.db, nil, crewID)
+	if err != nil {
+		replyInternalError(w, h.logger, "credential modes: local-model endpoint", err)
+		return
+	}
+	defaultUnion := ""
+	defaultArgs := make([]any, 0, len(defaults))
+	for id := range defaults {
+		defaultArgs = append(defaultArgs, id)
+	}
+	if len(defaultArgs) > 0 {
+		defaultUnion = `
+			UNION SELECT d.id FROM credentials d WHERE d.id IN (` + sqlPlaceholders(len(defaultArgs)) + `)`
+	}
 	visFilter, visArgs := credentialVisibilityFilter(RoleFromContext(ctx), UserFromContext(ctx))
-	qargs := []any{crewID, crewID, crewID, crewID, crewID, workspaceID}
+	qargs := []any{crewID, crewID, crewID, crewID, crewID}
+	qargs = append(qargs, defaultArgs...)
+	qargs = append(qargs, workspaceID)
 	qargs = append(qargs, visArgs...)
 	rows, err := h.db.QueryContext(ctx, `
 		WITH crew_creds AS (
@@ -814,7 +929,7 @@ func (h *CredentialHandler) CrewCredentialModes(w http.ResponseWriter, r *http.R
 				WHERE b.scope = 'WORKSPACE' OR (b.scope = 'CREW' AND b.crew_id = ?) OR (b.scope = 'AGENT' AND a.crew_id = ?)
 			UNION SELECT mb.credential_id FROM agent_mcp_bindings mb
 			JOIN agents a ON a.id = mb.agent_id AND a.deleted_at IS NULL
-				WHERE a.crew_id = ? AND mb.credential_id IS NOT NULL AND COALESCE(mb.enabled,1) = 1
+				WHERE a.crew_id = ? AND mb.credential_id IS NOT NULL AND COALESCE(mb.enabled,1) = 1`+defaultUnion+`
 		)
 		SELECT c.id, c.name, c.type, COALESCE(c.provider,''), COALESCE(c.sensitivity,'STANDARD')
 		FROM credentials c JOIN crew_creds x ON x.id = c.id

@@ -522,6 +522,13 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	// carry optional auth for an authenticated endpoint and travel only on this
 	// internal resolve channel (never on a user-facing read path).
 	localEndpoint := resolveLocalModelEndpoint(r.Context(), h.db, h.logger, agentID, data.wsID, creds, gate, creddelivery.ConsumerSidecarProxy)
+	// A peer query decides the endpoint's key for the agent env
+	// (gate.endpointConsumer); an enforced refusal fails it like any other
+	// row, before the key was opened (security review 6, finding 1).
+	if err := gate.err(); err != nil {
+		replyDeliveryRefused(w, err)
+		return
+	}
 	if blockPrivilegedCreds {
 		// #1032 / security review 3, finding 6: a privileged crew gets no
 		// credential material at all, so the endpoint's auth does not travel

@@ -155,9 +155,16 @@ type credDeliveryRefusal struct {
 // refused credential (id, name, consumer, reason) and never carries a value.
 type credentialDeliveryRefusedError struct {
 	Refusals []credDeliveryRefusal
+	// PeerQuery words the refusal for an agent-to-agent query, the one path
+	// that refuses a key the crew's own runs keep in the sidecar (security
+	// review 6, finding 7).
+	PeerQuery bool
 }
 
 func (e *credentialDeliveryRefusedError) Error() string {
+	if e.PeerQuery {
+		return e.peerQueryError()
+	}
 	parts := make([]string, 0, len(e.Refusals))
 	for _, r := range e.Refusals {
 		p := fmt.Sprintf("%q (%s) to %s: %s", r.Name, r.CredentialID, r.Consumer, r.Reason)
@@ -167,6 +174,26 @@ func (e *credentialDeliveryRefusedError) Error() string {
 		parts = append(parts, p)
 	}
 	return "credential delivery refused: " + strings.Join(parts, "; ")
+}
+
+// peerQueryError names each credential a peer query refused and says what
+// would let the query use it. It never carries a value.
+func (e *credentialDeliveryRefusedError) peerQueryError() string {
+	parts := make([]string, 0, len(e.Refusals))
+	for _, r := range e.Refusals {
+		var why string
+		switch r.Reason {
+		case creddelivery.ReasonSealedAgent, creddelivery.ReasonSealedLongLivedToken:
+			why = "it is SEALED and never goes to an agent's environment"
+		case creddelivery.ReasonHandleOnly:
+			why = "it is handle-only"
+		default:
+			why = "an OWNER or ADMIN must approve an agent delivery exception for it first"
+		}
+		parts = append(parts, fmt.Sprintf("%q (%s): %s [%s]", r.Name, r.CredentialID, why, r.Reason))
+	}
+	return "credential delivery refused: an agent-to-agent query cannot use these credentials, because the queried agent runs without its sidecar and each would be written in plaintext to its environment; run the task through the crew instead. " +
+		strings.Join(parts, "; ")
 }
 
 // credDeliveryAuditDedup suppresses repeated identical audit rows for an hour.
@@ -350,7 +377,7 @@ func (g *credDeliveryGate) err() error {
 	}
 	refused := append([]credDeliveryRefusal(nil), g.refused...)
 	sort.SliceStable(refused, func(i, j int) bool { return refused[i].CredentialID < refused[j].CredentialID })
-	return &credentialDeliveryRefusedError{Refusals: refused}
+	return &credentialDeliveryRefusedError{Refusals: refused, PeerQuery: g.peerQuery}
 }
 
 func (g *credDeliveryGate) audit(ctx context.Context, m credDeliveryMeta, part creddelivery.Part, consumer creddelivery.Consumer, d creddelivery.Decision, outcome string) {

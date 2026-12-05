@@ -185,7 +185,7 @@ var decryptAllowlist = map[string]string{
 	"internal/api/issue_code_links.go#resolveCodeLinkCredential":                                      "exempt: server-side git host API call for issue code links",
 	"internal/api/keeper_aux_credential.go#NewAuxCredentialLookup":                                    "exempt: server-side Keeper evaluator model key",
 	"internal/api/keeper_execute.go#KeeperHandler.HandleExecute":                                      "gated: /keeper/execute → KEEPER",
-	"internal/api/local_model_endpoint.go#resolveLocalModelEndpoint":                                  "gated: workspace ENDPOINT_URL default → SIDECAR_PROXY for a run (an inlined key is decided again by the orchestrator's write gate as AGENT_ENV) / SERVER for server-side use, decided before decrypt",
+	"internal/api/local_model_endpoint.go#resolveLocalModelEndpoint":                                  "gated: workspace ENDPOINT_URL default → SIDECAR_PROXY for a run (an inlined key is decided again by the orchestrator's write gate as AGENT_ENV), AGENT_ENV for a peer query of a local-model agent (endpointConsumer; not opened for any other peer query) / SERVER for server-side use, decided before decrypt",
 	"internal/api/models.go#ModelsHandler.activeCredential":                                           "exempt: server-side provider model listing",
 	"internal/api/oauth_creds.go#OAuthHandler.loadOAuthCredential":                                    "exempt: server-side OAuth client credentials for the authorization flow",
 	"internal/api/oauth_flow.go#OAuthHandler.Callback":                                                "exempt: server-side OAuth code exchange",
