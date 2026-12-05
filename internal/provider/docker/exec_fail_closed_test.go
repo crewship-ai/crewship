@@ -280,7 +280,7 @@ func TestExec_ExplicitPrivilegedUser_AllowPrivilegedBypasses(t *testing.T) {
 
 	res, err := p.Exec(context.Background(), provider.ExecConfig{
 		ContainerID:     "cid",
-		Cmd:             []string{"id"},
+		Cmd:             []string{"/usr/bin/id"},
 		User:            "0:0",
 		AllowPrivileged: true,
 	})

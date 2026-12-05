@@ -20,6 +20,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/credpolicy"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/llmroute"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -49,6 +50,33 @@ const (
 	sidecarLogKeepBytes = 1 << 18 // …down to this much of the NEWEST output
 	sidecarLogTrimEvery = 300     // seconds between size checks
 )
+
+// The sidecar's own identity and binary. Every exec as sidecarExecUser names
+// its program by absolute path and pins PATH (sidecarExecEnv): the crew
+// container's PATH starts with agent-writable directories
+// (~/.local/bin, /opt/crew-tools/bin), so a bare `sh`, `base64` or
+// `crewship-sidecar` would run whatever the agent planted there as UID 1002,
+// with the credential blob on its stdin. The provider enforces the same
+// (dockerutil.ConfineExec); these call sites do not rely on it.
+const (
+	sidecarExecUser   = "1002:1002"
+	sidecarBinaryPath = "/usr/local/bin/crewship-sidecar"
+
+	// sidecarStopScript stops every running sidecar and waits for it to
+	// exit. The patterns are anchored so pkill does not match its own sh -c
+	// wrapper. Both argv[0] spellings are matched: sidecars started before
+	// the launcher used the absolute path run as plain `crewship-sidecar`.
+	sidecarStopScript = `command -v pkill >/dev/null 2>&1 || exit 1; ` +
+		`pkill -f '^crewship-sidecar' 2>/dev/null; pkill -f '^` + sidecarBinaryPath + `' 2>/dev/null; ` +
+		`i=0; while [ $i -lt 20 ]; do pkill -0 -f '^crewship-sidecar' 2>/dev/null || pkill -0 -f '^` + sidecarBinaryPath + `' 2>/dev/null || exit 0; sleep 0.1; i=$((i+1)); done; ` +
+		`echo "sidecar did not stop" >&2; exit 1`
+)
+
+// sidecarExecEnv pins PATH for an exec as sidecarExecUser, including every
+// bare name inside its script (curl, wget, pkill, tail, ...).
+func sidecarExecEnv() []string {
+	return []string{"PATH=" + dockerutil.PrivilegedExecPath}
+}
 
 var (
 	sidecarLogMaxBytesStr  = strconv.Itoa(sidecarLogMaxBytes)
@@ -123,7 +151,7 @@ func sidecarLaunchScript(credsB64 string) string {
 			// /proc/<pid>/mem, which is a same-UID restriction, not a
 			// cmdline one. See the ExecConfig this script is handed to
 			// in startSidecar.
-			`echo '%[1]s' | base64 -d | crewship-sidecar --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
+			`echo '%[1]s' | /usr/bin/base64 -d | `+sidecarBinaryPath+` --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
 			`SIDECAR_PID=$!`+"\n"+
 			// Background size cap. Detached from the exec's stdio so it neither
 			// holds the stream open nor takes a SIGPIPE when it closes.
@@ -182,7 +210,7 @@ probe() {
   wait "$probe_pid" && kill -0 "$SIDECAR_PID" 2>/dev/null
 }
 while pause; do
-  probe crewship-sidecar --health-check --addr 127.0.0.1:9119 && exit 0
+  probe `+sidecarBinaryPath+` --health-check --addr 127.0.0.1:9119 && exit 0
   probe wget -q -O /dev/null http://127.0.0.1:9119/health && exit 0
   probe curl -sf http://127.0.0.1:9119/health && exit 0
 done
@@ -438,7 +466,7 @@ func PreRunInstallPackages(
 	script := "apt-get update -qq && apt-get install -y -qq " + strings.Join(packages, " ")
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"sh", "-c", script},
+		Cmd:         []string{"/bin/sh", "-c", script},
 		User:        "0:0",
 		// Installing OS packages requires root; #1158 opt-in (see ExecConfig).
 		AllowPrivileged: true,
@@ -975,8 +1003,9 @@ func checkSidecar(ctx context.Context, ctr provider.ContainerProvider, container
 	}
 	result, err := ctr.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"sh", "-c", "curl -sf http://127.0.0.1:9119/health 2>/dev/null || wget -q -O - http://127.0.0.1:9119/health 2>/dev/null"},
-		User:        "1002:1002",
+		Cmd:         []string{"/bin/sh", "-c", "curl -sf http://127.0.0.1:9119/health 2>/dev/null || wget -q -O - http://127.0.0.1:9119/health 2>/dev/null"},
+		Env:         sidecarExecEnv(),
+		User:        sidecarExecUser,
 	})
 	if err != nil {
 		return nil
@@ -1331,8 +1360,9 @@ func startSidecarWithOptions(
 	// #1646 fix for the credential-file preflight script.
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"sh"},
-		User:        "1002:1002",
+		Cmd:         []string{"/bin/sh"},
+		Env:         sidecarExecEnv(),
+		User:        sidecarExecUser,
 		Stdin:       strings.NewReader(script),
 	}
 

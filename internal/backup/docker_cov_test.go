@@ -24,6 +24,8 @@ import (
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 )
 
 // fakeDaemon is a minimal Docker Engine API stand-in. Each endpoint's
@@ -53,6 +55,7 @@ type fakeDaemon struct {
 	execCreateStatus int
 	execUser         string
 	execCmd          []string
+	execEnv          []string
 	// execStartHijack: when false, /exec/{id}/start responds with
 	// execStartStatus instead of upgrading — exercising the attach
 	// error path.
@@ -145,11 +148,13 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			User string   `json:"User"`
 			Cmd  []string `json:"Cmd"`
+			Env  []string `json:"Env"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		d.mu.Lock()
 		d.execUser = req.User
 		d.execCmd = req.Cmd
+		d.execEnv = req.Env
 		d.mu.Unlock()
 		if d.execCreateStatus >= 400 {
 			writeDaemonErr(w, d.execCreateStatus, "exec create refused")
@@ -423,6 +428,10 @@ func TestMobyDockerOps_CopyToVolumeAndSystem(t *testing.T) {
 		if fmt.Sprint(d.execCmd) != fmt.Sprint(wantCmd) {
 			t.Errorf("exec cmd = %v, want %v", d.execCmd, wantCmd)
 		}
+		// The agent's own exec keeps the container PATH.
+		if len(d.execEnv) != 0 {
+			t.Errorf("agent exec env = %q, want none", d.execEnv)
+		}
 	})
 	t.Run("system runs as root", func(t *testing.T) {
 		d := newFakeDaemon()
@@ -435,6 +444,11 @@ func TestMobyDockerOps_CopyToVolumeAndSystem(t *testing.T) {
 		defer d.mu.Unlock()
 		if d.execUser != "0:0" {
 			t.Errorf("exec user = %q, want 0:0", d.execUser)
+		}
+		// Review finding 1: root must not resolve tar through the crew
+		// container's PATH, whose first entries the agent can write.
+		if len(d.execCmd) == 0 || d.execCmd[0] != "/bin/tar" || fmt.Sprint(d.execEnv) != fmt.Sprint([]string{"PATH=" + dockerutil.PrivilegedExecPath}) {
+			t.Errorf("root exec cmd = %v env = %v, want /bin/tar with only the system PATH", d.execCmd, d.execEnv)
 		}
 	})
 	t.Run("exec create error", func(t *testing.T) {
@@ -511,15 +525,20 @@ func TestMobyDockerOps_Exec(t *testing.T) {
 		if d.execUser != "0:0" {
 			t.Errorf("exec user = %q, want 0:0", d.execUser)
 		}
-		if fmt.Sprint(d.execCmd) != fmt.Sprint([]string{"sh", "-c", "exit 7"}) {
+		// A root exec gets an absolute command and the system PATH
+		// (dockerutil.ConfineExec).
+		if fmt.Sprint(d.execCmd) != fmt.Sprint([]string{"/bin/sh", "-c", "exit 7"}) {
 			t.Errorf("cmd = %v", d.execCmd)
+		}
+		if fmt.Sprint(d.execEnv) != fmt.Sprint([]string{"PATH=" + dockerutil.PrivilegedExecPath}) {
+			t.Errorf("env = %v, want only the system PATH", d.execEnv)
 		}
 	})
 	t.Run("create error", func(t *testing.T) {
 		d := newFakeDaemon()
 		d.execCreateStatus = http.StatusInternalServerError
 		ops := newMobyOps(t, d)
-		code, _, err := ops.Exec(ctx, "c1", []string{"true"})
+		code, _, err := ops.Exec(ctx, "c1", []string{"/bin/true"})
 		if code != -1 || err == nil || !strings.Contains(err.Error(), "exec create c1") {
 			t.Fatalf("expected exec create error, got (%d, %v)", code, err)
 		}
@@ -528,7 +547,7 @@ func TestMobyDockerOps_Exec(t *testing.T) {
 		d := newFakeDaemon()
 		d.execStartHijack = false
 		ops := newMobyOps(t, d)
-		code, _, err := ops.Exec(ctx, "c1", []string{"true"})
+		code, _, err := ops.Exec(ctx, "c1", []string{"/bin/true"})
 		if code != -1 || err == nil || !strings.Contains(err.Error(), "exec attach c1") {
 			t.Fatalf("expected exec attach error, got (%d, %v)", code, err)
 		}
@@ -538,7 +557,7 @@ func TestMobyDockerOps_Exec(t *testing.T) {
 		d.execStdout = []byte("partial logs")
 		d.execInspectStatus = http.StatusInternalServerError
 		ops := newMobyOps(t, d)
-		code, out, err := ops.Exec(ctx, "c1", []string{"true"})
+		code, out, err := ops.Exec(ctx, "c1", []string{"/bin/true"})
 		if code != -1 || err == nil || !strings.Contains(err.Error(), "exec inspect c1") {
 			t.Fatalf("expected exec inspect error, got (%d, %v)", code, err)
 		}

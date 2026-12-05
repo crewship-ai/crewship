@@ -102,7 +102,7 @@ func (c *covContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provid
 	// that silently drops stdin — a real failure mode, but not the one these
 	// tests are about.
 	out := ""
-	if stdin != "" && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" {
+	if stdin != "" && len(cfg.Cmd) == 1 && (cfg.Cmd[0] == "sh" || cfg.Cmd[0] == "/bin/sh") {
 		out = preflightDoneMarker + "\n"
 	}
 	return &provider.ExecResult{ExecID: "cov-default", Reader: io.NopCloser(strings.NewReader(out))}, nil
@@ -307,8 +307,8 @@ func TestCredTypeToProvider_Table(t *testing.T) {
 // ---- startSidecar ----
 
 // covSidecarInputRE extracts the base64 stdin payload from the launch script:
-// echo '<b64>' | base64 -d | crewship-sidecar --addr ...
-var covSidecarInputRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| base64 -d \| crewship-sidecar`)
+// echo '<b64>' | /usr/bin/base64 -d | /usr/local/bin/crewship-sidecar --addr ...
+var covSidecarInputRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -d \| /usr/local/bin/crewship-sidecar`)
 
 func covDecodeSidecarInput(t *testing.T, script string) map[string]any {
 	t.Helper()
@@ -387,8 +387,8 @@ func TestStartSidecar_SuccessPayloadShape(t *testing.T) {
 	if launch.User != "1002:1002" {
 		t.Errorf("sidecar must run as UID 1002, got %q", launch.User)
 	}
-	if len(launch.Cmd) != 1 || launch.Cmd[0] != "sh" {
-		t.Errorf("sidecar launch must run `sh` with no operands (script/creds ride stdin, never argv), got Cmd=%v", launch.Cmd)
+	if len(launch.Cmd) != 1 || launch.Cmd[0] != "/bin/sh" {
+		t.Errorf("sidecar launch must run /bin/sh with no operands (script/creds ride stdin, never argv), got Cmd=%v", launch.Cmd)
 	}
 
 	input := covDecodeSidecarInput(t, covStdin(launch))

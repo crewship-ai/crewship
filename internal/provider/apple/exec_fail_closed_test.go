@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -94,7 +95,7 @@ func TestExec_AllowPrivilegedPermitsRoot(t *testing.T) {
 
 	res, err := p.Exec(context.Background(), provider.ExecConfig{
 		ContainerID:     "cid-1",
-		Cmd:             []string{"id"},
+		Cmd:             []string{"/usr/bin/id"},
 		User:            "root",
 		AllowPrivileged: true,
 	})
@@ -103,7 +104,7 @@ func TestExec_AllowPrivilegedPermitsRoot(t *testing.T) {
 	}
 	drainExec(t, res)
 
-	want := "exec --user root cid-1 id"
+	want := "exec --user root cid-1 /usr/bin/env PATH=" + dockerutil.PrivilegedExecPath + " /usr/bin/id"
 	if !fake.hasCall(t, want) {
 		t.Errorf("expected CLI call %q, got %v", want, fake.calls(t))
 	}

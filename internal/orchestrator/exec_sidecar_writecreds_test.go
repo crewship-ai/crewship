@@ -41,7 +41,7 @@ func (f *credExecFake) Exec(_ context.Context, cfg provider.ExecConfig) (*provid
 	defer f.mu.Unlock()
 	f.execCalls++
 	f.lastCfg = cfg
-	if len(cfg.Cmd) >= 3 && cfg.Cmd[0] == "sh" && cfg.Cmd[1] == "-c" {
+	if len(cfg.Cmd) >= 3 && (cfg.Cmd[0] == "sh" || cfg.Cmd[0] == "/bin/sh") && cfg.Cmd[1] == "-c" {
 		f.scriptSeen = cfg.Cmd[2]
 	}
 	if cfg.Stdin != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/mcpauditspool"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
@@ -45,9 +46,12 @@ import (
 //     container whose exec fails cannot run the sidecar either; blocking its
 //     stop would wedge the lifecycle on an unrecoverable container.
 //
-// The read bypasses guardFencedExec on purpose: it runs `sh` + `cat` as the
-// sidecar UID with no network use, and the fence guard exists to keep agent
-// work from starting unfenced.
+// The read bypasses guardFencedExec on purpose: it runs /bin/sh + /bin/cat as
+// the sidecar UID with no network use, and the fence guard exists to keep
+// agent work from starting unfenced. Both are named by absolute path and the
+// exec pins PATH (dockerutil.ConfineExec): the container PATH starts with
+// agent-writable directories, and a planted `sh` there would otherwise run as
+// the sidecar UID and could forge the spool.
 
 const (
 	gatewayAuditDrainTimeout       = 15 * time.Second
@@ -69,7 +73,7 @@ const gatewayAuditSpoolScript = `d="${` + mcpauditspool.StateDirEnv + `:-` + mcp
 f="$d/$1"
 [ -e "$f" ] || exit 0
 [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || exit 3
-exec cat -- "$f"`
+exec /bin/cat -- "$f"`
 
 var _ provider.GatewayAuditDrainer = (*Provider)(nil)
 
@@ -159,8 +163,13 @@ func (p *Provider) gatewayAuditDrainFailed(containerID, crewID, reason string, e
 
 // readGatewayAuditSpool returns the raw spool file of crewID's sidecar.
 func (p *Provider) readGatewayAuditSpool(ctx context.Context, containerID, crewID string) ([]byte, error) {
+	cmd, env, err := dockerutil.ConfineExec(sidecarExecUser, []string{"/bin/sh", "-c", gatewayAuditSpoolScript, "sh", mcpauditspool.FileName(crewID)}, nil)
+	if err != nil {
+		return nil, err
+	}
 	created, err := p.client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
-		Cmd:          []string{"sh", "-c", gatewayAuditSpoolScript, "sh", mcpauditspool.FileName(crewID)},
+		Cmd:          cmd,
+		Env:          env,
 		User:         sidecarExecUser,
 		AttachStdout: true,
 		AttachStderr: true,
