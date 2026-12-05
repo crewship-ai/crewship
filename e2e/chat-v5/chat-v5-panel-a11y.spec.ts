@@ -120,8 +120,11 @@ test.describe("Chat v5 browser contract · panel, tablet and accessibility", () 
 
     await page.reload()
     await expect(thread(page)).toBeVisible({ timeout: 20_000 })
-    if (!(await panel(page).isVisible())) await page.getByTestId("v5-rail-work").click()
+    // At desktop width the panel opens on entry. Its active tab is restored
+    // during hydration, so clicking Work here could toggle it closed.
+    await expect(panel(page)).toHaveAttribute("data-layout", "desktop")
     await expect(panel(page)).toBeVisible()
+    await expect(page.getByTestId("v5-rail-work")).toHaveAttribute("aria-current", "page")
     await expect.poll(() => width(page)).toBe(dragged)
 
     await handle(page).dblclick()

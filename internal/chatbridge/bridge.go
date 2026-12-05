@@ -1640,12 +1640,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// "failed to start agent container". The raw error still flows to
 			// logs / the run record via the wrapped return below.
 			code, msg := classifyCrewRuntimeError(err)
+			podmanBindUnavailable := errors.Is(err, dockerutil.ErrPodmanBindViewUnavailable)
+			if podmanBindUnavailable {
+				msg += " Reference " + triggerMessageID + "."
+			}
 			if upgrading || errors.Is(err, provider.ErrRuntimeImageUpdatePending) {
 				upgradeEvent(devcontainer.ProvisionEvent{Phase: devcontainer.ProvisionPhase, Step: devcontainer.ProvStepRuntimeUpgrade, Status: devcontainer.ProvStatusFailed})
 				code = "runtime_update_pending"
-				if errors.Is(err, dockerutil.ErrPodmanBindViewUnavailable) {
-					msg += " Reference " + triggerMessageID + "."
-				} else {
+				if !podmanBindUnavailable {
 					msg = "The environment update could not finish safely. Contact support with reference " + triggerMessageID + "."
 				}
 				if errors.Is(err, provider.ErrRuntimeStorageUnverified) {
@@ -1662,7 +1664,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					inv.InvalidateImageCache()
 				}
 			}
-			refusal, kept := keepNotRun(fmt.Errorf("ensure team runtime: %w", err), "runtime_unavailable", notRunRuntimeReason)
+			notRunReason := notRunRuntimeReason
+			if podmanBindUnavailable {
+				// Keep the same safe guidance and reference after history reload.
+				notRunReason = msg
+			}
+			refusal, kept := keepNotRun(fmt.Errorf("ensure team runtime: %w", err), "runtime_unavailable", notRunReason)
 			if errors.Is(refusal, ErrArtifactConsentStale) {
 				return refusal
 			}
