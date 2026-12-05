@@ -396,14 +396,13 @@ test.describe("PR browser contract subset: saved Document preview fixture", () =
         await route.fulfill({ status: 200, json: body })
       })
       await page.goto(`/chat/${encodeURIComponent(agent.slug)}?session=${chatId}`)
-      const card = page.getByRole("link", { name: "Open document Creation fixture title" })
+      const card = page.getByRole("button", { name: "Open Creation fixture title" })
       await expect(card).toBeVisible({ timeout: 20_000 })
       // The Artifacts library is on in every profile: chat links saved items there.
       const release = buildProfile().env.NEXT_PUBLIC_ARTIFACTS_LIBRARY === "true"
       const itemHref = release
         ? `/artifacts/${encodeURIComponent(pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`
         : `/pages?ref=${encodeURIComponent(pageId)}&workspace_id=${encodeURIComponent(workspaceId)}`
-      await expect(card).toHaveAttribute("href", itemHref)
       const composer = page.getByTestId("v5-composer").getByRole("textbox", { name: `Reply to ${agent.name}` })
       await expect(composer).toBeVisible()
       const original = await composer.elementHandle()
@@ -416,7 +415,7 @@ test.describe("PR browser contract subset: saved Document preview fixture", () =
       const editor = page.getByRole("link", { name: release ? "Open in Artifacts" : "Open full editor", exact: true })
       await expect(editor).toHaveAttribute("href", itemHref)
       await expect(editor).toHaveAttribute("target", "_blank")
-      await page.getByRole("button", { name: phone ? "Back to chat" : "Close document preview", exact: true }).click()
+      await page.getByRole("region", { name: "Document preview" }).getByRole("button", { name: "Close document preview", exact: true }).click()
       await expect(page.getByRole("region", { name: "Document preview" })).toHaveCount(0)
       await expect(composer).toHaveValue("Unsent browser draft stays intact")
       expect(await composer.evaluate((node, old) => node === old, original!)).toBe(true)
