@@ -380,6 +380,14 @@ func injectMCPCredentialEnvVars(req AgentRunRequest, env []string, keeperEnabled
 		if cred.EnvVarName == "" || cred.PlainValue == "" {
 			continue
 		}
+		// #2428 / M-03: a Codex or Gemini login is a file, never an env var,
+		// on this path too. A legacy AI_CLI_TOKEN login's value is the whole
+		// auth.json / oauth_creds.json, real refresh token included; an MCP
+		// config naming its variable must not copy that into the env the
+		// rendered login file exists to keep it out of.
+		if credentialOAuthKind(cred).fileDelivered() {
+			continue
+		}
 		if cred.Type == "OAUTH2" && (cred.HandleOnly || credentialLeaseLapsed(cred, time.Now())) {
 			continue
 		}

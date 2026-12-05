@@ -247,7 +247,16 @@ func resolveOneEnvVar(
 	// into the sidecar's CredStore — but it is worth stating, because
 	// resolveAgentCredentials is not the only producer of mcpCredEntry and a
 	// reader who assumes it is will conclude every entry carries ownership.
-	return meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}), true
+	entry := meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType})
+	if credType == "AI_CLI_TOKEN" {
+		// M-03: a legacy subscription login's value is the CLI's whole login
+		// (a Codex auth.json or Gemini oauth_creds.json carries the real
+		// refresh token). The orchestrator tells those file-delivered logins
+		// from a Claude setup-token by provider, and keeps them out of the
+		// env only when it can.
+		entry.Provider = meta.Provider
+	}
+	return entry, true
 }
 
 // mcpRefScope is what a ${VAR} reference may resolve against: the workspace,
