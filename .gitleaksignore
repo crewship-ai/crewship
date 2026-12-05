@@ -177,3 +177,9 @@ b58556de65fe4ee6dd933b3f61563c85c11cb00d:internal/artifacts/data_runs_test.go:jw
 # synthetic "K01-CANARY-…" needle the test searches for; renamed on HEAD so the
 # rule no longer matches, this pins the original commit.
 e58cce70ba92b234f6604a14b01758b1167e12e6:internal/orchestrator/credentials_canary_k01_test.go:generic-api-key:49
+
+# M-03 end-to-end login tests: synthetic "M03CANARY…" needles (a fake Codex
+# access JWT signed with the canary string, and a fake Anthropic key).
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/testdata/m03_resolve_credentials.json:jwt:24
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/credentials_m03_login_e2e_test.go:generic-api-key:30
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/api/credential_delivery_m03_login_test.go:generic-api-key:45
