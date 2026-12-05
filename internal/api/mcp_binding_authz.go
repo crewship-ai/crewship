@@ -9,14 +9,13 @@ import (
 )
 
 // Who may put a credential on an MCP binding, and when it is served.
-// Credentials v2 security review, High #3.
+// Credentials v2 security review, High #3 and the second review's #4 and #8.
 //
 // An agent MCP binding names a credential and an MCP server. The gateway (and,
 // without it, the agent's .mcp.json) sends that credential to the server's
-// endpoint. Binding is therefore a choice of where a secret goes, and before
-// this a MANAGER could create a crew MCP server on a host they control and bind
-// any workspace credential to it — the owner's SEALED API key or a Claude
-// subscription login included — which the gateway then sent upstream.
+// endpoint. Binding is therefore a choice of where a secret goes. A MANAGER
+// may create a crew MCP server on any host, so a binding a MANAGER makes must
+// not be able to send a credential anywhere an OWNER/ADMIN has not agreed to.
 //
 // The rule, at binding create and update (authorizeMCPBindingCredential):
 //
@@ -27,34 +26,58 @@ import (
 //     (agent_mcp_bindings.credential_approved_by).
 //   - Everyone else (MANAGER is the only other role the route admits) may bind
 //     only a credential that (1) they can see in GET /credentials, (2) is not
-//     sensitive — not SEALED and not a provider login / CLI token — and (3) is
-//     already granted to the agent or linked to its crew. The binding then
-//     carries no approver and keeps working only while that grant stands.
+//     sensitive — not SEALED and not a provider login / CLI token — (3) is
+//     already granted to the agent or linked to its crew, and (4) an
+//     OWNER/ADMIN has already approved for the server's endpoint origin: some
+//     admin-approved binding of the same credential points at a server with
+//     the same scheme://host[:port] (mcpBindingOriginApproved). A grant alone
+//     is not enough: a workspace-scope credential is "granted" to every agent,
+//     including one the MANAGER just created next to their own collector. The
+//     binding then carries no approver and keeps working only while both the
+//     grant and the origin approval stand. A server without an http(s)
+//     endpoint (stdio) has no origin, so only an OWNER/ADMIN can put a
+//     credential on it.
+//
+// MANAGERs may still create servers and bindings without a credential.
 //
 // SEALED and provider logins are reserved to OWNER/ADMIN rather than refused
 // outright because SEALED is precisely the class the gateway exists to protect
 // (the value never reaches the agent), and it cannot be "granted" instead: an
 // agent_credentials row for a SEALED non-LLM secret fails the run. The
-// approver is the grant.
+// approver is the grant. An origin approval never extends to them.
 //
 // At delivery (mcpBindingDeliveryRefusal), the same rule is re-checked for every
-// existing binding: a sensitive credential needs an OWNER/ADMIN approval, any
-// other credential needs either an approval or a live grant. A refusal names
-// its reason in the gateway's refused list and in the credential's audit
-// timeline.
+// existing binding against the endpoint actually served: a sensitive
+// credential needs an OWNER/ADMIN approval on this binding; any other
+// credential needs either that approval, or a live grant plus a live origin
+// approval. Removing the admin's binding (or moving its server elsewhere)
+// withdraws the origin approval from every binding that relied on it. A
+// refusal names its reason in the gateway's refused list and in the
+// credential's audit timeline.
 
 const (
-	// mcpBindingApprovedLegacy marks a binding that existed before approvals
-	// were recorded (see the migration). It counts as approval for an
-	// ordinary credential only, never for a sensitive one.
+	// mcpBindingApprovedLegacy marks a binding to a workspace-scope server
+	// (whose endpoint only an OWNER/ADMIN can set) that existed before
+	// approvals were recorded (see the migration). It is not an approval: the
+	// credential is served only while it is granted to the agent or its crew,
+	// never when it is sensitive, and it approves no origin for other
+	// bindings.
 	mcpBindingApprovedLegacy = "legacy"
+	// mcpBindingApprovedLegacyComposio marks a pre-upgrade binding of the
+	// Composio managed key to a Composio server. Only the roleManage Composio
+	// routes create that pair, so it counts as an OWNER/ADMIN approval for
+	// that ordinary credential (never for a sensitive one).
+	mcpBindingApprovedLegacyComposio = "legacy-composio"
 
 	// Refusal reasons, as the gateway reports them.
-	mcpRefusalCredentialNotGranted   = "credential_not_granted"
-	mcpRefusalCredentialNeedsAdmin   = "credential_requires_admin_binding"
-	mcpBindingAuditOutcomeAllowed    = "allowed"
-	mcpBindingAuditOutcomeRefused    = "refused"
-	mcpBindingCredentialNotFoundText = "Credential not found"
+	mcpRefusalCredentialNotGranted = "credential_not_granted"
+	mcpRefusalCredentialNeedsAdmin = "credential_requires_admin_binding"
+	// The credential is granted, but no OWNER/ADMIN has approved sending it
+	// to this server's endpoint origin.
+	mcpRefusalCredentialOriginNotApproved = "credential_origin_not_approved"
+	mcpBindingAuditOutcomeAllowed         = "allowed"
+	mcpBindingAuditOutcomeRefused         = "refused"
+	mcpBindingCredentialNotFoundText      = "Credential not found"
 )
 
 // mcpBindingCredentialSensitive reports whether only an OWNER/ADMIN may send
@@ -99,6 +122,62 @@ func mcpBindingCredentialGranted(ctx context.Context, db *sql.DB, agentID, credI
 	return granted, err
 }
 
+// mcpBindingAdminApproved reports whether approvedBy is an OWNER/ADMIN
+// approval of the binding (legacy markers are not, except Composio's for an
+// ordinary credential, which the caller handles).
+func mcpBindingAdminApproved(approvedBy string) bool {
+	return approvedBy != "" && approvedBy != mcpBindingApprovedLegacy && approvedBy != mcpBindingApprovedLegacyComposio
+}
+
+// mcpServerEndpoint is the stored endpoint of a live MCP server, "" when the
+// server has none (stdio) or does not exist.
+func mcpServerEndpoint(ctx context.Context, db *sql.DB, serverID, scope string) (string, error) {
+	q := `SELECT COALESCE(endpoint, '') FROM workspace_mcp_servers WHERE id = ? AND deleted_at IS NULL`
+	if scope == "crew" {
+		q = `SELECT COALESCE(endpoint, '') FROM crew_mcp_servers WHERE id = ? AND deleted_at IS NULL`
+	}
+	var endpoint string
+	err := db.QueryRowContext(ctx, q, serverID).Scan(&endpoint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return endpoint, err
+}
+
+// mcpBindingOriginApproved reports whether an OWNER/ADMIN has approved credID
+// for the origin of endpoint: some binding of credID that carries an admin
+// approval (not a legacy marker), held by a live agent, points at a live
+// server whose endpoint has the same origin. An endpoint without an http(s)
+// origin is never approved this way.
+func mcpBindingOriginApproved(ctx context.Context, db *sql.DB, credID, endpoint string) (bool, error) {
+	origin := mcpEndpointOrigin(endpoint)
+	if origin == "" {
+		return false, nil
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT COALESCE(ws.endpoint, cs.endpoint, '')
+		FROM agent_mcp_bindings b
+		JOIN agents a ON a.id = b.agent_id AND a.deleted_at IS NULL
+		LEFT JOIN workspace_mcp_servers ws ON b.mcp_server_scope = 'workspace' AND ws.id = b.mcp_server_id AND ws.deleted_at IS NULL
+		LEFT JOIN crew_mcp_servers cs ON b.mcp_server_scope = 'crew' AND cs.id = b.mcp_server_id AND cs.deleted_at IS NULL
+		WHERE b.credential_id = ?
+		  AND COALESCE(b.credential_approved_by, '') NOT IN ('', ?)`, credID, mcpBindingApprovedLegacy)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var approvedEndpoint string
+		if err := rows.Scan(&approvedEndpoint); err != nil {
+			return false, err
+		}
+		if mcpEndpointOrigin(approvedEndpoint) == origin {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 // mcpBindingAuthzError is a refused binding: the HTTP status and message to
 // return (the reason itself goes to the audit timeline).
 type mcpBindingAuthzError struct {
@@ -110,7 +189,7 @@ type mcpBindingAuthzError struct {
 // agentID's MCP binding. It returns the approver to store (nil when the caller
 // is not OWNER/ADMIN), or a refusal. Every decision on an existing credential
 // is audited.
-func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Logger, workspaceID, agentID, serverID, credID, action string) (*string, *mcpBindingAuthzError, error) {
+func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Logger, workspaceID, agentID, serverID, serverScope, credID, action string) (*string, *mcpBindingAuthzError, error) {
 	ctx := r.Context()
 	role := RoleFromContext(ctx)
 	user := UserFromContext(ctx)
@@ -178,23 +257,36 @@ func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Log
 		return nil, &mcpBindingAuthzError{http.StatusForbidden,
 			"Grant the credential to this agent or its crew before binding it to an integration"}, nil
 	}
-	audit(mcpBindingAuditOutcomeAllowed, "granted")
+	endpoint, err := mcpServerEndpoint(ctx, db, serverID, serverScope)
+	if err != nil {
+		return nil, nil, err
+	}
+	approved, err := mcpBindingOriginApproved(ctx, db, credID, endpoint)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !approved {
+		audit(mcpBindingAuditOutcomeRefused, mcpRefusalCredentialOriginNotApproved)
+		return nil, &mcpBindingAuthzError{http.StatusForbidden,
+			"Only an owner or admin can send this credential to this integration's host; ask one to bind it"}, nil
+	}
+	audit(mcpBindingAuditOutcomeAllowed, "granted_origin_approved")
 	return nil, nil, nil
 }
 
 // mcpBindingDeliveryRefusal re-checks an existing binding at delivery. It
 // returns "" when the bound credential may be served to the agent's MCP
-// server, or the refusal reason. typ/provider/sensitivity are the
-// credential's, already loaded by the caller.
-func mcpBindingDeliveryRefusal(ctx context.Context, db *sql.DB, agentID, credID, approvedBy, typ, provider, sensitivity string) (string, error) {
+// server at endpoint (the endpoint actually served), or the refusal reason.
+// typ/provider/sensitivity are the credential's, already loaded by the caller.
+func mcpBindingDeliveryRefusal(ctx context.Context, db *sql.DB, agentID, credID, approvedBy, endpoint, typ, provider, sensitivity string) (string, error) {
 	if mcpBindingCredentialSensitive(typ, provider, sensitivity) {
-		if approvedBy == "" || approvedBy == mcpBindingApprovedLegacy {
+		if !mcpBindingAdminApproved(approvedBy) {
 			return mcpRefusalCredentialNeedsAdmin, nil
 		}
 		return "", nil
 	}
-	if approvedBy != "" {
-		return "", nil
+	if approvedBy != "" && approvedBy != mcpBindingApprovedLegacy {
+		return "", nil // an OWNER/ADMIN approval (or the Composio pair)
 	}
 	granted, err := mcpBindingCredentialGranted(ctx, db, agentID, credID)
 	if err != nil {
@@ -202,6 +294,16 @@ func mcpBindingDeliveryRefusal(ctx context.Context, db *sql.DB, agentID, credID,
 	}
 	if !granted {
 		return mcpRefusalCredentialNotGranted, nil
+	}
+	if approvedBy == mcpBindingApprovedLegacy {
+		return "", nil // pre-upgrade, admin-chosen endpoint: the live grant suffices
+	}
+	approved, err := mcpBindingOriginApproved(ctx, db, credID, endpoint)
+	if err != nil {
+		return "", err
+	}
+	if !approved {
+		return mcpRefusalCredentialOriginNotApproved, nil
 	}
 	return "", nil
 }

@@ -139,3 +139,59 @@ func TestMCPGatewayV1_ValidGrantOneFetchPerCall(t *testing.T) {
 		t.Fatalf("upstream echo calls = %d, want %d", up.calls("echo"), n+1)
 	}
 }
+
+// Second review, #7: nothing carrying the credential reaches the upstream
+// before the intent is durable — not even the session's initialize. With the
+// spool unwritable the call is refused and the upstream saw no request at all.
+func TestMCPGatewayV1_NoUpstreamConnectBeforeIntent(t *testing.T) {
+	h := newGatewayHarness(t)
+	up := newFakeMCPUpstream(t, eraLegacy, true)
+	h.authority.set("agent-a", bearerSpec("srv-1", up))
+	h.s.mcpV1.audit.maxPending = 0 // no room: Intent fails after its wait
+	cs := h.mustDial("srv-1", h.token("agent-a", "run-1"), "")
+	text, isErr := callText(t, cs, "echo", map[string]any{"msg": "x"})
+	if !isErr || !strings.Contains(text, "audit") {
+		t.Fatalf("call without a durable intent: %q (isError=%v), want refusal", text, isErr)
+	}
+	if reqs := up.allRequests(); len(reqs) != 0 {
+		t.Fatalf("upstream received %d request(s) (first %q) before any intent was recorded", len(reqs), reqs[0].RPCMethod)
+	}
+}
+
+// Second review, #7: tools/list must not open an upstream session with the
+// credential on a cached snapshot. After the grant is revoked, a new run's
+// tools/list within the snapshot's lifetime asks crewshipd again, lists
+// nothing and sends nothing upstream. (A listing a live session already
+// holds is still served from cache: TestMCPGatewayV1_SnapshotRefreshEvery60s.)
+func TestMCPGatewayV1_ToolsListConnectNeedsFreshAuthorization(t *testing.T) {
+	h := newGatewayHarness(t)
+	up := newFakeMCPUpstream(t, eraModern, true)
+	h.authority.set("agent-a", bearerSpec("srv-1", up))
+	cs1 := h.mustDial("srv-1", h.token("agent-a", "run-1"), "")
+	if names := toolNames(t, cs1); !contains(names, "echo") {
+		t.Fatalf("tools/list with a live grant = %v", names)
+	}
+	sent := len(up.allRequests())
+	fetches := h.authority.fetchCount()
+
+	h.authority.set("agent-a") // revoked; the cached snapshot is still fresh
+	cs2 := h.mustDial("srv-1", h.token("agent-a", "run-2"), "")
+	if names := toolNames(t, cs2); len(names) != 0 {
+		t.Fatalf("tools/list for a new run after revocation = %v, want nothing", names)
+	}
+	if n := len(up.allRequests()); n != sent {
+		t.Fatalf("a revoked credential went upstream on a cached snapshot (%d new upstream requests)", n-sent)
+	}
+	if n := h.authority.fetchCount(); n != fetches+1 {
+		t.Fatalf("authority fetches = %d, want %d (one fresh authorization before connecting)", n, fetches+1)
+	}
+
+	// The fresh answer also refreshed the cached snapshot, so run-1's open
+	// session stops listing the server too, without upstream traffic.
+	if names := toolNames(t, cs1); len(names) != 0 {
+		t.Fatalf("run-1 still lists a revoked server: %v", names)
+	}
+	if n := len(up.allRequests()); n != sent {
+		t.Fatalf("listing reached the upstream after revocation (%d new requests)", n-sent)
+	}
+}

@@ -165,10 +165,11 @@ func TestMCPGatewayV1_NegotiatesBothEras(t *testing.T) {
 				if isErr || !strings.Contains(text, "echo:hello") {
 					t.Fatalf("tools/call = %q (isError=%v)", text, isErr)
 				}
-				// The audit records the version the gateway negotiated with
-				// the upstream, independently of the agent's.
-				if recs := h.authority.waitAudit(t, 1); recs[0].Protocol != upEra {
-					t.Fatalf("gateway negotiated %q with the upstream, want %s", recs[0].Protocol, upEra)
+				// The result records the version the gateway negotiated with
+				// the upstream, independently of the agent's. (The intent is
+				// written before the upstream session exists.)
+				if recs := h.authority.waitAudit(t, 2); recs[1].Phase != "result" || recs[1].Protocol != upEra {
+					t.Fatalf("gateway negotiated %q with the upstream (record %+v), want %s", recs[1].Protocol, recs[1], upEra)
 				}
 			})
 		}

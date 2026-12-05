@@ -1,9 +1,11 @@
 package api
 
-// OAuth auto-bind binds only servers on the origin the account was connected
-// for (oauth_autobind.go). Before, it matched by name: an OWNER connecting
+// OAuth auto-bind binds only the one server the flow was started for, while it
+// is on the origin the account was connected for, and only for agents of its
+// crew (oauth_autobind.go). Before, it matched by name: an OWNER connecting
 // Linear bound their token, with their approval, to a MANAGER-made crew server
-// named "linear" on the MANAGER's host.
+// named "linear" on the MANAGER's host; matching by name and origin still
+// approved it for every same-name server of every crew (second review, #5).
 
 import (
 	"context"
@@ -63,7 +65,10 @@ func TestOAuthAutobind_SkipsSameNameServerOnForeignOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID, "https://mcp.linear.app")
+	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID, linearTarget("srv-legit"))
+	// A flow started for the attacker's server (its id was sent) still binds
+	// nothing there: the endpoint is not on the connected origin.
+	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID, linearTarget("srv-evil"))
 
 	got := autobindTargets(t, db)
 	if _, ok := got["srv-evil"]; ok {
@@ -80,13 +85,69 @@ func TestOAuthAutobind_SkipsSameNameServerOnForeignOrigin(t *testing.T) {
 	}
 }
 
-// A flow that names no MCP origin (re-authorizing through /oauth/initiate or
-// /oauth/loopback) binds nothing new.
-func TestOAuthAutobind_NoOriginBindsNothing(t *testing.T) {
+func linearTarget(serverID string) oauthBindTarget {
+	return oauthBindTarget{origin: "https://mcp.linear.app", serverID: serverID, scope: "crew"}
+}
+
+// A flow that names no MCP server (re-authorizing through /oauth/initiate or
+// /oauth/loopback, or an auto-connect without mcp_server_id) binds nothing new.
+func TestOAuthAutobind_NoServerBindsNothing(t *testing.T) {
 	h, db, wsID := seedLinearAutobindRig(t)
-	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID, "")
+	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID, oauthBindTarget{})
+	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID, oauthBindTarget{origin: "https://mcp.linear.app"})
 	if got := autobindTargets(t, db); len(got) != 0 {
-		t.Fatalf("bindings without an origin: %v", got)
+		t.Fatalf("bindings without a server: %v", got)
+	}
+}
+
+// Second review, #5: the OWNER connects Linear for crew "legit". A MANAGER's
+// crew has a same-name server on Linear's real host, a MANAGER agent has an
+// empty binding to the workspace "linear" server, and another crew's agent
+// has an empty binding to the legit crew's server. Only the legit crew's
+// agents get the OWNER's token; nothing else is touched.
+func TestOAuthAutobind_OnlyTheTargetServerAndItsCrew(t *testing.T) {
+	h, db, wsID := seedLinearAutobindRig(t)
+	for _, q := range []string{
+		`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew-mgr', '` + wsID + `', 'Mgr', 'mgr')`,
+		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('a-mgr', 'crew-mgr', '` + wsID + `', 'M', 'm')`,
+		`INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, endpoint) VALUES
+			('srv-mgr', 'crew-mgr', 'linear', 'Linear', 'streamable-http', 'https://mcp.linear.app/mcp')`,
+		`INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport, endpoint) VALUES
+			('srv-ws', '` + wsID + `', 'linear', 'Linear', 'streamable-http', 'https://mcp.linear.app/mcp')`,
+		`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, enabled) VALUES
+			('b-mgr', 'a-mgr', 'srv-mgr', 'crew', 1),
+			('b-mgr-ws', 'a-mgr', 'srv-ws', 'workspace', 1),
+			('b-cross', 'a-mgr', 'srv-legit', 'crew', 1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+
+	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID, linearTarget("srv-legit"))
+
+	var bound []string
+	rows, err := db.Query(`SELECT agent_id || '/' || mcp_server_id FROM agent_mcp_bindings WHERE credential_id = 'cred-lin' ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		bound = append(bound, s)
+	}
+	if len(bound) != 1 || bound[0] != "a-legit/srv-legit" {
+		t.Fatalf("token bound to %v, want only a-legit/srv-legit", bound)
+	}
+
+	// A flow for the workspace server binds nothing server-side either: the
+	// admin binds its agents explicitly.
+	h.autoBindCredentialToMCPServers(context.Background(), "cred-lin", wsID,
+		oauthBindTarget{origin: "https://mcp.linear.app", serverID: "srv-ws", scope: "workspace"})
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM agent_mcp_bindings WHERE credential_id = 'cred-lin' AND mcp_server_id = 'srv-ws'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("workspace server bindings filled server-side: %d (%v)", n, err)
 	}
 }
 
@@ -97,18 +158,31 @@ func TestOAuthAutoConnect_StateCarriesMCPOrigin(t *testing.T) {
 	srv := covDiscoverySrv(t, true, http.StatusCreated)
 	withTestDiscoveryClient(t, srv)
 
-	rr := covACPost(t, h, userID, wsID, "OWNER", `{"mcp_url":"https://Issuer.test:443/mcp","server_name":"s"}`)
+	if _, err := db.Exec(`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew-s', ?, 'S', 's')`, wsID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, endpoint) VALUES ('srv-s', 'crew-s', 's', 'S', 'streamable-http', 'https://issuer.test/mcp')`); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := covACPost(t, h, userID, wsID, "OWNER", `{"mcp_url":"https://Issuer.test:443/mcp","server_name":"s","mcp_server_id":"srv-s"}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("auto-connect: %d %s", rr.Code, rr.Body.String())
 	}
 	var out map[string]any
 	_ = json.NewDecoder(rr.Body).Decode(&out)
-	var origin string
-	if err := db.QueryRow(`SELECT mcp_origin FROM oauth_states WHERE credential_id = ?`, out["credential_id"]).Scan(&origin); err != nil {
+	var origin, serverID, scope string
+	if err := db.QueryRow(`SELECT mcp_origin, mcp_server_id, mcp_server_scope FROM oauth_states WHERE credential_id = ?`, out["credential_id"]).
+		Scan(&origin, &serverID, &scope); err != nil {
 		t.Fatalf("read state: %v", err)
 	}
-	if origin != "https://issuer.test" {
-		t.Fatalf("mcp_origin = %q, want https://issuer.test", origin)
+	if origin != "https://issuer.test" || serverID != "srv-s" || scope != "crew" {
+		t.Fatalf("state = %q %q %q, want https://issuer.test srv-s crew", origin, serverID, scope)
+	}
+
+	// A server id that is not a live server of this workspace is refused.
+	if rr := covACPost(t, h, userID, wsID, "OWNER", `{"mcp_url":"https://issuer.test/mcp","mcp_server_id":"srv-elsewhere"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("auto-connect with an unknown server: %d %s, want 400", rr.Code, rr.Body.String())
 	}
 }
 

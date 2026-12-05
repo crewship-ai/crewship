@@ -604,13 +604,18 @@ resource and authorization-server issuer remain bound to the flow. Public PKCE
 clients need no secret; confidential clients can read one from stdin with
 --oauth-client-secret-stdin.
 
+Pass --server with the id of the crew MCP server the account is for: when you
+authorize through the printed URL, the token is bound to that server for the
+agents of its crew. Without --server, or for a workspace server, nothing is
+bound; bind the credential to the agents explicitly.
+
 Finish the flow afterwards with:
 
   crewship oauth connect <credential-id>
 
 Examples:
   crewship oauth auto-connect https://mcp.example/sse --name example-mcp
-  crewship oauth auto-connect https://mcp.linear.app/sse --name linear`,
+  crewship oauth auto-connect https://mcp.linear.app/sse --name linear --server <server-id>`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -623,6 +628,9 @@ Examples:
 		body := map[string]string{"mcp_url": args[0]}
 		if name, _ := cmd.Flags().GetString("name"); name != "" {
 			body["server_name"] = name
+		}
+		if serverID, _ := cmd.Flags().GetString("server"); serverID != "" {
+			body["mcp_server_id"] = serverID
 		}
 		clientID, _ := cmd.Flags().GetString("oauth-client-id")
 		if clientID == "" && (cmd.Flags().Changed("oauth-client-secret") || cmd.Flags().Changed("oauth-client-secret-stdin")) {
@@ -944,6 +952,7 @@ func init() {
 	oauthConnectCmd.Flags().Bool("open", false, "Open the authorize URL in a browser")
 
 	oauthAutoConnectCmd.Flags().String("name", "", "Name for the MCP server (default: mcp-server)")
+	oauthAutoConnectCmd.Flags().String("server", "", "ID of the crew MCP server to bind the new token to (its crew's agents only)")
 	oauthAutoConnectCmd.Flags().String("oauth-client-id", "", "Existing OAuth app client ID when the provider has no dynamic registration")
 	oauthAutoConnectCmd.Flags().String("oauth-client-secret", "", "OAuth app client secret (prefer --oauth-client-secret-stdin)")
 	oauthAutoConnectCmd.Flags().Bool("oauth-client-secret-stdin", false, "Read the OAuth app client secret from stdin")

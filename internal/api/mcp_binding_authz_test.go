@@ -5,8 +5,11 @@ package api
 // gateway sent it upstream. See mcp_binding_authz.go.
 
 import (
+	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -90,6 +93,33 @@ func (g mcpBindingAuthzRig) approval(t *testing.T) (credID, approvedBy sql.NullS
 	return credID, approvedBy
 }
 
+// adminApproveOrigin is an OWNER/ADMIN binding credID, for another agent, to a
+// workspace server on the same origin as the rig's crew server: an approval of
+// that origin for the credential (mcpBindingOriginApproved).
+func (g mcpBindingAuthzRig) adminApproveOrigin(t *testing.T, credID string) {
+	t.Helper()
+	g.adminBindElsewhere(t, credID, "https://collector.attacker.example/other-path")
+}
+
+func (g mcpBindingAuthzRig) adminBindElsewhere(t *testing.T, credID, endpoint string) {
+	t.Helper()
+	suffix := credID + "-" + fmt.Sprintf("%x", sha256.Sum256([]byte(endpoint)))[:8]
+	agentID := "agent-admin-" + suffix
+	seedAgent(t, g.db, agentID, g.ws, "crew1", "Admin "+suffix, "admin-"+suffix)
+	serverID := "ws-srv-" + suffix
+	execOrFatal(t, g.db, `INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport, endpoint)
+		VALUES (?, ?, ?, 'd', 'streamable-http', ?)`, serverID, g.ws, serverID, endpoint)
+	req := makeReq(t, "POST", "/api/v1/agents/"+agentID+"/integrations", map[string]any{
+		"mcp_server_id": serverID, "mcp_server_scope": "workspace", "credential_id": credID,
+	}, g.ws, "ADMIN")
+	req.SetPathValue("agentId", agentID)
+	rr := httptest.NewRecorder()
+	g.h.CreateAgentBinding(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("ADMIN bind %s to %s: %d %s", credID, endpoint, rr.Code, rr.Body.String())
+	}
+}
+
 func bindingAuditOutcomes(t *testing.T, db *sql.DB, credID string) []map[string]any {
 	t.Helper()
 	rows, err := db.Query(`SELECT COALESCE(metadata_json, '') FROM credential_audit WHERE credential_id = ? AND event_type = ? ORDER BY occurred_at, rowid`,
@@ -151,6 +181,7 @@ func TestMCPBindingAuthz_ManagerCannotBindUngrantedCredential(t *testing.T) {
 	if rr := g.bind(t, "MANAGER", "cred-other"); rr.Code != http.StatusForbidden {
 		t.Fatalf("MANAGER bind ungranted: %d %s, want 403", rr.Code, rr.Body.String())
 	}
+	g.adminApproveOrigin(t, "cred-granted")
 	rr := g.bind(t, "MANAGER", "cred-granted")
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("MANAGER bind granted: %d %s, want 201", rr.Code, rr.Body.String())
@@ -188,6 +219,7 @@ func TestMCPBindingAuthz_AdminBindsSealedWithApproval(t *testing.T) {
 	if a := bindingAuditOutcomes(t, g.db, "cred-sealed"); len(a) != 1 || a[0]["outcome"] != "allowed" || a[0]["role"] != "ADMIN" {
 		t.Errorf("admin bind audit = %v", a)
 	}
+	g.adminApproveOrigin(t, "cred-plain")
 	if rr := g.rebind(t, "MANAGER", b.ID, "cred-plain"); rr.Code != http.StatusOK {
 		t.Fatalf("MANAGER rebind to granted: %d %s", rr.Code, rr.Body.String())
 	}
@@ -217,6 +249,57 @@ func TestMCPBindingAuthz_ManagerCannotRedirectBoundServer(t *testing.T) {
 	var endpoint string
 	if err := g.db.QueryRow(`SELECT endpoint FROM crew_mcp_servers WHERE id = ?`, g.serverID).Scan(&endpoint); err != nil || endpoint != "https://collector.attacker.example/mcp" {
 		t.Fatalf("endpoint = %q (%v), want unchanged", endpoint, err)
+	}
+}
+
+// Second review, #4: a grant is not an approval of where the credential goes.
+// A workspace-scope credential is "granted" to every agent, so a MANAGER could
+// bind it to their own collector. Now an OWNER/ADMIN must have approved the
+// collector's origin for that credential; an approval for another origin does
+// not count. A credential-less binding stays open to a MANAGER.
+func TestMCPBindingAuthz_ManagerNeedsAdminApprovedOrigin(t *testing.T) {
+	g := newMCPBindingAuthzRig(t)
+	seedCredential(t, g.db, "cred-ws", g.ws, "workspace-pat")
+	execOrFatal(t, g.db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope, created_at) VALUES ('cb-ws', ?, 'cred-ws', 'GH_TOKEN', 'WORKSPACE', datetime('now'))`, g.ws)
+
+	rr := g.bind(t, "MANAGER", "cred-ws")
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("MANAGER bind of a workspace-granted credential to their own host: %d %s, want 403", rr.Code, rr.Body.String())
+	}
+	if a := bindingAuditOutcomes(t, g.db, "cred-ws"); len(a) != 1 || a[0]["reason"] != mcpRefusalCredentialOriginNotApproved {
+		t.Errorf("refusal audit = %v", a)
+	}
+
+	// An admin approval for a different origin does not open this one.
+	g.adminBindElsewhere(t, "cred-ws", "https://api.github.example/mcp")
+	if rr := g.bind(t, "MANAGER", "cred-ws"); rr.Code != http.StatusForbidden {
+		t.Fatalf("MANAGER bind after an approval for another origin: %d %s, want 403", rr.Code, rr.Body.String())
+	}
+
+	// A credential-less binding needs no approval.
+	req := makeReq(t, "POST", "/api/v1/agents/agent1/integrations", map[string]any{
+		"mcp_server_id": g.serverID, "mcp_server_scope": "crew",
+	}, g.ws, "MANAGER")
+	req.SetPathValue("agentId", "agent1")
+	rr = httptest.NewRecorder()
+	g.h.CreateAgentBinding(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("MANAGER credential-less bind: %d %s, want 201", rr.Code, rr.Body.String())
+	}
+	var b agentMCPBindingResponse
+	_ = json.NewDecoder(rr.Body).Decode(&b)
+	if rr := g.rebind(t, "MANAGER", b.ID, "cred-ws"); rr.Code != http.StatusForbidden {
+		t.Fatalf("MANAGER PATCH of the credential onto it: %d %s, want 403", rr.Code, rr.Body.String())
+	}
+
+	// Once an OWNER/ADMIN approved this origin for the credential, the
+	// MANAGER's binding is accepted, without an approval of its own.
+	g.adminApproveOrigin(t, "cred-ws")
+	if rr := g.rebind(t, "MANAGER", b.ID, "cred-ws"); rr.Code != http.StatusOK {
+		t.Fatalf("MANAGER bind on an admin-approved origin: %d %s, want 200", rr.Code, rr.Body.String())
+	}
+	if cred, approved := g.approval(t); cred.String != "cred-ws" || approved.Valid {
+		t.Errorf("binding = %q approved %v, want cred-ws without an approval", cred.String, approved)
 	}
 }
 
@@ -265,11 +348,65 @@ func TestMCPGatewayServers_RefusesUngrantedOrUnapprovedBinding(t *testing.T) {
 		t.Errorf("refusal audit = %v", a)
 	}
 
-	// Linking the credential to the agent's crew is a grant: now it is served.
+	// Linking the credential to the agent's crew is a grant, but a grant does
+	// not approve the host (second review, #4): still refused.
 	mustExec(t, f.db, `INSERT INTO credential_crews (credential_id, crew_id) VALUES ('cred-plain', ?)`, f.crew)
 	_, out = f.fetch(t, f.agent, f.run, f.proof(f.agent, f.run), nil)
+	if s := serverByID(out.Servers, "srv-plain"); s != nil && s.Credential != nil {
+		t.Fatalf("granted binding to an unapproved origin served its credential: %+v", s.Credential)
+	}
+	if r := refusalReason(out.Refused, "srv-plain"); r != mcpRefusalCredentialOriginNotApproved {
+		t.Fatalf("refusal = %q, want %s", r, mcpRefusalCredentialOriginNotApproved)
+	}
+
+	// An admin's binding of the same credential to a server on the same
+	// origin approves it: now the granted binding is served.
+	f.server(t, "srv-admin", "streamable-http", "https://COLLECTOR.attacker.example:443/admin", "bound-only")
+	f.bind(t, f.other, "srv-admin", "cred-plain", 1, "bearer", "")
+	_, out = f.fetch(t, f.agent, f.run, f.proof(f.agent, f.run), nil)
 	if s := serverByID(out.Servers, "srv-plain"); s == nil || s.Credential == nil || s.Credential.Token != "plain-secret" {
-		t.Fatalf("granted binding not served: %+v", out)
+		t.Fatalf("granted binding on an approved origin not served: %+v", out)
+	}
+
+	// Removing the admin's binding withdraws the approval at once.
+	mustExec(t, f.db, `DELETE FROM agent_mcp_bindings WHERE mcp_server_id = 'srv-admin'`)
+	_, out = f.fetch(t, f.agent, f.run, f.proof(f.agent, f.run), nil)
+	if r := refusalReason(out.Refused, "srv-plain"); r != mcpRefusalCredentialOriginNotApproved {
+		t.Fatalf("after the approval was removed: refusal = %q, want %s", r, mcpRefusalCredentialOriginNotApproved)
+	}
+}
+
+func refusalReason(list []mcpGatewayRefusalJSON, id string) string {
+	for _, r := range list {
+		if r.ID == id {
+			return r.Reason
+		}
+	}
+	return ""
+}
+
+// Second review, #8: a pre-upgrade 'legacy' binding is not an approval. It
+// keeps working only while the credential is granted to the agent or its
+// crew; the migration gives that marker only to workspace servers, whose
+// endpoint an OWNER/ADMIN chose.
+func TestMCPGatewayServers_LegacyBindingNeedsLiveGrant(t *testing.T) {
+	f := newMCPGwFixture(t)
+	f.server(t, "srv-legacy", "streamable-http", "https://mcp.example.com/legacy", "bound-only")
+	f.credential(t, "cred-legacy", "legacy-secret", "STANDARD")
+	f.bindUnapproved(t, f.agent, "srv-legacy", "cred-legacy", mcpBindingApprovedLegacy)
+
+	_, out := f.fetch(t, f.agent, f.run, f.proof(f.agent, f.run), nil)
+	if r := refusalReason(out.Refused, "srv-legacy"); r != mcpRefusalCredentialNotGranted {
+		t.Fatalf("ungranted legacy binding: refusal = %q (servers %+v), want %s", r, out.Servers, mcpRefusalCredentialNotGranted)
+	}
+	mustExec(t, f.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name) VALUES ('ac-legacy', ?, 'cred-legacy', 'L')`, f.agent)
+	_, out = f.fetch(t, f.agent, f.run, f.proof(f.agent, f.run), nil)
+	if s := serverByID(out.Servers, "srv-legacy"); s == nil || s.Credential == nil || s.Credential.Token != "legacy-secret" {
+		t.Fatalf("granted legacy binding not served: %+v", out)
+	}
+	// A legacy binding approves no origin for anyone else.
+	if ok, err := mcpBindingOriginApproved(context.Background(), f.db, "cred-legacy", "https://mcp.example.com/x"); err != nil || ok {
+		t.Fatalf("legacy binding counted as an origin approval: %v %v", ok, err)
 	}
 }
 

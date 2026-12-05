@@ -15165,6 +15165,9 @@
       },
       "IntegrationsAuthOAuthAutoConnectRequest": {
         "properties": {
+          "mcp_server_id": {
+            "type": "string"
+          },
           "mcp_url": {
             "type": "string"
           },

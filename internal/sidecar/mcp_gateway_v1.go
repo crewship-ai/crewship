@@ -271,14 +271,18 @@ func (g *mcpGatewayV1) serverFor(r *http.Request) *mcp.Server {
 // --- snapshot -----------------------------------------------------------------
 
 // authorize returns the caller's grant for its server from the cached
-// snapshot, or a denial reason the model may read. tools/list uses it; a
-// listing only reveals tool names, so a snapshot up to maxAge old is enough.
-func (g *mcpGatewayV1) authorize(ctx context.Context, caller mcpGatewayCaller) (mcpV1ServerSpec, string) {
-	servers, age, ok := g.snapshot(ctx, caller)
+// snapshot, or a denial reason the model may read. tools/list uses it to
+// decide what to show: a listing only reveals tool names, so a snapshot up to
+// maxAge old is enough for a listing already cached. fresh reports whether
+// the snapshot was fetched from crewshipd by this very request, which is as
+// good as authorizeCall's fetch.
+func (g *mcpGatewayV1) authorize(ctx context.Context, caller mcpGatewayCaller) (spec mcpV1ServerSpec, deny string, fresh bool) {
+	servers, age, fetched, ok := g.snapshot(ctx, caller)
 	if !ok || age > g.maxAge {
-		return mcpV1ServerSpec{}, mcpAuthorityUnavailable
+		return mcpV1ServerSpec{}, mcpAuthorityUnavailable, false
 	}
-	return g.grantFor(servers, caller)
+	spec, deny = g.grantFor(servers, caller)
+	return spec, deny, fetched
 }
 
 // authorizeCall authorizes one tools/call against a fresh answer from
@@ -341,16 +345,17 @@ func (g *mcpGatewayV1) agentSnapshot(agentID string) *mcpAgentSnapshot {
 }
 
 // snapshot returns the acting agent's cached servers and the snapshot's age,
-// refreshing it when older than refreshAfter. A failed refresh keeps the old
-// snapshot; authorize applies the max-age bound.
-func (g *mcpGatewayV1) snapshot(ctx context.Context, caller mcpGatewayCaller) (map[string]mcpV1ServerSpec, time.Duration, bool) {
+// refreshing it when older than refreshAfter (fetched reports that this call
+// did). A failed refresh keeps the old snapshot; authorize applies the
+// max-age bound.
+func (g *mcpGatewayV1) snapshot(ctx context.Context, caller mcpGatewayCaller) (servers map[string]mcpV1ServerSpec, age time.Duration, fetched, ok bool) {
 	snap := g.agentSnapshot(caller.agentID)
 
 	snap.mu.Lock()
 	defer snap.mu.Unlock()
 	now := g.now()
 	if snap.fetchedAt.IsZero() || now.Sub(snap.fetchedAt) >= g.refreshAfter {
-		servers, err := g.fetchSnapshot(ctx, caller)
+		fresh, err := g.fetchSnapshot(ctx, caller)
 		if err != nil {
 			if !snap.failing {
 				snap.failing = true
@@ -361,14 +366,15 @@ func (g *mcpGatewayV1) snapshot(ctx context.Context, caller mcpGatewayCaller) (m
 				g.logger.Info("MCP gateway snapshot refresh recovered", "agent_id", caller.agentID)
 			}
 			snap.failing = false
-			snap.servers = servers
+			snap.servers = fresh
 			snap.fetchedAt = now
+			fetched = true
 		}
 	}
 	if snap.fetchedAt.IsZero() {
-		return nil, 0, false
+		return nil, 0, false, false
 	}
-	return snap.servers, now.Sub(snap.fetchedAt), true
+	return snap.servers, now.Sub(snap.fetchedAt), fetched, true
 }
 
 // fetchSnapshot asks crewshipd for the agent's HTTP MCP servers. Errors are
@@ -415,25 +421,50 @@ func (g *mcpGatewayV1) fetchSnapshot(ctx context.Context, caller mcpGatewayCalle
 
 // --- tools/list and tools/call -------------------------------------------------
 
+// listTools answers tools/list. The cached snapshot decides what is shown,
+// and a listing the run's upstream session already holds is served from it.
+// Anything that would reach the upstream with the credential (opening a
+// session, or refreshing an expired listing) first needs a fresh answer from
+// crewshipd, exactly as tools/call does (G-03): only the result is cached,
+// never the authority to send the credential. A revoked grant or rotated
+// credential therefore never goes upstream on a snapshot up to 2 minutes old.
 func (g *mcpGatewayV1) listTools(ctx context.Context, caller mcpGatewayCaller) (*mcp.ListToolsResult, error) {
-	spec, deny := g.authorize(ctx, caller)
+	spec, deny, fresh := g.authorize(ctx, caller)
 	if deny != "" {
 		return gatewayToolList([]*mcp.Tool{}), nil
 	}
 	if reason := g.egressRefusal(spec); reason != "" {
 		return nil, errors.New(reason)
 	}
+	tools, cached := g.pool.cachedTools(caller.runID, spec)
+	if !cached && spec.Credential.hasSecret() && !fresh {
+		if spec, deny = g.authorizeCall(ctx, caller); deny != "" {
+			return gatewayToolList([]*mcp.Tool{}), nil
+		}
+		if reason := g.egressRefusal(spec); reason != "" {
+			return nil, errors.New(reason)
+		}
+		tools, cached = g.pool.cachedTools(caller.runID, spec)
+	}
+	if cached {
+		return gatewayToolList(g.visibleTools(tools, spec)), nil
+	}
 	conn, err := g.pool.get(ctx, caller.runID, spec)
 	if err != nil {
 		return nil, fmt.Errorf("MCP server %q is unreachable", spec.Name)
 	}
 	upCtx, cancelUp := g.upstreamOpContext(ctx)
-	tools, err := conn.listTools(upCtx)
+	tools, err = conn.listTools(upCtx)
 	cancelUp()
 	if err != nil {
 		g.pool.evict(conn)
 		return nil, fmt.Errorf("MCP server %q did not return its tools", spec.Name)
 	}
+	return gatewayToolList(g.visibleTools(tools, spec)), nil
+}
+
+// visibleTools drops the agent's disabled tools and scrubs the credential.
+func (g *mcpGatewayV1) visibleTools(tools []*mcp.Tool, spec mcpV1ServerSpec) []*mcp.Tool {
 	disabled := toolSet(spec.DisabledTools)
 	out := make([]*mcp.Tool, 0, len(tools))
 	for _, t := range tools {
@@ -444,7 +475,7 @@ func (g *mcpGatewayV1) listTools(ctx context.Context, caller mcpGatewayCaller) (
 			out = append(out, t)
 		}
 	}
-	return gatewayToolList(out), nil
+	return out
 }
 
 // gatewayToolList builds a tools/list result. The gateway answers tools/list
@@ -523,12 +554,8 @@ func (g *mcpGatewayV1) callTool(ctx context.Context, caller mcpGatewayCaller, re
 		return deny(reason, "egress_refused")
 	}
 
-	conn, err := g.pool.get(ctx, caller.runID, spec)
-	if err != nil {
-		return deny(fmt.Sprintf("MCP server %q is unreachable", spec.Name), "upstream_unreachable")
-	}
-	base.Protocol = conn.protocol
-
+	// The intent is durable before anything reaches the upstream, the
+	// session's initialize (which carries the credential) included (G-04).
 	intent := base
 	intent.Phase = "intent"
 	intent.EventID = newEventID()
@@ -536,14 +563,23 @@ func (g *mcpGatewayV1) callTool(ctx context.Context, caller mcpGatewayCaller, re
 		g.logger.Warn("MCP gateway refused a call: audit intent not recorded", "agent_id", caller.agentID, "server_id", caller.serverID, "reason", err.Error())
 		return deny("MCP gateway refused the call: the audit log is unavailable; try again shortly", "audit_unavailable")
 	}
+	result := intent
+	result.Phase = "result"
 
 	start := time.Now()
+	conn, err := g.pool.get(ctx, caller.runID, spec)
+	if err != nil {
+		result.DurationMS = time.Since(start).Milliseconds()
+		result.Status, result.ErrorCode = "error", "upstream_unreachable"
+		g.audit.Record(result)
+		return toolError(fmt.Sprintf("MCP server %q is unreachable", spec.Name)), nil
+	}
+	result.Protocol = conn.protocol
+
 	upCtx, cancelUp := g.upstreamOpContext(ctx)
 	res, err := conn.cs.CallTool(upCtx, &mcp.CallToolParams{Name: name, Arguments: rawArguments(req.Params.Arguments)})
 	upTimedOut := errors.Is(upCtx.Err(), context.DeadlineExceeded)
 	cancelUp()
-	result := intent
-	result.Phase = "result"
 	result.DurationMS = time.Since(start).Milliseconds()
 	switch {
 	case err != nil && ctx.Err() != nil:

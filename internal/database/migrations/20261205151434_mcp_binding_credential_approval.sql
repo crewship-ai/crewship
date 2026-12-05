@@ -1,24 +1,39 @@
--- Credentials v2 security review, High #3: an MCP binding chooses where a
--- credential is sent, so who made it matters.
+-- Credentials v2 security review, High #3 (and the second review's #4 and
+-- #8): an MCP binding chooses where a credential is sent, so who made it
+-- matters.
 --
 -- credential_approved_by is the user id of the OWNER or ADMIN who put the
 -- credential on this binding. NULL means no admin approved it; the credential
 -- is then served to the MCP server only while it is granted to the agent or
--- its crew (agent_credentials, credential_bindings, credential_crews), and
--- never when it is SEALED or a provider login (see mcp_binding_authz.go).
+-- its crew (agent_credentials, credential_bindings, credential_crews) AND an
+-- admin-approved binding of the same credential points at the same endpoint
+-- origin, and never when it is SEALED or a provider login (see
+-- mcp_binding_authz.go).
 --
--- Existing rows cannot say who made them. Rows carrying an ordinary
--- credential are marked 'legacy' so integrations keep working after the
--- upgrade (Composio, OAuth auto-bind and bindings an admin made by hand did
--- not grant the credential). Rows carrying a SEALED credential or a provider
--- login stay NULL: those are refused until an OWNER or ADMIN saves the
--- binding again. That is the case the finding is about, and nothing legitimate
--- sends a subscription login to an MCP server.
+-- Existing rows cannot say who made them, so the backfill trusts only what
+-- the endpoint's author proves:
+--
+--   * 'legacy-composio': the Composio managed key bound to a Composio
+--     workspace server. Only the roleManage Composio routes create that pair;
+--     it counts as an admin approval.
+--   * 'legacy': any other ordinary credential bound to a WORKSPACE-scope
+--     server. Only an OWNER/ADMIN can create a workspace server or change its
+--     endpoint, so the host is admin-chosen. It is not an approval: the
+--     credential is served only while it is granted to the agent or its crew.
+--   * NULL (needs an OWNER/ADMIN to bind it again): every binding to a
+--     CREW-scope server, whose endpoint a MANAGER may have chosen, and every
+--     SEALED credential or provider login, whatever the server.
 ALTER TABLE agent_mcp_bindings ADD COLUMN credential_approved_by TEXT;
 
 UPDATE agent_mcp_bindings
-SET credential_approved_by = 'legacy'
+SET credential_approved_by = CASE
+        WHEN mcp_server_id IN (SELECT id FROM workspace_mcp_servers WHERE COALESCE(icon, '') = 'composio')
+         AND credential_id IN (SELECT id FROM credentials WHERE name = 'composio-managed-key')
+        THEN 'legacy-composio'
+        ELSE 'legacy'
+    END
 WHERE COALESCE(credential_id, '') <> ''
+  AND mcp_server_scope = 'workspace'
   AND credential_id IN (
       SELECT c.id FROM credentials c
       WHERE COALESCE(c.sensitivity, '') <> 'SEALED'

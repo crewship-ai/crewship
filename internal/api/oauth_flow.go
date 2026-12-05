@@ -103,7 +103,7 @@ func (h *OAuthHandler) Initiate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Store state + PKCE verifier for CSRF validation and token exchange
-	if err := h.storeStateWithPKCE(r.Context(), state, req.CredentialID, workspaceID, redirectURI, codeVerifier, ""); err != nil {
+	if err := h.storeStateWithPKCE(r.Context(), state, req.CredentialID, workspaceID, redirectURI, codeVerifier, oauthBindTarget{}); err != nil {
 		h.logger.Error("store OAuth state", "error", err)
 		replyError(w, http.StatusInternalServerError, "Failed to store OAuth state")
 		return
@@ -139,10 +139,12 @@ func (h *OAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Atomically consume the state token (SELECT + DELETE in one operation to prevent race conditions).
-	var credentialID, workspaceID, redirectURI, codeVerifier, createdAt, mcpOrigin string
+	var credentialID, workspaceID, redirectURI, codeVerifier, createdAt string
+	var target oauthBindTarget
 	err := h.db.QueryRowContext(r.Context(),
-		"DELETE FROM oauth_states WHERE state = ? RETURNING credential_id, workspace_id, redirect_uri, code_verifier, created_at, mcp_origin", state).
-		Scan(&credentialID, &workspaceID, &redirectURI, &codeVerifier, &createdAt, &mcpOrigin)
+		`DELETE FROM oauth_states WHERE state = ?
+		RETURNING credential_id, workspace_id, redirect_uri, code_verifier, created_at, mcp_origin, mcp_server_id, mcp_server_scope`, state).
+		Scan(&credentialID, &workspaceID, &redirectURI, &codeVerifier, &createdAt, &target.origin, &target.serverID, &target.scope)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			replyError(w, http.StatusBadRequest, "Invalid or expired state token")
@@ -213,10 +215,9 @@ func (h *OAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	h.logger.Info("OAuth tokens stored", "credential_id", credentialID)
 
-	// Auto-bind credential to MCP server agent bindings.
-	// Find MCP servers whose name matches the credential name prefix (e.g., "linear-oauth-xxx" → "linear")
-	// and update any bindings that have no credential yet.
-	h.autoBindCredentialToMCPServers(r.Context(), credentialID, workspaceID, mcpOrigin)
+	// Auto-bind the credential to the one MCP server the flow was started
+	// for (oauth_autobind.go).
+	h.autoBindCredentialToMCPServers(r.Context(), credentialID, workspaceID, target)
 
 	// Redirect to frontend credentials page
 	w.Header().Set("Content-Type", "text/html")
@@ -489,9 +490,9 @@ func (h *OAuthHandler) runLoopbackServer(
 		}
 
 		h.logger.Info("OAuth loopback completed", "credential_id", credentialID)
-		// Loopback re-authorizes an existing credential: no MCP origin, so
+		// Loopback re-authorizes an existing credential: no MCP server, so
 		// nothing new is bound (oauth_autobind.go).
-		h.autoBindCredentialToMCPServers(ctx, credentialID, workspaceID, "")
+		h.autoBindCredentialToMCPServers(ctx, credentialID, workspaceID, oauthBindTarget{})
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprint(w, `<html><body><script>window.close()</script><h2>Authorization successful!</h2><p>You can close this window.</p></body></html>`)
 	})

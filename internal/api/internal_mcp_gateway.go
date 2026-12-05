@@ -304,10 +304,11 @@ func (h *InternalHandler) mcpGatewayCredential(r *http.Request, wsID, agentID, s
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	// The binding alone is not enough: the credential must still be granted
-	// to this agent or its crew, or an OWNER/ADMIN must have bound it
+	// The binding alone is not enough: an OWNER/ADMIN must have bound it, or
+	// the credential must still be granted to this agent or its crew and an
+	// OWNER/ADMIN must have approved this endpoint's origin for it
 	// (mcp_binding_authz.go). Decided before anything is decrypted.
-	if refusal, rerr := mcpBindingDeliveryRefusal(r.Context(), h.db, agentID, credID, approvedBy, typ, provider, sensitivity); rerr != nil {
+	if refusal, rerr := mcpBindingDeliveryRefusal(r.Context(), h.db, agentID, credID, approvedBy, endpoint, typ, provider, sensitivity); rerr != nil {
 		return nil, "", "", "", rerr
 	} else if refusal != "" {
 		auditMCPBindingDeliveryRefusal(r.Context(), h.db, h.logger, h.deliveryAuditDedup, agentID, credID, serverID,

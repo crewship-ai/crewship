@@ -1616,13 +1616,24 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 		}
 		bindRows.Close()
 	}
-	// A binding alone does not entitle the agent to its credential: it must
-	// still be granted to the agent or its crew, or an OWNER/ADMIN must have
-	// bound it (mcp_binding_authz.go). A withheld credential leaves the
-	// server looking unbound, as a host-bound one does.
+	// A binding alone does not entitle the agent to its credential: an
+	// OWNER/ADMIN must have bound it, or it must still be granted to the agent
+	// or its crew with its endpoint origin approved by an OWNER/ADMIN
+	// (mcp_binding_authz.go). A withheld credential leaves the server looking
+	// unbound, as a host-bound one does. Only servers that are delivered are
+	// checked, against the endpoint delivered.
+	serverByID := make(map[string]*mcpServerRow, len(merged))
+	for _, srv := range merged {
+		serverByID[srv.id] = srv
+	}
 	for sid, b := range agentBindings {
-		if !b.enabled || b.credID == nil || *b.credID == "" {
+		srv := serverByID[sid]
+		if srv == nil || !b.enabled || b.credID == nil || *b.credID == "" {
 			continue
+		}
+		endpoint := ""
+		if srv.endpoint != nil {
+			endpoint = *srv.endpoint
 		}
 		var typ, provider, sensitivity string
 		if err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(type, ''), COALESCE(provider, ''), COALESCE(sensitivity, '')
@@ -1633,20 +1644,14 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 			b.credID = nil
 			continue
 		}
-		refusal, err := mcpBindingDeliveryRefusal(r.Context(), h.db, agentID, *b.credID, b.approvedBy, typ, provider, sensitivity)
+		refusal, err := mcpBindingDeliveryRefusal(r.Context(), h.db, agentID, *b.credID, b.approvedBy, endpoint, typ, provider, sensitivity)
 		if err != nil {
 			h.logger.Warn("MCP binding credential check failed; withholding it", "agent_id", agentID, "credential_id", *b.credID, "error", err)
 			b.credID = nil
 			continue
 		}
 		if refusal != "" {
-			consumer := creddelivery.ConsumerAgentFile
-			for _, srv := range merged {
-				if srv.id == sid {
-					consumer = h.mcpCredConsumer(srv.transport)
-					break
-				}
-			}
+			consumer := h.mcpCredConsumer(srv.transport)
 			auditMCPBindingDeliveryRefusal(r.Context(), h.db, h.logger, h.deliveryAuditDedup, agentID, *b.credID, sid, string(consumer), refusal)
 			b.credID = nil
 		}

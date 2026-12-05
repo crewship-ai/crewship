@@ -17,6 +17,7 @@ function renderCard() {
   return render(
     <OAuthAutoConnect
       serverName="Linear"
+      serverId="srv-linear"
       mcpURL="https://mcp.linear.app/sse"
       workspaceId="ws-1"
       authStatus="none"
@@ -126,6 +127,8 @@ describe("OAuthAutoConnect", () => {
     const [, request] = apiFetch.mock.calls[1]
     expect(JSON.parse(request.body)).toMatchObject({
       mcp_url: "https://mcp.linear.app/sse",
+      // The server binds the token to this server only (oauth_autobind.go).
+      mcp_server_id: "srv-linear",
       oauth_client_id: "client-123",
       oauth_client_secret: "secret-456",
     })
