@@ -168,6 +168,7 @@ for (const width of [1280, 390]) {
       else if (path === "/api/v1/crews") body = [{ id: "memory-crew", slug: "memory-crew", name: "Memory crew" }]
       else if (path.endsWith("/chats")) body = [{ id: "memory-chat", title: "Feedback preferences", status: "IDLE", mode: "CHAT", origin: "UI", created_by: "memory-user", visibility: "private", message_count: 1, started_at: "2026-10-15T08:00:00Z" }]
       else if (path.endsWith("/execution-profile")) body = { mode: "trusted", audience: "private" }
+      else if (path === "/api/v1/chats/memory-chat/participants") body = { participants: [{ user_id: "memory-user" }] }
       else if (path === "/api/v1/chats/memory-chat/messages") body = { messages: [{ id: "memory-message", role: "assistant", content: "Here is the completed summary.", ts: "2026-10-15T08:00:00Z" }] }
       else if (path === "/api/v1/feedback") {
         if (req.method() === "POST") {
@@ -401,6 +402,7 @@ for (const width of [1280, 390]) {
         : { feedback: [] }
       else if (path === "/api/v1/agents/entity-agent/chats") body = [{ id: "chat-1", title: "Issue cards", mode: "private", kind: "direct", status: "active", message_count: 2, started_at: "2026-10-13T09:00:00Z", updated_at: "2026-10-13T09:01:00Z" }]
       else if (path.endsWith("/execution-profile")) body = { mode: "trusted" }
+      else if (path.endsWith("/participants")) body = { participants: [{ user_id: "viewer" }] }
       else if (path.endsWith("/messages")) body = { messages: [
         { id: "trigger-message", role: "user", content: "Show the issue", ts: "2026-10-13T09:00:00Z" },
         ...(hasReply ? [{ id: "reply", role: "assistant", content: "Here is the result.", run_id: "entity-run", ts: "2026-10-13T09:01:00Z" }] : []),

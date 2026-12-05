@@ -68,6 +68,7 @@ export interface V5TurnProps {
   chatId: string
   workspaceId?: string
   executionProfile: "trusted" | "restricted" | "pending"
+  canRememberFeedback?: boolean
   onCopy: (text: string) => Promise<boolean>
   /** The one answer-again function (V7): ChatPanel's regenerate, later the server endpoint (B1). */
   onAnswerAgain?: () => void
@@ -324,7 +325,7 @@ function AssistantTurn(props: V5TurnProps) {
           meta={endOfTurnMeta({ parts })}
           chatId={chatId}
           workspaceId={workspaceId}
-          preferenceAgentId={executionProfile === "trusted" ? agentId : undefined}
+          preferenceAgentId={props.canRememberFeedback ? agentId : undefined}
           versions={props.versions}
         />
       )}
