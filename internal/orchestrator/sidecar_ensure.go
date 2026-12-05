@@ -115,6 +115,8 @@ type sidecarSettleSpec struct {
 	routeAuth  *SidecarRouteAuth
 	members    []SidecarCrewMember
 	mcpServers []MCPServerConfig
+	// mcpGatewayV1 is Config.Credentials.MCPGatewayV1 for the boot payload.
+	mcpGatewayV1 bool
 
 	// onStale fires when the running sidecar is an OLD bind-mounted binary
 	// (#1008); onReuse fires when a healthy sidecar is kept. Both optional —
@@ -188,9 +190,9 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 	if !needStart {
 		return false, nil
 	}
-	if err := startSidecar(ctx, o.container, spec.containerID, spec.runID, spec.creds, spec.memoryCfg,
+	if err := startSidecarWithOptions(ctx, o.container, spec.containerID, spec.runID, spec.creds, spec.memoryCfg,
 		spec.ipcCfg, spec.routeAuth, spec.members, spec.networkPolicy, spec.mcpServers,
-		spec.configFingerprint, logger); err != nil {
+		spec.configFingerprint, logger, sidecarStartOptions{MCPGatewayV1: spec.mcpGatewayV1}); err != nil {
 		return false, err
 	}
 	return true, nil

@@ -76,7 +76,7 @@ func (o *Orchestrator) qualifyMooringDocumentExec(ctx context.Context, req Agent
 	o.mu.RLock()
 	ipcToken, gridEnabled := o.ipcToken, o.gridCraftEnabled
 	o.mu.RUnlock()
-	if health == nil || health.Stale || health.SidecarHash != reporter.ExpectedSidecarHash() || health.TokenFP != internaltoken.Fingerprint(sidecarIPCToken(ipcToken, req.WorkspaceID, req.CrewID, privateRunLogger)) || health.ConfigFingerprint != gridcraftSidecarFingerprint(ipcToken, req.Credentials, gridEnabled) {
+	if health == nil || health.Stale || health.SidecarHash != reporter.ExpectedSidecarHash() || health.TokenFP != internaltoken.Fingerprint(sidecarIPCToken(ipcToken, req.WorkspaceID, req.CrewID, privateRunLogger)) || health.ConfigFingerprint != o.mcpGatewaySidecarFingerprint(ipcToken, gridcraftSidecarFingerprint(ipcToken, req.Credentials, gridEnabled), req, false) {
 		return ErrPrivateRunUnqualified
 	}
 	digest := sha256.Sum256([]byte(privateDocumentMCP(req)))

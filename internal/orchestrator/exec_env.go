@@ -464,12 +464,22 @@ func extractEnvRefs(s string) []string {
 // collectRequestMCPEnvRefs is shared by explicit value injection and native
 // alias preparation, including workers and migrated table-based MCP bindings.
 func collectRequestMCPEnvRefs(req AgentRunRequest) map[string]bool {
-	refs := collectMCPEnvRefs(req.CrewMCPConfigJSON, req.AgentMCPConfigJSON)
+	// Credentials v2: references that exist only for a gateway-routed server
+	// (its HTTP headers) or for a stdio server creddelivery.Decide refused are
+	// not served from the agent env. Both flags off: excluded is empty.
+	var excluded map[string]bool
+	if req.mcpCredentialPolicyActive() {
+		excluded = mcpExcludedServers(req)
+	}
+	refs := collectMCPEnvRefsExcluding(excluded, req.CrewMCPConfigJSON, req.AgentMCPConfigJSON)
 
 	// Also collect from table-based MCPServers (after JSON blob migration).
 	// Substring-aware scan covers values like "Bearer ${TOKEN}" and bare
 	// $VAR, not just whole-string ${VAR} as before.
 	for _, srv := range req.MCPServers {
+		if excluded[srv.Name] {
+			continue
+		}
 		for _, v := range srv.Env {
 			for _, name := range extractEnvRefs(v) {
 				refs[name] = true
@@ -490,6 +500,11 @@ type credentialMCPReferenceConfig struct {
 }
 
 func collectMCPEnvRefs(configs ...string) map[string]bool {
+	return collectMCPEnvRefsExcluding(nil, configs...)
+}
+
+// collectMCPEnvRefsExcluding is collectMCPEnvRefs that skips the named servers.
+func collectMCPEnvRefsExcluding(excluded map[string]bool, configs ...string) map[string]bool {
 	refs := make(map[string]bool)
 	for _, cfg := range configs {
 		if cfg == "" {
@@ -499,7 +514,10 @@ func collectMCPEnvRefs(configs ...string) map[string]bool {
 		if err := json.Unmarshal([]byte(cfg), &wrapper); err != nil {
 			continue
 		}
-		for _, srv := range wrapper.MCPServers {
+		for name, srv := range wrapper.MCPServers {
+			if excluded[name] {
+				continue
+			}
 			for _, v := range srv.Env {
 				for _, name := range extractEnvRefs(v) {
 					refs[name] = true
