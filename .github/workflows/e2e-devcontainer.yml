@@ -51,7 +51,7 @@ on:
 # GitHub cron jitter can be ±5 min; cancel any in-flight run if a fresh
 # schedule fires so we don't queue duplicate slow E2E runs.
 concurrency:
-  group: e2e-devcontainer-${{ github.ref }}
+  group: e2e-devcontainer-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.podman_cache_only && '-podman-cache' || '' }}
   cancel-in-progress: true
 
 permissions:
