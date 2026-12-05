@@ -1828,6 +1828,22 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			"agent_id", req.AgentID, "container_id", req.ContainerID)
 	}
 
+	// Credentials v2: an LLM key the API tier passed as sidecar-held but that
+	// this run's env builder would write into the agent env is decided for
+	// the agent env (llm_key_agent_env.go). Enforced refusals fail the run
+	// before the sidecar starts; the rest is delivered and warned about.
+	viaSidecar := sidecarEnabled || (bedrockRun(*req) && req.SkipSidecar)
+	refusals := agentEnvLLMKeyRefusals(*req, viaSidecar, keeperEnabled)
+	for _, r := range refusals {
+		o.loggerForRun(*req).Warn("LLM key reaches the agent env, where credential delivery refuses it",
+			"agent_id", req.AgentID, "credential_id", r.Credential.ID, "env_var", r.Credential.EnvVarName,
+			"adapter", req.CLIAdapter, "reason", r.Decision.Reason, "enforced", r.Enforced)
+	}
+	if err := agentEnvLLMKeyRefusedError(refusals); err != nil {
+		o.failRun(ctx, *req, runID, "error")
+		return nil, err
+	}
+
 	// A peer query reuses the running crew sidecar; it must never restart
 	// that process while its parent waits for the answer. The sidecar resolves
 	// the exact peer account from host authority when it was not boot-loaded.

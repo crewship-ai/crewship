@@ -211,7 +211,7 @@ func TestAgentRunConsumer(t *testing.T) {
 		{deliveredCredential{Type: "OAUTH2", Provider: "NONE", EnvVar: "GOOGLE_ACCESS_TOKEN"}, creddelivery.ConsumerAgentEnv},
 	}
 	for _, tc := range cases {
-		if got := agentRunConsumer(tc.d); got != tc.want {
+		if got := agentRunConsumer(tc.d, agentRunShape{}); got != tc.want {
 			t.Errorf("agentRunConsumer(%s/%s/%s) = %s, want %s", tc.d.Type, tc.d.Provider, tc.d.EnvVar, got, tc.want)
 		}
 	}

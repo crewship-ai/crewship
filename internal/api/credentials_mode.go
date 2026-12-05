@@ -29,8 +29,10 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/codexauth"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
+	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/geminiauth"
 	"github.com/crewship-ai/crewship/internal/llmroute"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
@@ -64,6 +66,16 @@ type credentialModeFacts struct {
 	// an MCP binding (agent grant, credential binding or crew link). A
 	// credential bound only to MCP servers is judged by those servers alone.
 	DirectDelivery bool
+	// Runs are the agents it reaches directly, with the variable it arrives
+	// under and their adapter and model: whether an LLM key stays in the
+	// sidecar depends on the CLI that runs (agentRunConsumer).
+	Runs []credentialModeRun
+}
+
+// credentialModeRun is one direct delivery of a credential to an agent.
+type credentialModeRun struct {
+	EnvVar string
+	Shape  agentRunShape
 }
 
 // credentialDeliveryMode is the computed mode of one credential.
@@ -150,6 +162,18 @@ func primaryAgentConsumer(f credentialModeFacts) creddelivery.Consumer {
 	return creddelivery.ConsumerAgentEnv
 }
 
+// llmKeyInRunEnv reports whether the agent run r gets the real value of an LLM
+// key the credential alone would leave in the sidecar: the same question
+// agentRunConsumer asks at delivery.
+func llmKeyInRunEnv(f credentialModeFacts, r credentialModeRun) bool {
+	if f.Type == CredTypeProviderLogin || f.HandleOnly {
+		return false
+	}
+	return orchestrator.LLMKeyInAgentEnv(r.Shape.CLIAdapter, r.Shape.LLMProvider, r.Shape.LLMModel, orchestrator.Credential{
+		ID: f.CredentialID, EnvVarName: r.EnvVar, Type: f.Type, Provider: f.Provider,
+	})
+}
+
 // credentialAgentConsumers lists every consumer the credential would be
 // handed to. An HTTP MCP server goes through the sidecar gateway only when
 // the gateway rollout flag is on; otherwise its credential lands in the
@@ -167,7 +191,18 @@ func credentialAgentConsumers(f credentialModeFacts, mcpGatewayV1 bool) []credde
 		}
 	}
 	if len(f.MCPTransports) == 0 || f.DirectDelivery {
-		set[primaryAgentConsumer(f)] = true
+		primary := primaryAgentConsumer(f)
+		viaProxy := len(f.Runs) == 0
+		for _, r := range f.Runs {
+			if primary == creddelivery.ConsumerSidecarProxy && llmKeyInRunEnv(f, r) {
+				set[creddelivery.ConsumerAgentEnv] = true
+			} else {
+				viaProxy = true
+			}
+		}
+		if viaProxy {
+			set[primary] = true
+		}
 	}
 	out := make([]creddelivery.Consumer, 0, len(set))
 	for c := range set {
@@ -315,6 +350,9 @@ func loadCredentialModeRows(ctx context.Context, db *sql.DB, credIDs []string, c
 		return nil, err
 	}
 	prow.Close()
+	if err := loadCredentialModeRuns(ctx, db, out, ph, args, crewArgs); err != nil {
+		return nil, err
+	}
 	for _, p := range paths {
 		r, ok := out[p.credID]
 		if !ok {
@@ -332,6 +370,61 @@ func loadCredentialModeRows(ctx context.Context, db *sql.DB, credIDs []string, c
 		}
 	}
 	return out, nil
+}
+
+// loadCredentialModeRuns fills Runs: every agent a credential reaches by grant,
+// binding or crew link, with the variable it arrives under and the agent's
+// adapter and model. crewArgs narrows to one crew's agents (empty = all).
+func loadCredentialModeRuns(ctx context.Context, db *sql.DB, out map[string]*credentialModeRow, ph string, args, crewArgs []any) error {
+	crewFilter := ""
+	if len(crewArgs) > 0 {
+		crewFilter = " AND a.crew_id = ?"
+	}
+	const shape = `COALESCE(a.cli_adapter,''), COALESCE(a.llm_provider,''), COALESCE(a.llm_model,'')`
+	q := `
+		SELECT 'grant', ac.credential_id, COALESCE(ac.env_var_name,''), ` + shape + `
+		FROM agent_credentials ac JOIN agents a ON a.id = ac.agent_id AND a.deleted_at IS NULL
+		WHERE ac.credential_id IN (` + ph + `)` + crewFilter + `
+		UNION ALL
+		SELECT 'binding', b.credential_id, b.slot, ` + shape + `
+		FROM credential_bindings b JOIN agents a ON a.deleted_at IS NULL AND a.workspace_id = b.workspace_id
+			AND ((b.scope = 'AGENT' AND a.id = b.agent_id) OR (b.scope = 'CREW' AND a.crew_id = b.crew_id) OR b.scope = 'WORKSPACE')
+		WHERE b.credential_id IN (` + ph + `)` + crewFilter + `
+		UNION ALL
+		SELECT 'crew', cc.credential_id, COALESCE(c.name,''), ` + shape + `
+		FROM credential_crews cc JOIN credentials c ON c.id = cc.credential_id
+		JOIN agents a ON a.crew_id = cc.crew_id AND a.deleted_at IS NULL
+		WHERE cc.credential_id IN (` + ph + `)` + crewFilter
+	var qargs []any
+	for i := 0; i < 3; i++ {
+		qargs = append(qargs, args...)
+		qargs = append(qargs, crewArgs...)
+	}
+	rows, err := db.QueryContext(ctx, q, qargs...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, credID string
+		var run credentialModeRun
+		if err := rows.Scan(&kind, &credID, &run.EnvVar, &run.Shape.CLIAdapter, &run.Shape.LLMProvider, &run.Shape.LLMModel); err != nil {
+			return err
+		}
+		r, ok := out[credID]
+		if !ok {
+			continue
+		}
+		// A crew link arrives under the credential's name, folded onto a
+		// legal variable the way resolveDeliverySlots does.
+		if kind == "crew" && !credname.Valid(run.EnvVar) {
+			if folded, ok := credname.Canonical(run.EnvVar); ok {
+				run.EnvVar = folded
+			}
+		}
+		r.facts.Runs = append(r.facts.Runs, run)
+	}
+	return rows.Err()
 }
 
 // bindingCrewFilter narrows credential_bindings to the ones that reach a crew:
