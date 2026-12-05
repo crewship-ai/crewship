@@ -14,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
 // seedBoundMCPCredential creates a workspace MCP server with the given
@@ -275,6 +276,11 @@ func TestComposioDefaultKey_GatewayV1NotDecrypted(t *testing.T) {
 // The rollout flags reach the internal handler from config; nil config leaves
 // both off (today's behaviour).
 func TestInternalHandler_ApplyCredentialsConfig(t *testing.T) {
+	prevProc, prevPipe := processCredentialDeliveryV2.Load(), pipeline.CredentialDeliveryV2()
+	t.Cleanup(func() {
+		setProcessCredentialDeliveryV2(prevProc)
+		pipeline.SetCredentialDeliveryV2(prevPipe)
+	})
 	h := &InternalHandler{}
 	h.applyCredentialsConfig(nil)
 	if h.credDeliveryV2.Load() || h.mcpGatewayV1.Load() {
@@ -286,5 +292,8 @@ func TestInternalHandler_ApplyCredentialsConfig(t *testing.T) {
 	}
 	if g := h.newRunDeliveryGate("a"); !g.deliverV2 {
 		t.Fatalf("run gate does not see delivery_v2")
+	}
+	if !processCredentialDeliveryV2.Load() || !pipeline.CredentialDeliveryV2() {
+		t.Fatalf("process-wide delivery_v2 not applied (crew service / delegation / routines)")
 	}
 }

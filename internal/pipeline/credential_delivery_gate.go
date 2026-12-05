@@ -19,6 +19,9 @@ var credentialDeliveryV2 atomic.Bool
 // refusals are enforced either way.
 func SetCredentialDeliveryV2(on bool) { credentialDeliveryV2.Store(on) }
 
+// CredentialDeliveryV2 reports the current setting.
+func CredentialDeliveryV2() bool { return credentialDeliveryV2.Load() }
+
 type vaultCredentialMeta struct {
 	id, name, credType, provider, sensitivity, agentDelivery string
 	handleOnly                                               bool
