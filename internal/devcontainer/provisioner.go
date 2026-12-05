@@ -481,6 +481,12 @@ func cleanupProvisioningContainer(docker CommitClient, id string, timeout time.D
 	_, _ = docker.ContainerRemove(removeCtx, id, client.ContainerRemoveOptions{Force: true})
 }
 
+// provisionerSchemaVersion invalidates all cached images when this changes.
+// Bump when:
+//   - Provisioning logic changes meaningfully (feature install order, env injection, etc.)
+//   - Core mount layout changes
+//   - Any backward-incompatible runtime change
+
 func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Config, miseConfig string, opts ...ProvisionOption) (*ProvisionResult, error) {
 	o := &provisionOpts{}
 	for _, fn := range opts {

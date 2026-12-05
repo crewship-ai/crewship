@@ -120,3 +120,20 @@ func TestProvisionScratchCleanupGivesRemoveItsOwnTimeout(t *testing.T) {
 		t.Fatalf("cleanup budgets: stop %v, remove %v", daemon.stopErr, daemon.removeErr)
 	}
 }
+
+func TestProvisionExecRejectsRunningExitAfterWaitDeadline(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	peer.Close()
+	calls := 0
+	daemon := &testProvisionExecDaemon{conn: conn, inspect: func() client.ExecInspectResult {
+		calls++
+		return client.ExecInspectResult{Running: true}
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	_, code, err := NewInstaller(daemon, testLogger()).execInContainer(ctx, "scratch", []string{"fixture"}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || code != -1 || calls == 0 {
+		t.Fatalf("unfinished exec returned code %d, %d inspections, error %v", code, calls, err)
+	}
+}
