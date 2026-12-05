@@ -136,6 +136,11 @@ const (
 	// Metadata carries outcome, mode, reason, part, consumer and purpose;
 	// never the value.
 	AuditEventDeliveryDecision CredentialAuditEvent = "DELIVERY_DECISION"
+	// AuditEventAgentDeliveryException (credentials PRD 1.0 M-04): an admin
+	// approved or withdrew the plaintext exception for agent delivery.
+	// Metadata carries the action (set|changed|cleared), the reason, the
+	// previous reason and the actor; never the value.
+	AuditEventAgentDeliveryException CredentialAuditEvent = "AGENT_DELIVERY_EXCEPTION"
 )
 
 var validAuditEvents = map[CredentialAuditEvent]struct{}{
@@ -159,7 +164,8 @@ var validAuditEvents = map[CredentialAuditEvent]struct{}{
 
 	AuditEventAllowedHosts: {},
 
-	AuditEventDeliveryDecision: {},
+	AuditEventDeliveryDecision:       {},
+	AuditEventAgentDeliveryException: {},
 }
 
 // credentialAuditDropped counts audit events that a best-effort call

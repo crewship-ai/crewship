@@ -97,6 +97,8 @@ func (h *IntegrationHandler) ResolveAgentIntegrations(w http.ResponseWriter, r *
 		for i := range result {
 			result[i].EnvJSON = redactIntegrationJSON(result[i].EnvJSON)
 			result[i].ConfigJSON = redactIntegrationJSON(result[i].ConfigJSON)
+			result[i].ArgsJSON = redactIntegrationJSON(result[i].ArgsJSON)
+			result[i].Endpoint = redactEndpointURL(result[i].Endpoint)
 		}
 	}
 	writeJSON(w, http.StatusOK, result)

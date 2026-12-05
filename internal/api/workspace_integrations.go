@@ -157,7 +157,7 @@ func (h *IntegrationHandler) CreateWorkspaceIntegration(w http.ResponseWriter, r
 		replyError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
 		return
 	}
 	if req.DisplayName == "" {
@@ -269,7 +269,7 @@ func (h *IntegrationHandler) UpdateWorkspaceIntegration(w http.ResponseWriter, r
 		return
 	}
 
-	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON) {
+	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
 		return
 	}
 

@@ -179,6 +179,7 @@ var decryptAllowlist = map[string]string{
 	"internal/api/internal_bedrock.go#InternalHandler.ResolveBedrock":                                 "exempt: SIDECAR_PROXY — Bedrock material is fetched by the sidecar proxy, Decide is always Protected there",
 	"internal/api/internal_credentials.go#InternalHandler.ListCredentials":                            "exempt: SIDECAR_PROXY TokenSyncer (include_values opt-in); matrix X1 — the agent can reach this endpoint through the sidecar, tracked as an open item",
 	"internal/api/internal_handler.go#decryptCredential":                                              "exempt: the opener itself; every caller is listed",
+	"internal/api/internal_mcp_gateway.go#InternalHandler.mcpGatewayCredential":                       "gated: HTTP MCP upstream credential → MCP_GATEWAY snapshot for the sidecar, plaintext http refused before decrypt",
 	"internal/api/internal_mcp.go#ensureFreshOAuthToken":                                              "gated: refresh material → OAUTH_REFRESH (server-side refresh)",
 	"internal/api/internal_mcp.go#resolveOneEnvVar":                                                   "gated: ${VAR} references in MCP configs → AGENT_ENV, granted ACTIVE credentials only",
 	"internal/api/issue_code_links.go#resolveCodeLinkCredential":                                      "exempt: server-side git host API call for issue code links",

@@ -223,6 +223,10 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// mcp_config_json values only for OWNER / ADMIN (integration_secrets.go).
+	for i := range result {
+		result[i].MCPConfigJSON = redactMCPConfigBlob(RoleFromContext(r.Context()), result[i].MCPConfigJSON)
+	}
 	writeListMeta(w, total, limit, offset)
 	writeJSON(w, http.StatusOK, result)
 }
@@ -325,6 +329,7 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a.HumanInboxEnabled = h.agentInboxEnabled != nil && h.agentInboxEnabled(workspaceID)
+	a.MCPConfigJSON = redactMCPConfigBlob(RoleFromContext(r.Context()), a.MCPConfigJSON)
 	writeJSON(w, http.StatusOK, a)
 }
 

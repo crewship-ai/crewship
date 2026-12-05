@@ -77,6 +77,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 		agents.SetLicense(r.license)
 	}
 	creds := NewCredentialHandler(r.db, r.logger)
+	creds.mcpGatewayV1 = r.credentialsConfig != nil && r.credentialsConfig.MCPGatewayV1
 	// Revoke → remove file-based /secrets from running containers (#814).
 	// Reuses the container provider already wired for the keeper's exec path;
 	// nil (tests / --no-docker) makes reconciliation a no-op.
@@ -372,6 +373,14 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	// refuses anything that is not a person; see credential_allowed_hosts.go.
 	r.mux.Handle("GET /api/v1/credentials/{credentialId}/allowed-hosts", authed(wsCtx(http.HandlerFunc(creds.GetAllowedHosts))))
 	r.authedMut("PUT", "/api/v1/credentials/{credentialId}/allowed-hosts", roleManage, creds.SetAllowedHosts)
+	// Agent delivery exception (credentials PRD 1.0 §1, M-04): an admin
+	// approves, with a reason, that the agent may receive this credential in
+	// plaintext; clearing it returns the credential to protected/refused.
+	r.authedMut("PUT", "/api/v1/credentials/{credentialId}/agent-delivery/exception", roleManage, creds.SetAgentDeliveryException)
+	r.authedMut("DELETE", "/api/v1/credentials/{credentialId}/agent-delivery/exception", roleManage, creds.ClearAgentDeliveryException)
+	// Per-crew delivery modes: what each credential of the crew would be
+	// before a run (protected / exception / refused).
+	r.mux.Handle("GET /api/v1/crews/{crewId}/credential-modes", authed(wsCtx(http.HandlerFunc(creds.CrewCredentialModes))))
 	r.mux.Handle("GET /api/v1/credentials/{credentialId}/rotations", authed(wsCtx(http.HandlerFunc(creds.ListRotations))))
 	r.authedMut("DELETE", "/api/v1/credential-rotations/{rotationId}", roleInline, creds.CancelRotation)
 	// Per-tool granularity (Cursor parity, CONNECTIONS.md §3.1)
