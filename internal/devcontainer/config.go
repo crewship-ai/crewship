@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 )
 
 // Typed errors for validation failures.
@@ -25,6 +27,7 @@ var (
 	ErrPrivilegedNotAllowed = errors.New("devcontainer: privileged mode requires the workspace allow_privileged_credentials flag")
 	ErrCapabilityNotAllowed = errors.New("devcontainer: capability not allowed")
 	ErrMountNotAllowed      = errors.New("devcontainer: mount source not allowed")
+	ErrLoaderEnvNotAllowed  = errors.New("devcontainer: containerEnv may not set a loader variable")
 )
 
 // Config represents the subset of devcontainer.json that Crewship supports.
@@ -587,6 +590,20 @@ func (c *Config) ValidateSecurity(allowPrivileged bool) error {
 		if !IsAllowedMountSource(m.Source) {
 			return fmt.Errorf("%w: %q", ErrMountNotAllowed, m.Source)
 		}
+	}
+	// A loader variable in the crew's environment acts in the env(1) that
+	// wraps every privileged exec (sidecar launch, root preflight steps)
+	// before it clears the environment; a runtime that cannot override it
+	// would load the crew's code as root (security review 5, finding 5).
+	names := make([]string, 0, len(c.ContainerEnv))
+	for name := range c.ContainerEnv {
+		if dockerutil.IsLoaderEnvName(name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		sort.Strings(names)
+		return fmt.Errorf("%w: %s (LD_* and C library loader variables reach privileged steps; remove them)", ErrLoaderEnvNotAllowed, strings.Join(names, ", "))
 	}
 	return nil
 }

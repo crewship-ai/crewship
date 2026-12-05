@@ -95,6 +95,10 @@ func TestValidateSecurity(t *testing.T) {
 		{"allowed mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/dev/fuse", Target: "/dev/fuse"}}}, false, nil},
 		{"disallowed mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/var/run/docker.sock", Target: "/x"}}}, false, ErrMountNotAllowed},
 		{"host path mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/etc", Target: "/x"}}}, false, ErrMountNotAllowed},
+		{"LD_PRELOAD in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_PRELOAD": "/w/x.so"}}, true, ErrLoaderEnvNotAllowed},
+		{"presence loader var in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_SHOW_AUXV": "1"}}, false, ErrLoaderEnvNotAllowed},
+		{"GCONV_PATH in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"GCONV_PATH": "/w"}}, false, ErrLoaderEnvNotAllowed},
+		{"plain containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"APP_MODE": "x", "LANGUAGE": "en", "ENV": "prod"}}, false, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

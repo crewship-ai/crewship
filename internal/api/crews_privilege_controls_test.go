@@ -118,3 +118,40 @@ func TestUpdateCrew_PrivilegedWithoutFlag_Forbidden(t *testing.T) {
 		t.Fatalf("update status = %d, want 403; body=%s", pr.Code, pr.Body.String())
 	}
 }
+
+// Security review 5, finding 5: a crew's containerEnv may not set a loader
+// variable (any LD_ name, GCONV_PATH and the other C library ones). It acts
+// in the env(1) wrapping every privileged exec before that clears the
+// environment, and a runtime that cannot override it (an older Apple
+// container CLI) would load the crew's code as root. Refused on create and
+// update alike, whatever the provider.
+func TestCrewContainerEnv_LoaderVariablesRefused(t *testing.T) {
+	h, userID, wsID := covCCHandler(t)
+	for _, name := range []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_TRACE_LOADED_OBJECTS", "GCONV_PATH"} {
+		cfg := `{"image":"debian:bookworm-slim","containerEnv":{"APP_MODE":"x","` + name + `":"/workspace/x"}}`
+		rr := covCCPost(h, userID, wsID, map[string]any{"name": "Env Crew", "slug": "env-" + strings.ToLower(strings.ReplaceAll(name, "_", "-")), "devcontainer_config": cfg})
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), name) {
+			t.Fatalf("create with %s: %d %s, want 400 naming it", name, rr.Code, rr.Body.String())
+		}
+	}
+	rr := covCCPost(h, userID, wsID, map[string]any{"name": "Env Crew", "slug": "env-ok",
+		"devcontainer_config": `{"image":"debian:bookworm-slim","containerEnv":{"APP_MODE":"x","LANGUAGE":"en"}}`})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create with a plain containerEnv: %d %s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"devcontainer_config": `{"image":"debian:bookworm-slim","containerEnv":{"LD_AUDIT":"/workspace/a.so"}}`})
+	req := httptest.NewRequest("PATCH", "/api/v1/crews/"+created.ID, bytes.NewReader(body))
+	req.SetPathValue("crewId", created.ID)
+	req = withWorkspaceUser(req, userID, wsID, "OWNER")
+	pr := httptest.NewRecorder()
+	h.Update(pr, req)
+	if pr.Code != http.StatusBadRequest || !strings.Contains(pr.Body.String(), "LD_AUDIT") {
+		t.Fatalf("update with LD_AUDIT: %d %s, want 400 naming it", pr.Code, pr.Body.String())
+	}
+}

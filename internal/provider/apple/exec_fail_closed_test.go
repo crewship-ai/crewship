@@ -16,6 +16,7 @@ package apple
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -90,7 +91,7 @@ func TestExec_RefusesPrivilegedUser(t *testing.T) {
 // root-requiring preflight steps use; without it being honoured those steps
 // break, so the guard must not be an unconditional ban.
 func TestExec_AllowPrivilegedPermitsRoot(t *testing.T) {
-	fake := installFakeContainer(t, `exit 0`)
+	fake := installFakeContainer(t, inspectBody(agentContainerUser)+`exit 0`)
 	p := newTestProvider(Config{})
 
 	res, err := p.Exec(context.Background(), provider.ExecConfig{
@@ -156,5 +157,89 @@ func TestExecInteractive_RefusesPrivilegedUser(t *testing.T) {
 	}
 	if calls := fake.calls(t); len(calls) != 0 {
 		t.Errorf("refused interactive exec still invoked the CLI: %v", calls)
+	}
+}
+
+// inspectEnvBody answers `container inspect` with a container whose
+// configured environment is env, and succeeds silently for everything else.
+func inspectEnvBody(env ...string) string {
+	quoted := make([]string, len(env))
+	for i, kv := range env {
+		quoted[i] = `"` + kv + `"`
+	}
+	return `
+case "$1" in
+  inspect)
+    printf '%s' '[{"status":{"state":"running"},"configuration":{"id":"cid-1","initProcess":{"user":{"raw":{"userString":"1001:1001"}},"environment":[` + strings.Join(quoted, ",") + `]}}}]'
+    exit 0;;
+esac
+exit 0`
+}
+
+// Security review 5, finding 5: the Apple provider checks the container's
+// configured environment before a privileged exec, like Docker and Podman. A
+// presence-only loader variable (env(1) would exit 0 without running) is
+// refused on every CLI. On a CLI whose environment transport is not verified
+// the loader overrides cannot be applied, so the crew's LD_PRELOAD (or any
+// loader variable) is refused there too instead of reaching a root env(1).
+// The CLI never execs in a refused case.
+func TestExec_PrivilegedRefusesLoaderVariablesInContainerEnv(t *testing.T) {
+	cases := []struct {
+		name    string
+		version string
+		env     []string
+		refused error
+	}{
+		{"presence variable, verified CLI", "1.7.1", []string{"PATH=/usr/bin", "LD_TRACE_LOADED_OBJECTS=1"}, dockerutil.ErrPresenceLoaderEnv},
+		{"presence variable, old CLI", "0.9.0", []string{"LD_SHOW_AUXV=1"}, dockerutil.ErrPresenceLoaderEnv},
+		{"LD_PRELOAD, old CLI", "0.9.0", []string{"LD_PRELOAD=/workspace/x.so"}, dockerutil.ErrUnoverriddenLoaderEnv},
+		{"GCONV_PATH, unknown CLI", "", []string{"GCONV_PATH=/workspace/gconv"}, dockerutil.ErrUnoverriddenLoaderEnv},
+		{"LD_PRELOAD, verified CLI (overridden)", "1.7.1", []string{"LD_PRELOAD=/workspace/x.so"}, nil},
+		{"clean env, old CLI", "0.9.0", []string{"PATH=/usr/bin", "LANGUAGE=en"}, nil},
+	}
+	for _, tc := range cases {
+		for _, interactive := range []bool{false, true} {
+			name := tc.name
+			if interactive {
+				name += "/interactive"
+			}
+			t.Run(name, func(t *testing.T) {
+				fake := installFakeContainer(t, inspectEnvBody(tc.env...))
+				p := newTestProvider(Config{})
+				p.cliVersion = tc.version
+				var err error
+				if interactive {
+					var res *provider.InteractiveExecResult
+					res, err = p.ExecInteractive(context.Background(), provider.InteractiveExecConfig{ContainerID: "cid-1", Cmd: []string{"/bin/sh"}, User: "1002:1002"})
+					if err == nil {
+						closeConnWriteHalf(t, res.Conn)
+						_, _ = io.ReadAll(res.Conn)
+						waitExecDone(t, p, res.ExecID)
+						_ = res.Conn.Close()
+					}
+				} else {
+					var res *provider.ExecResult
+					res, err = p.Exec(context.Background(), provider.ExecConfig{ContainerID: "cid-1", Cmd: []string{"/usr/bin/id"}, User: "root", AllowPrivileged: true})
+					if err == nil {
+						drainExec(t, res)
+					}
+				}
+				execs := 0
+				for _, c := range fake.calls(t) {
+					if strings.HasPrefix(c, "exec ") {
+						execs++
+					}
+				}
+				if tc.refused == nil {
+					if err != nil || execs != 1 {
+						t.Fatalf("err = %v, execs = %d; want the exec to run", err, execs)
+					}
+					return
+				}
+				if !errors.Is(err, tc.refused) || execs != 0 {
+					t.Fatalf("err = %v, execs = %d; want %v before any exec", err, execs, tc.refused)
+				}
+			})
+		}
 	}
 }

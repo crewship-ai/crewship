@@ -224,3 +224,53 @@ func CheckConfinedExecContainerEnv(containerEnv []string) error {
 	}
 	return fmt.Errorf("%w: remove %s from the crew's containerEnv or the image", ErrPresenceLoaderEnv, strings.Join(set, ", "))
 }
+
+// privilegedExecLibcVars are the privilegedExecLoaderVars without the LD_
+// prefix that the C library acts on inside env(1) itself, before its -i
+// clears the environment: GCONV_PATH and GLIBC_TUNABLES can load or change
+// code, the rest change how the wrapper reads files and resolves names. The
+// config-file variables of tools (XDG_CONFIG_HOME, BASH_ENV, CURL_HOME, …)
+// are not listed: env(1) does not read them, and -i removes them for the
+// command.
+var privilegedExecLibcVars = []string{
+	"GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "NLSPATH", "MALLOC_TRACE",
+	"MALLOC_CHECK_", "MALLOC_PERTURB_", "HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN",
+}
+
+// IsLoaderEnvName reports whether a container environment variable named
+// name acts in a privileged exec's env(1) wrapper before its -i: any LD_
+// name (the dynamic loader's, including the presence-only ones) or one of
+// privilegedExecLibcVars. A crew's containerEnv may not set one (security
+// review 5, finding 5): only PrivilegedExecWrapperEnv keeps them from
+// reaching a root env(1), and not every runtime can apply it.
+func IsLoaderEnvName(name string) bool {
+	return strings.HasPrefix(name, "LD_") || slices.Contains(privilegedExecLibcVars, name)
+}
+
+// ErrUnoverriddenLoaderEnv refuses a confined exec on a runtime that cannot
+// apply PrivilegedExecWrapperEnv into a container whose own environment sets
+// a loader variable: env(1) would run as root with it.
+var ErrUnoverriddenLoaderEnv = errors.New("privileged exec refused: the container environment sets a loader variable this container runtime cannot override")
+
+// CheckUnoverriddenExecContainerEnv is CheckConfinedExecContainerEnv for a
+// runtime that runs the confined command without PrivilegedExecWrapperEnv
+// (an Apple container CLI whose environment transport is not verified).
+// Besides the presence-only variables it refuses every variable
+// IsLoaderEnvName names, so the crew's LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT
+// or GCONV_PATH never loads code into a root env(1).
+func CheckUnoverriddenExecContainerEnv(containerEnv []string) error {
+	if err := CheckConfinedExecContainerEnv(containerEnv); err != nil {
+		return err
+	}
+	var set []string
+	for _, kv := range containerEnv {
+		name, _, _ := strings.Cut(kv, "=")
+		if IsLoaderEnvName(name) && !slices.Contains(set, name) {
+			set = append(set, name)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: remove %s from the crew's containerEnv or the image, or upgrade the container runtime", ErrUnoverriddenLoaderEnv, strings.Join(set, ", "))
+}

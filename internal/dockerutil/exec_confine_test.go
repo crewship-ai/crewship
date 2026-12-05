@@ -265,3 +265,23 @@ func TestCheckConfinedExecContainerEnv(t *testing.T) {
 		}
 	}
 }
+
+// IsLoaderEnvName covers every LD_ name and the C library variables the
+// wrapper Env overrides, and nothing a crew sets for ordinary tools.
+func TestIsLoaderEnvName(t *testing.T) {
+	for _, name := range privilegedExecLibcVars {
+		if !slices.Contains(privilegedExecLoaderVars, name) {
+			t.Errorf("%s is refused in containerEnv but not overridden for env(1)", name)
+		}
+	}
+	for _, name := range append(append([]string{"LD_PRELOAD", "LD_ANYTHING"}, privilegedExecPresenceLoaderVars...), privilegedExecLibcVars...) {
+		if !IsLoaderEnvName(name) {
+			t.Errorf("IsLoaderEnvName(%q) = false", name)
+		}
+	}
+	for _, name := range []string{"PATH", "LANGUAGE", "ENV", "BASH_ENV", "XDG_CONFIG_HOME", "OLD_PRELOAD"} {
+		if IsLoaderEnvName(name) {
+			t.Errorf("IsLoaderEnvName(%q) = true", name)
+		}
+	}
+}

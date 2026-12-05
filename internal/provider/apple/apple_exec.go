@@ -69,7 +69,7 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
 		return nil, fmt.Errorf("exec: %w", err)
 	}
 
@@ -146,12 +146,18 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 // user (the sidecar UID, root); see dockerutil.ConfineExec. The command runs
 // under `/usr/bin/env -i` with a fixed environment. The returned Env
 // overrides the loader variables for env(1) itself; it carries no secret and
-// travels off argv like any other exec environment (execEnvFor). On a CLI
-// whose environment transport is not verified it is left out rather than
-// failing a root step: the command itself still starts from env -i. An empty
+// travels off argv like any other exec environment (execEnvFor). An empty
 // caller user resolved to the container's own configured user, the agent,
 // which keeps the container environment.
-func (p *Provider) confineExplicitExecUser(callerUser, resolvedUser string, cmd, env []string) ([]string, []string, error) {
+//
+// Before a confined exec the container's configured environment (image plus
+// crew containerEnv, from `container inspect`) is checked, as on Docker and
+// Podman (security review 5, finding 5): a presence-only loader variable
+// would make env(1) exit 0 without running the command. On a CLI whose
+// environment transport is not verified the override Env is left out rather
+// than failing every root step, so there any loader variable in the
+// container environment is refused too: env(1) would run as root with it.
+func (p *Provider) confineExplicitExecUser(ctx context.Context, containerID, callerUser, resolvedUser string, cmd, env []string) ([]string, []string, error) {
 	if callerUser == "" {
 		return cmd, env, nil
 	}
@@ -159,8 +165,19 @@ func (p *Provider) confineExplicitExecUser(callerUser, resolvedUser string, cmd,
 	if err != nil || dockerutil.IsAgentExecUser(resolvedUser) {
 		return confinedCmd, confinedEnv, err
 	}
+	info, err := p.inspectContainer(ctx, containerID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("inspect container %s before a privileged exec: %w", containerID, err)
+	}
+	containerEnv := info.Configuration.InitProcess.Environment
 	if checkExecEnvCLIVersion(p.cliVersion) != nil {
+		if err := dockerutil.CheckUnoverriddenExecContainerEnv(containerEnv); err != nil {
+			return nil, nil, err
+		}
 		return confinedCmd, nil, nil
+	}
+	if err := dockerutil.CheckConfinedExecContainerEnv(containerEnv); err != nil {
+		return nil, nil, err
 	}
 	return confinedCmd, confinedEnv, nil
 }
@@ -274,7 +291,7 @@ func (p *Provider) ExecInteractive(ctx context.Context, cfg provider.Interactive
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
 		return nil, fmt.Errorf("exec interactive: %w", err)
 	}
 
