@@ -194,12 +194,11 @@ func TestMCPGatewayV1_UpstreamSessionPerRunServerRevision(t *testing.T) {
 		t.Fatalf("upstream sessions = %d, want 3 (one per run)", got)
 	}
 
-	// Rotate: new revision. The next call (after the snapshot refresh) opens a
-	// new session for run-1 and terminates the old one.
+	// Rotate: new revision. The next call opens a new session for run-1 and
+	// terminates the old one.
 	spec := bearerSpec("srv-1", up)
 	spec.Revision = "rev-2"
 	h.authority.set("agent-a", spec)
-	h.clock.Advance(61 * time.Second)
 	cs := h.mustDial("srv-1", h.token("agent-a", "run-1"), "")
 	if text, isErr := callText(t, cs, "echo", map[string]any{"msg": "after-rotate"}); isErr {
 		t.Fatalf("after rotation: %s", text)
@@ -319,8 +318,8 @@ func TestMCPGatewayV1_GrantIsPerActingAgent(t *testing.T) {
 	}
 }
 
-// Revoking the grant mid-session: once the snapshot refreshes (after 60 s) the
-// next call on the same open session is refused and never reaches upstream.
+// Revoking the grant mid-session: the very next call on the same open session
+// is refused and never reaches upstream, with no clock advance (G-03).
 func TestMCPGatewayV1_RevokedGrantMidSession(t *testing.T) {
 	h := newGatewayHarness(t)
 	up := newFakeMCPUpstream(t, eraLegacy, true)
@@ -330,7 +329,6 @@ func TestMCPGatewayV1_RevokedGrantMidSession(t *testing.T) {
 		t.Fatal(text)
 	}
 	h.authority.set("agent-a") // revoke everything
-	h.clock.Advance(61 * time.Second)
 	text, isErr := callText(t, cs, "echo", map[string]any{"msg": "after"})
 	if !isErr || !strings.Contains(text, "not granted") {
 		t.Fatalf("revoked grant: %q (isError=%v)", text, isErr)
@@ -340,46 +338,64 @@ func TestMCPGatewayV1_RevokedGrantMidSession(t *testing.T) {
 	}
 }
 
-// The snapshot is cached for 60 s and then refreshed on use.
+// tools/list uses the per-agent snapshot cached for 60 s and refreshed on use;
+// tools/call always fetches, exactly once per call, and refreshes the cache.
 func TestMCPGatewayV1_SnapshotRefreshEvery60s(t *testing.T) {
 	h := newGatewayHarness(t)
 	up := newFakeMCPUpstream(t, eraModern, true)
 	h.authority.set("agent-a", bearerSpec("srv-1", up))
 	cs := h.mustDial("srv-1", h.token("agent-a", "run-1"), "")
-	callText(t, cs, "echo", map[string]any{"msg": "1"})
-	callText(t, cs, "echo", map[string]any{"msg": "2"})
+	toolNames(t, cs)
+	toolNames(t, cs)
 	if n := h.authority.fetchCount(); n != 1 {
-		t.Fatalf("fetches within 60 s = %d, want 1", n)
+		t.Fatalf("tools/list fetches within 60 s = %d, want 1", n)
 	}
 	h.clock.Advance(61 * time.Second)
-	callText(t, cs, "echo", map[string]any{"msg": "3"})
+	toolNames(t, cs)
 	if n := h.authority.fetchCount(); n != 2 {
-		t.Fatalf("fetches after 60 s = %d, want 2", n)
+		t.Fatalf("tools/list fetches after 60 s = %d, want 2", n)
+	}
+	for i := 0; i < 3; i++ {
+		if text, isErr := callText(t, cs, "echo", map[string]any{"msg": "x"}); isErr {
+			t.Fatal(text)
+		}
+	}
+	if n := h.authority.fetchCount(); n != 5 {
+		t.Fatalf("fetches after 3 tools/call = %d, want 5 (one per call)", n)
+	}
+	// The calls refreshed the cache: a listing right after needs no fetch.
+	h.clock.Advance(30 * time.Second)
+	toolNames(t, cs)
+	if n := h.authority.fetchCount(); n != 5 {
+		t.Fatalf("tools/list after a call refetched (fetches %d, want 5)", n)
 	}
 }
 
-// When crewshipd stops answering, a snapshot up to 2 minutes old is still
-// used; past 2 minutes every call fails closed.
+// When crewshipd stops answering, tools/list still serves a snapshot up to 2
+// minutes old and lists nothing past that; tools/call is refused at once.
 func TestMCPGatewayV1_StaleSnapshotFailsClosedAfter2Min(t *testing.T) {
 	h := newGatewayHarness(t)
 	up := newFakeMCPUpstream(t, eraModern, true)
 	h.authority.set("agent-a", bearerSpec("srv-1", up))
 	cs := h.mustDial("srv-1", h.token("agent-a", "run-1"), "")
-	if text, isErr := callText(t, cs, "echo", map[string]any{"msg": "1"}); isErr {
-		t.Fatal(text)
+	if names := toolNames(t, cs); len(names) == 0 {
+		t.Fatal("tools/list empty with a live grant")
 	}
 	h.authority.setFetchFail(true)
 	h.clock.Advance(90 * time.Second)
-	if text, isErr := callText(t, cs, "echo", map[string]any{"msg": "2"}); isErr {
-		t.Fatalf("snapshot 90 s old must still serve: %s", text)
+	if names := toolNames(t, cs); len(names) == 0 {
+		t.Fatal("tools/list must still serve a snapshot 90 s old")
 	}
 	h.clock.Advance(60 * time.Second) // 150 s
-	text, isErr := callText(t, cs, "echo", map[string]any{"msg": "3"})
-	if !isErr || !strings.Contains(text, "authorization") {
-		t.Fatalf("stale snapshot: %q (isError=%v), want fail-closed", text, isErr)
+	if names := toolNames(t, cs); len(names) != 0 {
+		t.Fatalf("stale snapshot still lists tools: %v", names)
 	}
-	if up.calls("echo") != 2 {
-		t.Fatalf("stale call reached the upstream (echo calls %d)", up.calls("echo"))
+	text, isErr := callText(t, cs, "echo", map[string]any{"msg": "x"})
+	if !isErr || !strings.Contains(text, "authorization") {
+		t.Fatalf("call with crewshipd down: %q (isError=%v), want fail-closed", text, isErr)
+	}
+	if up.calls("echo") != 0 {
+		t.Fatalf("call reached the upstream with crewshipd down (echo calls %d)", up.calls("echo"))
 	}
 }
 
