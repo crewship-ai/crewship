@@ -72,6 +72,20 @@ const (
 		`echo "sidecar did not stop" >&2; exit 1`
 )
 
+// sidecarReadyLine is the last line the launch script prints once the
+// sidecar it started answers its health check. startSidecar requires it next
+// to exit status 0: a wrapper that exits 0 without running the script at all
+// (env(1) turned into ldd by an LD_TRACE_LOADED_OBJECTS in its environment,
+// see dockerutil.ConfineExec) must not read as a started sidecar.
+const sidecarReadyLine = "crewship-sidecar launch: ready"
+
+// sidecarLaunchReady reports whether a launch exec's output ends with
+// sidecarReadyLine.
+func sidecarLaunchReady(output []byte) bool {
+	out := strings.TrimRight(string(output), "\n")
+	return out == sidecarReadyLine || strings.HasSuffix(out, "\n"+sidecarReadyLine)
+}
+
 // sidecarHealthScript prints the running sidecar's /health body as the
 // sidecar UID; see sidecarHealthProbeScript.
 var sidecarHealthScript = sidecarHealthProbeScript(sidecarBinaryPath)
@@ -240,7 +254,7 @@ health() {
   probe wget -q -O /dev/null http://127.0.0.1:9119/health || probe curl -q -sf http://127.0.0.1:9119/health
 }
 while pause; do
-  health && exit 0
+  health && { echo '`+sidecarReadyLine+`'; exit 0; }
 done
 if kill -0 "$SIDECAR_PID" 2>/dev/null; then
   kill "$SIDECAR_PID" 2>/dev/null
@@ -1437,6 +1451,11 @@ func startSidecarWithOptions(
 			msg = msg[len(msg)-2048:]
 		}
 		return fmt.Errorf("sidecar health check failed (exit %d): %s", exitCode, msg)
+	}
+	// Exit 0 alone is no proof: the launch script must have run and seen its
+	// sidecar answer. Do not echo the output; it did not come from the script.
+	if !sidecarLaunchReady(output) {
+		return fmt.Errorf("sidecar launch exited 0 without reporting a ready sidecar (%d bytes of output); the launch script did not run", len(output))
 	}
 
 	logger.Info("sidecar started",

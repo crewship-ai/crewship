@@ -131,7 +131,7 @@ func (c *payloadDrivenContainer) exec(t *testing.T, cfg provider.ExecConfig) (*p
 		c.hash[cfg.ContainerID] = DomainsHash(policyDomains)
 		c.domains[cfg.ContainerID] = policyDomains
 		c.mu.Unlock()
-		return execResult("start", ""), nil
+		return execResult("start", sidecarReadyLine+"\n"), nil
 
 	case strings.Contains(joined, "127.0.0.1:9119/health"):
 		c.mu.Lock()

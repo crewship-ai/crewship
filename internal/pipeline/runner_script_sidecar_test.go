@@ -69,6 +69,9 @@ func (c *sidecarScriptContainer) Exec(_ context.Context, cfg provider.ExecConfig
 	if strings.Contains(joined, "127.0.0.1:9119/health") {
 		return &provider.ExecResult{ExecID: "exec-health", Reader: io.NopCloser(strings.NewReader(c.health))}, nil
 	}
+	if sidecarLaunchRE.MatchString(stdin) {
+		return &provider.ExecResult{ExecID: "exec-launch", Reader: io.NopCloser(strings.NewReader(sidecarLaunchReadyOutput))}, nil
+	}
 	if len(cfg.Cmd) > 7 && cfg.Cmd[0] == "setsid" {
 		return &provider.ExecResult{ExecID: "exec-script", Reader: io.NopCloser(strings.NewReader(scriptTestFrames(cfg, "4321", "-") + "out"))}, nil
 	}
@@ -98,6 +101,11 @@ func (c *sidecarScriptContainer) snapshot() []string {
 
 // sidecarLaunchRE matches the one line of the launch script that actually
 // starts the proxy, and captures the base64 boot payload it is fed on stdin.
+// sidecarLaunchReadyOutput is what the real launch script prints once its
+// sidecar answers (orchestrator.sidecarReadyLine); the orchestrator does not
+// take exit 0 alone as a started sidecar.
+const sidecarLaunchReadyOutput = "crewship-sidecar launch: ready\n"
+
 var sidecarLaunchRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -d \| /usr/local/bin/crewship-sidecar`)
 
 // indexOfSidecarLaunch / indexOfScriptExec locate the two calls the ordering
@@ -388,6 +396,7 @@ func (c *countingSidecarContainer) Exec(_ context.Context, cfg provider.ExecConf
 		c.mu.Lock()
 		c.started++
 		c.mu.Unlock()
+		return &provider.ExecResult{ExecID: "exec-launch", Reader: io.NopCloser(strings.NewReader(sidecarLaunchReadyOutput))}, nil
 	}
 	if len(cfg.Cmd) > 7 && cfg.Cmd[0] == "setsid" {
 		return &provider.ExecResult{ExecID: "exec-script", Reader: io.NopCloser(strings.NewReader(scriptTestFrames(cfg, "4321", "-") + "out"))}, nil

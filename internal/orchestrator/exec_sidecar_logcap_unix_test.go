@@ -305,6 +305,12 @@ exec "$REAL_SLEEP" "$@"`,
 				if err != nil {
 					t.Fatalf("slow startup: %v: %s", err, out)
 				}
+				// startSidecar takes only this line, not exit 0, as proof.
+				if !sidecarLaunchReady(out) {
+					t.Fatalf("ready launch did not end with %q: %s", sidecarReadyLine, out)
+				}
+			} else if sidecarLaunchReady(out) {
+				t.Fatalf("%s: a failed launch printed the ready line: %s", mode, out)
 			} else if err == nil || !strings.Contains(string(out), "startup-diagnostic") || elapsed > 13*time.Second || (mode == "dead" && elapsed > 3*time.Second) {
 				t.Fatalf("%s: %v after %s: %s", mode, err, elapsed, out)
 			}

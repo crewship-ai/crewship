@@ -65,18 +65,39 @@ const privilegedExecEnvPath = "/usr/bin/env"
 // privilegedExecLoaderVars are the variables the C library or the dynamic
 // loader act on before main: they would load agent code into the env(1)
 // wrapper itself, ahead of its -i. A runtime exec merges its Env over the
-// container's, so each is overridden with an empty value, which both glibc and
-// musl treat as unset. HOME, the locale and PATH are pinned beside them. The
-// config-file variables of common tools are listed too, so a caller cannot
-// pass them to the command either.
+// container's, so each is overridden with an empty value, which glibc and musl
+// treat as unset for every name listed here. HOME, the locale and PATH are
+// pinned beside them. The config-file variables of common tools are listed
+// too, so a caller cannot pass them to the command either.
+//
+// A variable glibc's ld.so acts on by its mere presence must never be listed:
+// an empty value sets it. See privilegedExecPresenceLoaderVars.
 var privilegedExecLoaderVars = []string{
 	"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT",
-	"LD_PROFILE", "LD_PROFILE_OUTPUT", "LD_ORIGIN_PATH", "LD_DYNAMIC_WEAK",
-	"LD_BIND_NOW", "LD_BIND_NOT", "LD_HWCAP_MASK", "LD_SHOW_AUXV",
-	"LD_TRACE_LOADED_OBJECTS", "LD_USE_LOAD_BIAS", "LD_ASSUME_KERNEL",
+	"LD_PROFILE", "LD_PROFILE_OUTPUT", "LD_ORIGIN_PATH",
+	"LD_BIND_NOW", "LD_BIND_NOT", "LD_HWCAP_MASK",
+	"LD_USE_LOAD_BIAS", "LD_ASSUME_KERNEL",
 	"GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "NLSPATH", "MALLOC_TRACE",
 	"MALLOC_CHECK_", "MALLOC_PERTURB_", "HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN",
 	"LANGUAGE", "XDG_CONFIG_HOME", "BASH_ENV", "ENV", "CURL_HOME", "WGETRC",
+}
+
+// privilegedExecPresenceLoaderVars are loader variables glibc's ld.so acts on
+// when they are present at all, whatever their value: LD_TRACE_LOADED_OBJECTS
+// turns every dynamically linked program into ldd (it prints its libraries
+// and exits 0 without running), LD_SHOW_AUXV dumps the auxiliary vector, and
+// LD_DYNAMIC_WEAK changes symbol resolution. Setting one to "" in the exec
+// Env therefore switches it ON for env(1). That is what broke every
+// privileged exec on glibc images: the sidecar launcher's env(1) printed its
+// auxv and libraries, exited 0, and never ran /bin/sh.
+//
+// None of them loads code, and env -i already removes them for the command,
+// so the wrapper Env leaves them alone. A caller still cannot pass them (any
+// LD_ name is refused). An image or crew env that sets one keeps env(1) from
+// running at all, which a caller that needs positive proof of its command
+// (the sidecar launcher's ready line) detects.
+var privilegedExecPresenceLoaderVars = []string{
+	"LD_TRACE_LOADED_OBJECTS", "LD_SHOW_AUXV", "LD_DYNAMIC_WEAK",
 }
 
 // privilegedExecFixedEnv is the whole environment the confined command runs

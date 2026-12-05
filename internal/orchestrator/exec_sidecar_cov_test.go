@@ -101,9 +101,14 @@ func (c *covContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provid
 	// was delivered at all (#1779). Without it this fake would model a runtime
 	// that silently drops stdin — a real failure mode, but not the one these
 	// tests are about.
+	// Likewise a real sidecar launch script ends by printing sidecarReadyLine
+	// once its sidecar answers; startSidecar requires it next to exit 0.
 	out := ""
 	if stdin != "" && len(cfg.Cmd) == 1 && (cfg.Cmd[0] == "sh" || cfg.Cmd[0] == "/bin/sh") {
 		out = preflightDoneMarker + "\n"
+		if strings.Contains(stdin, "crewship-sidecar --addr") {
+			out = sidecarReadyLine + "\n"
+		}
 	}
 	return &provider.ExecResult{ExecID: "cov-default", Reader: io.NopCloser(strings.NewReader(out))}, nil
 }
@@ -334,7 +339,7 @@ func TestStartSidecar_SuccessPayloadShape(t *testing.T) {
 		// stdin, not argv (see the security fix in startSidecar) — so the
 		// launch exec is identified by its stdin content, not cfg.Cmd.
 		if strings.Contains(covStdin(cfg), "crewship-sidecar --addr") {
-			return covResult("sidecar-start", ""), nil
+			return covResult("sidecar-start", sidecarReadyLine+"\n"), nil
 		}
 		return nil, nil
 	}}
@@ -435,7 +440,7 @@ func TestStartSidecar_MemoryPrepFailuresAreNonFatal(t *testing.T) {
 		if cfg.User == "0:0" {
 			return nil, errors.New("prep exploded")
 		}
-		return covResult("sidecar-start", ""), nil
+		return covResult("sidecar-start", sidecarReadyLine+"\n"), nil
 	}}
 	mem := &SidecarMemoryConfig{Enabled: true, BasePath: "/crew/agents/x/.memory"}
 	if err := startSidecar(context.Background(), c1, "ctr-123456789012", "test-run", nil, mem, nil, nil, nil, nil, nil, "", covQuietLogger()); err != nil {
@@ -448,7 +453,7 @@ func TestStartSidecar_MemoryPrepFailuresAreNonFatal(t *testing.T) {
 			if cfg.User == "0:0" {
 				return covResult("prep-exec", "permission denied"), nil
 			}
-			return covResult("sidecar-start", ""), nil
+			return covResult("sidecar-start", sidecarReadyLine+"\n"), nil
 		},
 		inspect: func(execID string) (bool, int, error) {
 			if execID == "prep-exec" {
@@ -606,4 +611,51 @@ func (c *covContainer) setTmuxStop(out string) {
 	c.tmuxMu.Lock()
 	c.tmuxStopOut = out
 	c.tmuxMu.Unlock()
+}
+
+// On dev2 and dev3 the confined launch exec ran env(1) with
+// LD_TRACE_LOADED_OBJECTS set, so ld.so printed the auxv and the libraries
+// of /usr/bin/env and exited 0 without running the launch script. startSidecar
+// took exit 0 as a started sidecar and the run logged "sidecar ready" with no
+// sidecar process. Exit 0 without the script's ready line must fail.
+func TestStartSidecar_ExitZeroWithoutReadyLineFails(t *testing.T) {
+	t.Parallel()
+	lddOutput := "AT_SYSINFO_EHDR:      0x7fad9b209000\nAT_EXECFN:            /usr/bin/env\n" +
+		"\tlinux-vdso.so.1 (0x00007fad9b209000)\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007fad9b01b000)\n"
+	for name, out := range map[string]string{"ldd output": lddOutput, "no output": "", "ready line not last": sidecarReadyLine + "\nmore\n"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := &covContainer{route: func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+				if strings.Contains(covStdin(cfg), "crewship-sidecar --addr") {
+					return covResult("sidecar-start", out), nil
+				}
+				return nil, nil
+			}}
+			err := startSidecar(context.Background(), c, "ctr-123456789012", "test-run", nil, nil, nil, nil, nil, nil, nil, "", covQuietLogger())
+			if err == nil || !strings.Contains(err.Error(), "without reporting a ready sidecar") {
+				t.Fatalf("startSidecar = %v, want a launch without the ready line to fail", err)
+			}
+			if strings.Contains(err.Error(), "AT_") {
+				t.Fatalf("error echoes output that did not come from the launch script: %v", err)
+			}
+		})
+	}
+}
+
+// The /health probes are positive checks already: output that is not the
+// sidecar's health JSON with status "ok" is no sidecar, even with exit 0. This
+// pins that against the loader dump a broken privileged exec printed.
+func TestSidecarHealthProbes_ExitZeroGarbageIsNotHealthy(t *testing.T) {
+	t.Parallel()
+	for _, out := range []string{"AT_SYSINFO_EHDR:      0x7fad9b209000\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6\n", "", `{"status":"starting"}`} {
+		c := &covContainer{route: func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+			return covResult("health", out), nil
+		}}
+		if h := checkSidecar(context.Background(), c, "ctr"); h != nil {
+			t.Errorf("checkSidecar(%q) = %+v, want nil", out, h)
+		}
+		if h := mooringDocumentSidecarHealth(context.Background(), c, "ctr"); h != nil {
+			t.Errorf("mooringDocumentSidecarHealth(%q) = %+v, want nil", out, h)
+		}
+	}
 }

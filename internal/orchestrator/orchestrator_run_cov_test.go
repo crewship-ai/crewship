@@ -184,7 +184,7 @@ func covNewRunContainer(opts covRunOpts) *covContainer {
 			}
 			return nil, errors.New("mcp write refused")
 		case strings.Contains(script, "crewship-sidecar --addr"):
-			return covResult("sidecar-start", ""), nil
+			return covResult("sidecar-start", sidecarReadyLine+"\n"), nil
 		case strings.Contains(script, "9119/health"):
 			return covResult("sidecar-health", opts.health), nil
 		case len(cfg.Cmd) > 0 && cfg.Cmd[0] == "stdbuf":

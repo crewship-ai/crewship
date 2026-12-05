@@ -121,6 +121,15 @@ func (m *mockContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provi
 	if m.preflightSucceeds && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" && cfg.Stdin != nil {
 		return &provider.ExecResult{ExecID: "preflight", Reader: io.NopCloser(strings.NewReader(preflightDoneMarker + "\n"))}, nil
 	}
+	// A real sidecar launch script ends with sidecarReadyLine once its sidecar
+	// answers; startSidecar requires it next to exit 0.
+	if len(cfg.Cmd) == 1 && cfg.Cmd[0] == "/bin/sh" && cfg.Stdin != nil {
+		b, _ := io.ReadAll(cfg.Stdin)
+		if strings.Contains(string(b), "crewship-sidecar --addr") {
+			return &provider.ExecResult{ExecID: "sidecar-launch", Reader: io.NopCloser(strings.NewReader(sidecarReadyLine + "\n"))}, nil
+		}
+		cfg.Stdin = strings.NewReader(string(b))
+	}
 	// Callback-based mock takes priority
 	if m.execFn != nil {
 		return m.execFn(cfg)

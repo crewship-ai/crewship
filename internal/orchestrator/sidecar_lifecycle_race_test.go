@@ -99,7 +99,7 @@ func (c *sidecarRaceContainer) Exec(_ context.Context, cfg provider.ExecConfig) 
 		c.mode[cfg.ContainerID] = c.startMode
 		c.hash[cfg.ContainerID] = c.startHash
 		c.mu.Unlock()
-		return execResult("start", ""), nil
+		return execResult("start", sidecarReadyLine+"\n"), nil
 
 	case strings.Contains(joined, "127.0.0.1:9119/health"):
 		// checkSidecar's probe. Park until the quorum of concurrent probes

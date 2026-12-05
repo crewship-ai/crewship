@@ -208,6 +208,9 @@ func (p *assignmentWorkContainer) Exec(ctx context.Context, cfg provider.ExecCon
 		p.health = string(b)
 		p.launches++
 		p.mu.Unlock()
+		// The real launch script's last line once its sidecar answers
+		// (orchestrator.sidecarReadyLine); exit 0 alone is not a start.
+		output = "crewship-sidecar launch: ready\n"
 	case strings.Contains(script, "127.0.0.1:9119/health"):
 		p.mu.Lock()
 		output = p.health

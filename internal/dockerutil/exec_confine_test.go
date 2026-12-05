@@ -207,3 +207,46 @@ func TestConfineExec_RefusesUnresolvableCommands(t *testing.T) {
 		}
 	}
 }
+
+// glibc's ld.so acts on LD_TRACE_LOADED_OBJECTS, LD_SHOW_AUXV and
+// LD_DYNAMIC_WEAK when they are present, empty or not. Overriding one with ""
+// in the wrapper Env turned env(1) into ldd: on dev2 and dev3 (Debian/Fedora
+// glibc images) the sidecar launcher printed its auxv and libraries, exited 0
+// without running /bin/sh, and no sidecar ever started.
+func TestPrivilegedExecWrapperEnv_NeverSetsPresenceTriggeredLoaderVars(t *testing.T) {
+	for _, kv := range PrivilegedExecWrapperEnv() {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(privilegedExecPresenceLoaderVars, name) {
+			t.Errorf("wrapper Env sets %q: ld.so acts on its presence, so env(1) would not run its command", kv)
+		}
+	}
+	for _, name := range privilegedExecPresenceLoaderVars {
+		if privilegedExecCallerVar(name) {
+			t.Errorf("a caller may still pass %s to a privileged command", name)
+		}
+	}
+}
+
+// Run the confined argv for real through the wrapper Env alone and check the
+// command itself ran. On a glibc host this is the regression above: env(1)
+// printed its auxv instead of running the command.
+func TestConfineExec_WrappedCommandActuallyRuns(t *testing.T) {
+	for _, bin := range []string{"/usr/bin/env", "/bin/sh"} {
+		if _, err := os.Stat(bin); err != nil {
+			t.Skipf("no %s", bin)
+		}
+	}
+	cmd, env, err := ConfineExec("1002:1002", []string{"/bin/sh", "-c", "echo confined-command-ran"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := exec.Command(cmd[0], cmd[1:]...)
+	run.Env = env
+	out, err := run.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "confined-command-ran" {
+		t.Fatalf("confined command output = %q, want it to have run", got)
+	}
+}
