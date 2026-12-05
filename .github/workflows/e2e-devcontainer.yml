@@ -39,7 +39,12 @@ name: E2E Devcontainer
 # globalSetup. Until that lands, a11y scans stay dev-VM manual.
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      podman_cache_only:
+        description: Run only the rootful and rootless Podman provisioning cache checks
+        type: boolean
+        default: false
   schedule:
     - cron: "30 2 * * *" # nightly 02:30 UTC
 
@@ -59,6 +64,7 @@ env:
 
 jobs:
   e2e-devcontainer:
+    if: github.event_name != 'workflow_dispatch' || !inputs.podman_cache_only
     name: E2E Devcontainer Provisioning
     runs-on: ubuntu-latest
     timeout-minutes: 20
