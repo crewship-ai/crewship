@@ -2,8 +2,10 @@ package devcontainer
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 )
 
@@ -135,19 +136,24 @@ func (inst *Installer) execInContainer(ctx context.Context, containerID string, 
 // the given working directory. Used for feature install.sh so relative paths
 // inside the script resolve against the feature's own directory layout.
 func (inst *Installer) execInContainerInDir(ctx context.Context, containerID, workDir string, cmd, env []string) (string, int, error) {
-	return inst.execInContainerFull(ctx, containerID, cmd, "0:0", workDir, env)
+	return inst.execInContainerFull(ctx, containerID, cmd, "0:0", workDir, env, false)
 }
 
 // execInContainerAsUser runs a command inside the container as the given user.
 // This matches the ExecFunc signature needed by the mise integration.
 func (inst *Installer) execInContainerAsUser(ctx context.Context, containerID string, cmd []string, user string, env []string) (string, int, error) {
-	return inst.execInContainerFull(ctx, containerID, cmd, user, "", env)
+	return inst.execInContainerFull(ctx, containerID, cmd, user, "", env, false)
+}
+
+// execCaptureInContainerAsUser requires complete machine-readable output.
+func (inst *Installer) execCaptureInContainerAsUser(ctx context.Context, containerID string, cmd []string, user string, env []string) (string, int, error) {
+	return inst.execInContainerFull(ctx, containerID, cmd, user, "", env, true)
 }
 
 // execInContainerFull is the single underlying exec path. workDir is optional —
 // when empty, no WorkingDir override is applied and the container's default
 // WORKDIR is used.
-func (inst *Installer) execInContainerFull(ctx context.Context, containerID string, cmd []string, user, workDir string, env []string) (string, int, error) {
+func (inst *Installer) execInContainerFull(ctx context.Context, containerID string, cmd []string, user, workDir string, env []string, exactOutput bool) (string, int, error) {
 	execCfg := client.ExecCreateOptions{
 		Cmd:          cmd,
 		Env:          env,
@@ -167,54 +173,113 @@ func (inst *Installer) execInContainerFull(ctx context.Context, containerID stri
 		return "", -1, fmt.Errorf("exec attach: %w", err)
 	}
 	defer resp.Close()
+	stopRead := context.AfterFunc(ctx, resp.Close)
+	defer stopRead()
 
-	// The exec is attached WITHOUT a TTY (ExecOptions has no Tty:true), so
-	// Docker multiplexes stdout/stderr with an 8-byte stdcopy frame header per
-	// write ([STREAM_TYPE,0,0,0,SIZE...]). A raw read leaves those headers in the
-	// output — harmless for callers that only check the exit code, but
-	// captureLoginPath uses the value VERBATIM as the container PATH, so the
-	// leading "\x01\x00\x00\x00\x00\x00\x00…" header injected a NUL byte and runc
-	// rejected every container with `invalid environment variable "PATH":
-	// contains nul byte`. Read raw, then demultiplex only when the bytes are
-	// actually framed (see demuxDockerStream) — that keeps this correct for a
-	// real daemon while staying a no-op for a raw/TTY stream.
-	var raw bytes.Buffer
-	if _, copyErr := io.Copy(&raw, resp.Reader); copyErr != nil {
-		inst.logger.Warn("failed to read exec output", "error", copyErr)
+	mediaType, _ := resp.MediaType()
+	output := &provisionExecOutput{exact: exactOutput}
+	readErr := copyProvisionExecStream(output, resp.Reader, mediaType == "application/vnd.docker.multiplexed-stream")
+	if ctx.Err() != nil {
+		return "", -1, fmt.Errorf("read exec output: %w", ctx.Err())
 	}
-	buf := bytes.NewBuffer(demuxDockerStream(raw.Bytes()))
-
-	inspect, err := inst.docker.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
-	if err != nil {
-		return buf.String(), -1, fmt.Errorf("exec inspect: %w", err)
+	if readErr != nil {
+		return "", -1, fmt.Errorf("read exec output: %w", readErr)
 	}
 
-	return buf.String(), inspect.ExitCode, nil
+	// EOF confirms the stream ended, but the daemon can need another
+	// scheduling turn to announce process exit. Never use a running exec's
+	// default exit code as proof of completion.
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		inspect, err := inst.docker.ExecInspect(wait, exec.ID, client.ExecInspectOptions{})
+		if err != nil {
+			return output.String(), -1, fmt.Errorf("exec inspect: %w", err)
+		}
+		if err := wait.Err(); err != nil {
+			return output.String(), -1, fmt.Errorf("wait for exec exit: %w", err)
+		}
+		if !inspect.Running {
+			return output.String(), inspect.ExitCode, nil
+		}
+		select {
+		case <-poll.C:
+		case <-wait.Done():
+			return output.String(), -1, fmt.Errorf("wait for exec exit: %w", wait.Err())
+		}
+	}
 }
 
-// demuxDockerStream returns the payload of a Docker exec attach stream. A
-// non-TTY exec is multiplexed with 8-byte stdcopy frame headers
-// ([STREAM_TYPE(0..2),0,0,0,SIZE(4 BE)]); a TTY exec — or a raw-stream test
-// double — is not. We detect framing from the first header and demux only when
-// it's present, so a raw stream passes through untouched. stdout+stderr collapse
-// into one buffer, matching the previous combined-output behaviour.
-func demuxDockerStream(b []byte) []byte {
-	if !looksMultiplexed(b) {
-		return b
-	}
-	var out bytes.Buffer
-	if _, err := stdcopy.StdCopy(&out, &out, bytes.NewReader(b)); err != nil {
-		// Malformed framing: fall back to raw bytes rather than dropping output.
-		return b
-	}
-	return out.Bytes()
+const maxProvisionExecOutput = 8 << 20
+
+// Keep a bounded prefix for human-readable hook/install logs while draining
+// remaining output. Parsers must receive the entire output or an error.
+type provisionExecOutput struct {
+	buffer           bytes.Buffer
+	exact, truncated bool
 }
 
-// looksMultiplexed reports whether b starts with a plausible stdcopy frame
-// header: a stream-type byte in {0,1,2} followed by three zero bytes. Real
-// command output starts with a printable byte, so it never false-matches.
+func (out *provisionExecOutput) Write(p []byte) (int, error) {
+	remaining := maxProvisionExecOutput - out.buffer.Len()
+	if len(p) <= remaining {
+		return out.buffer.Write(p)
+	}
+	if out.exact {
+		return 0, fmt.Errorf("exec output exceeded %d bytes", maxProvisionExecOutput)
+	}
+	out.truncated = true
+	_, _ = out.buffer.Write(p[:remaining])
+	return len(p), nil
+}
+
+func (out *provisionExecOutput) String() string {
+	if out.truncated {
+		return out.buffer.String() + "\n[remaining provisioning output omitted]"
+	}
+	return out.buffer.String()
+}
+
+// Docker multiplexes non-TTY output. Some compatibility engines say
+// raw-stream even when they send frames, so keep accepting either layout.
+// Stream each frame without allocating according to its declared size.
+func copyProvisionExecStream(out io.Writer, stream *bufio.Reader, multiplexed bool) error {
+	prefix, err := stream.Peek(4)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if !multiplexed && !looksMultiplexed(prefix) {
+		_, err := io.Copy(out, stream)
+		return err
+	}
+	var header [8]byte
+	for {
+		_, err := io.ReadFull(stream, header[:])
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !looksMultiplexed(header[:]) {
+			return fmt.Errorf("invalid Docker exec frame")
+		}
+		if header[0] == 3 {
+			return fmt.Errorf("daemon reported an exec stream error")
+		}
+		size := int64(binary.BigEndian.Uint32(header[4:]))
+		if _, err := io.CopyN(out, stream, size); err != nil {
+			if err == io.EOF {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+	}
+}
+
 func looksMultiplexed(b []byte) bool {
-	return len(b) >= 8 && b[0] <= 2 && b[1] == 0 && b[2] == 0 && b[3] == 0
+	return len(b) >= 4 && b[0] <= 3 && b[1] == 0 && b[2] == 0 && b[3] == 0
 }
 
 // createTarFromDir creates a tar archive of the directory at srcDir. The

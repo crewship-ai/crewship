@@ -436,7 +436,7 @@ func (p *Provisioner) containerEnvSnapshot(ctx context.Context, containerID stri
 	if p.installer == nil {
 		return nil
 	}
-	out, exitCode, err := p.installer.execInContainerAsUser(ctx, containerID, []string{"sh", "-c", "env"}, "0:0", nil)
+	out, exitCode, err := p.installer.execCaptureInContainerAsUser(ctx, containerID, []string{"sh", "-c", "env"}, "0:0", nil)
 	if err != nil || exitCode != 0 {
 		return nil
 	}
@@ -493,7 +493,7 @@ func (p *Provisioner) captureLoginPath(ctx context.Context, containerID string) 
 	}
 	// printf (no trailing newline) keeps the value clean; bash -lc forces a
 	// login shell so profile.d contributions are applied.
-	out, exitCode, err := p.installer.execInContainerAsUser(ctx, containerID,
+	out, exitCode, err := p.installer.execCaptureInContainerAsUser(ctx, containerID,
 		[]string{"bash", "-lc", `printf %s "$PATH"`},
 		"1001:1001",
 		[]string{"HOME=/home/agent", "USER=agent"},

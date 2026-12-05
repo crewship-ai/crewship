@@ -37,7 +37,7 @@ func TestProvisionImmutableArtifact_RealRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseTag := "crewship-artifact-test:" + strings.ToLower(rand.Text())
+	baseTag := FeatureImageTagPrefix + "artifact-test-" + strings.ToLower(rand.Text())
 	var artifacts []string
 	var cacheTag string
 	t.Cleanup(func() {
@@ -63,6 +63,9 @@ func TestProvisionImmutableArtifact_RealRebuild(t *testing.T) {
 	if _, err := docker.ContainerCommit(ctx, created.ID, client.ContainerCommitOptions{Reference: baseTag}); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("deadline_cleanup_and_retry", func(t *testing.T) {
+		verifyProvisionDeadlineRecovery(t, docker, baseTag)
+	})
 	p := NewProvisioner(docker, installer, nil, testLogger())
 	p.digestResolver = dockerutil.NewDigestResolver(0, time.Nanosecond)
 	cfg := &Config{Image: baseTag, PostCreateCommand: "head -c 32 /dev/urandom | od -An -tx1 > /home/agent/installed-version"}

@@ -1,8 +1,10 @@
 package devcontainer
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -26,8 +28,10 @@ func framed(s string) []byte {
 
 func TestDemuxDockerStream_Framed(t *testing.T) {
 	want := "/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin"
-	got := string(demuxDockerStream(framed(want)))
-	if got != want {
+	var payload bytes.Buffer
+	err := copyProvisionExecStream(&payload, bufio.NewReader(bytes.NewReader(framed(want))), true)
+	got := payload.String()
+	if err != nil || got != want {
 		t.Fatalf("demux of framed stream = %q, want %q", got, want)
 	}
 }
@@ -36,7 +40,9 @@ func TestDemuxDockerStream_RawPassthrough(t *testing.T) {
 	// A raw (TTY / test-double) stream starts with printable bytes and must be
 	// returned untouched — demuxing it would corrupt or drop the output.
 	raw := "/usr/bin:/bin\nhook output line"
-	if got := string(demuxDockerStream([]byte(raw))); got != raw {
+	var payload bytes.Buffer
+	err := copyProvisionExecStream(&payload, bufio.NewReader(strings.NewReader(raw)), false)
+	if got := payload.String(); err != nil || got != raw {
 		t.Fatalf("raw stream altered: got %q, want %q", got, raw)
 	}
 }
