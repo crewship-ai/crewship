@@ -74,6 +74,7 @@ func (p *Provisioner) createTempContainer(ctx context.Context, baseImage string)
 			// Parity with runtime — some feature install scripts dial the host
 			// (local registry mirrors, air-gapped package servers).
 			ExtraHosts: []string{"host.docker.internal:host-gateway"},
+			Resources:  p.scratchResources,
 		},
 		Name: tempContainerName(),
 	})

@@ -616,6 +616,37 @@ The entire pipeline is in `internal/devcontainer/provisioner.go:Provision`:
 
 ---
 
+### Build resource limits
+
+By default the server runs one environment build at a time across workspaces.
+A cache hit for an already built image can still complete while another image
+builds. A request waiting for a build slot reports its wait in provisioning
+progress.
+
+The temporary install container on Docker and Podman gets 2048 MiB of memory
+with swap disabled and a quota of two CPUs. These settings apply to the build
+container. The crew's configured runtime limits still apply when its agents run.
+
+Operators can change these settings in the server configuration.
+
+```yaml
+container:
+  build:
+    max_concurrent: 1
+    scratch_memory_mb: 2048
+    scratch_cpus: 2
+```
+
+The corresponding environment overrides are
+`CREWSHIP_BUILD_MAX_CONCURRENT`, `CREWSHIP_BUILD_SCRATCH_MEMORY_MB` and
+`CREWSHIP_BUILD_SCRATCH_CPUS`. A value of zero disables the corresponding
+limit. Size the memory and CPU settings for the host and the most demanding
+supported build.
+
+Docker BuildKit feature layers and build-only workers run outside the scratch
+container. Those builds still use a server build slot, and their worker
+memory and CPU are controlled by the engine's own worker settings.
+
 ## Running agents on the cached image
 
 Every path that starts a crew — chat, `crewship issue start`, a scheduled

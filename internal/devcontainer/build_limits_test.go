@@ -1,0 +1,72 @@
+package devcontainer
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestBuildLimits_CacheHitBypassesBusyBuildSlot(t *testing.T) {
+	cfg := &Config{Image: offlineBaseImage, ContainerEnv: map[string]string{"FOO": "bar"}}
+	hash := configHash(offlineBaseImage, cfg, "", dockerfileGenFingerprint(offlineBaseImage, cfg))
+	mock := &mockCommitClient{existingImages: []string{offlineBaseImage, cacheImageTag(hash)}}
+	p := NewProvisioner(mock, nil, nil, testLogger())
+	p.SetBuildLimits(BuildLimits{MaxConcurrent: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	release, err := p.acquireBuild(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	var steps []string
+	res, err := p.Provision(ctx, offlineBaseImage, cfg, "", WithProvisionSink(func(ev ProvisionEvent) {
+		steps = append(steps, ev.Step)
+	}))
+	if err != nil || res.CachedImage != fixtureImageID || slices.Contains(steps, ProvStepCapacityHold) {
+		t.Fatalf("cache hit entered the build queue: result=%+v error=%v steps=%v", res, err, steps)
+	}
+
+	blocked, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
+	var held bool
+	_, err = p.Provision(blocked, offlineBaseImage, cfg, "", WithForceRebuild(true),
+		WithProvisionSink(func(ev ProvisionEvent) {
+			if ev.Step == ProvStepCapacityHold && ev.Status == ProvStatusStarted && ev.Reason == "build_concurrency" {
+				held = true
+				stopWaiting()
+			}
+		}))
+	if !errors.Is(err, context.Canceled) || !held || len(mock.createdContainers) != 0 {
+		t.Fatalf("forced build did not honor cancellation before engine work: error=%v held=%v creates=%d",
+			err, held, len(mock.createdContainers))
+	}
+}
+
+func TestBuildLimits_ScratchResourcesAndReleaseAfterFailure(t *testing.T) {
+	mock := &mockCommitClient{
+		existingImages: []string{offlineBaseImage},
+		createErr:      errors.New("fixture create failed"),
+	}
+	p := NewProvisioner(mock, nil, nil, testLogger())
+	p.SetBuildLimits(BuildLimits{MaxConcurrent: 1, ScratchMemoryMB: 2048, ScratchCPUs: 1.5})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cfg := &Config{Image: offlineBaseImage, ContainerEnv: map[string]string{"FOO": "bar"}}
+	_, err := p.Provision(ctx, offlineBaseImage, cfg, "", WithForceRebuild(true))
+	if !errors.Is(err, mock.createErr) || len(mock.createdContainers) != 1 {
+		t.Fatalf("want fixture create error and recorded limits: error=%v creates=%d", err, len(mock.createdContainers))
+	}
+	got := mock.createdContainers[0].hostCfg.Resources
+	if got.Memory != 2<<30 || got.MemorySwap != got.Memory || got.NanoCPUs != 1_500_000_000 {
+		t.Fatalf("scratch requested memory=%d memorySwap=%d nanoCPUs=%d", got.Memory, got.MemorySwap, got.NanoCPUs)
+	}
+	release, err := p.acquireBuild(ctx, nil)
+	if err != nil {
+		t.Fatalf("failed build held its slot: %v", err)
+	}
+	release()
+}
