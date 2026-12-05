@@ -645,6 +645,7 @@ func mcpEnvRefRefusal(req AgentRunRequest, cred Credential, consumers map[credde
 			Part:              creddelivery.PartValue,
 			Consumer:          c,
 			Purpose:           "agent_run",
+			LoginMode:         cred.decideLoginMode(),
 			ExceptionApproved: cred.AgentDeliveryException,
 		})
 		if d.Allow {

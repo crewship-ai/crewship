@@ -25,12 +25,18 @@ func assertKeeperRefused(t *testing.T, code int, body string, ctr *mockContainer
 	}
 }
 
+// An Anthropic login is a Claude setup-token, refused with the long-lived
+// token reason (D6); every other SEALED login with the plain SEALED reason.
 func TestKeeperExecute_SealedSubscriptionLoginRefused(t *testing.T) {
-	for _, typ := range []string{CredTypeAICLIToken, CredTypeProviderLogin} {
-		h, ctr, body, credID := keeperGateRig(t, "SEALED", typ)
-		execOrFatal(t, h.db, `UPDATE credentials SET provider = 'ANTHROPIC' WHERE id = ?`, credID)
+	for _, tc := range []struct{ typ, provider, reason string }{
+		{CredTypeAICLIToken, "ANTHROPIC", creddelivery.ReasonSealedLongLivedToken},
+		{CredTypeProviderLogin, "ANTHROPIC", creddelivery.ReasonSealedLongLivedToken},
+		{CredTypeProviderLogin, "OPENAI", creddelivery.ReasonSealedAgent},
+	} {
+		h, ctr, body, credID := keeperGateRig(t, "SEALED", tc.typ)
+		execOrFatal(t, h.db, `UPDATE credentials SET provider = ? WHERE id = ?`, tc.provider, credID)
 		w := doKeeperExecute(h, body)
-		assertKeeperRefused(t, w.Code, w.Body.String(), ctr, creddelivery.ReasonSealedAgent)
+		assertKeeperRefused(t, w.Code, w.Body.String(), ctr, tc.reason)
 	}
 }
 

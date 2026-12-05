@@ -131,7 +131,10 @@ func TestClaudeSetupToken_UnsealedWarnsWithFlagOff(t *testing.T) {
 }
 
 // Codex and Gemini logins, and an Anthropic metered key stored as a provider
-// login, keep their behaviour: delivered, SEALED or not, flag on or off.
+// login, keep their behaviour: delivered, SEALED or not, flag on or off. The
+// Codex and Gemini logins are the system exception (their login file, M-03);
+// the api_key login is a metered key the sidecar holds for Claude Code, like
+// an API_KEY, so it is PROTECTED and needs no exception at all.
 func TestClaudeSetupToken_OtherLoginsUnchanged(t *testing.T) {
 	others := []claudeTokenShape{
 		{"codex_provider_login", "PROVIDER_LOGIN", "OPENAI", "subscription"},
@@ -154,7 +157,18 @@ func TestClaudeSetupToken_OtherLoginsUnchanged(t *testing.T) {
 						t.Fatalf("status = %d; body=%s", rr.Code, rr.Body.String())
 					}
 					assertOpened(t, spy, h.db, "cr-login")
-					for _, row := range deliveryAuditRows(t, h.db, "cr-login") {
+					rows := deliveryAuditRows(t, h.db, "cr-login")
+					if shape.mode == "api_key" {
+						// PROTECTED (sidecar): no exception, no warning, no row.
+						if len(rows) != 0 {
+							t.Errorf("audit = %v, want none: an api_key login is held by the sidecar", rows)
+						}
+						return
+					}
+					if len(rows) == 0 {
+						t.Errorf("no audit row, want exception/%s", creddelivery.ReasonProviderLogin)
+					}
+					for _, row := range rows {
 						if row["outcome"] != "exception" || row["reason"] != creddelivery.ReasonProviderLogin {
 							t.Errorf("audit row %v, want exception/%s only", row, creddelivery.ReasonProviderLogin)
 						}
