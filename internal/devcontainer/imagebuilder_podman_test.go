@@ -227,6 +227,10 @@ func TestPodmanFeatureBuildAcceptsOnlyReviewedCatalogOptions(t *testing.T) {
 			if featureOptionsSafeForImageHistory(changed, tc.options) {
 				t.Fatal("manifest with unknown provenance accepted")
 			}
+			changed.Digest = "sha256:" + strings.Repeat("a", 64)
+			if featureOptionsSafeForImageHistory(changed, tc.options) {
+				t.Fatal("an unreviewed digest for the same feature reference was accepted")
+			}
 			changed = tc.feature
 			changed.Ref = "example.invalid/features/" + changed.Metadata.ID
 			if featureOptionsSafeForImageHistory(changed, tc.options) {

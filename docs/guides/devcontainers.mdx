@@ -278,9 +278,10 @@ Terraform 1.5.1 and GitHub CLI 1.1.3 feature manifests with their exact
 supported options. For Terraform the supported options are `version: 1.11.4`,
 `tflint: none` and `terragrunt: none`. The trusted Terraform manifest requires
 GitHub CLI with `version: latest`. The GitHub CLI executable version therefore
-still follows that upstream installer. Other explicit options, changed
-manifest digests, and multiline defaults use in-container provisioning to
-keep caller-controlled values out of the build instructions.
+still follows that upstream installer. Other explicit options, explicit
+catalog options paired with different manifest digests, and multiline defaults
+use in-container provisioning to keep caller-controlled values out of the
+build instructions.
 
 To fall back to the existing installer, unset the variable and restart
 Crewship. Existing selected image IDs remain valid. Trigger an explicit

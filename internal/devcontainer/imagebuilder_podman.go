@@ -131,8 +131,8 @@ func (b *podmanFeatureBuilder) supportsBase(id string) bool {
 	return !cfg.ArgsEscaped && len(cfg.Entrypoint) == 0 && len(cfg.OnBuild) == 0 && len(cfg.Shell) == 0 && len(cfg.Volumes) == 0
 }
 
-// Crewship injects the fixed account and Boolean settings below into its
-// standard common-utils feature. Those values cannot carry credentials.
+// Only fixed public values may be recorded in builder instruction history.
+// The two catalog tuples also require the specific reviewed OCI manifest.
 func featureOptionsSafeForImageHistory(feature ResolvedFeature, options map[string]any) bool {
 	if len(options) == 0 {
 		return true
