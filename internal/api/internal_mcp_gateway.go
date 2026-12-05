@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -14,6 +18,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
+	"github.com/crewship-ai/crewship/internal/mcpauditspool"
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // Sidecar MCP gateway v1 — crewshipd side (credentials 1.0, PRD §5.2).
@@ -353,30 +359,43 @@ func mcpGatewayRevision(s mcpGatewayServerJSON, credRev string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+// mcpGatewayAuditRecord is one gateway audit record as the sidecar sends it
+// (and spools it; see internal/mcpauditspool).
+type mcpGatewayAuditRecord struct {
+	EventID      string    `json:"event_id"`
+	Phase        string    `json:"phase"`
+	WorkspaceID  string    `json:"workspace_id"`
+	CrewID       string    `json:"crew_id"`
+	AgentID      string    `json:"agent_id"`
+	RunID        string    `json:"run_id"`
+	ServerID     string    `json:"mcp_server_id"`
+	ServerScope  string    `json:"mcp_server_scope"`
+	ToolName     string    `json:"tool_name"`
+	CredentialID string    `json:"credential_id"`
+	Status       string    `json:"status"`
+	ErrorCode    string    `json:"error_code"`
+	DurationMS   int64     `json:"duration_ms"`
+	At           time.Time `json:"at"`
+}
+
+const mcpGatewayAuditMaxBytes = 16 << 10
+
+func (rec *mcpGatewayAuditRecord) complete() bool {
+	return rec.EventID != "" && rec.WorkspaceID != "" && rec.AgentID != "" && rec.ServerID != "" && rec.ToolName != "" &&
+		(rec.Phase == "intent" || rec.Phase == "result")
+}
+
+// errMCPGatewayAuditForeignAgent: the record names an agent outside the bound crew.
+var errMCPGatewayAuditForeignAgent = errors.New("agent is not in this crew")
+
 // MCPGatewayAudit records one gateway audit record (intent or result).
 func (h *InternalHandler) MCPGatewayAudit(w http.ResponseWriter, r *http.Request) {
-	var rec struct {
-		EventID      string    `json:"event_id"`
-		Phase        string    `json:"phase"`
-		WorkspaceID  string    `json:"workspace_id"`
-		CrewID       string    `json:"crew_id"`
-		AgentID      string    `json:"agent_id"`
-		RunID        string    `json:"run_id"`
-		ServerID     string    `json:"mcp_server_id"`
-		ServerScope  string    `json:"mcp_server_scope"`
-		ToolName     string    `json:"tool_name"`
-		CredentialID string    `json:"credential_id"`
-		Status       string    `json:"status"`
-		ErrorCode    string    `json:"error_code"`
-		DurationMS   int64     `json:"duration_ms"`
-		At           time.Time `json:"at"`
-	}
-	if err := readJSONBounded(r, &rec, 16<<10); err != nil {
+	var rec mcpGatewayAuditRecord
+	if err := readJSONBounded(r, &rec, mcpGatewayAuditMaxBytes); err != nil {
 		replyError(w, http.StatusBadRequest, "invalid audit record")
 		return
 	}
-	if rec.EventID == "" || rec.WorkspaceID == "" || rec.AgentID == "" || rec.ServerID == "" || rec.ToolName == "" ||
-		(rec.Phase != "intent" && rec.Phase != "result") {
+	if !rec.complete() {
 		replyError(w, http.StatusBadRequest, "event_id, phase, workspace_id, agent_id, mcp_server_id and tool_name are required")
 		return
 	}
@@ -386,16 +405,29 @@ func (h *InternalHandler) MCPGatewayAudit(w http.ResponseWriter, r *http.Request
 	if !assertBoundCrewWorkspaceDB(w, r, h.db, h.logger, &rec.CrewID) {
 		return
 	}
-	// The record is attributed to an agent of the bound crew only.
-	var ok bool
-	if err := h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM agents WHERE id = ? AND workspace_id = ? AND (? = '' OR crew_id = ?))`,
-		rec.AgentID, rec.WorkspaceID, rec.CrewID, rec.CrewID).Scan(&ok); err != nil {
-		replyInternalError(w, h.logger, "mcp gateway audit: agent", err)
+	if err := storeMCPGatewayAudit(r.Context(), h.db, &rec); err != nil {
+		if errors.Is(err, errMCPGatewayAuditForeignAgent) {
+			replyError(w, http.StatusForbidden, "agent is not in this crew")
+			return
+		}
+		replyInternalError(w, h.logger, "mcp gateway audit", err)
 		return
 	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+// storeMCPGatewayAudit writes one validated, crew-bound record. Idempotent by
+// event_id: an intent inserts an in-flight row, a result settles it, and a
+// replay of either changes nothing.
+func storeMCPGatewayAudit(ctx context.Context, db *sql.DB, rec *mcpGatewayAuditRecord) error {
+	// The record is attributed to an agent of the bound crew only.
+	var ok bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE id = ? AND workspace_id = ? AND (? = '' OR crew_id = ?))`,
+		rec.AgentID, rec.WorkspaceID, rec.CrewID, rec.CrewID).Scan(&ok); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
 	if !ok {
-		replyError(w, http.StatusForbidden, "agent is not in this crew")
-		return
+		return errMCPGatewayAuditForeignAgent
 	}
 	if rec.ServerScope != "crew" {
 		rec.ServerScope = "workspace"
@@ -412,7 +444,7 @@ func (h *InternalHandler) MCPGatewayAudit(w http.ResponseWriter, r *http.Request
 	var err error
 	if rec.Phase == "intent" {
 		// In flight until the result settles it; a crash leaves this marker.
-		_, err = h.db.ExecContext(r.Context(), `INSERT OR IGNORE INTO mcp_tool_calls (id, workspace_id, crew_id, agent_id,
+		_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO mcp_tool_calls (id, workspace_id, crew_id, agent_id,
 			mcp_server_id, mcp_server_scope, tool_name, status, duration_ms, error_message, session_id, created_at)
 			VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, 'error', 0, ?, ?, ?)`,
 			rec.EventID, rec.WorkspaceID, rec.CrewID, rec.AgentID, rec.ServerID, rec.ServerScope, rec.ToolName,
@@ -422,13 +454,13 @@ func (h *InternalHandler) MCPGatewayAudit(w http.ResponseWriter, r *http.Request
 			status = "error"
 		}
 		var res sql.Result
-		res, err = h.db.ExecContext(r.Context(), `UPDATE mcp_tool_calls SET status = ?, duration_ms = ?, error_message = ?
+		res, err = db.ExecContext(ctx, `UPDATE mcp_tool_calls SET status = ?, duration_ms = ?, error_message = ?
 			WHERE id = ? AND workspace_id = ? AND agent_id = ?`,
 			status, rec.DurationMS, detail, rec.EventID, rec.WorkspaceID, rec.AgentID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				// A denial has no intent; record it directly.
-				_, err = h.db.ExecContext(r.Context(), `INSERT OR IGNORE INTO mcp_tool_calls (id, workspace_id, crew_id, agent_id,
+				_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO mcp_tool_calls (id, workspace_id, crew_id, agent_id,
 					mcp_server_id, mcp_server_scope, tool_name, status, duration_ms, error_message, session_id, created_at)
 					VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 					rec.EventID, rec.WorkspaceID, rec.CrewID, rec.AgentID, rec.ServerID, rec.ServerScope, rec.ToolName,
@@ -437,8 +469,73 @@ func (h *InternalHandler) MCPGatewayAudit(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if err != nil {
-		replyInternalError(w, h.logger, "mcp gateway audit: write", err)
-		return
+		return fmt.Errorf("write: %w", err)
 	}
-	w.WriteHeader(http.StatusCreated)
+	return nil
+}
+
+// NewMCPGatewayAuditSpoolSink returns the provider.GatewayAuditSink that
+// stores the records a container provider read out of a crew runtime's audit
+// spool before stopping it (credentials PRD §13 D8).
+//
+// The spool is trusted no further than the audit endpoint trusts a crew-bound
+// sidecar token: crewID (verified by the provider from the container) plays
+// the token's crew binding, its workspace comes from the crews table, and
+// every record goes through the same validation and the same idempotent
+// store. A record that the endpoint would refuse (malformed, another
+// workspace or crew, an agent outside the crew) is dropped and logged, as the
+// sidecar drops a 4xx. Only a database failure is returned, so the provider
+// can keep the container (and its spool) until the store works again.
+func NewMCPGatewayAuditSpoolSink(db *sql.DB, logger *slog.Logger) provider.GatewayAuditSink {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return func(ctx context.Context, crewID string, spool []byte) error {
+		pending := mcpauditspool.Pending(spool)
+		if len(pending) == 0 {
+			return nil
+		}
+		var wsID string
+		err := db.QueryRowContext(ctx, `SELECT workspace_id FROM crews WHERE id = ?`, crewID).Scan(&wsID)
+		if errors.Is(err, sql.ErrNoRows) {
+			logger.Error("MCP gateway audit spool of an unknown crew dropped", "crew_id", crewID, "records", len(pending))
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("resolve crew workspace: %w", err)
+		}
+		stored, dropped := 0, 0
+		for _, raw := range pending {
+			var rec mcpGatewayAuditRecord
+			reason := ""
+			switch {
+			case len(raw) > mcpGatewayAuditMaxBytes:
+				reason = "too_large"
+			case json.Unmarshal(raw, &rec) != nil || !rec.complete():
+				reason = "malformed"
+			case rec.WorkspaceID != wsID:
+				reason = "foreign_workspace"
+			case rec.CrewID != "" && rec.CrewID != crewID:
+				reason = "foreign_crew"
+			}
+			if reason == "" {
+				rec.CrewID = crewID
+				if err := storeMCPGatewayAudit(ctx, db, &rec); errors.Is(err, errMCPGatewayAuditForeignAgent) {
+					reason = "foreign_agent"
+				} else if err != nil {
+					return fmt.Errorf("store drained audit record (%d of %d stored): %w", stored, len(pending), err)
+				}
+			}
+			if reason != "" {
+				dropped++
+				logger.Error("MCP gateway audit record from a drained spool refused; dropping",
+					"crew_id", crewID, "event_id", rec.EventID, "phase", rec.Phase, "reason", reason)
+				continue
+			}
+			stored++
+		}
+		logger.Info("MCP gateway audit spool drained before the crew runtime stopped",
+			"crew_id", crewID, "stored", stored, "dropped", dropped)
+		return nil
+	}
 }

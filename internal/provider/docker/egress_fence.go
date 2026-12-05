@@ -425,6 +425,8 @@ func (p *Provider) stopCrewContainer(ctx context.Context, team provider.CrewConf
 	p.evictWarm(team.ID)
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
+	// Forced path: a bounded drain that never blocks the stop.
+	_ = p.drainGatewayAudit(stopCtx, containerID, false)
 	timeout := 5
 	if _, err := p.client.ContainerStop(stopCtx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		p.logger.Warn("could not stop unfenced crew container", "container_id", shortID(containerID), "error", err)
