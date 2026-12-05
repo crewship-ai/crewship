@@ -201,7 +201,7 @@ func resolveOneEnvVar(
 	if credType == "OAUTH2" {
 		if isClientID && oaClientID.Valid && oaClientID.String != "" {
 			logger.Debug("auto-resolved MCP credential (oauth_client_id)", "env_var", envVar, "credential_id", id)
-			return mcpCredEntry{ID: id, EnvVar: envVar, Value: oaClientID.String, Type: credType}, true
+			return meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: oaClientID.String, Type: credType}), true
 		}
 		if isClientSecret && oaSecretEnc.Valid && oaSecretEnc.String != "" {
 			// The client secret is refresh material: Decide refuses it for the
@@ -215,7 +215,7 @@ func resolveOneEnvVar(
 				return mcpCredEntry{}, false
 			}
 			logger.Debug("auto-resolved MCP credential (oauth_client_secret)", "env_var", envVar, "credential_id", id)
-			return mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}, true
+			return meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}), true
 		}
 		// The access token is the credential's value: decide before the
 		// pre-run refresh, so a refused token is not refreshed either.
@@ -247,7 +247,7 @@ func resolveOneEnvVar(
 	// into the sidecar's CredStore — but it is worth stating, because
 	// resolveAgentCredentials is not the only producer of mcpCredEntry and a
 	// reader who assumes it is will conclude every entry carries ownership.
-	return mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}, true
+	return meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}), true
 }
 
 // mcpRefScope is what a ${VAR} reference may resolve against: the workspace,

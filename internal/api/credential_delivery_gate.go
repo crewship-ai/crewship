@@ -372,3 +372,11 @@ func (g *credDeliveryGate) gateDeliveredFields(ctx context.Context, d deliveredC
 	d.Fields = kept
 	return d
 }
+
+// annotate copies the delivery metadata the orchestrator's Decide needs onto
+// a resolved credential entry.
+func (m credDeliveryMeta) annotate(e mcpCredEntry) mcpCredEntry {
+	e.Sensitivity = m.Sensitivity
+	e.AgentDeliveryException = m.AgentDelivery == credAgentDeliveryException
+	return e
+}

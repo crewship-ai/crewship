@@ -208,6 +208,12 @@ type mcpCredEntry struct {
 	// when set — blanked at the loader, not here, so a prompt builder cannot
 	// un-blank it. omitempty keeps the pre-#2376 payload byte-identical.
 	HandleOnly bool `json:"handle_only,omitempty"`
+	// Sensitivity (credentials.sensitivity) and AgentDeliveryException
+	// (credentials.agent_delivery = 'exception') feed creddelivery.Decide on
+	// the orchestrator side (credentials v2). omitempty: a payload without
+	// them reads as STANDARD / no exception, the pre-v2 behaviour.
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
 	// LeaseExpiresAt is the delivering grant's credential-lease deadline in
 	// RFC3339 UTC, empty for a standing grant (#1373). It rides the boot payload
 	// into the sidecar's CredStore, which refuses and then evicts a credential

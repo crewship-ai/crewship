@@ -117,6 +117,16 @@ type mcpServerEntry struct {
 	// DisabledTools are the server's switched-off tool names (mcp_tool_bindings
 	// enabled = 0). The sidecar MCP gateway refuses to call them (#2178).
 	DisabledTools []string `json:"disabled_tools,omitempty"`
+	// Delivery metadata of the bound credential, for creddelivery.Decide on
+	// the orchestrator side (credentials v2). Present whenever a deliverable
+	// credential is bound, including when the value itself is not sent
+	// (MCP gateway v1 fetches it by cred_id). omitempty keeps the payload of
+	// an unbound server unchanged.
+	CredID                     string `json:"cred_id,omitempty"`
+	CredCredentialType         string `json:"cred_credential_type,omitempty"`
+	CredSensitivity            string `json:"cred_sensitivity,omitempty"`
+	CredHandleOnly             bool   `json:"cred_handle_only,omitempty"`
+	CredAgentDeliveryException bool   `json:"cred_agent_delivery_exception,omitempty"`
 }
 
 // mcpServerRow is a raw DB row for an MCP server definition. icon
@@ -960,6 +970,9 @@ func resolvedDeliveredCredentialEntries(ctx context.Context, logger *slog.Logger
 			AgentIDs:       d.GrantedAgentIDs,
 			AgentGrants:    d.AgentGrants,
 			HandleOnly:     d.HandleOnly,
+
+			Sensitivity:            d.Sensitivity,
+			AgentDeliveryException: d.AgentDelivery == credAgentDeliveryException,
 		}
 		// Handle-only (#2376): the entry travels so the [KEEPER] block can
 		// name it; the value is never decrypted here, Keeper on or off.
@@ -1155,13 +1168,13 @@ func (h *InternalHandler) resolveOAuthAccessTokensGated(r *http.Request, agentID
 				// as env vars instead). A future producer whose entry DOES reach
 				// the store has to carry the grantee set, or it re-opens the
 				// crossover for exactly its own credentials.
-				creds = append(creds, mcpCredEntry{
+				creds = append(creds, meta.annotate(mcpCredEntry{
 					ID:             credID,
 					EnvVar:         "_OAUTH_ACCESS_TOKEN:" + credID,
 					Value:          dec,
 					Type:           "OAUTH2",
 					LeaseExpiresAt: leaseExpiresAt,
-				})
+				}))
 			}
 		}
 	}
@@ -1601,7 +1614,8 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 			credIDs = append(credIDs, *b.credID)
 		}
 	}
-	credTokens := make(map[string]string) // credID -> plaintext
+	credTokens := make(map[string]string)          // credID -> plaintext
+	credMetas := make(map[string]credDeliveryMeta) // credID -> delivery metadata
 	// The most exposed consumer among the servers a credential is bound to.
 	credConsumer := make(map[string]creddelivery.Consumer, len(credIDs))
 	for _, srv := range merged {
@@ -1645,11 +1659,18 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 				if m, err := scanCredDeliveryMeta(credRows, &b.encVal); err == nil {
 					b.meta = m
 					bound = append(bound, b)
+					credMetas[m.ID] = m
 				}
 			}
 			credRows.Close()
 			for _, b := range bound {
 				cid, encVal := b.meta.ID, b.encVal
+				if credConsumer[cid] == creddelivery.ConsumerMCPGateway && h.mcpGatewayV1.Load() {
+					// Bound only to HTTP servers the MCP gateway fronts:
+					// the gateway fetches the value itself by cred_id, so
+					// the run path never decrypts it.
+					continue
+				}
 				if gate.allowDelivery(r.Context(), b.meta, creddelivery.PartValue, credConsumer[cid]) {
 					// Skip empty bodies — they pass the later
 					// `_, ok := credTokens[cid]` membership check
@@ -1698,7 +1719,23 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 				entry.EnvVarName = b.envVarName
 			}
 			if b.credID != nil && *b.credID != "" {
-				if token, ok := credTokens[*b.credID]; ok {
+				if m, ok := credMetas[*b.credID]; ok {
+					entry.CredID = m.ID
+					entry.CredCredentialType = m.Type
+					entry.CredSensitivity = m.Sensitivity
+					entry.CredHandleOnly = m.HandleOnly
+					entry.CredAgentDeliveryException = m.AgentDelivery == credAgentDeliveryException
+				}
+				gatewayFetches := h.mcpCredConsumer(srv.transport) == creddelivery.ConsumerMCPGateway && h.mcpGatewayV1.Load()
+				if gatewayFetches {
+					if _, ok := credMetas[*b.credID]; ok {
+						entry.CredType = b.credType
+						entry.CredHeader = b.credHeader
+						if entry.CredType == "" {
+							entry.CredType = "bearer"
+						}
+					}
+				} else if token, ok := credTokens[*b.credID]; ok {
 					entry.CredToken = token
 					entry.CredType = b.credType
 					entry.CredHeader = b.credHeader
@@ -1836,7 +1873,37 @@ func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentI
 		h.logger.Warn("default composio: managed key withheld (host-bound)", "credential_id", credID, "reason", why)
 		return mcpServerEntry{}, false
 	}
-	if !gate.allowDelivery(r.Context(), meta, creddelivery.PartValue, h.mcpCredConsumer("streamable-http")) {
+	// MCPUserURL is pure string-building on the base URL (no network).
+	endpoint := composio.NewClient("", h.composioBase()).MCPUserURL(serverID, userID)
+	entry := mcpServerEntry{
+		ID:          "composio-default",
+		Name:        "composio-default",
+		DisplayName: "Composio",
+		Transport:   "streamable-http",
+		Endpoint:    &endpoint,
+		CredType:    "api_key",
+		CredHeader:  "x-api-key",
+
+		CredID:                     meta.ID,
+		CredCredentialType:         meta.Type,
+		CredSensitivity:            meta.Sensitivity,
+		CredHandleOnly:             meta.HandleOnly,
+		CredAgentDeliveryException: meta.AgentDelivery == credAgentDeliveryException,
+	}
+	if h.mcpCredConsumer(entry.Transport) == creddelivery.ConsumerMCPGateway {
+		// The MCP gateway fetches the key itself by cred_id; the run path
+		// never decrypts it.
+		return entry, true
+	}
+	// The default connector is injected, not chosen by the operator for this
+	// agent: a refused managed key drops the connector instead of failing
+	// the run.
+	if gate == nil {
+		gate = &credDeliveryGate{}
+	}
+	withhold := *gate
+	withhold.withholdOnly = true
+	if !withhold.allowDelivery(r.Context(), meta, creddelivery.PartValue, h.mcpCredConsumer(entry.Transport)) {
 		return mcpServerEntry{}, false
 	}
 	token, derr := decryptCredential(encVal)
@@ -1844,19 +1911,8 @@ func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentI
 		h.logger.Warn("default composio: decrypt managed key", "workspace_id", wsID, "error", derr)
 		return mcpServerEntry{}, false
 	}
-
-	// MCPUserURL is pure string-building on the base URL (no network).
-	endpoint := composio.NewClient("", h.composioBase()).MCPUserURL(serverID, userID)
-	return mcpServerEntry{
-		ID:          "composio-default",
-		Name:        "composio-default",
-		DisplayName: "Composio",
-		Transport:   "streamable-http",
-		Endpoint:    &endpoint,
-		CredToken:   token,
-		CredType:    "api_key",
-		CredHeader:  "x-api-key",
-	}, true
+	entry.CredToken = token
+	return entry, true
 }
 
 // -----------------------------------------------------------------------------
