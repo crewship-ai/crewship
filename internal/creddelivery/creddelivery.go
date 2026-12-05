@@ -100,7 +100,27 @@ const (
 	ReasonUnknownConsumer  = "unknown_consumer"
 	ReasonHumanAllowed     = "human_allowed"
 	ReasonKeeperHandleOnly = "keeper_handle"
+	// ReasonRefreshMaterial: refresh material (a provider login's or an OAuth
+	// credential's refresh token, an OAuth client secret) may only be used by
+	// the server-side refresh, the server or the MCP gateway that holds the
+	// refresh; it never reaches the agent, the sidecar LLM proxy or a person.
+	ReasonRefreshMaterial = "refresh_material"
 )
+
+// Enforced reports whether a refusal must be enforced regardless of the
+// delivery-v2 rollout flag. SEALED and handle_only refusals are always
+// enforced; every other refusal is a warning (log + audit) while the flag is
+// off. Allowed decisions are never "enforced".
+func (d Decision) Enforced(deliveryV2 bool) bool {
+	if d.Allow {
+		return false
+	}
+	switch d.Reason {
+	case ReasonSealedNoHuman, ReasonSealedAgent, ReasonHandleOnly:
+		return true
+	}
+	return deliveryV2
+}
 
 // Decide returns whether the given secret part may be delivered to the
 // consumer, and in which mode. It must be called before decryption.
@@ -111,6 +131,18 @@ const (
 // refusals are always enforced.
 func Decide(in Input) Decision {
 	sealed := in.Sensitivity == SensitivitySealed
+	if in.Part == PartRefreshToken {
+		switch in.Consumer {
+		case ConsumerOAuthRefresh, ConsumerServer:
+			return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonServerSide}
+		case ConsumerMCPGateway:
+			return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonSidecar}
+		}
+		if sealed {
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
+		}
+		return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonRefreshMaterial}
+	}
 	switch in.Consumer {
 	case ConsumerSidecarProxy, ConsumerMCPGateway:
 		return Decision{Allow: true, Mode: ModeProtected, Reason: ReasonSidecar}
