@@ -64,6 +64,7 @@ interface FileEditorProps {
    */
   extraExtensions?: Extension[]
   readOnly?: boolean
+  autoFocus?: boolean
 }
 
 export function FileEditor({
@@ -76,6 +77,7 @@ export function FileEditor({
   onDocChange,
   extraExtensions,
   readOnly = false,
+  autoFocus = true,
 }: FileEditorProps) {
   const access = useRef(new Compartment())
   const containerRef = useRef<HTMLDivElement>(null)
@@ -152,11 +154,11 @@ export function FileEditor({
 
     const view = new EditorView({ state, parent: containerRef.current })
     viewRef.current = view
-    view.focus()
+    if (autoFocus) view.focus()
 
     return () => { view.destroy(); viewRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [code, language, extraExtensions])
+  }, [code, language, extraExtensions, autoFocus])
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: access.current.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]) })

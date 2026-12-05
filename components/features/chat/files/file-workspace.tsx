@@ -161,6 +161,7 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
           onDirtyChange={onEditorDirty}
           saveRef={saveRef}
           readOnly={saving}
+          autoFocus={!props.readOnly}
           extraExtensions={editing ? editorExtensions : readOnlyExtensions}
         />}
       </> : <FilePreview url={route} name={file.name} onClose={onClose} showHeader={false} />}

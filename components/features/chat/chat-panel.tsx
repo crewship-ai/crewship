@@ -1419,10 +1419,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     window.addEventListener(AUTH_EVENT, clear)
     return () => window.removeEventListener(AUTH_EVENT, clear)
   }, [])
+  const v5SavedDocumentOnPhone = design === "v5" && isPhone
   const savedDocumentPanel = <SavedDocumentPanel workspaceId={workspaceId ?? ""} chatId={sessionId ?? ""} currentUserId={currentUserId}
     activationKey={documentPreview ? String(documentPreview.activation) : ""} target={documentTarget} enabled={documentPreviewEnabled}
-    layout={mobilePanel === "chat" ? "mobile" : "side"} expanded={documentExpanded} onExpandedChange={setDocumentExpanded}
-    onClose={() => setDocumentPreview(null)} openerRef={documentOpener} />
+    layout={mobilePanel === "chat" || v5SavedDocumentOnPhone ? "mobile" : "side"} expanded={documentExpanded} onExpandedChange={setDocumentExpanded}
+    onClose={() => {
+      setDocumentPreview(null)
+      if (v5SavedDocumentOnPhone) useDrawerStore.getState().setOpen(false)
+    }} openerRef={documentOpener} />
   // Conversation-linked artifacts (flag off: none of this renders or requests anything).
   const artifactContextOn = artifactComposer.enabled && verifiedChatReadScope && Boolean(workspaceId && sessionId && currentUserId)
   const linkedTarget = artifactContextOn && linked?.scope === artifactScope ? linked : null
@@ -2092,7 +2096,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     </>,
   } : null
   // Escape in the panel closes the document through the viewer's own Close, so its unsaved-changes check runs.
-  const closeV5Document = () => window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label^="Close"])')?.click()
+  const closeV5Document = () => window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label="Back to chat"], [aria-label^="Close"])')?.click()
   const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}
     executionProfile={executionProfile} workspaceId={workspaceId ?? null} viewerId={currentUserId ?? null} runActive={v5RunActive}
     artifactDrafts={v5ArtifactDrafts}
