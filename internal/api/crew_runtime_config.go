@@ -233,7 +233,7 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 		// password exits on boot, and half a secret in a container's
 		// environment is worse than none because the container comes up and
 		// then misbehaves.
-		envLookup, lookupErr := crewServiceEnvLookup(ctx, db, crewID)
+		envLookup, lookupErr := crewServiceEnvLookup(ctx, db, crewID, servicesJSON.String)
 		if lookupErr != nil {
 			return cfg, fmt.Errorf("%w: crew %s: env_refs: %w", ErrCrewServicesUnresolved, crewID, lookupErr)
 		}
@@ -325,12 +325,29 @@ func (c *CrewConfigCompleter) CompleteCrewConfig(ctx context.Context, cfg provid
 // A read failure is returned, not swallowed: the caller folds it into
 // ErrCrewServicesUnresolved, so the crew starts with its image and its limits
 // and without the sidecars whose secrets could not be read.
-func crewServiceEnvLookup(ctx context.Context, db *sql.DB, crewID string) (func(string) string, error) {
-	values, err := loadCrewDeliveredEnv(ctx, db, crewID)
+//
+// Only the env_refs servicesJSON names are decided and decrypted (security
+// review 5, finding 3). A services_json that does not decode references
+// nothing here; decoding it again reports the error.
+func crewServiceEnvLookup(ctx context.Context, db *sql.DB, crewID, servicesJSON string) (func(string) string, error) {
+	values, err := loadCrewDeliveredEnv(ctx, db, crewID, serviceEnvRefs(servicesJSON))
 	if err != nil {
 		return nil, err
 	}
 	return func(envVar string) string { return values[envVar] }, nil
+}
+
+// serviceEnvRefs is the set of env_refs the services in servicesJSON name;
+// empty when it does not decode.
+func serviceEnvRefs(servicesJSON string) map[string]bool {
+	refs := map[string]bool{}
+	if _, err := crewstart.DecodeServices(servicesJSON, func(ref string) string {
+		refs[ref] = true
+		return ""
+	}); err != nil {
+		return nil
+	}
+	return refs
 }
 
 // errCrewServiceEnvUnreadable reports that the crew's delivery set could not
@@ -344,7 +361,7 @@ var errCrewServiceEnvUnreadable = errors.New("crew service env unreadable")
 // delivery set, decided as crew_service by loadCrewDeliveredEnv, so those
 // paths start the same services with the same env as the DB-side ones.
 func crewServiceEnvForRefs(ctx context.Context, db *sql.DB, crewID, servicesJSON string) (map[string]string, error) {
-	lookup, err := crewServiceEnvLookup(ctx, db, crewID)
+	lookup, err := crewServiceEnvLookup(ctx, db, crewID, servicesJSON)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errCrewServiceEnvUnreadable, err)
 	}
@@ -493,11 +510,11 @@ func ResolveManagedService(ctx context.Context, db *sql.DB, crewID, wsID, name s
 		if spec.Name != name {
 			continue
 		}
-		lookup, err := crewServiceEnvLookup(ctx, db, crewID)
+		encoded, err := json.Marshal([]serviceWire{spec})
 		if err != nil {
 			return provider.CrewConfig{}, err
 		}
-		encoded, err := json.Marshal([]serviceWire{spec})
+		lookup, err := crewServiceEnvLookup(ctx, db, crewID, string(encoded))
 		if err != nil {
 			return provider.CrewConfig{}, err
 		}

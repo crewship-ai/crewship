@@ -119,7 +119,10 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	ORDER BY source_rank ASC
 `, credSourceBindingCrew, credSourceBindingWorkspace, credSourceCrewLink)
 
-// loadCrewDeliveredEnv returns env-var name → plaintext value for one crew.
+// loadCrewDeliveredEnv returns env-var name → plaintext value for one crew,
+// for the env-var names in refs (the env_refs its services name) and nothing
+// else. A slot no service references is not decided, decrypted or audited
+// (security review 5, finding 3).
 //
 // First writer wins, and the ORDER BY is what makes that meaningful: a binding
 // (the deliberate statement about an env var) outranks a crew link (a name that
@@ -128,9 +131,9 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 // A credential that will not decrypt, or that carries a PENDING sentinel, is
 // dropped rather than delivered: half a secret in a sidecar's environment is
 // worse than none, because the container starts and then misbehaves.
-func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[string]string, error) {
+func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string, refs map[string]bool) (map[string]string, error) {
 	out := map[string]string{}
-	if db == nil || crewID == "" {
+	if db == nil || crewID == "" || len(refs) == 0 {
 		return out, nil
 	}
 	rows, err := db.QueryContext(ctx, crewDeliveredCredentialsSQL, crewID)
@@ -149,6 +152,9 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 			&r.meta.Name, &r.meta.Type, &r.meta.Provider, &r.meta.AgentDelivery); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan crew delivered credential: %w", err)
+		}
+		if !refs[r.envVar] {
+			continue
 		}
 		all = append(all, r)
 	}

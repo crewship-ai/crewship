@@ -23,7 +23,7 @@ func TestCrewDeliveredEnvWithholdsHandleOnlyAndSealed(t *testing.T) {
 				} else {
 					execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope, crew_id) VALUES ('hb-bind', ?, 'hb-cred', 'GH_TOKEN', 'CREW', 'hb-crew')`, wsID)
 				}
-				got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew")
+				got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew", map[string]bool{"GH_TOKEN": true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -52,7 +52,7 @@ func TestCrewDeliveredEnvWithheldCredentialKeepsItsSlot(t *testing.T) {
 			seedCredentialEnc(t, db, wsID, userID, "hb-ws", "WS_DEPLOY", "workspace-value")
 			execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope) VALUES ('hb-ws-bind', ?, 'hb-ws', 'DEPLOY_TOKEN', 'WORKSPACE')`, wsID)
 
-			got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew")
+			got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew", map[string]bool{"DEPLOY_TOKEN": true})
 			if err != nil {
 				t.Fatal(err)
 			}

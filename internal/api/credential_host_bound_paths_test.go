@@ -32,7 +32,7 @@ func TestHostBoundServiceEnv(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, _, _ := seedHostBoundRig(t, tc.mode, tc.domains, tc.hosts)
 			execOrFatal(t, db, `INSERT INTO credential_crews (credential_id, crew_id) VALUES ('hb-cred', 'hb-crew')`)
-			got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew")
+			got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew", map[string]bool{"GH_TOKEN": true})
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}

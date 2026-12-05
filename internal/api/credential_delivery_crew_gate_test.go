@@ -20,7 +20,7 @@ func crewGateRig(t *testing.T, set string, v2 bool) (got map[string]string, rows
 		execOrFatal(t, db, `UPDATE credentials SET `+set+` WHERE id = 'hb-cred'`)
 	}
 	execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope, crew_id) VALUES ('hb-bind', ?, 'hb-cred', 'GH_TOKEN', 'CREW', 'hb-crew')`, wsID)
-	got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew")
+	got, err := loadCrewDeliveredEnv(t.Context(), db, "hb-crew", map[string]bool{"GH_TOKEN": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,5 +69,34 @@ func TestCrewServiceDeliveryGate_SealedWithheldFlagOff(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0]["outcome"] != "withheld" || rows[0]["reason"] != creddelivery.ReasonSealedAgent {
 		t.Errorf("audit = %v, want one withheld/sealed row", rows)
+	}
+}
+
+// Security review 5, finding 3: a crew service's env is resolved for the
+// env_refs its services name, and only those are decided, decrypted and
+// audited. A crew credential no service references leaves no crew_service
+// row on any resolve.
+func TestCrewServiceEnvForRefs_OnlyReferencedSlotsDecided(t *testing.T) {
+	withProcessDeliveryV2(t, false)
+	db, wsID, userID := seedHostBoundRig(t, "free", "", "")
+	execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope, crew_id) VALUES ('hb-bind', ?, 'hb-cred', 'GH_TOKEN', 'CREW', 'hb-crew')`, wsID)
+	seedCredentialEnc(t, db, wsID, userID, "hb-pg", "PG_PASSWORD", "pg-secret-value")
+	execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope, crew_id) VALUES ('hb-pg-bind', ?, 'hb-pg', 'PG_PASSWORD', 'CREW', 'hb-crew')`, wsID)
+	services := `[{"name":"db","image":"postgres:16","env_refs":["PG_PASSWORD"]}]`
+
+	for i := 0; i < 2; i++ {
+		env, err := crewServiceEnvForRefs(t.Context(), db, "hb-crew", services)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env["PG_PASSWORD"] != "pg-secret-value" || len(env) != 1 {
+			t.Fatalf("service env = %v, want only PG_PASSWORD", env)
+		}
+	}
+	if rows := deliveryAuditRows(t, db, "hb-cred"); len(rows) != 0 {
+		t.Errorf("unreferenced GH_TOKEN audited for a crew service: %v", rows)
+	}
+	if rows := deliveryAuditRows(t, db, "hb-pg"); len(rows) == 0 || rows[0]["consumer"] != string(creddelivery.ConsumerCrewService) {
+		t.Errorf("referenced PG_PASSWORD audit = %v, want crew_service rows", rows)
 	}
 }
