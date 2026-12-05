@@ -22,12 +22,15 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api-fetch"
 import {
   DELIVERY_MODES,
+  LONG_LIVED_AGENT_TOKEN_LABEL,
   MAX_EXCEPTION_REASON_LENGTH,
   approveAgentDeliveryException,
   canApproveException,
   deliveryConsumerText,
+  deliveryModeLabel,
   deliveryReasonText,
   isDeliveryMode,
+  isLongLivedTokenReason,
   withdrawAgentDeliveryException,
   type AgentDeliveryException,
   type AgentDeliveryState,
@@ -59,15 +62,16 @@ export function DeliveryModeBadge({ mode, reason, className }: DeliveryModeBadge
   const meta = DELIVERY_MODES[mode]
   const Icon = ICONS[mode]
   const why = deliveryReasonText(reason)
+  const label = deliveryModeLabel(mode, reason)
   return (
     <Badge
       variant="outline"
       data-mode={mode}
       className={cn("h-4 shrink-0 gap-0.5 px-1 font-sans text-micro font-semibold", meta.badgeClass, className)}
-      title={why ? `${meta.label} — ${why}` : `${meta.label} — ${meta.consequence}`}
+      title={why ? `${label} — ${why}` : `${label} — ${meta.consequence}`}
     >
       <Icon className="size-2.5" aria-hidden />
-      {meta.label}
+      {label}
     </Badge>
   )
 }
@@ -107,6 +111,7 @@ export function DeliveryModePanel({ workspaceId, credential, canManage, onChange
     : credential.agent_delivery_exception ?? null
   const consumers = credential.delivery_consumers ?? []
   const approvable = canApproveException({ sensitivity: credential.sensitivity, delivery_reason: reason })
+  const longLivedToken = isLongLivedTokenReason(reason)
 
   function applied(next: AgentDeliveryState) {
     setState(next)
@@ -137,7 +142,10 @@ export function DeliveryModePanel({ workspaceId, credential, canManage, onChange
       )}
       {exception && (
         <div className="rounded-md border border-warn/40 bg-warn/[0.06] px-3 py-2 text-label" data-testid="delivery-exception">
-          <div className="font-medium">Exception approved{exception.approved_at ? ` on ${formatDate(exception.approved_at)}` : ""}</div>
+          <div className="font-medium">
+            {longLivedToken ? `${LONG_LIVED_AGENT_TOKEN_LABEL}: exception approved` : "Exception approved"}
+            {exception.approved_at ? ` on ${formatDate(exception.approved_at)}` : ""}
+          </div>
           <div className="text-foreground/80">Reason: {exception.reason}</div>
         </div>
       )}
@@ -164,6 +172,7 @@ export function DeliveryModePanel({ workspaceId, credential, canManage, onChange
           workspaceId={workspaceId}
           credentialId={credential.id}
           credentialName={credential.name}
+          longLivedToken={longLivedToken}
           open={dialogOpen}
           onOpenChange={setDialogOpen}
           onApproved={(next) => { applied(next); setDialogOpen(false) }}
@@ -177,13 +186,15 @@ export interface AllowExceptionDialogProps {
   workspaceId: string
   credentialId: string
   credentialName: string
+  /** A Claude setup-token: the exception is named with the D6 label. */
+  longLivedToken?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   onApproved: (state: AgentDeliveryState) => void
 }
 
 /** Asks for the reason and states plainly what an exception gives away. */
-export function AllowExceptionDialog({ workspaceId, credentialId, credentialName, open, onOpenChange, onApproved }: AllowExceptionDialogProps) {
+export function AllowExceptionDialog({ workspaceId, credentialId, credentialName, longLivedToken, open, onOpenChange, onApproved }: AllowExceptionDialogProps) {
   const [reason, setReason] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -212,8 +223,12 @@ export function AllowExceptionDialog({ workspaceId, credentialId, credentialName
         icon={ShieldAlert}
         accent="amber"
         context={credentialName}
-        title="Allow plaintext delivery to agents?"
-        description="This credential has no protected path. An exception lets it run, at a cost."
+        title={longLivedToken ? `${LONG_LIVED_AGENT_TOKEN_LABEL}?` : "Allow plaintext delivery to agents?"}
+        description={
+          longLivedToken
+            ? "This Claude subscription token is long-lived and has no protected path. An exception lets it run, at a cost."
+            : "This credential has no protected path. An exception lets it run, at a cost."
+        }
         onClose={() => onOpenChange(false)}
       />
       <CreateSurfaceBody>

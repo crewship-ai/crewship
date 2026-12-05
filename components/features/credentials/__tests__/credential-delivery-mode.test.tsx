@@ -173,3 +173,56 @@ describe("canApproveException", () => {
     expect(canApproveException({ sensitivity: "STANDARD", delivery_reason: "no_protected_path" })).toBe(true)
   })
 })
+
+// Owner decision D6: a Claude subscription setup-token is a long-lived token
+// the agent process receives; its exception and mode are named with one label.
+describe("Claude setup-token (long-lived token)", () => {
+  const label = "Long-lived token available to the agent process"
+  const claude = {
+    id: "cred_claude",
+    name: "CLAUDE_CODE_OAUTH_TOKEN",
+    sensitivity: "STANDARD",
+    delivery_mode: "EXCEPTION",
+    delivery_reason: "long_lived_agent_token_exception",
+    delivery_consumers: ["agent_env"],
+    agent_delivery_exception: { reason: "Claude Max seat", approved_by: "u1", approved_at: "2026-12-05T10:00:00Z" },
+  }
+
+  it("labels the approved exception with the long-lived token label, not Exception", () => {
+    render(<DeliveryModeBadge mode="EXCEPTION" reason="long_lived_agent_token_exception" />)
+    const badge = screen.getByText(label)
+    expect(badge.closest("[data-mode]")).toHaveAttribute("data-mode", "EXCEPTION")
+    expect(screen.queryByText("Exception")).not.toBeInTheDocument()
+  })
+
+  it("names the approved exception with the label in the panel", () => {
+    render(<DeliveryModePanel workspaceId="ws1" credential={claude} canManage />)
+    expect(screen.getByTestId("delivery-exception")).toHaveTextContent(`${label}: exception approved`)
+  })
+
+  it("offers the exception under the label when it is refused for lack of one", () => {
+    render(
+      <DeliveryModePanel
+        workspaceId="ws1"
+        credential={{ ...claude, delivery_mode: "REFUSED", delivery_reason: "long_lived_agent_token_no_exception", agent_delivery_exception: null }}
+        canManage
+      />,
+    )
+    expect(screen.getByText(deliveryReasonText("long_lived_agent_token_no_exception"))).toHaveTextContent(label)
+    fireEvent.click(screen.getByRole("button", { name: /allow exception/i }))
+    expect(screen.getByText(`${label}?`)).toBeInTheDocument()
+  })
+
+  it("never offers an exception for a sealed Claude token", () => {
+    expect(canApproveException({ delivery_reason: "sealed_long_lived_agent_token" })).toBe(false)
+    render(
+      <DeliveryModePanel
+        workspaceId="ws1"
+        credential={{ ...claude, delivery_mode: "REFUSED", delivery_reason: "sealed_long_lived_agent_token", agent_delivery_exception: null }}
+        canManage
+      />,
+    )
+    expect(screen.queryByRole("button", { name: /allow exception/i })).not.toBeInTheDocument()
+    expect(screen.getByText(/cannot be given to the agent process/i)).toBeInTheDocument()
+  })
+})

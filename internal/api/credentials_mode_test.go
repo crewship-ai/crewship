@@ -45,13 +45,20 @@ func TestCredentialDeliveryMode_Catalog(t *testing.T) {
 		{"provider login in api_key mode", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", LoginMode: "api_key"}, false, P, creddelivery.ReasonSidecar, creddelivery.ConsumerSidecarProxy},
 
 		// Provider logins (subscription seats): agent env or auth file.
-		{"sealed claude subscription login is a system exception", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", LoginMode: "subscription", Sensitivity: "SEALED"}, false, E, creddelivery.ReasonProviderLogin, creddelivery.ConsumerAgentEnv},
 		{"sealed chatgpt login is a system exception via auth file", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "OPENAI", Sensitivity: "SEALED"}, false, E, creddelivery.ReasonProviderLogin, creddelivery.ConsumerAgentFile},
-		// Subscription logins (AI_CLI_TOKEN, PROVIDER_LOGIN) are a system
+		{"sealed gemini login is a system exception via auth file", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "GOOGLE", LoginMode: "subscription", Sensitivity: "SEALED"}, false, E, creddelivery.ReasonProviderLogin, creddelivery.ConsumerAgentFile},
+		// Codex and Gemini logins (AI_CLI_TOKEN, PROVIDER_LOGIN) are a system
 		// exception whatever their sensitivity (catalog §3); no approval needed.
-		{"claude setup-token is a system exception", credentialModeFacts{Type: "AI_CLI_TOKEN", Provider: "ANTHROPIC"}, false, E, creddelivery.ReasonProviderLogin, creddelivery.ConsumerAgentEnv},
-		{"claude setup-token with approval stays a system exception", credentialModeFacts{Type: "AI_CLI_TOKEN", Provider: "ANTHROPIC", AgentDelivery: "exception"}, false, E, creddelivery.ReasonProviderLogin, creddelivery.ConsumerAgentEnv},
 		{"codex login file", credentialModeFacts{Type: "AI_CLI_TOKEN", Provider: "OPENAI", AgentDelivery: "exception"}, false, E, creddelivery.ReasonProviderLogin, creddelivery.ConsumerAgentFile},
+		{"gemini login file", credentialModeFacts{Type: "AI_CLI_TOKEN", Provider: "GOOGLE"}, false, E, creddelivery.ReasonProviderLogin, creddelivery.ConsumerAgentFile},
+		// The Claude setup-token is a long-lived token (owner decision D6):
+		// never when SEALED, otherwise only under an admin exception.
+		{"sealed claude subscription login is refused", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", LoginMode: "subscription", Sensitivity: "SEALED"}, false, R, creddelivery.ReasonSealedLongLivedToken, creddelivery.ConsumerAgentEnv},
+		{"sealed claude setup-token ignores a stored exception", credentialModeFacts{Type: "AI_CLI_TOKEN", Provider: "ANTHROPIC", Sensitivity: "SEALED", AgentDelivery: "exception"}, false, R, creddelivery.ReasonSealedLongLivedToken, creddelivery.ConsumerAgentEnv},
+		{"claude setup-token without exception is refused", credentialModeFacts{Type: "AI_CLI_TOKEN", Provider: "ANTHROPIC"}, false, R, creddelivery.ReasonLongLivedTokenNoException, creddelivery.ConsumerAgentEnv},
+		{"claude subscription login without exception is refused", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC"}, false, R, creddelivery.ReasonLongLivedTokenNoException, creddelivery.ConsumerAgentEnv},
+		{"claude setup-token with exception", credentialModeFacts{Type: "AI_CLI_TOKEN", Provider: "ANTHROPIC", AgentDelivery: "exception"}, false, E, creddelivery.ReasonLongLivedTokenException, creddelivery.ConsumerAgentEnv},
+		{"claude subscription login with exception", credentialModeFacts{Type: "PROVIDER_LOGIN", Provider: "ANTHROPIC", LoginMode: "subscription", AgentDelivery: "exception"}, false, E, creddelivery.ReasonLongLivedTokenException, creddelivery.ConsumerAgentEnv},
 
 		// Cursor, Factory: no proxy, agent env.
 		{"cursor without approval", credentialModeFacts{Type: "API_KEY", Provider: "CURSOR"}, false, R, creddelivery.ReasonNoProtectedPath, creddelivery.ConsumerAgentEnv},
