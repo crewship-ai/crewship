@@ -264,7 +264,7 @@ describe("<ChatClient> — the ?prompt= handoff belongs to one conversation", ()
   })
 
   it("loads a sent draft like any chat when the reader comes back to it", async () => {
-    setUrl("/chat/riley", "?new=1")
+    setUrl("/chat/riley", "?new=1&draft=1&prompt=Start%20here")
     const view = render(<ChatClient />)
     const p = await panel()
     const draftId = p.getAttribute("data-session")!

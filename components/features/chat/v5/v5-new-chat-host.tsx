@@ -27,6 +27,9 @@ export function V5NewChatHost(props: Omit<V5NewChatPageProps, "importWorkbook">)
 export function readNewChatRoute(search: string, pathSlug: string | null): { agent: string | null } | null {
   const q = new URLSearchParams(search)
   if (q.get("new") !== "1") return null
+  // Existing deep links can carry a prompt, Page context, or a proposal
+  // into a new agent thread. Its composer owns that handoff.
+  if (q.get("prompt") || q.get("page") || q.get("propose")) return null
   return { agent: q.get("agent") || pathSlug || null }
 }
 

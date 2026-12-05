@@ -668,7 +668,7 @@ function ChatClientBody() {
    */
   useEffect(() => {
     if (humanConversationId || sessionId || !tree.threadsLoaded || !agents) return
-    if (new URLSearchParams(window.location.search).get("new") === "1") return
+    if (readNewChatRoute(window.location.search, null)) return
 
     const freshestOf = (list: ChatTreeThread[]) =>
       list.reduce<ChatTreeThread | null>((best, t) => {
