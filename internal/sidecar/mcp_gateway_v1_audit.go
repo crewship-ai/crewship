@@ -180,7 +180,11 @@ func mcpAuditSpoolPath(ipc *IPCConfig) string {
 	if ipc != nil {
 		crew = ipc.CrewID
 	}
-	return mcpauditspool.Path(os.Getenv(runStateDirEnv), crew)
+	dir := os.Getenv(runStateDirEnv)
+	if dir == "" {
+		dir = defaultRunStateDir
+	}
+	return mcpauditspool.Path(dir, crew)
 }
 
 // newMCPAuditor opens (and replays) the spool and starts the delivery worker.

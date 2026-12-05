@@ -179,6 +179,7 @@ type Provider struct {
 	// how often a drain could not be completed.
 	gatewayAuditMu            sync.RWMutex
 	gatewayAuditSink          provider.GatewayAuditSink
+	gatewayAuditStateDir      string
 	gatewayAuditDrainFailures atomic.Int64
 
 	// Outdated-sidecar recreation (#3964, sidecar_refresh.go): the observer

@@ -68,8 +68,9 @@ var ErrGatewayAuditUndrained = errors.New("MCP gateway audit records pending in 
 
 // gatewayAuditSpoolScript prints the spool when it exists, nothing when it
 // does not, and exits 3 when the directory or file is not the sidecar's own:
-// a spool the agent (UID 1001) could have planted is never read.
-const gatewayAuditSpoolScript = `d="${` + mcpauditspool.StateDirEnv + `:-` + mcpauditspool.DefaultStateDir + `}"
+// a spool the agent (UID 1001) could have planted is never read. $2 is the
+// sidecar's default state directory (sidecar.DefaultRunStateDir).
+const gatewayAuditSpoolScript = `d="${` + mcpauditspool.StateDirEnv + `:-$2}"
 f="$d/$1"
 [ -e "$f" ] || exit 0
 [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || exit 3
@@ -77,11 +78,16 @@ exec /bin/cat -- "$f"`
 
 var _ provider.GatewayAuditDrainer = (*Provider)(nil)
 
-// SetGatewayAuditSink installs the store for drained records. Without a sink
-// no drain is attempted.
-func (p *Provider) SetGatewayAuditSink(sink provider.GatewayAuditSink) {
+// SetGatewayAuditSink installs the store for drained records and the
+// sidecar's default state directory the spool lives in. Without a sink or a
+// directory no drain is attempted.
+func (p *Provider) SetGatewayAuditSink(sink provider.GatewayAuditSink, stateDir string) {
 	p.gatewayAuditMu.Lock()
+	if stateDir == "" {
+		sink = nil
+	}
 	p.gatewayAuditSink = sink
+	p.gatewayAuditStateDir = stateDir
 	p.gatewayAuditMu.Unlock()
 }
 
@@ -163,7 +169,10 @@ func (p *Provider) gatewayAuditDrainFailed(containerID, crewID, reason string, e
 
 // readGatewayAuditSpool returns the raw spool file of crewID's sidecar.
 func (p *Provider) readGatewayAuditSpool(ctx context.Context, containerID, crewID string) ([]byte, error) {
-	cmd, env, err := dockerutil.ConfineExec(sidecarExecUser, []string{"/bin/sh", "-c", gatewayAuditSpoolScript, "sh", mcpauditspool.FileName(crewID)}, nil)
+	p.gatewayAuditMu.RLock()
+	stateDir := p.gatewayAuditStateDir
+	p.gatewayAuditMu.RUnlock()
+	cmd, env, err := dockerutil.ConfineExec(sidecarExecUser, []string{"/bin/sh", "-c", gatewayAuditSpoolScript, "sh", mcpauditspool.FileName(crewID), stateDir}, nil)
 	if err != nil {
 		return nil, err
 	}
