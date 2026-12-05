@@ -140,15 +140,18 @@ type MCPCredInput struct {
 
 // ServerConfig configures the sidecar server.
 type ServerConfig struct {
-	Addr              string   // listen address (default: 127.0.0.1:9119)
-	AllowedDomains    []string // extra allowed domains beyond defaults
-	Credentials       []Credential
-	Memory            *MemoryConfig
-	IPC               *IPCConfig
-	RouteAuth         *RouteAuth
-	CrewMembers       []CrewMember
-	NetworkPolicy     *NetworkPolicyConfig
-	MCPServers        []MCPServerInput
+	Addr           string   // listen address (default: 127.0.0.1:9119)
+	AllowedDomains []string // extra allowed domains beyond defaults
+	Credentials    []Credential
+	Memory         *MemoryConfig
+	IPC            *IPCConfig
+	RouteAuth      *RouteAuth
+	CrewMembers    []CrewMember
+	NetworkPolicy  *NetworkPolicyConfig
+	MCPServers     []MCPServerInput
+	// MCPGatewayV1 turns on /mcp/gateway/v1/{server_id} (credentials 1.0)
+	// and turns off the legacy /mcp/tools|call|status gateway.
+	MCPGatewayV1      bool
 	ConfigFingerprint string
 	Logger            *slog.Logger
 	// ProxyTransport replaces only the upstream network transport for owned
@@ -233,6 +236,8 @@ type Server struct {
 	// roster of them is a contradiction. See run_registry.go.
 	runs               *runRegistry
 	mcpGateway         *MCPGateway
+	mcpV1              *mcpGatewayV1
+	mcpV1Enabled       bool
 	logger             *slog.Logger
 	grantRefreshFailed atomic.Bool
 	readyCh            chan struct{} // closed when the TCP listener is bound
@@ -539,8 +544,22 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 
-	// Initialize MCP Gateway if servers are configured
-	if len(cfg.MCPServers) > 0 {
+	// MCP gateway v1: servers and credentials are fetched per acting agent,
+	// so it needs the IPC channel and the run key that verifies run tokens.
+	if cfg.MCPGatewayV1 {
+		s.mcpV1Enabled = true
+		if cfg.IPC != nil && cfg.IPC.AgentRunKey != "" && cfg.IPC.BaseURL != "" {
+			s.mcpV1 = newMCPGatewayV1(cfg.IPC, allowlist, freeMode, allowPrivateEndpoints, cfg.Logger)
+			cfg.Logger.Info("MCP gateway v1 enabled")
+		} else {
+			cfg.Logger.Warn("MCP gateway v1 requested but this sidecar has no run key or IPC; the route answers 503")
+		}
+	}
+
+	// Initialize the legacy MCP Gateway if servers are configured and v1 is
+	// off. With v1 on, the boot agent's servers are never loaded: v1 serves
+	// each agent its own.
+	if len(cfg.MCPServers) > 0 && !cfg.MCPGatewayV1 {
 		s.mcpGateway = NewMCPGateway(cfg.MCPServers, cfg.IPC, cfg.Logger)
 		// #1367: gate MCP egress on the SAME crew allowlist the proxy enforces
 		// for agent container egress, so a restricted crew cannot reach a
@@ -897,15 +916,26 @@ func (s *Server) buildHandler(proxy *Proxy) http.Handler {
 				s.handleCredentialRotate(w, r)
 				return
 
-			// MCP Gateway routes
+			// MCP gateway v1 (credentials 1.0): per-run token, stateless MCP.
+			// GET/DELETE reach the handler too and get the SDK's 405.
+			case (r.Method == http.MethodPost || r.Method == http.MethodGet || r.Method == http.MethodDelete) && strings.HasPrefix(r.URL.Path, "/mcp/gateway/v1/"):
+				s.handleMCPGatewayV1(w, r)
+				return
+			// OAuth discovery probes: a definite 404 so no agent CLI tries to
+			// log in to the sidecar.
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/.well-known/"):
+				s.handleWellKnownNotFound(w, r)
+				return
+			// Legacy MCP gateway routes: acting identity required, gone when
+			// v1 is on.
 			case r.Method == http.MethodGet && r.URL.Path == "/mcp/tools":
-				s.handleMCPListTools(w, r)
+				s.handleLegacyMCPGated(w, r, s.handleMCPListTools)
 				return
 			case r.Method == http.MethodPost && r.URL.Path == "/mcp/call":
-				s.handleMCPCallTool(w, r)
+				s.handleLegacyMCPGated(w, r, s.handleMCPCallTool)
 				return
 			case r.Method == http.MethodGet && r.URL.Path == "/mcp/status":
-				s.handleMCPStatus(w, r)
+				s.handleLegacyMCPGated(w, r, s.handleMCPStatus)
 				return
 			// Cross-crew connection routes
 			case r.Method == http.MethodGet && r.URL.Path == "/connections":
@@ -1101,6 +1131,7 @@ func (s *Server) Start(ctx context.Context) error {
 		if s.mcpGateway != nil {
 			s.mcpGateway.Close()
 		}
+		s.mcpV1.Close()
 		if s.memoryEngine != nil {
 			s.memoryEngine.Close()
 		}
@@ -1125,6 +1156,7 @@ func (s *Server) Start(ctx context.Context) error {
 		if s.mcpGateway != nil {
 			s.mcpGateway.Close()
 		}
+		s.mcpV1.Close()
 		if s.memoryEngine != nil {
 			s.memoryEngine.Close()
 		}

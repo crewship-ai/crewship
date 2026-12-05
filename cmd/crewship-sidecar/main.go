@@ -32,14 +32,17 @@ var newServer = sidecar.NewServer
 // sidecarInput is the JSON payload piped via stdin from the orchestrator.
 // It carries credentials, optional memory configuration, and IPC config for assignment routing.
 type sidecarInput struct {
-	Credentials       []sidecar.Credential         `json:"credentials"`
-	Memory            *sidecar.MemoryConfig        `json:"memory,omitempty"`
-	IPC               *sidecar.IPCConfig           `json:"ipc,omitempty"`
-	RouteAuth         *sidecar.RouteAuth           `json:"route_auth,omitempty"`
-	CrewMembers       []sidecar.CrewMember         `json:"crew_members,omitempty"`
-	NetworkPolicy     *sidecar.NetworkPolicyConfig `json:"network_policy,omitempty"`
-	MCPServers        []sidecar.MCPServerInput     `json:"mcp_servers,omitempty"`
-	ConfigFingerprint string                       `json:"config_fingerprint,omitempty"`
+	Credentials   []sidecar.Credential         `json:"credentials"`
+	Memory        *sidecar.MemoryConfig        `json:"memory,omitempty"`
+	IPC           *sidecar.IPCConfig           `json:"ipc,omitempty"`
+	RouteAuth     *sidecar.RouteAuth           `json:"route_auth,omitempty"`
+	CrewMembers   []sidecar.CrewMember         `json:"crew_members,omitempty"`
+	NetworkPolicy *sidecar.NetworkPolicyConfig `json:"network_policy,omitempty"`
+	MCPServers    []sidecar.MCPServerInput     `json:"mcp_servers,omitempty"`
+	// MCPGatewayV1 is set by the orchestrator when credentials.mcp_gateway_v1
+	// is on: serve /mcp/gateway/v1/{server_id} and disable the legacy gateway.
+	MCPGatewayV1      bool   `json:"mcp_gateway_v1,omitempty"`
+	ConfigFingerprint string `json:"config_fingerprint,omitempty"`
 }
 
 func main() {
@@ -196,6 +199,7 @@ func main() {
 		"crew_members", len(input.CrewMembers),
 		"network_mode", networkMode,
 		"mcp_servers", len(input.MCPServers),
+		"mcp_gateway_v1", input.MCPGatewayV1,
 	)
 
 	srv := newServer(sidecar.ServerConfig{
@@ -207,6 +211,7 @@ func main() {
 		CrewMembers:       input.CrewMembers,
 		NetworkPolicy:     input.NetworkPolicy,
 		MCPServers:        input.MCPServers,
+		MCPGatewayV1:      input.MCPGatewayV1,
 		ConfigFingerprint: input.ConfigFingerprint,
 		Logger:            logger,
 	})
