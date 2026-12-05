@@ -313,6 +313,7 @@ test.describe("Chat v5 browser contract", () => {
     await contents.click()
     await page.keyboard.type("must not edit")
     await expect(contents).toHaveText("First crew note")
+    await reader.getByRole("button", { name: "Back to chat" }).focus()
     await page.keyboard.press("Escape")
     await expect(reader).toHaveCount(0)
     await expect(preview).toBeFocused()
