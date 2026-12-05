@@ -2138,6 +2138,9 @@ END;
 	// Cleartext value-shape marker for the delivery decision. See
 	// migrate_consts_credential_value_shape.go.
 	{version: 20261205190000, name: "credential_value_shape", sql: migrationCredentialValueShape},
+	// Classify the value shape of every credential type. See
+	// migrate_consts_credential_value_shape.go.
+	{version: 20261205210000, name: "credential_value_shape_all_types", sql: migrationCredentialValueShapeAllTypes},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

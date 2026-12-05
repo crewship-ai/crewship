@@ -149,6 +149,14 @@ func (p *Provider) drainGatewayAudit(ctx context.Context, containerID string, st
 		p.gatewayAuditDrainFailed(containerID, crewID, "paused", errors.New("a paused container cannot exec"))
 		return nil
 	}
+	// A presence-only loader variable in the container env would make the
+	// read exit 0 with nothing read, which looks like an empty spool: report
+	// the drain as failed instead. Not a stop refusal: the crew could then
+	// never be stopped to remove the variable.
+	if err := dockerutil.CheckConfinedExecContainerEnv(c.Config.Env); err != nil {
+		p.gatewayAuditDrainFailed(containerID, crewID, "loader_env", err)
+		return nil
+	}
 	spool, err := p.readGatewayAuditSpool(dctx, c.ID, crewID)
 	if errors.Is(err, errGatewayAuditSpoolTooLarge) {
 		p.gatewayAuditDrainFailed(containerID, crewID, "too_large", err)

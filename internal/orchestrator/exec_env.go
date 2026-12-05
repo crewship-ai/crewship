@@ -2086,7 +2086,14 @@ func DefaultEnvVarForProvider(provider string) string {
 }
 
 func bedrockRun(req AgentRunRequest) bool {
-	return providerlogin.Canonical(req.LLMProvider) == bedrock.Provider || strings.HasPrefix(req.LLMModel, bedrock.NativeProvider+"/")
+	return IsBedrockRun(req.LLMProvider, req.LLMModel)
+}
+
+// IsBedrockRun reports whether a run with this provider and model is an
+// Amazon Bedrock run: the one run that keeps the crew sidecar even as an
+// agent-to-agent query (ensureSidecar).
+func IsBedrockRun(llmProvider, llmModel string) bool {
+	return providerlogin.Canonical(llmProvider) == bedrock.Provider || strings.HasPrefix(llmModel, bedrock.NativeProvider+"/")
 }
 
 // File-only credentials expose paths, never their values, to process env.

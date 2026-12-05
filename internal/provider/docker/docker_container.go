@@ -1894,6 +1894,12 @@ func (p *Provider) runByoiSidecarCheck(ctx context.Context, containerID, image s
 	if err != nil {
 		return nil
 	}
+	// A custom image that sets a presence-only loader variable makes every
+	// privileged step a silent no-op, this check included: refuse it here,
+	// at start, with the reason.
+	if err := p.checkConfinedExecContainerEnv(checkCtx, containerID); errors.Is(err, dockerutil.ErrPresenceLoaderEnv) {
+		return fmt.Errorf("custom base image %q: %w", image, err)
+	}
 	execCfg := client.ExecCreateOptions{
 		Cmd:          cmd,
 		Env:          env,

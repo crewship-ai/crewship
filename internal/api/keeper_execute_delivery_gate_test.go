@@ -82,3 +82,48 @@ func TestKeeperExecuteDeliveryGate_StandardHandleOnlyAllowed(t *testing.T) {
 		t.Errorf("audit = %v, want one keeper exception row", rows)
 	}
 }
+
+// Security review 4, finding 5: Keeper decides a value by its shape once it is
+// open. A SECRET, GENERIC_SECRET or API_KEY whose marker says nothing (never
+// classified, or classified before the value changed) holding a Claude
+// setup-token is the long-lived token of D6: refused without an admin
+// exception under delivery_v2, nothing executed; warned and audited as such
+// with the flag off.
+func TestKeeperExecuteDeliveryGate_SetupTokenByShapeNeedsException(t *testing.T) {
+	for _, typ := range []string{"SECRET", "GENERIC_SECRET", "API_KEY"} {
+		t.Run(typ, func(t *testing.T) {
+			withProcessDeliveryV2(t, true)
+			h, ctr, body, credID := keeperGateRig(t, "STANDARD", typ)
+			execOrFatal(t, h.db, `UPDATE credentials SET value_shape = '' WHERE id = ?`, credID)
+			h.WithSecrets(&mockSecretGetter{secrets: map[string]string{credID: shapedSetupToken}})
+			w := doKeeperExecute(h, body)
+			if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), shapedSetupToken) {
+				t.Fatalf("status = %d body=%s, want 403 without the value", w.Code, w.Body.String())
+			}
+			if len(ctr.lastExecEnv) != 0 {
+				t.Fatalf("command executed with env %v", ctr.lastExecEnv)
+			}
+			found := false
+			for _, r := range deliveryAuditRows(t, h.db, credID) {
+				if r["reason"] == creddelivery.ReasonLongLivedTokenNoException && r["outcome"] == "refused" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("audit = %v, want a refused %s row", deliveryAuditRows(t, h.db, credID), creddelivery.ReasonLongLivedTokenNoException)
+			}
+		})
+	}
+	t.Run("exception_allowed", func(t *testing.T) {
+		withProcessDeliveryV2(t, true)
+		h, ctr, body, credID := keeperGateRig(t, "STANDARD", "SECRET")
+		execOrFatal(t, h.db, `UPDATE credentials SET value_shape = '', agent_delivery = 'exception' WHERE id = ?`, credID)
+		h.WithSecrets(&mockSecretGetter{secrets: map[string]string{credID: shapedSetupToken}})
+		if w := doKeeperExecute(h, body); w.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s, want the excepted token executed", w.Code, w.Body.String())
+		}
+		if len(ctr.lastExecEnv) == 0 {
+			t.Fatal("command not executed")
+		}
+	})
+}

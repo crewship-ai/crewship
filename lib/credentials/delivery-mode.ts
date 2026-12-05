@@ -104,6 +104,7 @@ const CONSUMERS: Record<string, string> = {
   sidecar_proxy: "LLM proxy",
   mcp_gateway: "MCP gateway",
   agent_env: "agent environment",
+  peer_query_agent_env: "agent environment in an agent-to-agent query",
   agent_file: "agent file",
   stdio_mcp: "stdio MCP server",
   keeper: "Keeper command",

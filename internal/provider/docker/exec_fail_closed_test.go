@@ -262,6 +262,10 @@ func TestExec_ExplicitPrivilegedUser_AllowPrivilegedBypasses(t *testing.T) {
 	p := newCovProviderTCP(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
+		case strings.HasSuffix(path, "/containers/cid/json") && r.Method == http.MethodGet:
+			// A confined exec reads the container env first (review 4, #8).
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "cid", "Config": map[string]any{"User": "1001:1001"}})
 		case strings.HasSuffix(path, "/containers/cid/exec") && r.Method == http.MethodPost:
 			body, _ := decodeExecBody(r)
 			mu.Lock()

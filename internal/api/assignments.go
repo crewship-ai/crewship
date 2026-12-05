@@ -296,7 +296,7 @@ func (h *AssignmentHandler) loadAgentCredentials(ctx context.Context, agentID st
 	}
 	logDeliveredCredentialNotices(h.logger, agentID, delivered, slotNotices)
 	// Credentials v2: decided before any value below is decrypted.
-	delivered, err = gateDeliveredForHandover(ctx, h.db, h.logger, agentID, "delegation", delivered)
+	delivered, gate, err := gateDeliveredForHandover(ctx, h.db, h.logger, agentID, "delegation", delivered)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +323,13 @@ func (h *AssignmentHandler) loadAgentCredentials(ctx context.Context, agentID st
 		// Defence in depth: a future code path that decrypts a row the SQL
 		// filter missed must not leak a sentinel placeholder to the agent.
 		if isPendingSentinel(dec) {
+			continue
+		}
+		// The value's shape, now that it is open, may say more than the
+		// row's marker did (security review 4, finding 6).
+		if ok, err := gate.allowOpenedHandover(ctx, d, dec); err != nil {
+			return nil, err
+		} else if !ok {
 			continue
 		}
 		c.PlainValue = dec

@@ -221,8 +221,12 @@ type credDeliveryGate struct {
 	// run is the adapter and model of the agent whose run this gate resolves,
 	// when known: an LLM key the run's CLI reads from its env is decided for
 	// the agent env, not the sidecar (agentRunConsumer).
-	run     agentRunShape
-	refused []credDeliveryRefusal
+	run agentRunShape
+	// peerQuery marks an agent-to-agent query: the queried agent runs without
+	// a sidecar path, so a key its own runs keep in the sidecar goes to its
+	// env (peerQueryConsumer).
+	peerQuery bool
+	refused   []credDeliveryRefusal
 }
 
 // agentRunShape is what decides whether a run's CLI reads an LLM key from its
@@ -253,7 +257,30 @@ func (g *credDeliveryGate) consumerFor(d deliveredCredential) creddelivery.Consu
 	if g.consumerOverride != "" {
 		return g.consumerOverride
 	}
-	return agentRunConsumer(d, g.run)
+	c := agentRunConsumer(d, g.run)
+	if g.peerQuery {
+		c = peerQueryConsumer(c, d.Type, d.Provider, g.run)
+	}
+	return c
+}
+
+// peerQueryConsumer is where a value an agent's normal run hands to consumer
+// ends up in an agent-to-agent query. The query runs with SkipSidecar and
+// takes the orchestrator's no-sidecar path (BuildEnvVars), so a key the
+// sidecar would hold is written to the queried agent's env instead; only a
+// Bedrock run keeps the running sidecar (orchestrator.ensureSidecar), and a
+// Bedrock account is never exported. Decided as agent_env, a SEALED key is
+// refused before decryption and any other key needs an exception (enforced
+// with delivery_v2, warned and audited without it) (security review 4,
+// finding 2).
+func peerQueryConsumer(c creddelivery.Consumer, credType, provider string, run agentRunShape) creddelivery.Consumer {
+	if c != creddelivery.ConsumerSidecarProxy {
+		return c
+	}
+	if providerlogin.Canonical(provider) == bedrock.Provider || orchestrator.IsBedrockRun(run.LLMProvider, run.LLMModel) {
+		return c
+	}
+	return creddelivery.ConsumerAgentEnv
 }
 
 // replyDeliveryRefused writes a 422 naming the refused credentials when err is
@@ -532,15 +559,18 @@ func setProcessCredentialDeliveryV2(on bool) { processCredentialDeliveryV2.Store
 // gateDeliveredForHandover runs the delivery gate over a delegation / peer-run
 // hand-over before anything is decrypted. It returns the rows that may be
 // opened (handle_only rows included: they travel as handles and are never
-// decrypted by their callers), with refused secret parts already dropped, or
-// the refusal naming the credentials when the hand-over must not happen.
-// The flag is the process-wide delivery_v2 (no handler config reaches these
-// loaders).
-func gateDeliveredForHandover(ctx context.Context, db *sql.DB, logger *slog.Logger, agentID, purpose string, delivered []deliveredCredential) ([]deliveredCredential, error) {
+// decrypted by their callers), with refused secret parts already dropped and
+// each row's decided consumer set, or the refusal naming the credentials when
+// the hand-over must not happen. The returned gate re-decides each value once
+// it is open (allowOpenedValue). The flag is the process-wide delivery_v2 (no
+// handler config reaches these loaders). A peer query (purposePeerQuery) has
+// no sidecar path: see peerQueryConsumer.
+func gateDeliveredForHandover(ctx context.Context, db *sql.DB, logger *slog.Logger, agentID, purpose string, delivered []deliveredCredential) ([]deliveredCredential, *credDeliveryGate, error) {
 	gate := newCredDeliveryGate(db, logger, processCredentialDeliveryV2.Load(), agentID, purpose)
+	gate.peerQuery = purpose == purposePeerQuery
 	run, err := loadAgentRunShape(ctx, db, agentID)
 	if err != nil {
-		return nil, fmt.Errorf("load agent run shape: %w", err)
+		return nil, nil, fmt.Errorf("load agent run shape: %w", err)
 	}
 	gate.run = run
 	keep := make([]bool, len(delivered))
@@ -551,13 +581,28 @@ func gateDeliveredForHandover(ctx context.Context, db *sql.DB, logger *slog.Logg
 		keep[i] = ok || d.HandleOnly
 	}
 	if err := gate.err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]deliveredCredential, 0, len(delivered))
 	for i, d := range delivered {
 		if keep[i] {
-			out = append(out, gate.gateDeliveredFields(ctx, d, consumers[i]))
+			d = gate.gateDeliveredFields(ctx, d, consumers[i])
+			d.handoverConsumer = consumers[i]
+			out = append(out, d)
 		}
 	}
-	return out, nil
+	return out, gate, nil
+}
+
+// purposePeerQuery is the gate purpose of an agent-to-agent query.
+const purposePeerQuery = "peer_query"
+
+// allowOpenedHandover re-decides a hand-over row once its value is open
+// (security review 4, finding 6). It returns the refusal that must fail the
+// hand-over, or ok=false with a nil error when the value is only withheld.
+func (g *credDeliveryGate) allowOpenedHandover(ctx context.Context, d deliveredCredential, plain string) (bool, error) {
+	if g.allowOpenedValue(ctx, d, d.handoverConsumer, plain) {
+		return true, nil
+	}
+	return false, g.err()
 }

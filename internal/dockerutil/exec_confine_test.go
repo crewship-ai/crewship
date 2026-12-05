@@ -1,6 +1,7 @@
 package dockerutil
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"slices"
@@ -248,5 +249,19 @@ func TestConfineExec_WrappedCommandActuallyRuns(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != "confined-command-ran" {
 		t.Fatalf("confined command output = %q, want it to have run", got)
+	}
+}
+
+func TestCheckConfinedExecContainerEnv(t *testing.T) {
+	if err := CheckConfinedExecContainerEnv([]string{"PATH=/usr/bin", "LD_PRELOAD=", "HOME=/home/agent"}); err != nil {
+		t.Fatalf("clean env refused: %v", err)
+	}
+	for _, name := range privilegedExecPresenceLoaderVars {
+		for _, kv := range []string{name + "=1", name + "="} {
+			err := CheckConfinedExecContainerEnv([]string{"PATH=/usr/bin", kv})
+			if !errors.Is(err, ErrPresenceLoaderEnv) || !strings.Contains(err.Error(), name) {
+				t.Errorf("%q: err = %v, want ErrPresenceLoaderEnv naming %s", kv, err, name)
+			}
+		}
 	}
 }

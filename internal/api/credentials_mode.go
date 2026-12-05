@@ -78,7 +78,16 @@ type credentialModeFacts struct {
 	KeeperGrant bool
 	// KeeperOn is whether Keeper is enabled for the instance.
 	KeeperOn bool
+	// DeliveryV2 is credentials.delivery_v2: whether a refusal without an
+	// exception is enforced or only warned (and the value delivered).
+	DeliveryV2 bool
 }
+
+// consumerPeerQueryAgentEnv is the mode view's name for the queried agent's
+// env in an agent-to-agent query. It is decided as agent_env (Decide knows no
+// other name for it); the view lists it on its own line so an admin sees which
+// path puts a key the crew's runs keep in the sidecar into an agent's env.
+const consumerPeerQueryAgentEnv creddelivery.Consumer = "peer_query_agent_env"
 
 // credentialModeRun is one direct delivery of a credential to an agent.
 type credentialModeRun struct {
@@ -255,6 +264,20 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 			first = false
 		}
 	}
+	// An agent-to-agent query (security review 4, finding 2) runs the queried
+	// agent without a sidecar path: a key its runs keep in the sidecar goes to
+	// its env (peerQueryConsumer). Listed, and counted in the mode, whenever
+	// the value would really get there: under an exception, or, without one,
+	// while delivery_v2 is off (warned and audited). With the flag on such a
+	// query is refused before decryption and the key stays PROTECTED.
+	if d, ok := peerQueryEnvDecision(f); ok && (d.Allow || !d.Enforced(f.DeliveryV2)) {
+		out.Consumers = append(out.Consumers, consumerPeerQueryAgentEnv)
+		sort.Slice(out.Consumers, func(i, j int) bool { return out.Consumers[i] < out.Consumers[j] })
+		if first || modeRank[d.Mode] > modeRank[out.Mode] {
+			out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, consumerPeerQueryAgentEnv
+			first = false
+		}
+	}
 	// Keeper (third security review, #7): with Keeper on, an agent holding a
 	// grant can have /keeper/execute inject the value into a command in its
 	// container. Listed when Keeper would deliver it (handle use, or a Claude
@@ -273,6 +296,7 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 			Purpose:           "keeper_execute",
 			LoginMode:         f.LoginMode,
 			ExceptionApproved: f.AgentDelivery == agentDeliveryException,
+			ValueShape:        f.ValueShape,
 		})
 		if d.Allow {
 			out.Consumers = append(out.Consumers, creddelivery.ConsumerKeeper)
@@ -295,6 +319,44 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 		}
 	}
 	return out
+}
+
+// peerQueryEnvDecision is the decision for the queried agent's env in an
+// agent-to-agent query, when that query would move the credential there from
+// the sidecar; ok is false when it would not.
+func peerQueryEnvDecision(f credentialModeFacts) (creddelivery.Decision, bool) {
+	if f.HandleOnly || (len(f.MCPTransports) > 0 && !f.DirectDelivery) {
+		return creddelivery.Decision{}, false
+	}
+	primary := primaryAgentConsumer(f)
+	if primary != creddelivery.ConsumerSidecarProxy {
+		return creddelivery.Decision{}, false
+	}
+	runs := f.Runs
+	if len(runs) == 0 {
+		runs = []credentialModeRun{{}}
+	}
+	moved := false
+	for _, r := range runs {
+		if !llmKeyInRunEnv(f, r) && peerQueryConsumer(primary, f.Type, f.Provider, r.Shape) == creddelivery.ConsumerAgentEnv {
+			moved = true
+		}
+	}
+	if !moved {
+		return creddelivery.Decision{}, false
+	}
+	return creddelivery.Decide(creddelivery.Input{
+		CredentialID:      f.CredentialID,
+		Type:              f.Type,
+		Provider:          providerlogin.Canonical(f.Provider),
+		Sensitivity:       f.Sensitivity,
+		Part:              creddelivery.PartValue,
+		Consumer:          creddelivery.ConsumerAgentEnv,
+		Purpose:           purposePeerQuery,
+		LoginMode:         f.LoginMode,
+		ExceptionApproved: f.AgentDelivery == agentDeliveryException,
+		ValueShape:        f.ValueShape,
+	}), true
 }
 
 // reasonMCPGatewaySSE: the credential is bound to an SSE MCP server, which the

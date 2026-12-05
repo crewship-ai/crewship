@@ -333,6 +333,35 @@ func crewServiceEnvLookup(ctx context.Context, db *sql.DB, crewID string) (func(
 	return func(envVar string) string { return values[envVar] }, nil
 }
 
+// errCrewServiceEnvUnreadable reports that the crew's delivery set could not
+// be read, as opposed to a services_json that does not decode.
+var errCrewServiceEnvUnreadable = errors.New("crew service env unreadable")
+
+// crewServiceEnvForRefs is crewServiceEnvLookup narrowed to the env_refs the
+// crew's services_json actually names: env-var name → value, for the start
+// paths that receive the crew's config over the internal resolve (chat,
+// webhook, routine agent step, mooring). Every value comes from the crew's
+// delivery set, decided as crew_service by loadCrewDeliveredEnv, so those
+// paths start the same services with the same env as the DB-side ones.
+func crewServiceEnvForRefs(ctx context.Context, db *sql.DB, crewID, servicesJSON string) (map[string]string, error) {
+	lookup, err := crewServiceEnvLookup(ctx, db, crewID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errCrewServiceEnvUnreadable, err)
+	}
+	out := map[string]string{}
+	_, err = crewstart.DecodeServices(servicesJSON, func(ref string) string {
+		v := lookup(ref)
+		if v != "" {
+			out[ref] = v
+		}
+		return v
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EnsureProvisioned blocks until the crew's devcontainer image is built and
 // present on the local Docker daemon, triggering a provisioning job if needed.
 // It is the dispatch-time guarantee that the crew container can be created from

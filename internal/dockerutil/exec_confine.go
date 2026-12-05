@@ -94,8 +94,13 @@ var privilegedExecLoaderVars = []string{
 // None of them loads code, and env -i already removes them for the command,
 // so the wrapper Env leaves them alone. A caller still cannot pass them (any
 // LD_ name is refused). An image or crew env that sets one keeps env(1) from
-// running at all, which a caller that needs positive proof of its command
-// (the sidecar launcher's ready line) detects.
+// running at all, and nothing an exec passes can unset a container variable
+// (a runtime exec's Env is merged over the container's; env -u would run too
+// late, inside the very env(1) the loader already turned into ldd). So the
+// providers refuse a confined exec into such a container with
+// CheckConfinedExecContainerEnv instead of reading its exit 0 as success
+// (security review 4, finding 8). The sidecar launcher additionally requires
+// its ready line.
 var privilegedExecPresenceLoaderVars = []string{
 	"LD_TRACE_LOADED_OBJECTS", "LD_SHOW_AUXV", "LD_DYNAMIC_WEAK",
 }
@@ -193,4 +198,29 @@ func privilegedExecCallerVar(name string) bool {
 
 func inPrivilegedExecDir(name string) bool {
 	return slices.Contains(privilegedExecDirs, path.Dir(name))
+}
+
+// ErrPresenceLoaderEnv refuses a confined exec into a container whose own
+// environment sets a presence-only loader variable: env(1) would exit 0
+// without running the command.
+var ErrPresenceLoaderEnv = errors.New("privileged exec refused: the container environment sets a loader variable that stops every privileged command from running")
+
+// CheckConfinedExecContainerEnv returns ErrPresenceLoaderEnv, naming the
+// variables, when containerEnv (the container's configured Env: image plus
+// crew containerEnv) sets any of privilegedExecPresenceLoaderVars. Every
+// provider runs it before a confined exec, so no privileged step (sidecar
+// launch, stop, pre-run install, audit drain, backup) reads a no-op as
+// success.
+func CheckConfinedExecContainerEnv(containerEnv []string) error {
+	var set []string
+	for _, kv := range containerEnv {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(privilegedExecPresenceLoaderVars, name) && !slices.Contains(set, name) {
+			set = append(set, name)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: remove %s from the crew's containerEnv or the image", ErrPresenceLoaderEnv, strings.Join(set, ", "))
 }

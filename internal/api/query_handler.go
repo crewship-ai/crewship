@@ -791,7 +791,7 @@ func (h *QueryHandler) loadAgentCredentials(ctx context.Context, agentID string)
 	}
 	logDeliveredCredentialNotices(h.logger, agentID, delivered, slotNotices)
 	// Credentials v2: decided before any value below is decrypted.
-	delivered, err = gateDeliveredForHandover(ctx, h.db, h.logger, agentID, "peer_query", delivered)
+	delivered, gate, err := gateDeliveredForHandover(ctx, h.db, h.logger, agentID, purposePeerQuery, delivered)
 	if err != nil {
 		return nil, err
 	}
@@ -814,6 +814,13 @@ func (h *QueryHandler) loadAgentCredentials(ctx context.Context, agentID string)
 			return nil, fmt.Errorf("decrypt credential %s: %w", c.ID, err)
 		}
 		if isPendingSentinel(dec) {
+			continue
+		}
+		// The value's shape, now that it is open, may say more than the
+		// row's marker did (security review 4, finding 6).
+		if ok, err := gate.allowOpenedHandover(ctx, d, dec); err != nil {
+			return nil, err
+		} else if !ok {
 			continue
 		}
 		c.PlainValue = dec

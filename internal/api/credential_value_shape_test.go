@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -24,8 +25,9 @@ func valueShapeOf(t *testing.T, db *sql.DB, id string) sql.NullString {
 	return s
 }
 
-// Finding 2: the marker is classified lazily from the value, reset by the
-// database when the value changes, and only for sidecar-held types.
+// Finding 2: the marker is classified lazily from the value and reset by the
+// database when the value changes, for every type (security review 4,
+// finding 5: a GENERIC_SECRET holding a setup-token is one too).
 func TestCredentialValueShape_ClassifiedAndReset(t *testing.T) {
 	db := setupTestDB(t)
 	ensureEncryptionKey(t)
@@ -41,7 +43,7 @@ func TestCredentialValueShape_ClassifiedAndReset(t *testing.T) {
 	if err := ensureCredentialValueShapes(context.Background(), db, nil); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{"vs-key": creddelivery.ValueShapeClaudeSetupToken, "vs-plain": "", "vs-secret": ""} {
+	for id, want := range map[string]string{"vs-key": creddelivery.ValueShapeClaudeSetupToken, "vs-plain": "", "vs-secret": creddelivery.ValueShapeClaudeSetupToken} {
 		if s := valueShapeOf(t, db, id); !s.Valid || s.String != want {
 			t.Errorf("%s value_shape = %v, want %q", id, s, want)
 		}
@@ -156,8 +158,16 @@ func TestResolveLocalModelEndpoint_WorkspaceDefaultDecidedBeforeDecrypt(t *testi
 
 // The orchestrator side agrees with the API mode view: whatever the view
 // calls PROTECTED for an agent-run credential, the orchestrator's writers put
-// nowhere on the agent side (delivery_v2 on).
+// nowhere on the agent side, with delivery_v2 on and off (security review 4,
+// finding 2: with the flag off a peer query, via=false, wrote a key the view
+// called PROTECTED into the queried agent's env).
 func TestModeViewProtectedNeverReachesAgent(t *testing.T) {
+	for _, v2 := range []bool{true, false} {
+		t.Run(fmt.Sprintf("delivery_v2=%v", v2), func(t *testing.T) { modeViewProtectedNeverReachesAgent(t, v2) })
+	}
+}
+
+func modeViewProtectedNeverReachesAgent(t *testing.T, v2 bool) {
 	cases := []credentialModeFacts{
 		{Type: "API_KEY", Provider: "ANTHROPIC"},
 		{Type: "API_KEY", Provider: "OPENAI"},
@@ -176,6 +186,7 @@ func TestModeViewProtectedNeverReachesAgent(t *testing.T) {
 	for _, f := range cases {
 		f.EnvVars = []string{envFor[f.Provider]}
 		f.DirectDelivery = true
+		f.DeliveryV2 = v2
 		m := computeCredentialDeliveryMode(f, false)
 		if m.Mode != creddelivery.ModeProtected {
 			continue
@@ -192,7 +203,7 @@ func TestModeViewProtectedNeverReachesAgent(t *testing.T) {
 		for _, a := range adapters {
 			for _, via := range []bool{true, false} {
 				req := orchestrator.AgentRunRequest{AgentSlug: "a", RunID: "r", CLIAdapter: a[0], LLMProvider: a[1], LLMModel: a[2], Credentials: []orchestrator.Credential{c}, SkipSidecar: !via}
-				out := orchestrator.SimulateAgentCredentialWrites(req, via, false, true)
+				out := orchestrator.SimulateAgentCredentialWrites(req, via, false, v2)
 				for _, e := range out.Env {
 					if strings.Contains(e, value) {
 						t.Errorf("%+v (%s, via=%v): mode view PROTECTED, value in agent env", f, a[0], via)
@@ -208,8 +219,69 @@ func TestModeViewProtectedNeverReachesAgent(t *testing.T) {
 			}
 		}
 	}
-	if protected < 5 {
+	// With the flag off only SEALED stays PROTECTED: every other routed key
+	// reaches the env of a peer-queried agent (with a warning).
+	want := 5
+	if !v2 {
+		want = 1
+	}
+	if protected < want {
 		t.Fatalf("only %d PROTECTED cases exercised", protected)
+	}
+}
+
+// The mode view names the peer-query path: with delivery_v2 off a routed LLM
+// key without an exception is not PROTECTED and lists the queried agent's env;
+// with the flag on (query refused before decryption) it stays PROTECTED; with
+// an exception it is an EXCEPTION through that path. SEALED never moves.
+func TestModeViewPeerQueryExposure(t *testing.T) {
+	base := credentialModeFacts{Type: "API_KEY", Provider: "ANTHROPIC", EnvVars: []string{"ANTHROPIC_API_KEY"}, DirectDelivery: true,
+		Runs: []credentialModeRun{{EnvVar: "ANTHROPIC_API_KEY", Shape: agentRunShape{CLIAdapter: "CLAUDE_CODE", LLMProvider: "ANTHROPIC"}}}}
+	has := func(m credentialDeliveryMode) bool {
+		for _, c := range m.Consumers {
+			if c == consumerPeerQueryAgentEnv {
+				return true
+			}
+		}
+		return false
+	}
+	off := computeCredentialDeliveryMode(base, false)
+	if off.Mode == creddelivery.ModeProtected || !has(off) {
+		t.Errorf("flag off: %+v, want not PROTECTED with the peer-query line", off)
+	}
+	on := base
+	on.DeliveryV2 = true
+	if m := computeCredentialDeliveryMode(on, false); m.Mode != creddelivery.ModeProtected || has(m) {
+		t.Errorf("flag on: %+v, want PROTECTED without the peer-query line", m)
+	}
+	exc := on
+	exc.AgentDelivery = agentDeliveryException
+	if m := computeCredentialDeliveryMode(exc, false); m.Mode != creddelivery.ModeException || !has(m) {
+		t.Errorf("exception: %+v, want EXCEPTION through the peer-query line", m)
+	}
+	sealed := base
+	sealed.Sensitivity = creddelivery.SensitivitySealed
+	if m := computeCredentialDeliveryMode(sealed, false); m.Mode != creddelivery.ModeProtected || has(m) {
+		t.Errorf("SEALED: %+v, want PROTECTED (a peer query refuses it before decryption)", m)
+	}
+}
+
+// Security review 4, finding 5: the mode view's Keeper line decides with the
+// value's shape, like Keeper itself. A SECRET holding a setup-token with
+// Keeper on and no exception is not listed as a Keeper exception.
+func TestModeViewKeeperUsesValueShape(t *testing.T) {
+	f := credentialModeFacts{Type: "SECRET", EnvVars: []string{"CLAUDE_TOKEN"}, DirectDelivery: true, KeeperOn: true, KeeperGrant: true,
+		ValueShape: creddelivery.ValueShapeClaudeSetupToken, AgentDelivery: agentDeliveryException}
+	m := computeCredentialDeliveryMode(f, false)
+	if m.Reason != creddelivery.ReasonLongLivedTokenException {
+		t.Errorf("excepted setup-token: %+v, want %s", m, creddelivery.ReasonLongLivedTokenException)
+	}
+	f.AgentDelivery = ""
+	m = computeCredentialDeliveryMode(f, false)
+	for _, c := range m.Consumers {
+		if c == creddelivery.ConsumerKeeper {
+			t.Errorf("setup-token without exception listed for Keeper: %+v", m)
+		}
 	}
 }
 

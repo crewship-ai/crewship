@@ -45,6 +45,7 @@ type CredentialHandler struct {
 // flags and Keeper setting.
 func (h *CredentialHandler) deliveryMode(f credentialModeFacts) credentialDeliveryMode {
 	f.KeeperOn = h.keeperEnabled != nil && h.keeperEnabled()
+	f.DeliveryV2 = processCredentialDeliveryV2.Load()
 	return computeCredentialDeliveryMode(f, h.mcpGatewayV1)
 }
 
