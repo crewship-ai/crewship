@@ -128,3 +128,45 @@ func TestFeatureHardDependencyAllowsExplicitDifferentCollection(t *testing.T) {
 		t.Fatalf("explicit OCI dependency was not respected: %v %v", features, err)
 	}
 }
+
+func TestFeatureHardDependencyIsInstalledBeforeRoot(t *testing.T) {
+	d := NewFeatureDownloader(t.TempDir(), testLogger())
+	seedVerifiedDependency(t, d, dependencyParent, dependencyDigest,
+		`{"id":"parent","dependsOn":{"ghcr.io/example/features/dependency:1":{"version":"1.11.4"}}}`)
+	seedVerifiedDependency(t, d, dependencyChild, dependencyDigest, `{"id":"dependency"}`)
+	mock := &mockCommitClient{}
+	exec := newCovExecClient(nil)
+	p := NewProvisioner(mock, NewInstaller(exec, testLogger()), d, testLogger())
+	p.SetImageBuilder(nil)
+	cfg := &Config{Image: "ubuntu:22.04", Features: map[string]map[string]any{dependencyParent: {}}}
+	var installs []string
+	var plan []string
+	_, err := p.Provision(t.Context(), cfg.Image, cfg, "",
+		WithProvisionSink(func(ev ProvisionEvent) {
+			if ev.Step == ProvStepFeatureInstall && ev.Status == ProvStatusCompleted {
+				installs = append(installs, ev.Feature)
+			}
+		}),
+		WithPlan(func(steps []string) { plan = steps }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(installs, ",") != "dependency,parent" || len(mock.committedIDs) != 1 {
+		t.Fatalf("dependency installation/publication order: %v, commits: %d", installs, len(mock.committedIDs))
+	}
+	if len(plan) != 4 || plan[1] != featureStepLabel("dependency") || plan[2] != featureStepLabel("parent") {
+		t.Fatalf("plan omitted the dependency or had the wrong order: %v", plan)
+	}
+	for _, request := range exec.execs {
+		if strings.Contains(strings.Join(request.Cmd, " "), "/dependency/install.sh") {
+			for _, value := range request.Env {
+				if value == "VERSION=1.11.4" && request.User == "0:0" {
+					return
+				}
+			}
+			t.Fatalf("dependency exec did not receive its configured version and expected user: %+v", request)
+		}
+	}
+	t.Fatal("no execution of the dependency installer was observed")
+}
