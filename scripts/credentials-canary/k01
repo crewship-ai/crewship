@@ -267,7 +267,12 @@ print(json.dumps(out))' "$state/crew-before.json" >"$tmp/crew-restore.json"
 
   cleanup)
     vm cleanup
-    [[ ${1:-} != --purge ]] || { rm -rf "$state"; echo "cleanup: local state $state removed"; }
+    if [[ ${1:-} == --purge ]]; then
+      # api-ids.json is the only record of what `k01 api` created; purging it
+      # first would leave those credentials and MCP servers on the server.
+      [[ ! -e $state/api-ids.json ]] || die "cleanup --purge: run 'k01 api-undo $env' first ($state/api-ids.json still lists created objects)"
+      rm -rf "$state"; echo "cleanup: local state $state removed"
+    fi
     ;;
 
   vm)
