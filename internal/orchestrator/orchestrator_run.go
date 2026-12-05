@@ -2213,19 +2213,12 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		}
 	}
 
-	// Pre-create /crew/manifest.json writable by both agent (1001) and sidecar (1002).
+	// Pre-create /crew/manifest.json as the agent. See crewManifestPrecreateScript.
 	manifestCfg := provider.ExecConfig{
 		ContainerID: req.ContainerID,
-		Cmd:         []string{"/bin/sh", "-c", `test -f /crew/manifest.json || echo '{"version":1,"packages":{"apt":[],"npm":[],"pip":[]},"credentials":[],"setup_commands":[]}' > /crew/manifest.json; chmod 0666 /crew/manifest.json`},
-		User:        "0:0",
-		// Pre-creating the dual-writer manifest (agent 1001 + sidecar 1002)
-		// needs root to chmod 0666; #1158 opt-in (see ExecConfig).
-		AllowPrivileged: true,
+		Cmd:         []string{"/bin/sh", "-c", crewManifestPrecreateScript(crewManifestPath)},
+		User:        "1001:1001",
 	}
-	// Deliberately NOT merged into the batch (#1646): the merged script runs
-	// as the agent, and widening it to root so this one step could join would
-	// trade a ~4x latency win for a permanently root-privileged preflight.
-	// One extra exec is the cheaper side of that trade.
 	if mfErr := o.execPreflight(ctx, manifestCfg); mfErr != nil {
 		o.loggerForRun(req).Debug("manifest pre-create skipped", "error", mfErr)
 	}
@@ -2811,4 +2804,30 @@ func approvalRunCorrelation(ctx context.Context, req AgentRunRequest) map[string
 		c["trigger_type"] = "human_chat"
 	}
 	return c
+}
+
+// crewManifestPath is the crew manifest the sidecar serves (internal/sidecar).
+const crewManifestPath = "/crew/manifest.json"
+
+// crewManifestPrecreateScript seeds an empty crew manifest when none exists.
+//
+// It runs as the agent (1001), not as root. /crew is the agent's own
+// directory, so root writing `>` into it and running chmod on the name
+// followed any symlink the agent had planted there: a write and a 0666 chmod
+// as root on a file of the agent's choosing. Root was never needed: the
+// sidecar replaces the manifest by rename (internal/sidecar writeManifest),
+// which depends on the directory, not on the file's mode, and reads it the
+// same whoever owns it.
+//
+// The agent owns the result. It still refuses to touch anything that is not
+// a plain file it owns, so a planted link is never followed even with the
+// agent's own rights.
+func crewManifestPrecreateScript(path string) string {
+	q := shellJoin(path)
+	return `f=` + q + `
+if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+  printf '%s\n' '{"version":1,"packages":{"apt":[],"npm":[],"pip":[]},"credentials":[],"setup_commands":[]}' >"$f" || exit 1
+fi
+[ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || exit 0
+chmod 0666 "$f"`
 }
