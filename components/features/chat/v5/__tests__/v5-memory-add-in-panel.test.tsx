@@ -2,6 +2,8 @@ import { useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
+vi.mock("../../right-panel-tabs/preferences-tab", () => ({ PreferencesTab: () => null }))
+
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch: api.fetch }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "u1" } } }), useSession: () => ({ data: { user: { id: "u1" } } }) }))

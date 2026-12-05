@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+vi.mock("../../right-panel-tabs/preferences-tab", () => ({ PreferencesTab: () => null }))
+
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
 vi.mock("../panel/tabs/memory-list", () => ({ V5MemoryList: () => <div data-testid="agent-memory" /> }))

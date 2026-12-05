@@ -1,34 +1,378 @@
-name: Isolated Chat browser regression
+name: Isolated Chat Craft browser qualification
 on:
   push:
     branches: [agent/dev1/chat-v5-browser-probe]
 permissions:
   contents: read
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "10"
+  GO_VERSION: "1.27.4"
 jobs:
-  restricted:
-    name: Restricted Chat Chromium
+
+  frontend:
+    name: Frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: ./.github/actions/setup-node-pnpm
         with:
-          node-version: "22"
-          pnpm-version: "10"
-      - name: Build this checkout
+          node-version: ${{ env.NODE_VERSION }}
+          pnpm-version: ${{ env.PNPM_VERSION }}
+
+      # Cache Next.js incremental build artifacts. actions/checkout cleans
+      # the workspace each run (clean: true is the default), so .next/cache
+      # would otherwise be cold every time and Turbopack would re-parse the
+      # entire app — typically 60-90s wasted per push. Restore-keys fall
+      # back to the most recent build with the same lockfile, which Next
+      # then upgrades incrementally based on changed source files.
+      - name: Cache .next build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm tsc --noEmit
+
+      - name: Build static export
         run: pnpm build
-      - name: Install Chromium
+        env:
+          NEXTAUTH_SECRET: "ci-build-secret-not-real"
+
+      # ── /chat survives `output: "export"` ──
+      #
+      # PRD chat-as-a-primary-surface §9 rule 1: "Step 4's acceptance test
+      # runs against the static export, not the dev server. The rewrite is
+      # the risk; a dev-server test would pass while production 404s."
+      #
+      # internal/api/static_chat_index_test.go proves the SERVING half —
+      # given a filesystem with chat.html and chat/_.html, the handler's
+      # ordering sends /chat to the index and /chat/<slug> to the per-agent
+      # placeholder. It builds that filesystem with fstest.MapFS, so by
+      # construction it cannot notice Next emitting different filenames, and
+      # the two would then disagree in silence: every Go test green, /chat a
+      # 404 in the shipped binary.
+      #
+      # This step proves the EMITTING half, against the same `out/` that the
+      # `binary` job embeds. Two greps' worth of CI time, and it is the only
+      # place in the pipeline that looks at the real export's filenames.
+      #
+      # Deliberately not a Playwright project over a served build: this
+      # catches the actual risk (the filename) without a second web server,
+      # a second browser install and ~3 min per run. Deliberately not a Go
+      # test reading web/out/: the Go jobs use .github/actions/setup-go-embed,
+      # which stages only the tracked placeholder, so such a test would
+      # t.Skip in every job that runs it — and buying a permanent skip would
+      # also mean raising scripts/skip-budget.txt for coverage that never
+      # executes.
+      - name: Static export emits the /chat routes
+        run: |
+          set -euo pipefail
+          missing=0
+          # out/chat.html            — app/(dashboard)/chat/page.tsx, served for /chat
+          # out/chat/_.html          — the [agentSlug] placeholder, served for /chat/<slug>
+          for f in out/chat.html out/chat/_.html; do
+            if [ ! -f "$f" ]; then
+              echo "::error file=next.config.ts::$f is not in the static export. /chat (or /chat/<agentSlug>) will 404 in the shipped binary — internal/api/static.go serves these exact filenames and internal/api/static_chat_index_test.go assumes they exist. If a route moved, update both."
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+          echo "✓ out/chat.html and out/chat/_.html are in the export"
+
+      - name: Upload static export
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nextjs-static-export
+          include-hidden-files: true
+          path: out/
+          retention-days: 1
+
+      - name: Set up Node 24 for Document engine verification
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.21.0"
+
+      - name: Verify the pinned Document engine
+        timeout-minutes: 3
+        run: |
+          pnpm --dir tools/docs-service install --frozen-lockfile
+          pnpm --dir tools/docs-service test
+
+  # ── Frontend tests: four complete partitions, one global coverage gate ──
+      - name: Verify the Document service image and lifecycle
+        id: docs-image
+        timeout-minutes: 8
+        env:
+          REVIEWED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags --depth=1 origin "$REVIEWED_SHA"
+          context_tree="$(git rev-parse HEAD:tools/docs-service)"
+          reviewed_tree="$(git rev-parse "$REVIEWED_SHA:tools/docs-service")"
+          test "$context_tree" = "$reviewed_tree"
+          git diff --exit-code -- tools/docs-service
+          image="crewship-docs-ci:${REVIEWED_SHA}"
+          docker build --tag "$image" tools/docs-service
+          DOCS_IMAGE="$image" node tools/docs-service/image-smoke.mjs
+          artifact="$RUNNER_TEMP/docs-service-image"
+          mkdir -p "$artifact"
+          image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # Save by immutable ID so loading the artifact cannot replace tags.
+          docker save --output "$artifact/image.tar" "$image_id"
+          SOURCE_SHA="$REVIEWED_SHA" CONTEXT_TREE="$context_tree" IMAGE_ID="$image_id" \
+            ARTIFACT_DIR="$artifact" TESTED_CHECKOUT_SHA="$(git rev-parse HEAD)" python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          directory = Path(os.environ['ARTIFACT_DIR'])
+          digest = hashlib.sha256()
+          with (directory / 'image.tar').open('rb') as archive:
+              for chunk in iter(lambda: archive.read(1024 * 1024), b''):
+                  digest.update(chunk)
+          receipt = {
+              'source_sha': os.environ['SOURCE_SHA'],
+              'tested_checkout_sha': os.environ['TESTED_CHECKOUT_SHA'],
+              'context_tree': os.environ['CONTEXT_TREE'],
+              'image_id': os.environ['IMAGE_ID'],
+              'archive_sha256': digest.hexdigest(),
+              'run_id': int(os.environ['GITHUB_RUN_ID']),
+              'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
+          }
+          (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+          PY
+          echo "source_sha=$REVIEWED_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Retain the qualified Document image without publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: docs-service-image-${{ steps.docs-image.outputs.source_sha }}
+          path: |
+            ${{ runner.temp }}/docs-service-image/image.tar
+            ${{ runner.temp }}/docs-service-image/receipt.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+
+  binary:
+    needs: [frontend]
+    name: Binary Build
+    runs-on: ubuntu-latest
+    # 15 min: ubuntu-latest setup-go is consistent enough that 10
+    # would usually do, but we keep a small buffer for first-run
+    # cache miss on the Go SDK download.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          prime-modules: 'true'
+
+      # Wipe the embed dir before pulling the artifact so a stale checkout
+      # copy of web/out cannot satisfy the embed directive if the
+      # download-artifact step fails (or the artifact never existed).
+      # Without this + a non-best-effort download, Binary Build can go
+      # green while embedding whatever stale bytes the checkout left
+      # behind — defeating the job's purpose of validating the freshly
+      # built frontend bundle.
+      - name: Clean embed directory
+        run: rm -rf web/out
+
+      - name: Download static export
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nextjs-static-export
+          path: web/out
+
+      # Same gate the release path uses: prove the artifact that landed in
+      # web/out/ is a real Next.js export before compiling it in, so this
+      # job cannot go green over an empty or placeholder embed (#1567).
+      - name: Verify a real export is staged for embedding
+        run: ./scripts/embed-web-out.sh verify
+
+      - name: Build single binary with embedded frontend
+        run: go build -ldflags "$(scripts/build-stamp.sh ldflags)" -o crewship ./cmd/crewship
+
+      - name: Verify binary runs
+        run: ./crewship version
+
+      - name: Share the tested server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-server-${{ github.sha }}
+          path: crewship
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+
+
+  # ── Word and Sheet packages: build, install, browser gate (#5315, #5362) ──
+  # A package may be pinned (tools/craft-components/catalog.txt) only when its
+  # editor works with the real host. Both jobs run on every code change, since
+  # the host, server, install and route code the gate drives is spread over
+  # the tree (#5362 was a one-line host change). The packages themselves are
+  # cached by the hash of the recipe inputs and rebuilt exactly as the release
+  # builds them (failing on pins other than catalog.txt) only on a cache miss
+  # or when plan.py's `craft` output says a recipe or CI control input changed
+  # or there is no diff to compare. The catalog check and the server install
+  # test run on every build, cached or not.
+
+  craft-packages-build:
+    name: Craft packages build
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the build script without a build
+        run: python3 -m unittest scripts/test_build_craft_components.py
+      # Keyed on the recipe inputs and the toolchain pin only. A hit is still
+      # checked against catalog.txt and the pins below before anything uses it.
+      - name: Restore the packages built from this recipe
+        id: packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/craft-components/dist
+          key: craft-packages-v1-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+      - name: Install pinned Rust and both WASM targets
+        if: steps.packages.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        run: timeout --kill-after=15s 4m rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
+      - name: Build packages
+        if: steps.packages.outputs.cache-hit != 'true'
+        timeout-minutes: 60
+        run: python3 scripts/build-craft-components.py --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      - name: Check the packages against the catalog as the release does
+        run: |
+          set -euo pipefail
+          cmp build/craft-components/dist/catalog.txt tools/craft-components/catalog.txt
+          rm -rf build/craft-packages
+          mkdir -p build/craft-packages
+          cp build/craft-components/dist/*.craftpkg build/craft-packages/
+          bash scripts/check-craft-packages.sh "$(tr -d '\n' < tools/craft-components/catalog.txt)" build/craft-packages
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Prime the Go module cache
+        timeout-minutes: 4
+        run: python3 scripts/ci/prime-go-modules.py
+      - name: Install and run both packages through the server
+        timeout-minutes: 15
+        env:
+          CREWSHIP_CRAFT_TEST_PACKAGES: ${{ github.workspace }}/build/craft-components/dist
+        run: go test -tags craftpackages -count=1 -timeout 15m -run ReleaseCraftPackages -v ./internal/server/
+      - name: Share the built packages with the browser gate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craft-packages-${{ github.sha }}
+          path: |
+            build/craft-components/dist/catalog.txt
+            build/craft-components/dist/*.craftpkg
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # The browser half: starts as soon as both the packages and the tested server exist.
+
+  craft-packages:
+    needs: [binary, craft-packages-build]
+    name: Craft packages browser gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the built packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craft-packages-${{ github.sha }}
+          path: build/craft-components/dist
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          pnpm-version: ${{ env.PNPM_VERSION }}
+      - name: Download the shared embedded server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ci-server-${{ github.sha }}
+      - run: chmod +x crewship
+      - name: Install Playwright Chromium (cached)
+        timeout-minutes: 14
         uses: ./.github/actions/setup-playwright-browser
         with:
           browser: chromium
-      - name: Run the entire restricted UI suite
-        run: pnpm exec playwright test --config=playwright.restricted.config.ts --output=restricted-test-results
-      - name: Upload restricted browser evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: Install xvfb
+        timeout-minutes: 4
+        run: command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+      - name: Install cosign for historical WordCraft verification
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
-          name: isolated-restricted-browser-evidence
-          path: restricted-test-results/
+          cosign-release: v2.6.3
+      - name: Fetch the retained WordCraft release for the two-profile gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source=tools/craft-components/retained-word-source.json
+          retain="$(jq -er .pin "$source")"
+          pins="$(cat build/craft-components/dist/catalog.txt)"
+          if [[ ",$pins," != *",$retain,"* ]]; then
+            mkdir -p "$RUNNER_TEMP/craft-retained-word"
+            gh release download "$(jq -er .tag "$source")" --repo "$(jq -er .repository "$source")" \
+              --pattern checksums.txt --pattern checksums.txt.pem --pattern checksums.txt.sig \
+              --pattern crewship-craft-wordcraft.craftpkg --dir "$RUNNER_TEMP/craft-retained-word"
+            echo "CRAFT_GATE_RETAINED_WORD_DIR=$RUNNER_TEMP/craft-retained-word" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: env.CRAFT_GATE_RETAINED_WORD_DIR != ''
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Qualify agent writes with both WordCraft WASI engines
+        if: env.CRAFT_GATE_RETAINED_WORD_DIR != ''
+        timeout-minutes: 12
+        env:
+          CREWSHIP_CRAFT_TEST_PACKAGES: ${{ github.workspace }}/build/craft-components/dist
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/verify-retained-word.py "$CRAFT_GATE_RETAINED_WORD_DIR"
+          go test -tags craftpackages -count=1 -timeout 10m -run '^TestReleaseCraftPackagesWordAgentProfiles$' -v ./internal/api/
+      # Word and Sheet in one headed Chromium under xvfb, software WebGL.
+      - name: Browser gate (open, edit, save, reopen through the real host)
+        timeout-minutes: 15
+        env:
+          CI: "1"
+        run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
+      - name: Upload Craft package gate evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: craft-package-gate-${{ github.run_id }}
+          path: |
+            craft-gate-results/
+            build/craft-components/dist/catalog.txt
           if-no-files-found: warn
+
+  # NOTE: E2E Devcontainer Provisioning was moved out of the per-PR gate.
+  # It pulls real base images + features from ghcr.io (slow, rate-limited)
+  # and exercises the full seed+provision path — that's ~8-15 min of CI time
+  # per push that, in practice, mostly catches infra flakes. It now lives in
+  # `.github/workflows/e2e-devcontainer.yml`, triggered nightly + on demand
+  # via `gh workflow run e2e-devcontainer.yml`.

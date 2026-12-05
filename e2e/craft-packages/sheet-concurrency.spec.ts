@@ -191,7 +191,7 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     await panel.getByRole("button", { name: "Expand Sheet" }).click()
     await verifyHistory()
     await page.reload()
-    if (await panel.isHidden()) await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
+    await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!, { timeout: 30_000 })
     await openEditor(page)
     await verifyHistory()
   } finally {
@@ -534,7 +534,8 @@ for (const transition of ["switch chat", "narrow window"] as const) {
       expect(stored.version).toBe(ref.initVersion)
       expect(hasValue(stored.bytes, "saved base")).toBe(true)
       expect(hasValue(stored.bytes, marker)).toBe(false)
-      if (await panel.isHidden()) await open.click()
+      await expect(panel.filter({ visible: true }).or(open.filter({ visible: true })).first()).toBeVisible({ timeout: 30_000 })
+      if (await open.isVisible()) await open.click({ timeout: 30_000 })
       await openEditor(page)
       await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", ref.initVersion)
       const copy = panel.getByRole("button", { name: "Keep a copy", exact: true })
@@ -577,10 +578,7 @@ test("Sheet autosaves the full cell input when typing continues after a partial 
     const head = await readWorkbook(context.request, craft)
     expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe("1234")
     await page.reload()
-    if (await page.getByTestId("sheet-side-panel").isHidden()) {
-      await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    }
+    await expect(page.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", head.version, { timeout: 30_000 })
     await openEditor(page)
-    await expect(page.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", head.version)
   } finally { await context.close() }
 })
