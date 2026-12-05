@@ -191,6 +191,15 @@ jobs:
           if [ "$PODMAN_MODE" = rootful ]; then
             runner=(sudo)
             expected_rootless=false
+          else
+            # This cache fixture is offline. Use the supported user-mode
+            # network backend without changing the runner's AppArmor profile.
+            if ! command -v slirp4netns >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq slirp4netns
+            fi
+            export CONTAINERS_CONF_OVERRIDE="$state/containers.conf"
+            printf '[network]\ndefault_rootless_network_cmd = "slirp4netns"\n' > "$CONTAINERS_CONF_OVERRIDE"
           fi
           "${runner[@]}" podman --root "$state/graph" --runroot "$state/run" \
             system service --time=0 "unix://$socket" >"$state/podman.log" 2>&1 &
