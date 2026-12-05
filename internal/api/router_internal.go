@@ -106,6 +106,10 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 
 	r.mux.Handle("POST /api/v1/internal/bedrock/resolve", internalAuth(http.HandlerFunc(internal.ResolveBedrock)))
 	r.mux.Handle("GET /api/v1/internal/credential-grants", internalAuth(http.HandlerFunc(internal.CredentialGrants)))
+	// Sidecar MCP gateway v1: per-agent server snapshot (run-token proved) and
+	// its two-phase audit. See internal_mcp_gateway.go.
+	r.mux.Handle("POST /api/v1/internal/mcp-gateway/servers", internalAuth(http.HandlerFunc(internal.MCPGatewayServers)))
+	r.mux.Handle("POST /api/v1/internal/mcp-gateway/audit", internalAuth(http.HandlerFunc(internal.MCPGatewayAudit)))
 	r.mux.Handle("GET /api/v1/internal/credentials", internalAuth(http.HandlerFunc(internal.ListCredentials)))
 	r.mux.Handle("PATCH /api/v1/internal/credentials/{credentialId}", internalAuth(http.HandlerFunc(internal.UpdateCredentialStatus)))
 	r.mux.Handle("POST /api/v1/internal/chats", internalAuth(http.HandlerFunc(internal.CreateChat)))

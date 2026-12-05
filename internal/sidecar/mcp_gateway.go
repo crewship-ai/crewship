@@ -458,19 +458,10 @@ func (g *MCPGateway) CallTool(ctx context.Context, serverName, toolName string, 
 			status = "error"
 			errMsg = result.Error
 		}
-		select {
-		case <-g.shutdownCh:
-			// shutting down, skip audit
-		default:
-			select {
-			case g.auditCh <- auditEntry{
-				serverID: client.serverID, serverScope: client.serverScope, serverName: serverName,
-				toolName: toolName, durationMS: duration.Milliseconds(), status: status, errMsg: errMsg,
-			}:
-			default:
-				g.logger.Warn("MCP audit channel full, dropping entry", "tool", toolName)
-			}
-		}
+		g.enqueueAudit(auditEntry{
+			serverID: client.serverID, serverScope: client.serverScope, serverName: serverName,
+			toolName: toolName, durationMS: duration.Milliseconds(), status: status, errMsg: errMsg,
+		})
 	}
 
 	if err != nil {
@@ -478,6 +469,33 @@ func (g *MCPGateway) CallTool(ctx context.Context, serverName, toolName string, 
 	}
 
 	return result, nil
+}
+
+// legacyAuditEnqueueWait bounds how long a call waits for room in the audit
+// queue before delivering its entry synchronously.
+const legacyAuditEnqueueWait = 100 * time.Millisecond
+
+// enqueueAudit hands an entry to the audit worker. A full queue no longer
+// drops the entry: after a bounded wait it is delivered inline. During
+// shutdown (the worker is draining) it is also delivered inline instead of
+// being skipped.
+func (g *MCPGateway) enqueueAudit(entry auditEntry) {
+	select {
+	case <-g.shutdownCh:
+		g.sendAuditEntry(entry)
+		return
+	default:
+	}
+	timer := time.NewTimer(legacyAuditEnqueueWait)
+	defer timer.Stop()
+	select {
+	case g.auditCh <- entry:
+	case <-g.shutdownCh:
+		g.sendAuditEntry(entry)
+	case <-timer.C:
+		g.logger.Warn("MCP audit channel full, delivering entry inline", "tool", entry.toolName)
+		g.sendAuditEntry(entry)
+	}
 }
 
 // Status returns the health status of all MCP server connections.
@@ -629,4 +647,20 @@ func (s *Server) handleMCPStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSONResponse(w, http.StatusOK, map[string]interface{}{
 		"enabled": true, "servers": s.mcpGateway.Status(),
 	})
+}
+
+// handleLegacyMCPGated guards the legacy /mcp/tools, /mcp/call and /mcp/status
+// routes. They used to answer any process in the crew container; they now
+// require the acting agent's token, and are gone when the v1 gateway is on
+// (the v1 route is the only MCP gateway then).
+func (s *Server) handleLegacyMCPGated(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	if s.mcpV1Enabled {
+		writeJSONResponse(w, http.StatusNotFound, map[string]string{"error": "legacy MCP gateway routes are disabled; use /mcp/gateway/v1/{server_id}"})
+		return
+	}
+	if _, _, present, ok := s.actingIdentity(r); !present || !ok {
+		writeJSONResponse(w, http.StatusUnauthorized, map[string]string{"error": "an agent token is required"})
+		return
+	}
+	next(w, r)
 }
