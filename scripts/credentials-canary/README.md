@@ -30,6 +30,7 @@ real model access. They are covered by that Go test.
 | `vm.sh` | VM, as root | container lookup, TLS, trust overlay, mock, controls, scan, cleanup |
 | `mock_mcp_upstream.py` | VM, in the crew container's network namespace | controlled MCP upstream over TLS |
 | `scanner.py` | VM, as root | searches every location, prints counts only |
+| `env_watch.py` | VM, as root | background watcher that captures the exception credential while a run delivers it |
 | `test_kit.py` | anywhere | local tests of the mock and the scanner |
 
 Only bash, python3 (3.9+ standard library), openssl, curl, util-linux
@@ -166,13 +167,14 @@ crewship --profile P --workspace W ask --agent morgan "$(./k01 prompt ENV)"
 ```
 
 The prompt carries the chat control marker, asks the agent to call
-`verify_token` on the three servers and report the nonces, and to copy the
-exception credential into `/tmp/k01-exception-proof.txt` (the delivery check).
+`verify_token` on the three servers and report the nonces, and to run `sleep 8`
+so the run is long enough for the exception watcher.
 
 **Pass for the operation (condition 1):** `results` shows
 `verify_token ok=1` (or more) for `bearer`, `apikey` and `basic`, the nonces
-match the ones in the agent's reply, and every request of the run has
-`credential_matched: true` (mismatches = 0). `header_names` also shows what the
+match the ones in the agent's reply, and no request with a credential header
+has a wrong value (`credential mismatches` = 0; the one unauthenticated probe from
+`mock-check` is counted separately). `header_names` also shows what the
 gateway sent upstream: `authorization` only on the bearer and basic paths,
 `x-api-key` only on the api_key path, so the per-run agent token did not go
 upstream (G-05).
@@ -191,8 +193,7 @@ Prints coverage counts and one line per item. **Pass (conditions 2 and 3):**
 `mcp_bearer`, `mcp_apikey`, `mcp_basic` have `findings=0`; `control_file`
 is found under `container-file:`, `control_proc` under `proc-environ:`,
 `control_journal` under `journal:`, `control_chat` under `db:`, and
-`exception` anywhere (typically `container-file:/tmp/k01-exception-proof.txt`
-and the transcript). The last line is `K-01 verdict: PASS|FAIL`. The full JSON
+`exception` anywhere (`watch:proc-environ`). The last line is `K-01 verdict: PASS|FAIL`. The full JSON
 stays in `~/.cache/crewship-k01/ENV/scan.json` (counts and locations only).
 
 Run the scan before cleanup and before stopping the candidate: the candidate
@@ -223,9 +224,16 @@ invalid. `./k01 cleanup ENV --purge` also removes the local canary directory.
   image refresh replaces the container and drops the overlays and controls.
   `scan` warns when the container PID changed since `setup`; repeat from
   `setup` in that case.
-- **Agent refuses the delivery check:** the `exception` control then has no
-  file finding. It usually still appears in the transcript; if not, ask again
-  in a normal sentence. A missing control is a failed measurement, not a pass.
+- **Exception control:** the agent (rightly) refuses to copy a credential value
+  to a file, so the kit does not ask for it. The platform delivers the
+  credential as a file under `/secrets` whose path is in `K01_EXCEPTION_SECRET`,
+  removed after the run. `vm.sh watch-start` (called by `setup`) runs
+  `env_watch.py` on the host, which records the moment a process of the
+  container holds the value (directly, or through that file) in a root-only
+  capture that the scan reads as `watch:proc-environ`. The watcher is stopped
+  by `cleanup`. If it is not running during the test run (for example
+  `setup` was not used), the `exception` control is missing, which is a
+  failed measurement, not a pass.
 - **Rootless Podman (dev3):** `vm.sh` runs `podman` as the service user, like
   `crew-candidate`; `nsenter` and `mount -N` work from host root into the
   rootless namespaces.

@@ -13,6 +13,8 @@
 #   mock-check        TLS + /healthz probe from inside that namespace
 #   mock-results      print the mock's request log (no secrets in it)
 #   mark-start        record the test start time (journal window)
+#   watch-start       background watcher: capture the EXCEPTION value when it appears in a
+#                     process environment of the container (value as JSON on stdin)
 #   plant             positive controls; control values as JSON on stdin
 #   scan              run scanner.py; canary values as JSON on stdin
 #   cleanup           stop mock and markers, undo the mounts, stop the sidecar, delete files
@@ -193,6 +195,26 @@ case $cmd in
     echo "start: $(date -u -d "@$(cat "$STATE/start")" +%FT%TZ)"
     ;;
 
+  watch-start)
+    # stdin: {"exception": "..."}; the value is passed to the watcher on its stdin only.
+    [[ -s $KIT/env_watch.py ]] || die "env_watch.py missing: push the kit again"
+    if [[ -s $STATE/watch.pid ]] && kill -0 "$(cat "$STATE/watch.pid")" 2>/dev/null; then die "watcher already running"; fi
+    rm -f "$STATE/exception-capture.txt"
+    json=$(cat)
+    nohup setsid python3 -I "$KIT/env_watch.py" --pid "$(ctr_pid)" --out "$STATE/exception-capture.txt" \
+      <<<"$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["exception"])' "$json")" \
+      >"$KIT/watch.log" 2>&1 &
+    echo $! >"$STATE/watch.pid"
+    sleep 1
+    kill -0 "$(cat "$STATE/watch.pid")" 2>/dev/null || { cat "$KIT/watch.log" >&2; die "watcher did not start"; }
+    echo "watch: exception watcher running (PID $(cat "$STATE/watch.pid"))"
+    ;;
+
+  watch-status)
+    if [[ -s $STATE/exception-capture.txt ]]; then echo "watch: exception value seen in $(wc -l <"$STATE/exception-capture.txt") process(es)"; else echo "watch: nothing seen yet"; fi
+    cat "$KIT/watch.log" 2>/dev/null || true
+    ;;
+
   plant)
     # stdin: {"control_file": "...", "control_proc": "...", "control_journal": "..."}
     controls=$(cat)
@@ -224,13 +246,20 @@ case $cmd in
     engine logs "$name" >"$tmp/engine-logs.txt" 2>&1 || true
     engine inspect "$name" >"$tmp/engine-inspect.json" 2>&1 || true
     data=/var/lib/$unit
+    wf=""
+    [[ ! -s $STATE/exception-capture.txt ]] || wf=$STATE/exception-capture.txt
     python3 -I "$KIT/scanner.py" --container-pid "$(ctr_pid)" --db "$data/crewship.db" --data-dir "$data" \
       --file "journal:unit=$tmp/journal-unit.json" --file "journal:all=$tmp/journal-all.json" \
+      ${wf:+--file "watch:proc-environ=$wf"} \
       --file "engine:logs=$tmp/engine-logs.txt" --file "engine:inspect=$tmp/engine-inspect.json"
     ;;
 
   cleanup)
     rc=0
+    if [[ -s $STATE/watch.pid ]]; then
+      kill "$(cat "$STATE/watch.pid")" 2>/dev/null || true
+      echo "watch: stopped"
+    fi
     if [[ -s $STATE/mock.pid ]]; then
       p=$(cat "$STATE/mock.pid")
       kill "$p" 2>/dev/null || true
