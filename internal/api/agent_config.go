@@ -1836,20 +1836,15 @@ func (h *InternalHandler) attachToolBindings(r *http.Request, servers []mcpServe
 	return nil
 }
 
-// buildDefaultComposioEntry synthesises the default Composio MCP server entry
-// every agent inherits under the default-connector flag. It reads ONLY DB
-// columns (the shared composio-managed-key credential) and builds the per-user
-// transport URL locally — NO Composio API call, since this runs on the
-// agent-config hot path. Any failure (missing key, decrypt error) logs and
+// buildDefaultComposioEntryGated synthesises the default Composio MCP server
+// entry every agent inherits under the default-connector flag, under the run's
+// delivery gate (matrix row A5): the managed key is a streamable-http
+// credential, so it is Protected only when the MCP gateway holds it. It reads
+// ONLY DB columns (the shared composio-managed-key credential) and builds the
+// per-user transport URL locally — NO Composio API call, since this runs on
+// the agent-config hot path. Any failure (missing key, decrypt error) logs and
 // returns ok=false so the agent still resolves without the default rather than
 // failing the whole config.
-func (h *InternalHandler) buildDefaultComposioEntry(r *http.Request, agentID, wsID, serverID, userID string) (mcpServerEntry, bool) {
-	return h.buildDefaultComposioEntryGated(r, agentID, wsID, serverID, userID, h.newRunDeliveryGate(agentID))
-}
-
-// buildDefaultComposioEntryGated is buildDefaultComposioEntry under the run's
-// delivery gate (matrix row A5): the managed key is a streamable-http
-// credential, so it is Protected only when the MCP gateway holds it.
 func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentID, wsID, serverID, userID string, gate *credDeliveryGate) (mcpServerEntry, bool) {
 	if serverID == "" || userID == "" {
 		return mcpServerEntry{}, false
