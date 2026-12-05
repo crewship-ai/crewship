@@ -33,6 +33,11 @@ type EnvelopeColumn struct {
 //   - credentials.encrypted_refresh_token  — legacy refresh-token column (v01)
 //   - credentials.oauth_client_secret_enc  — OAuth2 client secret
 //   - credentials.oauth_refresh_token_enc  — OAuth2 refresh token (v26+)
+//   - credential_fields.encrypted_value    — secret parts of multi-part credentials
+//     (PRD-CREDENTIALS-V2 §2.2). Keyed by (credential_id, key) with no `id`
+//     column; the converters address rows by SQLite rowid, which this
+//     table (not WITHOUT ROWID) has. Cleartext parts keep encrypted_value
+//     NULL and are skipped by the IS NOT NULL filter.
 //   - credential_rotations.old_value       — previous envelope, grace window
 //   - notification_channels.secret_enc     — webhook HMAC signing secret
 //   - composio_settings.encrypted_api_key  — Composio API key
@@ -63,6 +68,7 @@ var EnvelopeColumns = []EnvelopeColumn{
 	{Table: "credentials", Column: "encrypted_refresh_token"},
 	{Table: "credentials", Column: "oauth_client_secret_enc"},
 	{Table: "credentials", Column: "oauth_refresh_token_enc"},
+	{Table: "credential_fields", Column: "encrypted_value"},
 	{Table: "credential_rotations", Column: "old_value"},
 	{Table: "notification_channels", Column: "secret_enc"},
 	{Table: "composio_settings", Column: "encrypted_api_key"},
