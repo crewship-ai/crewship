@@ -46,7 +46,7 @@ func TestToolchainInventory_RealImageAndCache(t *testing.T) {
 	if out, code, err := installer.execInContainerAsUser(ctx, created.ID, []string{"sh", "-c", setup}, "0:0", nil); err != nil || code != 0 {
 		t.Fatalf("setup: %v %d %s", err, code, out)
 	}
-	if err := writeToolchainInventory(ctx, created.ID, []string{"claude"}, nil, installer.execInContainerAsUser); err != nil {
+	if err := writeToolchainInventory(ctx, created.ID, []string{"claude"}, nil, installer.execInContainerAsUser, ""); err != nil {
 		t.Fatal(err)
 	}
 	committed, err := docker.ContainerCommit(ctx, created.ID, client.ContainerCommitOptions{Reference: tag})
