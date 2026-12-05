@@ -42,6 +42,34 @@ export const DELIVERY_MODES: Record<DeliveryMode, DeliveryModeMeta> = {
   },
 }
 
+/**
+ * A Claude subscription setup-token reaches the agent process as a long-lived
+ * token (owner decision D6). Its exception and mode are named with this label;
+ * the Czech wording of the decision is "Dlouhodobý token dostupný procesu
+ * agenta" (the UI is English-only).
+ */
+export const LONG_LIVED_AGENT_TOKEN_LABEL = "Long-lived token available to the agent process"
+
+/** creddelivery reasons of the Claude setup-token. */
+export const LONG_LIVED_TOKEN_EXCEPTION_REASON = "long_lived_agent_token_exception"
+export const LONG_LIVED_TOKEN_NO_EXCEPTION_REASON = "long_lived_agent_token_no_exception"
+export const SEALED_LONG_LIVED_TOKEN_REASON = "sealed_long_lived_agent_token"
+
+/** The chip label: the mode, or the long-lived token label for that exception. */
+export function deliveryModeLabel(mode: DeliveryMode, reason: string | null | undefined): string {
+  if (mode === "EXCEPTION" && reason === LONG_LIVED_TOKEN_EXCEPTION_REASON) return LONG_LIVED_AGENT_TOKEN_LABEL
+  return DELIVERY_MODES[mode].label
+}
+
+/** Whether the reason concerns a Claude setup-token (any of its three states). */
+export function isLongLivedTokenReason(reason: string | null | undefined): boolean {
+  return (
+    reason === LONG_LIVED_TOKEN_EXCEPTION_REASON ||
+    reason === LONG_LIVED_TOKEN_NO_EXCEPTION_REASON ||
+    reason === SEALED_LONG_LIVED_TOKEN_REASON
+  )
+}
+
 export function isDeliveryMode(value: unknown): value is DeliveryMode {
   return value === "PROTECTED" || value === "EXCEPTION" || value === "REFUSED"
 }
@@ -52,7 +80,10 @@ const REASONS: Record<string, string> = {
   server_side: "Used on the server only.",
   sealed_agent_plaintext: "Sealed: it may reach agents only through the sidecar, and this path has none.",
   sealed_no_human: "Sealed: no person can see it.",
-  provider_login_system_exception: "Provider sign-in: no protected path exists yet, so it is delivered as a system exception.",
+  provider_login_system_exception: "Codex or Gemini sign-in: no protected path exists yet, so it is delivered as a system exception.",
+  [LONG_LIVED_TOKEN_EXCEPTION_REASON]: `${LONG_LIVED_AGENT_TOKEN_LABEL}: an admin approved it with a reason.`,
+  [LONG_LIVED_TOKEN_NO_EXCEPTION_REASON]: `${LONG_LIVED_AGENT_TOKEN_LABEL}: it needs an exception approved by an owner or admin, with a reason.`,
+  [SEALED_LONG_LIVED_TOKEN_REASON]: "Sealed long-lived Claude token: it cannot be given to the agent process.",
   handle_only: "Handle only: it is never delivered as a value.",
   admin_exception: "An admin approved plaintext delivery.",
   no_protected_path: "No protected path exists for this use, and no exception is approved.",
@@ -83,7 +114,7 @@ export function deliveryConsumerText(consumer: string): string {
  */
 export function canApproveException(c: { sensitivity?: string | null; delivery_reason?: string | null }): boolean {
   if (c.sensitivity === "SEALED") return false
-  if (c.delivery_reason === "handle_only" || c.delivery_reason === "sealed_agent_plaintext") return false
+  if (c.delivery_reason === "handle_only" || c.delivery_reason === "sealed_agent_plaintext" || c.delivery_reason === SEALED_LONG_LIVED_TOKEN_REASON) return false
   return true
 }
 

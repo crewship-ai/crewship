@@ -33,6 +33,9 @@ shift 2
 [[ $unit =~ ^[a-z0-9-]+$ ]] || die "bad unit name"
 [[ $(id -u) == 0 ]] || die "run as root"
 mkdir -p "$STATE"
+# The ssh login directory is often unreadable for the rootless service user
+# (sudo -u fails with "cannot chdir", and podman then exits 1 without output).
+cd /
 
 # Same engine selection as _shared/crew-candidate: rootless Podman as the
 # service user when it has a user socket, else rootful Podman, else Docker.
@@ -75,6 +78,11 @@ if libc.umount2(target.encode(), 0) != 0:
     raise OSError(e, "umount %s: %s" % (target, os.strerror(e)))
 ' "$(ctr_pid)" "$1"
 }
+# Create a file in the container from inside it. On rootless Podman host root is
+# not a mapped uid in the container's user namespace, so creating a file through
+# /proc/PID/root fails with EOVERFLOW; the engine exec runs as the mapped root.
+# Usage: ctr_write PATH MODE <content on stdin>
+ctr_write() { engine exec -i -u 0 "$(ctr_name)" sh -c 'umask 077; cat >"$1" && chmod "$2" "$1"' sh "$1" "$2"; }
 in_net() { nsenter -t "$(ctr_pid)" -n -- "$@"; }
 
 # Host PIDs of processes in the container's PID namespace whose argv[0] is $1.
@@ -162,14 +170,12 @@ case $cmd in
     # bundle and hosts files are bind-mounted over the originals, inside the
     # container's mount namespace only.
     if ! has_ca "$bundle"; then
-      cat "/proc/$pid/root$bundle" "$KIT/tls/ca.pem" >"/proc/$pid/root/tmp/k01-ca-bundle.crt"
-      chmod 0644 "/proc/$pid/root/tmp/k01-ca-bundle.crt"
+      cat "/proc/$pid/root$bundle" "$KIT/tls/ca.pem" | ctr_write /tmp/k01-ca-bundle.crt 0644
       mnt_bind /tmp/k01-ca-bundle.crt "$bundle"
       echo "$bundle" >"$STATE/bundle"
     fi
     if ! has_hosts; then
-      { cat "/proc/$pid/root/etc/hosts"; echo "127.0.0.1 $HOSTNAME_MOCK"; } >"/proc/$pid/root/tmp/k01-hosts"
-      chmod 0644 "/proc/$pid/root/tmp/k01-hosts"
+      { cat "/proc/$pid/root/etc/hosts"; echo "127.0.0.1 $HOSTNAME_MOCK"; } | ctr_write /tmp/k01-hosts 0644
       mnt_bind /tmp/k01-hosts /etc/hosts
     fi
     echo "trust: test CA bind-mounted over $bundle, $HOSTNAME_MOCK -> 127.0.0.1 in the container only"
@@ -297,9 +303,10 @@ case $cmd in
       if has_hosts; then
         mnt_undo /etc/hosts || rc=1
       fi
-      rm -f "/proc/$pid/root/tmp/k01-ca-bundle.crt" "/proc/$pid/root/tmp/k01-hosts" \
-        "/proc/$pid/root/tmp/k01-control.txt" "/proc/$pid/root/crew/k01-control.txt" \
-        "/proc/$pid/root/tmp/k01-exception-proof.txt"
+      # The control files belong to the agent UID (the /crew one sits on a host bind mount where
+      # container root may not delete it), the overlay files to container root.
+      engine exec -u 0 "$(ctr_name)" rm -f /tmp/k01-ca-bundle.crt /tmp/k01-hosts /tmp/k01-exception-proof.txt || rc=1
+      engine exec -u 1001 "$(ctr_name)" rm -f /tmp/k01-control.txt /crew/k01-control.txt || rc=1
       if has_hosts; then echo "container /etc/hosts still names $HOSTNAME_MOCK" >&2; rc=1; fi
       if has_ca "$(ca_bundle)"; then echo "test CA still in the container CA bundle" >&2; rc=1; fi
       # The running sidecar loaded the test CA into memory: restart it.

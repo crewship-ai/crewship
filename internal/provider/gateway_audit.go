@@ -19,5 +19,7 @@ type GatewayAuditSink func(ctx context.Context, crewID string, spool []byte) err
 // GatewayAuditDrainer is a provider that drains the audit spool of a running
 // crew runtime before it stops or removes it.
 type GatewayAuditDrainer interface {
-	SetGatewayAuditSink(GatewayAuditSink)
+	// SetGatewayAuditSink takes the sink and the sidecar's default state
+	// directory (sidecar.DefaultRunStateDir).
+	SetGatewayAuditSink(sink GatewayAuditSink, stateDir string)
 }

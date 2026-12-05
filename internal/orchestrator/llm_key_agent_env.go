@@ -152,7 +152,11 @@ func agentEnvLLMKeyRefusals(req AgentRunRequest, viaSidecar, keeperEnabled bool)
 
 // agentEnvLLMKeyRefusedError fails a run whose LLM key would have to reach the
 // agent env against an enforced refusal. It names credentials, never values.
-func agentEnvLLMKeyRefusedError(refusals []agentEnvLLMKeyRefusal) error {
+// peerQuery marks an agent-to-agent query (AgentRunRequest.SkipSidecar without
+// a sidecar path): it has no protected route for the key at all, so the error
+// says that this way of querying cannot use a protected key yet, instead of
+// leaving the caller to guess why a key the crew's own runs use is refused.
+func agentEnvLLMKeyRefusedError(refusals []agentEnvLLMKeyRefusal, peerQuery bool) error {
 	var parts []string
 	for _, r := range refusals {
 		if r.Enforced {
@@ -163,5 +167,8 @@ func agentEnvLLMKeyRefusedError(refusals []agentEnvLLMKeyRefusal) error {
 		return nil
 	}
 	sort.Strings(parts)
+	if peerQuery {
+		return fmt.Errorf("credential delivery refused: an agent-to-agent query cannot use a protected key yet, because it would have to put the key into the queried agent's environment; run the task through the crew instead, or have an owner or admin approve an agent delivery exception for a key that is not SEALED: %s", strings.Join(parts, "; "))
+	}
 	return fmt.Errorf("credential delivery refused: %s", strings.Join(parts, "; "))
 }

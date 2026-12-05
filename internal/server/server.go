@@ -46,6 +46,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/scheduler"
+	"github.com/crewship-ai/crewship/internal/sidecar"
 	"github.com/crewship-ai/crewship/internal/telemetry"
 	"github.com/crewship-ai/crewship/internal/terminal"
 	"github.com/crewship-ai/crewship/internal/usermodel"
@@ -376,7 +377,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// runtime before stopping it; the records land in the same store, with
 	// the same validation, as the sidecar's own delivery.
 	if drainer, ok := ctr.(provider.GatewayAuditDrainer); ok && deps != nil && deps.DB != nil {
-		drainer.SetGatewayAuditSink(goapi.NewMCPGatewayAuditSpoolSink(deps.DB, logger))
+		drainer.SetGatewayAuditSink(goapi.NewMCPGatewayAuditSpoolSink(deps.DB, logger), sidecar.DefaultRunStateDir)
 	}
 	if docker, ok := ctr.(*dockerprovider.Provider); ok && deps != nil && deps.DB != nil {
 		docker.SetCrewOwnerCheck(func(ctx context.Context, id string) error {

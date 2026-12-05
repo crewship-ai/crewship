@@ -32,8 +32,8 @@ not json
 	}
 }
 
-func TestPath_DefaultsAndSanitises(t *testing.T) {
-	if got := Path("", "crew/../x"); got != DefaultStateDir+"/mcp-gateway-audit.crew____x.jsonl" {
+func TestPath_Sanitises(t *testing.T) {
+	if got := Path("/state", "crew/../x"); got != "/state/mcp-gateway-audit.crew____x.jsonl" {
 		t.Fatalf("Path = %q", got)
 	}
 }

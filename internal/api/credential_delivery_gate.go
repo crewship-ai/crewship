@@ -59,18 +59,27 @@ type credDeliveryMeta struct {
 	Sensitivity   string
 	HandleOnly    bool
 	AgentDelivery string
+	// LoginMode is a PROVIDER_LOGIN's cleartext mode part (subscription |
+	// api_key): Decide tells a Claude setup-token from a metered key by it.
+	LoginMode string
 }
 
 // credDeliveryMetaColumns is the SELECT list scanned by scanCredDeliveryMeta,
 // for a credentials table aliased as c.
 const credDeliveryMetaColumns = `c.id, COALESCE(c.name,''), COALESCE(c.type,''), COALESCE(c.provider,''),
-	COALESCE(c.sensitivity,''), COALESCE(c.handle_only,0), COALESCE(c.agent_delivery,'')`
+	COALESCE(c.sensitivity,''), COALESCE(c.handle_only,0), COALESCE(c.agent_delivery,''),
+	` + credLoginModeColumn
+
+// credLoginModeColumn selects a PROVIDER_LOGIN's mode part (cleartext, never a
+// secret) for credentials aliased as c; "" for every other credential.
+const credLoginModeColumn = `COALESCE((SELECT lm.value FROM credential_fields lm
+		WHERE lm.credential_id = c.id AND lm.key = '` + providerlogin.PartMode + `' AND lm.is_secret = 0 LIMIT 1), '')`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanCredDeliveryMeta(r rowScanner, extra ...any) (credDeliveryMeta, error) {
 	var m credDeliveryMeta
-	dest := append([]any{&m.ID, &m.Name, &m.Type, &m.Provider, &m.Sensitivity, &m.HandleOnly, &m.AgentDelivery}, extra...)
+	dest := append([]any{&m.ID, &m.Name, &m.Type, &m.Provider, &m.Sensitivity, &m.HandleOnly, &m.AgentDelivery, &m.LoginMode}, extra...)
 	err := r.Scan(dest...)
 	return m, err
 }
@@ -125,6 +134,7 @@ func (m credDeliveryMeta) decideInput(part creddelivery.Part, consumer creddeliv
 		Part:              part,
 		Consumer:          consumer,
 		Purpose:           purpose,
+		LoginMode:         m.LoginMode,
 		ExceptionApproved: m.AgentDelivery == credAgentDeliveryException,
 	}
 }
@@ -147,7 +157,11 @@ type credentialDeliveryRefusedError struct {
 func (e *credentialDeliveryRefusedError) Error() string {
 	parts := make([]string, 0, len(e.Refusals))
 	for _, r := range e.Refusals {
-		parts = append(parts, fmt.Sprintf("%q (%s) to %s: %s", r.Name, r.CredentialID, r.Consumer, r.Reason))
+		p := fmt.Sprintf("%q (%s) to %s: %s", r.Name, r.CredentialID, r.Consumer, r.Reason)
+		if msg := creddelivery.ReasonMessage(r.Reason); msg != "" {
+			p += " (" + msg + ")"
+		}
+		parts = append(parts, p)
 	}
 	return "credential delivery refused: " + strings.Join(parts, "; ")
 }
@@ -389,6 +403,7 @@ func (d deliveredCredential) deliveryMeta() credDeliveryMeta {
 	return credDeliveryMeta{
 		ID: d.ID, Name: d.Name, Type: d.Type, Provider: d.Provider,
 		Sensitivity: d.Sensitivity, HandleOnly: d.HandleOnly, AgentDelivery: d.AgentDelivery,
+		LoginMode: d.LoginMode,
 	}
 }
 

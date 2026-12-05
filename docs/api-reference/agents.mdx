@@ -2135,6 +2135,20 @@ These are the agent MCP-binding routes. `POST` requires `mcp_server_id` and
 require workspace membership. The resolved route returns the effective
 workspace → crew → agent integration cascade.
 
+Each binding in the `GET` list says whether its credential is served to the
+MCP server, and where it would go:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `credential_approval` | string | `none` (no credential), `approved` (an OWNER or ADMIN set it), `legacy` (made before approvals were recorded; an ordinary credential keeps working), `granted` (no approval; served while the credential is granted to the agent or its crew), `needs_admin_approval` (a SEALED credential or provider login without an OWNER/ADMIN approval: not served), `not_granted` (no approval and no grant: not served) |
+| `credential_approved_by` | string \| null | The approving user's id, `legacy`, or `null` |
+| `server_endpoint_origin` | string | `scheme://host[:port]` the credential is sent to; empty for a stdio server |
+
+An OWNER or ADMIN approves a binding by sending its credential again:
+`PATCH … {"credential_id": "<same id>"}`. A MANAGER may bind only an ordinary
+credential already granted to the agent or its crew, and a MANAGER's re-save
+drops an earlier approval.
+
 **Auth:** Authenticated workspace member.
 
 **Request:** No body; `agentId` is required and workspace context scopes the

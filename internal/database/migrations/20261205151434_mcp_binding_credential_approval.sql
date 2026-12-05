@@ -23,6 +23,15 @@
 --   * NULL (needs an OWNER/ADMIN to bind it again): every binding to a
 --     CREW-scope server, whose endpoint a MANAGER may have chosen, and every
 --     SEALED credential or provider login, whatever the server.
+--
+-- The provider test must match the runtime's (isLoginRow ->
+-- providerlogin.IsProvider: strings.TrimSpace, strings.ToUpper, then the
+-- aliases providerlogin.Canonical folds), or a binding would be marked
+-- 'legacy' here and still be refused at delivery. SQLite's UPPER and TRIM only
+-- know ASCII, so a provider with any character outside printable ASCII is not
+-- marked at all: it stays unapproved (an admin re-save approves it) rather
+-- than risk approving a login. For printable ASCII, UPPER(TRIM(provider)) is
+-- exactly what the runtime compares.
 ALTER TABLE agent_mcp_bindings ADD COLUMN credential_approved_by TEXT;
 
 UPDATE agent_mcp_bindings
@@ -38,9 +47,12 @@ WHERE COALESCE(credential_id, '') <> ''
       SELECT c.id FROM credentials c
       WHERE COALESCE(c.sensitivity, '') <> 'SEALED'
         AND COALESCE(c.type, '') NOT IN ('PROVIDER_LOGIN', 'AI_CLI_TOKEN')
+        AND COALESCE(c.provider, '') NOT GLOB '*[^ -~]*'
         AND NOT (COALESCE(c.type, '') = 'API_KEY'
                  AND UPPER(TRIM(COALESCE(c.provider, ''))) IN (
                      'ANTHROPIC', 'OPENAI', 'GOOGLE', 'CURSOR', 'FACTORY', 'XAI', 'GROQ',
                      'OPENROUTER', 'DEEPSEEK', 'MOONSHOT', 'ZAI', 'MINIMAX', 'OPENCODE',
-                     'OPENCODE_GO', 'ZAI_CODING_PLAN', 'AWS_BEDROCK'))
+                     'OPENCODE_GO', 'ZAI_CODING_PLAN', 'AWS_BEDROCK',
+                     -- providerlogin.Canonical aliases
+                     'AMAZON-BEDROCK', 'AWS-BEDROCK', 'OPENCODE-GO', 'ZAI-CODING-PLAN'))
   );

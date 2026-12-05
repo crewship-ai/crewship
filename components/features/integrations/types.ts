@@ -46,9 +46,31 @@ export interface CrewInfo {
   slug: string
 }
 
+/**
+ * Whether a binding's credential is served to the MCP server
+ * (internal/api/mcp_binding_authz.go, agentMCPBindingResponse).
+ */
+export type CredentialApproval =
+  | "none"
+  | "approved"
+  | "legacy"
+  | "granted"
+  | "needs_admin_approval"
+  | "not_granted"
+
 export interface AgentBinding {
   id: string
   mcp_server_id: string
+  agent_id: string
+  credential_id?: string | null
+  credential_name?: string | null
+  server_name?: string
+  server_display_name?: string
+  /** Optional so a response from an older server still parses. */
+  credential_approval?: CredentialApproval
+  credential_approved_by?: string | null
+  /** scheme://host[:port] the credential is sent to; "" for stdio. */
+  server_endpoint_origin?: string
 }
 
 export interface TestResult {

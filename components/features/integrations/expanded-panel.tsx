@@ -34,10 +34,11 @@ import { apiFetch } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
 import { usePageSave } from "@/components/ui/page-save-bar"
 
+import { BindingApprovals } from "./binding-approvals"
 import { OAuthAutoConnect } from "./oauth-auto-connect"
 import { TestConnectionButton } from "./test-connection-button"
 import { parseArgs, parseEnv, serializeArgs, serializeEnv } from "./helpers"
-import type { AgentInfo, CrewInfo, CrewIntegration } from "./types"
+import type { AgentBinding, AgentInfo, CrewInfo, CrewIntegration } from "./types"
 
 // Endpoint-based MCP transports — the server side (oauth/discover +
 // mcp/test) treats all three as URL+HTTP-ish flows, so the UI must
@@ -63,6 +64,10 @@ interface ExpandedPanelProps {
   agents: AgentInfo[]
   agentBindings: Record<string, Set<string>>
   bindingIds: Record<string, Record<string, string>>
+  /** This server's agent bindings, with the agent's name (credential approvals). */
+  bindingRows?: (AgentBinding & { agent_name: string })[]
+  /** OWNER or ADMIN: may approve a binding's credential. */
+  canApproveBindings?: boolean
   confirmDeleteId: string | null
   canManage: boolean
   workspaceId: string | null
@@ -87,6 +92,8 @@ export function ExpandedPanel({
   agents,
   agentBindings,
   bindingIds,
+  bindingRows = [],
+  canApproveBindings = false,
   confirmDeleteId,
   onRefresh,
   canManage,
@@ -312,6 +319,12 @@ export function ExpandedPanel({
             </p>
           </div>
         )}
+        <BindingApprovals
+          workspaceId={workspaceId}
+          bindings={bindingRows}
+          canApprove={canApproveBindings}
+          onChanged={onRefresh}
+        />
       </SectionCard>
 
       {/* Section 2: Server Configuration */}

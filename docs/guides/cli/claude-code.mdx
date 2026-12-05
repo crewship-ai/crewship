@@ -36,6 +36,19 @@ agent container never sees the raw token. Setup-tokens flow through the HTTPS
 CONNECT tunnel directly (sidecar passes through, Claude Code sets
 `Authorization: Bearer` itself).
 
+The setup-token is therefore a **long-lived token available to the agent
+process**: it is valid for about a year, has no refresh, and Claude Code reads
+it from its environment. It is not a system exception like the Codex and Gemini
+logins. Before an agent can use it, an OWNER or ADMIN approves an agent delivery
+exception with a reason on the credential (**Allow exception** in its delivery
+mode, or `PUT /api/v1/credentials/{credentialId}/agent-delivery/exception`).
+Without one the run fails, naming the credential, once
+`credentials.delivery_v2` is on; until then it runs and the credential's audit
+timeline records a warning. A **SEALED** setup-token is never given to the
+agent process: the run fails before the token is decrypted, with the rollout
+flag on or off. Use an unsealed setup-token with an exception, or an API key,
+which stays in the sidecar.
+
 ## Models
 
 | API string | Tier | Notes |

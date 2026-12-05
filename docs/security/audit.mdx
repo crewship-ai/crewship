@@ -761,6 +761,72 @@ deleted at the next daily sweep.
   before the upgrade are frozen into the chain as genuine.
 </Info>
 
+## MCP gateway tool calls: what the audit guarantees
+
+With the sidecar MCP gateway on (`CREWSHIP_MCP_GATEWAY_V1=true`), every tool
+call an agent makes to an HTTP MCP server is audited in two phases, an
+**intent** before the call and a **result** after it. Both end up as one row in
+`mcp_tool_calls` (`GET /api/v1/mcp-tool-calls`), keyed by the record's event id,
+so a record delivered twice is stored once. This section says exactly what
+that guarantees in this release, and what it does not.
+
+### What is guaranteed
+
+- **No call without an intent.** The gateway sends a tool call upstream only
+  after its intent record is written (and fsynced) to the sidecar's local queue
+  inside the crew container. If the intent cannot be written, or the queue
+  stays full for 100 ms, the call is refused and never reaches the MCP server.
+- **Delivery with retry.** The sidecar delivers queued records to Crewship in
+  order and retries until each is acknowledged. A restarted sidecar process
+  replays what was not acknowledged.
+- **Pending records are taken over on a supported, controlled stop.** On Docker
+  and Podman, before Crewship itself stops or removes a running crew runtime
+  (a user stop, an idle stop, a restart, sidecar or image refresh of an idle
+  runtime, the admin reaping of orphaned crew containers), it reads the records still pending in the queue and stores
+  them. If it read them but could not store them in its database, the stop is
+  refused: the container keeps running, the records stay queued, and the stop
+  can be retried later.
+- **An intent without a result means the outcome is unknown.** The intent is
+  stored as an in-flight row (`status = error`, `error_message` starting with
+  `in_flight`). If no result ever settles it, the call may or may not have
+  reached the MCP server and may or may not have had an effect. Treat such a
+  row as "attempted, outcome unknown", never as "failed".
+
+### What is not guaranteed
+
+The queue lives on the crew container's `/tmp`, a tmpfs. Records not yet
+delivered are lost with the container, so **an intent can be missing from the
+central audit** when the container disappears before delivery:
+
+- power loss or a host crash;
+- a container runtime crash or restart (the daemon restarting the container
+  wipes the tmpfs);
+- an external stop: `docker stop`, `podman stop` or a removal run outside
+  `crewshipd`;
+- cleanup paths that stop crew containers without reading the queue:
+  `crewship reset`, stopping a crew container stranded on a container runtime
+  Crewship no longer uses, and the one-time removal of legacy slug-named crew
+  containers;
+- forced stops: crash-loop recovery (a runtime in restart backoff is torn down
+  and recreated) and the egress fence stopping a crew whose fence is not in
+  place. These try a short read of the queue first (5 s), but stop the
+  container even when the records cannot be read or stored;
+- a queue that cannot be read at all: a paused container, a failed exec, a
+  read that times out, or a queue over 32 MiB. The stop then proceeds (also a
+  voluntary one) and the loss is logged as `mcp_gateway_audit_drain_failed`;
+- a crew on the **Apple container provider**, which does not read the queue
+  before a stop at all.
+
+Every lost drain is logged and counted. Records the database refuses for good
+(malformed, or naming another workspace, crew or agent) are dropped and logged,
+as they would be on direct delivery.
+
+<Warning>
+  A customer who needs a **complete central audit trail of MCP tool calls after
+  a crash** does not get it in this release. A persistent queue that survives
+  the container is a separate, later change.
+</Warning>
+
 ## What's Next
 
 <CardGroup cols={2}>

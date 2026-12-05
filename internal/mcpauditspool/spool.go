@@ -24,9 +24,6 @@ import (
 const (
 	// StateDirEnv overrides the state directory. Production does not set it.
 	StateDirEnv = "CREWSHIP_SIDECAR_STATE_DIR"
-	// DefaultStateDir is the state directory inside the crew container,
-	// created 0700 by the sidecar UID (1002) under the sticky /tmp.
-	DefaultStateDir = "/tmp/crewship-sidecar-state"
 	// MaxLineBytes bounds one spool line on both sides.
 	MaxLineBytes = 1 << 20
 	// MaxRecordBytes is the largest audit record crewshipd accepts (the
@@ -39,12 +36,9 @@ func FileName(crewID string) string {
 	return "mcp-gateway-audit." + SafeName(crewID) + ".jsonl"
 }
 
-// Path joins the state directory and FileName; an empty dir means
-// DefaultStateDir.
+// Path joins the state directory and FileName. The directory's default lives
+// with its owner, sidecar.DefaultRunStateDir.
 func Path(dir, crewID string) string {
-	if dir == "" {
-		dir = DefaultStateDir
-	}
 	return filepath.Join(dir, FileName(crewID))
 }
 

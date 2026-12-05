@@ -300,6 +300,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	r.authedMut("POST", "/api/v1/integrations/{integrationId}/test", roleCreate, integrations.TestWorkspaceIntegrationConnection)
 	// All crew integrations (cross-crew overview for Integrations page)
 	r.mux.Handle("GET /api/v1/integrations/crews", authed(wsCtx(http.HandlerFunc(integrations.ListAllCrewIntegrations))))
+	r.mux.Handle("GET /api/v1/integrations/binding-approvals", authed(wsCtx(http.HandlerFunc(integrations.ListMCPBindingApprovals))))
 	// Crew-level integrations
 	r.mux.Handle("GET /api/v1/crews/{crewId}/integrations", authed(wsCtx(http.HandlerFunc(integrations.ListCrewIntegrations))))
 	r.authedMut("POST", "/api/v1/crews/{crewId}/integrations", roleCreate, integrations.CreateCrewIntegration)

@@ -119,6 +119,7 @@ function LegacyIntegrations() {
   const [crewAgents, setCrewAgents] = React.useState<Record<string, AgentInfo[]>>({})
   const [agentBindings, setAgentBindings] = React.useState<Record<string, Set<string>>>({})
   const [bindingIds, setBindingIds] = React.useState<Record<string, Record<string, string>>>({})
+  const [bindingRows, setBindingRows] = React.useState<Record<string, (AgentBinding & { agent_name: string })[]>>({})
 
   // UI state
   const [loading, setLoading] = React.useState(true)
@@ -168,6 +169,7 @@ function LegacyIntegrations() {
       const allAgents = Object.values(agentMap).flat()
       const bMap: Record<string, Set<string>> = {}
       const idMap: Record<string, Record<string, string>> = {}
+      const rowMap: Record<string, (AgentBinding & { agent_name: string })[]> = {}
       await Promise.all(
         allAgents.map(async (agent) => {
           const r = await apiFetch(`/api/v1/agents/${agent.id}/integrations?workspace_id=${wid}`)
@@ -179,6 +181,7 @@ function LegacyIntegrations() {
                 bMap[b.mcp_server_id].add(agent.id)
                 if (!idMap[b.mcp_server_id]) idMap[b.mcp_server_id] = {}
                 idMap[b.mcp_server_id][agent.id] = b.id
+                ;(rowMap[b.mcp_server_id] ??= []).push({ ...b, agent_id: agent.id, agent_name: agent.name })
               }
             }
           }
@@ -186,6 +189,7 @@ function LegacyIntegrations() {
       )
       setAgentBindings(bMap)
       setBindingIds(idMap)
+      setBindingRows(rowMap)
     } catch {
       setServers([])
     }
@@ -731,6 +735,8 @@ function LegacyIntegrations() {
                     agents={agents}
                     agentBindings={agentBindings}
                     bindingIds={bindingIds}
+                    bindingRows={bindingRows[server.id]}
+                    canApproveBindings={abilities.can("manage", "Credential")}
                     confirmDeleteId={confirmDeleteId}
                     canManage={canManage}
                     workspaceId={workspaceId}

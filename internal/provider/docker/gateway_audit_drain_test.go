@@ -116,7 +116,7 @@ func newDrainRig(t *testing.T, state string) (*Provider, *drainDaemon, *drainSin
 	d := &drainDaemon{t: t, state: state, stdout: drainSpool}
 	p := newCovProviderTCP(t, Config{InstanceID: "installation"}, d.handler)
 	s := &drainSink{d: d}
-	p.SetGatewayAuditSink(s.fn)
+	p.SetGatewayAuditSink(s.fn, "/tmp/test-sidecar-state")
 	return p, d, s
 }
 
