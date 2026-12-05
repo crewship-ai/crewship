@@ -37,6 +37,7 @@ export const ENTRY_TYPES_BY_GROUP: Record<EntryGroup, string[]> = {
     "run.recovered_stop",
     "run.timeout",
     "run.session_init",
+    "run.mcp_environment",
     "run.agent_span",
     "work.accepted",
     "work.claimed",

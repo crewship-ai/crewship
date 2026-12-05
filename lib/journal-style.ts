@@ -413,6 +413,7 @@ export const TYPE_TO_GROUP: Record<string, EntryGroup> = {
   // ── Runs. Session provenance and tool spans describe one run each, so
   // they sit with the run lifecycle rather than under System.
   "run.session_init": "run",
+  "run.mcp_environment": "run",
   "run.agent_span": "run",
 
   // ── Provisioning / runtime freshness. sidecar.stale and image.stale are

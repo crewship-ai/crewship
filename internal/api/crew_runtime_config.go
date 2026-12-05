@@ -47,7 +47,7 @@ import (
 
 // crewNeedsProvision mirrors chatbridge.devcontainerNeedsProvision: a crew
 // needs a provisioned (cached) image when it declares a mise toolset, or a
-// devcontainer config with features / a postCreateCommand. Configs that are
+// devcontainer config that installs image customizations. Configs that are
 // no-ops at provision time (e.g. only containerEnv) launch straight from the
 // runtime image, so they never block dispatch on a build.
 func crewNeedsProvision(devcontainerCfgJSON, miseJSON string) bool {
@@ -63,7 +63,7 @@ func crewNeedsProvision(devcontainerCfgJSON, miseJSON string) bool {
 		// crew on something we can't act on.
 		return false
 	}
-	return len(cfg.Features) > 0 || cfg.PostCreateCommand != nil
+	return cfg.NeedsProvision()
 }
 
 // BuildCrewRuntimeConfig resolves a crew's full PROVISIONED container config

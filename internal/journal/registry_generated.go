@@ -177,6 +177,7 @@ var AllEntryTypes = []EntryType{
 	EntryRunCancelled,
 	EntryRunCompleted,
 	EntryRunFailed,
+	EntryRunMCPEnvironment,
 	EntryRunRecoveredStop,
 	EntryRunSessionInit,
 	EntryRunStarted,

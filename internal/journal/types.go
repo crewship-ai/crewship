@@ -486,6 +486,9 @@ const (
 	// the run's exec.output_chunk entry.
 	EntryRunSessionInit EntryType = "run.session_init"
 
+	// EntryRunMCPEnvironment reports a known stdio launch prerequisite.
+	EntryRunMCPEnvironment EntryType = "run.mcp_environment"
+
 	// EntryRunAgentSpan is one INTERNAL action of an agent_run step — a single
 	// tool the agent invoked (Bash/Write/Edit/Read/MCP/HTTP). It is the leaf of
 	// the drillable run-trace tree (run → step → tool). trace_id == run.id (so
