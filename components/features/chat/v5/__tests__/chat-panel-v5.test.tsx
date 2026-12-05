@@ -1,6 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render as testingRender, screen, waitFor, within } from "@testing-library/react"
+import { VirtuosoMockContext } from "react-virtuoso"
+import type { ReactElement } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const render = (ui: ReactElement) => testingRender(ui, {
+  wrapper: ({ children }) => (
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
+      {children}
+    </VirtuosoMockContext.Provider>
+  ),
+})
 
 const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER", decisions: [] as unknown[] }))
 const chat = vi.hoisted(() => ({

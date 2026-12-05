@@ -646,6 +646,7 @@ export interface ChatTarget {
 }
 
 export interface RerunOptions {
+  sendOptIns?: typeof CHAT_V5_SEND_OPT_INS
   /** Reuse one key for every retry of the same action. Generated when absent. */
   idempotencyKey?: string
   /** Retries after a network failure or a 503 "still starting"; default 2. */
@@ -687,8 +688,8 @@ function chatBase(target: ChatTarget, route: ChatRoute): string {
 }
 
 /** The v5 send opt-ins a rerun honours (a rerun is never kept waiting). */
-function rerunOptIns(): { native_attachments?: true; stream_reasoning?: true } {
-  const { native_attachments, stream_reasoning } = CHAT_V5_SEND_OPT_INS
+function rerunOptIns(sendOptIns?: typeof CHAT_V5_SEND_OPT_INS): { native_attachments?: true; stream_reasoning?: true } {
+  const { native_attachments, stream_reasoning } = sendOptIns ?? {}
   return { ...(native_attachments ? { native_attachments } : {}), ...(stream_reasoning ? { stream_reasoning } : {}) }
 }
 
@@ -737,12 +738,12 @@ async function postRerun(target: ChatTarget, route: "answer-again" | "edit-last"
 /** Answer the last finished turn again. turnId: the answer's message or run
  *  id, or the person's last message id when it has no answer. */
 export function answerAgain(target: ChatTarget, turnId: string, expectedRevision?: number, options?: RerunOptions): Promise<RerunResult> {
-  return postRerun(target, "answer-again", { turn_id: turnId, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns() }, options)
+  return postRerun(target, "answer-again", { turn_id: turnId, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns(options?.sendOptIns) }, options)
 }
 
 /** Replace the person's last message (and its answer) and run the edit. */
 export function editLastMessage(target: ChatTarget, messageId: string, content: string, expectedRevision?: number, options?: RerunOptions): Promise<RerunResult> {
-  return postRerun(target, "edit-last", { message_id: messageId, content, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns() }, options)
+  return postRerun(target, "edit-last", { message_id: messageId, content, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}), ...rerunOptIns(options?.sendOptIns) }, options)
 }
 
 export interface ContextSummary {

@@ -2358,13 +2358,13 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       const revision = viewRevision(turns)
       if (!answer?.localId) {
         const turnId = answer ? (answer.originalMessageId ?? answer.id) : (userTurn.originalMessageId ?? userTurn.id)
-        runServerRerun(answerAgain(target, turnId, revision, { idempotencyKey }), () => undefined)
+        runServerRerun(answerAgain(target, turnId, revision, { idempotencyKey, sendOptIns }), () => undefined)
         return
       }
       // A live error (or a reply the server gave no id for) has only this
       // page's id: name the turn the server saved, read from its history.
       const fallback = answer.runId ?? userTurn.originalMessageId ?? userTurn.id
-      runServerRerun(savedTail(sessionId, workspaceId).then((tail) => answerAgain(target, tail?.id ?? fallback, tail ? tail.revision : revision, { idempotencyKey })), () => undefined)
+      runServerRerun(savedTail(sessionId, workspaceId).then((tail) => answerAgain(target, tail?.id ?? fallback, tail ? tail.revision : revision, { idempotencyKey, sendOptIns })), () => undefined)
       return
     }
 
@@ -2427,7 +2427,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     setStopPending(false)
     replyHasTextRef.current = false
 
-  }, [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, sendMessage, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision])
+  }, [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, sendMessage, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision, sendOptIns])
 
   // Edit a user message and resend — removes all subsequent turns.
   const editAndResend = useCallback(
@@ -2469,7 +2469,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         // The files stay with the edited message (the server keeps them): their size and type show without a reload.
         const keptFiles = replacedMetadata?.attachments !== undefined ? { attachments: replacedMetadata.attachments } : {}
         runServerRerun(
-          editLastMessage({ agentId, chatId: sessionId, workspaceId }, prior.originalMessageId ?? prior.id, trimmed, viewRevision(turns), { idempotencyKey: newIdempotencyKey() }),
+          editLastMessage({ agentId, chatId: sessionId, workspaceId }, prior.originalMessageId ?? prior.id, trimmed, viewRevision(turns), { idempotencyKey: newIdempotencyKey(), sendOptIns }),
           (accepted) => ({
             ...prior,
             id: accepted.trigger_message_id,
@@ -2513,7 +2513,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         }),
       })
     },
-    [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision],
+    [canSend, turns, sessionId, send, isStreaming, executionProfile, getExecutionProfile, isCurrentAuthority, agentId, workspaceId, runServerRerun, viewRevision, sendOptIns],
   )
 
   const loadHistory = useCallback((history: ChatMessage[], options: { reset?: boolean; revision?: number; runState?: ChatRunState | null; context?: ContextReport | null } = {}) => {

@@ -261,11 +261,27 @@ describe("<ChatClient> under Chat v5 · /chat on a phone", () => {
     expect(window.history.replaceState).not.toHaveBeenCalledWith(expect.anything(), "", expect.stringContaining("session="))
   })
 
-  it("still opens the session a phone URL names", async () => {
+  it("opens the phone deep link with the agent name in the header and returns to the list", async () => {
     phone()
     setUrl("/chat/riley", "?session=riley-1")
     render(<ChatClient />)
     await waitFor(() => expect(screen.getByTestId("chat-panel").getAttribute("data-session")).toBe("riley-1"))
+    expect(screen.getByText("Riley", { exact: true })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Back to conversations" }))
+    expect(screen.getByTestId("v5-step-list")).toBeVisible()
+    expect(screen.queryByTestId("chat-panel")).toBeNull()
+  })
+
+  it("opens a folded list from the desktop empty state", async () => {
+    apiFetchMock.mockImplementation((url: string) => ok(String(url).includes("/agents?") ? [morgan] : []))
+    setUrl("/chat", "")
+    render(<ChatClient />)
+    await listLoaded()
+    fireEvent.click(screen.getByRole("button", { name: "Hide Conversations" }))
+    expect(screen.getByText("Or start one with an agent.")).toBeVisible()
+    expect(screen.queryByText("Or start one with an agent from the list on the left.")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Open conversation list" }))
+    expect(screen.getByText("Or start one with an agent from the list on the left.")).toBeVisible()
   })
 
   it("on a desktop /chat still opens the freshest session", async () => {

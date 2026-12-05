@@ -19,6 +19,7 @@ vi.mock("@/lib/chat-v5-api", async (importOriginal) => {
 vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args), warning: vi.fn(), success: vi.fn() } }))
 
 import { useChat } from "@/hooks/use-chat"
+import { CHAT_V5_SEND_OPT_INS } from "@/lib/chat-v5-api"
 
 const history = [
   { id: "msg-q", role: "user" as const, content: "what colour is the zeppelin", timestamp: new Date("2026-12-01T10:00:00Z") },
@@ -35,8 +36,8 @@ function deferred() {
   return { promise, resolve }
 }
 
-function setup(onStreamReset = vi.fn()) {
-  const hook = renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "t", sessionId: "chat-1", agentId: "agent-1", workspaceId: "ws-1", onStreamReset }))
+function setup(onStreamReset = vi.fn(), sendOptIns?: typeof CHAT_V5_SEND_OPT_INS) {
+  const hook = renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "t", sessionId: "chat-1", agentId: "agent-1", workspaceId: "ws-1", onStreamReset, sendOptIns }))
   act(() => hook.result.current.loadHistory(history))
   send.mockClear()
   return hook
@@ -49,6 +50,20 @@ beforeEach(() => {
 })
 
 describe("chat v5 answer again and edit", () => {
+  it.each(["answer again", "edit last"] as const)("sends only applicable capabilities when the surface opts in: %s", async (action) => {
+    const { result } = setup(vi.fn(), CHAT_V5_SEND_OPT_INS)
+    apiFetch.mockResolvedValueOnce(json(409, { reason: "conversation_changed" }))
+    await act(async () => {
+      if (action === "answer again") result.current.regenerateLastTurn()
+      else result.current.editAndResend("msg-q", "edited question")
+    })
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({
+      ...(action === "answer again" ? { turn_id: "msg-a" } : { message_id: "msg-q", content: "edited question" }),
+      native_attachments: true,
+      stream_reasoning: true,
+    })
+  })
+
   it("keeps the current answer until the server accepts, then drops the replaced one", async () => {
     const { result } = setup()
     const pending = deferred()

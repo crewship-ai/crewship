@@ -52,29 +52,11 @@ describe("#3883 Copy link on a phone", () => {
   })
 })
 
-describe("#3869 empty chat on a phone or with the list folded", () => {
-  it("does not point at a list that is not on screen, and offers to open it", () => {
-    const client = src("app/(dashboard)/chat/chat-client.tsx")
-    const empty = client.slice(client.indexOf("Pick a conversation"), client.indexOf("Pick a conversation") + 1400)
-    expect(empty).toMatch(/isMobile \|\| leftCollapsed\s*\?\s*"Or start one with an agent\."/)
-    expect(empty).toMatch(/Open conversation list/)
-    expect(empty).toMatch(/isMobile \? setDrawerOpen\(true\) : setLeftCollapsed\(false\)/)
-  })
-})
-
 describe("#3871 chat header on a phone", () => {
   it("marks the Crews path as the area crumb, which a phone hides next to a back control", () => {
     const toolbar = src("components/layout/app-toolbar.tsx")
     const chat = toolbar.slice(toolbar.indexOf("if (isChatPage && chatAgentSlug)"), toolbar.indexOf("if (isChatPage && chatAgentSlug)") + 1800)
     expect(chat).toMatch(/data-slot="area-crumb"/)
     expect(src("app/globals.css")).toMatch(/header:has\(\[data-phone-back\]\) \[data-slot="area-crumb"\] \{ display: none; \}/)
-  })
-
-  it("titles the phone bar with the agent's name", () => {
-    // Keyed on the phone breakpoint (md), where SubBar hides the Crews path —
-    // not the wider compact chat layout, where the path still shows.
-    const client = src("app/(dashboard)/chat/chat-client.tsx")
-    expect(client).toMatch(/const isPhone = useIsMobile\(\)/)
-    expect(client).toMatch(/title=\{isPhone && agent \? agent\.name : "Chat"\}/)
   })
 })
