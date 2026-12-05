@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
@@ -334,5 +335,21 @@ func TestMCPGatewayAudit_RejectsForeignOrMalformed(t *testing.T) {
 	}
 	if code := f.audit(t, map[string]any{"event_id": "e", "phase": "bogus", "workspace_id": f.ws, "agent_id": f.agent, "mcp_server_id": "s", "tool_name": "t"}); code != http.StatusBadRequest {
 		t.Fatalf("bad phase: %d, want 400", code)
+	}
+}
+
+// An aggregated refusal (the sidecar collapses repeats within a window) keeps
+// its count.
+func TestMCPGatewayAudit_AggregatedDenialKeepsCount(t *testing.T) {
+	f := newMCPGwFixture(t)
+	denial := map[string]any{"event_id": "evt-agg", "phase": "result", "status": "denied", "error_code": "not_authorized", "count": 57,
+		"workspace_id": f.ws, "crew_id": f.crew, "agent_id": f.agent, "run_id": f.run, "mcp_server_id": "srv-x", "tool_name": "echo"}
+	if code := f.audit(t, denial); code != http.StatusCreated {
+		t.Fatalf("aggregated denial: %d", code)
+	}
+	var msg string
+	_ = f.db.QueryRow(`SELECT error_message FROM mcp_tool_calls WHERE id = 'evt-agg'`).Scan(&msg)
+	if !strings.Contains(msg, "count=57") {
+		t.Fatalf("aggregated denial stored without its count: %q", msg)
 	}
 }

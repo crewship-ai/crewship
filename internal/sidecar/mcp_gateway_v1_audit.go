@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/mcpauditspool"
 )
@@ -41,11 +42,38 @@ import (
 // (provider docker drainGatewayAudit, api IngestMCPGatewayAuditSpool). A
 // sidecar stopped on its own (SIGTERM, Close) keeps delivering until the queue
 // is empty or a delivery fails; what is left stays in the spool.
+//
+// Bounds (one agent must not be able to grow the queue without limit or block
+// another agent's allowed calls):
+//
+//   - Refusals (Deny) are aggregated: per agent × run × server × error code,
+//     the first refusal in a window is queued at once and the repeats within
+//     the window only bump a counter, queued as one summary record with
+//     count=N when the window ends. An agent gets at most
+//     mcpAuditMaxDenialKeysPerAgent distinct keys per window; further keys
+//     (an agent cycling server ids) fold into one overflow bucket. While the
+//     agent is over its quota, refusals are only counted, never queued.
+//   - Intent (the gate of an allowed call) waits for room both in the agent's
+//     own quota (mcpAuditMaxPendingPerAgent records of any phase) and in the
+//     global backlog (mcpAuditMaxPending), and refuses the call when none
+//     appears in time. Since one agent can hold at most its quota plus its
+//     bounded refusal summaries, it cannot fill the global backlog alone.
+//   - Results are never refused (the call already happened); each follows an
+//     admitted intent, so they are bounded by the quota too.
+//   - Every record is clamped (bounded) so it always fits crewshipd's
+//     per-record limit (mcpauditspool.MaxRecordBytes).
 
 const (
-	mcpAuditEnqueueWait = 100 * time.Millisecond
-	mcpAuditMaxPending  = 10000
-	mcpAuditMaxRetry    = 30 * time.Second
+	mcpAuditEnqueueWait           = 100 * time.Millisecond
+	mcpAuditMaxPending            = 10000
+	mcpAuditMaxPendingPerAgent    = 1000
+	mcpAuditMaxRetry              = 30 * time.Second
+	mcpAuditDenialWindow          = time.Minute
+	mcpAuditMaxDenialKeysPerAgent = 16
+	// mcpAuditMaxFieldLen clamps every string field of a record; the tool
+	// name and server id are validated to mcpMaxToolNameLen and
+	// mcpMaxServerIDLen before that.
+	mcpAuditMaxFieldLen = 256
 )
 
 var (
@@ -72,10 +100,42 @@ type mcpAuditRecord struct {
 	Status       string    `json:"status,omitempty"` // success | error | denied | timeout (result only)
 	ErrorCode    string    `json:"error_code,omitempty"`
 	DurationMS   int64     `json:"duration_ms,omitempty"`
+	Count        int64     `json:"count,omitempty"` // refusals an aggregated denial stands for (0 = one)
 	At           time.Time `json:"at"`
 }
 
 func (r mcpAuditRecord) key() string { return r.EventID + "/" + r.Phase }
+
+// bounded clamps every string field so a record always fits crewshipd's
+// per-record limit; a rejected record would be dropped for good.
+func (r mcpAuditRecord) bounded() mcpAuditRecord {
+	for _, f := range []*string{&r.EventID, &r.Phase, &r.WorkspaceID, &r.CrewID, &r.AgentID, &r.RunID,
+		&r.ServerID, &r.ServerScope, &r.ServerName, &r.CredentialID, &r.Revision, &r.Protocol, &r.Status, &r.ErrorCode} {
+		*f = truncateUTF8(*f, mcpAuditMaxFieldLen)
+	}
+	r.ToolName = auditToolName(r.ToolName)
+	return r
+}
+
+// auditToolName is the tool name as audited: never empty (crewshipd requires
+// one) and at most mcpMaxToolNameLen bytes.
+func auditToolName(name string) string {
+	if name == "" {
+		return "(empty)"
+	}
+	return truncateUTF8(name, mcpMaxToolNameLen)
+}
+
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
 
 type mcpAuditSpoolLine struct {
 	Rec *mcpAuditRecord `json:"rec,omitempty"`
@@ -86,14 +146,20 @@ type mcpAuditor struct {
 	ipc    *IPCConfig
 	logger *slog.Logger
 
-	maxPending int
-	retryBase  time.Duration
+	maxPending         int
+	maxPendingPerAgent int
+	denialWindow       time.Duration
+	retryBase          time.Duration
 
 	mu        sync.Mutex
 	pending   []mcpAuditRecord
+	pendingBy map[string]int // pending records per agent
 	spool     *os.File
 	spoolPath string
 	failing   bool
+
+	denials    map[mcpDenialKey]*mcpDenialBucket
+	flushTimer *time.Timer
 
 	wake      chan struct{}
 	stop      chan struct{}
@@ -125,14 +191,18 @@ func newMCPAuditor(ipc *IPCConfig, logger *slog.Logger) *mcpAuditor {
 		logger = slog.Default()
 	}
 	a := &mcpAuditor{
-		ipc:        ipc,
-		logger:     logger,
-		maxPending: mcpAuditMaxPending,
-		retryBase:  time.Second,
-		spoolPath:  mcpAuditSpoolPath(ipc),
-		wake:       make(chan struct{}, 1),
-		stop:       make(chan struct{}),
-		done:       make(chan struct{}),
+		ipc:                ipc,
+		logger:             logger,
+		maxPending:         mcpAuditMaxPending,
+		maxPendingPerAgent: mcpAuditMaxPendingPerAgent,
+		denialWindow:       mcpAuditDenialWindow,
+		retryBase:          time.Second,
+		spoolPath:          mcpAuditSpoolPath(ipc),
+		pendingBy:          map[string]int{},
+		denials:            map[mcpDenialKey]*mcpDenialBucket{},
+		wake:               make(chan struct{}, 1),
+		stop:               make(chan struct{}),
+		done:               make(chan struct{}),
 	}
 	if err := a.openSpool(); err != nil {
 		logger.Error("MCP gateway audit spool unavailable; gateway calls will be refused", "path", a.spoolPath, "error", err)
@@ -173,6 +243,7 @@ func (a *mcpAuditor) openSpool() error {
 	for _, r := range recs {
 		if !acked[r.key()] {
 			a.pending = append(a.pending, r)
+			a.pendingBy[r.AgentID]++
 		}
 	}
 	// Compact to exactly the pending records.
@@ -218,9 +289,10 @@ func (a *mcpAuditor) Intent(rec mcpAuditRecord) error {
 	if rec.At.IsZero() {
 		rec.At = time.Now().UTC()
 	}
+	rec = rec.bounded()
 	deadline := time.Now().Add(mcpAuditEnqueueWait)
 	a.mu.Lock()
-	for len(a.pending) >= a.maxPending {
+	for len(a.pending) >= a.maxPending || a.pendingBy[rec.AgentID] >= a.maxPendingPerAgent {
 		a.mu.Unlock()
 		if !time.Now().Before(deadline) {
 			return errMCPAuditFull
@@ -236,6 +308,7 @@ func (a *mcpAuditor) Intent(rec mcpAuditRecord) error {
 		return errMCPAuditUnavailable
 	}
 	a.pending = append(a.pending, rec)
+	a.pendingBy[rec.AgentID]++
 	a.signal()
 	return nil
 }
@@ -254,11 +327,123 @@ func (a *mcpAuditor) Record(rec mcpAuditRecord) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.queueLocked(rec)
+}
+
+// queueLocked spools and queues a record that is never refused.
+func (a *mcpAuditor) queueLocked(rec mcpAuditRecord) {
+	rec = rec.bounded()
 	if a.spool == nil || a.appendLocked(mcpAuditSpoolLine{Rec: &rec}) != nil {
 		a.logger.Warn("MCP gateway audit record not spooled; delivering from memory", "event_id", rec.EventID, "phase", rec.Phase)
 	}
 	a.pending = append(a.pending, rec)
+	a.pendingBy[rec.AgentID]++
 	a.signal()
+}
+
+// mcpDenialKey groups identical refusals. The tool name is deliberately not
+// part of it: the agent chooses it freely.
+type mcpDenialKey struct {
+	agent, run, server, code string
+}
+
+type mcpDenialBucket struct {
+	first      mcpAuditRecord
+	start      time.Time
+	unrecorded int64 // refusals counted but not yet queued
+}
+
+// Deny records a refused call (aggregated; see the bounds above). It never
+// refuses and never blocks.
+func (a *mcpAuditor) Deny(rec mcpAuditRecord) {
+	if a == nil {
+		return
+	}
+	now := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key := mcpDenialKey{rec.AgentID, rec.RunID, rec.ServerID, rec.ErrorCode}
+	b := a.denials[key]
+	if b == nil && a.denialKeysLocked(rec.AgentID) >= mcpAuditMaxDenialKeysPerAgent {
+		key = mcpDenialKey{agent: rec.AgentID, run: rec.RunID, code: "*"}
+		b = a.denials[key]
+		rec.ErrorCode = "refusal_flood"
+	}
+	if b != nil && now.Sub(b.start) >= a.denialWindow {
+		a.flushBucketLocked(key, b, now)
+		b = a.denials[key] // kept only while the agent is over quota
+	}
+	if b == nil {
+		b = &mcpDenialBucket{first: rec, start: now}
+		a.denials[key] = b
+		if a.pendingBy[rec.AgentID] < a.maxPendingPerAgent {
+			rec.EventID, rec.At = newEventID(), now.UTC()
+			a.queueLocked(rec)
+			return
+		}
+	}
+	b.unrecorded++
+	a.armFlushLocked()
+}
+
+func (a *mcpAuditor) denialKeysLocked(agentID string) int {
+	n := 0
+	for k := range a.denials {
+		if k.agent == agentID {
+			n++
+		}
+	}
+	return n
+}
+
+// flushBucketLocked queues the summary of an expired bucket and drops it. A
+// bucket whose agent is over quota stays, still counting, until room appears.
+func (a *mcpAuditor) flushBucketLocked(key mcpDenialKey, b *mcpDenialBucket, now time.Time) {
+	if b.unrecorded > 0 {
+		if a.pendingBy[key.agent] >= a.maxPendingPerAgent {
+			return
+		}
+		sum := b.first
+		sum.EventID, sum.At, sum.Count = newEventID(), now.UTC(), b.unrecorded
+		a.queueLocked(sum)
+	}
+	delete(a.denials, key)
+}
+
+// flushDenials queues the summaries of every bucket whose window has ended
+// (all of them when final is set, on Close).
+func (a *mcpAuditor) flushDenials(final bool) {
+	now := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.flushTimer = nil
+	if !final {
+		select {
+		case <-a.stop:
+			return // closed: Close already flushed
+		default:
+		}
+	}
+	for key, b := range a.denials {
+		if final || now.Sub(b.start) >= a.denialWindow {
+			a.flushBucketLocked(key, b, now)
+		}
+	}
+	if !final {
+		a.armFlushLocked()
+	}
+}
+
+func (a *mcpAuditor) armFlushLocked() {
+	if a.flushTimer != nil {
+		return
+	}
+	for _, b := range a.denials {
+		if b.unrecorded > 0 {
+			a.flushTimer = time.AfterFunc(a.denialWindow, func() { a.flushDenials(false) })
+			return
+		}
+	}
 }
 
 func (a *mcpAuditor) appendLocked(line mcpAuditSpoolLine) error {
@@ -287,7 +472,18 @@ func (a *mcpAuditor) Close() {
 	if a == nil {
 		return
 	}
-	a.closeOnce.Do(func() { close(a.stop) })
+	a.closeOnce.Do(func() {
+		// Counted refusals go to the spool before the worker stops; what
+		// is not delivered is replayed by the next sidecar or the drain.
+		a.flushDenials(true)
+		a.mu.Lock()
+		if a.flushTimer != nil {
+			a.flushTimer.Stop()
+			a.flushTimer = nil
+		}
+		a.mu.Unlock()
+		close(a.stop)
+	})
 	<-a.done
 	a.mu.Lock()
 	if a.spool != nil {
@@ -344,6 +540,9 @@ func (a *mcpAuditor) worker() {
 		a.mu.Lock()
 		if len(a.pending) > 0 && a.pending[0].key() == head.key() {
 			a.pending = a.pending[1:]
+			if a.pendingBy[head.AgentID]--; a.pendingBy[head.AgentID] <= 0 {
+				delete(a.pendingBy, head.AgentID)
+			}
 		}
 		if a.spool != nil {
 			if len(a.pending) == 0 {
