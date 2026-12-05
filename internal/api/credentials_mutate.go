@@ -615,7 +615,7 @@ func (h *CredentialHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	actorTypeResp := &actorType
-	writeJSON(w, http.StatusCreated, credentialResponse{
+	created := []credentialResponse{{
 		Login:                 loginResp,
 		ID:                    credID,
 		Name:                  req.Name,
@@ -641,7 +641,11 @@ func (h *CredentialHandler) Create(w http.ResponseWriter, r *http.Request) {
 		SecurityLevel:         secLevel,
 		SecurityLevelLabel:    keeper.SecurityLevel(secLevel).Label(),
 		FolderID:              respFolder(folderArg),
-	})
+	}}
+	// The create response carries the delivery mode like GET does, so the
+	// form can show "protected / exception / refused" without a refetch.
+	h.attachDeliveryModes(r.Context(), created)
+	writeJSON(w, http.StatusCreated, created[0])
 }
 
 func respFolder(v any) *string {

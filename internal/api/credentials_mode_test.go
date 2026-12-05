@@ -344,3 +344,24 @@ func TestCredentialDeliveryMode_NoValueInResponses(t *testing.T) {
 		}
 	}
 }
+
+// The create response carries the delivery mode like GET does. Found on dev3:
+// a freshly created credential came back with an empty delivery_mode.
+func TestCredentialDeliveryMode_OnCreateResponse(t *testing.T) {
+	rig := seedModeRig(t)
+	res := hostsReq(t, rig.r, "POST", rig.ownerTok, "/api/v1/credentials",
+		`{"name":"NEW_GENERIC","type":"SECRET","value":"synthetic-value-0001","scope":"WORKSPACE"}`)
+	if res.code != http.StatusCreated {
+		t.Fatalf("create: %d %s", res.code, res.body)
+	}
+	var created credentialResponse
+	if err := json.Unmarshal([]byte(res.body), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.DeliveryMode == "" || created.DeliveryReason == "" || len(created.DeliveryConsumers) == 0 {
+		t.Fatalf("create response mode = %q reason = %q consumers = %v", created.DeliveryMode, created.DeliveryReason, created.DeliveryConsumers)
+	}
+	if strings.Contains(res.body, "synthetic-value-0001") {
+		t.Fatal("create response carries the value")
+	}
+}
