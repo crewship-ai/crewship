@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -249,10 +250,11 @@ type Provisioner struct {
 	buildSlots       chan struct{}
 	scratchResources container.Resources
 
-	docker     CommitClient
-	installer  *Installer
-	downloader *FeatureDownloader
-	builder    ImageBuilder
+	docker               CommitClient
+	installer            *Installer
+	downloader           *FeatureDownloader
+	builder              ImageBuilder
+	podmanFeatureBuilder *podmanFeatureBuilder
 	// imageWaitTimeout / imageWaitInterval bound waitForImage. Zero = defaults.
 	imageWaitTimeout  time.Duration
 	imageWaitInterval time.Duration
@@ -379,7 +381,7 @@ func NewProvisioner(docker CommitClient, installer *Installer, downloader *Featu
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Provisioner{
+	p := &Provisioner{
 		docker:     docker,
 		installer:  installer,
 		downloader: downloader,
@@ -390,6 +392,10 @@ func NewProvisioner(docker CommitClient, installer *Installer, downloader *Featu
 		logger:         logger,
 		digestResolver: dockerutil.NewDigestResolver(0, 0), // package defaults
 	}
+	if os.Getenv(podmanFeatureBuilderEnv) == "1" {
+		p.podmanFeatureBuilder = newPodmanFeatureBuilder(docker, os.Getenv(podmanFeatureBaseConfigsEnv))
+	}
+	return p
 }
 
 // runtimeFeatureRequirements builds the runtime contract from the exact graph
@@ -658,21 +664,32 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// then runs mise, postCreate hooks and env baking before the final commit —
 	// so this is a surgical swap of just the feature-install step.
 	effectiveBase := baseImage
-	useBuildKit := len(resolvedFeatures) > 0 && p.builder != nil && p.builder.Available()
+	var podman *podmanFeatureBuilder
+	if len(resolvedFeatures) > 0 && ImageNamespace(p.instanceID) != "" && p.podmanFeatureBuilder.supportsBuild(ctx, resolvedFeatures, optionsByRef) {
+		podman = p.podmanFeatureBuilder
+	}
+	useBuildKit := podman == nil && len(resolvedFeatures) > 0 && p.builder != nil && p.builder.Available()
 	if builder, ok := p.builder.(*DockerBuildKitBuilder); useBuildKit && ok {
 		useBuildKit = builder.supportsCommitDaemon(ctx, p.docker)
 	}
-	if useBuildKit {
-		p.logger.Info("feature build is governed by the daemon worker resource policy", "tag", tag)
+	useImageBuilder := podman != nil || useBuildKit
+	if useImageBuilder {
+		if useBuildKit {
+			p.logger.Info("feature build is governed by the daemon worker resource policy", "tag", tag)
+		}
 		// buildFeatureImage emits image_build_start, per-feature feature_install,
 		// image_build_done, and on any failure provision.failed (with the build
 		// log tail) — so we just propagate its error here.
-		featImage, berr := p.buildFeatureImage(ctx, baseImage, resolvedFeatures, optionsByRef, cfg.ContainerEnv, emit, o.onProvision, o.forceRebuild, o.acquireImage)
+		featImage, berr := p.buildFeatureImage(ctx, podman, baseImage, resolvedFeatures, optionsByRef, cfg.ContainerEnv, emit, o.onProvision, o.forceRebuild, o.acquireImage)
 		if berr != nil {
 			return nil, berr
 		}
-		effectiveBase = featImage
-		spans.Mark("feature_image_build")
+		if featImage == "" {
+			useImageBuilder = false
+		} else {
+			effectiveBase = featImage
+			spans.Mark("feature_image_build")
+		}
 	} else {
 		emit(pullStepLabel(baseImage))
 	}
@@ -722,7 +739,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// 4. Install features in the container only when BuildKit didn't already
 	// bake them into effectiveBase. installResolvedFeatures emits per-feature
 	// feature_install started/completed/failed events through the sink.
-	if !useBuildKit {
+	if !useImageBuilder {
 		if err := p.installResolvedFeatures(ctx, containerID, resolvedFeatures, optionsByRef, func(featureID string) {
 			emit(featureStepLabel(featureID))
 		}, o.onProvision); err != nil {

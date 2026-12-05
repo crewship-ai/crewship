@@ -115,6 +115,10 @@ func tempContainerName() string {
 //     the presence); a missing image is an error only if pull fails too.
 
 func (p *Provisioner) ensureImage(ctx context.Context, ref string) error {
+	if dockerutil.IsLocalImageID(ref) {
+		_, err := dockerutil.VerifiedCommitID(ctx, p.docker, ref)
+		return err
+	}
 	// A feature image is built on this host and exists in no registry, so a
 	// freshness lookup can only fail: it cost a registry round trip (up to
 	// the HEAD timeout) on every BuildKit provisioning run and logged a

@@ -1,0 +1,1 @@
+- **Experimental reuse of Podman feature layers.** Operators can opt in for a base image with a matching, compatible raw image config. Ordinary builds can reuse the unchanged feature prefix when another feature is added, and explicit rebuilds still bypass the feature-layer cache.

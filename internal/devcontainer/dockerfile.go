@@ -64,6 +64,10 @@ type DockerfileBuild struct {
 	// uses it to fetch the current agent CLI without reinstalling everything.
 	// Must be a plain token (letters, digits, '-', '_'). Optional.
 	AgentCLIRebuild string
+
+	// PodmanFeatureLayer mirrors the exec-based Podman install: root user,
+	// base image ENV through the subsequent hooks, and build-private caches.
+	PodmanFeatureLayer bool
 }
 
 // agentCLIRebuildArg is the build argument whose value AgentCLIRebuild sets.
@@ -139,7 +143,11 @@ func GenerateDockerfile(b DockerfileBuild) (string, error) {
 	// (including Alpine, no apt) — but an unexpected removal failure (e.g.
 	// read-only fs, permissions) still aborts the build loudly rather than
 	// leaving the broken repo in place to fail later with a vaguer error.
-	sb.WriteString("RUN if [ -e /etc/apt/sources.list.d/yarn.list ]; then rm -f /etc/apt/sources.list.d/yarn.list; fi\n")
+	if b.PodmanFeatureLayer {
+		sb.WriteString("USER 0:0\n")
+	} else {
+		sb.WriteString("RUN if [ -e /etc/apt/sources.list.d/yarn.list ]; then rm -f /etc/apt/sources.list.d/yarn.list; fi\n")
+	}
 
 	if b.AgentCLIRebuild != "" && !agentCLIRebuildTokenRe.MatchString(b.AgentCLIRebuild) {
 		return "", fmt.Errorf("devcontainer: invalid agent CLI rebuild token %q", b.AgentCLIRebuild)
@@ -188,9 +196,12 @@ func GenerateDockerfile(b DockerfileBuild) (string, error) {
 		// One RUN layer per feature. apt caches are mounted (harmless for
 		// features that don't use apt); `bash -e` stops on first error so a
 		// failed install surfaces as a build failure instead of a broken image.
-		sb.WriteString("RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n")
-		sb.WriteString("    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n")
-		sb.WriteString("    cd " + destDir + " && \\\n")
+		sb.WriteString("RUN ")
+		if !b.PodmanFeatureLayer {
+			sb.WriteString("--mount=type=cache,target=/var/cache/apt,sharing=locked \\\n")
+			sb.WriteString("    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n    ")
+		}
+		sb.WriteString("cd " + destDir + " && \\\n")
 		sb.WriteString("    " + assigns + " bash -e ./install.sh && \\\n")
 		sb.WriteString("    rm -rf " + destDir + "\n")
 	}
@@ -203,8 +214,10 @@ func GenerateDockerfile(b DockerfileBuild) (string, error) {
 	// ENV here. Emitted AFTER the feature layers so the dirs exist and the env
 	// lands in the final image. Root-level containerEnv wins over feature
 	// values, mirroring aggregateFeatureRequirements (provisioner_install.go).
-	for _, line := range containerEnvDirectives(b.Features, b.RootEnv) {
-		sb.WriteString(line + "\n")
+	if !b.PodmanFeatureLayer {
+		for _, line := range containerEnvDirectives(b.Features, b.RootEnv) {
+			sb.WriteString(line + "\n")
+		}
 	}
 
 	// Appended last so the steps see the finished filesystem and environment,
