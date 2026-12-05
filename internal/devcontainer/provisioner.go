@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
@@ -245,6 +246,9 @@ func WithPlan(cb PlanCallback) ProvisionOption {
 
 // commands, and commit the result as a cached image.
 type Provisioner struct {
+	buildSlots       chan struct{}
+	scratchResources container.Resources
+
 	docker     CommitClient
 	installer  *Installer
 	downloader *FeatureDownloader
@@ -595,6 +599,12 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	}
 
 	// From here on the build pulls and writes image data.
+	releaseBuild, err := p.acquireBuild(ctx, o.onProvision)
+	if err != nil {
+		return fail(ProvStepCapacityHold, err)
+	}
+	defer releaseBuild()
+
 	if err := p.checkBuildPreflight(ctx); err != nil {
 		return fail(ProvStepStoragePreflight, err)
 	}
@@ -653,6 +663,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		useBuildKit = builder.supportsCommitDaemon(ctx, p.docker)
 	}
 	if useBuildKit {
+		p.logger.Info("feature build is governed by the daemon worker resource policy", "tag", tag)
 		// buildFeatureImage emits image_build_start, per-feature feature_install,
 		// image_build_done, and on any failure provision.failed (with the build
 		// log tail) — so we just propagate its error here.
@@ -704,6 +715,9 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return fail("container_start", fmt.Errorf("starting temp container: %w", err))
 	}
 	spans.Mark("scratch_start")
+	if memory := p.scratchResources.Memory >> 20; memory > 0 {
+		ctx = context.WithValue(ctx, scratchMemoryLimitContextKey{}, memory)
+	}
 
 	// 4. Install features in the container only when BuildKit didn't already
 	// bake them into effectiveBase. installResolvedFeatures emits per-feature

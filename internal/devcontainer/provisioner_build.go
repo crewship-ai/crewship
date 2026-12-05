@@ -240,10 +240,17 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		spans.Log(p.logger, "provisioning timings", "tag", tag, "rebuild", o.forceRebuild, "mode", "build")
 	}()
 	// From here on the build pulls and writes image data.
+	releaseBuild, err := p.acquireBuild(ctx, o.onProvision)
+	if err != nil {
+		return fail(ProvStepCapacityHold, err)
+	}
+	defer releaseBuild()
+
 	if err := p.checkBuildPreflight(ctx); err != nil {
 		return fail(ProvStepStoragePreflight, err)
 	}
 	spans.Mark("storage_preflight")
+	p.logger.Info("image build is governed by the builder worker resource policy", "tag", tag)
 
 	// The plan and the per-step progress are what drive the Builder popover's
 	// checklist and the CLI's live output. The commit path emits both; this one

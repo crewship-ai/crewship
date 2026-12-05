@@ -202,6 +202,10 @@ func (inst *Installer) execInContainerFull(ctx context.Context, containerID stri
 			return output.String(), -1, fmt.Errorf("wait for exec exit: %w", err)
 		}
 		if !inspect.Running {
+			if memory, _ := ctx.Value(scratchMemoryLimitContextKey{}).(int64); inspect.ExitCode == 137 && memory > 0 {
+				return output.String(), inspect.ExitCode, fmt.Errorf(
+					"build command returned exit 137 (typically SIGKILL); check the engine's OOM events and the %d MiB scratch limit (container.build.scratch_memory_mb)", memory)
+			}
 			return output.String(), inspect.ExitCode, nil
 		}
 		select {
