@@ -74,3 +74,42 @@ func TestKeeperExecute_LoginValueWithRefreshTokenRefused(t *testing.T) {
 		t.Fatalf("plain setup-token: status = %d, env = %v; body=%s", w.Code, ctr2.lastExecEnv, w.Body.String())
 	}
 }
+
+// Third security review, #7: Keeper honours D6 and the real delivery_v2 flag.
+// A non-SEALED Claude setup-token needs an OWNER/ADMIN exception: without it
+// Keeper refuses under delivery_v2 and, with the flag off, delivers with a
+// warning in the audit timeline; with the exception it is delivered and
+// audited as the long-lived token exception.
+func TestKeeperExecute_ClaudeSetupTokenNeedsException(t *testing.T) {
+	prev := processCredentialDeliveryV2.Load()
+	t.Cleanup(func() { setProcessCredentialDeliveryV2(prev) })
+	for _, tc := range []struct {
+		name                string
+		v2, exception       bool
+		wantCode            int
+		wantOutcome, reason string
+	}{
+		{"v2 no exception", true, false, http.StatusForbidden, "refused", creddelivery.ReasonLongLivedTokenNoException},
+		{"flag off no exception", false, false, http.StatusOK, "warned", creddelivery.ReasonLongLivedTokenNoException},
+		{"v2 with exception", true, true, http.StatusOK, "exception", creddelivery.ReasonLongLivedTokenException},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setProcessCredentialDeliveryV2(tc.v2)
+			h, ctr, body, credID := keeperGateRig(t, "STANDARD", CredTypeAICLIToken)
+			execOrFatal(t, h.db, `UPDATE credentials SET provider = 'ANTHROPIC' WHERE id = ?`, credID)
+			if tc.exception {
+				execOrFatal(t, h.db, `UPDATE credentials SET agent_delivery = 'exception' WHERE id = ?`, credID)
+			}
+			w := doKeeperExecute(h, body)
+			if tc.wantCode == http.StatusForbidden {
+				assertKeeperRefused(t, w.Code, w.Body.String(), ctr, tc.reason)
+			} else if w.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.wantCode, w.Body.String())
+			}
+			rows := deliveryAuditRows(t, h.db, credID)
+			if len(rows) != 1 || rows[0]["outcome"] != tc.wantOutcome || rows[0]["reason"] != tc.reason {
+				t.Errorf("audit = %v, want one %s row with %s", rows, tc.wantOutcome, tc.reason)
+			}
+		})
+	}
+}

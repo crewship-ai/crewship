@@ -173,7 +173,8 @@ func (d Decision) Enforced(deliveryV2 bool) bool {
 //     and the MCP gateway; everywhere else it is refused.
 //   - Sidecar proxy / MCP gateway are Protected; server-side use is Protected.
 //   - Human reveal: never SEALED.
-//   - Keeper: handle-only use, never a SEALED credential of any type.
+//   - Keeper: handle-only use, never a SEALED credential of any type; a
+//     non-SEALED Claude setup-token needs an admin exception (D6).
 //   - Agent-side consumers: handle_only is refused; a Claude setup-token to
 //     agent env/file is refused when SEALED and otherwise needs an admin
 //     exception (D6); a Codex or Gemini login (PROVIDER_LOGIN, AI_CLI_TOKEN)
@@ -212,6 +213,17 @@ func Decide(in Input) Decision {
 		// any type, a subscription login included, never goes there.
 		if sealed {
 			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonSealedAgent}
+		}
+		// The command's env in the agent container is the agent process's
+		// reach: a Claude setup-token there is the long-lived token of D6 and
+		// needs an admin exception like on the agent's own env (third security
+		// review, #7). Every other non-SEALED credential stays Keeper's
+		// handle use, a system exception.
+		if isClaudeSetupToken(in) {
+			if in.ExceptionApproved {
+				return Decision{Allow: true, Mode: ModeException, Reason: ReasonLongLivedTokenException}
+			}
+			return Decision{Allow: false, Mode: ModeRefused, Reason: ReasonLongLivedTokenNoException}
 		}
 		return Decision{Allow: true, Mode: ModeException, Reason: ReasonKeeperHandleOnly}
 	case ConsumerAgentEnv, ConsumerAgentFile, ConsumerStdioMCP, ConsumerCrewService, ConsumerPipeline, ConsumerChat:

@@ -71,6 +71,11 @@ type credentialModeFacts struct {
 	// under and their adapter and model: whether an LLM key stays in the
 	// sidecar depends on the CLI that runs (agentRunConsumer).
 	Runs []credentialModeRun
+	// KeeperGrant is true when the credential is granted to an agent
+	// (agent_credentials), the only grant /keeper/execute accepts.
+	KeeperGrant bool
+	// KeeperOn is whether Keeper is enabled for the instance.
+	KeeperOn bool
 }
 
 // credentialModeRun is one direct delivery of a credential to an agent.
@@ -240,6 +245,33 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 		if first || modeRank[d.Mode] > modeRank[out.Mode] {
 			out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, c
 			first = false
+		}
+	}
+	// Keeper (third security review, #7): with Keeper on, an agent holding a
+	// grant can have /keeper/execute inject the value into a command in its
+	// container. Listed when Keeper would deliver it (handle use, or a Claude
+	// setup-token under an admin exception). A Keeper refusal fails no run,
+	// it only means Keeper will not inject the value, so it never makes the
+	// credential REFUSED here.
+	if f.KeeperOn && f.KeeperGrant {
+		d := creddelivery.Decide(creddelivery.Input{
+			CredentialID:      f.CredentialID,
+			Type:              f.Type,
+			Provider:          providerlogin.Canonical(f.Provider),
+			Sensitivity:       f.Sensitivity,
+			HandleOnly:        f.HandleOnly,
+			Part:              creddelivery.PartValue,
+			Consumer:          creddelivery.ConsumerKeeper,
+			Purpose:           "keeper_execute",
+			LoginMode:         f.LoginMode,
+			ExceptionApproved: f.AgentDelivery == agentDeliveryException,
+		})
+		if d.Allow {
+			out.Consumers = append(out.Consumers, creddelivery.ConsumerKeeper)
+			sort.Slice(out.Consumers, func(i, j int) bool { return out.Consumers[i] < out.Consumers[j] })
+			if first || modeRank[d.Mode] > modeRank[out.Mode] {
+				out.Mode, out.Reason, out.Consumer = d.Mode, d.Reason, creddelivery.ConsumerKeeper
+			}
 		}
 	}
 	// The gateway does not serve SSE servers (internal_mcp_gateway.go, the
@@ -443,6 +475,9 @@ func loadCredentialModeRuns(ctx context.Context, db *sql.DB, out map[string]*cre
 		if !ok {
 			continue
 		}
+		if kind == "grant" {
+			r.facts.KeeperGrant = true
+		}
 		// A crew link arrives under the credential's name, folded onto a
 		// legal variable the way resolveDeliverySlots does.
 		if kind == "crew" && !credname.Valid(run.EnvVar) {
@@ -506,7 +541,7 @@ func (h *CredentialHandler) attachDeliveryModes(ctx context.Context, result []cr
 		if !ok {
 			continue
 		}
-		m := computeCredentialDeliveryMode(r.facts, h.mcpGatewayV1)
+		m := h.deliveryMode(r.facts)
 		result[i].DeliveryMode = string(m.Mode)
 		result[i].DeliveryReason = m.Reason
 		result[i].DeliveryConsumers = consumerStrings(m.Consumers)
@@ -622,7 +657,7 @@ func (h *CredentialHandler) CrewCredentialModes(w http.ResponseWriter, r *http.R
 		if !ok {
 			continue
 		}
-		m := computeCredentialDeliveryMode(fr.facts, h.mcpGatewayV1)
+		m := h.deliveryMode(fr.facts)
 		items[i].DeliveryMode = string(m.Mode)
 		items[i].DeliveryReason = m.Reason
 		items[i].DeliveryConsumers = consumerStrings(m.Consumers)

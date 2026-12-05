@@ -78,6 +78,9 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	}
 	creds := NewCredentialHandler(r.db, r.logger)
 	creds.mcpGatewayV1 = r.credentialsConfig != nil && r.credentialsConfig.MCPGatewayV1
+	if r.keeperSettings != nil {
+		creds.keeperEnabled = func() bool { return r.keeperSettings.Effective().Enabled.Value }
+	}
 	// Revoke → remove file-based /secrets from running containers (#814).
 	// Reuses the container provider already wired for the keeper's exec path;
 	// nil (tests / --no-docker) makes reconciliation a no-op.

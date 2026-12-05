@@ -752,15 +752,17 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Credentials v2: Keeper is the handle-only use path, but a SEALED
-	// credential never enters an agent container at all. Decided before the
-	// value is read from the boot store or the vault.
+	// credential never enters an agent container at all, and a Claude
+	// setup-token needs an admin exception (D6). Decided before the value is
+	// read from the boot store or the vault, under the real delivery_v2 flag:
+	// with it off a non-SEALED refusal is a warning in the audit timeline.
 	deliveryMeta, err := loadCredDeliveryMeta(r.Context(), h.db, body.CredentialID)
 	if err != nil {
 		h.logger.Error("keeper execute: load delivery metadata", "credential_id", body.CredentialID, "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "credential not available"})
 		return
 	}
-	deliveryGate := newCredDeliveryGate(h.db, h.logger, false, body.RequestingAgentID, "keeper_execute")
+	deliveryGate := newCredDeliveryGate(h.db, h.logger, processCredentialDeliveryV2.Load(), body.RequestingAgentID, "keeper_execute")
 	// A legacy Codex / Gemini login's value is its whole login file, refresh
 	// token included: refused before the value is read (finding 9).
 	if keeperLoginCarriesRefresh(deliveryMeta) {
