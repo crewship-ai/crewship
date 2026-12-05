@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/bedrock"
@@ -380,3 +381,11 @@ func (m credDeliveryMeta) annotate(e mcpCredEntry) mcpCredEntry {
 	e.AgentDeliveryException = m.AgentDelivery == credAgentDeliveryException
 	return e
 }
+
+// processCredentialDeliveryV2 is credentials.delivery_v2 for delivery paths
+// that run outside any handler (crew-service env resolved by the crew
+// starter). Set once from config by the router, alongside the internal
+// handler's own flag.
+var processCredentialDeliveryV2 atomic.Bool
+
+func setProcessCredentialDeliveryV2(on bool) { processCredentialDeliveryV2.Store(on) }

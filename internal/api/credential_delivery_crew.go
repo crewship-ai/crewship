@@ -44,7 +44,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
@@ -83,7 +85,11 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	       rb.spec           AS source_rank,
 	       c.id              AS credential_id,
 	       c.handle_only     AS handle_only,
-	       c.sensitivity     AS sensitivity
+	       c.sensitivity     AS sensitivity,
+	       COALESCE(c.name,'')           AS cred_name,
+	       COALESCE(c.type,'')           AS cred_type,
+	       COALESCE(c.provider,'')       AS cred_provider,
+	       COALESCE(c.agent_delivery,'') AS agent_delivery
 	FROM resolved_bindings rb
 	JOIN credentials c ON c.id = rb.credential_id
 	WHERE c.deleted_at IS NULL AND c.status = 'ACTIVE'
@@ -96,7 +102,11 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	       %d                AS source_rank,
 	       c.id              AS credential_id,
 	       c.handle_only     AS handle_only,
-	       c.sensitivity     AS sensitivity
+	       c.sensitivity     AS sensitivity,
+	       COALESCE(c.name,'')           AS cred_name,
+	       COALESCE(c.type,'')           AS cred_type,
+	       COALESCE(c.provider,'')       AS cred_provider,
+	       COALESCE(c.agent_delivery,'') AS agent_delivery
 	FROM crew_scope s
 	JOIN credential_crews cc ON cc.crew_id = s.crew_id
 	JOIN credentials c ON c.id = cc.credential_id
@@ -128,14 +138,15 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 		return nil, fmt.Errorf("query crew delivered credentials: %w", err)
 	}
 	type crewRow struct {
-		envVar, encrypted, credID, sensitivity string
-		handleOnly                             bool
+		envVar, encrypted string
+		meta              credDeliveryMeta
 	}
 	var all []crewRow
 	for rows.Next() {
 		var r crewRow
 		var rank int
-		if err := rows.Scan(&r.envVar, &r.encrypted, &rank, &r.credID, &r.handleOnly, &r.sensitivity); err != nil {
+		if err := rows.Scan(&r.envVar, &r.encrypted, &rank, &r.meta.ID, &r.meta.HandleOnly, &r.meta.Sensitivity,
+			&r.meta.Name, &r.meta.Type, &r.meta.Provider, &r.meta.AgentDelivery); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan crew delivered credential: %w", err)
 		}
@@ -150,9 +161,11 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 	// egress allowlist covers its approved hosts. Unknown policy withholds.
 	ids := make([]string, 0, len(all))
 	for _, r := range all {
-		ids = append(ids, r.credID)
+		ids = append(ids, r.meta.ID)
 	}
 	withheld := map[string]bool{}
+	gate := newCredDeliveryGate(db, slog.Default(), processCredentialDeliveryV2.Load(), "", "crew_service")
+	gate.withholdOnly = true
 	allowed := credhostgate.DeliverableManyForCrew(ctx, db, crewID, ids)
 	for _, r := range all {
 		if r.envVar == "" {
@@ -163,11 +176,13 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 		if _, taken := out[r.envVar]; taken || withheld[r.envVar] {
 			continue
 		}
-		if r.handleOnly || r.sensitivity == SensitivitySealed {
+		if !allowed[r.meta.ID] {
 			withheld[r.envVar] = true
 			continue
 		}
-		if !allowed[r.credID] {
+		// Credentials v2: decided before decryption. handle_only and SEALED
+		// are always withheld; other refusals only with delivery_v2.
+		if !gate.allowDelivery(ctx, r.meta, creddelivery.PartValue, creddelivery.ConsumerCrewService) {
 			withheld[r.envVar] = true
 			continue
 		}
