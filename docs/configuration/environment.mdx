@@ -409,6 +409,16 @@ These names are used by CLI commands, test harnesses, or the agent runtime rathe
   Setting `KEEPER_OLLAMA_URL` auto-enables Keeper (unless `KEEPER_ENABLED` is explicitly `false`). This means you only need to set the URL to activate Keeper.
 </Tip>
 
+## Credential delivery
+
+Both switches default to off; turning them on is a staged rollout. They map to
+`credentials.delivery_v2` and `credentials.mcp_gateway_v1` in the config file.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_CRED_DELIVERY_V2` | `false` | Enforce credential delivery v2 (`true` or `1`). With it on, a credential that has no protected path (no sidecar proxy, no MCP gateway) and no admin-approved exception fails the run with an error naming the credential. With it off, SEALED and handle-only refusals are still enforced; every other would-be refusal is delivered as before and logged and written to the credential's audit timeline as a warning, so you can see what will stop working first. Check a crew with [`crewship crew credential-modes`](/cli/crew#crewship-crew-credential-modes) and approve exceptions with [`crewship credential exception approve`](/cli/credential#crewship-credential-exception). |
+| `CREWSHIP_MCP_GATEWAY_V1` | `false` | Route HTTP MCP servers through the sidecar MCP gateway (`true` or `1`). The agent's MCP config then holds only the sidecar URL and the per-run agent token; the sidecar adds the upstream credential, so the credential is delivered as `PROTECTED`. See [MCP gateway tool calls](/security/audit#mcp-gateway-tool-calls-what-the-audit-guarantees). |
+
 ## Local models (coding agents)
 
 | Variable | Default | Description |

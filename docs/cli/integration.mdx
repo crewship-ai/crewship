@@ -81,6 +81,19 @@ Use `integration resolve <agent-slug>` to see what a given agent actually gets.
 | `integration agent-bindings <agent-slug>` | Table: `BINDING ID`, `SERVER`, `SCOPE`, `CREDENTIAL`, `TYPE`, `ENABLED`. Missing credentials show `-`; missing types display `bearer`. | The binding list. |
 | `integration resolve <agent-slug>` | Table: `NAME`, `DISPLAY`, `SCOPE`, `TRANSPORT`, `CREDENTIAL`. Missing credentials show `-`. | The resolved integration list. |
 | `integration agent update-binding <agent-slug> <binding-id>` | `Binding <binding-id> on agent <agent> updated.` | No structured output. |
+| `integration binding-approvals` | Table: `BINDING ID`, `AGENT`, `SERVER`, `CREDENTIAL`, `ORIGIN`, `APPROVAL`, the bindings that need an OWNER/ADMIN first. A stdio server shows `(stdio)`. | The binding list with `credential_approval`. |
+
+`binding-approvals` lists every agent MCP binding in the workspace that carries a
+credential, OWNER or ADMIN only. `needs_admin_approval` (a SEALED credential or a
+provider login) and `origin_not_approved` (no OWNER/ADMIN approved this host for the
+credential) come first, then `not_granted` and `legacy`. Those bindings are refused
+until an OWNER or ADMIN saves them again with the same credential
+(`integration agent update-binding`).
+
+```bash
+crewship integration binding-approvals
+crewship integration binding-approvals --format json
+```
 
 `bind` requires `--agent` and `--server`; `unbind` requires `--agent` and
 `--binding-id`. The binding ID is the value in the `BINDING ID` column, not the

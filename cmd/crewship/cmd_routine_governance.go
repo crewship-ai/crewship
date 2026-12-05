@@ -117,7 +117,7 @@ func routineReviewedDefinitionHash(cmd *cobra.Command, client *cli.Client, ws, s
 		return "", fmt.Errorf("load routine %s to review its definition: %w", slug, err)
 	}
 	var routine struct {
-		DefinitionHash string `json:"definition_hash"`
+		DefinitionHash string `json:"definition_hash" yaml:"definition_hash"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&routine); err != nil {
 		return "", fmt.Errorf("decode routine %s: %w", slug, err)
