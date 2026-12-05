@@ -328,6 +328,7 @@ func EncryptWithKey(version string, key []byte, plaintext string) (string, error
 // Accepts both "v1:base64data" (versioned) and plain "base64data" (legacy).
 // Compatible with the TypeScript decrypt() in lib/encryption.ts.
 func Decrypt(ciphertextStr string) (string, error) {
+	notifyDecrypt(ciphertextStr)
 	version := defaultKeyVersion
 	encoded := ciphertextStr
 

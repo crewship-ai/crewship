@@ -107,6 +107,7 @@ var ErrNoKeyForVersion = errors.New("encryption: no key for this envelope versio
 // from "this key is wrong". A bare (pre-envelope) value is read as v1, as
 // Decrypt does.
 func DecryptWithKeys(ciphertextStr string, keys map[string][]byte) (string, error) {
+	notifyDecrypt(ciphertextStr)
 	version := defaultKeyVersion
 	encoded := ciphertextStr
 	if idx := strings.Index(ciphertextStr, ":"); idx > 0 && idx <= 3 {
