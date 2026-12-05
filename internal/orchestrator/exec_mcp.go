@@ -76,6 +76,22 @@ type mcpConfigPolicy struct {
 
 func mcpConfigPolicyFor(req AgentRunRequest) mcpConfigPolicy {
 	p := mcpConfigPolicy{gatewayV1: req.mcpGatewayV1, gateway: mcpGatewayServers(req)}
+	// A gateway server whose upstream host is off the crew allowlist is left
+	// out of the Claude config, as the other adapters' writers do
+	// (resolveMCPSpecs): the gateway would refuse every call, so the entry
+	// would only hand the agent a server that errors on tools/list.
+	for name, srv := range p.gateway {
+		if host, blocked := mcpEndpointBlocked(req, mcpSpec{Name: name, URL: srv.Endpoint}); blocked {
+			slog.Default().Info("MCP server omitted from the agent config: its endpoint host is not on the crew allowlist",
+				"agent_slug", req.AgentSlug, "server", name, "host", host,
+				"hint", "add the host to the crew's allowed domains, or remove the server from the crew")
+			delete(p.gateway, name)
+			if p.skip == nil {
+				p.skip = map[string]bool{}
+			}
+			p.skip[name] = true
+		}
+	}
 	for _, f := range classifyStdioMCPCredentials(req) {
 		if f.Enforced {
 			if p.skip == nil {

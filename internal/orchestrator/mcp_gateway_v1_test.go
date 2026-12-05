@@ -397,6 +397,34 @@ func TestGatewayV1_BlockedEndpointStillOmitted(t *testing.T) {
 	}
 }
 
+// TestGatewayV1_ClaudePolicySkipsBlockedUpstream: the Claude .mcp.json path
+// builds from raw JSON plus mcpConfigPolicyFor, not from normaliseMCPInputs, so
+// it must apply the same allowlist. Found on dev1: a server whose upstream was
+// off the crew allowlist still got a gateway entry and failed tools/list.
+func TestGatewayV1_ClaudePolicySkipsBlockedUpstream(t *testing.T) {
+	req := gwRequest("X", true)
+	open := mcpConfigPolicyFor(req)
+	if _, ok := open.gateway["linear"]; !ok || open.skip["linear"] {
+		t.Fatalf("free network: linear must be gateway-routed, got gateway=%v skip=%v", open.gateway, open.skip)
+	}
+	req.NetworkMode = "restricted"
+	req.AllowedDomains = []string{"example.org"}
+	p := mcpConfigPolicyFor(req)
+	if _, ok := p.gateway["linear"]; ok {
+		t.Fatalf("blocked upstream still gateway-routed: %v", p.gateway)
+	}
+	if !p.skip["linear"] {
+		t.Fatalf("blocked upstream not skipped: %v", p.skip)
+	}
+	out, err := applyMCPConfigPolicyToClaudeJSON(`{"mcpServers":{"linear":{"type":"http","url":"`+gwUpstreamURL+`"}}}`, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, `"linear"`) {
+		t.Fatalf("blocked server still in Claude config: %s", out)
+	}
+}
+
 // TestGatewayV1_GeminiFirstPartyServersUseAlias: Gemini CLI redacts env vars
 // whose name matches /TOKEN/i before expanding MCP headers
 // (environmentSanitization.ts NEVER_ALLOWED_NAME_PATTERNS, v0.68.0), so with

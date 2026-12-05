@@ -448,10 +448,13 @@ func validateEndpointURL(value string) string {
 // validateEndpointURLForWrite is the gate for a value being CREATED, UPDATED
 // or ROTATED: validateEndpointURL plus endpointAuthTLSError.
 func validateEndpointURLForWrite(value string) string {
-	if msg := validateEndpointURL(value); msg != "" {
+	// The strict TLS rule first: the read-time gate's message for a public
+	// http host still mentions the loopback/LAN exemption, which writes no
+	// longer have.
+	if msg := endpointAuthTLSError(value); msg != "" {
 		return msg
 	}
-	return endpointAuthTLSError(value)
+	return validateEndpointURL(value)
 }
 
 // endpointAuthTLSError refuses an endpoint value that carries an API key or

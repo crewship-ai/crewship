@@ -133,3 +133,28 @@ func TestValidateCredentialUpdate_EndpointSecretNeedsTLS(t *testing.T) {
 		})
 	}
 }
+
+// A write never quotes the read-time loopback/LAN exemption: found on dev1 and
+// dev2, where a token on a public http host was refused with a message that
+// promised http would work for a LAN host, and the LAN host was then refused.
+func TestValidateEndpointURLForWrite_NoExemptionInMessage(t *testing.T) {
+	for _, v := range []string{
+		`{"baseURL":"http://llm.example.com/v1","apiKey":"sk-x"}`,
+		`{"baseURL":"http://127.0.0.1:11434","apiKey":"sk-x"}`,
+		`{"baseURL":"http://192.168.1.222:11434","headers":{"X-Key":"v"}}`,
+	} {
+		msg := validateEndpointURLForWrite(v)
+		if msg == "" {
+			t.Fatalf("%s: accepted, want refused", v)
+		}
+		if strings.Contains(msg, "loopback") || strings.Contains(msg, "private-network") {
+			t.Fatalf("%s: message promises an exemption writes do not have: %q", v, msg)
+		}
+		if !strings.Contains(msg, "never sent over plaintext http") {
+			t.Fatalf("%s: want the strict write message, got %q", v, msg)
+		}
+	}
+	if msg := validateEndpointURLForWrite(`{"baseURL":"https://llm.example.com/v1","apiKey":"sk-x"}`); msg != "" {
+		t.Fatalf("https with token refused: %q", msg)
+	}
+}

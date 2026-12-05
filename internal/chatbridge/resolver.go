@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -684,7 +685,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 
 	if resp.StatusCode != http.StatusOK {
 		r.logger.Error("resolve failed", "url", resolveURL, "status", resp.StatusCode)
-		return nil, &ResolveStatusError{Status: resp.StatusCode}
+		return nil, &ResolveStatusError{Status: resp.StatusCode, Refusal: credentialRefusalFromBody(resp.StatusCode, body)}
 	}
 
 	var data chatResolveResponse
@@ -944,6 +945,48 @@ func convertInstalledSkills(in []installedSkillEntry) []orchestrator.SkillBundle
 }
 
 // ResolveStatusError is a resolve the host answered with a non-200 status.
-type ResolveStatusError struct{ Status int }
+type ResolveStatusError struct {
+	Status int
+	// Refusal is the host's credential delivery refusal ("credential delivery
+	// refused: ..."), which names the refused credentials and never carries
+	// a value. Empty for every other failure.
+	Refusal string
+}
 
 func (e *ResolveStatusError) Error() string { return fmt.Sprintf("resolve returned %d", e.Status) }
+
+// credentialDeliveryRefusalPrefix starts the host's 422 message when a run is
+// refused before decryption (internal/api credentialDeliveryRefusedError).
+const credentialDeliveryRefusalPrefix = "credential delivery refused: "
+
+// credentialRefusalFromBody returns the refusal message of a 422 resolve
+// answer, or "" when the body is anything else. The message is bounded so a
+// misbehaving host cannot flood the chat.
+func credentialRefusalFromBody(status int, body []byte) string {
+	if status != http.StatusUnprocessableEntity {
+		return ""
+	}
+	var env struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &env) != nil || !strings.HasPrefix(env.Error, credentialDeliveryRefusalPrefix) {
+		return ""
+	}
+	const maxRefusal = 2000
+	msg := env.Error
+	if len(msg) > maxRefusal {
+		msg = msg[:maxRefusal] + "…"
+	}
+	return msg
+}
+
+// chatResolveFailureMessage is what the user sees when a chat cannot be
+// resolved: the credential refusal when there is one, so the user learns
+// which credential blocked the run, otherwise the generic message.
+func chatResolveFailureMessage(err error) string {
+	var status *ResolveStatusError
+	if errors.As(err, &status) && status.Refusal != "" {
+		return status.Refusal
+	}
+	return "failed to resolve chat"
+}

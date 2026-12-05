@@ -358,7 +358,7 @@ func (g *mcpGatewayV1) fetchSnapshot(ctx context.Context, caller mcpGatewayCalle
 func (g *mcpGatewayV1) listTools(ctx context.Context, caller mcpGatewayCaller) (*mcp.ListToolsResult, error) {
 	spec, deny := g.authorize(ctx, caller)
 	if deny != "" {
-		return &mcp.ListToolsResult{Tools: []*mcp.Tool{}}, nil
+		return gatewayToolList([]*mcp.Tool{}), nil
 	}
 	if reason := g.egressRefusal(spec); reason != "" {
 		return nil, errors.New(reason)
@@ -379,7 +379,16 @@ func (g *mcpGatewayV1) listTools(ctx context.Context, caller mcpGatewayCaller) (
 			out = append(out, t)
 		}
 	}
-	return &mcp.ListToolsResult{Tools: out}, nil
+	return gatewayToolList(out), nil
+}
+
+// gatewayToolList builds a tools/list result. The gateway answers tools/list
+// itself instead of the SDK's handler, so it must fill the 2026-07-28
+// cacheability fields the SDK would normalize: a client validates cacheScope
+// as "public" or "private" and drops the whole list otherwise. The list is
+// per caller (grants, disabled tools), so it is private and never cached.
+func gatewayToolList(tools []*mcp.Tool) *mcp.ListToolsResult {
+	return &mcp.ListToolsResult{Tools: tools, Cacheable: mcp.Cacheable{TTLMs: 0, CacheScope: "private"}}
 }
 
 func toolError(text string) *mcp.CallToolResult {
