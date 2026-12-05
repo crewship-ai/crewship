@@ -686,11 +686,36 @@ func (r *IPCResolver) ResolveHumanChat(ctx context.Context, userID, chatID strin
 // When workspaceID is non-empty it is sent as ?workspace_id= so the server
 // constrains the lookup to that tenant (404 on cross-tenant id).
 func (r *IPCResolver) ResolveAgent(ctx context.Context, agentID, workspaceID string) (*ChatInfo, error) {
+	return r.resolve(ctx, r.agentResolveURL(agentID, workspaceID, ""))
+}
+
+// ResolveAgentForPeerQuery is ResolveAgent for an agent-to-agent query. The
+// query runs the agent without a sidecar path, so the server must know: it
+// decides every key the agent's own runs keep in the sidecar for the queried
+// agent's env, before decrypting it (SEALED refused, anything else refused
+// under credentials.delivery_v2 or delivered with a warning and an audit row
+// without it, unless an admin exception).
+func (r *IPCResolver) ResolveAgentForPeerQuery(ctx context.Context, agentID, workspaceID string) (*ChatInfo, error) {
+	return r.resolve(ctx, r.agentResolveURL(agentID, workspaceID, purposePeerQuery))
+}
+
+// purposePeerQuery is the resolve purpose of an agent-to-agent query
+// (internal/api purposePeerQuery).
+const purposePeerQuery = "peer_query"
+
+func (r *IPCResolver) agentResolveURL(agentID, workspaceID, purpose string) string {
 	resolveURL := fmt.Sprintf("%s/api/v1/internal/agents/%s/resolve", r.baseURL, url.PathEscape(agentID))
+	q := url.Values{}
 	if workspaceID != "" {
-		resolveURL += "?workspace_id=" + url.QueryEscape(workspaceID)
+		q.Set("workspace_id", workspaceID)
 	}
-	return r.resolve(ctx, resolveURL)
+	if purpose != "" {
+		q.Set("purpose", purpose)
+	}
+	if len(q) > 0 {
+		resolveURL += "?" + q.Encode()
+	}
+	return resolveURL
 }
 
 func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo, error) {

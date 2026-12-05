@@ -86,9 +86,7 @@ func TestEveryCredentialValueReaderOutsideOrchestratorIsListed(t *testing.T) {
 
 var outsideCredentialValueReaders = map[string]string{
 	"internal/api/agent_credential_readiness.go#resolveAgentCredentialReadiness": "readiness verdict for the UI, never returned as a value",
-	"internal/api/assignments.go#loadAgentCredentials":                           "delegation hand-over, decided by gateDeliveredForHandover and rechecked after opening; the orchestrator write gate decides each write",
 	"internal/api/provider_login_refresh.go#rerenderLoginCredential":             "re-renders a login the run's gate already allowed; written only through the orchestrator's login_file gate",
-	"internal/api/query_handler.go#loadAgentCredentials":                         "peer-query hand-over, decided as agent_env by gateDeliveredForHandover and rechecked after opening",
 	"internal/keeper/secrets/store.go#Reload":                                    "Keeper boot cache; /keeper/execute decides every use (ConsumerKeeper) before and after reading it",
 	"internal/server/keeper.go#Get":                                              "adapter over the Keeper cache, same decision as above",
 }

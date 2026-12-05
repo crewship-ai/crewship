@@ -18,6 +18,13 @@ type fakeAgentResolver struct {
 
 	gotAgentID     string
 	gotWorkspaceID string
+	gotPurpose     string
+}
+
+func (f *fakeAgentResolver) ResolveAgentForPeerQuery(ctx context.Context, agentID, workspaceID string) (*chatbridge.ChatInfo, error) {
+	info, err := f.ResolveAgent(ctx, agentID, workspaceID)
+	f.gotPurpose = purposePeerQuery
+	return info, err
 }
 
 func (f *fakeAgentResolver) ResolveAgent(_ context.Context, agentID, workspaceID string) (*chatbridge.ChatInfo, error) {

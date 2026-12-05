@@ -162,7 +162,7 @@ func (h *InternalHandler) resolveAgentConfig(w http.ResponseWriter, r *http.Requ
 	// Agent-only entry point — no chat opener known. PR-E F6: empty
 	// opener means the response won't include a peer card hint and
 	// the orchestrator will skip the [PEER CONTEXT] block.
-	h.resolveAgentConfigWithOpener(w, r, agentID, "", "")
+	h.resolveAgentConfigWithOpener(w, r, agentID, "", "", "")
 }
 
 // resolveAgentConfigWithOpener is the chat-aware sibling that
@@ -170,7 +170,12 @@ func (h *InternalHandler) resolveAgentConfig(w http.ResponseWriter, r *http.Requ
 // can inject exactly one peer card (the opener's) at session start.
 // Called from ResolveChat which knows the (chat → created_by)
 // linkage; everyone else uses the zero-arg path.
-func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r *http.Request, agentID, openedByUserID, visibility string) {
+//
+// purpose is "" for a run of the agent itself, or purposePeerQuery when the
+// config is for an agent-to-agent query: that run has no sidecar path, so the
+// delivery gate decides a key the agent's own runs keep in the sidecar for the
+// queried agent's env, before anything is decrypted (peerQueryConsumer).
+func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r *http.Request, agentID, openedByUserID, visibility, purpose string) {
 	if receipt := chataudience.ReceiptFromContext(r.Context()); receipt != nil {
 		current, err := chataudience.CaptureTrusted(r.Context(), h.db, receipt.ChatID, receipt.UserID, receipt)
 		if err != nil {
@@ -216,6 +221,11 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	// asks it before decrypting, and an enforced refusal fails the run with an
 	// error naming the credential (credential_delivery_gate.go).
 	gate := h.newRunDeliveryGate(agentID)
+	if purpose == purposePeerQuery {
+		// Security review 5, finding 1: the peer query's own resolve is the
+		// one that decides, audits and refuses; nothing downstream can.
+		gate.purpose, gate.peerQuery = purposePeerQuery, true
+	}
 	creds, err := h.resolveAgentCredentialsGated(r, agentID, gate)
 	if err != nil {
 		if replyDeliveryRefused(w, err) {

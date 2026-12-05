@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/llmroute"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 	"log/slog"
@@ -223,10 +222,6 @@ var agentDeliveredCredentialsSQL = fmt.Sprintf(`
 // own failure policy (boot logs and continues; the delegation loader does the
 // same) rather than having one imposed here.
 type deliveredCredential struct {
-	// handoverConsumer is the consumer gateDeliveredForHandover decided the
-	// row for; the hand-over loaders re-decide the opened value with it.
-	handoverConsumer creddelivery.Consumer
-
 	ID             string
 	EnvVar         string
 	Priority       int

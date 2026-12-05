@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -25,7 +24,7 @@ import (
 // The two paths that hand a decrypted value to a container are:
 //
 //	InternalHandler.resolveAgentCredentials  — BOOT: env vars, /secrets, credstore
-//	AssignmentHandler.loadAgentCredentials   — the delegation / hire boundary
+//	buildAssignmentRunRequest (agent resolve) — the delegation / hire boundary
 //
 // Both now read the same derivation (agentDeliveredCredentialsSQL): explicit
 // agent_credentials grants UNION credentials linked via credential_crews to the
@@ -90,27 +89,25 @@ func bootCreds(t *testing.T, db *sql.DB, agentID string) []mcpCredEntry {
 	return creds
 }
 
-// delegationCreds runs the sub-agent / hire delivery path.
+// delegationCreds runs the sub-agent / hire delivery path as production does
+// (buildAssignmentRunRequest through the resolve handler).
 func delegationCreds(t *testing.T, db *sql.DB, agentID string) []orchestrator.Credential {
 	t.Helper()
-	creds, err := NewAssignmentHandler(db, nil, nil, "tok", newTestLogger()).
-		loadAgentCredentials(context.Background(), agentID)
+	creds, err := delegationLoaders["assignment"](t, NewInternalHandler(db, "tok", newTestLogger()), agentID)
 	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
+		t.Fatalf("delegation resolve: %v", err)
 	}
 	return creds
 }
 
 // peerQueryCreds runs the peer-query delivery path — a full agent run, and the
-// third consumer of the delivery set. It was missed when #1373 fixed the other
-// two (its own doc comment records being caught late for the ACTIVE filter as
-// well), which is the drift the shared constant exists to end.
+// third consumer of the delivery set — as production does
+// (buildPeerQueryRequest through the peer-query resolve).
 func peerQueryCreds(t *testing.T, db *sql.DB, agentID string) []orchestrator.Credential {
 	t.Helper()
-	creds, err := NewQueryHandler(db, nil, nil, "tok", newTestLogger()).
-		loadAgentCredentials(context.Background(), agentID)
+	creds, err := delegationLoaders["peer_query"](t, NewInternalHandler(db, "tok", newTestLogger()), agentID)
 	if err != nil {
-		t.Fatalf("query_handler loadAgentCredentials: %v", err)
+		t.Fatalf("peer-query resolve: %v", err)
 	}
 	return creds
 }

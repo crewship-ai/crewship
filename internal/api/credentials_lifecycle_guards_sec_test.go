@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +8,7 @@ import (
 )
 
 // TestSecCred_LoadAgentCredentials_SkipsNonActive is the #1051 regression. The
-// delegation/hire loader (AssignmentHandler.loadAgentCredentials) selected
+// delegation/hire loader (now the agent resolve behind buildAssignmentRunRequest) selected
 // `WHERE ac.agent_id = ? AND c.deleted_at IS NULL` with no status filter, so a
 // PENDING credential (manifest slot / OAuth mid-handshake / mid-rotation) whose
 // body is a sentinel placeholder would be decrypted and injected as a real env
@@ -33,10 +32,9 @@ func TestSecCred_LoadAgentCredentials_SkipsNonActive(t *testing.T) {
 	execOrFatal(t, db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
 		VALUES ('lc-ac2','lc-ag','lc-pending','TOK_P',1,datetime('now'))`)
 
-	h := NewAssignmentHandler(db, nil, nil, "tok", newTestLogger())
-	creds, err := h.loadAgentCredentials(context.Background(), "lc-ag")
+	creds, err := delegationLoaders["assignment"](t, NewInternalHandler(db, "tok", newTestLogger()), "lc-ag")
 	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
+		t.Fatalf("delegation resolve: %v", err)
 	}
 	if len(creds) != 1 || creds[0].EnvVarName != "TOK_A" {
 		t.Fatalf("creds = %+v, want only the ACTIVE TOK_A (PENDING sentinel must not leak)", creds)

@@ -556,53 +556,6 @@ var processCredentialDeliveryV2 atomic.Bool
 
 func setProcessCredentialDeliveryV2(on bool) { processCredentialDeliveryV2.Store(on) }
 
-// gateDeliveredForHandover runs the delivery gate over a delegation / peer-run
-// hand-over before anything is decrypted. It returns the rows that may be
-// opened (handle_only rows included: they travel as handles and are never
-// decrypted by their callers), with refused secret parts already dropped and
-// each row's decided consumer set, or the refusal naming the credentials when
-// the hand-over must not happen. The returned gate re-decides each value once
-// it is open (allowOpenedValue). The flag is the process-wide delivery_v2 (no
-// handler config reaches these loaders). A peer query (purposePeerQuery) has
-// no sidecar path: see peerQueryConsumer.
-func gateDeliveredForHandover(ctx context.Context, db *sql.DB, logger *slog.Logger, agentID, purpose string, delivered []deliveredCredential) ([]deliveredCredential, *credDeliveryGate, error) {
-	gate := newCredDeliveryGate(db, logger, processCredentialDeliveryV2.Load(), agentID, purpose)
-	gate.peerQuery = purpose == purposePeerQuery
-	run, err := loadAgentRunShape(ctx, db, agentID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load agent run shape: %w", err)
-	}
-	gate.run = run
-	keep := make([]bool, len(delivered))
-	consumers := make([]creddelivery.Consumer, len(delivered))
-	for i, d := range delivered {
-		consumers[i] = gate.consumerFor(d)
-		ok := gate.allowDelivery(ctx, d.deliveryMeta(), creddelivery.PartValue, consumers[i])
-		keep[i] = ok || d.HandleOnly
-	}
-	if err := gate.err(); err != nil {
-		return nil, nil, err
-	}
-	out := make([]deliveredCredential, 0, len(delivered))
-	for i, d := range delivered {
-		if keep[i] {
-			d = gate.gateDeliveredFields(ctx, d, consumers[i])
-			d.handoverConsumer = consumers[i]
-			out = append(out, d)
-		}
-	}
-	return out, gate, nil
-}
-
-// purposePeerQuery is the gate purpose of an agent-to-agent query.
+// purposePeerQuery is the gate purpose of an agent-to-agent query, and the
+// ?purpose= of its resolve (InternalHandler.ResolveAgent).
 const purposePeerQuery = "peer_query"
-
-// allowOpenedHandover re-decides a hand-over row once its value is open
-// (security review 4, finding 6). It returns the refusal that must fail the
-// hand-over, or ok=false with a nil error when the value is only withheld.
-func (g *credDeliveryGate) allowOpenedHandover(ctx context.Context, d deliveredCredential, plain string) (bool, error) {
-	if g.allowOpenedValue(ctx, d, d.handoverConsumer, plain) {
-		return true, nil
-	}
-	return false, g.err()
-}

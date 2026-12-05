@@ -75,30 +75,21 @@ func TestHandleOnly_WithheldOnEveryLoader_KeeperOff(t *testing.T) {
 	hidden, plain := seedHandleOnlyPair(t, db, wsID, userID, agentID)
 	logger := newTestLogger()
 
-	t.Run("peer query loader", func(t *testing.T) {
-		h := NewQueryHandler(db, nil, nil, "", logger)
-		creds, err := h.loadAgentCredentials(context.Background(), agentID)
-		if err != nil {
-			t.Fatalf("loadAgentCredentials: %v", err)
-		}
-		assertHandleOnlyDelivery(t, hidden, plain, func(yield func(env, value string, handleOnly bool)) {
-			for _, c := range creds {
-				yield(c.EnvVarName, c.PlainValue, c.HandleOnly)
+	// The peer-query and sub-agent paths as production builds them: the
+	// request builder, an IPCResolver and the resolve handler.
+	for name, load := range delegationLoaders {
+		t.Run(name, func(t *testing.T) {
+			creds, err := load(t, NewInternalHandler(db, "tok", logger), agentID)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
 			}
+			assertHandleOnlyDelivery(t, hidden, plain, func(yield func(env, value string, handleOnly bool)) {
+				for _, c := range creds {
+					yield(c.EnvVarName, c.PlainValue, c.HandleOnly)
+				}
+			})
 		})
-	})
-	t.Run("sub-agent boot loader", func(t *testing.T) {
-		h := NewAssignmentHandler(db, nil, nil, "", logger)
-		creds, err := h.loadAgentCredentials(context.Background(), agentID)
-		if err != nil {
-			t.Fatalf("loadAgentCredentials: %v", err)
-		}
-		assertHandleOnlyDelivery(t, hidden, plain, func(yield func(env, value string, handleOnly bool)) {
-			for _, c := range creds {
-				yield(c.EnvVarName, c.PlainValue, c.HandleOnly)
-			}
-		})
-	})
+	}
 	t.Run("agent config resolver", func(t *testing.T) {
 		h := NewInternalHandler(db, "tok", logger)
 		req := httptest.NewRequest("GET", "/", nil)

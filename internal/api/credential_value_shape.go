@@ -144,8 +144,8 @@ func (g *credDeliveryGate) allowOpenedValue(ctx context.Context, d deliveredCred
 }
 
 // allowOpenedMeta is allowOpenedValue for any delivery path that opened one
-// credential's value: the main resolve, the peer-query and delegation
-// hand-overs, Keeper and the workspace local-model endpoint (security review
+// credential's value: the main resolve (peer-query resolves included), Keeper
+// and the workspace local-model endpoint (security review
 // 4, finding 6). encrypted is the ciphertext the value came from, used to
 // record the marker only while the row still holds it; "" records nothing.
 // A false return is a refusal recorded on the gate like any other.

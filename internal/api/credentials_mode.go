@@ -284,7 +284,9 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 	}
 	// An agent-to-agent query (security review 4, finding 2) runs the queried
 	// agent without a sidecar path: a key its runs keep in the sidecar goes to
-	// its env (peerQueryConsumer). It is shown on its own line with what really
+	// its env (peerQueryConsumer). The peer query's own resolve
+	// (?purpose=peer_query) decides it so, before decryption, and audits it
+	// (security review 5, finding 1). It is shown on its own line with what really
 	// happens under the current flag. Only an allowed delivery (an exception)
 	// counts in the aggregate mode; a refusal, enforced or warned, fails no run
 	// of the crew and only adds the line (the Keeper precedent below). With
