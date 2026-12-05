@@ -140,6 +140,17 @@ describe("unified Chat v5", () => {
     expect(screen.queryByText("Favorites", { exact: true })).not.toBeInTheDocument()
   })
 
+  it("retains classic favorites for the same workspace and account on the first V5 visit", async () => {
+    localStorage.setItem(`${JSON.stringify(["chat-sidebar", "ws", "alice"])}:favorites:v1`, JSON.stringify(["agent:agent"]))
+    const view = render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
+    chooseSpace("Agents")
+    fireEvent.click(await screen.findByRole("button", { name: "Unpin Ava" }))
+    view.unmount()
+    render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
+    chooseSpace("Agents")
+    expect(await screen.findByRole("button", { name: "Pin Ava" })).toHaveAttribute("aria-pressed", "false")
+  })
+
   it("searches channels within their space without navigating or changing other spaces", async () => {
     const teamRoom = { ...room, id: "team-room", title: "Design updates", kind: "channel", is_direct: false }
     const otherRoom = { ...teamRoom, id: "other-room", title: "Engineering" }

@@ -91,7 +91,10 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const [crewFilter, setCrewFilter] = useState<string | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [liveOnly, setLiveOnly] = useState(false)
-  const { favorites, toggle: toggleFavorite } = useChatFavorites(stateKey)
+  const previousScope = chat?.workspaceId && chat.userId
+    ? JSON.stringify(["chat-sidebar", chat.workspaceId, chat.userId])
+    : undefined
+  const { favorites, toggle: toggleFavorite } = useChatFavorites(stateKey, previousScope)
   useChatSearchHotkey(() => setSearchOpen(true))
   const apple = useIsApple()
   const now = props.now ?? Date.now()
