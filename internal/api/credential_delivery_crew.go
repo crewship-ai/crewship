@@ -146,6 +146,10 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string, refs m
 	withheld := map[string]bool{}
 	gate := newCredDeliveryGate(db, slog.Default(), processCredentialDeliveryV2.Load(), "", "crew_service")
 	gate.withholdOnly = true
+	// Every agent resolve and crew start decides the same slots again: one
+	// row per crew, credential and outcome an hour, like the run gate
+	// (security review 6, finding 5).
+	gate.crewID, gate.dedup = crewID, crewServiceAuditDedup
 	allowed := credhostgate.DeliverableManyForCrew(ctx, db, crewID, ids)
 	for _, r := range all {
 		if r.envVar == "" {
@@ -174,6 +178,11 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string, refs m
 	}
 	return out, nil
 }
+
+// crewServiceAuditDedup deduplicates the crew-service gate's audit rows for
+// the process: the agent resolve, the DB start paths and managed-service
+// restarts all decide the same crew's slots.
+var crewServiceAuditDedup = newCredDeliveryAuditDedup()
 
 // crewServiceRow is one candidate of the crew's delivery set for a service
 // env_ref, still encrypted.

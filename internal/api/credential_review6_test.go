@@ -145,3 +145,77 @@ func TestPeerQueryRefusal_NamesCredentialAndException(t *testing.T) {
 		t.Fatal("refusal carries the value")
 	}
 }
+
+// Security review 6, finding 5: the run gate's one-hour dedup keeps a peer
+// query's row apart from an identical run's row: the timeline must show that
+// a peer query took the key.
+func TestDeliveryAuditDedup_KeyedByPurpose(t *testing.T) {
+	h, wsID, _, agentID := covCfg2Rig(t)
+	seedReview4Cred(t, h, wsID, "r6-dd", "dd-secret", "SECRET", "", "R6-DD-SYNTH", "")
+	meta, err := loadCredDeliveryMeta(context.Background(), h.db, "r6-dd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dedup := newCredDeliveryAuditDedup()
+	for _, purpose := range []string{"agent_run", purposePeerQuery, "agent_run", purposePeerQuery} {
+		g := newCredDeliveryGate(h.db, newTestLogger(), false, agentID, purpose)
+		g.dedup = dedup
+		if !g.allowDelivery(context.Background(), meta, creddelivery.PartValue, creddelivery.ConsumerAgentEnv) {
+			t.Fatal("flag off: want the value delivered with a warning")
+		}
+	}
+	rows := deliveryAuditRows(t, h.db, "r6-dd")
+	if len(rows) != 2 || rows[0]["purpose"] != "agent_run" || rows[1]["purpose"] != purposePeerQuery {
+		t.Fatalf("audit = %v, want one agent_run and one peer_query row", rows)
+	}
+}
+
+// Security review 6, finding 5: the crew-service gate deduplicates like the
+// run gate, per crew: every resolve of a crew no longer adds a row for each
+// referenced service credential.
+func TestCrewServiceGate_AuditDeduplicatedPerCrew(t *testing.T) {
+	prev := crewServiceAuditDedup
+	crewServiceAuditDedup = newCredDeliveryAuditDedup()
+	t.Cleanup(func() { crewServiceAuditDedup = prev })
+	withProcessDeliveryV2(t, false)
+
+	h, wsID, crewID, _ := covCfg2Rig(t)
+	otherCrew := seedCrewRow(t, h.db, "crew-r6-other", wsID, "R6O", "r6-other")
+	seedReview4Cred(t, h, wsID, "r6-pg", "pg", "SECRET", "", "R6-PG-SYNTH", "")
+	execOrFatal(t, h.db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, slot, scope) VALUES ('r6-b', ?, 'r6-pg', 'PG_PASSWORD', 'WORKSPACE')`, wsID)
+	refs := map[string]bool{"PG_PASSWORD": true}
+	for i := 0; i < 3; i++ {
+		env, err := loadCrewDeliveredEnv(context.Background(), h.db, crewID, refs)
+		if err != nil || env["PG_PASSWORD"] != "R6-PG-SYNTH" {
+			t.Fatalf("crew env = %v, %v", env, err)
+		}
+	}
+	if rows := deliveryAuditRows(t, h.db, "r6-pg"); len(rows) != 1 || rows[0]["outcome"] != "warned" || rows[0]["crew"] != crewID {
+		t.Fatalf("audit = %v, want one warned row for %s", rows, crewID)
+	}
+	if _, err := loadCrewDeliveredEnv(context.Background(), h.db, otherCrew, refs); err != nil {
+		t.Fatal(err)
+	}
+	if rows := deliveryAuditRows(t, h.db, "r6-pg"); len(rows) != 2 || rows[1]["crew"] != otherCrew {
+		t.Fatalf("audit = %v, want a second row for %s", rows, otherCrew)
+	}
+}
+
+// Security review 6, finding 5: a delegated sub-agent run's audit rows carry
+// purpose delegation, and it resolves exactly like a run (sidecar kept).
+func TestDelegationAudit_PurposeDelegation(t *testing.T) {
+	h, wsID, _, agentID := covCfg2Rig(t)
+	setHandoverDeliveryV2(t, h, false)
+	seedRunCredential(t, h, wsID, agentID, "r6-del", "del-secret", "DB_PASSWORD", "GENERIC_SECRET", "", "", false, credAgentDeliveryException)
+	req, err := handoverRunRequest(t, h, "assignment", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.SkipSidecar {
+		t.Fatal("a delegated run keeps its sidecar")
+	}
+	rows := deliveryAuditRows(t, h.db, "r6-del")
+	if len(rows) != 1 || rows[0]["purpose"] != purposeDelegation || rows[0]["outcome"] != "exception" {
+		t.Fatalf("audit = %v, want one exception row with purpose delegation", rows)
+	}
+}

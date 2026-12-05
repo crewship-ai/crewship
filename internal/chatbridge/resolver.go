@@ -703,6 +703,17 @@ func (r *IPCResolver) ResolveAgentForPeerQuery(ctx context.Context, agentID, wor
 // (internal/api purposePeerQuery).
 const purposePeerQuery = "peer_query"
 
+// ResolveAgentForDelegation is ResolveAgent for a delegated sub-agent run
+// (an assignment). It resolves exactly what ResolveAgent does; the purpose
+// only labels the run's delivery audit rows (security review 6, finding 5).
+func (r *IPCResolver) ResolveAgentForDelegation(ctx context.Context, agentID, workspaceID string) (*ChatInfo, error) {
+	return r.resolve(ctx, r.agentResolveURL(agentID, workspaceID, purposeDelegation))
+}
+
+// purposeDelegation is the resolve purpose of a delegated sub-agent run
+// (internal/api purposeDelegation).
+const purposeDelegation = "delegation"
+
 func (r *IPCResolver) agentResolveURL(agentID, workspaceID, purpose string) string {
 	resolveURL := fmt.Sprintf("%s/api/v1/internal/agents/%s/resolve", r.baseURL, url.PathEscape(agentID))
 	q := url.Values{}

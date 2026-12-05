@@ -237,8 +237,11 @@ type credDeliveryGate struct {
 	logger    *slog.Logger
 	deliverV2 bool
 	agentID   string
-	purpose   string
-	dedup     *credDeliveryAuditDedup
+	// crewID is the crew of a gate that decides for a crew rather than an
+	// agent (crew-service env).
+	crewID  string
+	purpose string
+	dedup   *credDeliveryAuditDedup
 	// withholdOnly turns run-failing refusals into withholds, for a consumer
 	// with no run to fail (crew-service env: the slot stays empty).
 	withholdOnly bool
@@ -384,7 +387,10 @@ func (g *credDeliveryGate) audit(ctx context.Context, m credDeliveryMeta, part c
 	if g.db == nil || m.ID == "" {
 		return
 	}
-	key := strings.Join([]string{g.agentID, m.ID, string(part), string(consumer), outcome, d.Reason}, "\x00")
+	// The purpose and crew are part of the key: a peer query's warning is not
+	// the same event as a run's, nor one crew's service as another's
+	// (security review 6, finding 5).
+	key := strings.Join([]string{g.agentID, g.crewID, g.purpose, m.ID, string(part), string(consumer), outcome, d.Reason}, "\x00")
 	if !g.dedup.first(key) {
 		return
 	}
@@ -403,6 +409,7 @@ func (g *credDeliveryGate) audit(ctx context.Context, m credDeliveryMeta, part c
 		"consumer":   string(consumer),
 		"purpose":    g.purpose,
 		"agent":      g.agentID,
+		"crew":       g.crewID,
 		"enforced":   d.Enforced(g.deliverV2),
 		"deliveryV2": g.deliverV2,
 	})
@@ -586,3 +593,7 @@ func setProcessCredentialDeliveryV2(on bool) { processCredentialDeliveryV2.Store
 // purposePeerQuery is the gate purpose of an agent-to-agent query, and the
 // ?purpose= of its resolve (InternalHandler.ResolveAgent).
 const purposePeerQuery = "peer_query"
+
+// purposeDelegation is the gate purpose of a delegated sub-agent run (an
+// assignment), and the ?purpose= of its resolve. It decides like agent_run.
+const purposeDelegation = "delegation"

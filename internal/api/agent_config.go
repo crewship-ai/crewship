@@ -226,6 +226,10 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		// one that decides, audits and refuses; nothing downstream can.
 		gate.purpose, gate.peerQuery = purposePeerQuery, true
 	}
+	if purpose == purposeDelegation {
+		// A normal run with a sidecar; only the audit label differs.
+		gate.purpose = purposeDelegation
+	}
 	creds, err := h.resolveAgentCredentialsGated(r, agentID, gate)
 	if err != nil {
 		if replyDeliveryRefused(w, err) {

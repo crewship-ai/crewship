@@ -233,17 +233,19 @@ func (h *InternalHandler) ResolveHumanChat(w http.ResponseWriter, r *http.Reques
 }
 
 // ResolveAgent returns the full configuration for a given agent ID.
-// GET /api/v1/internal/agents/{agentId}/resolve[?purpose=peer_query]
+// GET /api/v1/internal/agents/{agentId}/resolve[?purpose=peer_query|delegation]
 //
 // ?purpose=peer_query resolves the config for an agent-to-agent query, which
 // runs without a sidecar path: its credentials are decided for where they
-// really go (security review 5, finding 1). Any other purpose is refused.
+// really go (security review 5, finding 1). ?purpose=delegation resolves a
+// delegated sub-agent run exactly like no purpose and only labels its audit
+// rows. Any other purpose is refused.
 func (h *InternalHandler) ResolveAgent(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
 	switch purpose := r.URL.Query().Get("purpose"); purpose {
 	case "":
 		h.resolveAgentConfig(w, r, agentID)
-	case purposePeerQuery:
+	case purposePeerQuery, purposeDelegation:
 		h.resolveAgentConfigWithOpener(w, r, agentID, "", "", purpose)
 	default:
 		replyError(w, http.StatusBadRequest, "unknown resolve purpose")
