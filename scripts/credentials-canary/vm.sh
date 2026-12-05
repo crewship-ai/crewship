@@ -56,7 +56,25 @@ ctr_pid() {
 # mount/umount -N run the HOST binaries but resolve paths in the container's
 # mount namespace (util-linux >= 2.33): nothing is executed from the image.
 mnt_bind() { mount -N "/proc/$(ctr_pid)/ns/mnt" --bind "$1" "$2"; }
-mnt_undo() { umount -N "/proc/$(ctr_pid)/ns/mnt" "$1"; }
+# umount -N fails with ENOENT on util-linux 2.39 (Ubuntu 24.04) although mount -N works,
+# so the unmount is done the way nsenter -m does it: setns into the mount
+# namespace, move root and cwd into it, umount2(2). Only host python3 runs.
+mnt_undo() {
+  python3 -I -c '
+import ctypes, os, sys
+pid, target = sys.argv[1], sys.argv[2]
+libc = ctypes.CDLL(None, use_errno=True)
+root = os.open("/proc/%s/root" % pid, os.O_RDONLY)
+ns = os.open("/proc/%s/ns/mnt" % pid, os.O_RDONLY)
+if libc.setns(ns, 0x00020000) != 0:  # CLONE_NEWNS
+    raise OSError(ctypes.get_errno(), "setns")
+os.fchdir(root)
+os.chroot(".")
+if libc.umount2(target.encode(), 0) != 0:
+    e = ctypes.get_errno()
+    raise OSError(e, "umount %s: %s" % (target, os.strerror(e)))
+' "$(ctr_pid)" "$1"
+}
 in_net() { nsenter -t "$(ctr_pid)" -n -- "$@"; }
 
 # Host PIDs of processes in the container's PID namespace whose argv[0] is $1.
