@@ -228,6 +228,7 @@ func computeCredentialDeliveryMode(f credentialModeFacts, mcpGatewayV1 bool) cre
 			Part:              creddelivery.PartValue,
 			Consumer:          c,
 			Purpose:           "agent_run",
+			LoginMode:         f.LoginMode,
 			ExceptionApproved: f.AgentDelivery == agentDeliveryException,
 		})
 		if first || modeRank[d.Mode] > modeRank[out.Mode] {

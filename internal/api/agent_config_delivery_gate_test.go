@@ -146,7 +146,9 @@ func TestResolveDeliveryGate_HandleOnlyWithheldNotFailed(t *testing.T) {
 
 // Secret parts: a provider login's refresh token is refused even though the
 // login itself is a SEALED system exception; the access value and the other
-// parts still arrive. A refused part never fails the run.
+// parts still arrive. A refused part never fails the run. A ChatGPT (Codex)
+// login: the Claude setup-token has no refresh token and, SEALED, is refused
+// whole (owner decision D6).
 func TestResolvedEntries_LoginRefreshTokenPartWithheld(t *testing.T) {
 	h, wsID, _, agentID := covCfg2Rig(t)
 	enc := func(s string) string {
@@ -157,12 +159,12 @@ func TestResolvedEntries_LoginRefreshTokenPartWithheld(t *testing.T) {
 		return v
 	}
 	d := deliveredCredential{
-		ID: "cr-login", Name: "claude-login", EnvVar: "CLAUDE_CODE_OAUTH_TOKEN", Type: "PROVIDER_LOGIN",
-		Provider: "ANTHROPIC", Sensitivity: "SEALED", EncryptedValue: enc("access-tok"),
+		ID: "cr-login", Name: "chatgpt-login", EnvVar: "CODEX_LOGIN", Type: "PROVIDER_LOGIN",
+		Provider: "OPENAI", Sensitivity: "SEALED", EncryptedValue: enc("access-tok"), LoginMode: "subscription",
 		Fields: []deliveredCredentialField{
-			{Key: "refresh_token", EnvVar: "CLAUDE_CODE_OAUTH_TOKEN_REFRESH_TOKEN", EncryptedValue: enc("refresh-secret-xyz"), IsSecret: true},
-			{Key: "id_token", EnvVar: "CLAUDE_CODE_OAUTH_TOKEN_ID_TOKEN", EncryptedValue: enc("id-tok"), IsSecret: true},
-			{Key: "plan", EnvVar: "CLAUDE_CODE_OAUTH_TOKEN_PLAN", Value: "max"},
+			{Key: "refresh_token", EnvVar: "CODEX_LOGIN_REFRESH_TOKEN", EncryptedValue: enc("refresh-secret-xyz"), IsSecret: true},
+			{Key: "id_token", EnvVar: "CODEX_LOGIN_ID_TOKEN", EncryptedValue: enc("id-tok"), IsSecret: true},
+			{Key: "plan", EnvVar: "CODEX_LOGIN_PLAN", Value: "plus"},
 		},
 	}
 	_ = wsID
@@ -181,7 +183,7 @@ func TestResolvedEntries_LoginRefreshTokenPartWithheld(t *testing.T) {
 	if _, ok := keys["refresh_token"]; ok {
 		t.Fatalf("refresh_token part delivered to the agent: %+v", out[0].Fields)
 	}
-	if keys["id_token"] != "id-tok" || keys["plan"] != "max" {
+	if keys["id_token"] != "id-tok" || keys["plan"] != "plus" {
 		t.Errorf("other parts = %+v, want id_token and plan", keys)
 	}
 }
