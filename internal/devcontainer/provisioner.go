@@ -560,8 +560,8 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return &ProvisionResult{CachedImage: inspected.ID, ConfigHash: hash, Requirements: req, Features: feats}, nil
 	}
 
-	// Skip provisioning if no features, no postCreateCommand, no containerEnv, and no mise config.
-	if len(cfg.Features) == 0 && cfg.PostCreateCommand == nil && len(cfg.ContainerEnv) == 0 && miseConfig == "" && len(o.requiredBinaries) == 0 {
+	// Skip provisioning when the crew and its adapters need no image customizations.
+	if !cfg.NeedsProvision() && len(cfg.ContainerEnv) == 0 && miseConfig == "" && len(o.requiredBinaries) == 0 {
 		p.logger.Debug("skipping provisioning - config has no customizations")
 		if o.onProgress != nil {
 			o.onProgress(1, 1, "No customizations needed")
@@ -750,6 +750,12 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		return fail("post_create", err)
 	}
 	spans.Mark("post_create")
+	if cfg.GitHubMCPServer {
+		if err := installGitHubMCPServer(ctx, containerID, p.installer.execInContainerAsUser); err != nil {
+			return fail("github_mcp_server", err)
+		}
+		spans.Mark("github_mcp_server")
+	}
 
 	// 7. Aggregate containerEnv (features + root-level; root wins on a key
 	// conflict) with the agent's own tool dirs first — see tool_path.go.
