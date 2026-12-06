@@ -194,17 +194,20 @@ func (s *Server) revokeCrewNetwork(ctx context.Context, crew string) error {
 	if s.container == nil {
 		return errors.New("container provider unavailable")
 	}
-	name := s.container.CrewContainerName(crew, slug)
 	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if runtime, ok := s.container.(interface {
-		StopRevokedNetworkRuntime(context.Context, string) error
+		StopRevokedNetworkRuntime(context.Context, string, string) error
 	}); ok {
-		err = runtime.StopRevokedNetworkRuntime(stopCtx, name)
+		err = runtime.StopRevokedNetworkRuntime(stopCtx, crew, slug)
 	} else {
+		name := s.container.CrewContainerName(crew, slug)
 		err = s.container.StopCrewRuntime(stopCtx, name)
+		if containerGone(err) {
+			err = nil
+		}
 	}
-	if err != nil && !containerGone(err) {
+	if err != nil {
 		_, recordErr := s.db.ExecContext(ctx, `UPDATE crews SET network_apply_state='apply_failed',network_apply_error='Could not confirm runtime stop' WHERE id=? AND network_policy_revision=?`, crew, revision)
 		return errors.Join(err, recordErr)
 	}

@@ -9,6 +9,7 @@ import (
 
 var ErrRuntimeUseReleased = errors.New("runtime use reservation has been released")
 var ErrRuntimeUseBusy = errors.New("runtime admission is waiting for an exclusive lifecycle change")
+var ErrRuntimeUsesInvalidated = errors.New("revoked runtime users have not released their reservations")
 
 type runtimeUseNoWaitKey struct{}
 
@@ -32,6 +33,7 @@ type RuntimeUseGate struct {
 	readers        int
 	writer         bool
 	waitingWriters int
+	invalidated    bool
 	changed        chan struct{}
 }
 
@@ -58,11 +60,25 @@ func (g *RuntimeUseGate) UseNotify(ctx context.Context, onWait func()) (func(), 
 			g.mu.Unlock()
 			return nil, err
 		}
+		if g.invalidated {
+			g.mu.Unlock()
+			return nil, ErrRuntimeUsesInvalidated
+		}
 		if !g.writer && g.waitingWriters == 0 {
 			g.readers++
 			g.mu.Unlock()
 			var once sync.Once
-			return func() { once.Do(func() { g.mu.Lock(); g.readers--; g.notifyLocked(); g.mu.Unlock() }) }, nil
+			return func() {
+				once.Do(func() {
+					g.mu.Lock()
+					defer g.mu.Unlock()
+					g.readers--
+					if g.readers == 0 {
+						g.invalidated = false
+					}
+					g.notifyLocked()
+				})
+			}, nil
 		}
 		if RuntimeUseNoWait(ctx) {
 			g.mu.Unlock()
@@ -80,6 +96,26 @@ func (g *RuntimeUseGate) UseNotify(ctx context.Context, onWait func()) (func(), 
 		}
 		g.mu.Lock()
 	}
+}
+
+// InvalidateUses prevents new work from reusing a revoked runtime while an
+// old reservation can still issue commands against its container ID.
+func (g *RuntimeUseGate) InvalidateUses() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.invalidated = g.readers != 0
+	g.notifyLocked()
+}
+
+// CheckInvalidatedUses also protects callers already queued for setup when
+// revocation invalidated their reservations.
+func (g *RuntimeUseGate) CheckInvalidatedUses() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.invalidated {
+		return ErrRuntimeUsesInvalidated
+	}
+	return nil
 }
 
 func (g *RuntimeUseGate) Exclusive(ctx context.Context) (func(), error) {

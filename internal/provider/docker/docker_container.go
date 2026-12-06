@@ -461,10 +461,15 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 // with N-1 callers failing with `Conflict: name already in use`. The
 // per-crew mutex makes the second caller see the freshly-created
 // container and reuse it instead.
-func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConfig) (containerID string, err error) {
+func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConfig) (string, error) {
+	id, _, err := p.ensureCrewRuntime(ctx, team)
+	return id, err
+}
+
+func (p *Provider) ensureCrewRuntime(ctx context.Context, team provider.CrewConfig) (id string, network *provider.CrewRuntimeNetwork, err error) {
 	if p.cfg.OwnerActive != nil {
 		if err := p.cfg.OwnerActive(ctx, team.ID); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	// emitProv routes a runtime container-prep event to the optional sink
@@ -500,11 +505,11 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	// mount layer (which would let an attacker who controls the DB pin
 	// container output at /etc, /root, etc.).
 	if _, err := safepath.ValidateComponent(team.ID); err != nil {
-		return "", fmt.Errorf("crew id not safe for path: %w", err)
+		return "", nil, fmt.Errorf("crew id not safe for path: %w", err)
 	}
 	if team.Slug != "" {
 		if _, err := safepath.ValidateComponent(team.Slug); err != nil {
-			return "", fmt.Errorf("crew slug not safe for path: %w", err)
+			return "", nil, fmt.Errorf("crew slug not safe for path: %w", err)
 		}
 	}
 
@@ -519,10 +524,30 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 
 	lock := p.lockForCrew(team.ID)
 	if err := lock.lock(ctx); err != nil {
-		return "", fmt.Errorf("wait for crew runtime setup: %w", err)
+		return "", nil, fmt.Errorf("wait for crew runtime setup: %w", err)
 	}
 	defer lock.unlock()
 	spans.Mark("lock")
+	gate := p.runtimeUseGate(team.ID)
+	if err := gate.CheckInvalidatedUses(); err != nil {
+		return "", nil, err
+	}
+	network, err = p.refreshRuntimeNetwork(ctx, &team)
+	if err != nil {
+		return "", nil, err
+	}
+	id, err = p.reconcileCrewRuntime(ctx, team, emitProv, &path)
+	if err != nil {
+		return "", network, err
+	}
+	if err := gate.CheckInvalidatedUses(); err != nil {
+		return "", nil, err
+	}
+	return id, network, nil
+}
+
+func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewConfig, emitProv func(devcontainer.ProvisionEvent), path *string) (string, error) {
+	spans := phasetime.From(ctx)
 
 	// Warm fast path: within warmCrewTTL a recently-confirmed running
 	// container short-circuits the whole reconcile — network ensure, legacy
@@ -534,7 +559,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		requestedImage = team.Image
 	}
 	if cid, ok := p.warmHit(team.ID, requestedImage); ok {
-		path = "warm"
+		*path = "warm"
 		// An operator can pause or stop a container during the cache TTL.
 		// Never advertise it ready, undo the pause, or reconcile it destructively.
 		inspected, err := p.client.ContainerInspect(ctx, cid, client.ContainerInspectOptions{})
@@ -585,7 +610,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	p.logger.Debug("EnsureCrewRuntime", "crew_id", team.ID, "crew_slug", team.Slug)
 	// Ensure the crew's network exists (auto-recreate if deleted at runtime):
 	// its own when listed (#2240), the instance network otherwise.
-	path = "created"
+	*path = "created"
 	if _, err := p.ensureCrewNetwork(ctx, team.ID, team.Slug); err != nil {
 		return "", fmt.Errorf("ensure network: %w", err)
 	}
@@ -640,7 +665,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	cid, done, err := p.reconcileExistingContainer(ctx, team, containerName, desiredImage, callerSpecifiedImage, emitProv)
 	spans.Mark("reconcile")
 	if done || err != nil {
-		path = "reconciled"
+		*path = "reconciled"
 		return cid, err
 	}
 
@@ -731,6 +756,10 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 		return "", err
 	}
 	spans.Mark("config")
+	gate := p.runtimeUseGate(team.ID)
+	if err := gate.CheckInvalidatedUses(); err != nil {
+		return "", err
+	}
 	resp, err := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 		Config:           containerCfg,
 		HostConfig:       hostConfig,
@@ -746,10 +775,16 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepContainerCreate, Status: devcontainer.ProvStatusCompleted, Detail: resp.ID, Tag: runtimeImage, Digest: runtimeDigest})
 	spans.Mark("create")
 
+	if err := gate.CheckInvalidatedUses(); err != nil {
+		return "", err
+	}
 	if _, err := p.client.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		return "", fmt.Errorf("container start: %w", err)
 	}
 	spans.Mark("start")
+	if err := gate.CheckInvalidatedUses(); err != nil {
+		return "", err
+	}
 
 	p.logger.Info("crew container started",
 		"crew_id", team.ID,
@@ -1235,6 +1270,9 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				}
 				defer releaseSlot()
 
+				if err := p.runtimeUseGate(team.ID).CheckInvalidatedUses(); err != nil {
+					return "", false, err
+				}
 				if _, err := p.client.ContainerStart(ctx, c.ID, client.ContainerStartOptions{}); err != nil {
 					return "", false, fmt.Errorf("start existing container: %w", err)
 				}
@@ -2127,10 +2165,29 @@ func (p *Provider) StopCrewRuntime(ctx context.Context, containerID string) erro
 	return p.stopCrewRuntime(ctx, containerID, crewStopTimeoutSeconds)
 }
 
-// StopRevokedNetworkRuntime drains audit records, then ends the old network
-// access promptly even if a process ignores the termination signal.
-func (p *Provider) StopRevokedNetworkRuntime(ctx context.Context, containerID string) error {
-	return p.stopCrewRuntime(ctx, containerID, 1)
+// StopRevokedNetworkRuntime ends access without waiting for live runs. The
+// final stop is serialized with setup so an absent container cannot confirm
+// revocation while an earlier setup is still about to start it.
+func (p *Provider) StopRevokedNetworkRuntime(ctx context.Context, crewID, slug string) error {
+	gate := p.runtimeUseGate(crewID)
+	gate.InvalidateUses()
+	name := p.CrewContainerName(crewID, slug)
+	lock := p.lockForCrew(crewID)
+	if !lock.tryLock() {
+		// Interrupt any live runtime immediately, even when setup is busy.
+		// This attempt cannot confirm revocation until setup has quiesced.
+		_ = p.stopCrewRuntime(ctx, name, 1)
+		if err := lock.lock(ctx); err != nil {
+			return err
+		}
+	}
+	defer lock.unlock()
+	gate.InvalidateUses()
+	err := p.stopCrewRuntime(ctx, name, 1)
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // stopIdleCrewRuntime stops a runtime whose idleness the caller confirmed

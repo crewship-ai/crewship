@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
@@ -99,6 +100,10 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 				"Config": map[string]any{"Labels": map[string]string{
 					resourcelifecycle.InstanceLabel: "installation", crewCrewIDLabel: "crew", crewCrewLabel: "eng", crewKindLabel: crewRuntimeKind,
 				}},
+				"Mounts": []map[string]string{
+					{"Type": "volume", "Name": "extra-data", "Destination": "/extra"},
+					{"Type": "volume", "Name": strings.Repeat("a", 64), "Destination": "/image-data"},
+				},
 			})
 		case strings.HasSuffix(r.URL.Path, "/containers/create"):
 			var body struct{ HostConfig struct{ NetworkMode string } }
@@ -140,8 +145,136 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 		return nil
 	})
 	if err != nil || !applied {
-		t.Fatalf("idle apply after restart = %t, %v", applied, err)
+		t.Fatalf("idle apply after restart with extra volumes = %t, %v", applied, err)
 	}
+	cfg := provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted"}
+	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
+		t.Fatalf("replacement with extra volumes: %v, want unverified replacement storage", err)
+	}
+}
+
+func TestNetworkRevocationWaitsForColdStartBeforeConfirmingStop(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	starting := make(chan struct{})
+	completeStart := make(chan struct{})
+	firstStop := make(chan struct{})
+	var running atomic.Bool
+	var pending atomic.Bool
+	var stops atomic.Int32
+	fake := (&covRT{}).handler()
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/cov-cid-0123456789ab/start"):
+			close(starting)
+			select {
+			case <-completeStart:
+				running.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			}
+		case strings.HasSuffix(r.URL.Path, "/stop"):
+			if r.URL.Query().Get("t") != "1" {
+				t.Errorf("revoked runtime stop must use the one-second timeout: %s", r.URL)
+			}
+			if stops.Add(1) == 1 {
+				close(firstStop)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"No such container"}`))
+				return
+			}
+			if !running.Swap(false) {
+				t.Error("final stop raced ahead of cold start")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			fake(w, r)
+		}
+	})
+	t.Cleanup(cleanup)
+	p.cfg = covRTConfig(t)
+	p.digestResolver = dockerutil.NewDigestResolver(0, 0)
+	p.SetRuntimeNetworkResolver(func(context.Context, string) (provider.CrewRuntimeNetwork, error) {
+		if pending.Load() {
+			return provider.CrewRuntimeNetwork{}, errors.New("stop unconfirmed")
+		}
+		return provider.CrewRuntimeNetwork{Mode: "restricted", AllowedDomains: []string{"old.example"}}, nil
+	})
+
+	cfg := covTeam()
+	admitted := make(chan error, 1)
+	go func() {
+		use, err := p.AcquireCrewRuntimeUse(ctx, cfg)
+		use.Release()
+		admitted <- err
+	}()
+	select {
+	case <-starting:
+	case <-ctx.Done():
+		t.Fatal("cold start did not reach the daemon")
+	}
+
+	pending.Store(true)
+	revoked := make(chan error, 1)
+	go func() { revoked <- p.StopRevokedNetworkRuntime(ctx, cfg.ID, cfg.Slug) }()
+	select {
+	case <-firstStop:
+	case <-ctx.Done():
+		t.Fatal("revocation did not attempt an immediate stop")
+	}
+	close(completeStart)
+	if err := <-admitted; !errors.Is(err, provider.ErrRuntimeUsesInvalidated) {
+		t.Fatalf("cold start with revoked snapshot: %v", err)
+	}
+	if err := <-revoked; err != nil || running.Load() || stops.Load() != 2 {
+		t.Fatalf("revocation confirmation: err=%v running=%v stops=%d", err, running.Load(), stops.Load())
+	}
+}
+
+func TestNetworkRevocationStopsReservedRuntimeWithoutWaitingForRelease(t *testing.T) {
+	var stopped atomic.Bool
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/stop") {
+			t.Errorf("unexpected daemon request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		stopped.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	t.Cleanup(cleanup)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	release, err := p.runtimeUseGate("crew").Use(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	use := provider.NewRuntimeUse("crew", "runtime", release)
+	defer use.Release()
+	retained, err := use.Retain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retained.Release()
+
+	if err := p.StopRevokedNetworkRuntime(ctx, "crew", "eng"); err != nil || !stopped.Load() {
+		t.Fatalf("stop while reservation was held: stopped=%t err=%v", stopped.Load(), err)
+	}
+	cfg := provider.CrewConfig{ID: "crew", Slug: "eng"}
+	use.Release()
+	if _, err := p.AcquireCrewRuntimeUse(ctx, cfg); !errors.Is(err, provider.ErrRuntimeUsesInvalidated) {
+		t.Fatalf("managed admission with retained revoked use: %v", err)
+	}
+	if _, err := p.EnsureCrewRuntime(ctx, cfg); !errors.Is(err, provider.ErrRuntimeUsesInvalidated) {
+		t.Fatalf("direct admission with retained revoked use: %v", err)
+	}
+	retained.Release()
+	release, err = p.runtimeUseGate("crew").Use(ctx)
+	if err != nil {
+		t.Fatalf("admission after release: %v", err)
+	}
+	release()
 }
 
 func TestRuntimeUseCancelledWhileWaitingForCrewOperationReleasesReservation(t *testing.T) {
