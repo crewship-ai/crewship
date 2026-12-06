@@ -27,7 +27,7 @@ describe("a site request in the Inbox", () => {
     expect(entry).toMatchObject({
       key: "network:r1",
       source: "network",
-      title: "Research wants to reach api.stripe.com",
+      title: "Scout wants to reach api.stripe.com",
       actionable: true,
       historical: false,
       unread: true,

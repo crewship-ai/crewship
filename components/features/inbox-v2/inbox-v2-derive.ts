@@ -110,7 +110,7 @@ export function networkEntry(request: NetworkRequest): InboxV2Entry {
   return {
     key: `network:${request.id}`,
     source: "network",
-    title: `${request.crew_name} wants to reach ${request.host}`,
+    title: `${request.agent_name || request.crew_name} wants to reach ${request.host}`,
     summary: `${who} was refused ${request.host}:${request.port}${request.attempts > 1 ? ` · ${request.attempts} attempts` : ""}`,
     subject: who,
     category: "network · site access",
