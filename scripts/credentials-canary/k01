@@ -40,7 +40,7 @@ conf=${K01_CONFIG_DIR:-$HOME/.config/crewship-k01}/$env.env
 . "$conf"
 : "${K01_SSH:?set in $conf}" "${K01_UNIT:?set in $conf}" "${K01_PROFILE:?set in $conf}" "${K01_WORKSPACE:?set in $conf}"
 K01_CREW=${K01_CREW:-ops} K01_AGENT=${K01_AGENT:-morgan} K01_PORT=${K01_PORT:-18443}
-[[ $K01_UNIT =~ ^[a-z0-9-]+$ && $K01_CREW =~ ^[a-z0-9-]+$ && $K01_PORT =~ ^[0-9]+$ ]] || die "bad settings"
+[[ $K01_UNIT =~ ^[a-z0-9-]+$ && $K01_CREW =~ ^[a-z0-9-]+$ && $K01_AGENT =~ ^[a-z0-9-]+$ && $K01_PORT =~ ^[0-9]+$ ]] || die "bad settings"
 state=${K01_STATE_DIR:-$HOME/.cache/crewship-k01}/$env
 canaries=$state/canaries.json
 
@@ -105,7 +105,7 @@ print("init: %d canaries (%s) in %s" % (len(items), ", ".join(i["label"] for i i
 
   setup)
     need_canaries
-    vm container "$K01_CREW"
+    vm container "$K01_CREW" "$K01_AGENT"
     vm tls
     vm trust
     vm mock-start "$K01_PORT"
@@ -266,12 +266,17 @@ print(json.dumps(out))' "$state/crew-before.json" >"$tmp/crew-restore.json"
     ;;
 
   cleanup)
-    vm cleanup
     if [[ ${1:-} == --purge ]]; then
       # api-ids.json is the only record of what `k01 api` created; purging it
       # first would leave those credentials and MCP servers on the server.
       [[ ! -e $state/api-ids.json ]] || die "cleanup --purge: run 'k01 api-undo $env' first ($state/api-ids.json still lists created objects)"
-      rm -rf "$state"; echo "cleanup: local state $state removed"
+    fi
+    # The first successful cleanup removed the kit, including vm.sh. Keep
+    # SSH and sudo failures visible, and only accept an absent kit directory.
+    ssh_vm "sudo -n test ! -e $KIT || sudo -n bash $KIT/vm.sh $K01_UNIT cleanup"
+    if [[ ${1:-} == --purge ]]; then
+      rm -rf "$state"
+      echo "cleanup: local state $state removed"
     fi
     ;;
 

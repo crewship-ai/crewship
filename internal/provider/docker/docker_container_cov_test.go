@@ -874,8 +874,8 @@ func TestEnsureCrewRuntime_ImageEnvInspectFails_ErrorWhenExpansionNeeded(t *test
 	t.Parallel()
 	f := &covRT{
 		imgInspectFn: func(call int) (string, int) {
-			if call == 1 {
-				// ensureImage's inspect: local present, skip pull.
+			if call <= 2 {
+				// Image presence and ownership-helper inspection both succeed.
 				return `{"Id":"sha256:cov","RepoDigests":[],"Config":{"Env":[]}}`, 200
 			}
 			// imageEnvMap's inspect fails.
@@ -896,7 +896,8 @@ func TestEnsureCrewRuntime_ImageEnvInspectFails_ProceedsWhenNoExpansionNeeded(t 
 	t.Parallel()
 	f := &covRT{
 		imgInspectFn: func(call int) (string, int) {
-			if call == 1 {
+			if call <= 2 {
+				// Image presence and ownership-helper inspection both succeed.
 				return `{"Id":"sha256:cov","RepoDigests":[],"Config":{"Env":[]}}`, 200
 			}
 			return `{"message":"daemon hiccup"}`, http.StatusInternalServerError

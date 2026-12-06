@@ -308,7 +308,7 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 	// must be inspected: an exit 0 below removes the legacy volume, and an
 	// unseen presence-only loader variable would make that exit 0 a copy
 	// that never ran.
-	helperEnv, err := p.privilegedHelperEnv(ctx, image, true)
+	helperImage, helperEnv, err := p.privilegedHelperImage(ctx, image)
 	if err != nil {
 		return failSafe("prepare copy helper", err)
 	}
@@ -353,10 +353,10 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 	// root-owned target; without these caps cp -a under CapDrop ALL silently
 	// drops ownership, landing the agent's home as root and breaking the agent.
 	helperCfg := &container.Config{
-		Image:      image,
+		Image:      helperImage,
 		User:       "0:0",
 		Env:        helperEnv,
-		Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", "cp -a /from/. /to/ 2>/dev/null"},
+		Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", "cp -a /from/. /to/ 2>/dev/null"),
 	}
 	helperHost := &container.HostConfig{
 		NetworkMode: "none",
@@ -566,7 +566,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 				// (daemon, restart policy, operator) drops the fence, and the warm
 				// path would otherwise hand the next step an unfenced container.
 				spans.Mark("inspect")
-				if err := p.ensureEgressFence(ctx, team, cid, ""); err != nil {
+				if err := p.ensureEgressFence(ctx, team, cid); err != nil {
 					p.evictWarm(team.ID)
 					p.stopUnfenced(ctx, team, cid, err)
 					return "", err
@@ -760,7 +760,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	// Network-layer egress fence (#1368) before anything runs in the
 	// container: postStart hooks and the agent run as 1001, which the fence
 	// blocks; the sidecar (1002) keeps its route.
-	if err := p.ensureEgressFence(ctx, team, resp.ID, runtimeImage); err != nil {
+	if err := p.ensureEgressFence(ctx, team, resp.ID); err != nil {
 		p.stopUnfenced(ctx, team, resp.ID, err)
 		return "", err
 	}
@@ -1173,7 +1173,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					// A restart this provider did not perform (daemon restart,
 					// restart policy, an operator) recreates the namespace and
 					// drops the fence; ensureEgressFence compares StartedAt.
-					if err := p.ensureEgressFence(ctx, team, c.ID, reusedImage); err != nil {
+					if err := p.ensureEgressFence(ctx, team, c.ID); err != nil {
 						p.stopUnfenced(ctx, team, c.ID, err)
 						return "", false, err
 					}
@@ -1238,7 +1238,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				if _, err := p.client.ContainerStart(ctx, c.ID, client.ContainerStartOptions{}); err != nil {
 					return "", false, fmt.Errorf("start existing container: %w", err)
 				}
-				if err := p.ensureEgressFence(ctx, team, c.ID, reusedImage); err != nil {
+				if err := p.ensureEgressFence(ctx, team, c.ID); err != nil {
 					p.stopUnfenced(ctx, team, c.ID, err)
 					return "", false, err
 				}
@@ -1439,7 +1439,7 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 		// helper mounts the agent's home at /mntvol/0: start it with the
 		// confined-exec environment and an absolute shell, so the agent's
 		// PATH or LD_PRELOAD cannot run its own file as root here.
-		helperEnv, err := p.privilegedHelperEnv(ctx, runtimeImage, false)
+		helperImage, helperEnv, err := p.privilegedHelperImage(ctx, runtimeImage)
 		if err != nil {
 			return fmt.Errorf("crew bind preparation: %w", err)
 		}
@@ -1447,10 +1447,10 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 		spans.Mark("ownership_prepare")
 		initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 			Config: &container.Config{
-				Image:      runtimeImage,
+				Image:      helperImage,
 				User:       "0:0",
 				Env:        helperEnv,
-				Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", chownCmd},
+				Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", chownCmd),
 			},
 			HostConfig: host,
 		})
