@@ -45,6 +45,24 @@ func deniedNetworkTarget(authority string, defaultPort int) (string, int, bool) 
 	return host, port, true
 }
 
+// cliTelemetrySuffixes are the coding CLIs' own telemetry and crash report
+// endpoints. The proxy still refuses them, but a refusal there is not the
+// agent's work asking for a site, so no approver gets a card for it.
+var cliTelemetryDomains = []string{
+	"logs.datadoghq.com", "logs.us3.datadoghq.com", "logs.us5.datadoghq.com", "logs.datadoghq.eu",
+	"ingest.sentry.io", "ingest.us.sentry.io", "ingest.de.sentry.io",
+	"statsig.anthropic.com", "api.statsig.com", "featuregates.org",
+}
+
+func isCLITelemetryHost(host string) bool {
+	for _, domain := range cliTelemetryDomains {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
 type networkDenial struct {
 	OriginProof string `json:"origin_proof"`
 	CrewID      string `json:"crew_id"`
@@ -65,6 +83,10 @@ func (r *Router) recordNetworkDenial(w http.ResponseWriter, req *http.Request) {
 	host, port, ok := deniedNetworkTarget(d.Authority, d.DefaultPort)
 	if !ok {
 		replyError(w, 400, "Invalid network destination")
+		return
+	}
+	if isCLITelemetryHost(host) {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	tx, err := r.db.BeginTx(req.Context(), nil)

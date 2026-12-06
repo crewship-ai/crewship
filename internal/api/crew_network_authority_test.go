@@ -411,3 +411,14 @@ func TestCrewNetworkRequestQueueIsBounded(t *testing.T) {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }
+
+func TestCLITelemetryHostsRaiseNoRequest(t *testing.T) {
+	for host, want := range map[string]bool{
+		"http-intake.logs.us5.datadoghq.com": true, "o1.ingest.us.sentry.io": true, "statsig.anthropic.com": true,
+		"api.datadoghq.com": false, "example.com": false, "sentry.io": false, "evilstatsig.anthropic.com": false, "statsig.anthropic.com.example.org": false,
+	} {
+		if got := isCLITelemetryHost(host); got != want {
+			t.Errorf("%s: %v, want %v", host, got, want)
+		}
+	}
+}

@@ -42,6 +42,10 @@ func baseAgentEnv(req AgentRunRequest) []string {
 		"CREWSHIP_CHAT_ID=" + req.ChatID,
 		"CREWSHIP_CREW_SHARED=/crew/shared",
 	}
+	if req.CLIAdapter == "CLAUDE_CODE" {
+		// Telemetry and crash reports would only be refused by the proxy.
+		env = append(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	}
 	if req.CLIAdapter == "CLAUDE_CODE" && req.ToolProfile != "MINIMAL" && !req.mooringDocumentTools && !req.nativeCraftTools {
 		env = append(env, planToolEnv)
 	}
