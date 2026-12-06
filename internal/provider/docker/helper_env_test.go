@@ -1,0 +1,128 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/provider"
+)
+
+// presenceLoaderImage answers every image inspect with an ENV that sets a
+// presence-only loader variable (as a custom image or a baked containerEnv
+// could).
+func presenceLoaderImage(int) (string, int) {
+	return `{"Id":"sha256:cov","RepoDigests":[],"Config":{"Env":["PATH=/home/agent/.local/bin:/usr/bin:/bin","LD_TRACE_LOADED_OBJECTS=1"]}}`, 200
+}
+
+// assertConfinedHelper checks a root helper container starts with the
+// confined-exec environment and an absolute shell: the image ENV carries the
+// crew's containerEnv, so its PATH, LD_PRELOAD or LD_AUDIT could otherwise
+// run a file from the agent's home as root (security review 7, finding 2).
+func assertConfinedHelper(t *testing.T, name, user string, env, entrypoint []string) {
+	t.Helper()
+	if user != "0:0" {
+		t.Fatalf("%s: user %q, want 0:0", name, user)
+	}
+	if !slices.Equal(env, dockerutil.PrivilegedExecWrapperEnv()) {
+		t.Fatalf("%s: Env = %v, want the privileged wrapper env", name, env)
+	}
+	for _, want := range []string{"PATH=" + dockerutil.PrivilegedExecPath, "LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH=", "GCONV_PATH=", "GLIBC_TUNABLES="} {
+		if !slices.Contains(env, want) {
+			t.Fatalf("%s: Env lacks %q: %v", name, want, env)
+		}
+	}
+	if len(entrypoint) == 0 || entrypoint[0] != "/bin/sh" {
+		t.Fatalf("%s: entrypoint %v, want an absolute /bin/sh", name, entrypoint)
+	}
+}
+
+func TestOwnershipHelper_StartsWithConfinedEnv(t *testing.T) {
+	f := &covRT{}
+	p := f.provider(t, covRTConfig(t))
+	p.detected.Runtime = "docker"
+	if err := p.fixBindMountOwnership(context.Background(), "crew-image", crewDirs{}, []string{"home"}); err != nil {
+		t.Fatalf("ownership helper: %v", err)
+	}
+	if len(f.creates) != 1 {
+		t.Fatalf("creates = %d, want the one ownership helper", len(f.creates))
+	}
+	c := f.creates[0]
+	assertConfinedHelper(t, "ownership helper", c.User, c.Env, c.Entrypoint)
+}
+
+func TestOwnershipHelper_RefusesPresenceLoaderImage(t *testing.T) {
+	for _, rt := range []string{"docker", "podman"} {
+		f := &covRT{imgInspectFn: presenceLoaderImage}
+		p := f.provider(t, covRTConfig(t))
+		p.detected.Runtime = rt
+		err := p.fixBindMountOwnership(context.Background(), "crew-image", crewDirs{}, []string{"home"})
+		if !errors.Is(err, dockerutil.ErrPresenceLoaderEnv) {
+			t.Fatalf("%s: err = %v, want ErrPresenceLoaderEnv", rt, err)
+		}
+		if len(f.creates) != 0 {
+			t.Fatalf("%s: helper created despite the refusal", rt)
+		}
+	}
+}
+
+func TestLegacyHomeCopyHelper_StartsWithConfinedEnv(t *testing.T) {
+	f := &covRT{}
+	p := f.provider(t, covRTConfig(t))
+	_ = p.migrateLegacyVolume(context.Background(), "legacy-home", "target-home", "crew-image")
+	if len(f.creates) == 0 {
+		t.Fatal("copy helper not created")
+	}
+	c := f.creates[0]
+	assertConfinedHelper(t, "copy helper", c.User, c.Env, c.Entrypoint)
+}
+
+func TestLegacyHomeCopyHelper_RefusesPresenceLoaderImage(t *testing.T) {
+	f := &covRT{imgInspectFn: presenceLoaderImage}
+	p := f.provider(t, covRTConfig(t))
+	err := p.migrateLegacyVolume(context.Background(), "legacy-home", "target-home", "crew-image")
+	if !errors.Is(err, dockerutil.ErrPresenceLoaderEnv) {
+		t.Fatalf("err = %v, want ErrPresenceLoaderEnv", err)
+	}
+	if len(f.creates) != 0 || f.volumeCreates != 0 {
+		t.Fatalf("refused migration still created %d containers and %d volumes", len(f.creates), f.volumeCreates)
+	}
+}
+
+func fenceCrewContainer(env string) string {
+	return `{"Id":"0123456789abcdef0123","Config":{"Image":"crew-image","Env":` + env + `},"State":{"Running":true,"StartedAt":"2026-12-06T10:00:00Z"}}`
+}
+
+func TestEgressFenceHelper_StartsWithConfinedEnv(t *testing.T) {
+	t.Setenv("CREWSHIP_RUNTIME", "runc")
+	f := &covRT{inspectBody: fenceCrewContainer(`["PATH=/home/agent/.local/bin:/usr/bin","LD_PRELOAD=/home/agent/x.so"]`)}
+	p := f.provider(t, covRTConfig(t))
+	team := provider.CrewConfig{ID: "crew-1", Slug: "lab", NetworkMode: "restricted"}
+	if err := p.installEgressFence(context.Background(), team, "0123456789abcdef0123", ""); err != nil {
+		t.Fatalf("fence: %v", err)
+	}
+	if len(f.creates) != 1 {
+		t.Fatalf("creates = %d, want the fence helper", len(f.creates))
+	}
+	c := f.creates[0]
+	if !slices.Equal(c.Env, dockerutil.PrivilegedExecWrapperEnv()) {
+		t.Fatalf("fence helper Env = %v, want the privileged wrapper env", c.Env)
+	}
+}
+
+func TestEgressFenceHelper_RefusesPresenceLoaderEnv(t *testing.T) {
+	t.Setenv("CREWSHIP_RUNTIME", "runc")
+	// ldd mode exits 0, which the helper protocol reads as "fence present".
+	f := &covRT{inspectBody: fenceCrewContainer(`["LD_TRACE_LOADED_OBJECTS=1"]`)}
+	p := f.provider(t, covRTConfig(t))
+	team := provider.CrewConfig{ID: "crew-1", Slug: "lab", NetworkMode: "restricted"}
+	err := p.installEgressFence(context.Background(), team, "0123456789abcdef0123", "")
+	if !errors.Is(err, dockerutil.ErrPresenceLoaderEnv) {
+		t.Fatalf("err = %v, want ErrPresenceLoaderEnv", err)
+	}
+	if len(f.creates) != 0 {
+		t.Fatal("fence helper created despite the refusal")
+	}
+}

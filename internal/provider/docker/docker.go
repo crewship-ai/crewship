@@ -2138,6 +2138,27 @@ func (p *Provider) checkConfinedExecContainerEnv(ctx context.Context, containerI
 	return dockerutil.CheckConfinedExecContainerEnv(insp.Container.Config.Env)
 }
 
+// privilegedHelperEnv returns the Config.Env of a root helper container
+// started from image (dockerutil.PrivilegedHelperEnv). It inspects the image
+// and refuses, before anything is created, when the image ENV sets a
+// presence-only loader variable. When the inspect itself fails the override
+// is still applied: it is what keeps the image's PATH and code-loading
+// variables away from root. A presence-only variable could then only turn the
+// helper into a no-op, and the crew container's own privileged steps refuse
+// such an environment (CheckConfinedExecContainerEnv).
+func (p *Provider) privilegedHelperEnv(ctx context.Context, image string) ([]string, error) {
+	insp, err := p.client.ImageInspect(ctx, image)
+	if err != nil {
+		p.logger.Warn("root helper image not inspected; starting it with the confined environment anyway", "image", image, "error", err)
+		return dockerutil.PrivilegedExecWrapperEnv(), nil
+	}
+	var imageEnv []string
+	if insp.Config != nil {
+		imageEnv = insp.Config.Env
+	}
+	return dockerutil.PrivilegedHelperEnv(imageEnv)
+}
+
 // ExecInspect checks if an exec process is still running and returns its exit code.
 func (p *Provider) ExecInspect(ctx context.Context, execID string) (bool, int, error) {
 	resp, err := p.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})

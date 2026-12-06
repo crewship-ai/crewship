@@ -181,7 +181,9 @@ exit 0`
 // presence-only loader variable (env(1) would exit 0 without running) is
 // refused on every CLI. On a CLI whose environment transport is not verified
 // the loader overrides cannot be applied, so the crew's LD_PRELOAD (or any
-// loader variable) is refused there too instead of reaching a root env(1).
+// loader variable) is refused there too instead of reaching a root env(1). On
+// a verified CLI the code-loading ones are refused as well, because its exec
+// may append the override instead of replacing the container's value.
 // The CLI never execs in a refused case.
 func TestExec_PrivilegedRefusesLoaderVariablesInContainerEnv(t *testing.T) {
 	cases := []struct {
@@ -194,7 +196,16 @@ func TestExec_PrivilegedRefusesLoaderVariablesInContainerEnv(t *testing.T) {
 		{"presence variable, old CLI", "0.9.0", []string{"LD_SHOW_AUXV=1"}, dockerutil.ErrPresenceLoaderEnv},
 		{"LD_PRELOAD, old CLI", "0.9.0", []string{"LD_PRELOAD=/workspace/x.so"}, dockerutil.ErrUnoverriddenLoaderEnv},
 		{"GCONV_PATH, unknown CLI", "", []string{"GCONV_PATH=/workspace/gconv"}, dockerutil.ErrUnoverriddenLoaderEnv},
-		{"LD_PRELOAD, verified CLI (overridden)", "1.7.1", []string{"LD_PRELOAD=/workspace/x.so"}, nil},
+		// A verified CLI may still append the exec Env to the container's
+		// rather than replace it, so a code-loading variable is refused there
+		// as well (security review 7, finding 1); other loader variables keep
+		// relying on the override.
+		{"LD_PRELOAD, verified CLI", "1.7.1", []string{"LD_PRELOAD=/workspace/x.so"}, dockerutil.ErrAppendedLoaderEnv},
+		{"LD_AUDIT, verified CLI", "1.7.1", []string{"LD_AUDIT=/workspace/a.so"}, dockerutil.ErrAppendedLoaderEnv},
+		{"LD_LIBRARY_PATH, verified CLI", "1.7.1", []string{"LD_LIBRARY_PATH=/workspace/lib"}, dockerutil.ErrAppendedLoaderEnv},
+		{"GCONV_PATH, verified CLI", "1.7.1", []string{"GCONV_PATH=/workspace/gconv"}, dockerutil.ErrAppendedLoaderEnv},
+		{"GLIBC_TUNABLES, verified CLI", "1.7.1", []string{"GLIBC_TUNABLES=glibc.malloc.check=3"}, dockerutil.ErrAppendedLoaderEnv},
+		{"RES_OPTIONS, verified CLI (overridden)", "1.7.1", []string{"RES_OPTIONS=ndots:2"}, nil},
 		{"clean env, old CLI", "0.9.0", []string{"PATH=/usr/bin", "LANGUAGE=en"}, nil},
 	}
 	for _, tc := range cases {
@@ -238,6 +249,9 @@ func TestExec_PrivilegedRefusesLoaderVariablesInContainerEnv(t *testing.T) {
 				}
 				if !errors.Is(err, tc.refused) || execs != 0 {
 					t.Fatalf("err = %v, execs = %d; want %v before any exec", err, execs, tc.refused)
+				}
+				if name, _, _ := strings.Cut(tc.env[len(tc.env)-1], "="); !strings.Contains(err.Error(), name) {
+					t.Fatalf("refusal %q does not name %s", err, name)
 				}
 			})
 		}

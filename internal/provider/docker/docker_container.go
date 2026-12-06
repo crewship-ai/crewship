@@ -302,6 +302,14 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 			legacy, target)
 	}
 
+	// The image ENV carries the crew's containerEnv: the helper overrides
+	// its loader variables and PATH and names its shell absolutely, so
+	// nothing under the agent's old home at /from runs as root.
+	helperEnv, err := p.privilegedHelperEnv(ctx, image)
+	if err != nil {
+		return failSafe("prepare copy helper", err)
+	}
+
 	// copySucceeded gates the target-volume rollback defer below. The legacy
 	// volume is removed ONLY after a verified-good copy, so if any step between
 	// here and that point fails we must also remove the half-written target —
@@ -344,7 +352,8 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 	helperCfg := &container.Config{
 		Image:      image,
 		User:       "0:0",
-		Entrypoint: []string{"sh", "-c", "cp -a /from/. /to/ 2>/dev/null"},
+		Env:        helperEnv,
+		Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", "cp -a /from/. /to/ 2>/dev/null"},
 	}
 	helperHost := &container.HostConfig{
 		NetworkMode: "none",
@@ -1423,13 +1432,22 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 			return err
 		}
 		chownCmd := buildChownInitCmd(dirs.all, dirs.crew, volTargets, p.detected.Runtime == "podman")
+		// The runtime image's ENV carries the crew's containerEnv and the
+		// helper mounts the agent's home at /mntvol/0: start it with the
+		// confined-exec environment and an absolute shell, so the agent's
+		// PATH or LD_PRELOAD cannot run its own file as root here.
+		helperEnv, err := p.privilegedHelperEnv(ctx, runtimeImage)
+		if err != nil {
+			return fmt.Errorf("crew bind preparation: %w", err)
+		}
 		spans := phasetime.From(ctx)
 		spans.Mark("ownership_prepare")
 		initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 			Config: &container.Config{
 				Image:      runtimeImage,
 				User:       "0:0",
-				Entrypoint: []string{"sh", "-c", chownCmd},
+				Env:        helperEnv,
+				Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", chownCmd},
 			},
 			HostConfig: host,
 		})
