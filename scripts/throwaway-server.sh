@@ -10,6 +10,7 @@
 # `--env` accepts only optional feature settings (see THROWAWAY_ENV_ALLOWLIST)
 # and `--page-projects` configures Page project storage under this instance's
 # own state dir, so teardown removes it with everything else.
+# `--fence-pilot-crew SLUG` opts one named fixture crew into egress fencing.
 # `--documents` creates private authority/service socket paths and a mode-0600
 # service-token file under that state dir. Go receives paths only; CMD owns any
 # Node child. `run` passes CREWSHIP_THROWAWAY_MANIFEST to CMD; its JSON fields
@@ -141,13 +142,19 @@ THROWAWAY_ENV_ALLOWLIST=(
 
 cmd_start() {
   local name="$1"; shift
-  local binary="" port="" page_projects="" documents=0 owner_nonce=""
+  local binary="" port="" page_projects="" documents=0 owner_nonce="" fence_pilot_crew=""
   local -a extra_env=()
   while (($#)); do
     case "$1" in
       --binary) binary="$2"; shift 2 ;;
       --port) port="$2"; shift 2 ;;
       --documents) documents=1; shift ;;
+      --fence-pilot-crew)
+        [[ -z "$fence_pilot_crew" ]] || die "--fence-pilot-crew may only be specified once"
+        valid_name "${2:-}" || die "--fence-pilot-crew expects one lowercase crew slug (max 31)"
+        fence_pilot_crew="$2"
+        extra_env+=("CREWSHIP_EGRESS_FENCE_CREWS=$fence_pilot_crew")
+        shift 2 ;;
       # A caller-chosen token written into the manifest at claim time, so a
       # caller can later prove an instance is the one IT started.
       --owner-nonce)
