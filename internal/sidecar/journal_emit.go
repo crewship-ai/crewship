@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 )
@@ -318,4 +319,37 @@ func (s *Server) emitJournal(ctx context.Context, entryType, summary string, pay
 	// We don't care about the response body — crewshipd returns the
 	// generated id, but the sidecar has nowhere to use it.
 	_ = resp.Body.Close()
+}
+
+func (s *Server) recordNetworkDenial(ctx context.Context, authority string, port int) string {
+	if s.ipc == nil || s.ipc.CrewID == "" || s.ipc.BaseURL == "" {
+		return ""
+	}
+	body, err := json.Marshal(map[string]any{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "authority": authority, "default_port": port})
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.ipc.BaseURL+"/api/v1/internal/network-requests", bytes.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("X-Internal-Token", s.ipc.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ipcClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var result struct {
+		ID string `json:"request_id"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&result) != nil {
+		return ""
+	}
+	return result.ID
 }

@@ -97,6 +97,7 @@ type Proxy struct {
 	transport          http.RoundTripper
 	freeMode           bool
 	allowPrivate       bool // #961: permit RFC1918/loopback dial targets (crew opt-in); link-local/metadata always blocked
+	onNetworkDenial    func(context.Context, string, int) string
 	onEgress           EgressObserver
 	onLLMCall          LLMCallObserver
 	onLLMAdmission     func(context.Context, string, string, string) error
@@ -155,7 +156,8 @@ type ProxyConfig struct {
 	// callback by reference (no copy), so installing a new observer
 	// requires rebuilding the Proxy; for the sidecar's lifecycle that
 	// happens at startup only, which keeps this lock-free on the hot path.
-	OnEgress EgressObserver
+	OnNetworkDenial func(context.Context, string, int) string
+	OnEgress        EgressObserver
 	// OnLLMCall is invoked after a successful LLM-provider call, with the
 	// parsed usage and quota signal. Optional. See LLMCallObserver.
 	OnLLMCall LLMCallObserver
@@ -212,6 +214,7 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 		logger:             cfg.Logger,
 		freeMode:           cfg.FreeMode,
 		allowPrivate:       cfg.AllowPrivate,
+		onNetworkDenial:    cfg.OnNetworkDenial,
 		onEgress:           cfg.OnEgress,
 		onLLMCall:          cfg.OnLLMCall,
 		onLLMAdmission:     cfg.OnLLMAdmission,
@@ -447,7 +450,7 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		if p.onEgress != nil {
 			p.onEgress(host, r.Method, "", http.StatusForbidden, true)
 		}
-		http.Error(w, "domain not allowed", http.StatusForbidden)
+		p.denyNetwork(w, r, host, 80)
 		return
 	}
 
@@ -588,7 +591,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		if p.onEgress != nil {
 			p.onEgress(host, http.MethodConnect, "", http.StatusForbidden, true)
 		}
-		http.Error(w, "domain not allowed", http.StatusForbidden)
+		p.denyNetwork(w, r, host, 443)
 		return
 	}
 
@@ -871,7 +874,7 @@ func (p *Proxy) reverseProxyToProvider(w http.ResponseWriter, r *http.Request, s
 		if p.onEgress != nil {
 			p.onEgress(up.Host, r.Method, s.ID, http.StatusForbidden, true)
 		}
-		http.Error(w, "domain not allowed", http.StatusForbidden)
+		p.denyNetwork(w, r, up.Host, 443)
 		return
 	}
 
@@ -1383,4 +1386,14 @@ func isLoopbackIP(s string) bool {
 		return false
 	}
 	return ip.IsLoopback()
+}
+
+func (p *Proxy) denyNetwork(w http.ResponseWriter, r *http.Request, authority string, defaultPort int) {
+	w.Header().Set("X-Crewship-Denial-Reason", "network_policy")
+	if p.onNetworkDenial != nil {
+		if id := p.onNetworkDenial(r.Context(), authority, defaultPort); id != "" {
+			w.Header().Set("X-Crewship-Network-Request", id)
+		}
+	}
+	http.Error(w, "domain not allowed", http.StatusForbidden)
 }

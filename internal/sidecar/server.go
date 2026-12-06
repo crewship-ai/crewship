@@ -462,6 +462,7 @@ func NewServer(cfg ServerConfig) *Server {
 		Logger:             cfg.Logger,
 		FreeMode:           freeMode,
 		AllowPrivate:       allowPrivateEndpoints,
+		OnNetworkDenial:    s.recordNetworkDenial,
 		OnEgress:           s.buildEgressObserver(),
 		OnLLMCall:          s.buildLLMCallObserver(),
 		OnLLMAdmission:     s.buildLLMAdmission(),
