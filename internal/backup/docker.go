@@ -615,6 +615,12 @@ var volumeExclusions = []string{
 	".ruff_cache/",
 }
 
+// CrewHomePathExcluded reports whether a path relative to /home/agent is
+// skipped by the Standard and Full collectors.
+func CrewHomePathExcluded(relativePath string) bool {
+	return shouldExclude(relativePath, volumeExclusions)
+}
+
 // varLibExclusions filters /var/lib content. Most of /var/lib is the
 // package manager's own state (dpkg, apt) — fully reproducible from
 // the cached devcontainer image and useless to ship in every bundle.

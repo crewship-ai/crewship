@@ -164,11 +164,23 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 		"PUT /api/v1/agents/{agentId}/files/save":                  {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
 		"POST /api/v1/agents/{agentId}/chats/{chatId}/attachments": {Request: multipartRequest(map[string]any{"file": binaryRequest()}, []string{"file"}), RequestMedia: []string{"multipart/form-data"}, Response: anyObject()},
 		"GET /api/v1/crews/{crewId}/files":                         {Response: list(anyObject())},
-		"GET /api/v1/crews/{crewId}/files/download":                {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
-		"PUT /api/v1/crews/{crewId}/files/save":                    {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
-		"GET /api/v1/agents/{agentId}/container-files":             {Response: list(anyObject())},
-		"GET /api/v1/users/{id}/avatar":                            {Response: binary(), ResponseMedia: []string{"image/svg+xml"}},
-		"POST /api/v1/users/me/avatar":                             {Request: binary(), Response: anyObject()},
+		"GET /api/v1/crews/{crewId}/home-folders": {Response: object(map[string]any{
+			"folders": array(object(map[string]any{
+				"path":            stringSchema(),
+				"size_bytes":      map[string]any{"type": "integer", "format": "int64", "minimum": 0},
+				"modified_at":     map[string]any{"type": "string", "format": "date-time"},
+				"backup_excluded": boolSchema(),
+			}, "path", "size_bytes", "modified_at", "backup_excluded")),
+			"latest_backup": nullableObject(object(map[string]any{
+				"created_at":    map[string]any{"type": "string", "format": "date-time"},
+				"home_captured": boolSchema(),
+			}, "created_at", "home_captured")),
+		}, "folders", "latest_backup")},
+		"GET /api/v1/crews/{crewId}/files/download":    {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
+		"PUT /api/v1/crews/{crewId}/files/save":        {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
+		"GET /api/v1/agents/{agentId}/container-files": {Response: list(anyObject())},
+		"GET /api/v1/users/{id}/avatar":                {Response: binary(), ResponseMedia: []string{"image/svg+xml"}},
+		"POST /api/v1/users/me/avatar":                 {Request: binary(), Response: anyObject()},
 	}
 	authPublic := map[string]DomainSchema{
 		"GET /api/health":                 {Response: objectSchema(map[string]any{"status": stringSchema()})},
