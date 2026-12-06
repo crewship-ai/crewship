@@ -901,7 +901,9 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	// openapi: responses 204,400,401,403,404,500,502
 	r.authedMut("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}", roleCreate, proxy.DeleteAgentChatAttachment)
 	r.mux.Handle("GET /api/v1/crews/{crewId}/files", authed(wsCtx(http.HandlerFunc(proxy.CrewFiles))))
-	// openapi: responses 200,401,403,404,409,500,502,503
+	// A failed scan is represented in the 200 body. Authentication can return 503
+	// when credential state changes while the request is being checked.
+	// openapi: responses 200,400,401,403,404,500,503
 	r.mux.Handle("GET /api/v1/crews/{crewId}/home-folders", authed(wsCtx(http.HandlerFunc(proxy.CrewHomeFolders))))
 	r.mux.Handle("GET /api/v1/crews/{crewId}/files/download", authed(wsCtx(http.HandlerFunc(proxy.CrewFileDownload))))
 	r.authedMut("PUT", "/api/v1/crews/{crewId}/files/save", roleCreate, proxy.CrewFileSave)

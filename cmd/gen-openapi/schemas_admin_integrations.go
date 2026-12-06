@@ -163,6 +163,10 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 		"host": stringSchema(), "port": intSchema(), "state": stringSchema(), "can_approve": boolSchema(),
 		"recipients": array(stringSchema()), "reasons": array(stringSchema()), "agent_name": stringSchema(),
 	}, "id", "crew_id", "crew_name", "host", "port", "state", "can_approve", "recipients"))
+	networkRequestWorkspace := []map[string]any{
+		{"name": "workspace_id", "in": "query", "required": false, "schema": stringSchema(), "description": "Workspace ID or slug. Supply this query parameter or X-Workspace-ID. The query takes precedence."},
+		{"name": "X-Workspace-ID", "in": "header", "required": false, "schema": stringSchema(), "description": "Workspace ID or slug when workspace_id is absent."},
+	}
 	networkRequests := map[string]DomainSchema{
 		"GET /api/v1/network-requests":                {Response: networkCards},
 		"GET /api/v1/crews/{crewId}/network-requests": {Response: networkCards},
@@ -171,11 +175,16 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 			Request: map[string]any{"oneOf": []any{
 				object(map[string]any{"reason": map[string]any{"type": "string", "description": "Nonblank reason, up to 2000 bytes after trimming."}, "remind": map[string]any{"type": "boolean", "enum": []bool{false}}}, "reason"),
 				object(map[string]any{"remind": map[string]any{"type": "boolean", "enum": []bool{true}}, "reason": map[string]any{"type": "string", "nullable": true, "enum": []any{nil}}}, "remind"),
-			}}, RequestRequired: true, SuccessStatuses: []string{"204"},
+			}}, RequestRequired: true, SuccessStatuses: []string{"204"}, Parameters: networkRequestWorkspace,
 		},
 		"POST /api/v1/crews/{crewId}/network-requests/{request}/approve": {
 			Request:         object(map[string]any{"source": map[string]any{"type": "string", "enum": []string{"chat", "inbox"}}}, "source"),
-			RequestRequired: true, Response: map[string]any{"$ref": "#/components/schemas/RemainingCrewUpdatedV1"},
+			RequestRequired: true,
+			Parameters:      networkRequestWorkspace,
+			Response: map[string]any{"allOf": []any{
+				map[string]any{"$ref": "#/components/schemas/RemainingCrewUpdatedV1"},
+				objectSchema(map[string]any{"warnings": array(stringSchema())}),
+			}},
 			ErrorStatuses: []string{"400", "403", "404", "409", "500", "503"},
 		},
 	}
