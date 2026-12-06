@@ -129,6 +129,108 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.remote))
         self.assertTrue(os.path.isdir(self.state))
 
+    def api_undo_fixture(self, failures):
+        manifest = {"crew_id": "crew", "agent_id": "agent", "grant_id": "grant",
+                    "servers": ["server"], "credentials": ["credential"]}
+        self.ids = self.write(self.state, "api-ids.json", json.dumps(manifest))
+        self.policy = {"allow_private_endpoints": False, "allowed_domains": ["example.test"]}
+        self.write(self.state, "crew-before.json", json.dumps(dict(self.policy, network_mode="restricted")))
+        self.grant = "/api/v1/agents/agent/credentials/grant"
+        self.integration = "/api/v1/crews/crew/integrations/server"
+        self.credential = "/api/v1/credentials/credential"
+        self.restore = "/api/v1/crews/crew"
+        mock = {"remaining": [self.grant, self.integration, self.credential],
+                "failures": failures, "calls": []}
+        self.mock_state = self.write(self.root, "api.json", json.dumps(mock))
+        self.env["K01_TEST_API_STATE"] = self.mock_state
+        os.chmod(self.write(self.bin, "crewship", """#!/usr/bin/env python3
+import json, os, sys
+method, path = sys.argv[7:9]
+filename = os.environ["K01_TEST_API_STATE"]
+with open(filename) as f:
+    state = json.load(f)
+state["calls"].append([method, path])
+code, status = state["failures"].pop(path, (0, None))
+if not code:
+    if method == "PATCH":
+        with open(sys.argv[sys.argv.index("--input") + 1]) as f:
+            state["restored"] = json.load(f)
+    elif path in state["remaining"]:
+        state["remaining"].remove(path)
+    else:
+        code, status = 3, 404
+with open(filename, "w") as f:
+    json.dump(state, f)
+if code:
+    error = {"exit_code": code}
+    if status is not None:
+        error["status"] = status
+    print(json.dumps({"error": error}), file=sys.stderr)
+sys.exit(code)
+"""), 0o700)
+
+    def api_undo(self):
+        return subprocess.run(["bash", self.driver, "api-undo", "dev"],
+                              env=self.env, capture_output=True, text=True)
+
+    def api_state(self):
+        with open(self.mock_state) as f:
+            return json.load(f)
+
+    def test_api_undo_retries_partial_delete(self):
+        self.api_undo_fixture({"/api/v1/crews/crew/integrations/server": [7, 503]})
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("503", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [self.integration])
+        self.assertEqual(self.api_state()["restored"], self.policy)
+        self.assertEqual(self.cleanup("--purge").returncode, 2)
+
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertFalse(os.path.exists(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [])
+        self.assertEqual(self.api_state()["calls"], [
+            ["DELETE", self.grant], ["DELETE", self.integration],
+            ["DELETE", self.credential], ["PATCH", self.restore],
+        ] * 2)
+        self.assertEqual(self.cleanup("--purge").returncode, 0)
+
+    def test_api_undo_keeps_manifest_when_restore_fails(self):
+        self.api_undo_fixture({"/api/v1/crews/crew": [3, 404]})
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("404", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [])
+        self.assertNotIn("restored", self.api_state())
+
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(self.ids))
+        self.assertEqual(self.api_state()["restored"], self.policy)
+
+    def test_api_undo_rejects_not_found_without_http_status(self):
+        self.api_undo_fixture({"/api/v1/credentials/credential": [3, None]})
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("exit 3", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [self.credential])
+
+    def test_api_undo_rejects_invalid_manifest_before_requests(self):
+        self.api_undo_fixture({})
+        with open(self.ids, "w") as f:
+            json.dump({"crew_id": "crew", "agent_id": "agent", "grant_id": "grant",
+                       "servers": ["server"]}, f)
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("cannot read undo plan", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["calls"], [])
+
 
 @unittest.skipIf(shutil.which("openssl") is None, "openssl not installed")
 class MockUpstreamTest(unittest.TestCase):

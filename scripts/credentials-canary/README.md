@@ -204,6 +204,9 @@ stop restores the database backup and removes candidate containers.
 Run `./k01 api-undo ENV` first to remove the grant, servers, bindings and
 credentials, and restore the crew settings. If you configured `K01_AGENT=k01-probe` for a fresh test agent, delete it
 through the API and revoke its temporary login exception before continuing.
+If `api-undo` fails partway, rerun it with the same environment. It accepts
+HTTP 404 when deleting previously removed objects and keeps the local manifest
+until all recorded objects are absent and the crew settings are restored.
 
 Run `./k01 cleanup ENV --purge` to stop the mock and watcher, remove the
 controls and overlays, stop the sidecar if it loaded the test CA, and
