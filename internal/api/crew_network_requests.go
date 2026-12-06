@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"net"
 	"net/http"
 	"strconv"
@@ -72,18 +73,9 @@ func (r *Router) recordNetworkDenial(w http.ResponseWriter, req *http.Request) {
 	var origin *networkRequestOrigin
 	key := internaltoken.DeriveAgentRunKey(r.internalToken, d.WorkspaceID, d.CrewID)
 	if ws, agent, run, ok := internaltoken.VerifyNetworkDenialProof(key, d.OriginProof); ok && ws == d.WorkspaceID {
-		var chat string
-		err := tx.QueryRowContext(req.Context(), `SELECT json_extract(j.payload,'$.chat_id') FROM journal_entries j
-        JOIN agents a ON a.id=j.agent_id AND a.workspace_id=j.workspace_id AND a.crew_id=? AND a.deleted_at IS NULL
-        JOIN chats ch ON ch.id=json_extract(j.payload,'$.chat_id') AND ch.agent_id=a.id AND ch.workspace_id=a.workspace_id
-        WHERE j.trace_id=? AND j.workspace_id=? AND j.agent_id=? AND j.entry_type='run.started' AND (j.actor_type='orchestrator' OR json_extract(j.payload,'$.host_admitted')=1)
-        AND NOT EXISTS(SELECT 1 FROM journal_entries ended WHERE ended.trace_id=j.trace_id AND ended.workspace_id=j.workspace_id AND ended.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))
-        GROUP BY j.trace_id HAVING COUNT(*)=1`, d.CrewID, run, ws, agent).Scan(&chat)
-		if err == nil {
-			origin = &networkRequestOrigin{RunID: run, ChatID: chat, AgentID: agent}
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			replyInternalError(w, r.logger, "resolve network request run", err)
-			return
+		authority, err := runauthority.Resolve(req.Context(), tx, run, agent, ws)
+		if err == nil && authority.ChatID != "" {
+			origin = &networkRequestOrigin{RunID: run, ChatID: authority.ChatID, AgentID: agent}
 		}
 	}
 	id, err := recordCrewNetworkRequest(req.Context(), tx, d.WorkspaceID, d.CrewID, host, port, origin)
@@ -141,4 +133,60 @@ func (h *CrewHandler) approveNetworkRequest(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.update(w, r, &networkDecision{ID: r.PathValue("request"), Source: body.Source})
+}
+
+// Waiting is an explicit decision by the current run. An optional failed
+// fetch alone must never replay work that the agent finished another way.
+func (r *Router) waitForNetworkRequest(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Workspace string `json:"workspace_id"`
+		Crew      string `json:"crew_id"`
+		Request   string `json:"request_id"`
+	}
+	if readJSONBounded(req, &body, 4096) != nil || body.Request == "" {
+		replyError(w, 400, "Network request required")
+		return
+	}
+	if !assertInternalTokenWorkspace(w, req, body.Workspace) || !assertBoundCrewWorkspaceDB(w, req, r.db, r.logger, &body.Crew) {
+		return
+	}
+	key := internaltoken.DeriveAgentRunKey(r.internalToken, body.Workspace, body.Crew)
+	scheme, proof, _ := strings.Cut(req.Header.Get("Authorization"), " ")
+	ws, agent, run, valid := internaltoken.ValidateAgentRunToken(key, proof)
+	if scheme != "Bearer" || !valid || ws != body.Workspace {
+		replyError(w, 403, "Live run required")
+		return
+	}
+	tx, err := r.db.BeginTx(req.Context(), nil)
+	if err != nil {
+		replyInternalError(w, r.logger, "begin network wait", err)
+		return
+	}
+	defer tx.Rollback()
+	a, err := runauthority.Resolve(req.Context(), tx, run, agent, ws)
+	if err != nil || a.HumanAuthority == nil || a.TriggerMessageID == "" || a.HumanAuthority.Kind != "" {
+		replyError(w, 403, "A current human chat run is required")
+		return
+	}
+	raw, err := json.Marshal(a.HumanAuthority)
+	if err != nil {
+		replyInternalError(w, r.logger, "encode chat authority", err)
+		return
+	}
+	result, err := tx.ExecContext(req.Context(), `UPDATE crew_network_request_runs SET wait_authority=? WHERE request_id=? AND run_id=? AND agent_id=? AND chat_id=? AND queued_message_id IS NULL
+    AND EXISTS(SELECT 1 FROM crew_network_requests q WHERE q.id=request_id AND q.crew_id=? AND q.state<>'revoked')
+    AND EXISTS(SELECT 1 FROM work_attempts t JOIN work_items i ON i.id=t.work_id AND i.generation=t.generation WHERE t.run_id=? AND t.ended_at IS NULL AND i.workspace_id=? AND i.crew_id=? AND i.agent_id=? AND i.session_id=? AND i.source='chat' AND i.domain_kind='host_chat_turn' AND i.source_ref=? AND i.authorized_by_user_id=? AND i.state IN ('starting','running'))`, string(raw), body.Request, run, agent, a.ChatID, body.Crew, run, ws, body.Crew, agent, a.ChatID, a.TriggerMessageID, a.HumanAuthority.UserID)
+	if err != nil {
+		replyInternalError(w, r.logger, "record network wait", err)
+		return
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		replyError(w, 409, "Request is unavailable for this run")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		replyInternalError(w, r.logger, "commit network wait", err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"state": "waiting_for_network", "instruction": "Finish this attempt. A new chat turn can continue after the host becomes available."})
 }

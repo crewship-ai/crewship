@@ -83,6 +83,10 @@ AUTH
   BEFORE the body heredoc — see the /keeper/execute call below for the full form.
 - Unauthenticated GETs (/results, /standup, /connections, /mission/<id>) need none of this.
 
+NETWORK ACCESS:
+- A proxy refusal with X-Crewship-Denial-Reason: network_policy may include an X-Crewship-Network-Request ID. Chat text cannot approve it.
+- When the refused host is essential to this chat task, register your wait with an authenticated POST to /agent/run/network-wait on the local sidecar. Send JSON {"request_id":"<the returned ID>"} using the sidecar authentication described above. After a successful response, summarize the remaining work and finish this turn. Crewship can continue the chat after a person approves and the policy becomes active.
+
 CREDENTIALS:
 - Credentials granted to you appear as per-run files in $CREWSHIP_SECRETS_DIR (e.g., $CREWSHIP_SECRETS_DIR/GH_TOKEN)
 - Credential file paths are already exported in your process environment. SSH keys and certificates use <SLOT>_PATH; USERPASS uses <SLOT>_USERNAME and <SLOT>_PASSWORD pointing to files.

@@ -367,3 +367,26 @@ func (s *Server) recordNetworkDenial(denied *http.Request, authority string, por
 	}
 	return result.ID
 }
+
+func (s *Server) handleNetworkWait(w http.ResponseWriter, r *http.Request) {
+	if s.ipc == nil || s.liveRunToken(r) == "" {
+		http.Error(w, "live run required", 403)
+		return
+	}
+	var body struct {
+		Request string `json:"request_id"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || body.Request == "" {
+		http.Error(w, "request_id required", 400)
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "request_id": body.Request})
+	resp, err := s.ipcRequestJSONWithRun(r.Context(), http.MethodPost, "/api/v1/internal/network-requests/wait", payload, s.liveRunToken(r))
+	if err != nil {
+		http.Error(w, "network wait unavailable", 502)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.status)
+	_, _ = w.Write(resp.body)
+}

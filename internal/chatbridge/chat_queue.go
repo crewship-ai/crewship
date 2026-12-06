@@ -698,6 +698,16 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 			// Answered ask_person questions whose delivery timer was lost
 			// (a restart) or whose queue was full.
 			b.SweepAskFollowups(ctx)
+			chats, err := b.queue.QueueReadyNetworkRuns(ctx)
+			if err != nil {
+				b.logger.Warn("resume network waits", "error", err)
+			}
+			for _, chat := range chats {
+				b.broadcastQueue(chat)
+				if !b.runInFlight(chat) {
+					go b.drainQueue(chat)
+				}
+			}
 		}
 	}()
 }
