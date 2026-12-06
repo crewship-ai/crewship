@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { useAuth } from "@/hooks/use-auth"
+import { useSessionSafe } from "@/hooks/use-auth"
 import { Button } from "@/components/ui/button"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
@@ -26,13 +26,18 @@ const labels = {
   active: "Website is available",
 }
 
-export function NetworkAccessRequests({ workspaceId, chatId }: { workspaceId: string; chatId?: string }) {
-  const { session, status } = useAuth()
-  const actor = session?.user.id
+type RequestLocation = { workspaceId: string; chatId?: string }
+
+export function NetworkAccessRequests(location: RequestLocation) {
+  const { data: session, status } = useSessionSafe()
+  if (status !== "authenticated" || !session?.user.id || !location.workspaceId) return null
+  return <RequestCards key={JSON.stringify([session.user.id, location.workspaceId, location.chatId])} {...location} actor={session.user.id} />
+}
+
+function RequestCards({ workspaceId, chatId, actor }: RequestLocation & { actor: string }) {
   const path = chatId ? `/api/v1/chats/${encodeURIComponent(chatId)}/network-requests` : "/api/v1/network-requests"
   const query = useQuery<NetworkRequest[]>({
     queryKey: ["network-access-requests", actor, workspaceId, chatId ?? "inbox"],
-    enabled: status === "authenticated" && Boolean(actor && workspaceId),
     gcTime: 0,
     retry: false,
     refetchInterval: 5000,
@@ -88,6 +93,7 @@ export function NetworkAccessRequests({ workspaceId, chatId }: { workspaceId: st
     {query.data.map(request => <article key={request.id} data-testid="network-access-request" data-request-id={request.id} data-state={request.state} className="m-2 rounded-md border bg-background p-3">
       <strong>{request.agent_name || request.crew_name} needs <code>{request.host}:{request.port}</code></strong>
       <p role="status">{labels[request.state]}</p>
+      {request.can_approve && <p>Approval allows connections to {request.host} on all ports.</p>}
       {request.can_approve && <Button size="sm" disabled={Boolean(busy)} onClick={() => void approve(request)}>Allow for {request.crew_name}</Button>}
       {!request.can_approve && request.state === "pending_approval" && <p data-testid="network-access-recipients">Sent to {request.recipients.join(", ")}.</p>}
       {request.reasons?.map((reason, i) => <p key={i}>{reason}</p>)}

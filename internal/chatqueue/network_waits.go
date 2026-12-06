@@ -12,6 +12,17 @@ import (
 // QueueReadyNetworkRuns turns each explicitly parked, finished run into at most
 // one new chat turn. The original sender's receipt fences queueing and dispatch.
 func (s *Store) QueueReadyNetworkRuns(ctx context.Context) ([]string, error) {
+	// End explicit waits when the ledger has finished the original attempt
+	// unsuccessfully or moved on to another generation. Neither can be replayed.
+	_, err := s.db.ExecContext(ctx, `UPDATE crew_network_request_runs AS o SET wait_authority=NULL,
+        wait_closed_reason=(SELECT CASE WHEN i.generation<>t.generation THEN 'superseded' ELSE i.state END
+            FROM work_attempts t JOIN work_items i ON i.id=t.work_id WHERE t.run_id=o.run_id)
+        WHERE o.wait_authority IS NOT NULL AND o.queued_message_id IS NULL AND EXISTS (
+            SELECT 1 FROM work_attempts t JOIN work_items i ON i.id=t.work_id WHERE t.run_id=o.run_id
+            AND (i.generation<>t.generation OR i.state IN ('failed','expired','cancelled')))`)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT origin.run_id FROM crew_network_request_runs origin
         JOIN crew_network_requests q ON q.id=origin.request_id AND q.state='active'
         JOIN work_attempts t ON t.run_id=origin.run_id AND t.ended_at IS NOT NULL
@@ -87,7 +98,7 @@ func (s *Store) queueNetworkRun(ctx context.Context, run string) error {
 		return err
 	}
 	if live == nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE crew_network_request_runs SET wait_authority=NULL WHERE run_id=?`, run); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE crew_network_request_runs SET wait_authority=NULL,wait_closed_reason='authority_changed' WHERE run_id=?`, run); err != nil {
 			return err
 		}
 		return tx.Commit()

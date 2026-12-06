@@ -216,13 +216,17 @@ func recordNetworkApprovals(ctx context.Context, tx *sql.Tx, crew, workspace, ac
 	if err != nil {
 		return err
 	}
+	endpoint := "crew_settings"
+	if decision != nil {
+		endpoint = "request_approval"
+	}
 	for _, id := range ids {
 		_, err := tx.ExecContext(ctx, `UPDATE crew_network_requests SET approved_by=?,
 			approved_role=(SELECT role FROM workspace_members WHERE user_id=? AND workspace_id=?),
-			approved_source=?, approved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+			approved_source=?, client_reported_surface=?, approved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
 			approved_grant=(SELECT g.id FROM live_access_grants g JOIN workspace_members wm ON wm.id=g.member_id WHERE wm.user_id=? AND wm.workspace_id=? AND wm.role='MANAGER' AND g.crew_id=? AND g.resource_kind='crew' AND g.operation='manage' LIMIT 1),
 			state=CASE WHEN (SELECT network_apply_state FROM crews WHERE id=?)='active' THEN 'active' ELSE 'pending_idle' END,
-			policy_revision=(SELECT network_policy_revision FROM crews WHERE id=?) WHERE id=?`, actor, actor, workspace, source, actor, workspace, crew, crew, crew, id)
+			policy_revision=(SELECT network_policy_revision FROM crews WHERE id=?) WHERE id=?`, actor, actor, workspace, endpoint, source, actor, workspace, crew, crew, crew, id)
 		if err != nil {
 			return err
 		}

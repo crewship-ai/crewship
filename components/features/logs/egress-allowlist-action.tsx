@@ -90,6 +90,10 @@ function parseDomains(raw: CrewNetworkShape["allowed_domains"]): string[] {
 
 export function EgressAllowlistAction({ entry }: { entry: JournalEntry }) {
   const host = blockedEgressHost(entry)
+  return host ? <AllowHost entry={entry} host={host} /> : null
+}
+
+function AllowHost({ entry, host }: { entry: JournalEntry; host: string }) {
   const { role } = useAbilities()
   const management = useCrewManagement(entry.workspace_id, entry.crew_id ?? "")
   const canAllow = management.trusted && (role === "OWNER" || role === "ADMIN" || (role === "MANAGER" && management.canManage))
@@ -136,7 +140,6 @@ export function EgressAllowlistAction({ entry }: { entry: JournalEntry }) {
     }
   }, [host, entry.crew_id])
 
-  if (!host) return null
 
   // A confusable host never gets the one-click path — the whole affordance
   // rests on an admin trusting the string they see in the button label.

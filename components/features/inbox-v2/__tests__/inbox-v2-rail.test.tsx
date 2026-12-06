@@ -20,7 +20,7 @@ vi.mock("next/navigation", () => ({
 }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn(async () => new Response("[]")) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws", role: "OWNER" }) }))
-vi.mock("@/hooks/use-auth", () => ({ useSession: () => ({ data: { user: { id: "u1" } } }) }))
+vi.mock("@/hooks/use-auth", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/hooks/use-auth")>()), useSession: () => ({ data: { user: { id: "u1" } } }) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEvent: () => {}, useRealtimeStatusSafe: () => "connected" }))
 vi.mock("@/hooks/use-inbox", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-inbox")>()),

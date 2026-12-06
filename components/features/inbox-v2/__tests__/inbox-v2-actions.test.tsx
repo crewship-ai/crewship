@@ -40,7 +40,7 @@ vi.mock("@/hooks/use-workspace", () => ({
   useWorkspace: () => ({ workspaceId: "ws-test", role: m.role }),
   useCurrentWorkspaceId: () => "ws-test",
 }))
-vi.mock("@/hooks/use-auth", () => ({ useSession: () => ({ data: { user: { id: "me" } } }) }))
+vi.mock("@/hooks/use-auth", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/hooks/use-auth")>()), useSession: () => ({ data: { user: { id: "me" } } }) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEvent: () => {}, useRealtimeStatusSafe: () => "connected" }))
 vi.mock("@/hooks/use-inbox", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-inbox")>()),

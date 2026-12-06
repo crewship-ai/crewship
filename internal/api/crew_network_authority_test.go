@@ -160,8 +160,12 @@ func TestCrewNetworkRequestApprovalAudit(t *testing.T) {
 			if rr := f.do(f.user, method, path, body); rr.Code != 200 {
 				t.Fatal(rr.Code, rr.Body.String())
 			}
+			endpoint := "crew_settings"
+			if method == "POST" {
+				endpoint = "request_approval"
+			}
 			var count int
-			if err := f.db.QueryRow(`SELECT count(*) FROM crew_network_requests WHERE (host='docs.example.org' AND approved_by=? AND approved_role='MANAGER' AND approved_grant IS NOT NULL AND approved_source=? AND state='pending_idle') OR (host='other.example.org' AND state='pending_approval' AND approved_by IS NULL)`, f.user, source).Scan(&count); err != nil || count != 2 {
+			if err := f.db.QueryRow(`SELECT count(*) FROM crew_network_requests WHERE (host='docs.example.org' AND approved_by=? AND approved_role='MANAGER' AND approved_grant IS NOT NULL AND approved_source=? AND client_reported_surface=? AND state='pending_idle') OR (host='other.example.org' AND state='pending_approval' AND approved_by IS NULL)`, f.user, endpoint, source).Scan(&count); err != nil || count != 2 {
 				t.Fatalf("matched %d rows: %v", count, err)
 			}
 		})

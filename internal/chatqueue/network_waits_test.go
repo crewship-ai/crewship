@@ -1,13 +1,16 @@
 package chatqueue
 
 import (
+	"database/sql"
 	"encoding/json"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/egresspolicy"
 )
 
-func TestNetworkWaitResumesOnceAfterReleaseAndActivation(t *testing.T) {
+func seedNetworkWait(t *testing.T) *sql.DB {
+	t.Helper()
 	db := queueTestDB(t)
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -28,6 +31,17 @@ func TestNetworkWaitResumesOnceAfterReleaseAndActivation(t *testing.T) {
 	exec(`INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at) VALUES('run','work',1,0,'worker','later','now','now')`)
 	exec(`INSERT INTO crew_network_requests(id,crew_id,host,port,state,created_at,last_requested_at) VALUES('request','crew','docs.example.org',443,'pending_idle','now','now')`)
 	exec(`INSERT INTO crew_network_request_runs(request_id,run_id,chat_id,agent_id,wait_authority) VALUES('request','run','chat','agent',?)`, string(raw))
+	return db
+}
+
+func TestNetworkWaitResumesOnceAfterReleaseAndActivation(t *testing.T) {
+	db := seedNetworkWait(t)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	check := func(want int) {
 		t.Helper()
 		store := NewStore(db)
@@ -47,4 +61,65 @@ func TestNetworkWaitResumesOnceAfterReleaseAndActivation(t *testing.T) {
 	exec(`UPDATE work_attempts SET ended_at='now'`)
 	check(1)
 	check(1)
+}
+
+func TestNetworkWaitClosesWhenAttemptFails(t *testing.T) {
+	for _, state := range []string{"failed", "expired", "cancelled"} {
+		t.Run(state, func(t *testing.T) {
+			db := seedNetworkWait(t)
+			if _, err := db.Exec(`UPDATE work_items SET state=?`, state); err != nil {
+				t.Fatal(err)
+			}
+			chats, err := NewStore(db).QueueReadyNetworkRuns(t.Context())
+			if err != nil || len(chats) != 0 {
+				t.Fatal(chats, err)
+			}
+			var closed bool
+			if err := db.QueryRow(`SELECT wait_closed_reason=? AND wait_authority IS NULL AND queued_message_id IS NULL FROM crew_network_request_runs`, state).Scan(&closed); err != nil || !closed {
+				t.Fatal(closed, err)
+			}
+		})
+	}
+}
+
+func TestNetworkWaitRevocationBeforeClaim(t *testing.T) {
+	db := seedNetworkWait(t)
+	store := NewStore(db)
+	for _, q := range []string{`UPDATE work_items SET state='succeeded'`, `UPDATE work_attempts SET ended_at='now'`, `UPDATE crew_network_requests SET state='active'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if chats, err := store.QueueReadyNetworkRuns(t.Context()); err != nil || len(chats) != 1 {
+		t.Fatal(chats, err)
+	}
+	// Simulate an existing queued row from an older process. The claim itself checks it.
+	if _, err := db.Exec(`UPDATE crew_network_requests SET state='revoked'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.ClaimNext(t.Context(), "chat"); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := db.Exec(`UPDATE crew_network_requests SET state='active'`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := egresspolicy.UpdateRequestAvailability(t.Context(), tx, "crew", "restricted", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.List(t.Context(), "chat")
+	if err != nil || len(items) != 0 {
+		t.Fatal(items, err)
+	}
+	var reason string
+	if err := db.QueryRow(`SELECT wait_closed_reason FROM crew_network_request_runs`).Scan(&reason); err != nil || reason != "revoked" {
+		t.Fatal(reason, err)
+	}
 }

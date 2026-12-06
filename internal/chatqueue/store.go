@@ -235,14 +235,14 @@ func (s *Store) List(ctx context.Context, chatID string) ([]Item, error) {
 func (s *Store) ClaimNext(ctx context.Context, chatID string) (Item, bool, error) {
 	for range 4 {
 		var id string
-		err := s.db.QueryRowContext(ctx, `SELECT id FROM chat_queued_messages WHERE chat_id = ? AND state = 'queued' ORDER BY position, created_at, id LIMIT 1`, chatID).Scan(&id)
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM chat_queued_messages WHERE chat_id = ? AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM crew_network_request_runs o JOIN crew_network_requests q ON q.id=o.request_id WHERE o.queued_message_id=chat_queued_messages.id AND q.state<>'active') ORDER BY position, created_at, id LIMIT 1`, chatID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Item{}, false, nil
 		}
 		if err != nil {
 			return Item{}, false, fmt.Errorf("claim queued message: %w", err)
 		}
-		res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'starting', updated_at = ? WHERE id = ? AND chat_id = ? AND state = 'queued'`, formatTime(s.now()), id, chatID)
+		res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'starting', updated_at = ? WHERE id = ? AND chat_id = ? AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM crew_network_request_runs o JOIN crew_network_requests q ON q.id=o.request_id WHERE o.queued_message_id=chat_queued_messages.id AND q.state<>'active')`, formatTime(s.now()), id, chatID)
 		if err != nil {
 			return Item{}, false, fmt.Errorf("claim queued message: %w", err)
 		}

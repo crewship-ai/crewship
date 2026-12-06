@@ -39,6 +39,18 @@ func UpdateRequestAvailability(ctx context.Context, tx *sql.Tx, crew, mode strin
 		return err
 	}
 	for _, c := range changes {
+		if c.state == "revoked" {
+			// A continuation may depend on several requests. Retire the entire
+			// wait and any still-unclaimed message in this policy transaction.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_messages WHERE state IN ('queued','paused') AND id IN (
+				SELECT queued_message_id FROM crew_network_request_runs WHERE request_id=?)`, c.id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE crew_network_request_runs SET wait_authority=NULL,wait_closed_reason='revoked'
+				WHERE wait_authority IS NOT NULL AND run_id IN (SELECT run_id FROM crew_network_request_runs WHERE request_id=? AND wait_authority IS NOT NULL)`, c.id); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE crew_network_requests SET state=? WHERE id=?`, c.state, c.id); err != nil {
 			return err
 		}

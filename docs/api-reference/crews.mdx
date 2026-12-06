@@ -1914,3 +1914,6 @@ opt-in, budgets, policy administration or workspace administration. Existing tok
 scopes and workspace runtime privilege ceilings still apply. Unshared crews and
 revoked/inactive shares are denied; Guest mode never acquires Manage. The mutation
 and its audit are atomic and recheck current authority before committing.
+
+
+A network access request records the denied port. Approving it adds the host to the crew allowlist for all ports. Approval history records the server endpoint separately from the client's reported surface (Chat, Inbox, log, or API). Failed, expired or cancelled source work closes its network wait. Revoking a host retires queued continuations that depended on it.
