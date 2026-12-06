@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/access"
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 func TestCrewNetworkWriteAuthority(t *testing.T) {
@@ -246,6 +247,51 @@ func TestCrewServiceNetworkAuthority(t *testing.T) {
 					if err := f.db.QueryRow(`SELECT services_json FROM crews WHERE id=?`, f.crew).Scan(&saved); err != nil || saved != tc.before {
 						t.Fatalf("denied service mutation changed stored settings: %v", err)
 					}
+				}
+			}
+		})
+	}
+}
+
+type unchangedServiceNetwork struct{ egressFakeProvider }
+
+func (unchangedServiceNetwork) ServiceNetworkUnchangedOnRename(context.Context, string, string, string) bool {
+	return true
+}
+
+func TestCrewRenameServiceNetworkAuthority(t *testing.T) {
+	const service = `[{"name":"db","image":"db:1"}]`
+	for _, tc := range []struct {
+		name, services string
+		container      provider.ContainerProvider
+		remove         bool
+		want           int
+	}{
+		{"unknown topology", service, nil, false, 403},
+		{"outbound topology change", service, egressFakeProvider{}, false, 403},
+		{"internal destination", service, internalServiceNetwork{}, false, 200},
+		{"unchanged attachment", service, unchangedServiceNetwork{}, false, 200},
+		{"no services", "[]", nil, false, 200},
+		{"remove services while renaming", service, nil, true, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCrewManageHTTPFixture(t, WithKeeperContainer(tc.container))
+			execOrFatal(t, f.db, `UPDATE crews SET slug='old-crew',services_json=? WHERE id=?`, tc.services, f.crew)
+			if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+				t.Fatal(rr.Code, rr.Body.String())
+			}
+			body := `{"slug":"new-crew"}`
+			if tc.remove {
+				body = `{"slug":"new-crew","services_json":"[]"}`
+			}
+			rr := f.do(f.user, "PATCH", "/api/v1/crews/"+f.crew, body)
+			if rr.Code != tc.want {
+				t.Fatalf("status %d, want %d: %s", rr.Code, tc.want, rr.Body.String())
+			}
+			if rr.Code == 403 {
+				var slug, stored string
+				if err := f.db.QueryRow(`SELECT slug,services_json FROM crews WHERE id=?`, f.crew).Scan(&slug, &stored); err != nil || slug != "old-crew" || stored != tc.services {
+					t.Fatalf("denied rename changed persistent settings: %v", err)
 				}
 			}
 		})

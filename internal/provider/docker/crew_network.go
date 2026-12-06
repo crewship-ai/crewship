@@ -343,6 +343,20 @@ func (p *Provider) serviceNetworkName(ctx context.Context, id, slug string) (str
 	return p.crewNetworkFor(id, slug), nil
 }
 
+// ServiceNetworkUnchangedOnRename checks both the running attachment and
+// the configured bridge. Their selection can depend on the mutable slug.
+func (p *Provider) ServiceNetworkUnchangedOnRename(ctx context.Context, id, oldSlug, newSlug string) bool {
+	if p.crewNetworkFor(id, oldSlug) != p.crewNetworkFor(id, newSlug) {
+		return false
+	}
+	before, err := p.serviceNetworkName(ctx, id, oldSlug)
+	if err != nil {
+		return false
+	}
+	after, err := p.serviceNetworkName(ctx, id, newSlug)
+	return err == nil && before == after
+}
+
 // ServiceNetworkInternal confirms isolation both for the current attachment
 // and for the one provisioning will use after a runtime replacement.
 func (p *Provider) ServiceNetworkInternal(ctx context.Context, id, slug string) bool {

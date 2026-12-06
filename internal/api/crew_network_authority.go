@@ -81,12 +81,19 @@ func (h *CrewHandler) requireNetworkExpansion(w http.ResponseWriter, r *http.Req
 
 // A restricted agent allowlist does not establish that its service containers
 // are isolated. Only the provider can confirm their actual network topology.
-func (h *CrewHandler) requireServiceNetworkAuthority(w http.ResponseWriter, r *http.Request, tx *sql.Tx, crewID, slug string) bool {
+func (h *CrewHandler) requireServiceNetworkAuthority(w http.ResponseWriter, r *http.Request, tx *sql.Tx, crewID, previousSlug, slug string) bool {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if previousSlug != "" {
+		if inspector, ok := h.container.(interface {
+			ServiceNetworkUnchangedOnRename(context.Context, string, string, string) bool
+		}); ok && inspector.ServiceNetworkUnchangedOnRename(ctx, crewID, previousSlug, slug) {
+			return true
+		}
+	}
 	if inspector, ok := h.container.(interface {
 		ServiceNetworkInternal(context.Context, string, string) bool
 	}); ok {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
 		if inspector.ServiceNetworkInternal(ctx, crewID, slug) {
 			return true
 		}

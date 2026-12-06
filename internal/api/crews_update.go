@@ -528,6 +528,24 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		}
 		req.AddAllowedDomain = &host
 	}
+	var oldSlug string
+	var renameWithServices bool
+	if req.Slug != nil {
+		var stored string
+		if err := tx.QueryRowContext(r.Context(), "SELECT slug,COALESCE(services_json,'') FROM crews WHERE id=? AND workspace_id=?", crewID, workspaceID).Scan(&oldSlug, &stored); err != nil {
+			replyInternalError(w, h.logger, "read service topology before rename", err)
+			return
+		}
+		if *req.Slug != oldSlug {
+			if req.ServicesJSON != nil {
+				stored = *req.ServicesJSON
+			}
+			// A sealed or unreadable document can contain services. A rename
+			// needs no access to the private values inside that document.
+			services, err := serviceDefinitions(stored)
+			renameWithServices = err != nil || len(services) > 0
+		}
+	}
 	var oldMode string
 	var oldDomains *string
 	var oldPrivate bool
@@ -699,8 +717,14 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		}
 		return
 	}
-	if serviceProcessChanged && !h.requireServiceNetworkAuthority(w, r, tx, crewID, c.Slug) {
-		return
+	if serviceProcessChanged || renameWithServices {
+		previous := ""
+		if renameWithServices && !serviceProcessChanged {
+			previous = oldSlug
+		}
+		if !h.requireServiceNetworkAuthority(w, r, tx, crewID, previous, c.Slug) {
+			return
+		}
 	}
 	var policyRevision int64
 	deferExpansion := false

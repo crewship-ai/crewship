@@ -356,7 +356,7 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "read validated services", err)
 			return
 		}
-		if len(services) > 0 && !h.requireServiceNetworkAuthority(w, r, tx, crewID, req.Slug) {
+		if len(services) > 0 && !h.requireServiceNetworkAuthority(w, r, tx, crewID, "", req.Slug) {
 			return
 		}
 	}

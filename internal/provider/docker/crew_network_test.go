@@ -261,3 +261,23 @@ func TestServiceNetworkInternal(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceNetworkRenameSelection(t *testing.T) {
+	p, done := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/containers/json") {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	})
+	defer done()
+	p.cfg.Network = "outbound"
+	p.cfg.CrewNetworkCrews = []string{"old-slug"}
+	if p.ServiceNetworkUnchangedOnRename(t.Context(), "id", "old-slug", "new-slug") {
+		t.Fatal("rename from per-crew bridge to shared bridge reported unchanged")
+	}
+	p.cfg.CrewNetworkCrews = []string{"id"}
+	if !p.ServiceNetworkUnchangedOnRename(t.Context(), "id", "old-slug", "new-slug") {
+		t.Fatal("immutable crew selection changed on rename")
+	}
+}
