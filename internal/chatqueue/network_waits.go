@@ -151,6 +151,7 @@ func (s *Store) queueNetworkRun(ctx context.Context, run string) error {
 		}
 		return tx.Commit()
 	}
+	// lib/network-continuation.ts shows this exact text as a notice.
 	id, err := insertQueued(ctx, tx, s.now(), chat, user, "The requested network access is active. Continue the work that was waiting for it.", "[]", 0, raw)
 	if err != nil {
 		return err
