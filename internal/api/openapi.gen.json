@@ -77971,7 +77971,58 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "items": {
+                    "properties": {
+                      "agent_name": {
+                        "type": "string"
+                      },
+                      "can_approve": {
+                        "type": "boolean"
+                      },
+                      "crew_id": {
+                        "type": "string"
+                      },
+                      "crew_name": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "port": {
+                        "type": "integer"
+                      },
+                      "reasons": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "recipients": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "state": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "crew_id",
+                      "crew_name",
+                      "host",
+                      "port",
+                      "state",
+                      "can_approve",
+                      "recipients"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 }
               }
             },
@@ -78112,22 +78163,53 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "oneOf": [
+                  {
+                    "properties": {
+                      "reason": {
+                        "description": "Nonblank reason, up to 2000 bytes after trimming.",
+                        "type": "string"
+                      },
+                      "remind": {
+                        "enum": [
+                          false
+                        ],
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "reason": {
+                        "enum": [
+                          null
+                        ],
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "remind": {
+                        "enum": [
+                          true
+                        ],
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "remind"
+                    ],
+                    "type": "object"
+                  }
+                ]
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            },
-            "description": "OK"
-          },
           "204": {
             "description": "No Content"
           },
@@ -110438,7 +110520,58 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "items": {
+                    "properties": {
+                      "agent_name": {
+                        "type": "string"
+                      },
+                      "can_approve": {
+                        "type": "boolean"
+                      },
+                      "crew_id": {
+                        "type": "string"
+                      },
+                      "crew_name": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "port": {
+                        "type": "integer"
+                      },
+                      "reasons": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "recipients": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "state": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "crew_id",
+                      "crew_name",
+                      "host",
+                      "port",
+                      "state",
+                      "can_approve",
+                      "recipients"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 }
               }
             },
@@ -110579,17 +110712,30 @@
           "content": {
             "application/json": {
               "schema": {
+                "properties": {
+                  "source": {
+                    "enum": [
+                      "chat",
+                      "inbox"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source"
+                ],
                 "type": "object"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/RemainingCrewUpdatedV1"
                 }
               }
             },
@@ -110648,6 +110794,78 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -135335,7 +135553,58 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "items": {
+                    "properties": {
+                      "agent_name": {
+                        "type": "string"
+                      },
+                      "can_approve": {
+                        "type": "boolean"
+                      },
+                      "crew_id": {
+                        "type": "string"
+                      },
+                      "crew_name": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "port": {
+                        "type": "integer"
+                      },
+                      "reasons": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "recipients": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "state": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "crew_id",
+                      "crew_name",
+                      "host",
+                      "port",
+                      "state",
+                      "can_approve",
+                      "recipients"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 }
               }
             },

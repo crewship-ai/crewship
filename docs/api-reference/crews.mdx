@@ -1917,3 +1917,45 @@ and its audit are atomic and recheck current authority before committing.
 
 
 A network access request records the denied port. Approving it adds the host to the crew allowlist for all ports. Approval history records the server endpoint separately from the client's reported surface (Chat, Inbox, log, or API). Failed, expired or cancelled source work closes its network wait. Revoking a host retires queued continuations that depended on it.
+
+### GET /api/v1/network-requests
+
+**Authorization** requires workspace access. Each result requires permission to approve a specific host for that crew.
+**Request** uses the current workspace.
+**Response** returns an array of non-revoked requests, newest activity first. Each card identifies the crew, host, denied port, state, approval availability, and recipient groups.
+**Statuses** include 200 for a list (possibly empty), 403 for denied access and 500 for a read failure.
+
+### GET /api/v1/crews/{crewId}/network-requests
+
+**Authorization** uses the same approval check as the workspace inbox.
+**Request** supplies the crew ID in the path.
+**Response** returns the visible cards for that crew in the current workspace.
+**Statuses** include 200 for a list, 403 for denied access and 500 for a read failure.
+
+### GET /api/v1/chats/{chatId}/network-requests
+
+**Authorization** requires access to the source chat.
+**Request** supplies its chat ID.
+**Response** returns non-revoked requests attributable to the chat, including the agent name when available, reasons supplied in that chat, and whether the caller can approve.
+**Statuses** include 200 for a list, 404 for a chat outside the caller's audience and 500 for a read failure.
+
+### POST /api/v1/chats/{chatId}/network-requests/{request}/feedback
+
+**Authorization** requires access to the source chat.
+**Request** identifies the chat and pending request. Send a JSON object with either a nonblank `reason` (up to 2000 bytes after trimming) or `remind` set to true.
+**Response** has an empty body on success. A reminder updates the request time and preserves an existing reason.
+**Statuses** include 204 for success, 400 for invalid input and 404 for an inaccessible chat or missing pending request.
+
+### POST /api/v1/crews/{crewId}/network-requests/{request}/approve
+
+**Authorization** requires permission to expand this crew's policy to a specific host.
+**Request** identifies the crew and pending request. The JSON `source` is either `chat` or `inbox`. Approval adds the host for all ports.
+**Response** returns the updated crew. The request can still be waiting for the runtime to apply the policy.
+**Statuses** include 200 for success, 400 for invalid input, 403 for insufficient authority and 409 for a stale decision.
+
+### GET /api/v1/crews/{crewId}/home-folders
+
+**Authorization** requires workspace read access.
+**Request** identifies a crew in that workspace.
+**Response** returns `folders` and `folders_available` from the live scan. The independent backup lookup returns `backup_status` (available, none or unavailable) and, when available, the latest readable backup time and whether it captured Home.
+**Statuses** include 200 even when the live scan is unavailable, 403 for insufficient access and 404 for a crew outside the workspace.

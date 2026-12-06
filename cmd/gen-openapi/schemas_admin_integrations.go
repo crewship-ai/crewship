@@ -158,6 +158,27 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 		"POST /api/v1/oauth/initiate":                              {Request: objectSchema(map[string]any{"provider": stringSchema(), "redirect_uri": stringSchema()}), Response: anyObject()},
 		"POST /api/v1/oauth/exchange":                              {Request: objectSchema(map[string]any{"code": stringSchema(), "state": stringSchema()}), Response: anyObject()},
 	}
+	networkCards := array(object(map[string]any{
+		"id": stringSchema(), "crew_id": stringSchema(), "crew_name": stringSchema(),
+		"host": stringSchema(), "port": intSchema(), "state": stringSchema(), "can_approve": boolSchema(),
+		"recipients": array(stringSchema()), "reasons": array(stringSchema()), "agent_name": stringSchema(),
+	}, "id", "crew_id", "crew_name", "host", "port", "state", "can_approve", "recipients"))
+	networkRequests := map[string]DomainSchema{
+		"GET /api/v1/network-requests":                {Response: networkCards},
+		"GET /api/v1/crews/{crewId}/network-requests": {Response: networkCards},
+		"GET /api/v1/chats/{chatId}/network-requests": {Response: networkCards},
+		"POST /api/v1/chats/{chatId}/network-requests/{request}/feedback": {
+			Request: map[string]any{"oneOf": []any{
+				object(map[string]any{"reason": map[string]any{"type": "string", "description": "Nonblank reason, up to 2000 bytes after trimming."}, "remind": map[string]any{"type": "boolean", "enum": []bool{false}}}, "reason"),
+				object(map[string]any{"remind": map[string]any{"type": "boolean", "enum": []bool{true}}, "reason": map[string]any{"type": "string", "nullable": true, "enum": []any{nil}}}, "remind"),
+			}}, RequestRequired: true, SuccessStatuses: []string{"204"},
+		},
+		"POST /api/v1/crews/{crewId}/network-requests/{request}/approve": {
+			Request:         object(map[string]any{"source": map[string]any{"type": "string", "enum": []string{"chat", "inbox"}}}, "source"),
+			RequestRequired: true, Response: map[string]any{"$ref": "#/components/schemas/RemainingCrewUpdatedV1"},
+			ErrorStatuses: []string{"400", "403", "404", "409", "500", "503"},
+		},
+	}
 	filesMedia := map[string]DomainSchema{
 		"GET /api/v1/agents/{agentId}/files":                       {Response: list(anyObject())},
 		"GET /api/v1/agents/{agentId}/files/download":              {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
@@ -205,7 +226,8 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 		"GET /api/v1/crewshipd":         {Response: anyObject()},
 	}
 	return map[string]map[string]DomainSchema{
-		"admin": admin, "backups": backups, "memory": memory,
+		"networkRequests": networkRequests,
+		"admin":           admin, "backups": backups, "memory": memory,
 		"notifications": notifications, "integrations": integrations,
 		"files-media": filesMedia, "auth-public": authPublic, "system": system,
 	}
