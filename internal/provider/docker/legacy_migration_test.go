@@ -66,6 +66,11 @@ func (f *fakeDaemon) handler(t *testing.T) http.HandlerFunc {
 			}
 			writeJSON(w, http.StatusOK, out)
 
+		case r.Method == http.MethodGet && strings.Contains(path, "/images/") && strings.HasSuffix(path, "/json"):
+			// The copy helper's image ENV is inspected for presence-only
+			// loader variables before it is created.
+			writeJSON(w, http.StatusOK, map[string]any{"Id": "sha256:busybox", "Config": map[string]any{"Env": []string{"PATH=/usr/bin:/bin"}}})
+
 		case r.Method == http.MethodPost && strings.Contains(path, "/containers/create"):
 			f.helperCreates++
 			body, _ := decodeBody(r)

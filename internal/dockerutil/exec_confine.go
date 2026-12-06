@@ -291,3 +291,63 @@ func CheckUnoverriddenExecContainerEnv(containerEnv []string) error {
 	}
 	return fmt.Errorf("%w: remove %s from the crew's containerEnv or the image, or upgrade the container runtime", ErrUnoverriddenLoaderEnv, strings.Join(set, ", "))
 }
+
+// privilegedExecCodeLoaderVars are the loader variables that load code into
+// a dynamically linked program, and where a duplicate entry is not safe: glibc
+// adds every LD_AUDIT occurrence, takes the first GCONV_PATH and parses every
+// GLIBC_TUNABLES, and musl takes the first LD_PRELOAD and LD_LIBRARY_PATH.
+// PrivilegedExecWrapperEnv neutralises them only on a runtime whose exec Env
+// replaces a same-named container variable.
+var privilegedExecCodeLoaderVars = []string{
+	"LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "GCONV_PATH", "GLIBC_TUNABLES",
+}
+
+// ErrAppendedLoaderEnv refuses a privileged exec on a runtime not proven to
+// replace a container variable with the exec's value into a container whose
+// own environment sets a code-loading loader variable.
+var ErrAppendedLoaderEnv = errors.New("privileged exec refused: the container environment sets a code-loading loader variable this container runtime is not proven to override")
+
+// CheckAppendedExecContainerEnv is CheckConfinedExecContainerEnv for a runtime
+// that applies PrivilegedExecWrapperEnv but may append it to the container's
+// environment instead of replacing the same-named variables (the Apple
+// container CLI 1.x). Besides the presence-only variables it refuses LD_PRELOAD,
+// LD_AUDIT, LD_LIBRARY_PATH, GCONV_PATH and GLIBC_TUNABLES, naming them.
+func CheckAppendedExecContainerEnv(containerEnv []string) error {
+	if err := CheckConfinedExecContainerEnv(containerEnv); err != nil {
+		return err
+	}
+	var set []string
+	for _, kv := range containerEnv {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(privilegedExecCodeLoaderVars, name) && !slices.Contains(set, name) {
+			set = append(set, name)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: remove %s from the crew's containerEnv or the image", ErrAppendedLoaderEnv, strings.Join(set, ", "))
+}
+
+// PrivilegedHelperShell is the shell a root helper container runs its script
+// with: absolute, so the image's PATH (which may put agent-writable
+// directories first) never resolves it.
+const PrivilegedHelperShell = "/bin/sh"
+
+// PrivilegedHelperEnv returns the Config.Env of a short-lived root helper
+// container started from a crew image (bind-mount ownership, legacy home copy,
+// egress fence). The image ENV carries the crew's containerEnv, and the helper
+// mounts the agent's home, so without it PATH, LD_PRELOAD or LD_AUDIT could
+// point at a file the agent wrote and run it as root. A container create's Env
+// replaces the image's value for the same name on Docker and Podman alike, so
+// the helper starts with the same environment as a confined exec's env(1):
+// PATH, HOME and the locale pinned, every loader variable empty. imageEnv is
+// the image's (or the crew container's) configured Env; a presence-only loader
+// variable in it is refused, as before a confined exec, because no value the
+// helper sets can switch it off.
+func PrivilegedHelperEnv(imageEnv []string) ([]string, error) {
+	if err := CheckConfinedExecContainerEnv(imageEnv); err != nil {
+		return nil, err
+	}
+	return PrivilegedExecWrapperEnv(), nil
+}

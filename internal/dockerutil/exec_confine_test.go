@@ -252,3 +252,48 @@ func TestIsLoaderEnvName(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckAppendedExecContainerEnv(t *testing.T) {
+	for _, tc := range []struct {
+		env  []string
+		want error
+		name string
+	}{
+		{[]string{"PATH=/usr/bin", "RES_OPTIONS=ndots:2", "LANGUAGE=en"}, nil, ""},
+		{[]string{"LD_TRACE_LOADED_OBJECTS=1"}, ErrPresenceLoaderEnv, "LD_TRACE_LOADED_OBJECTS"},
+		{[]string{"LD_PRELOAD=/w/x.so"}, ErrAppendedLoaderEnv, "LD_PRELOAD"},
+		{[]string{"LD_AUDIT=/w/a.so"}, ErrAppendedLoaderEnv, "LD_AUDIT"},
+		{[]string{"LD_LIBRARY_PATH=/w"}, ErrAppendedLoaderEnv, "LD_LIBRARY_PATH"},
+		{[]string{"GCONV_PATH=/w"}, ErrAppendedLoaderEnv, "GCONV_PATH"},
+		{[]string{"GLIBC_TUNABLES=x=1"}, ErrAppendedLoaderEnv, "GLIBC_TUNABLES"},
+	} {
+		err := CheckAppendedExecContainerEnv(tc.env)
+		if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+			t.Fatalf("%v: err = %v, want %v", tc.env, err, tc.want)
+		}
+		if err != nil && !strings.Contains(err.Error(), tc.name) {
+			t.Fatalf("%v: error %q does not name %s", tc.env, err, tc.name)
+		}
+	}
+}
+
+func TestPrivilegedHelperEnv(t *testing.T) {
+	env, err := PrivilegedHelperEnv([]string{"PATH=/home/agent/.local/bin:/usr/bin", "LD_PRELOAD=/mntvol/0/x.so", "LD_AUDIT=/mntvol/0/a.so"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"PATH=" + PrivilegedExecPath, "HOME=" + PrivilegedExecHome, "LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH=", "GCONV_PATH=", "GLIBC_TUNABLES="} {
+		if !slices.Contains(env, want) {
+			t.Fatalf("helper env lacks %q: %v", want, env)
+		}
+	}
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if IsPresenceLoaderEnvName(name) {
+			t.Fatalf("helper env sets presence-only %s, which would switch it on", name)
+		}
+	}
+	if _, err := PrivilegedHelperEnv([]string{"LD_SHOW_AUXV=1"}); !errors.Is(err, ErrPresenceLoaderEnv) {
+		t.Fatalf("presence-only image env: err = %v", err)
+	}
+}

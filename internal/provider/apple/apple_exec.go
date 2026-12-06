@@ -153,7 +153,10 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 // Before a confined exec the container's configured environment (image plus
 // crew containerEnv, from `container inspect`) is checked, as on Docker and
 // Podman (security review 5, finding 5): a presence-only loader variable
-// would make env(1) exit 0 without running the command. On a CLI whose
+// would make env(1) exit 0 without running the command, and a code-loading
+// one (LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, GCONV_PATH, GLIBC_TUNABLES) is
+// refused too: nobody has verified that the CLI's exec replaces a container
+// variable instead of appending a duplicate. On a CLI whose
 // environment transport is not verified the override Env is left out rather
 // than failing every root step, so there any loader variable in the
 // container environment is refused too: env(1) would run as root with it.
@@ -176,7 +179,11 @@ func (p *Provider) confineExplicitExecUser(ctx context.Context, containerID, cal
 		}
 		return confinedCmd, nil, nil
 	}
-	if err := dockerutil.CheckConfinedExecContainerEnv(containerEnv); err != nil {
+	// Even a verified CLI may append the exec Env to the container's
+	// environment rather than replace the same-named variables, so the empty
+	// LD_AUDIT, LD_PRELOAD, … in confinedEnv are not relied on: a container
+	// that sets one is refused (security review 7, finding 1).
+	if err := dockerutil.CheckAppendedExecContainerEnv(containerEnv); err != nil {
 		return nil, nil, err
 	}
 	return confinedCmd, confinedEnv, nil
