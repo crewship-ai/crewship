@@ -192,6 +192,9 @@ func TestCrewServiceNetworkAuthority(t *testing.T) {
 		{"manager create internal", "MANAGER", "POST", "", service, true, false, 201},
 		{"member with manage adds", "MEMBER", "PATCH", "", service, false, false, 403},
 		{"manager changes image", "MANAGER", "PATCH", service, `[{"name":"db","image":"db:2"}]`, false, false, 403},
+		{"manager changes command via PUT", "MANAGER", "PUT", service, `[{"name":"db","image":"db:1","command":["serve"]}]`, false, false, 403},
+		{"manager changes environment", "MANAGER", "PATCH", service, `[{"name":"db","image":"db:1","env":{"LANG":"C"}}]`, false, false, 403},
+		{"manager changes health command", "MANAGER", "PATCH", service, `[{"name":"db","image":"db:1","healthcheck":{"test":["CMD","probe"]}}]`, false, false, 403},
 		{"manager changes command on internal network", "MANAGER", "PATCH", service, `[{"name":"db","image":"db:1","command":["serve"]}]`, true, false, 200},
 		{"admin changes env", "ADMIN", "PATCH", service, `[{"name":"db","image":"db:1","env":{"LANG":"C"}}]`, false, false, 200},
 		{"manager unchanged", "MANAGER", "PATCH", service, `[{"image":"db:1", "name":"db"}]`, false, false, 200},
@@ -205,10 +208,9 @@ func TestCrewServiceNetworkAuthority(t *testing.T) {
 				opts = append(opts, WithKeeperContainer(internalServiceNetwork{}))
 			}
 			f := newCrewManageHTTPFixture(t, opts...)
-			execOrFatal(t, f.db, `UPDATE workspace_members SET role=? WHERE id=?`, tc.role, f.member)
 			path := "/api/v1/crews"
 			body := map[string]string{"services_json": tc.after}
-			if tc.method == "PATCH" {
+			if tc.method != "POST" {
 				if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
 					t.Fatal(rr.Code, rr.Body.String())
 				}
@@ -217,6 +219,7 @@ func TestCrewServiceNetworkAuthority(t *testing.T) {
 			} else {
 				body["slug"], body["name"] = "new-service", "New service"
 			}
+			execOrFatal(t, f.db, `UPDATE workspace_members SET role=? WHERE id=?`, tc.role, f.member)
 			if tc.revoke {
 				execOrFatal(t, f.db, `CREATE TRIGGER demote_after_service_write AFTER UPDATE OF services_json ON crews BEGIN UPDATE workspace_members SET role='MANAGER' WHERE role='ADMIN'; END`)
 			}
