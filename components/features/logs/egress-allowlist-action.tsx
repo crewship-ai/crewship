@@ -4,6 +4,7 @@ import { useCallback, useState } from "react"
 import { ShieldCheck, ShieldX } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { apiFetch } from "@/lib/api-fetch"
+import { useCrewManagement } from "@/hooks/use-crew-management"
 import { useAbilities } from "@/hooks/use-abilities"
 import type { JournalEntry } from "@/lib/types/journal"
 
@@ -90,9 +91,8 @@ function parseDomains(raw: CrewNetworkShape["allowed_domains"]): string[] {
 export function EgressAllowlistAction({ entry }: { entry: JournalEntry }) {
   const host = blockedEgressHost(entry)
   const { role } = useAbilities()
-  // Editing a crew is a "manage" (ADMIN) route server-side — don't offer a
-  // button that would 403.
-  const isAdmin = role === "OWNER" || role === "ADMIN"
+  const management = useCrewManagement(entry.workspace_id, entry.crew_id ?? "")
+  const canAllow = management.trusted && (role === "OWNER" || role === "ADMIN" || (role === "MANAGER" && management.canManage))
   const [state, setState] = useState<"idle" | "saving" | "done">("idle")
 
   const onAdd = useCallback(async () => {
@@ -118,7 +118,7 @@ export function EgressAllowlistAction({ entry }: { entry: JournalEntry }) {
       const patch = await apiFetch(`/api/v1/crews/${entry.crew_id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ allowed_domains: [...current, host] }),
+        body: JSON.stringify({ add_allowed_domain: host }),
       })
       if (!patch.ok) {
         const body = (await patch.json().catch(() => ({}))) as { error?: string }
@@ -128,7 +128,7 @@ export function EgressAllowlistAction({ entry }: { entry: JournalEntry }) {
       }
       setState("done")
       toast.success(`${host} added to the crew allowlist`, {
-        description: "The crew container restarts with the new policy on its next run.",
+        description: "The new policy applies after running work finishes.",
       })
     } catch {
       toast.error("Network error while updating the allowlist")
@@ -153,7 +153,7 @@ export function EgressAllowlistAction({ entry }: { entry: JournalEntry }) {
     )
   }
 
-  if (!isAdmin) {
+  if (!canAllow) {
     return (
       <p className="text-[10px] text-muted-foreground flex items-center gap-1">
         <ShieldX className="h-3 w-3 shrink-0" />

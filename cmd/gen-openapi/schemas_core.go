@@ -82,7 +82,7 @@ func coreResourceSchemas() map[string]any {
 		"description": nullableString(), "color": nullableString(), "icon": nullableString(), "avatar_style": nullableString(),
 		"container_memory_mb": intSchema(), "container_cpus": numberSchema(), "container_ttl_hours": nullableInt(),
 		"network_mode": stringSchema(), "network_mode_enforced": boolSchema(), "network_mode_unenforced_reason": stringSchema(),
-		"allowed_domains": arrayOf(stringSchema()), "allow_private_endpoints": boolSchema(),
+		"network_apply_state": stringSchema(), "network_apply_error": stringSchema(), "allowed_domains": arrayOf(stringSchema()), "allow_private_endpoints": boolSchema(),
 		"mcp_config_json": nullableString(), "escalation_config": nullableString(), "runtime_image": nullableString(),
 		"devcontainer_config": nullableString(), "mise_config": nullableString(), "services_json": nullableString(),
 		"cached_image": nullableString(), "config_hash": nullableString(), "issue_prefix": nullableString(),

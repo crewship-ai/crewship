@@ -45,6 +45,7 @@ func openPolicyTestDB(t *testing.T) *sql.DB {
 ALTER TABLE crews ADD COLUMN deleted_at TEXT;
 ALTER TABLE crews ADD COLUMN network_mode TEXT NOT NULL DEFAULT 'free';
 ALTER TABLE crews ADD COLUMN allowed_domains TEXT;
+ALTER TABLE crews ADD COLUMN network_runtime_domains TEXT;
 CREATE TABLE IF NOT EXISTS credentials (
 	id TEXT PRIMARY KEY,
 	workspace_id TEXT NOT NULL,

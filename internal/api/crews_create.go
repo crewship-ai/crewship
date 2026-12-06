@@ -336,12 +336,27 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	_, err = h.db.ExecContext(r.Context(),
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "begin crew creation", err)
+		return
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(r.Context(),
 		`INSERT INTO crews (id, workspace_id, name, slug, description, color, icon, container_memory_mb, container_cpus, container_ttl_hours, network_mode, allowed_domains, allow_private_endpoints, runtime_image, devcontainer_config, mise_config, services_json, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		crewID, workspaceID, req.Name, req.Slug, req.Description, req.Color, req.Icon, memoryMB, cpus, ttlHours, networkMode, allowedDomainsDB, allowPrivateEndpoints, req.RuntimeImage, req.DevcontainerConfig, req.MiseConfig, storedServices, now, now)
 	if err != nil {
 		replyInternalError(w, h.logger, "insert crew", err)
+		return
+	}
+	if scope := networkExpansion(database.DefaultCrewNetworkMode, nil, networkMode, allowedDomainsOut); scope != networkUnchangedOrNarrower {
+		if !h.requireNetworkExpansion(w, r, tx, crewID, scope) {
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		replyInternalError(w, h.logger, "commit crew creation", err)
 		return
 	}
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -60,4 +61,17 @@ WHERE wm.workspace_id=? AND wm.user_id=? AND NOT EXISTS
 		return (access.Store{DB: h.db}).CrewManageIn(ctx, tx, u.ID, workspace, crewID)
 	}
 	return access.ErrDenied
+}
+
+func (h *CrewHandler) requireNetworkExpansion(w http.ResponseWriter, r *http.Request, tx *sql.Tx, crewID string, scope networkExpansionScope) bool {
+	err := h.authorizeNetworkExpansion(r, tx, crewID, scope)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, access.ErrDenied):
+		replyError(w, http.StatusForbidden, "Insufficient permission to expand this crew's network")
+	default:
+		replyInternalError(w, h.logger, "authorize network expansion", err)
+	}
+	return false
 }

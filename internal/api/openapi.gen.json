@@ -6992,6 +6992,10 @@
       },
       "CoreCrewUpdateRequestV2": {
         "properties": {
+          "add_allowed_domain": {
+            "nullable": true,
+            "type": "string"
+          },
           "allow_private_endpoints": {
             "nullable": true,
             "type": "boolean"
@@ -8439,6 +8443,12 @@
             "type": "string"
           },
           "name": {
+            "type": "string"
+          },
+          "network_apply_error": {
+            "type": "string"
+          },
+          "network_apply_state": {
             "type": "string"
           },
           "network_mode": {

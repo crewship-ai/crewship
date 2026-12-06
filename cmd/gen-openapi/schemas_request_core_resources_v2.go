@@ -59,7 +59,7 @@ func coreResourceRequestSchemaCatalogV2() (map[string]DomainSchema, map[string]a
 	request("CoreCrewUpdateRequestV2", object(map[string]any{
 		"name": nullable(str()), "slug": nullable(str()), "description": nullable(str()), "color": nullable(str()), "icon": nullable(str()), "avatar_style": nullable(str()),
 		"container_memory_mb": nullable(integer()), "container_cpus": nullable(number()), "container_ttl_hours": nullable(integer()), "network_mode": nullable(str()),
-		"allowed_domains": nullable(array(str())), "allow_private_endpoints": nullable(boolean()), "mcp_config_json": nullable(str()), "escalation_config": nullable(str()),
+		"add_allowed_domain": nullable(str()), "allowed_domains": nullable(array(str())), "allow_private_endpoints": nullable(boolean()), "mcp_config_json": nullable(str()), "escalation_config": nullable(str()),
 		// issue_prefix carries its format rule into the spec (#2035): it becomes
 		// part of missions.identifier, which every issue route addresses as a
 		// single URL path segment, so "A/B" would mint an issue nothing can

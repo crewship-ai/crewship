@@ -365,3 +365,29 @@ func (p *Provider) verifiedPodmanDataBind(host *container.HostConfig, m containe
 	}
 	return matches == 1
 }
+
+// WithIdleNetworkRuntime keeps new managed executions out until the
+// sidecar and the database agree. An empty id means no running runtime.
+func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug string, apply func(string) error) error {
+	release, ok := p.runtimeUseGate(crewID).TryExclusive()
+	if !ok {
+		return provider.ErrRuntimeOccupied
+	}
+	defer release()
+	status, err := p.ContainerStatus(ctx, p.CrewContainerName(crewID, slug))
+	if errors.Is(err, provider.ErrContainerNotFound) || (err == nil && status.State == "stopped") {
+		return apply("")
+	}
+	if err != nil {
+		return err
+	}
+	inspection, err := p.client.ContainerInspect(ctx, status.ID, client.ContainerInspectOptions{})
+	if err != nil {
+		return err
+	}
+	id := inspection.Container.ID
+	if err := p.verifyUnusedCrewRuntime(ctx, crewID, id, nil); err != nil {
+		return err
+	}
+	return apply(id)
+}

@@ -197,7 +197,7 @@ export function CrewEnvironment({
         </div>
         <span className="flex min-w-0 flex-1 items-start gap-1.5 text-label text-muted-foreground">
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          Saving network, resources or tools restarts the container; running work is interrupted.
+          New allowed domains take effect after current work finishes. Revoking network access can interrupt running work.
         </span>
       </div>
       {!canEdit && <p className="text-label text-muted-foreground">A manager or an admin changes the environment.</p>}
@@ -302,6 +302,15 @@ export function CrewEnvironment({
             <fieldset disabled={!canEdit} className="min-w-0 border-t border-border p-3 [&>section]:border-0 [&>section]:p-0">
               <NetworkSection state={state} setState={setState} />
             </fieldset>
+            {crew.network_apply_state && (
+              <CrLine title="Network policy" sub={crew.network_apply_error ?? ({
+                saved: "Saved",
+                pending_idle: "Waiting for running work to finish",
+                applied_on_next_start: "Applies on the next start",
+                active: "Active",
+                apply_failed: "Could not apply the network policy",
+              })[crew.network_apply_state]} />
+            )}
             <CrLine
               title="Private network"
               sub="10.x, 192.168.x and localhost services; cloud metadata stays blocked · admins only"
