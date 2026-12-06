@@ -531,10 +531,10 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 	var oldMode string
 	var oldDomains *string
 	var oldPrivate bool
-	servicesChanged := false
+	var servicesChanged, serviceProcessChanged bool
 	if req.ServicesJSON != nil {
 		var err error
-		servicesChanged, err = serviceConfigurationChanged(previousServiceConfig, *req.ServicesJSON)
+		servicesChanged, serviceProcessChanged, err = serviceChanges(previousServiceConfig, *req.ServicesJSON)
 		if err != nil {
 			replyInternalError(w, h.logger, "compare crew services", err)
 			return
@@ -697,6 +697,9 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		} else {
 			replyInternalError(w, h.logger, "recheck crew settings authority", err)
 		}
+		return
+	}
+	if serviceProcessChanged && !h.requireServiceNetworkAuthority(w, r, tx, crewID, c.Slug) {
 		return
 	}
 	var policyRevision int64

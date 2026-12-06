@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/egressallow"
@@ -75,4 +77,19 @@ func (h *CrewHandler) requireNetworkExpansion(w http.ResponseWriter, r *http.Req
 		replyInternalError(w, h.logger, "authorize network expansion", err)
 	}
 	return false
+}
+
+// A restricted agent allowlist does not establish that its service containers
+// are isolated. Only the provider can confirm their actual network topology.
+func (h *CrewHandler) requireServiceNetworkAuthority(w http.ResponseWriter, r *http.Request, tx *sql.Tx, crewID, slug string) bool {
+	if inspector, ok := h.container.(interface {
+		ServiceNetworkInternal(context.Context, string, string) bool
+	}); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if inspector.ServiceNetworkInternal(ctx, crewID, slug) {
+			return true
+		}
+	}
+	return h.requireNetworkExpansion(w, r, tx, crewID, networkBroadAccess)
 }

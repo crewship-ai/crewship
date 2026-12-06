@@ -131,38 +131,6 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clean up soft-deleted crews: cascade-delete their missions. This used to be
-	// load-bearing for identifier space — missions are UNIQUE(workspace_id,
-	// identifier) since #1733, and the new crew's issue_counters row started at
-	// 1, so a soft-deleted crew's leftover "ENG-5" blocked the new crew's
-	// "ENG-5". Since #1797 the counter is keyed on (workspace_id, prefix) and is
-	// not deleted with the crew, so the new crew picks the sequence up where the
-	// old one left it and cannot land on a leftover. The delete stays because a
-	// deleted crew's issues should not show up in the workspace's lists.
-	// Only this workspace's rows are touched, and only this workspace's ever
-	// mattered. Match by exact slug OR already-renamed "{slug}_deleted_*" pattern.
-	if _, err := h.db.ExecContext(r.Context(),
-		`DELETE FROM mission_tasks WHERE mission_id IN
-			(SELECT id FROM missions WHERE crew_id IN
-				(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
-				 AND (slug = ? OR slug LIKE ? || '_deleted_%')))`,
-		workspaceID, req.Slug, req.Slug); err != nil {
-		h.logger.Warn("cascade delete mission_tasks for old crew", "slug", req.Slug, "error", err)
-	}
-	if _, err := h.db.ExecContext(r.Context(),
-		`DELETE FROM missions WHERE crew_id IN
-			(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
-			 AND (slug = ? OR slug LIKE ? || '_deleted_%'))`,
-		workspaceID, req.Slug, req.Slug); err != nil {
-		h.logger.Warn("cascade delete missions for old crew", "slug", req.Slug, "error", err)
-	}
-	// Free slug from soft-deleted crews so the UNIQUE constraint doesn't block re-creation.
-	if _, err := h.db.ExecContext(r.Context(),
-		"UPDATE crews SET slug = slug || '_deleted_' || id WHERE workspace_id = ? AND slug = ? AND deleted_at IS NOT NULL",
-		workspaceID, req.Slug); err != nil {
-		h.logger.Warn("free deleted crew slug", "slug", req.Slug, "error", err)
-	}
-
 	// Validate and prepare network policy fields.
 	// Fail-safe default (Saltzer & Schroeder): NEW crews default to
 	// 'restricted' with an empty allowlist, so an unconfigured crew reaches only
@@ -342,6 +310,38 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	// Clean up soft-deleted crews: cascade-delete their missions. This used to be
+	// load-bearing for identifier space — missions are UNIQUE(workspace_id,
+	// identifier) since #1733, and the new crew's issue_counters row started at
+	// 1, so a soft-deleted crew's leftover "ENG-5" blocked the new crew's
+	// "ENG-5". Since #1797 the counter is keyed on (workspace_id, prefix) and is
+	// not deleted with the crew, so the new crew picks the sequence up where the
+	// old one left it and cannot land on a leftover. The delete stays because a
+	// deleted crew's issues should not show up in the workspace's lists.
+	// Only this workspace's rows are touched, and only this workspace's ever
+	// mattered. Match by exact slug OR already-renamed "{slug}_deleted_*" pattern.
+	if _, err := tx.ExecContext(r.Context(),
+		`DELETE FROM mission_tasks WHERE mission_id IN
+			(SELECT id FROM missions WHERE crew_id IN
+				(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
+				 AND (slug = ? OR slug LIKE ? || '_deleted_%')))`,
+		workspaceID, req.Slug, req.Slug); err != nil {
+		h.logger.Warn("cascade delete mission_tasks for old crew", "slug", req.Slug, "error", err)
+	}
+	if _, err := tx.ExecContext(r.Context(),
+		`DELETE FROM missions WHERE crew_id IN
+			(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
+			 AND (slug = ? OR slug LIKE ? || '_deleted_%'))`,
+		workspaceID, req.Slug, req.Slug); err != nil {
+		h.logger.Warn("cascade delete missions for old crew", "slug", req.Slug, "error", err)
+	}
+	// Free slug from soft-deleted crews so the UNIQUE constraint doesn't block re-creation.
+	if _, err := tx.ExecContext(r.Context(),
+		"UPDATE crews SET slug = slug || '_deleted_' || id WHERE workspace_id = ? AND slug = ? AND deleted_at IS NOT NULL",
+		workspaceID, req.Slug); err != nil {
+		h.logger.Warn("free deleted crew slug", "slug", req.Slug, "error", err)
+	}
+
 	_, err = tx.ExecContext(r.Context(),
 		`INSERT INTO crews (id, workspace_id, name, slug, description, color, icon, container_memory_mb, container_cpus, container_ttl_hours, network_mode, allowed_domains, allow_private_endpoints, runtime_image, devcontainer_config, mise_config, services_json, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -349,6 +349,16 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		replyInternalError(w, h.logger, "insert crew", err)
 		return
+	}
+	if req.ServicesJSON != nil {
+		services, err := serviceDefinitions(*req.ServicesJSON)
+		if err != nil {
+			replyInternalError(w, h.logger, "read validated services", err)
+			return
+		}
+		if len(services) > 0 && !h.requireServiceNetworkAuthority(w, r, tx, crewID, req.Slug) {
+			return
+		}
 	}
 	scope := networkExpansion(database.DefaultCrewNetworkMode, nil, networkMode, allowedDomainsOut)
 	if req.AllowPrivateEndpoints {

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/access"
@@ -167,6 +169,81 @@ func TestCrewNetworkRequestApprovalAudit(t *testing.T) {
 			var count int
 			if err := f.db.QueryRow(`SELECT count(*) FROM crew_network_requests WHERE (host='docs.example.org' AND approved_by=? AND approved_role='MANAGER' AND approved_grant IS NOT NULL AND approved_source=? AND client_reported_surface=? AND state='pending_idle') OR (host='other.example.org' AND state='pending_approval' AND approved_by IS NULL)`, f.user, endpoint, source).Scan(&count); err != nil || count != 2 {
 				t.Fatalf("matched %d rows: %v", count, err)
+			}
+		})
+	}
+}
+
+type internalServiceNetwork struct{ egressFakeProvider }
+
+func (internalServiceNetwork) ServiceNetworkInternal(context.Context, string, string) bool {
+	return true
+}
+
+func TestCrewServiceNetworkAuthority(t *testing.T) {
+	const service = `[{"name":"db","image":"db:1"}]`
+	for _, tc := range []struct {
+		name, role, method, before, after string
+		internal, revoke                  bool
+		want                              int
+	}{
+		{"manager create", "MANAGER", "POST", "", service, false, false, 403},
+		{"owner create", "OWNER", "POST", "", service, false, false, 201},
+		{"manager create internal", "MANAGER", "POST", "", service, true, false, 201},
+		{"member with manage adds", "MEMBER", "PATCH", "", service, false, false, 403},
+		{"manager changes image", "MANAGER", "PATCH", service, `[{"name":"db","image":"db:2"}]`, false, false, 403},
+		{"manager changes command on internal network", "MANAGER", "PATCH", service, `[{"name":"db","image":"db:1","command":["serve"]}]`, true, false, 200},
+		{"admin changes env", "ADMIN", "PATCH", service, `[{"name":"db","image":"db:1","env":{"LANG":"C"}}]`, false, false, 200},
+		{"manager unchanged", "MANAGER", "PATCH", service, `[{"image":"db:1", "name":"db"}]`, false, false, 200},
+		{"manager removes service", "MANAGER", "PATCH", service, "[]", false, false, 200},
+		{"manager sets quota", "MANAGER", "PATCH", service, `[{"name":"db","image":"db:1","quota_enforced":true}]`, false, false, 200},
+		{"demoted during patch", "ADMIN", "PATCH", service, `[{"name":"db","image":"db:1","ports":["80/tcp"]}]`, false, true, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts []RouterOption
+			if tc.internal {
+				opts = append(opts, WithKeeperContainer(internalServiceNetwork{}))
+			}
+			f := newCrewManageHTTPFixture(t, opts...)
+			execOrFatal(t, f.db, `UPDATE workspace_members SET role=? WHERE id=?`, tc.role, f.member)
+			path := "/api/v1/crews"
+			body := map[string]string{"services_json": tc.after}
+			if tc.method == "PATCH" {
+				if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+					t.Fatal(rr.Code, rr.Body.String())
+				}
+				path += "/" + f.crew
+				execOrFatal(t, f.db, `UPDATE crews SET services_json=? WHERE id=?`, tc.before, f.crew)
+			} else {
+				body["slug"], body["name"] = "new-service", "New service"
+			}
+			if tc.revoke {
+				execOrFatal(t, f.db, `CREATE TRIGGER demote_after_service_write AFTER UPDATE OF services_json ON crews BEGIN UPDATE workspace_members SET role='MANAGER' WHERE role='ADMIN'; END`)
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := f.user
+			if tc.role == "OWNER" {
+				actor = f.owner
+			}
+			rr := f.do(actor, tc.method, path, string(raw))
+			if rr.Code != tc.want {
+				t.Fatalf("status %d, want %d: %s", rr.Code, tc.want, rr.Body.String())
+			}
+			if rr.Code == 403 {
+				if tc.method == "POST" {
+					var count int
+					if err := f.db.QueryRow(`SELECT count(*) FROM crews WHERE slug='new-service'`).Scan(&count); err != nil || count != 0 {
+						t.Fatalf("denied creation: count %d err %v", count, err)
+					}
+				} else {
+					var saved string
+					if err := f.db.QueryRow(`SELECT services_json FROM crews WHERE id=?`, f.crew).Scan(&saved); err != nil || saved != tc.before {
+						t.Fatalf("denied service mutation changed stored settings: %v", err)
+					}
+				}
 			}
 		})
 	}
