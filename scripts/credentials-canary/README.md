@@ -199,20 +199,25 @@ stays in `~/.cache/crewship-k01/ENV/scan.json` (counts and locations only).
 Run the scan before cleanup and before stopping the candidate: the candidate
 stop restores the database backup and removes candidate containers.
 
-### 5. Cleanup (always, in this order)
+### 5. Cleanup
 
-```bash
-./k01 cleanup ENV     # mock stopped, control process killed, overlays unmounted,
-                      # files removed, sidecar stopped (it trusted the test CA),
-                      # /var/tmp/k01-canary deleted; fails loudly if anything stays
-./k01 api-undo ENV    # grant, servers (and their bindings), credentials deleted,
-                      # crew settings restored from the recorded values
-```
+Run `./k01 api-undo ENV` first to remove the grant, servers, bindings and
+credentials, and restore the crew settings. If you configured `K01_AGENT=k01-probe` for a fresh test agent, delete it
+through the API and revoke its temporary login exception before continuing.
 
-Then the usual candidate cleanup: remove the flags drop-in,
-`daemon-reload`, `crew-candidate stop ENV`, `crew-ci unlock ENV`, check
-`crew-candidate status ENV` and run `crew-login ENV` if the CLI token became
-invalid. `./k01 cleanup ENV --purge` also removes the local canary directory.
+Run `./k01 cleanup ENV --purge` to stop the mock and watcher, remove the
+controls and overlays, stop the sidecar if it loaded the test CA, and
+remove the VM kit and local state. The crew output is recorded during setup so
+the host-backed control file can be removed after the crew container stops.
+For the dedicated `k01-probe`, cleanup removes its empty `agents` and
+`runs` output directories. If a probe directory still contains files,
+cleanup reports its exact path and keeps the kit state so the operator can
+inspect the directory and retry. You can run cleanup without `--purge` to
+keep the local scan and remove it later with `cleanup ENV --purge`.
+
+Then complete the candidate cleanup for the environment. Confirm the
+original installation is running and run `crew-login ENV` if the CLI token
+became invalid.
 
 ## Caveats
 
