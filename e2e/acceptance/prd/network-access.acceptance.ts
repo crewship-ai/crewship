@@ -7,6 +7,7 @@ import { pinWorkspace, wsQuery } from "./project/project-api"
 type Right = { kind: "crew" | "agent"; id: string; operation: string }
 type Scenario = {
   id: string
+  annotation: ReturnType<typeof prdRequirement>
   title: string
   role: "OWNER" | "MANAGER" | "MEMBER"
   grant: "target" | "other" | "guest" | "none"
@@ -15,11 +16,11 @@ type Scenario = {
 }
 
 const scenarios = [
-  { id: "owner", title: "Owner approves from Chat, and chat text alone changes nothing", role: "OWNER", grant: "none", approval: "chat", chatText: true },
-  { id: "own-manager", title: "Manager of this crew approves from Inbox", role: "MANAGER", grant: "target", approval: "inbox" },
-  { id: "other-manager", title: "Manager of another crew sees who can approve", role: "MANAGER", grant: "other" },
-  { id: "member-with-grant", title: "Member with crew/manage sees who can approve", role: "MEMBER", grant: "target" },
-  { id: "guest", title: "Guest can see the request in their own chat", role: "MEMBER", grant: "guest" },
+  { id: "owner", annotation: prdRequirement("P2.network.owner"), title: "Owner approves from Chat, and chat text alone changes nothing", role: "OWNER", grant: "none", approval: "chat", chatText: true },
+  { id: "own-manager", annotation: prdRequirement("P2.network.own-manager"), title: "Manager of this crew approves from Inbox", role: "MANAGER", grant: "target", approval: "inbox" },
+  { id: "other-manager", annotation: prdRequirement("P2.network.other-manager"), title: "Manager of another crew sees who can approve", role: "MANAGER", grant: "other" },
+  { id: "member-with-grant", annotation: prdRequirement("P2.network.member-with-grant"), title: "Member with crew/manage sees who can approve", role: "MEMBER", grant: "target" },
+  { id: "guest", annotation: prdRequirement("P2.network.guest"), title: "Guest can see the request in their own chat", role: "MEMBER", grant: "guest" },
 ] as const satisfies readonly Scenario[]
 
 function scoped(path: string, workspace: string) {
@@ -109,7 +110,7 @@ async function sendChatText(page: Page, messagesURL: string) {
 for (const definition of scenarios) {
   const scenario: Scenario = definition
   test(`P2 network access: ${scenario.title}`, {
-    annotation: prdRequirement(`P2.network.${scenario.id}`, scenario.title),
+    annotation: scenario.annotation,
   }, async ({ prd, request: owner }) => {
     expect(prd.env.workspaceId, "network approval scenarios need a fresh QA workspace").toBeNull()
     const { id: workspace } = await prd.qaWorkspace()
