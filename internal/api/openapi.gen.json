@@ -77976,8 +77976,23 @@
                       "agent_name": {
                         "type": "string"
                       },
+                      "agent_slug": {
+                        "type": "string"
+                      },
+                      "approved_at": {
+                        "type": "string"
+                      },
+                      "approved_by_name": {
+                        "type": "string"
+                      },
+                      "attempts": {
+                        "type": "integer"
+                      },
                       "can_approve": {
                         "type": "boolean"
+                      },
+                      "created_at": {
+                        "type": "string"
                       },
                       "crew_id": {
                         "type": "string"
@@ -77989,6 +78004,9 @@
                         "type": "string"
                       },
                       "id": {
+                        "type": "string"
+                      },
+                      "last_requested_at": {
                         "type": "string"
                       },
                       "port": {
@@ -78018,7 +78036,10 @@
                       "port",
                       "state",
                       "can_approve",
-                      "recipients"
+                      "recipients",
+                      "attempts",
+                      "created_at",
+                      "last_requested_at"
                     ],
                     "type": "object"
                   },
@@ -97014,6 +97035,9 @@
                     "folders_available": {
                       "type": "boolean"
                     },
+                    "folders_partial": {
+                      "type": "boolean"
+                    },
                     "latest_backup": {
                       "nullable": true,
                       "properties": {
@@ -97035,6 +97059,7 @@
                   "required": [
                     "folders",
                     "folders_available",
+                    "folders_partial",
                     "latest_backup",
                     "backup_status"
                   ],
@@ -110507,8 +110532,23 @@
                       "agent_name": {
                         "type": "string"
                       },
+                      "agent_slug": {
+                        "type": "string"
+                      },
+                      "approved_at": {
+                        "type": "string"
+                      },
+                      "approved_by_name": {
+                        "type": "string"
+                      },
+                      "attempts": {
+                        "type": "integer"
+                      },
                       "can_approve": {
                         "type": "boolean"
+                      },
+                      "created_at": {
+                        "type": "string"
                       },
                       "crew_id": {
                         "type": "string"
@@ -110520,6 +110560,9 @@
                         "type": "string"
                       },
                       "id": {
+                        "type": "string"
+                      },
+                      "last_requested_at": {
                         "type": "string"
                       },
                       "port": {
@@ -110549,7 +110592,10 @@
                       "port",
                       "state",
                       "can_approve",
-                      "recipients"
+                      "recipients",
+                      "attempts",
+                      "created_at",
+                      "last_requested_at"
                     ],
                     "type": "object"
                   },
@@ -135573,8 +135619,23 @@
                       "agent_name": {
                         "type": "string"
                       },
+                      "agent_slug": {
+                        "type": "string"
+                      },
+                      "approved_at": {
+                        "type": "string"
+                      },
+                      "approved_by_name": {
+                        "type": "string"
+                      },
+                      "attempts": {
+                        "type": "integer"
+                      },
                       "can_approve": {
                         "type": "boolean"
+                      },
+                      "created_at": {
+                        "type": "string"
                       },
                       "crew_id": {
                         "type": "string"
@@ -135586,6 +135647,9 @@
                         "type": "string"
                       },
                       "id": {
+                        "type": "string"
+                      },
+                      "last_requested_at": {
                         "type": "string"
                       },
                       "port": {
@@ -135615,7 +135679,10 @@
                       "port",
                       "state",
                       "can_approve",
-                      "recipients"
+                      "recipients",
+                      "attempts",
+                      "created_at",
+                      "last_requested_at"
                     ],
                     "type": "object"
                   },

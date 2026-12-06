@@ -49,9 +49,10 @@ func (s *Server) handleCrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 	result, err := s.container.Exec(ctx, provider.ExecConfig{
 		ContainerID: id,
 		User:        "1001:1001",
-		Cmd: []string{"/usr/bin/timeout", "--kill-after=1s", "8s", "/usr/bin/du", "--no-dereference",
-			"--one-file-system", "--time", "--time-style=+%s", "--null",
-			"--block-size=1", "--apparent-size", "--count-links", "--max-depth=3", "--", backup.ContainerHomePath},
+		// du's complaints (an unreadable 0700 folder, a file deleted while an
+		// agent writes) go to /dev/null: exec output carries stderr too, and
+		// it would corrupt the NUL-separated listing. The path is a constant.
+		Cmd: []string{"/bin/sh", "-c", `exec /usr/bin/timeout --kill-after=1s 8s /usr/bin/du --no-dereference --one-file-system --time --time-style=+%s --null --block-size=1 --apparent-size --count-links --max-depth=3 -- "$0" 2>/dev/null`, backup.ContainerHomePath},
 	})
 	if err != nil {
 		fail(http.StatusConflict, "A running crew container is required to list its home folders")
@@ -64,7 +65,9 @@ func (s *Server) handleCrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code, err := provider.WaitExecExit(ctx, s.container, result.ExecID, time.Second)
-	if err != nil || code != 0 {
+	// du exits 1 when it could not read part of the tree; it still printed
+	// everything it could, root included. A timeout (124/137) is no listing.
+	if err != nil || (code != 0 && code != 1) {
 		fail(http.StatusServiceUnavailable, "Home folder scan could not complete")
 		return
 	}
@@ -73,7 +76,7 @@ func (s *Server) handleCrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusServiceUnavailable, "Home folder scan did not return directory metadata")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"folders": folders})
+	writeJSON(w, http.StatusOK, map[string]any{"folders": folders, "partial": code == 1})
 }
 
 func parseCrewHomeFolders(output string) ([]crewHomeFolder, error) {

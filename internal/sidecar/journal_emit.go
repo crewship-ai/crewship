@@ -375,12 +375,13 @@ func (s *Server) handleNetworkWait(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Request string `json:"request_id"`
+		Host    string `json:"host"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || body.Request == "" {
-		http.Error(w, "request_id required", 400)
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || (body.Request == "" && body.Host == "") {
+		http.Error(w, "request_id or host required", 400)
 		return
 	}
-	payload, _ := json.Marshal(map[string]string{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "request_id": body.Request})
+	payload, _ := json.Marshal(map[string]string{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "request_id": body.Request, "host": body.Host})
 	resp, err := s.ipcRequestJSONWithRun(r.Context(), http.MethodPost, "/api/v1/internal/network-requests/wait", payload, s.liveRunToken(r))
 	if err != nil {
 		http.Error(w, "network wait unavailable", 502)

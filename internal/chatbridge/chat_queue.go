@@ -461,6 +461,18 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		}
 		return
 	}
+	if item.NetworkContinuation {
+		// Nobody is at the keyboard for a continuation: pausing the chat on a
+		// passing failure (agent busy elsewhere, no capacity) would strand it
+		// until a person resumes it by hand. Keep it queued; the network wake
+		// sweep retries it on its next pass.
+		if relErr := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); relErr != nil {
+			b.logger.Warn("cannot return a network continuation to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
+		}
+		b.logger.Info("network continuation did not start; retrying on the next sweep", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+		b.broadcastQueue(item.ChatID)
+		return
+	}
 	next := chatqueue.StatePaused
 	if errors.Is(err, ws.ErrAgentBusy) && !errors.Is(err, ErrAgentBusyElsewhere) {
 		// This chat got a new run between the claim and the send: the item

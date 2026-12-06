@@ -56,7 +56,7 @@ func (s *Server) reconcileNetworkPolicies(ctx context.Context) {
 }
 
 func (s *Server) reconcilePendingNetworkPolicies(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,workspace_id,slug,network_policy_revision,network_recycle_required FROM crews WHERE deleted_at IS NULL AND network_apply_state IS NOT NULL AND network_apply_state <> 'active'`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,workspace_id,slug,network_policy_revision,network_recycle_required FROM crews WHERE deleted_at IS NULL AND network_apply_state IS NOT NULL AND network_apply_state NOT IN ('active','applied_on_next_start')`)
 	if err != nil {
 		return err
 	}
@@ -100,14 +100,41 @@ func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJo
 		err = runtime.WithIdleNetworkRuntime(ctx, j.crew, j.slug, func() (provider.CrewConfig, error) {
 			return goapi.BuildCrewRuntimeConfig(ctx, s.db, j.crew, j.workspace)
 		}, func(id string) error {
+			// Read the policy and apply it to the sidecar before taking the
+			// writer: a sidecar restart can take seconds and SQLite runs with
+			// _txlock=immediate, so doing it inside the transaction stalled
+			// every write in the server. The idle gate is held throughout, and
+			// a revocation always stops the runtime, so an older policy applied
+			// here cannot outlive a newer narrowing; the revision check below
+			// only records the result when nothing changed in between.
+			spec := orchestrator.CrewSidecarSpec{CrewID: j.crew, WorkspaceID: j.workspace, ContainerID: id}
+			var raw sql.NullString
+			if err := s.db.QueryRowContext(ctx, `SELECT network_mode,allowed_domains,allow_private_endpoints FROM crews WHERE id=? AND network_policy_revision=? AND deleted_at IS NULL`, j.crew, j.revision).Scan(&spec.NetworkMode, &raw, &spec.AllowPrivateEndpoints); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil // superseded; the next pass picks up the newer revision
+				}
+				return err
+			}
+			if raw.Valid {
+				if err := json.Unmarshal([]byte(raw.String), &spec.AllowedDomains); err != nil {
+					return err
+				}
+			}
+			// A stopped crew starts with allowed_domains (network_runtime_domains
+			// is cleared below), so its requests are as available as a live one's.
+			state := "applied_on_next_start"
+			if id != "" {
+				if err := s.orchestrator.ApplyCrewNetworkPolicy(ctx, spec); err != nil {
+					return err
+				}
+				state = "active"
+			}
 			tx, err := s.db.BeginTx(ctx, nil)
 			if err != nil {
 				return err
 			}
 			defer tx.Rollback()
-			// Reserve the writer before changing the sidecar. A revocation must
-			// not commit and then be overwritten by this older runtime change.
-			result, err := tx.ExecContext(ctx, `UPDATE crews SET network_policy_revision=network_policy_revision WHERE id=? AND network_policy_revision=? AND deleted_at IS NULL AND network_recycle_required=0 AND network_apply_state<>'active'`, j.crew, j.revision)
+			result, err := tx.ExecContext(ctx, `UPDATE crews SET network_runtime_domains=NULL,network_apply_state=?,network_apply_error=NULL WHERE id=? AND network_policy_revision=? AND deleted_at IS NULL AND network_recycle_required=0 AND network_apply_state<>'active'`, state, j.crew, j.revision)
 			if err != nil {
 				return err
 			}
@@ -115,27 +142,7 @@ func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJo
 			if err != nil || n == 0 {
 				return err
 			}
-			state := "applied_on_next_start"
-			if id != "" {
-				spec := orchestrator.CrewSidecarSpec{CrewID: j.crew, WorkspaceID: j.workspace, ContainerID: id}
-				var raw sql.NullString
-				if err := tx.QueryRowContext(ctx, `SELECT network_mode,allowed_domains,allow_private_endpoints FROM crews WHERE id=?`, j.crew).Scan(&spec.NetworkMode, &raw, &spec.AllowPrivateEndpoints); err != nil {
-					return err
-				}
-				if raw.Valid {
-					if err := json.Unmarshal([]byte(raw.String), &spec.AllowedDomains); err != nil {
-						return err
-					}
-				}
-				if err := s.orchestrator.ApplyCrewNetworkPolicy(ctx, spec); err != nil {
-					return err
-				}
-				if err := egresspolicy.UpdateRequestAvailability(ctx, tx, j.crew, spec.NetworkMode, spec.AllowedDomains, true); err != nil {
-					return err
-				}
-				state = "active"
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE crews SET network_runtime_domains=NULL,network_apply_state=?,network_apply_error=NULL WHERE id=?`, state, j.crew); err != nil {
+			if err := egresspolicy.UpdateRequestAvailability(ctx, tx, j.crew, spec.NetworkMode, spec.AllowedDomains, true); err != nil {
 				return err
 			}
 			return tx.Commit()
@@ -211,6 +218,32 @@ func (s *Server) revokeCrewNetwork(ctx context.Context, crew string) error {
 		_, recordErr := s.db.ExecContext(ctx, `UPDATE crews SET network_apply_state='apply_failed',network_apply_error='Could not confirm runtime stop' WHERE id=? AND network_policy_revision=?`, crew, revision)
 		return errors.Join(err, recordErr)
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE crews SET network_recycle_required=0,network_runtime_domains=NULL,network_apply_state='applied_on_next_start',network_apply_error=NULL WHERE id=? AND network_policy_revision=?`, crew, revision)
-	return err
+	// The runtime is gone; the next start reads allowed_domains. Requests for
+	// hosts that policy still allows (a PATCH can remove one host and add
+	// another) are available from that start on, so their waits can resume.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var mode string
+	var raw sql.NullString
+	err = tx.QueryRowContext(ctx, `UPDATE crews SET network_recycle_required=0,network_runtime_domains=NULL,network_apply_state='applied_on_next_start',network_apply_error=NULL
+        WHERE id=? AND network_policy_revision=? RETURNING network_mode,allowed_domains`, crew, revision).Scan(&mode, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var domains []string
+	if raw.Valid {
+		if err := json.Unmarshal([]byte(raw.String), &domains); err != nil {
+			return err
+		}
+	}
+	if err := egresspolicy.UpdateRequestAvailability(ctx, tx, crew, mode, domains, true); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

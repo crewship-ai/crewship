@@ -145,8 +145,11 @@ func (r *Router) waitForNetworkRequest(w http.ResponseWriter, req *http.Request)
 		Workspace string `json:"workspace_id"`
 		Crew      string `json:"crew_id"`
 		Request   string `json:"request_id"`
+		// Host names the refused site when the agent never saw the request
+		// id: HTTP clients rarely surface headers of a refused CONNECT.
+		Host string `json:"host"`
 	}
-	if readJSONBounded(req, &body, 4096) != nil || body.Request == "" {
+	if readJSONBounded(req, &body, 4096) != nil || (body.Request == "" && body.Host == "") {
 		replyError(w, 400, "Network request required")
 		return
 	}
@@ -170,6 +173,24 @@ func (r *Router) waitForNetworkRequest(w http.ResponseWriter, req *http.Request)
 	if err != nil || a.HumanAuthority == nil || a.TriggerMessageID == "" || a.HumanAuthority.Kind != "" {
 		replyError(w, 403, "A current human chat run is required")
 		return
+	}
+	if body.Request == "" {
+		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(body.Host)), ".")
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		// Only a request this very run raised: the host is a lookup key,
+		// never a way to attach to another run's request.
+		err := tx.QueryRowContext(req.Context(), `SELECT q.id FROM crew_network_requests q JOIN crew_network_request_runs o ON o.request_id=q.id
+        WHERE q.crew_id=? AND o.run_id=? AND o.agent_id=? AND q.host=? AND q.state<>'revoked' ORDER BY q.last_requested_at DESC,q.id LIMIT 1`, body.Crew, run, agent, host).Scan(&body.Request)
+		if errors.Is(err, sql.ErrNoRows) {
+			replyError(w, 409, "Request is unavailable for this run")
+			return
+		}
+		if err != nil {
+			replyInternalError(w, r.logger, "find network request for host", err)
+			return
+		}
 	}
 	raw, err := json.Marshal(a.HumanAuthority)
 	if err != nil {

@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 func TestNetworkRevocationRetriesAfterFailedStop(t *testing.T) {
@@ -87,5 +90,65 @@ func TestNetworkRevocationStaysPendingUntilProviderConfirmsStop(t *testing.T) {
 	network, err := s.loadCrewRuntimeNetwork(ctx, "c")
 	if err != nil || network.Mode != "restricted" || len(network.AllowedDomains) != 0 {
 		t.Fatalf("available policy after stop: %+v, %v", network, err)
+	}
+}
+
+// stoppedNetworkRuntime reports that the crew has no runtime, the way the
+// Docker provider does after the crew stopped on its idle timeout.
+type stoppedNetworkRuntime struct {
+	covSidecarContainer
+	calls int
+}
+
+func (c *stoppedNetworkRuntime) WithIdleNetworkRuntime(_ context.Context, _, _ string, _ func() (provider.CrewConfig, error), apply func(string) error) error {
+	c.calls++
+	return apply("")
+}
+
+func TestApprovedSiteOnStoppedCrewBecomesAvailable(t *testing.T) {
+	s := newTestServerWithDeps(t)
+	rt := &stoppedNetworkRuntime{}
+	s.container = rt
+	mustExec(t, s.db, `INSERT INTO workspaces (id,name,slug) VALUES ('w','W','w')`)
+	mustExec(t, s.db, `INSERT INTO crews (id,workspace_id,name,slug,network_mode,allowed_domains,network_runtime_domains,network_policy_revision,network_apply_state)
+		VALUES ('c','w','C','c','restricted','["api.stripe.com"]','[]',2,'pending_idle')`)
+	mustExec(t, s.db, `INSERT INTO crew_network_requests (id,crew_id,host,port,state,created_at,last_requested_at) VALUES ('r','c','api.stripe.com',443,'pending_idle','2026-12-06T10:00:00Z','2026-12-06T10:00:00Z')`)
+	ctx := context.Background()
+	if err := s.reconcilePendingNetworkPolicies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var crewState, requestState string
+	var runtimeDomains sql.NullString
+	if err := s.db.QueryRow(`SELECT network_apply_state,network_runtime_domains FROM crews WHERE id='c'`).Scan(&crewState, &runtimeDomains); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT state FROM crew_network_requests WHERE id='r'`).Scan(&requestState); err != nil {
+		t.Fatal(err)
+	}
+	if crewState != "applied_on_next_start" || runtimeDomains.Valid || requestState != "active" {
+		t.Fatalf("crew=%s runtime=%v request=%s, want applied_on_next_start, cleared runtime domains, active request", crewState, runtimeDomains, requestState)
+	}
+	// A crew waiting for its next start is settled: the reconciler leaves it alone.
+	if err := s.reconcilePendingNetworkPolicies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rt.calls != 1 {
+		t.Fatalf("reconciler visited a settled crew again: %d calls", rt.calls)
+	}
+}
+
+func TestSupersededNetworkRevisionIsNotRecorded(t *testing.T) {
+	s := newTestServerWithDeps(t)
+	s.container = &stoppedNetworkRuntime{}
+	mustExec(t, s.db, `INSERT INTO workspaces (id,name,slug) VALUES ('w','W','w')`)
+	mustExec(t, s.db, `INSERT INTO crews (id,workspace_id,name,slug,network_mode,allowed_domains,network_policy_revision,network_apply_state)
+		VALUES ('c','w','C','c','restricted','["a.example"]',3,'saved')`)
+	s.applyCrewNetworkPolicy(context.Background(), networkApplyJob{crew: "c", workspace: "w", slug: "c", revision: 2})
+	var state string
+	if err := s.db.QueryRow(`SELECT network_apply_state FROM crews WHERE id='c'`).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "saved" {
+		t.Fatalf("an older revision overwrote the state: %s", state)
 	}
 }

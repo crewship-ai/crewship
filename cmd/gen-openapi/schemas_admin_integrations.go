@@ -162,7 +162,9 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 		"id": stringSchema(), "crew_id": stringSchema(), "crew_name": stringSchema(),
 		"host": stringSchema(), "port": intSchema(), "state": stringSchema(), "can_approve": boolSchema(),
 		"recipients": array(stringSchema()), "reasons": array(stringSchema()), "agent_name": stringSchema(),
-	}, "id", "crew_id", "crew_name", "host", "port", "state", "can_approve", "recipients"))
+		"agent_slug": stringSchema(), "attempts": intSchema(), "created_at": stringSchema(),
+		"last_requested_at": stringSchema(), "approved_at": stringSchema(), "approved_by_name": stringSchema(),
+	}, "id", "crew_id", "crew_name", "host", "port", "state", "can_approve", "recipients", "attempts", "created_at", "last_requested_at"))
 	networkRequestWorkspace := []map[string]any{
 		{"name": "workspace_id", "in": "query", "required": false, "schema": stringSchema(), "description": "Workspace ID or slug. Supply this query parameter or X-Workspace-ID. The query takes precedence."},
 		{"name": "X-Workspace-ID", "in": "header", "required": false, "schema": stringSchema(), "description": "Workspace ID or slug when workspace_id is absent."},
@@ -202,12 +204,13 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 				"backup_excluded": boolSchema(),
 			}, "path", "size_bytes", "modified_at", "backup_excluded")),
 			"folders_available": boolSchema(),
+			"folders_partial":   boolSchema(),
 			"latest_backup": nullableObject(object(map[string]any{
 				"created_at":    map[string]any{"type": "string", "format": "date-time"},
 				"home_captured": boolSchema(),
 			}, "created_at", "home_captured")),
 			"backup_status": map[string]any{"type": "string", "enum": []string{"available", "none", "unavailable"}},
-		}, "folders", "folders_available", "latest_backup", "backup_status")},
+		}, "folders", "folders_available", "folders_partial", "latest_backup", "backup_status")},
 		"GET /api/v1/crews/{crewId}/files/download":    {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
 		"PUT /api/v1/crews/{crewId}/files/save":        {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
 		"GET /api/v1/agents/{agentId}/container-files": {Response: list(anyObject())},

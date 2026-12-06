@@ -300,3 +300,37 @@ func TestNetworkWaitRestartPreservesContinuationAndPausesOrdinaryMessage(t *test
 		}
 	}
 }
+
+// A run whose saved receipt no longer decodes is closed, and the chats
+// behind it in the fixed sweep order still get their continuation.
+func TestNetworkWaitInvalidRunDoesNotBlockOthers(t *testing.T) {
+	ctx := t.Context()
+	db := seedNetworkWait(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE crew_network_requests SET state='active'`)
+	exec(`UPDATE work_items SET state='succeeded'`)
+	exec(`UPDATE work_attempts SET ended_at='now'`)
+	// "run" sorts after "broken", so the broken one is visited first.
+	exec(`INSERT INTO work_items(id,workspace_id,source,source_ref,domain_kind,agent_id,crew_id,session_id,authorized_by_user_id,state,eligible_at,created_at,updated_at)
+		VALUES ('broken-work','ws','chat','broken','host_chat_turn','agent','crew','chat-b','alice','succeeded','now','now','now')`)
+	exec(`INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at,ended_at)
+		VALUES ('broken','broken-work',1,0,'worker','later','now','now','now')`)
+	exec(`INSERT INTO crew_network_request_runs(request_id,run_id,chat_id,agent_id,wait_authority) VALUES('request','broken','chat-b','agent','{"not":"a receipt"}')`)
+	store := NewStore(db)
+	chats, _ := store.QueueReadyNetworkRuns(ctx)
+	if !slices.Contains(chats, "chat") {
+		t.Fatalf("the valid chat was held back by a broken run: %v", chats)
+	}
+	var reason sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT wait_closed_reason FROM crew_network_request_runs WHERE run_id='broken'`).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason.String != "invalid" {
+		t.Fatalf("broken wait was not closed: %v", reason)
+	}
+}

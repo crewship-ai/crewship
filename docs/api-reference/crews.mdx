@@ -1924,7 +1924,7 @@ A network access request records the denied port. Approving it adds the host to 
 
 **Authorization** requires workspace access. Each result requires permission to approve a specific host for that crew.
 **Request** uses the current workspace.
-**Response** returns an array of non-revoked requests, newest activity first. Each card identifies the crew, host, denied port, state, approval availability, and recipient groups.
+**Response** returns an array of non-revoked requests, newest activity first. Each card identifies the crew, host, denied port, state, approval availability, recipient groups, the number of attempts, when the request was first and last made, the most recent requesting agent, and, once approved, when and by whom.
 **Statuses** include 200 for a list (possibly empty), 403 for denied access and 500 for a read failure.
 
 ### `GET /api/v1/crews/{crewId}/network-requests`
@@ -1959,5 +1959,5 @@ A network access request records the denied port. Approving it adds the host to 
 
 **Authorization** requires workspace read access.
 **Request** identifies a crew in that workspace.
-**Response** returns `folders` and `folders_available` from the live scan. The independent backup lookup returns `backup_status` (available, none or unavailable) and, when available, the latest readable backup time and whether it captured Home.
+**Response** returns `folders` and `folders_available` from the live scan, and `folders_partial` when some folders could not be read by the agent user. The independent backup lookup returns `backup_status` (available, none or unavailable) and, when available, the latest readable backup time and whether it captured Home.
 **Statuses** include 200 with `folders_available: false` when the live scan is unavailable, 400 for missing workspace selection, 401 for missing or invalid credentials, 403 for insufficient access, 404 for a crew outside the workspace, 500 for an authentication or database failure, and 503 if credential state changes during authentication.

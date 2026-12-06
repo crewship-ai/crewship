@@ -25,6 +25,12 @@ type networkRequestCard struct {
 	Recipients []string `json:"recipients"`
 	Reasons    []string `json:"reasons,omitempty"`
 	AgentName  string   `json:"agent_name,omitempty"`
+	AgentSlug  string   `json:"agent_slug,omitempty"`
+	Attempts   int      `json:"attempts"`
+	CreatedAt  string   `json:"created_at"`
+	LastAt     string   `json:"last_requested_at"`
+	ApprovedAt string   `json:"approved_at,omitempty"`
+	ApprovedBy string   `json:"approved_by_name,omitempty"`
 }
 
 func (h *CrewHandler) listNetworkRequests(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +61,9 @@ func (h *CrewHandler) listNetworkRequests(w http.ResponseWriter, r *http.Request
 	}
 
 	rows, err := tx.QueryContext(ctx, `SELECT q.id,c.id,c.name,q.host,q.port,q.state,
-        COALESCE((SELECT a.name FROM crew_network_request_runs o JOIN agents a ON a.id=o.agent_id AND a.deleted_at IS NULL WHERE ?<>'' AND o.request_id=q.id AND o.chat_id=? LIMIT 1),''),
+        COALESCE((SELECT a.name||char(31)||a.slug FROM crew_network_request_runs o JOIN agents a ON a.id=o.agent_id AND a.deleted_at IS NULL WHERE o.request_id=q.id AND (?='' OR o.chat_id=?) ORDER BY o.rowid DESC LIMIT 1),''),
+        q.attempts,q.created_at,q.last_requested_at,COALESCE(q.approved_at,''),
+        COALESCE((SELECT NULLIF(u.full_name,'') FROM users u WHERE u.id=q.approved_by),''),
         (SELECT json_group_array(reason) FROM (SELECT f.reason FROM crew_network_request_feedback f WHERE f.request_id=q.id AND f.reason<>'' AND (?='' OR f.chat_id=?) ORDER BY f.updated_at DESC LIMIT 10))
         FROM crew_network_requests q
         JOIN crews c ON c.id=q.crew_id AND c.deleted_at IS NULL
@@ -69,12 +77,14 @@ func (h *CrewHandler) listNetworkRequests(w http.ResponseWriter, r *http.Request
 	var cards []networkRequestCard
 	for rows.Next() {
 		var card networkRequestCard
-		var reasons string
-		if err := rows.Scan(&card.ID, &card.CrewID, &card.CrewName, &card.Host, &card.Port, &card.State, &card.AgentName, &reasons); err != nil {
+		var reasons, agent string
+		if err := rows.Scan(&card.ID, &card.CrewID, &card.CrewName, &card.Host, &card.Port, &card.State, &agent,
+			&card.Attempts, &card.CreatedAt, &card.LastAt, &card.ApprovedAt, &card.ApprovedBy, &reasons); err != nil {
 			rows.Close()
 			replyInternalError(w, h.logger, "scan network request", err)
 			return
 		}
+		card.AgentName, card.AgentSlug, _ = strings.Cut(agent, "\x1f")
 		if err := json.Unmarshal([]byte(reasons), &card.Reasons); err != nil {
 			rows.Close()
 			replyInternalError(w, h.logger, "read request reasons", err)

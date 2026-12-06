@@ -50,12 +50,25 @@ func (s *Store) QueueReadyNetworkRuns(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One run that cannot be continued must not hold back every other chat
+	// (the order is fixed, so it would come first on every pass). A run whose
+	// receipt no longer matches is closed; anything else is retried next pass.
+	var queueErr error
 	for _, run := range runs {
-		if err := s.queueNetworkRun(ctx, run); err != nil && !errors.Is(err, ErrQueueFull) {
-			return nil, err
+		err := s.queueNetworkRun(ctx, run)
+		switch {
+		case err == nil || errors.Is(err, ErrQueueFull):
+		case errors.Is(err, ErrInvalid):
+			if _, closeErr := s.db.ExecContext(ctx, `UPDATE crew_network_request_runs SET wait_authority=NULL,wait_closed_reason='invalid'
+                WHERE run_id=? AND wait_authority IS NOT NULL AND queued_message_id IS NULL`, run); closeErr != nil {
+				queueErr = errors.Join(queueErr, closeErr)
+			}
+		default:
+			queueErr = errors.Join(queueErr, err)
 		}
 	}
-	return s.nextNetworkWakeBatch(ctx)
+	chats, err := s.nextNetworkWakeBatch(ctx)
+	return chats, errors.Join(queueErr, err)
 }
 
 const networkWakeBatchSize = 50

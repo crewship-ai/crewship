@@ -20,6 +20,7 @@ type crewHomeBackup struct {
 type crewHomeFoldersResponse struct {
 	Folders          []json.RawMessage `json:"folders"`
 	FoldersAvailable bool              `json:"folders_available"`
+	FoldersPartial   bool              `json:"folders_partial"`
 	LatestBackup     *crewHomeBackup   `json:"latest_backup"`
 	BackupStatus     string            `json:"backup_status"`
 }
@@ -45,11 +46,12 @@ func (h *ProxyHandler) CrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := crewHomeFoldersResponse{Folders: []json.RawMessage{}, BackupStatus: "none"}
-	if folders, err := h.scanCrewHomeFolders(ctx, crewID); err != nil {
+	if folders, partial, err := h.scanCrewHomeFolders(ctx, crewID); err != nil {
 		h.logger.Debug("crew home folders unavailable", "crew_id", crewID, "error", err)
 	} else {
 		data.Folders = folders
 		data.FoldersAvailable = true
+		data.FoldersPartial = partial
 	}
 
 	backupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -64,27 +66,28 @@ func (h *ProxyHandler) CrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, data)
 }
 
-func (h *ProxyHandler) scanCrewHomeFolders(ctx context.Context, crewID string) ([]json.RawMessage, error) {
+func (h *ProxyHandler) scanCrewHomeFolders(ctx context.Context, crewID string) ([]json.RawMessage, bool, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 	resp, err := h.ipcGet(scanCtx, fmt.Sprintf("/crews/%s/home-folders", url.PathEscape(crewID)))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("home folder scan returned HTTP %d", resp.StatusCode)
+		return nil, false, fmt.Errorf("home folder scan returned HTTP %d", resp.StatusCode)
 	}
 	var data struct {
 		Folders []json.RawMessage `json:"folders"`
+		Partial bool              `json:"partial"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if data.Folders == nil {
-		return nil, fmt.Errorf("invalid home folder listing")
+		return nil, false, fmt.Errorf("invalid home folder listing")
 	}
-	return data.Folders, nil
+	return data.Folders, data.Partial, nil
 }
 
 func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspaceID string) (*crewHomeBackup, error) {

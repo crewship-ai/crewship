@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"testing"
 
@@ -295,5 +296,85 @@ func TestCrewRenameServiceNetworkAuthority(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Removing a host that was approved but is still waiting for idle takes
+// nothing away from the live runtime, so the crew keeps running.
+func TestCrewNetworkRemovingPendingHostKeepsRuntime(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted',allowed_domains='["first.example.org","new.example.org"]',
+		network_runtime_domains='["first.example.org"]',network_apply_state='pending_idle',network_policy_revision=4 WHERE id=?`, f.crew)
+	if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	rr := f.do(f.user, "PATCH", "/api/v1/crews/"+f.crew, `{"allowed_domains":["first.example.org"]}`)
+	if rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	var effective, state string
+	var recycle bool
+	if err := f.db.QueryRow(`SELECT network_runtime_domains,network_apply_state,network_recycle_required FROM crews WHERE id=?`, f.crew).Scan(&effective, &state, &recycle); err != nil {
+		t.Fatal(err)
+	}
+	if recycle || effective != `["first.example.org"]` || state != "saved" {
+		t.Fatalf("recycle=%t effective=%s state=%s; removing a pending host must not stop the crew", recycle, effective, state)
+	}
+	// Removing a host the runtime does serve still stops it at once.
+	if rr := f.do(f.user, "PATCH", "/api/v1/crews/"+f.crew, `{"allowed_domains":[]}`); rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	if err := f.db.QueryRow(`SELECT network_recycle_required FROM crews WHERE id=?`, f.crew).Scan(&recycle); err != nil || !recycle {
+		t.Fatalf("live removal did not ask for a runtime stop: %v", err)
+	}
+}
+
+// Adding a host while a revocation is still unconfirmed keeps the failure in view.
+func TestCrewNetworkDeferredAddKeepsFailedRevocationVisible(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted',allowed_domains='["first.example.org"]',network_recycle_required=1,
+		network_apply_state='apply_failed',network_apply_error='Could not confirm runtime stop',network_policy_revision=2 WHERE id=?`, f.crew)
+	execOrFatal(t, f.db, `UPDATE workspace_members SET role='MANAGER' WHERE id=?`, f.member)
+	if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	if rr := f.do(f.user, "PATCH", "/api/v1/crews/"+f.crew, `{"add_allowed_domain":"new.example.org"}`); rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	var state string
+	var reason sql.NullString
+	if err := f.db.QueryRow(`SELECT network_apply_state,network_apply_error FROM crews WHERE id=?`, f.crew).Scan(&state, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if state != "apply_failed" || !reason.Valid {
+		t.Fatalf("state=%s reason=%v; an unconfirmed revocation was hidden", state, reason)
+	}
+}
+
+// The approver's queue says how often the agent asked and, once approved, by whom.
+func TestCrewNetworkRequestCardDetails(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted', allowed_domains=NULL WHERE id=?`, f.crew)
+	execOrFatal(t, f.db, `UPDATE users SET full_name='Olga Owner' WHERE id=?`, f.owner)
+	execOrFatal(t, f.db, `INSERT INTO crew_network_requests(id,crew_id,host,port,attempts,created_at,last_requested_at) VALUES('waiting',?,'api.example.org',443,3,'2026-12-06T10:00:00Z','2026-12-06T10:12:00Z')`, f.crew)
+	execOrFatal(t, f.db, `INSERT INTO crew_network_requests(id,crew_id,host,port,state,created_at,last_requested_at,approved_by,approved_at) VALUES('done',?,'docs.example.org',443,'active','2026-12-06T09:00:00Z','2026-12-06T09:00:00Z',?,'2026-12-06T09:05:00Z')`, f.crew, f.owner)
+	rr := f.do(f.owner, "GET", "/api/v1/network-requests", "")
+	if rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	var cards []networkRequestCard
+	if err := json.Unmarshal(rr.Body.Bytes(), &cards); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]networkRequestCard{}
+	for _, c := range cards {
+		byID[c.ID] = c
+	}
+	w, d := byID["waiting"], byID["done"]
+	if w.Attempts != 3 || w.CreatedAt != "2026-12-06T10:00:00Z" || w.LastAt != "2026-12-06T10:12:00Z" || !w.CanApprove || w.ApprovedAt != "" {
+		t.Fatalf("waiting card: %+v", w)
+	}
+	if d.ApprovedBy != "Olga Owner" || d.ApprovedAt != "2026-12-06T09:05:00Z" || d.CanApprove {
+		t.Fatalf("approved card: %+v", d)
 	}
 }

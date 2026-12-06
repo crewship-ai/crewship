@@ -740,9 +740,24 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		}
 		before := parseAllowedDomains(oldDomains)
 		removed := networkExpansion(c.NetworkMode, c.AllowedDomains, oldMode, before) != networkUnchangedOrNarrower
+		// What the runtime enforces can still be the older, narrower set while
+		// an approved host waits for idle. Removing only such a host takes
+		// nothing away from the live runtime, so it must not stop the crew.
+		removedLive := removed
+		if removed {
+			var runtimeDomains sql.NullString
+			if err := tx.QueryRowContext(r.Context(), `SELECT network_runtime_domains FROM crews WHERE id=?`, crewID).Scan(&runtimeDomains); err != nil {
+				replyInternalError(w, h.logger, "read effective network policy", err)
+				return
+			}
+			if runtimeDomains.Valid {
+				live := runtimeDomains.String
+				removedLive = networkExpansion(c.NetworkMode, c.AllowedDomains, oldMode, parseAllowedDomains(&live)) != networkUnchangedOrNarrower
+			}
+		}
 		networkChanged = privateChanged || removed || expansion != networkUnchangedOrNarrower
 		if networkChanged {
-			deferExpansion = oldMode == "restricted" && c.NetworkMode == "restricted" && !removed && !servicesChanged && !privateChanged
+			deferExpansion = oldMode == "restricted" && c.NetworkMode == "restricted" && !removedLive && !servicesChanged && !privateChanged
 			var effective any
 			if deferExpansion {
 				effective = "[]"
@@ -750,10 +765,17 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 					effective = *oldDomains
 				}
 			}
+			// A deferred change keeps an unconfirmed revocation visible: while
+			// network_recycle_required is still set, the old runtime may serve a
+			// removed host, and "saved" would hide that.
+			var applyState string
+			var applyError sql.NullString
 			err := tx.QueryRowContext(r.Context(), `UPDATE crews SET network_policy_revision=network_policy_revision+1,
-				network_apply_state='saved', network_apply_error=NULL,
+				network_apply_state=CASE WHEN ? AND network_recycle_required=1 AND network_apply_state='apply_failed' THEN network_apply_state ELSE 'saved' END,
+				network_apply_error=CASE WHEN ? AND network_recycle_required=1 AND network_apply_state='apply_failed' THEN network_apply_error ELSE NULL END,
                 network_recycle_required=CASE WHEN ? THEN network_recycle_required ELSE 1 END,
-				network_runtime_domains=CASE WHEN ? THEN COALESCE(network_runtime_domains,?) ELSE NULL END WHERE id=? RETURNING network_policy_revision`, deferExpansion, deferExpansion, effective, crewID).Scan(&policyRevision)
+				network_runtime_domains=CASE WHEN ? THEN COALESCE(network_runtime_domains,?) ELSE NULL END WHERE id=? RETURNING network_policy_revision,network_apply_state,network_apply_error`,
+				deferExpansion, deferExpansion, deferExpansion, deferExpansion, effective, crewID).Scan(&policyRevision, &applyState, &applyError)
 			if err != nil {
 				replyInternalError(w, h.logger, "save pending network policy", err)
 				return
@@ -762,8 +784,10 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 				replyInternalError(w, h.logger, "update network request availability", err)
 				return
 			}
-			state := "saved"
-			c.NetworkApplyState, c.NetworkApplyError = &state, nil
+			c.NetworkApplyState, c.NetworkApplyError = &applyState, nil
+			if applyError.Valid {
+				c.NetworkApplyError = &applyError.String
+			}
 		}
 	}
 	if decision != nil || networkChanged {
