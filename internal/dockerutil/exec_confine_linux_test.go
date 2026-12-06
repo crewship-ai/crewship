@@ -119,7 +119,7 @@ func TestConfineExec_PresenceLoaderVariablesStopEnv(t *testing.T) {
 func TestPrivilegedHelperEnv_NeutralisesBashShellOptions(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
-		t.Skip("bash not installed")
+		t.Fatalf("bash is required for this probe on Linux: %v", err)
 	}
 	crewEnv := []string{"PATH=/usr/bin:/bin", "SHELLOPTS=noexec", "BASHOPTS=nullglob"}
 	script := []string{bash, "-c", "echo helper-script-ran"}
