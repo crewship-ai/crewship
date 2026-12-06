@@ -93,9 +93,21 @@ class Instance:
             "X-Workspace-ID": owner["workspace_id"],
         }
 
+    def select_fixture_image(self, crew_id, image):
+        # Seed the already-built synthetic image before the scenario. The
+        # public runtime_image field validates registry references, while
+        # this image exists only on this runner. Policy writes below use HTTP.
+        image_id = docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip()
+        require(image_id.startswith("sha256:") and len(image_id) == 71, "missing immutable fixture image")
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=rw", uri=True)) as db, db:
+            changed = db.execute(
+                "UPDATE crews SET cached_image=? WHERE id=? AND cached_image IS NULL",
+                (image_id, crew_id),
+            ).rowcount
+            require(changed == 1, "could not set the fixture's initial image")
+
     def policy(self, crew_id):
-        # Read the revision alongside the state exposed by the API, using a
-        # read-only SQLite connection so the test cannot seed or repair it.
+        # Observe the revision and persisted state using a read-only connection.
         with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
             return db.execute(
                 "SELECT network_policy_revision, network_apply_state "
@@ -132,9 +144,9 @@ def exercise(instance, helper, image, slug):
         "slug": slug,
         "network_mode": "restricted",
         "allow_private_endpoints": True,
-        "runtime_image": image,
         "devcontainer_config": json.dumps({"image": image}),
     })["id"]
+    instance.select_fixture_image(crew_id, image)
     crew_path = "/crews/" + crew_id
     container = instance.api("POST", crew_path + "/container-start")["container_id"]
     runtime = container_facts(container)
