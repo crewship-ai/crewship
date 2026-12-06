@@ -14,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/egressallow"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // A denial carries an authority (host and optional port), never a URL or wildcard.
@@ -101,7 +102,7 @@ func recordCrewNetworkRequest(ctx context.Context, tx *sql.Tx, workspaceID, crew
 	if value, p, ok := deniedNetworkTarget(host, port); !ok || value != host || p != port {
 		return "", errors.New("invalid request destination")
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := tsformat.Format(time.Now())
 	var id string
 	err := tx.QueryRowContext(ctx, `INSERT INTO crew_network_requests(id,crew_id,host,port,created_at,last_requested_at)
         SELECT ?,id,?,?,?,? FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL

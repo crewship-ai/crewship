@@ -11,6 +11,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 type networkRequestCard struct {
@@ -160,7 +161,7 @@ func (h *CrewHandler) networkRequestFeedback(w http.ResponseWriter, r *http.Requ
 		replyError(w, 404, "Chat not found")
 		return
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := tsformat.Format(time.Now())
 	result, err := tx.ExecContext(ctx, `UPDATE crew_network_requests SET last_requested_at=? WHERE id=? AND state='pending_approval' AND EXISTS(SELECT 1 FROM crew_network_request_runs o WHERE o.request_id=? AND o.chat_id=?)`, now, id, id, chat)
 	if err != nil {
 		replyInternalError(w, h.logger, "remind network approvers", err)
