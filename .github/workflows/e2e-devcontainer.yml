@@ -39,14 +39,19 @@ name: E2E Devcontainer
 # globalSetup. Until that lands, a11y scans stay dev-VM manual.
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      podman_cache_only:
+        description: Run only the rootful and rootless Podman provisioning cache checks
+        type: boolean
+        default: false
   schedule:
     - cron: "30 2 * * *" # nightly 02:30 UTC
 
 # GitHub cron jitter can be ±5 min; cancel any in-flight run if a fresh
 # schedule fires so we don't queue duplicate slow E2E runs.
 concurrency:
-  group: e2e-devcontainer-${{ github.ref }}
+  group: e2e-devcontainer-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.podman_cache_only && '-podman-cache' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -59,6 +64,7 @@ env:
 
 jobs:
   e2e-devcontainer:
+    if: github.event_name != 'workflow_dispatch' || !inputs.podman_cache_only
     name: E2E Devcontainer Provisioning
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -148,3 +154,78 @@ jobs:
         if: always()
         run: |
           [ -f /tmp/crewship.pid ] && kill "$(cat /tmp/crewship.pid)" 2>/dev/null || true
+
+  podman-provision-cache:
+    name: Podman provisioning cache (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [rootful, rootless]
+    env:
+      PODMAN_MODE: ${{ matrix.mode }}
+      PODMAN_CACHE_BASE: docker.io/library/alpine@sha256:9a02d613f3a6d99870f9a9dd74a8cd2fe7cd1e61ff8d0b44381464e26b8b8d0d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Start isolated Podman service
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq podman
+          fi
+          state="$(mktemp -d "$RUNNER_TEMP/podman-cache-XXXXXXXX")"
+          socket="$state/podman.sock"
+          export XDG_RUNTIME_DIR="$state/runtime"
+          mkdir -m 0700 "$XDG_RUNTIME_DIR"
+          runner=()
+          expected_rootless=true
+          if [ "$PODMAN_MODE" = rootful ]; then
+            runner=(sudo)
+            expected_rootless=false
+          else
+            # This cache fixture is offline. Use the supported user-mode
+            # network backend without changing the runner's AppArmor profile.
+            if ! command -v slirp4netns >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq slirp4netns
+            fi
+            export CONTAINERS_CONF_OVERRIDE="$state/containers.conf"
+            printf '[network]\ndefault_rootless_network_cmd = "slirp4netns"\n' > "$CONTAINERS_CONF_OVERRIDE"
+          fi
+          "${runner[@]}" podman --root "$state/graph" --runroot "$state/run" \
+            system service --time=0 "unix://$socket" >"$state/podman.log" 2>&1 &
+          trap 'cat "$state/podman.log" >&2' ERR
+          for _ in $(seq 1 30); do
+            [ -S "$socket" ] && break
+            sleep 1
+          done
+          test -S "$socket"
+          if [ "$PODMAN_MODE" = rootful ]; then
+            sudo chown "$(id -u)" "$socket"
+            chmod 0600 "$socket"
+          fi
+          export DOCKER_HOST="unix://$socket"
+          actual="$(podman --remote --url "$DOCKER_HOST" info --format '{{.Host.Security.Rootless}}')"
+          test "$actual" = "$expected_rootless"
+          podman --remote --url "$DOCKER_HOST" pull "$PODMAN_CACHE_BASE"
+          {
+            echo "DOCKER_HOST=$DOCKER_HOST"
+            echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+            echo "PODMAN_CACHE_LOG=$state/podman.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Provision twice and verify the same immutable image
+        run: go test -tags podman_provision_cache -run '^TestPodmanProvisionWarmCache$' -v -count=1 ./internal/devcontainer
+
+      - name: Dump Podman log on failure
+        if: failure() && env.PODMAN_CACHE_LOG != ''
+        run: cat "$PODMAN_CACHE_LOG"
