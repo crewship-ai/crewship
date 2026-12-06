@@ -93,6 +93,8 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			_, _ = w.Write([]byte("[]"))
 		case strings.Contains(r.URL.Path, "/images/") && strings.HasSuffix(r.URL.Path, "/json"):
 			_, _ = w.Write([]byte(`{"Id":"sha256:runtime","Config":{"Env":[]}}`))
 		case strings.HasSuffix(r.URL.Path, "/json"):
@@ -151,6 +153,54 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 	cfg := provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted"}
 	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
 		t.Fatalf("replacement with extra volumes: %v, want unverified replacement storage", err)
+	}
+}
+
+func TestIdleNetworkRuntimeAfterRename(t *testing.T) {
+	for _, current := range []string{"missing", "stopped", "also-running"} {
+		t.Run(current, func(t *testing.T) {
+			const oldID = "runtime-before-rename"
+			labels := map[string]string{
+				resourcelifecycle.InstanceLabel: "installation", crewCrewIDLabel: "crew",
+				crewCrewLabel: "before", crewKindLabel: crewRuntimeKind,
+			}
+			p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/containers/json"):
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": oldID, "Labels": labels, "State": "running"}})
+				case strings.HasSuffix(r.URL.Path, "/"+oldID+"/json"):
+					_ = json.NewEncoder(w).Encode(map[string]any{"Id": oldID, "Config": map[string]any{"Labels": labels}, "State": map[string]any{"Running": true, "Status": "running"}})
+				case strings.HasSuffix(r.URL.Path, "/json"):
+					if current == "missing" {
+						http.Error(w, `{"message":"no such container"}`, http.StatusNotFound)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"Id": "current-runtime", "State": map[string]any{"Running": current == "also-running"}})
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			t.Cleanup(cleanup)
+			p.cfg.InstanceID = "installation"
+			var observed, applied string
+			p.SetRuntimeIdleVerifier(func(_ context.Context, crew, id string) error {
+				observed = id
+				return nil
+			})
+			err := p.WithIdleNetworkRuntime(t.Context(), "crew", "after", nil, func(id string) error {
+				applied = "applied:" + id
+				return nil
+			})
+			if current == "also-running" {
+				if !errors.Is(err, provider.ErrRuntimeObservation) || applied != "" {
+					t.Fatalf("ambiguous runtimes: applied=%q err=%v", applied, err)
+				}
+			} else if err != nil || observed != oldID || applied != "applied:"+oldID {
+				t.Fatalf("renamed runtime: observed=%q applied=%q err=%v", observed, applied, err)
+			}
+		})
 	}
 }
 

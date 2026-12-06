@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -424,20 +425,29 @@ func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug stri
 		return provider.ErrRuntimeOccupied
 	}
 	defer release()
-	status, err := p.ContainerStatus(ctx, p.CrewContainerName(crewID, slug))
-	if errors.Is(err, provider.ErrContainerNotFound) || (err == nil && status.State == "stopped") {
+	id, err := p.networkRuntimeID(ctx, crewID, slug)
+	if err != nil {
+		return err
+	}
+	if id == "" {
 		return apply("")
 	}
+	inspection, err := p.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return err
 	}
-	inspection, err := p.client.ContainerInspect(ctx, status.ID, client.ContainerInspectOptions{})
-	if err != nil {
-		return err
+	if inspection.Container.ID != id || inspection.Container.Config == nil {
+		return provider.ErrRuntimeObservation
 	}
-	id := inspection.Container.ID
+	runtimeSlug := crewSlugFromInspect(inspection.Container.Config)
 	var fenceConfig *provider.CrewConfig
-	if p.egressFenceWanted(provider.CrewConfig{ID: crewID, Slug: slug}) {
+	if p.egressFenceWanted(provider.CrewConfig{ID: crewID, Slug: slug}) ||
+		p.egressFenceWanted(provider.CrewConfig{ID: crewID, Slug: runtimeSlug}) {
+		// Service targets and fence eligibility can depend on the slug. Wait
+		// for replacement if the live topology differs from the configuration.
+		if runtimeSlug != slug {
+			return provider.ErrRuntimeOccupied
+		}
 		cfg, err := loadConfig()
 		if err != nil {
 			return fmt.Errorf("load runtime configuration for idle network fence: %w", err)
@@ -451,4 +461,42 @@ func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug stri
 		return err
 	}
 	return apply(id)
+}
+
+// networkRuntimeID runs under the crew's exclusive gate. Check the current
+// name for legacy containers and immutable labels for runtimes predating a rename.
+func (p *Provider) networkRuntimeID(ctx context.Context, crewID, slug string) (string, error) {
+	if p.cfg.InstanceID == "" || crewID == "" {
+		return "", provider.ErrRuntimeObservation
+	}
+	name := p.CrewContainerName(crewID, slug)
+	current, err := p.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	var id string
+	if err == nil {
+		c := current.Container
+		if c.State == nil || c.ID == "" {
+			return "", provider.ErrRuntimeObservation
+		}
+		if c.State.Running || c.State.Restarting || c.State.Dead || c.State.OOMKilled {
+			id = c.ID
+		}
+	} else if !errdefs.IsNotFound(err) {
+		return "", err
+	}
+	filters := make(client.Filters).Add("label", crewCrewIDLabel+"="+crewID)
+	active, err := p.client.ContainerList(ctx, client.ContainerListOptions{Filters: filters})
+	if err != nil {
+		return "", fmt.Errorf("list crew runtimes for network apply: %w", err)
+	}
+	for _, c := range active.Items {
+		if c.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID ||
+			c.Labels[crewCrewIDLabel] != crewID || c.Labels[crewKindLabel] != crewRuntimeKind {
+			continue
+		}
+		if c.ID == "" || (id != "" && id != c.ID) {
+			return "", provider.ErrRuntimeObservation
+		}
+		id = c.ID
+	}
+	return id, nil
 }
