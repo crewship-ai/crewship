@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/access"
@@ -376,5 +378,36 @@ func TestCrewNetworkRequestCardDetails(t *testing.T) {
 	}
 	if d.ApprovedBy != "Olga Owner" || d.ApprovedAt != "2026-12-06T09:05:00Z" || d.CanApprove {
 		t.Fatalf("approved card: %+v", d)
+	}
+}
+
+// An agent probing many hosts cannot flood the approvers' queue, but a host
+// that already waits keeps counting its attempts.
+func TestCrewNetworkRequestQueueIsBounded(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	for i := range maxOpenNetworkRequests {
+		execOrFatal(t, f.db, `INSERT INTO crew_network_requests(id,crew_id,host,port,created_at,last_requested_at) VALUES(?,?,?,443,'now','now')`, fmt.Sprintf("r%d", i), f.crew, fmt.Sprintf("h%d.example.org", i))
+	}
+	record := func(host string) (string, error) {
+		tx, err := f.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		id, err := recordCrewNetworkRequest(t.Context(), tx, f.workspace, f.crew, host, 443, nil)
+		if err == nil {
+			err = tx.Commit()
+		}
+		return id, err
+	}
+	if _, err := record("new.example.org"); !errors.Is(err, errNetworkRequestLimit) {
+		t.Fatalf("new host past the limit: %v", err)
+	}
+	if id, err := record("h7.example.org"); err != nil || id != "r7" {
+		t.Fatalf("waiting host: %q %v", id, err)
+	}
+	var attempts int
+	if err := f.db.QueryRow(`SELECT attempts FROM crew_network_requests WHERE id='r7'`).Scan(&attempts); err != nil || attempts != 2 {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }

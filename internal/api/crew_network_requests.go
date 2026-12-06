@@ -89,6 +89,10 @@ func (r *Router) recordNetworkDenial(w http.ResponseWriter, req *http.Request) {
 		replyError(w, 404, "Crew not found")
 		return
 	}
+	if errors.Is(err, errNetworkRequestLimit) {
+		replyError(w, http.StatusTooManyRequests, "Too many open network requests for this crew")
+		return
+	}
 	if err != nil {
 		replyInternalError(w, r.logger, "record network request", err)
 		return
@@ -98,9 +102,23 @@ func (r *Router) recordNetworkDenial(w http.ResponseWriter, req *http.Request) {
 
 type networkRequestOrigin struct{ RunID, ChatID, AgentID string }
 
+// maxOpenNetworkRequests bounds the approvers' queue for one crew. An agent
+// probing many hosts still gets refused; only new cards stop appearing.
+const maxOpenNetworkRequests = 50
+
+var errNetworkRequestLimit = errors.New("too many open network requests for this crew")
+
 func recordCrewNetworkRequest(ctx context.Context, tx *sql.Tx, workspaceID, crewID, host string, port int, origin *networkRequestOrigin) (string, error) {
 	if value, p, ok := deniedNetworkTarget(host, port); !ok || value != host || p != port {
 		return "", errors.New("invalid request destination")
+	}
+	var open int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_network_requests WHERE crew_id=? AND state='pending_approval'
+        AND NOT EXISTS(SELECT 1 FROM crew_network_requests s WHERE s.crew_id=? AND s.host=? AND s.port=? AND s.state IN ('pending_approval','pending_idle'))`, crewID, crewID, host, port).Scan(&open); err != nil {
+		return "", err
+	}
+	if open >= maxOpenNetworkRequests {
+		return "", errNetworkRequestLimit
 	}
 	now := tsformat.Format(time.Now())
 	var id string
