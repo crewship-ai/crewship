@@ -2146,9 +2146,18 @@ func (p *Provider) checkConfinedExecContainerEnv(ctx context.Context, containerI
 // variables away from root. A presence-only variable could then only turn the
 // helper into a no-op, and the crew container's own privileged steps refuse
 // such an environment (CheckConfinedExecContainerEnv).
-func (p *Provider) privilegedHelperEnv(ctx context.Context, image string) ([]string, error) {
+//
+// requireInspect turns a failed inspect into an error instead. A helper whose
+// exit 0 leads to a destructive step (the legacy home copy, which then removes
+// its source volume) must not start unverified: a presence-only variable
+// (LD_TRACE_LOADED_OBJECTS) makes the loader print and exit 0 without running
+// the copy at all.
+func (p *Provider) privilegedHelperEnv(ctx context.Context, image string, requireInspect bool) ([]string, error) {
 	insp, err := p.client.ImageInspect(ctx, image)
 	if err != nil {
+		if requireInspect {
+			return nil, fmt.Errorf("inspect helper image %q for presence-only loader variables: %w", image, err)
+		}
 		p.logger.Warn("root helper image not inspected; starting it with the confined environment anyway", "image", image, "error", err)
 		return dockerutil.PrivilegedExecWrapperEnv(), nil
 	}

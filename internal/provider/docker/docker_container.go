@@ -304,8 +304,11 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 
 	// The image ENV carries the crew's containerEnv: the helper overrides
 	// its loader variables and PATH and names its shell absolutely, so
-	// nothing under the agent's old home at /from runs as root.
-	helperEnv, err := p.privilegedHelperEnv(ctx, image)
+	// nothing under the agent's old home at /from runs as root. The image
+	// must be inspected: an exit 0 below removes the legacy volume, and an
+	// unseen presence-only loader variable would make that exit 0 a copy
+	// that never ran.
+	helperEnv, err := p.privilegedHelperEnv(ctx, image, true)
 	if err != nil {
 		return failSafe("prepare copy helper", err)
 	}
@@ -1436,7 +1439,7 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 		// helper mounts the agent's home at /mntvol/0: start it with the
 		// confined-exec environment and an absolute shell, so the agent's
 		// PATH or LD_PRELOAD cannot run its own file as root here.
-		helperEnv, err := p.privilegedHelperEnv(ctx, runtimeImage)
+		helperEnv, err := p.privilegedHelperEnv(ctx, runtimeImage, false)
 		if err != nil {
 			return fmt.Errorf("crew bind preparation: %w", err)
 		}

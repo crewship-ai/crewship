@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
@@ -89,6 +90,41 @@ func TestLegacyHomeCopyHelper_RefusesPresenceLoaderImage(t *testing.T) {
 	if len(f.creates) != 0 || f.volumeCreates != 0 {
 		t.Fatalf("refused migration still created %d containers and %d volumes", len(f.creates), f.volumeCreates)
 	}
+}
+
+// A failed image inspect must not let the legacy home copy run unverified:
+// a presence-only loader variable the inspect would have caught turns the
+// helper into a no-op that exits 0, and exit 0 removes the legacy volume
+// (security review 8, finding 1). The migration fails safe instead.
+func TestLegacyHomeCopyHelper_InspectFailureKeepsLegacyVolume(t *testing.T) {
+	f := &covRT{imgInspectFn: func(int) (string, int) { return `{"message":"daemon busy"}`, 500 }}
+	p := f.provider(t, covRTConfig(t))
+	err := p.migrateLegacyVolume(context.Background(), "legacy-home", "target-home", "crew-image")
+	if err == nil {
+		t.Fatal("migration succeeded although the helper image could not be inspected")
+	}
+	if !strings.Contains(err.Error(), "was NOT removed") {
+		t.Fatalf("err = %v, want the fail-safe error that keeps the legacy volume", err)
+	}
+	if len(f.creates) != 0 || f.volumeCreates != 0 {
+		t.Fatalf("unverified migration still created %d containers and %d volumes", len(f.creates), f.volumeCreates)
+	}
+}
+
+// The ownership helper keeps its fallback: an inspect failure still starts it
+// with the confined environment, because a no-op there loses no data.
+func TestOwnershipHelper_InspectFailureStillConfined(t *testing.T) {
+	f := &covRT{imgInspectFn: func(int) (string, int) { return `{"message":"daemon busy"}`, 500 }}
+	p := f.provider(t, covRTConfig(t))
+	p.detected.Runtime = "docker"
+	if err := p.fixBindMountOwnership(context.Background(), "crew-image", crewDirs{}, []string{"home"}); err != nil {
+		t.Fatalf("ownership helper: %v", err)
+	}
+	if len(f.creates) != 1 {
+		t.Fatalf("creates = %d, want the one ownership helper", len(f.creates))
+	}
+	c := f.creates[0]
+	assertConfinedHelper(t, "ownership helper", c.User, c.Env, c.Entrypoint)
 }
 
 func fenceCrewContainer(env string) string {

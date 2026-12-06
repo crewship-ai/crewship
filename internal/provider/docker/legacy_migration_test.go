@@ -37,6 +37,7 @@ type fakeDaemon struct {
 	volumeListErr  bool     // VolumeList returns 500
 	waitExit       int64    // exit code returned by ContainerWait
 	createFails    bool     // ContainerCreate returns 500
+	inspectFails   bool     // ImageInspect returns 500
 
 	// recorded calls
 	stoppedContainers []string
@@ -69,6 +70,10 @@ func (f *fakeDaemon) handler(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && strings.Contains(path, "/images/") && strings.HasSuffix(path, "/json"):
 			// The copy helper's image ENV is inspected for presence-only
 			// loader variables before it is created.
+			if f.inspectFails {
+				http.Error(w, `{"message":"inspect boom"}`, http.StatusInternalServerError)
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"Id": "sha256:busybox", "Config": map[string]any{"Env": []string{"PATH=/usr/bin:/bin"}}})
 
 		case r.Method == http.MethodPost && strings.Contains(path, "/containers/create"):
@@ -296,6 +301,32 @@ func TestMigrateLegacy_HelperNonZeroDoesNotRemoveLegacy(t *testing.T) {
 	}
 	if contains(f.removedVolumes, legacyHome) {
 		t.Fatalf("legacy volume MUST NOT be removed when copy failed; removed=%v", f.removedVolumes)
+	}
+	if !strings.Contains(err.Error(), legacyHome) {
+		t.Errorf("error should name the legacy volume %q: %v", legacyHome, err)
+	}
+}
+
+// Helper image cannot be inspected => error, nothing created, legacy volume
+// NOT removed. Without the inspect a presence-only loader variable could turn
+// the copy into a no-op that exits 0 (security review 8, finding 1).
+func TestMigrateLegacy_ImageInspectFailureDoesNotRemoveLegacy(t *testing.T) {
+	f := &fakeDaemon{
+		volumeNames:  []string{legacyHome},
+		inspectFails: true,
+	}
+	p, cleanup := newMigProvider(t, f)
+	defer cleanup()
+
+	err := p.migrateLegacyCrewResources(context.Background(), migCrewID, migSlug, migImage)
+	if err == nil {
+		t.Fatal("expected error when the helper image cannot be inspected")
+	}
+	if contains(f.removedVolumes, legacyHome) {
+		t.Fatalf("legacy volume MUST NOT be removed after an unverified copy; removed=%v", f.removedVolumes)
+	}
+	if f.helperCreates != 0 || len(f.createdVolumes) != 0 {
+		t.Fatalf("unverified migration created %d helpers and volumes %v", f.helperCreates, f.createdVolumes)
 	}
 	if !strings.Contains(err.Error(), legacyHome) {
 		t.Errorf("error should name the legacy volume %q: %v", legacyHome, err)
