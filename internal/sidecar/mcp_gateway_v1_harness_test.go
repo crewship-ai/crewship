@@ -368,7 +368,7 @@ func newGatewayHarness(t *testing.T, opts ...gwOption) *gwHarness {
 		// httptest TLS servers share one certificate; trust it.
 		s.mcpV1.baseTransport = httptest.NewTLSServer(http.NotFoundHandler()).Client().Transport
 		if s.mcpV1.audit != nil {
-			s.mcpV1.audit.retryBase = 20 * time.Millisecond
+			s.mcpV1.audit.retryBase.Store(int64(20 * time.Millisecond))
 		}
 	}
 	sidecar := httptest.NewServer(s.buildHandler(nil))

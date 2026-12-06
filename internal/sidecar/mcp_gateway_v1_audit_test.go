@@ -142,13 +142,15 @@ func TestMCPGatewayV1_AuditSpoolSurvivesRestartAndDeliversOnce(t *testing.T) {
 	}
 	// "Restart": a new auditor on the same state dir.
 	h.s.mcpV1.audit.Close()
-	h.authority.auditFail.Store(false)
+	// crewshipd stays down across the restart, so the replay count cannot
+	// race with a delivery by the new worker.
 	restarted := newMCPAuditor(h.s.ipc, h.s.logger)
-	restarted.retryBase = 20 * time.Millisecond
+	restarted.retryBase.Store(int64(20 * time.Millisecond))
 	t.Cleanup(restarted.Close)
 	if got := restarted.Pending(); got != 6 {
 		t.Fatalf("records replayed from spool = %d, want 6 (3 intents + 3 results)", got)
 	}
+	h.authority.auditFail.Store(false)
 	h.authority.waitAudit(t, 6)
 	time.Sleep(100 * time.Millisecond) // any duplicate delivery would land now
 	recs := h.authority.auditRecords()

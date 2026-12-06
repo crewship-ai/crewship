@@ -35,9 +35,7 @@ func newCompactTestAuditor(t *testing.T) (*mcpAuditor, *atomic.Int64) {
 	t.Cleanup(srv.Close)
 	a := newMCPAuditor(&IPCConfig{BaseURL: srv.URL, Token: "t", CrewID: "crew-c"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(a.Close)
-	a.mu.Lock()
-	a.retryBase = 10 * time.Millisecond
-	a.mu.Unlock()
+	a.retryBase.Store(int64(10 * time.Millisecond))
 	return a, &accepted
 }
 

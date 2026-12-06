@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -165,7 +166,9 @@ type mcpAuditor struct {
 	maxLiveBytes       int64
 	compactMinBytes    int64
 	denialWindow       time.Duration
-	retryBase          time.Duration
+	// retryBase is read by the worker goroutine; tests shorten it while the
+	// worker runs, so it is atomic.
+	retryBase atomic.Int64
 
 	mu        sync.Mutex
 	pending   []mcpAuditRecord
@@ -222,7 +225,6 @@ func newMCPAuditor(ipc *IPCConfig, logger *slog.Logger) *mcpAuditor {
 		maxLiveBytes:       mcpAuditMaxLiveBytes,
 		compactMinBytes:    mcpAuditSpoolCompactMinBytes,
 		denialWindow:       mcpAuditDenialWindow,
-		retryBase:          time.Second,
 		spoolPath:          mcpAuditSpoolPath(ipc),
 		pendingBy:          map[string]int{},
 		denials:            map[mcpDenialKey]*mcpDenialBucket{},
@@ -230,11 +232,15 @@ func newMCPAuditor(ipc *IPCConfig, logger *slog.Logger) *mcpAuditor {
 		stop:               make(chan struct{}),
 		done:               make(chan struct{}),
 	}
+	a.retryBase.Store(int64(time.Second))
 	if err := a.openSpool(); err != nil {
 		logger.Error("MCP gateway audit spool unavailable; gateway calls will be refused", "path", a.spoolPath, "error", err)
 	}
+	// Read the replayed backlog before the worker starts: afterwards the
+	// worker owns a.pending and only reads under a.mu are safe.
+	replayed := len(a.pending) > 0
 	go a.worker()
-	if len(a.pending) > 0 {
+	if replayed {
 		a.signal()
 	}
 	return a
@@ -619,7 +625,7 @@ func (a *mcpAuditor) worker() {
 				a.logger.Warn("MCP gateway audit delivery failing; records kept in spool", "reason", err.Error())
 			}
 			if backoff == 0 {
-				backoff = a.retryBase
+				backoff = time.Duration(a.retryBase.Load())
 			} else if backoff *= 2; backoff > mcpAuditMaxRetry {
 				backoff = mcpAuditMaxRetry
 			}
