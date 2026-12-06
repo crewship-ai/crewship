@@ -4,10 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/access"
+	"github.com/crewship-ai/crewship/internal/egressallow"
 )
 
 type networkExpansionScope int
@@ -25,9 +25,10 @@ func networkExpansion(beforeMode string, before []string, afterMode string, afte
 	if afterMode == "free" {
 		return networkBroadAccess
 	}
+	previous := egressallow.NewDomainAllowlist(before)
 	scope := networkUnchangedOrNarrower
 	for _, host := range after {
-		if slices.Contains(before, host) {
+		if previous.IsAllowed(host) {
 			continue
 		}
 		if strings.HasPrefix(host, "*.") {

@@ -51,3 +51,50 @@ func TestCrewNetworkWriteAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestCrewNetworkAddHostFromLog(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	path := "/api/v1/crews/" + f.crew
+	execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted',allowed_domains='["first.example.org"]' WHERE id=?`, f.crew)
+	if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	body := `{"add_allowed_domain":"new.example.org"}`
+	if rr := f.do(f.user, "PATCH", path, body); rr.Code != 403 {
+		t.Fatalf("member: %d %s", rr.Code, rr.Body.String())
+	}
+	execOrFatal(t, f.db, `UPDATE workspace_members SET role='MANAGER' WHERE id=?`, f.member)
+	for range 2 {
+		if rr := f.do(f.user, "PATCH", path, body); rr.Code != 200 {
+			t.Fatalf("manager: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	var desired, effective, state string
+	var revision int
+	if err := f.db.QueryRow(`SELECT allowed_domains,network_runtime_domains,network_apply_state,network_policy_revision FROM crews WHERE id=?`, f.crew).Scan(&desired, &effective, &state, &revision); err != nil {
+		t.Fatal(err)
+	}
+	if desired != `["first.example.org","new.example.org"]` || effective != `["first.example.org"]` || state != "saved" || revision != 1 {
+		t.Fatalf("desired=%s effective=%s state=%s revision=%d", desired, effective, state, revision)
+	}
+}
+
+func TestCrewNetworkNarrowingImmediatelyReportsRecycleFailure(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted',allowed_domains='["first.example.org"]' WHERE id=?`, f.crew)
+	if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	rr := f.do(f.user, "PATCH", "/api/v1/crews/"+f.crew, `{"allowed_domains":[]}`)
+	if rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	var state string
+	var empty, hasReason bool
+	if err := f.db.QueryRow(`SELECT network_apply_state, allowed_domains IS NULL AND network_runtime_domains IS NULL,network_apply_error IS NOT NULL FROM crews WHERE id=?`, f.crew).Scan(&state, &empty, &hasReason); err != nil {
+		t.Fatal(err)
+	}
+	if state != "apply_failed" || !empty || !hasReason {
+		t.Fatalf("state=%s revoked=%t reason=%t", state, empty, hasReason)
+	}
+}
