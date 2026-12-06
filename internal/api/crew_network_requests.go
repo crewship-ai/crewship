@@ -5,13 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
-	"github.com/crewship-ai/crewship/internal/runauthority"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/egressallow"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // A denial carries an authority (host and optional port), never a URL or wildcard.
@@ -189,4 +191,41 @@ func (r *Router) waitForNetworkRequest(w http.ResponseWriter, req *http.Request)
 		return
 	}
 	writeJSON(w, 200, map[string]string{"state": "waiting_for_network", "instruction": "Finish this attempt. A new chat turn can continue after the host becomes available."})
+}
+
+func recordNetworkApprovals(ctx context.Context, tx *sql.Tx, crew, workspace, actor, source, oldMode string, oldDomains []string, mode string, domains []string, decision *networkDecision) error {
+	before, after := egressallow.NewDomainAllowlist(oldDomains), egressallow.NewDomainAllowlist(domains)
+	rows, err := tx.QueryContext(ctx, `SELECT id,host FROM crew_network_requests WHERE crew_id=? AND state='pending_approval'`, crew)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id, host string
+		if err := rows.Scan(&id, &host); err != nil {
+			rows.Close()
+			return err
+		}
+		newlyAllowed := oldMode != "free" && !before.IsAllowed(host) && (mode == "free" || after.IsAllowed(host))
+		if newlyAllowed || (decision != nil && decision.ID == id) {
+			ids = append(ids, id)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		_, err := tx.ExecContext(ctx, `UPDATE crew_network_requests SET approved_by=?,
+			approved_role=(SELECT role FROM workspace_members WHERE user_id=? AND workspace_id=?),
+			approved_source=?, approved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+			approved_grant=(SELECT g.id FROM live_access_grants g JOIN workspace_members wm ON wm.id=g.member_id WHERE wm.user_id=? AND wm.workspace_id=? AND wm.role='MANAGER' AND g.crew_id=? AND g.resource_kind='crew' AND g.operation='manage' LIMIT 1),
+			state=CASE WHEN (SELECT network_apply_state FROM crews WHERE id=?)='active' THEN 'active' ELSE 'pending_idle' END,
+			policy_revision=(SELECT network_policy_revision FROM crews WHERE id=?) WHERE id=?`, actor, actor, workspace, source, actor, workspace, crew, crew, crew, id)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

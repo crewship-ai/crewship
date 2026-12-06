@@ -131,6 +131,7 @@ describe("<EgressAllowlistAction>", () => {
     // Existing entries preserved — this must never clobber the allowlist.
     expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
       add_allowed_domain: "raw.githubusercontent.com",
+      network_change_source: "log",
     })
     expect(await screen.findByText(/added to allowlist/i)).toBeInTheDocument()
   })

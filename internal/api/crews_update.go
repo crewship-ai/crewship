@@ -32,6 +32,7 @@ type updateCrewRequest struct {
 	ContainerCPUs          *float64  `json:"container_cpus"`
 	ContainerTTLHours      *int      `json:"container_ttl_hours"`
 	NetworkMode            *string   `json:"network_mode"`
+	NetworkChangeSource    string    `json:"network_change_source"`
 	AddAllowedDomain       *string   `json:"add_allowed_domain"`
 	AllowedDomains         *[]string `json:"allowed_domains"`
 	AllowPrivateEndpoints  *bool     `json:"allow_private_endpoints"`
@@ -93,6 +94,10 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 			replyJSONBodyError(w, err, "Invalid JSON body")
 			return
 		}
+	}
+	if req.NetworkChangeSource != "" && req.NetworkChangeSource != "api" && (req.NetworkChangeSource != "log" || req.AddAllowedDomain == nil) {
+		replyError(w, 400, "Invalid network change source")
+		return
 	}
 	if req.AllowCodexOuterSandbox != nil && !canRole(role, "manage") {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
@@ -734,23 +739,20 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 			c.NetworkApplyState, c.NetworkApplyError = &state, nil
 		}
 	}
-	if decision != nil {
-		if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
-			return
+	if decision != nil || networkChanged {
+		source := req.NetworkChangeSource
+		if source == "" {
+			source = "api"
 		}
-		actor := UserFromContext(r.Context()).ID
-		result, err := tx.ExecContext(r.Context(), `UPDATE crew_network_requests SET approved_by=?, approved_role=?,
-        approved_source=?, approved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-        approved_grant=(SELECT g.id FROM live_access_grants g JOIN workspace_members wm ON wm.id=g.member_id WHERE wm.user_id=? AND wm.workspace_id=? AND wm.role='MANAGER' AND g.crew_id=? AND g.resource_kind='crew' AND g.operation='manage' LIMIT 1),
-        state=CASE WHEN (SELECT network_apply_state FROM crews WHERE id=?)='active' THEN 'active' ELSE 'pending_idle' END,
-        policy_revision=(SELECT network_policy_revision FROM crews WHERE id=?)
-        WHERE id=? AND crew_id=? AND state='pending_approval'`, actor, currentRole, decision.Source, actor, workspaceID, crewID, crewID, crewID, decision.ID, crewID)
+		if decision != nil {
+			if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
+				return
+			}
+			source = decision.Source
+		}
+		err := recordNetworkApprovals(r.Context(), tx, crewID, workspaceID, UserFromContext(r.Context()).ID, source, oldMode, parseAllowedDomains(oldDomains), c.NetworkMode, c.AllowedDomains, decision)
 		if err != nil {
-			replyInternalError(w, h.logger, "record network approval", err)
-			return
-		}
-		if count, err := result.RowsAffected(); err != nil || count != 1 {
-			replyError(w, 409, "Network request changed")
+			replyInternalError(w, h.logger, "record network approvals", err)
 			return
 		}
 	}

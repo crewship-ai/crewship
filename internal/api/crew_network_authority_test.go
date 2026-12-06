@@ -135,3 +135,35 @@ func TestCrewNetworkAddHostWithUnchangedEnvironment(t *testing.T) {
 		t.Fatalf("state=%s effective=%s retry=%t err=%v", state, domains, retry, err)
 	}
 }
+
+func TestCrewNetworkRequestApprovalAudit(t *testing.T) {
+	for _, source := range []string{"chat", "inbox", "log", "api"} {
+		t.Run(source, func(t *testing.T) {
+			f := newCrewManageHTTPFixture(t)
+			execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted', allowed_domains=NULL WHERE id=?`, f.crew)
+			for _, host := range []string{"docs.example.org", "other.example.org"} {
+				execOrFatal(t, f.db, `INSERT INTO crew_network_requests(id,crew_id,host,port,created_at,last_requested_at) VALUES(?,?,?,443,'now','now')`, host, f.crew, host)
+			}
+			if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+				t.Fatal(rr.Code, rr.Body.String())
+			}
+			path, method, body := "/api/v1/crews/"+f.crew, "PATCH", `{"add_allowed_domain":"docs.example.org","network_change_source":"`+source+`"}`
+			if source == "chat" || source == "inbox" {
+				path += "/network-requests/docs.example.org/approve"
+				method = "POST"
+				body = `{"source":"` + source + `"}`
+			}
+			if rr := f.do(f.user, method, path, body); rr.Code != 403 {
+				t.Fatal(rr.Code, rr.Body.String())
+			}
+			execOrFatal(t, f.db, `UPDATE workspace_members SET role='MANAGER' WHERE id=?`, f.member)
+			if rr := f.do(f.user, method, path, body); rr.Code != 200 {
+				t.Fatal(rr.Code, rr.Body.String())
+			}
+			var count int
+			if err := f.db.QueryRow(`SELECT count(*) FROM crew_network_requests WHERE (host='docs.example.org' AND approved_by=? AND approved_role='MANAGER' AND approved_grant IS NOT NULL AND approved_source=? AND state='pending_idle') OR (host='other.example.org' AND state='pending_approval' AND approved_by IS NULL)`, f.user, source).Scan(&count); err != nil || count != 2 {
+				t.Fatalf("matched %d rows: %v", count, err)
+			}
+		})
+	}
+}

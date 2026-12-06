@@ -118,7 +118,7 @@ export function EgressAllowlistAction({ entry }: { entry: JournalEntry }) {
       const patch = await apiFetch(`/api/v1/crews/${entry.crew_id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ add_allowed_domain: host }),
+        body: JSON.stringify({ add_allowed_domain: host, network_change_source: "log" }),
       })
       if (!patch.ok) {
         const body = (await patch.json().catch(() => ({}))) as { error?: string }
