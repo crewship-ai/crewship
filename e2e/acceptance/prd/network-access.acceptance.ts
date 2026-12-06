@@ -156,20 +156,32 @@ for (const definition of scenarios) {
       } else {
         const requestCard = card(page, seed.request_id)
         await expect(approve(page)).toHaveCount(0)
-        await expect(requestCard.getByTestId("network-access-recipients")).toHaveText(/\S+/)
+        const recipients = requestCard.getByTestId("network-access-recipients")
+        await expect(recipients).toContainText("Workspace owners and admins")
+        await expect(recipients).toContainText("Managers with access to manage Research")
       }
     }
     await expectRole(chatPage)
 
-    // Restricted chat grants do not grant the Guest generic Inbox access.
+    // The Inbox is the approvers' queue. Other people can read the card in
+    // their own chat without receiving it as an Inbox action.
     let inboxPage: Page | undefined
     if (scenario.grant !== "guest") {
       inboxPage = await context.newPage()
       await inboxPage.goto("/inbox")
       const inboxCard = card(inboxPage, seed.request_id)
-      await expect(inboxCard).toBeVisible()
-      await expect(inboxCard).toHaveAttribute("data-state", "pending_approval")
-      await expectRole(inboxPage)
+      const inboxItems = await read<Array<{ id: string }>>(
+        await actor.get(scoped("/api/v1/network-requests", workspace)), 200, "load the actor's approval queue",
+      )
+      if (scenario.approval) {
+        expect(inboxItems).toEqual(expect.arrayContaining([expect.objectContaining({ id: seed.request_id })]))
+        await expect(inboxCard).toBeVisible()
+        await expect(inboxCard).toHaveAttribute("data-state", "pending_approval")
+        await expectRole(inboxPage)
+      } else {
+        expect(inboxItems.map((item) => item.id)).not.toContain(seed.request_id)
+        await expect(inboxCard).toHaveCount(0)
+      }
     }
 
     if (scenario.chatText) {
