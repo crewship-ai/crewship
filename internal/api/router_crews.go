@@ -246,6 +246,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	r.mux.Handle("GET /api/v1/network-requests", authed(wsCtx(http.HandlerFunc(crews.listNetworkRequests))))
 	r.mux.Handle("GET /api/v1/chats/{chatId}/network-requests", authed(wsCtx(http.HandlerFunc(crews.listNetworkRequests))))
 	r.mux.Handle("GET /api/v1/crews/{crewId}/network-requests", authed(wsCtx(http.HandlerFunc(crews.listNetworkRequests))))
+	r.authedMut("POST", "/api/v1/chats/{chatId}/network-requests/{request}/feedback", roleInline, crews.networkRequestFeedback)
 	r.authedMut("POST", "/api/v1/crews/{crewId}/network-requests/{request}/approve", roleInline, crews.approveNetworkRequest)
 	r.authedMut("PATCH", "/api/v1/crews/{crewId}", roleInline, crews.Update)
 	r.authedMut("PUT", "/api/v1/crews/{crewId}", roleInline, crews.Update)

@@ -15,6 +15,8 @@ interface NetworkRequest {
   port: number
   state: "pending_approval" | "pending_idle" | "active"
   can_approve: boolean
+  agent_name?: string
+  reasons?: string[]
   recipients: string[]
 }
 
@@ -42,6 +44,27 @@ export function NetworkAccessRequests({ workspaceId, chatId }: { workspaceId: st
   })
   const [busy, setBusy] = useState("")
   const [error, setError] = useState("")
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [notice, setNotice] = useState("")
+  async function sendFeedback(id: string, remind: boolean) {
+    if (!chatId) return
+    setBusy(id)
+    setError("")
+    setNotice("")
+    try {
+      const response = await apiFetch(`${path}/${encodeURIComponent(id)}/feedback?workspace_id=${encodeURIComponent(workspaceId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(remind ? { remind: true } : { reason: drafts[id]?.trim() }),
+      })
+      if (!response.ok) throw await toApiError(response, "Could not update this request")
+      if (!remind) setDrafts(previous => ({ ...previous, [id]: "" }))
+      setNotice(remind ? "Reminder sent to approvers." : "Reason shared with approvers.")
+      await query.refetch()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not update this request")
+    } finally { setBusy("") }
+  }
   async function approve(request: NetworkRequest) {
     setBusy(request.id)
     setError("")
@@ -63,11 +86,18 @@ export function NetworkAccessRequests({ workspaceId, chatId }: { workspaceId: st
   if (!actor || status !== "authenticated" || query.isError || !query.data?.length) return null
   return <section aria-label="Network access requests" className="max-h-64 overflow-auto">
     {query.data.map(request => <article key={request.id} data-testid="network-access-request" data-request-id={request.id} data-state={request.state} className="m-2 rounded-md border bg-background p-3">
-      <strong>{request.crew_name} needs <code>{request.host}:{request.port}</code></strong>
+      <strong>{request.agent_name || request.crew_name} needs <code>{request.host}:{request.port}</code></strong>
       <p role="status">{labels[request.state]}</p>
       {request.can_approve && <Button size="sm" disabled={Boolean(busy)} onClick={() => void approve(request)}>Allow for {request.crew_name}</Button>}
       {!request.can_approve && request.state === "pending_approval" && <p data-testid="network-access-recipients">Sent to {request.recipients.join(", ")}.</p>}
+      {request.reasons?.map((reason, i) => <p key={i}>{reason}</p>)}
+      {chatId && !request.can_approve && request.state === "pending_approval" && <div className="flex flex-wrap gap-2">
+        <input aria-label="Reason for network access" maxLength={2000} value={drafts[request.id] ?? ""} onChange={event => setDrafts(previous => ({ ...previous, [request.id]: event.target.value }))} />
+        <Button size="sm" variant="outline" disabled={Boolean(busy) || !drafts[request.id]?.trim()} onClick={() => void sendFeedback(request.id, false)}>Send reason</Button>
+        <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => void sendFeedback(request.id, true)}>Remind approvers</Button>
+      </div>}
     </article>)}
+    {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
   </section>
 }
