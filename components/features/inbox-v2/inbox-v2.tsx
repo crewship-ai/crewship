@@ -1,5 +1,6 @@
 "use client"
 
+import { NetworkAccessRequests } from "@/components/features/crews/network-access-requests"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
@@ -753,6 +754,7 @@ export function InboxV2() {
         menu={phoneMenu}
         ariaLabel="Inbox"
       />
+      {workspaceId && <NetworkAccessRequests workspaceId={workspaceId} />}
       {sourceState.degraded && !inboxFailed && (
         // The page's one banner (KIT-04, bad tone): some source did not answer.
         <PageBanner

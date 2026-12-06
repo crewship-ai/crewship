@@ -55,6 +55,10 @@ type updateCrewRequest struct {
 // GET /api/v1/crews
 
 func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, nil)
+}
+
+func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *networkDecision) {
 	releaseImages := resourcelifecycle.Images(h.db).Use()
 	defer releaseImages()
 
@@ -83,9 +87,11 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req updateCrewRequest
-	if err := readCrewConfigJSON(r, &req); err != nil {
-		replyJSONBodyError(w, err, "Invalid JSON body")
-		return
+	if decision == nil {
+		if err := readCrewConfigJSON(r, &req); err != nil {
+			replyJSONBodyError(w, err, "Invalid JSON body")
+			return
+		}
 	}
 	if req.AllowCodexOuterSandbox != nil && !canRole(role, "manage") {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
@@ -500,6 +506,22 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
 		return
 	}
+	if decision != nil {
+		if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
+			return
+		}
+		var host string
+		err := tx.QueryRowContext(r.Context(), `SELECT host FROM crew_network_requests WHERE id=? AND crew_id=? AND state='pending_approval'`, decision.ID, crewID).Scan(&host)
+		if err == sql.ErrNoRows {
+			replyError(w, 409, "Request is no longer pending")
+			return
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "load network request", err)
+			return
+		}
+		req.AddAllowedDomain = &host
+	}
 	var oldMode string
 	var oldDomains *string
 	var oldPrivate bool
@@ -705,6 +727,26 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			}
 			state := "saved"
 			c.NetworkApplyState, c.NetworkApplyError = &state, nil
+		}
+	}
+	if decision != nil {
+		if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
+			return
+		}
+		actor := UserFromContext(r.Context()).ID
+		result, err := tx.ExecContext(r.Context(), `UPDATE crew_network_requests SET approved_by=?, approved_role=?,
+        approved_source=?, approved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+        approved_grant=(SELECT g.id FROM live_access_grants g JOIN workspace_members wm ON wm.id=g.member_id WHERE wm.user_id=? AND wm.workspace_id=? AND wm.role='MANAGER' AND g.crew_id=? AND g.resource_kind='crew' AND g.operation='manage' LIMIT 1),
+        state=CASE WHEN (SELECT network_apply_state FROM crews WHERE id=?)='active' THEN 'active' ELSE 'pending_idle' END,
+        policy_revision=(SELECT network_policy_revision FROM crews WHERE id=?)
+        WHERE id=? AND crew_id=? AND state='pending_approval'`, actor, currentRole, decision.Source, actor, workspaceID, crewID, crewID, crewID, decision.ID, crewID)
+		if err != nil {
+			replyInternalError(w, h.logger, "record network approval", err)
+			return
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			replyError(w, 409, "Network request changed")
+			return
 		}
 	}
 	if err := tx.Commit(); err != nil {
