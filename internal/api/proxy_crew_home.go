@@ -89,7 +89,7 @@ func (h *ProxyHandler) scanCrewHomeFolders(ctx context.Context, crewID string) (
 
 func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspaceID string) (*crewHomeBackup, error) {
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT file_path FROM backup_catalog
+		SELECT file_path, created_at FROM backup_catalog
 		WHERE workspace_id = ? AND scope IN ('workspace', 'crew')
 		ORDER BY created_at DESC, id DESC`, workspaceID)
 	if err != nil {
@@ -99,10 +99,17 @@ func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspa
 	// Older catalog rows don't identify individual crews. Read manifests in
 	// order and match stable IDs, including crews in workspace-scope backups.
 	var unreadable error
+	var latest *crewHomeBackup
+	var matchedSecond string
 	for rows.Next() {
-		var file string
-		if err := rows.Scan(&file); err != nil {
+		var file, catalogSecond string
+		if err := rows.Scan(&file, &catalogSecond); err != nil {
 			return nil, err
+		}
+		// Catalog timestamps have second precision. Compare manifest timestamps
+		// within the matching second before skipping older catalog entries.
+		if latest != nil && catalogSecond != matchedSecond {
+			break
 		}
 		manifest, err := backup.Inspect(ctx, file)
 		if err != nil {
@@ -115,16 +122,20 @@ func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspa
 			continue
 		}
 		for _, crew := range manifest.Contents.Crews {
-			if crew.ID == crewID {
-				return &crewHomeBackup{
+			if crew.ID == crewID && (latest == nil || manifest.CreatedAt.After(latest.CreatedAt)) {
+				matchedSecond = catalogSecond
+				latest = &crewHomeBackup{
 					CreatedAt:    manifest.CreatedAt,
 					HomeCaptured: slices.Contains(crew.VolumesIncluded, "home"),
-				}, nil
+				}
 			}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if latest != nil {
+		return latest, nil
 	}
 	return nil, unreadable
 }

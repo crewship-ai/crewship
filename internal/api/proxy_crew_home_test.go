@@ -58,6 +58,30 @@ func TestLatestCrewHomeBackupUsesCrewIDAndReportsCapture(t *testing.T) {
 	}
 }
 
+func TestLatestCrewHomeBackupWithinSameCatalogSecond(t *testing.T) {
+	h, userID, workspaceID, crewID := newProxyHandlerWithCrewWorkspace(t, "/tmp/no-such-socket")
+	dir := t.TempDir()
+	second := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+	newest := second.Add(900 * time.Millisecond)
+	for _, entry := range []struct {
+		id      string
+		created time.Time
+		volumes []string
+	}{
+		{"z-older", second.Add(time.Millisecond), []string{"home"}},
+		{"a-newer", newest, nil},
+	} {
+		file := recordCrewHomeBackup(t, h, dir, userID, workspaceID, entry.id, crewID, entry.created, entry.volumes)
+		if _, err := h.db.ExecContext(t.Context(), "UPDATE backup_catalog SET id = ? WHERE file_path = ?", entry.id, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest, err := h.latestCrewHomeBackup(t.Context(), crewID, workspaceID)
+	if err != nil || latest == nil || latest.HomeCaptured || !latest.CreatedAt.Equal(newest) {
+		t.Fatalf("latest backup = %+v, %v; want uncaptured home at %v", latest, err, newest)
+	}
+}
+
 func TestCrewHomeFoldersReportsBackupAndLiveScanIndependently(t *testing.T) {
 	tests := []struct {
 		name        string
