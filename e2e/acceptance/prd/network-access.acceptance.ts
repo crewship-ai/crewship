@@ -111,6 +111,7 @@ for (const definition of scenarios) {
   test(`P2 network access: ${scenario.title}`, {
     annotation: prdRequirement(`P2.network.${scenario.id}`, scenario.title),
   }, async ({ prd, request: owner }) => {
+    expect(prd.env.workspaceId, "network approval scenarios need a fresh QA workspace").toBeNull()
     const { id: workspace } = await prd.qaWorkspace()
     const tag = randomUUID().slice(0, 8)
     const host = `p2-${tag}.example.test`
@@ -124,10 +125,16 @@ for (const definition of scenarios) {
     const chat = await read<{ id: string }>(await actor.post(scoped(`/api/v1/agents/${agent.id}/chats`, workspace), {
       data: { origin: "UI" },
     }), 201, "open a chat owned by the actor")
-    const seed = await read<{ request_id: string }>(await owner.post(scoped("/api/v1/e2e/fixtures/network-request", workspace), {
-      data: { agent_id: agent.id, chat_id: chat.id, host, port: 443 },
-    }), 201, "create a real pending network request")
+    const seedRequest = async () => read<{ request_id: string }>(
+      await owner.post(scoped("/api/v1/e2e/fixtures/network-request", workspace), {
+        data: { agent_id: agent.id, chat_id: chat.id, host, port: 443 },
+      }), 201, "record a synthetic denial through the real request recorder",
+    )
+    const seed = await seedRequest()
     expect(seed.request_id).toMatch(/^[a-zA-Z0-9_-]+$/)
+    if (scenario.chatText) {
+      expect((await seedRequest()).request_id, "one pending request per crew, host and port").toBe(seed.request_id)
+    }
     const approvePath = `/api/v1/crews/${crew.id}/network-requests/${seed.request_id}/approve`
     const currentDomains = async () => {
       const row = await read<{ allowed_domains: string[] }>(await owner.get(scoped(`/api/v1/crews/${crew.id}`, workspace)), 200, "read the persisted allowlist")
@@ -185,6 +192,8 @@ for (const definition of scenarios) {
       expect(decision.ok(), "approval reached the real server").toBe(true)
       expect(decision.request().postDataJSON()).toMatchObject({ source })
       await expect.poll(currentDomains).toContain(host)
+      await chatPage.reload()
+      await expect(chatCard).toHaveAttribute("data-state", /^(pending_idle|active)$/)
     } else {
       const decision = await actor.post(scoped(approvePath, workspace), { data: { source: "chat" } })
       expect(scenario.grant === "guest" ? [403, 404] : [403]).toContain(decision.status())
