@@ -1,5 +1,6 @@
 import type { InboxCounts, InboxItem } from "@/hooks/use-inbox"
 import type { ApprovalRow } from "@/lib/types/approvals"
+import type { NetworkRequest } from "@/components/features/crews/network-access-requests"
 import type { Mission } from "@/lib/types/mission"
 
 import { categoryOf, payloadString, since, subjectOf } from "../inbox/inbox-derive"
@@ -95,6 +96,31 @@ export function approvalEntry(row: ApprovalRow): InboxV2Entry {
     historical: !pending,
     outcome: pending ? null : row.status,
     approval: row,
+  }
+}
+
+/**
+ * A refused site an agent asked for. Waiting for approval is the action; once
+ * approved it is an update until the runtime applies it, then a record.
+ * The server lists only requests the reader may approve.
+ */
+export function networkEntry(request: NetworkRequest): InboxV2Entry {
+  const pending = request.state === "pending_approval"
+  const who = request.agent_name || request.crew_name
+  return {
+    key: `network:${request.id}`,
+    source: "network",
+    title: `${request.crew_name} wants to reach ${request.host}`,
+    summary: `${who} was refused ${request.host}:${request.port}${request.attempts > 1 ? ` · ${request.attempts} attempts` : ""}`,
+    subject: who,
+    category: "network · site access",
+    priority: "high",
+    createdAt: pending ? request.last_requested_at : request.approved_at || request.last_requested_at,
+    unread: pending && request.can_approve,
+    actionable: pending && request.can_approve,
+    historical: request.state === "active",
+    outcome: request.state === "active" ? "approved" : null,
+    networkRequest: request,
   }
 }
 
@@ -259,6 +285,7 @@ export const INBOX_V2_TYPES = [
   { key: "automation_enqueue_failed", label: "Automation failure" },
   // These two entries are synthesized from the other Inbox sources.
   { key: "approval", label: "Approval gate" },
+  { key: "network", label: "Site access" },
   { key: "mission", label: "Issue task" },
 ] as const
 
@@ -296,6 +323,7 @@ export const EMPTY_INBOX_V2_FILTERS: InboxV2Filters = {
 /** The type facet a row answers to. A grouped advisory answers as its members. */
 export function entryType(entry: InboxV2Entry): InboxV2TypeKey | null {
   if (entry.source === "approval") return "approval"
+  if (entry.source === "network") return "network"
   if (entry.source === "mission") return "mission"
   const kind = entry.inboxItem?.kind ?? entry.groupedItems?.[0]?.kind
   if (!kind) return null
@@ -428,7 +456,7 @@ export function isArchivedNotDecided(entry: InboxV2Entry): boolean {
   // explorer filed the whole approval history under Archived — the exact
   // mislabelling the comment above this set is about, just from the other
   // source.
-  const decided = entry.inboxItem?.resolved_by_user_id ?? entry.approval?.decided_by
+  const decided = entry.inboxItem?.resolved_by_user_id ?? entry.approval?.decided_by ?? (entry.networkRequest?.approved_at ? "approved" : undefined)
   return Boolean(entry.outcome) && !decided
 }
 
@@ -526,6 +554,7 @@ export const INBOX_ATTENTION: { key: InboxAttentionKey; label: string; hint: str
 export function entryAttention(entry: InboxV2Entry): InboxAttentionKey | null {
   if (entry.historical) return null
   if (entry.source === "approval") return "decision"
+  if (entry.source === "network") return entry.actionable ? "decision" : null
   if (entry.source === "mission") return entry.task?.needs_review ? "review" : "repair"
   const item = entry.inboxItem ?? entry.groupedItems?.[0]
   if (!item || item.state === "resolved") return null
@@ -556,7 +585,7 @@ export function entryAttention(entry: InboxV2Entry): InboxAttentionKey | null {
 export function needsHumanDecision(entry: InboxV2Entry): boolean {
   if (!entry.actionable) return false
   if (entry.source === "inbox") return Boolean(entry.inboxItem && isBlockingInboxItem(entry.inboxItem))
-  return entry.source === "approval" || entry.source === "mission"
+  return entry.source === "approval" || entry.source === "mission" || entry.source === "network"
 }
 
 function actionRank(entry: InboxV2Entry): number {
@@ -595,6 +624,7 @@ export function entryKindPill(entry: InboxV2Entry): EntryKindPill {
   if (entry.source === "mission") {
     return entry.task?.needs_review ? { label: "Review", tone: "warn" } : { label: "Task", tone: "danger" }
   }
+  if (entry.source === "network") return { label: "Site access", tone: "warn" }
   if (entry.source === "group") return { label: "System", tone: "muted" }
   const item = entry.inboxItem
   if (!item) return { label: "Update", tone: "muted" }
@@ -657,6 +687,7 @@ export function entryTitle(entry: InboxV2Entry): string {
 export function entryVerb(entry: InboxV2Entry): string {
   if (!entry.actionable) return entry.historical ? "Record" : "Open"
   if (entry.source === "approval") return "Approve"
+  if (entry.source === "network") return "Allow"
   if (entry.source === "mission") return "Review"
   const item = entry.inboxItem
   if (!item) return "Open"
@@ -682,6 +713,7 @@ export function entryVerb(entry: InboxV2Entry): string {
 /** The crew a row belongs to, by id, when any source names one. */
 export function entryCrewId(entry: InboxV2Entry): string | null {
   if (entry.source === "approval") return entry.approval?.crew_id ?? null
+  if (entry.source === "network") return entry.networkRequest?.crew_id ?? null
   if (entry.source === "mission") return entry.mission?.crew_id ?? null
   const item = entry.inboxItem ?? entry.groupedItems?.[0]
   if (!item) return null
@@ -702,6 +734,7 @@ export function entryAgentRef(entry: InboxV2Entry): { slug: string | null; id: s
     const label = entry.approval?.requested_by && !looksLikeId(entry.approval.requested_by) ? entry.approval.requested_by : "Agent"
     return { slug: null, id, label }
   }
+  if (entry.source === "network") return { slug: entry.networkRequest?.agent_slug || null, id: null, label: entry.subject }
   const item = entry.inboxItem
   if (!item) return { slug: null, id: null, label: entry.subject }
   const slug = payloadString(item, "agent_slug") || (item.sender_type === "agent" ? item.sender_name ?? null : null)

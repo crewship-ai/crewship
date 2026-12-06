@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils"
 
 import { CrCard, CrKv, CrLine, CrNote, CrSegment } from "./cr-card"
 import { changedCrewFields, crewToWizardState, saveCrew } from "./create-crew-dialog"
-import { NetworkSection, SizeDisclosure } from "./create-crew/step-container"
+import { NetworkSection, SizeDisclosure, type NetworkAuthority } from "./create-crew/step-container"
 import { BaseImagePanel, effectiveBaseImage, patchImage } from "./create-crew/base-image"
 import { CrewImageFreshness } from "./crew-image-freshness"
 import { CrewHomeFolders } from "./crew-home-folders"
@@ -90,6 +90,7 @@ export function CrewEnvironment({
   canEdit = true,
   isAdmin = false,
   canRevokePrivate = canEdit,
+  networkAuthority = isAdmin ? "open" : "narrow",
   containers = null,
   runningAgents = 0,
   onRestartAgents,
@@ -106,6 +107,8 @@ export function CrewEnvironment({
   /** OWNER/ADMIN: privileged mode, private network, service quotas. */
   isAdmin?: boolean
   canRevokePrivate?: boolean
+  /** Owners and admins open the network, a manager of this crew adds sites, others narrow it. */
+  networkAuthority?: NetworkAuthority
   containers?: ContainerStatus[] | null
   runningAgents?: number
   onRestartAgents?: () => void
@@ -305,7 +308,7 @@ export function CrewEnvironment({
         {show("network") && (
           <CrCard title="Network" concept="crews" data-testid="env-network">
             <fieldset disabled={!canEdit} className="min-w-0 border-t border-border p-3 [&>section]:border-0 [&>section]:p-0">
-              <NetworkSection state={state} setState={setState} />
+              <NetworkSection state={state} setState={setState} authority={networkAuthority} />
             </fieldset>
             {crew.network_apply_state && (
               <CrLine title="Network policy" sub={crew.network_apply_error ?? ({

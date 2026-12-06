@@ -112,7 +112,15 @@ export function StepContainer({ state, setState, onPickImage, activeSection }: S
 // Egress
 // =============================================================================
 
-export function NetworkSection({ state, setState }: Props) {
+/**
+ * What the signed-in person may do to a crew's network. A hint only — the
+ * server decides on save: owners and admins may open the whole network, a
+ * manager of this crew may add sites, everyone else who edits the crew may
+ * only narrow it.
+ */
+export type NetworkAuthority = "open" | "hosts" | "narrow"
+
+export function NetworkSection({ state, setState, authority = "open" }: Props & { authority?: NetworkAuthority }) {
   const modeId = useId()
   const [editingHosts, setEditingHosts] = useState(false)
   const restricted = state.networkMode === "restricted"
@@ -124,13 +132,16 @@ export function NetworkSection({ state, setState }: Props) {
           { value: "providers", label: "Provider APIs only", hint: "Block general internet access; keep the connections needed to run AI models." },
           { value: "hosts", label: "Selected hosts", hint: "Allow provider APIs and the domains you list below." },
           { value: "free", label: "Open network", hint: "Allow internet, private network and localhost. Cloud metadata stays blocked." },
-        ].map(option => <label key={option.value} className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${mode === option.value ? "border-primary bg-primary/10" : "border-border hover:bg-muted/40"}`}>
-          <input type="radio" name={modeId} value={option.value} checked={mode === option.value} onChange={() => {
+        ].map(option => {
+          const locked = option.value === "free" && authority !== "open" && mode !== "free"
+          return <label key={option.value} aria-disabled={locked || undefined} className={`flex items-start gap-3 rounded-lg border p-3 ${locked ? "cursor-not-allowed opacity-60" : "cursor-pointer"} ${mode === option.value ? "border-primary bg-primary/10" : locked ? "border-border" : "border-border hover:bg-muted/40"}`}>
+          <input type="radio" name={modeId} value={option.value} disabled={locked} checked={mode === option.value} onChange={() => {
             setEditingHosts(option.value === "hosts")
             setState(option.value === "free" ? { networkMode: "free" } : option.value === "providers" ? { networkMode: "restricted", allowedDomains: [] } : { networkMode: "restricted" })
           }} className="mt-1 accent-primary" />
-          <span><span className="block text-sm font-medium">{option.label}</span><span className="mt-1 block text-xs text-muted-foreground">{option.hint}</span></span>
-        </label>)}
+          <span><span className="block text-sm font-medium">{option.label}</span><span className="mt-1 block text-xs text-muted-foreground">{locked ? "Only workspace owners and admins can open the whole network." : option.hint}</span></span>
+        </label>
+        })}
       </div>
       <p className="text-sm text-muted-foreground">{mode === "free" ? "This is the broadest network access available in Crewship." : mode === "providers" ? "Only the provider APIs and platform connections always permitted by Crewship. This is not a fully offline mode." : "Only the listed hosts, plus the provider APIs and platform connections always permitted by Crewship."}</p>
       {mode === "hosts" && (
@@ -140,18 +151,24 @@ export function NetworkSection({ state, setState }: Props) {
               Allowed hosts — wildcards work (<code className="font-mono">*.github.com</code>)
             </span>
             <div className="flex items-center gap-2">
-              <button
+              {authority !== "narrow" && <button
                 type="button"
                 onClick={() => setState({ allowedDomains: mergeDomains(state.allowedDomains, PACKAGE_REGISTRY_DOMAINS) })}
                 className="inline-flex items-center gap-1 rounded border border-hairline bg-card/60 px-1.5 py-0.5 text-[10px] text-foreground/80 hover:border-foreground/30 hover:text-foreground"
               >
                 <Package className="h-3 w-3" aria-hidden="true" />
                 Allow package registries
-              </button>
+              </button>}
               <span className="text-[10px] text-muted-foreground">{state.allowedDomains.length} listed</span>
             </div>
           </div>
-          <DomainChips value={state.allowedDomains} onChange={(v) => setState({ allowedDomains: v })} />
+          <DomainChips
+            value={state.allowedDomains}
+            onChange={(v) => setState({ allowedDomains: authority === "narrow" ? v.filter((d) => state.allowedDomains.includes(d)) : v })}
+          />
+          {authority === "narrow" && (
+            <p className="text-[11px] text-muted-foreground">You can remove hosts. Adding one needs a manager of this crew or an admin; when an agent is refused a site, they get the request in their Inbox.</p>
+          )}
           {state.allowedDomains.length === 0 && (
             <CreateSurfaceNotice tone="warn" icon={TriangleAlert}>
               No extra hosts are allowed yet. Provider APIs and platform connections remain available.

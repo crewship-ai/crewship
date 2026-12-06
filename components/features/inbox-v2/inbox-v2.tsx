@@ -1,6 +1,7 @@
 "use client"
 
-import { NetworkAccessRequests } from "@/components/features/crews/network-access-requests"
+import { useNetworkRequests } from "@/components/features/crews/network-access-requests"
+import { useSessionSafe } from "@/hooks/use-auth"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
@@ -33,7 +34,7 @@ import type { Mission } from "@/lib/types/mission"
 import { cn } from "@/lib/utils"
 
 import {
-  approvalEntry, EMPTY_INBOX_V2_FILTERS, endOfLocalDay, entryKindPill, facetCounts, serverFacetCounts, INBOX_SORTS, INBOX_V2_TYPES,
+  approvalEntry, networkEntry, EMPTY_INBOX_V2_FILTERS, endOfLocalDay, entryKindPill, facetCounts, serverFacetCounts, INBOX_SORTS, INBOX_V2_TYPES,
   entryTitle, groupAdvisories, inboxEntry, missionEntries, selectEntry, suppressedApprovalIDs,
   type InboxSort, type InboxV2Filters,
 } from "./inbox-v2-derive"
@@ -54,6 +55,7 @@ interface InboxListState {
 
 export function InboxV2() {
   const { workspaceId, role } = useWorkspace()
+  const sessionUserId = useSessionSafe().data?.user?.id ?? null
   const params = useSearchParams()
   const router = useRouter()
   const detailRef = useRef<HTMLElement>(null)
@@ -160,6 +162,7 @@ export function InboxV2() {
     enabled: Boolean(workspaceId) && isAdminTier(role),
     loadAll: true,
   })
+  const networkRequests = useNetworkRequests({ actor: sessionUserId, workspaceId: workspaceId ?? "" })
   const missions = useQuery<Mission[]>({
     queryKey: ["inbox-v2-missions", workspaceId ?? ""],
     queryFn: ({ signal }) => fetchAllMissions(workspaceId!, signal),
@@ -225,23 +228,27 @@ export function InboxV2() {
     // ("IS-42 ready for review"), so it could never remove a true duplicate,
     // only real work. Task-level dedupe needs a task_id no producer emits yet.
     const missionRows = missionEntries(missions.data ?? [])
+    const networkRows = (networkRequests.data ?? []).map(networkEntry)
 
     return {
       action: [
         ...inboxActive.filter((entry) => entry.actionable),
         ...approvalRows.filter((entry) => entry.actionable),
         ...missionRows.filter((entry) => entry.actionable),
+        ...networkRows.filter((entry) => entry.actionable),
       ],
       updates: groupAdvisories([
         ...inboxActive.filter((entry) => !entry.actionable),
         ...missionRows.filter((entry) => !entry.actionable),
+        ...networkRows.filter((entry) => !entry.actionable && !entry.historical),
       ]),
       history: [
         ...inboxHistory,
         ...approvalRows.filter((entry) => entry.historical),
+        ...networkRows.filter((entry) => entry.historical),
       ],
     }
-  }, [active.items, approvals.rows, missions.data, resolved.items, suppressedApprovals])
+  }, [active.items, approvals.rows, missions.data, networkRequests.data, resolved.items, suppressedApprovals])
 
   const allEntries = useMemo(() => [...feeds.action, ...feeds.updates, ...feeds.history], [feeds])
   // Resolved history is the bulk of the inbox and is no longer walked in full
@@ -506,7 +513,7 @@ export function InboxV2() {
     setConfirmation(null)
     setPhoneOverview(false)
     const query = new URLSearchParams(params?.toString())
-    query.set("item", entry.inboxItem?.id || entry.approval?.id || entry.key)
+    query.set("item", entry.inboxItem?.id || entry.approval?.id || entry.networkRequest?.id || entry.key)
     // Phone: the next item replaces the open one, so Back still lands on the list.
     phone.open(`/inbox?${query.toString()}`, { replace: isMobile && Boolean(selectedKey) })
     if (entry.source === "inbox" && entry.inboxItem?.state === "unread") {
@@ -754,7 +761,6 @@ export function InboxV2() {
         menu={phoneMenu}
         ariaLabel="Inbox"
       />
-      {workspaceId && <NetworkAccessRequests workspaceId={workspaceId} />}
       {sourceState.degraded && !inboxFailed && (
         // The page's one banner (KIT-04, bad tone): some source did not answer.
         <PageBanner

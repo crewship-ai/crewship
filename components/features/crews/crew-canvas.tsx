@@ -376,6 +376,7 @@ export function CrewCanvas({
               canEdit={canUpdate}
               isAdmin={isAdmin}
               canRevokePrivate={management.canManage}
+              networkAuthority={isAdmin ? "open" : role === "MANAGER" && management.canManage ? "hosts" : "narrow"}
               containers={containers}
               runningAgents={agents.filter((a) => a.status === "RUNNING").length}
               onRestartAgents={() => setConfirmRestart(true)}

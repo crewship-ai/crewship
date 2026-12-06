@@ -20,6 +20,7 @@ interface HomeFolder {
 interface HomeFolders {
   folders: HomeFolder[]
   folders_available: boolean
+  folders_partial?: boolean
   latest_backup: { created_at: string; home_captured: boolean } | null
   backup_status: "available" | "none" | "unavailable"
 }
@@ -88,6 +89,9 @@ export function CrewHomeFolders({ workspaceId, crewId, onOpenTerminal }: {
           </p>
           {!data.folders_available && (
             <p className="px-4 pb-3 text-body text-muted-foreground">The folder scan is unavailable. Try again while the crew container is running.</p>
+          )}
+          {data.folders_partial && (
+            <p className="px-4 pb-3 text-label text-muted-foreground">Some folders could not be read by the agent user, so their sizes are missing or lower.</p>
           )}
           {data.folders_available && data.folders.length === 0 && <p className="px-4 pb-3 text-body text-muted-foreground">No folders yet.</p>}
           {data.folders.length > 0 && (

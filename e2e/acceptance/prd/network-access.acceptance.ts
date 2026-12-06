@@ -158,8 +158,8 @@ for (const definition of scenarios) {
         const requestCard = card(page, seed.request_id)
         await expect(approve(page)).toHaveCount(0)
         const recipients = requestCard.getByTestId("network-access-recipients")
-        await expect(recipients).toContainText("Workspace owners and admins")
-        await expect(recipients).toContainText("Managers with access to manage Research")
+        await expect(recipients).toContainText(/workspace owners and admins/i)
+        await expect(recipients).toContainText(/managers with access to manage Research/i)
       }
     }
     await expectRole(chatPage)
@@ -169,7 +169,8 @@ for (const definition of scenarios) {
     let inboxPage: Page | undefined
     if (scenario.grant !== "guest") {
       inboxPage = await context.newPage()
-      await inboxPage.goto("/inbox")
+      // The request opens as its own Inbox item; the detail carries the decision.
+      await inboxPage.goto(`/inbox?item=${encodeURIComponent(seed.request_id)}`)
       const inboxCard = card(inboxPage, seed.request_id)
       const inboxItems = await read<Array<{ id: string }>>(
         await actor.get(scoped("/api/v1/network-requests", workspace)), 200, "load the actor's approval queue",
