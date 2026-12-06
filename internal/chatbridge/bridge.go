@@ -1926,8 +1926,20 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if info.HumanAuthority != nil && runauthority.OriginIDFromContext(ctx) == "" {
 		ctx = WithHostChatWorkAdmission(ctx)
 	}
+	if msgOpt.HumanResume && msgOpt.NetworkContinuation && msgOpt.UserMessagePersisted {
+		if !alreadySaved || msgOpt.QueuedItemID == "" || triggerMessageID != conversation.NetworkContinuationMessageID(msgOpt.QueuedItemID) {
+			return chatqueue.ErrNetworkContinuationUnavailable
+		}
+		ctx = context.WithValue(ctx, networkContinuationAdmissionKey{}, msgOpt.QueuedItemID)
+	}
 	if err := b.resolver.CreateRun(ctx, runID, info.AgentID, chatID, info.WorkspaceID, "USER", runMeta); err != nil {
 		b.logger.Error("failed to create durable run record", "error", err)
+		if errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) {
+			const reason = "The saved network continuation is no longer available."
+			b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+			streamFn(ws.ChatEvent{Type: "error", Content: reason, Metadata: map[string]any{"code": chatqueue.NetworkContinuationUnavailableCode}})
+			return fmt.Errorf("create durable run: %w", err)
+		}
 		if errors.Is(err, ErrChatCapacityUnavailable) {
 			streamFn(ws.ChatEvent{Type: "error", Content: "The agent is busy: it is still finishing or recovering a previous turn. Try again shortly.", Metadata: map[string]any{"code": ChatCapacityUnavailableCode}})
 			return fmt.Errorf("create durable run: %w", err)

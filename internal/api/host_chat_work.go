@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/work"
@@ -39,6 +40,10 @@ func (h *InternalHandler) beginHostChatWork(w http.ResponseWriter, r *http.Reque
 			return false, false, false
 		}
 		if !managed {
+			if request.NetworkContinuationQueueID != "" {
+				replyErrorCode(w, 409, chatqueue.ErrNetworkContinuationUnavailable.Error(), chatqueue.NetworkContinuationUnavailableCode, "")
+				return false, false, false
+			}
 			return false, false, true
 		} // Existing dispatcher remains its owner.
 	}
@@ -47,6 +52,8 @@ func (h *InternalHandler) beginHostChatWork(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		if errors.Is(err, work.ErrNoWork) {
 			replyErrorCode(w, 429, "chat execution capacity unavailable", chatbridge.ChatCapacityUnavailableCode, "")
+		} else if errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) {
+			replyErrorCode(w, 409, err.Error(), chatqueue.NetworkContinuationUnavailableCode, "")
 		} else if errors.Is(err, work.ErrNotBound) || errors.Is(err, work.ErrStaleGeneration) {
 			replyError(w, 409, "run attempt identity is not current")
 		} else {
