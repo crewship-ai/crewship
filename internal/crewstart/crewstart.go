@@ -176,44 +176,17 @@ func (s *Starter) StartNotify(ctx context.Context, cfg provider.CrewConfig, noti
 // actually started with — what the caller passed, completed from the crews row.
 // Callers that register the crew with the idle reaper need the EFFECTIVE
 // TTLHours, not the zero they happened to pass in.
-// StartUse reserves the resolved runtime through caller preparation and execution.
-// A non-nil handle must be released even when sidecar startup returns an error.
-// Providers without reservation support keep their existing behavior and do not
-// gain automatic image activation through this fallback.
-func (s *Starter) StartUse(ctx context.Context, cfg provider.CrewConfig, notify func(Notice)) (*provider.RuntimeUse, provider.CrewConfig, error) {
-	var use *provider.RuntimeUse
-	_, resolved, err := s.startResolved(ctx, cfg, notify, func(ctx context.Context, cfg provider.CrewConfig) (string, error) {
-		if reserving, ok := s.container.(provider.CrewRuntimeUseProvider); ok {
-			var err error
-			use, err = reserving.AcquireCrewRuntimeUse(ctx, cfg)
-			if err != nil {
-				return "", err
-			}
-			if use == nil || use.ContainerID() == "" {
-				use.Release()
-				use = nil
-				return "", errors.New("runtime provider returned an empty reservation")
-			}
-			return use.ContainerID(), nil
-		}
-		id, err := s.container.EnsureCrewRuntime(ctx, cfg)
-		if err == nil {
-			use = provider.NewRuntimeUse(cfg.ID, id, nil)
-		}
-		return id, err
-	})
-	return use, resolved, err
-}
-
 func (s *Starter) StartResolved(ctx context.Context, cfg provider.CrewConfig, notify func(Notice)) (string, provider.CrewConfig, error) {
 	use, resolved, err := s.StartUse(ctx, cfg, notify)
 	defer use.Release()
 	return use.ContainerID(), resolved, err
 }
 
-func (s *Starter) startResolved(ctx context.Context, cfg provider.CrewConfig, notify func(Notice), acquire func(context.Context, provider.CrewConfig) (string, error)) (string, provider.CrewConfig, error) {
+// StartUse reserves the resolved runtime through caller preparation and execution.
+// A non-nil handle must be released even when sidecar startup returns an error.
+func (s *Starter) StartUse(ctx context.Context, cfg provider.CrewConfig, notify func(Notice)) (*provider.RuntimeUse, provider.CrewConfig, error) {
 	if s == nil || s.container == nil {
-		return "", cfg, ErrNoContainerProvider
+		return nil, cfg, ErrNoContainerProvider
 	}
 
 	// Before complete: a rebuild rewrites crews.cached_image, which complete
@@ -226,7 +199,7 @@ func (s *Starter) startResolved(ctx context.Context, cfg provider.CrewConfig, no
 	// still starts.
 	gated, verified, err := waitForImage(ctx, cfg.ID)
 	if err != nil {
-		return "", cfg, err
+		return nil, cfg, err
 	}
 	reresolve := gated && s.completer != nil
 	if reresolve {
@@ -239,7 +212,7 @@ func (s *Starter) startResolved(ctx context.Context, cfg provider.CrewConfig, no
 
 	cfg, err = s.complete(ctx, cfg, notify)
 	if reresolve && err != nil && !errors.Is(err, ErrPartialConfig) {
-		return "", cfg, fmt.Errorf("%w: crew %s config could not be read after the image check: %w",
+		return nil, cfg, fmt.Errorf("%w: crew %s config could not be read after the image check: %w",
 			ErrImageNotReady, cfg.ID, err)
 	}
 	if policy, ok := s.completer.(interface {
@@ -247,18 +220,21 @@ func (s *Starter) startResolved(ctx context.Context, cfg provider.CrewConfig, no
 	}); ok {
 		cfg, err = policy.FilterServices(ctx, cfg)
 		if err != nil {
-			return "", cfg, fmt.Errorf("service lifecycle policy unavailable: %w", err)
+			return nil, cfg, fmt.Errorf("service lifecycle policy unavailable: %w", err)
 		}
 	}
 
 	cfg, releaseImages, err := acquireImageReferences(ctx, cfg, s.completer)
 	if err != nil {
-		return "", cfg, fmt.Errorf("retain runtime images: %w", err)
+		return nil, cfg, fmt.Errorf("retain runtime images: %w", err)
 	}
 	defer releaseImages()
-	containerID, err := acquire(ctx, cfg)
+	use, err := s.acquireRuntimeUse(ctx, cfg)
 	if err != nil {
-		return "", cfg, err
+		return use, cfg, err
+	}
+	if network, ok := use.Network(); ok {
+		network.ApplyTo(&cfg)
 	}
 
 	// Sidecars start AFTER the runtime so the crew's bridge network exists.
@@ -276,11 +252,11 @@ func (s *Starter) startResolved(ctx context.Context, cfg provider.CrewConfig, no
 				Kind:    NoticeSidecarsUnsupported,
 				Message: "Sidecar services declared but this container provider doesn't support them yet",
 			})
-			return containerID, cfg, nil
+			return use, cfg, nil
 		}
 		ids, err := sp.EnsureCrewServices(ctx, cfg)
 		if err != nil {
-			return containerID, cfg, fmt.Errorf("%w for crew %s: %w", ErrSidecarStart, cfg.Slug, err)
+			return use, cfg, fmt.Errorf("%w for crew %s: %w", ErrSidecarStart, cfg.Slug, err)
 		}
 		if s.logger != nil {
 			s.logger.Info("sidecar services ready",
@@ -288,7 +264,23 @@ func (s *Starter) startResolved(ctx context.Context, cfg provider.CrewConfig, no
 		}
 	}
 
-	return containerID, cfg, nil
+	return use, cfg, nil
+}
+
+func (s *Starter) acquireRuntimeUse(ctx context.Context, cfg provider.CrewConfig) (*provider.RuntimeUse, error) {
+	if reserving, ok := s.container.(provider.CrewRuntimeUseProvider); ok {
+		use, err := reserving.AcquireCrewRuntimeUse(ctx, cfg)
+		if err == nil && use.ContainerID() == "" {
+			use.Release()
+			return nil, errors.New("runtime provider returned an empty reservation")
+		}
+		return use, err
+	}
+	id, err := s.container.EnsureCrewRuntime(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return provider.NewRuntimeUse(cfg.ID, id, nil), nil
 }
 
 // complete asks the Completer for the crew's full config and merges it under

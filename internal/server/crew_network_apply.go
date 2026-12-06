@@ -8,9 +8,30 @@ import (
 	"net/http"
 	"time"
 
+	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
+
+func (s *Server) loadCrewRuntimeNetwork(ctx context.Context, crewID string) (provider.CrewRuntimeNetwork, error) {
+	var network provider.CrewRuntimeNetwork
+	var domains sql.NullString
+	var recycle bool
+	if err := s.db.QueryRowContext(ctx, `SELECT network_mode,COALESCE(network_runtime_domains,allowed_domains),
+		COALESCE(allow_private_endpoints,0),network_recycle_required FROM crews
+		WHERE id=? AND deleted_at IS NULL`, crewID).Scan(&network.Mode, &domains, &network.AllowPrivateEndpoints, &recycle); err != nil {
+		return provider.CrewRuntimeNetwork{}, err
+	}
+	if recycle {
+		return provider.CrewRuntimeNetwork{}, errors.New("crew network revocation is waiting for a confirmed runtime stop")
+	}
+	if domains.Valid {
+		if err := json.Unmarshal([]byte(domains.String), &network.AllowedDomains); err != nil {
+			return provider.CrewRuntimeNetwork{}, err
+		}
+	}
+	return network, nil
+}
 
 type networkApplyJob struct {
 	crew, workspace, slug string
@@ -69,13 +90,15 @@ func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJo
 	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
 	runtime, ok := s.container.(interface {
-		WithIdleNetworkRuntime(context.Context, string, string, func(string) error) error
+		WithIdleNetworkRuntime(context.Context, string, string, func() (provider.CrewConfig, error), func(string) error) error
 	})
 	var err error
 	if !ok {
 		err = errors.New("container provider cannot verify idle network changes")
 	} else {
-		err = runtime.WithIdleNetworkRuntime(ctx, j.crew, j.slug, func(id string) error {
+		err = runtime.WithIdleNetworkRuntime(ctx, j.crew, j.slug, func() (provider.CrewConfig, error) {
+			return goapi.BuildCrewRuntimeConfig(ctx, s.db, j.crew, j.workspace)
+		}, func(id string) error {
 			tx, err := s.db.BeginTx(ctx, nil)
 			if err != nil {
 				return err

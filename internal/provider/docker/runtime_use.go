@@ -36,6 +36,36 @@ func (p *Provider) SetRuntimeIdleVerifier(fn func(context.Context, string, strin
 	p.runtimeIdleMu.Unlock()
 }
 
+// SetRuntimeNetworkResolver installs the control plane's effective network
+// policy reader. It is called only after admission to the runtime gate.
+func (p *Provider) SetRuntimeNetworkResolver(fn func(context.Context, string) (provider.CrewRuntimeNetwork, error)) {
+	p.runtimeIdleMu.Lock()
+	p.runtimeNetwork = fn
+	p.runtimeIdleMu.Unlock()
+}
+
+func (p *Provider) resolveRuntimeNetwork(ctx context.Context, crewID string) (*provider.CrewRuntimeNetwork, error) {
+	p.runtimeIdleMu.RLock()
+	resolve := p.runtimeNetwork
+	p.runtimeIdleMu.RUnlock()
+	if resolve == nil {
+		return nil, nil
+	}
+	network, err := resolve(ctx, crewID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve admitted runtime network: %w", err)
+	}
+	return &network, nil
+}
+
+func (p *Provider) refreshRuntimeNetwork(ctx context.Context, cfg *provider.CrewConfig) (*provider.CrewRuntimeNetwork, error) {
+	network, err := p.resolveRuntimeNetwork(ctx, cfg.ID)
+	if network != nil {
+		network.ApplyTo(cfg)
+	}
+	return network, err
+}
+
 func (p *Provider) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewConfig) (*provider.RuntimeUse, error) {
 	if cfg.ID == "" {
 		return nil, errors.New("runtime use requires a crew id")
@@ -57,9 +87,14 @@ func (p *Provider) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewC
 		if err != nil {
 			return nil, err
 		}
+		network, err := p.refreshRuntimeNetwork(ctx, &cfg)
+		if err != nil {
+			release()
+			return nil, err
+		}
 		id, err := p.EnsureCrewRuntime(ctx, cfg)
 		if err == nil {
-			return provider.NewRuntimeUse(cfg.ID, id, release), nil
+			return provider.NewRuntimeUseWithNetwork(cfg.ID, id, release, network), nil
 		}
 		release()
 		var refresh *sidecarRefreshPendingError
@@ -88,7 +123,9 @@ func (p *Provider) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewC
 			}
 		}
 		emitUpgrade(devcontainer.ProvStepRuntimeUpgrade)
-		err = p.activateUnusedCrewRuntime(ctx, cfg)
+		if _, err = p.refreshRuntimeNetwork(ctx, &cfg); err == nil {
+			err = p.activateUnusedCrewRuntime(ctx, cfg)
+		}
 		unlock()
 		if err != nil {
 			return nil, err
@@ -252,7 +289,12 @@ func (p *Provider) RetainCrewRuntimeUse(ctx context.Context, crewID, containerID
 		release()
 		return nil, err
 	}
-	return provider.NewRuntimeUse(crewID, c.ID, release), nil
+	network, err := p.resolveRuntimeNetwork(ctx, crewID)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return provider.NewRuntimeUseWithNetwork(crewID, c.ID, release, network), nil
 }
 
 func (p *Provider) StopUnusedCrewRuntime(ctx context.Context, crewID, containerID string) (bool, error) {
@@ -368,7 +410,7 @@ func (p *Provider) verifiedPodmanDataBind(host *container.HostConfig, m containe
 
 // WithIdleNetworkRuntime keeps new managed executions out until the
 // sidecar and the database agree. An empty id means no running runtime.
-func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug string, apply func(string) error) error {
+func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug string, loadConfig func() (provider.CrewConfig, error), apply func(string) error) error {
 	release, ok := p.runtimeUseGate(crewID).TryExclusive()
 	if !ok {
 		return provider.ErrRuntimeOccupied
@@ -386,7 +428,18 @@ func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug stri
 		return err
 	}
 	id := inspection.Container.ID
-	if err := p.verifyUnusedCrewRuntime(ctx, crewID, id, nil); err != nil {
+	var fenceConfig *provider.CrewConfig
+	if p.egressFenceWanted(provider.CrewConfig{ID: crewID, Slug: slug}) {
+		cfg, err := loadConfig()
+		if err != nil {
+			return fmt.Errorf("load runtime configuration for idle network fence: %w", err)
+		}
+		if cfg.ID != crewID || cfg.Slug != slug {
+			return fmt.Errorf("%w: crew identity changed before restoring the fence", provider.ErrRuntimeObservation)
+		}
+		fenceConfig = &cfg
+	}
+	if err := p.verifyUnusedCrewRuntime(ctx, crewID, id, fenceConfig); err != nil {
 		return err
 	}
 	return apply(id)

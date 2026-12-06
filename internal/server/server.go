@@ -415,6 +415,11 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// an operator's edit land on the next tick instead of the next restart.
 	if deps != nil && deps.DB != nil {
 		db := deps.DB
+		if managed, ok := ctr.(interface {
+			SetRuntimeNetworkResolver(func(context.Context, string) (provider.CrewRuntimeNetwork, error))
+		}); ok {
+			managed.SetRuntimeNetworkResolver(s.loadCrewRuntimeNetwork)
+		}
 		orch.SetCrewTTLResolver(func(ctx context.Context) map[string]int {
 			return loadCrewTTLHours(ctx, db, logger)
 		})

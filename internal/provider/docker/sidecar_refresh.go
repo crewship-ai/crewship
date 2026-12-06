@@ -169,6 +169,9 @@ func (p *Provider) recycleStaleSidecarRuntime(ctx context.Context, cfg provider.
 		return keep("runtime in use", nil)
 	}
 	defer unlock()
+	if _, err := p.refreshRuntimeNetwork(ctx, &cfg); err != nil {
+		return keep("network policy unavailable", err)
+	}
 	if err := p.verifyUnusedCrewRuntime(ctx, cfg.ID, pending.ContainerID, &cfg); err != nil {
 		return keep("idle not confirmed", err)
 	}

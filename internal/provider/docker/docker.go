@@ -172,6 +172,7 @@ type Provider struct {
 	runtimeUses         sync.Map // crew id -> *provider.RuntimeUseGate
 	runtimeIdleMu       sync.RWMutex
 	runtimeIdleVerifier func(context.Context, string, string) error
+	runtimeNetwork      func(context.Context, string) (provider.CrewRuntimeNetwork, error)
 	crewPruneVerifier   func(context.Context, []string) error
 
 	// MCP gateway audit drain (D8, gateway_audit_drain.go): the sink that
