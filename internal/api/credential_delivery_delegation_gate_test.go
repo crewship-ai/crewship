@@ -79,6 +79,17 @@ func withProcessDeliveryV2(t *testing.T, on bool) {
 	prev := processCredentialDeliveryV2.Load()
 	setProcessCredentialDeliveryV2(on)
 	t.Cleanup(func() { setProcessCredentialDeliveryV2(prev) })
+	isolateCrewServiceAuditDedup(t)
+}
+
+// isolateCrewServiceAuditDedup gives the test an empty process-wide
+// crew-service audit dedup. Rigs reuse the same crew and credential ids, so
+// a row an earlier test wrote (shuffled order, -count) would hide this one.
+func isolateCrewServiceAuditDedup(t *testing.T) {
+	t.Helper()
+	prev := crewServiceAuditDedup
+	crewServiceAuditDedup = newCredDeliveryAuditDedup()
+	t.Cleanup(func() { crewServiceAuditDedup = prev })
 }
 
 func credByID(creds []orchestrator.Credential, id string) (orchestrator.Credential, bool) {

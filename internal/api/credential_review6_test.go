@@ -174,9 +174,6 @@ func TestDeliveryAuditDedup_KeyedByPurpose(t *testing.T) {
 // run gate, per crew: every resolve of a crew no longer adds a row for each
 // referenced service credential.
 func TestCrewServiceGate_AuditDeduplicatedPerCrew(t *testing.T) {
-	prev := crewServiceAuditDedup
-	crewServiceAuditDedup = newCredDeliveryAuditDedup()
-	t.Cleanup(func() { crewServiceAuditDedup = prev })
 	withProcessDeliveryV2(t, false)
 
 	h, wsID, crewID, _ := covCfg2Rig(t)
