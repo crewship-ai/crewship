@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -14,6 +15,7 @@ import (
 type networkApplyJob struct {
 	crew, workspace, slug string
 	revision              int64
+	recycle               bool
 }
 
 func (s *Server) reconcileNetworkPolicies(ctx context.Context) {
@@ -32,7 +34,7 @@ func (s *Server) reconcileNetworkPolicies(ctx context.Context) {
 }
 
 func (s *Server) reconcilePendingNetworkPolicies(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,workspace_id,slug,network_policy_revision FROM crews WHERE deleted_at IS NULL AND network_apply_state IS NOT NULL AND network_apply_state <> 'active'`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,workspace_id,slug,network_policy_revision,network_recycle_required FROM crews WHERE deleted_at IS NULL AND network_apply_state IS NOT NULL AND network_apply_state <> 'active'`)
 	if err != nil {
 		return err
 	}
@@ -40,7 +42,7 @@ func (s *Server) reconcilePendingNetworkPolicies(ctx context.Context) error {
 	var jobs []networkApplyJob
 	for rows.Next() {
 		var j networkApplyJob
-		if err := rows.Scan(&j.crew, &j.workspace, &j.slug, &j.revision); err != nil {
+		if err := rows.Scan(&j.crew, &j.workspace, &j.slug, &j.revision, &j.recycle); err != nil {
 			return err
 		}
 		jobs = append(jobs, j)
@@ -52,7 +54,13 @@ func (s *Server) reconcilePendingNetworkPolicies(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.applyCrewNetworkPolicy(ctx, job)
+		if job.recycle {
+			if err := s.revokeCrewNetwork(ctx, job.crew); err != nil {
+				s.logger.Warn("retry crew network revocation", "crew_id", job.crew, "error", err)
+			}
+		} else {
+			s.applyCrewNetworkPolicy(ctx, job)
+		}
 	}
 	return nil
 }
@@ -75,7 +83,7 @@ func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJo
 			defer tx.Rollback()
 			// Reserve the writer before changing the sidecar. A revocation must
 			// not commit and then be overwritten by this older runtime change.
-			result, err := tx.ExecContext(ctx, `UPDATE crews SET network_policy_revision=network_policy_revision WHERE id=? AND network_policy_revision=? AND deleted_at IS NULL AND network_apply_state<>'active'`, j.crew, j.revision)
+			result, err := tx.ExecContext(ctx, `UPDATE crews SET network_policy_revision=network_policy_revision WHERE id=? AND network_policy_revision=? AND deleted_at IS NULL AND network_recycle_required=0 AND network_apply_state<>'active'`, j.crew, j.revision)
 			if err != nil {
 				return err
 			}
@@ -118,8 +126,61 @@ func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJo
 	}
 	recordCtx, cancelRecord := context.WithTimeout(parent, 3*time.Second)
 	defer cancelRecord()
-	_, writeErr := s.db.ExecContext(recordCtx, `UPDATE crews SET network_apply_state=?,network_apply_error=? WHERE id=? AND network_policy_revision=? AND network_apply_state<>'active'`, state, reason, j.crew, j.revision)
+	_, writeErr := s.db.ExecContext(recordCtx, `UPDATE crews SET network_apply_state=?,network_apply_error=? WHERE id=? AND network_policy_revision=? AND network_recycle_required=0 AND network_apply_state<>'active'`, state, reason, j.crew, j.revision)
 	if writeErr != nil {
 		s.logger.Warn("record network policy apply result", "crew_id", j.crew, "error", writeErr)
 	}
+}
+
+func (s *Server) handleNetworkRevocation(w http.ResponseWriter, r *http.Request) {
+	if err := s.revokeCrewNetwork(r.Context(), r.PathValue("id")); err != nil {
+		s.logger.Warn("stop revoked crew network", "crew_id", r.PathValue("id"), "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "runtime stop unconfirmed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "stopped"})
+}
+
+func (s *Server) revokeCrewNetwork(ctx context.Context, crew string) error {
+	done := make(chan struct{})
+	for {
+		existing, busy := s.networkRevocations.LoadOrStore(crew, done)
+		if !busy {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-existing.(chan struct{}):
+		}
+	}
+	defer func() { s.networkRevocations.Delete(crew); close(done) }()
+	var slug string
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `SELECT slug,network_policy_revision FROM crews WHERE id=? AND network_recycle_required=1 AND deleted_at IS NULL`, crew).Scan(&slug, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if s.container == nil {
+		return errors.New("container provider unavailable")
+	}
+	name := s.container.CrewContainerName(crew, slug)
+	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if runtime, ok := s.container.(interface {
+		StopRevokedNetworkRuntime(context.Context, string) error
+	}); ok {
+		err = runtime.StopRevokedNetworkRuntime(stopCtx, name)
+	} else {
+		err = s.container.StopCrewRuntime(stopCtx, name)
+	}
+	if err != nil && !containerGone(err) {
+		_, recordErr := s.db.ExecContext(ctx, `UPDATE crews SET network_apply_state='apply_failed',network_apply_error='Could not confirm runtime stop' WHERE id=? AND network_policy_revision=?`, crew, revision)
+		return errors.Join(err, recordErr)
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE crews SET network_recycle_required=0,network_runtime_domains=NULL,network_apply_state='applied_on_next_start',network_apply_error=NULL WHERE id=? AND network_policy_revision=?`, crew, revision)
+	return err
 }

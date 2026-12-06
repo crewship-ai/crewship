@@ -234,6 +234,10 @@ func (h *CrewHandler) stopCrewContainerIPC(ctx context.Context, crewID string) (
 }
 
 func (h *CrewHandler) restartCrewContainer(ctx context.Context, crewID string) error {
+	return h.recycleCrewContainer(ctx, crewID, "recycle")
+}
+
+func (h *CrewHandler) recycleCrewContainer(ctx context.Context, crewID, action string) error {
 	if h.socketPath == "" {
 		return errors.New("container control socket unavailable")
 	}
@@ -245,7 +249,7 @@ func (h *CrewHandler) restartCrewContainer(ctx context.Context, crewID string) e
 			},
 		},
 	}
-	reqURL := fmt.Sprintf("http://crewshipd/crews/%s/container/recycle", url.PathEscape(crewID))
+	reqURL := fmt.Sprintf("http://crewshipd/crews/%s/container/%s", url.PathEscape(crewID), action)
 	req, err := http.NewRequestWithContext(ctx, "POST", reqURL, nil)
 	if err != nil {
 		h.logger.Warn("failed to build container stop request", "error", err)

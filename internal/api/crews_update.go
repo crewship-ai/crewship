@@ -692,7 +692,8 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			}
 			err := tx.QueryRowContext(r.Context(), `UPDATE crews SET network_policy_revision=network_policy_revision+1,
 				network_apply_state='saved', network_apply_error=NULL,
-				network_runtime_domains=CASE WHEN ? THEN COALESCE(network_runtime_domains,?) ELSE NULL END WHERE id=? RETURNING network_policy_revision`, deferExpansion, effective, crewID).Scan(&policyRevision)
+                network_recycle_required=CASE WHEN ? THEN network_recycle_required ELSE 1 END,
+				network_runtime_domains=CASE WHEN ? THEN COALESCE(network_runtime_domains,?) ELSE NULL END WHERE id=? RETURNING network_policy_revision`, deferExpansion, deferExpansion, effective, crewID).Scan(&policyRevision)
 			if err != nil {
 				replyInternalError(w, h.logger, "save pending network policy", err)
 				return
@@ -714,13 +715,13 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		// acknowledge the stop before reporting the result to the operator.
 		state := "applied_on_next_start"
 		var reason *string
-		if err := h.restartCrewContainer(r.Context(), crewID); err != nil {
+		if err := h.recycleCrewContainer(r.Context(), crewID, "network-revoke"); err != nil {
 			state = "apply_failed"
 			message := "Could not confirm runtime stop"
 			reason = &message
 			h.logger.Warn("apply immediate crew network change", "crew_id", crewID, "error", err)
 		}
-		if _, err := h.db.ExecContext(r.Context(), `UPDATE crews SET network_apply_state=?, network_apply_error=? WHERE id=? AND network_policy_revision=?`, state, reason, crewID, policyRevision); err != nil {
+		if _, err := h.db.ExecContext(r.Context(), `UPDATE crews SET network_apply_state=?, network_apply_error=? WHERE id=? AND network_policy_revision=? AND network_apply_state IN ('saved','apply_failed')`, state, reason, crewID, policyRevision); err != nil {
 			replyInternalError(w, h.logger, "record runtime stop result", err)
 			return
 		}

@@ -2127,6 +2127,12 @@ func (p *Provider) StopCrewRuntime(ctx context.Context, containerID string) erro
 	return p.stopCrewRuntime(ctx, containerID, crewStopTimeoutSeconds)
 }
 
+// StopRevokedNetworkRuntime drains audit records, then ends the old network
+// access promptly even if a process ignores the termination signal.
+func (p *Provider) StopRevokedNetworkRuntime(ctx context.Context, containerID string) error {
+	return p.stopCrewRuntime(ctx, containerID, 1)
+}
+
 // stopIdleCrewRuntime stops a runtime whose idleness the caller confirmed
 // under the crew's exclusive gate; see idleCrewStopTimeoutSeconds.
 func (p *Provider) stopIdleCrewRuntime(ctx context.Context, containerID string) error {

@@ -65,6 +65,7 @@ type Server struct {
 	mooringAssets       *mooringassets.Prepared
 	containerCleanup    *resourcelifecycle.Controller
 
+	networkRevocations   sync.Map // crew ID -> channel closed when its stop completes
 	recoveredStopsMu     sync.Mutex
 	recoveredStopsCursor string
 	// deletedOrphanCursor resumes the deleted-agent orphan scan after the
