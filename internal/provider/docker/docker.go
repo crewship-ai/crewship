@@ -2149,11 +2149,10 @@ func (p *Provider) privilegedHelperImage(ctx context.Context, image string) (str
 	if insp.ID == "" {
 		return "", nil, fmt.Errorf("inspect helper image %q: missing image ID", image)
 	}
-	var imageEnv []string
-	if insp.Config != nil {
-		imageEnv = insp.Config.Env
+	if insp.Config == nil {
+		return "", nil, fmt.Errorf("inspect helper image %q: missing image configuration", image)
 	}
-	env, err := dockerutil.PrivilegedHelperEnv(imageEnv)
+	env, err := dockerutil.PrivilegedHelperEnv(insp.Config.Env)
 	return insp.ID, env, err
 }
 

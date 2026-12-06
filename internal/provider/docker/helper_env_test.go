@@ -123,6 +123,33 @@ func TestOwnershipHelper_InspectFailurePreventsCreate(t *testing.T) {
 	}
 }
 
+func TestOwnershipHelper_RefusesUnverifiedImageConfig(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		body string
+	}{
+		{name: "absent", body: `{"Id":"sha256:cov"}`},
+		{name: "null", body: `{"Id":"sha256:cov","Config":null}`},
+		{name: "no image env", body: `{"Id":"sha256:cov","Config":{}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &covRT{imgInspectFn: func(int) (string, int) { return tt.body, 200 }}
+			p := f.provider(t, covRTConfig(t))
+			p.detected.Runtime = "docker"
+			err := p.fixBindMountOwnership(context.Background(), "crew-image", crewDirs{}, []string{"home"})
+			if tt.name == "no image env" {
+				if err != nil || len(f.creates) != 1 {
+					t.Fatalf("verified empty image configuration: err=%v creates=%d", err, len(f.creates))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "missing image configuration") || len(f.creates) != 0 {
+				t.Fatalf("unverified image configuration: err=%v creates=%d", err, len(f.creates))
+			}
+		})
+	}
+}
+
 func fenceCrewContainer(env string) string {
 	return `{"Id":"0123456789abcdef0123","Image":"sha256:crew","Config":{"Image":"crew-image","Env":` + env + `},"State":{"Running":true,"StartedAt":"2026-12-06T10:00:00Z"}}`
 }
