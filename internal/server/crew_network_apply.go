@@ -203,6 +203,7 @@ func (s *Server) revokeCrewNetwork(ctx context.Context, crew string) error {
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	provider.NoteCrewStop(crew, provider.StopReasonNetworkRevoked)
 	if runtime, ok := s.container.(interface {
 		StopRevokedNetworkRuntime(context.Context, string, string) error
 	}); ok {

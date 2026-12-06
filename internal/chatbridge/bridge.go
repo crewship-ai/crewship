@@ -2620,6 +2620,12 @@ func classifyAdapterExecError(err error) (code, message string, meta map[string]
 		// what the person needs, along with the fact that the next message
 		// starts it again.
 		meta["container_gone"] = true
+		if execErr.StopReason == provider.StopReasonNetworkRevoked {
+			meta["stop_reason"] = execErr.StopReason
+			return "container_stopped",
+				"This crew's network access was narrowed while the agent was working. Narrowing applies at once, " +
+					"so this reply stopped. Send a message to continue with the new network settings.", meta
+		}
 		return "container_stopped",
 			"The agent's workspace stopped while it was working, so this reply could not finish. " +
 				"Send a message to start the workspace again.", meta
