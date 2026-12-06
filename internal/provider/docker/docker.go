@@ -2141,13 +2141,19 @@ func (p *Provider) checkConfinedExecContainerEnv(ctx context.Context, containerI
 // Inspect and create by the same immutable identity. A failed inspect leaves
 // both the image environment and the intended helper image unverified.
 func (p *Provider) privilegedHelperImage(ctx context.Context, image string) (string, []string, error) {
- insp, err := p.client.ImageInspect(ctx,image)
- if err != nil {return "",nil,fmt.Errorf("inspect helper image %q: %w",image,err)}
- if insp.ID == "" {return "",nil,fmt.Errorf("inspect helper image %q: missing image ID",image)}
- var imageEnv []string
- if insp.Config != nil {imageEnv = insp.Config.Env}
- env, err := dockerutil.PrivilegedHelperEnv(imageEnv)
- return insp.ID,env,err
+	insp, err := p.client.ImageInspect(ctx, image)
+	if err != nil {
+		return "", nil, fmt.Errorf("inspect helper image %q: %w", image, err)
+	}
+	if insp.ID == "" {
+		return "", nil, fmt.Errorf("inspect helper image %q: missing image ID", image)
+	}
+	var imageEnv []string
+	if insp.Config != nil {
+		imageEnv = insp.Config.Env
+	}
+	env, err := dockerutil.PrivilegedHelperEnv(imageEnv)
+	return insp.ID, env, err
 }
 
 // ExecInspect checks if an exec process is still running and returns its exit code.

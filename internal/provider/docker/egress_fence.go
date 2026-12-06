@@ -121,7 +121,7 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 	var containerEnv []string
 	if inspect.Container.Config != nil {
 		containerEnv = inspect.Container.Config.Env
-		
+
 	}
 	// The helper runs the sidecar as root from the crew image, whose ENV
 	// carries the crew's containerEnv. It starts with the confined-exec
@@ -143,8 +143,10 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 	}
 	began := time.Now()
 	image = inspect.Container.Image
- if image == "" { return errors.New("egress fence: crew container inspect has no image ID") }
- out, err := p.runFenceHelper(ctx, team, containerID, image, helperEnv, targets.dests)
+	if image == "" {
+		return errors.New("egress fence: crew container inspect has no image ID")
+	}
+	out, err := p.runFenceHelper(ctx, team, containerID, image, helperEnv, targets.dests)
 	if err != nil {
 		return fmt.Errorf("egress fence: %w", err)
 	}

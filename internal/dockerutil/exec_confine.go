@@ -327,9 +327,9 @@ func CheckAppendedExecContainerEnv(containerEnv []string) error {
 // PrivilegedHelperCommand isolates the helper payload from inherited image ENV.
 // Config.Env also protects the loader of env(1) before this command starts.
 func PrivilegedHelperCommand(program string, args ...string) []string {
- cmd := append([]string{privilegedExecEnvPath, "-i"}, privilegedExecFixedEnv...)
- cmd = append(cmd,program)
- return append(cmd,args...)
+	cmd := append([]string{privilegedExecEnvPath, "-i"}, privilegedExecFixedEnv...)
+	cmd = append(cmd, program)
+	return append(cmd, args...)
 }
 
 // PrivilegedHelperEnv returns the Config.Env of a short-lived root helper
