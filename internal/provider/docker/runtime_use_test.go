@@ -277,6 +277,44 @@ func TestNetworkRevocationStopsReservedRuntimeWithoutWaitingForRelease(t *testin
 	release()
 }
 
+func TestNetworkRevocationStopsRuntimeUnderPreviousSlug(t *testing.T) {
+	const instance = "installation"
+	const crewID = "crew"
+	stops := make(chan string, 5)
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/crewship-team-new-crew/stop"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"No such container"}`))
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			w.Header().Set("Content-Type", "application/json")
+			labels := func(owner, kind string) map[string]string {
+				return map[string]string{resourcelifecycle.InstanceLabel: owner, crewCrewIDLabel: crewID, crewKindLabel: kind}
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "old-runtime", "Names": []string{"/crewship-team-old-crew"}, "Labels": labels(instance, crewRuntimeKind)},
+				{"Id": "foreign-runtime", "Names": []string{"/foreign-runtime"}, "Labels": labels("foreign", crewRuntimeKind)},
+				{"Id": "crew-service", "Names": []string{"/crew-service"}, "Labels": labels(instance, "service")},
+			})
+		case strings.HasSuffix(r.URL.Path, "/stop"):
+			stops <- extractContainerID(r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected daemon request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	t.Cleanup(cleanup)
+	p.cfg.InstanceID = instance
+	if err := p.StopRevokedNetworkRuntime(t.Context(), crewID, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if len(stops) != 1 || <-stops != "old-runtime" {
+		t.Fatal("expected to stop only this installation's runtime under the old slug")
+	}
+}
+
 func TestRuntimeUseCancelledWhileWaitingForCrewOperationReleasesReservation(t *testing.T) {
 	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("cancelled start contacted the runtime: %s %s", r.Method, r.URL.Path)

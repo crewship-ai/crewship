@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -2176,18 +2177,43 @@ func (p *Provider) StopRevokedNetworkRuntime(ctx context.Context, crewID, slug s
 	if !lock.tryLock() {
 		// Interrupt any live runtime immediately, even when setup is busy.
 		// This attempt cannot confirm revocation until setup has quiesced.
-		_ = p.stopCrewRuntime(ctx, name, 1)
+		_ = p.stopRevokedCrewContainers(ctx, crewID, name)
 		if err := lock.lock(ctx); err != nil {
 			return err
 		}
 	}
 	defer lock.unlock()
 	gate.InvalidateUses()
+	p.evictWarm(crewID)
+	return p.stopRevokedCrewContainers(ctx, crewID, name)
+}
+
+func (p *Provider) stopRevokedCrewContainers(ctx context.Context, crewID, name string) error {
 	err := p.stopCrewRuntime(ctx, name, 1)
-	if cerrdefs.IsNotFound(err) {
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		return err
+	}
+	if p.cfg.InstanceID == "" {
 		return nil
 	}
-	return err
+
+	// A slug edit can leave a runtime under the previous name. Confirm stop
+	// for every runtime with this crew's immutable installation/crew labels.
+	filters := make(client.Filters).Add("label", crewCrewIDLabel+"="+crewID)
+	listed, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+	if err != nil {
+		return fmt.Errorf("list crew runtimes for revocation: %w", err)
+	}
+	for _, c := range listed.Items {
+		if c.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID || c.Labels[crewCrewIDLabel] != crewID ||
+			c.Labels[crewKindLabel] != crewRuntimeKind || slices.Contains(c.Names, "/"+name) {
+			continue
+		}
+		if err := p.stopCrewRuntime(ctx, c.ID, 1); err != nil && !cerrdefs.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // stopIdleCrewRuntime stops a runtime whose idleness the caller confirmed
