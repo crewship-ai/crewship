@@ -11,10 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// /tmp is sticky. A private directory owned by the sidecar keeps both the
-// agent UID and pre-planted files out of the shutdown protocol.
-const sidecarControlDir = "/tmp/.crewship-sidecar-control"
-
 func openSidecarPID(dir string, create bool) (*os.File, error) {
 	flags := os.O_RDWR | unix.O_NOFOLLOW
 	if create {

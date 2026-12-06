@@ -102,7 +102,7 @@ func main() {
 	stopSidecar := flag.Bool("stop-sidecar", false, "request shutdown of the managed sidecar and await its exit")
 	flag.Parse()
 	if *stopSidecar {
-		if err := requestManagedStop(sidecarControlDir); err != nil {
+		if err := requestManagedStop(sidecar.DefaultRunStateDir); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -244,7 +244,7 @@ func main() {
 	defer cancel()
 
 	if input.ManagedStop {
-		closeControl, err := enableManagedStop(sidecarControlDir, cancel)
+		closeControl, err := enableManagedStop(sidecar.DefaultRunStateDir, cancel)
 		if err != nil {
 			logger.Error("sidecar stop control", "error", err)
 			os.Exit(1)
