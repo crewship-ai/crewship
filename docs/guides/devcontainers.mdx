@@ -199,6 +199,10 @@ Parser lives in `internal/devcontainer/config.go`:
 ```
 
 <Note>
+  `containerEnv` may not set a loader variable: any `LD_*` name, `GLIBC_TUNABLES`, `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `MALLOC_TRACE`, `MALLOC_CHECK_`, `MALLOC_PERTURB_`, `HOSTALIASES`, `RES_OPTIONS` or `LOCALDOMAIN`. Creating or updating a crew with one is refused with `400`, on every runtime. These variables act in the `env -i` wrapper of every privileged step (sidecar launch, root preflight) before it clears the environment. On the macOS Apple container runtime with a `container` CLI older than 1.0.0 the wrapper cannot override them, so a privileged step into a container whose image sets one is refused; one that sets `LD_TRACE_LOADED_OBJECTS`, `LD_SHOW_AUXV` or `LD_DYNAMIC_WEAK` is refused on every CLI version, as on Docker and Podman.
+</Note>
+
+<Note>
   `postCreateCommand` accepts the polymorphic forms from the spec: a single string, an array of strings (run sequentially), or an object of named commands (keys ignored, values executed). See `parsePolymorphicCommand` in `internal/devcontainer/config.go`.
 </Note>
 

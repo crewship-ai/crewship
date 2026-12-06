@@ -95,6 +95,16 @@ func TestValidateSecurity(t *testing.T) {
 		{"allowed mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/dev/fuse", Target: "/dev/fuse"}}}, false, nil},
 		{"disallowed mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/var/run/docker.sock", Target: "/x"}}}, false, ErrMountNotAllowed},
 		{"host path mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/etc", Target: "/x"}}}, false, ErrMountNotAllowed},
+		{"presence loader var in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_SHOW_AUXV": "1"}}, false, ErrLoaderEnvNotAllowed},
+		{"trace loader var in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_TRACE_LOADED_OBJECTS": ""}}, false, ErrLoaderEnvNotAllowed},
+		{"prelink trace var in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_TRACE_PRELINKING": "1"}}, true, ErrLoaderEnvNotAllowed},
+		// Security review 6, finding 6: the wrapper Env neutralises these for
+		// privileged steps (internal/dockerutil, Linux test), so a crew may
+		// keep them for its own tools.
+		{"LD_LIBRARY_PATH in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_LIBRARY_PATH": "/opt/oracle/instantclient"}}, false, nil},
+		{"LD_PRELOAD in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_PRELOAD": "/usr/lib/libjemalloc.so.2"}}, false, nil},
+		{"C library tuning in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"GCONV_PATH": "/w", "LOCALDOMAIN": "corp", "RES_OPTIONS": "ndots:2", "MALLOC_ARENA_MAX": "2", "LD_AUDIT": "/usr/lib/x.so"}}, false, nil},
+		{"plain containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"APP_MODE": "x", "LANGUAGE": "en", "ENV": "prod"}}, false, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

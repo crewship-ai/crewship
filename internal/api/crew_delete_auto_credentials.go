@@ -159,7 +159,7 @@ func removeOneAutoCredential(ctx context.Context, db *sql.DB, workspaceID, crewI
 		"DELETE FROM agent_credentials WHERE credential_id = ?",
 		"DELETE FROM credential_bindings WHERE credential_id = ?",
 		"DELETE FROM credential_crews WHERE credential_id = ?",
-		"UPDATE agent_mcp_bindings SET credential_id = NULL WHERE credential_id = ?",
+		"UPDATE agent_mcp_bindings SET credential_id = NULL, credential_approved_by = NULL WHERE credential_id = ?",
 	} {
 		if _, err := tx.ExecContext(ctx, q, credID); err != nil {
 			return false, fmt.Errorf("clear references: %w", err)

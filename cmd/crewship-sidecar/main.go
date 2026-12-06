@@ -32,14 +32,17 @@ var newServer = sidecar.NewServer
 // sidecarInput is the JSON payload piped via stdin from the orchestrator.
 // It carries credentials, optional memory configuration, and IPC config for assignment routing.
 type sidecarInput struct {
-	Credentials       []sidecar.Credential         `json:"credentials"`
-	Memory            *sidecar.MemoryConfig        `json:"memory,omitempty"`
-	IPC               *sidecar.IPCConfig           `json:"ipc,omitempty"`
-	RouteAuth         *sidecar.RouteAuth           `json:"route_auth,omitempty"`
-	CrewMembers       []sidecar.CrewMember         `json:"crew_members,omitempty"`
-	NetworkPolicy     *sidecar.NetworkPolicyConfig `json:"network_policy,omitempty"`
-	MCPServers        []sidecar.MCPServerInput     `json:"mcp_servers,omitempty"`
-	ConfigFingerprint string                       `json:"config_fingerprint,omitempty"`
+	Credentials   []sidecar.Credential         `json:"credentials"`
+	Memory        *sidecar.MemoryConfig        `json:"memory,omitempty"`
+	IPC           *sidecar.IPCConfig           `json:"ipc,omitempty"`
+	RouteAuth     *sidecar.RouteAuth           `json:"route_auth,omitempty"`
+	CrewMembers   []sidecar.CrewMember         `json:"crew_members,omitempty"`
+	NetworkPolicy *sidecar.NetworkPolicyConfig `json:"network_policy,omitempty"`
+	MCPServers    []sidecar.MCPServerInput     `json:"mcp_servers,omitempty"`
+	// MCPGatewayV1 is set by the orchestrator when credentials.mcp_gateway_v1
+	// is on: serve /mcp/gateway/v1/{server_id} and disable the legacy gateway.
+	MCPGatewayV1      bool   `json:"mcp_gateway_v1,omitempty"`
+	ConfigFingerprint string `json:"config_fingerprint,omitempty"`
 }
 
 func main() {
@@ -84,6 +87,8 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version info and exit")
 	healthCheck := flag.Bool("health-check", false,
 		"probe a already-running sidecar's /health endpoint and exit 0 (healthy) or 1")
+	healthJSON := flag.Bool("health-json", false,
+		"print an already-running sidecar's /health body and exit 0, or exit 1 when it does not answer 2xx")
 	fenceApply := flag.Bool("fence-apply", false,
 		"install the L3 egress fence in the current network namespace and exit (needs CAP_NET_ADMIN)")
 	fenceCheck := flag.Bool("fence-check", false,
@@ -130,6 +135,18 @@ func main() {
 	// that guarantee in one place.
 	if *healthCheck {
 		if err := probeHealth(*addr); err != nil {
+			fmt.Fprintf(os.Stderr, "sidecar health check failed: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	// --health-json is the orchestrator's state probe (checkSidecar), run as
+	// the sidecar UID. It replaces `curl || wget`, which read their config
+	// from HOME and so ran with whatever the agent had planted there. It exits
+	// 1, never 2, on failure: 2 is the flag package's unknown-flag exit, which
+	// the probe script takes to mean an older binary and only then falls back.
+	if *healthJSON {
+		if err := fetchHealth(*addr, os.Stdout, healthJSONMaxBytes); err != nil {
 			fmt.Fprintf(os.Stderr, "sidecar health check failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -196,6 +213,7 @@ func main() {
 		"crew_members", len(input.CrewMembers),
 		"network_mode", networkMode,
 		"mcp_servers", len(input.MCPServers),
+		"mcp_gateway_v1", input.MCPGatewayV1,
 	)
 
 	srv := newServer(sidecar.ServerConfig{
@@ -207,6 +225,7 @@ func main() {
 		CrewMembers:       input.CrewMembers,
 		NetworkPolicy:     input.NetworkPolicy,
 		MCPServers:        input.MCPServers,
+		MCPGatewayV1:      input.MCPGatewayV1,
 		ConfigFingerprint: input.ConfigFingerprint,
 		Logger:            logger,
 	})
@@ -271,6 +290,16 @@ func readStdin() ([]byte, error) {
 // ("127.0.0.1:9119", or ":9119" when the caller binds all interfaces), and a
 // bare ":9119" is not a dialable host. An empty host means localhost here.
 func probeHealth(addr string) error {
+	return fetchHealth(addr, io.Discard, -1)
+}
+
+// healthJSONMaxBytes bounds the /health body --health-json prints. The
+// orchestrator reads at most 16 KiB of it (mooringDocumentSidecarHealth).
+const healthJSONMaxBytes = 16 << 10
+
+// fetchHealth GETs http://<addr>/health and copies the body to out. A body
+// longer than limit (when limit >= 0) is an error and nothing is written.
+func fetchHealth(addr string, out io.Writer, limit int64) error {
 	host := strings.TrimSpace(addr)
 	if host == "" {
 		host = sidecar.DefaultAddr
@@ -293,9 +322,21 @@ func probeHealth(addr string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_, _ = io.Copy(io.Discard, resp.Body)
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
-	return nil
+	if limit < 0 {
+		_, err = io.Copy(out, resp.Body)
+		return err
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) > limit {
+		return fmt.Errorf("health body exceeds %d bytes", limit)
+	}
+	_, err = out.Write(body)
+	return err
 }

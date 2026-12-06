@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/codexauth"
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/jitter"
@@ -584,26 +585,9 @@ func (r *ProviderLoginRefresher) reRender(ctx context.Context, credID, wsID stri
 			r.logger.Warn("provider login re-render: delivery", "agent_id", t.agentID, "error", err)
 			continue
 		}
-		var login *orchestrator.Credential
-		for _, d := range delivered {
-			if d.ID != credID || d.HandleOnly {
-				continue
-			}
-			dec, err := encryption.Decrypt(d.EncryptedValue)
-			if err != nil {
-				break
-			}
-			c := orchestrator.Credential{ID: d.ID, EnvVarName: d.EnvVar, PlainValue: dec, Type: d.Type, Provider: d.Provider}
-			fields, err := decryptDeliveredFields(d, encryption.Decrypt)
-			if err != nil {
-				break
-			}
-			for _, f := range fields {
-				c.Fields = append(c.Fields, orchestrator.CredentialField{Key: f.Key, EnvVar: f.EnvVar, Value: f.Value, IsSecret: f.IsSecret})
-			}
-			login = &c
-			break
-		}
+		gate := newCredDeliveryGate(r.db, r.logger, processCredentialDeliveryV2.Load(), t.agentID, "provider_login_rerender")
+		gate.dedup = rerenderAuditDedup
+		login := rerenderLoginCredential(ctx, gate, delivered, credID)
 		if login == nil {
 			continue
 		}
@@ -727,4 +711,42 @@ func (h *CredentialHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"login": login})
+}
+
+// rerenderAuditDedup keeps a login refreshed every hour from writing one
+// delivery audit row per refresh per agent.
+var rerenderAuditDedup = newCredDeliveryAuditDedup()
+
+// rerenderLoginCredential opens the refreshed login for one agent's re-render,
+// under the delivery gate: the login file is an agent-readable file, so the
+// decision is taken before decryption and refused parts (the refresh token —
+// the server refreshes, the agent never needs it) are left out. Best-effort
+// like the re-render itself: a refusal writes nothing and fails no run.
+func rerenderLoginCredential(ctx context.Context, gate *credDeliveryGate, delivered []deliveredCredential, credID string) *orchestrator.Credential {
+	gate.withholdOnly = true
+	for _, d := range delivered {
+		if d.ID != credID || d.HandleOnly {
+			continue
+		}
+		consumer := gate.consumerFor(d)
+		if !gate.allowDelivery(ctx, d.deliveryMeta(), creddelivery.PartValue, consumer) {
+			return nil
+		}
+		d = gate.gateDeliveredFields(ctx, d, consumer)
+		dec, err := encryption.Decrypt(d.EncryptedValue)
+		if err != nil {
+			return nil
+		}
+		c := d.orchestratorCredential()
+		c.PlainValue = dec
+		fields, err := decryptDeliveredFields(d, encryption.Decrypt)
+		if err != nil {
+			return nil
+		}
+		for _, f := range fields {
+			c.Fields = append(c.Fields, orchestrator.CredentialField{Key: f.Key, EnvVar: f.EnvVar, Value: f.Value, IsSecret: f.IsSecret})
+		}
+		return &c
+	}
+	return nil
 }

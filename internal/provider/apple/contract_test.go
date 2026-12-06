@@ -73,7 +73,7 @@ for a in "$@"; do
   case "$a" in
     -i|--interactive) has_i=1 ;;
     echo-stdin|stderr|block) op="$a" ;;
-    exit-*) op="$a" ;;
+    exit-*|/*/exit-*) op="${a##*/}" ;;
   esac
 done
 case "$op" in
@@ -162,7 +162,7 @@ func newAppleContractRuntime(t *testing.T) providertest.Runtime {
 		ContainerID:  "contract-container",
 		SafeUser:     agentContainerUser,
 		EchoStdinCmd: []string{"echo-stdin"},
-		ExitCmd:      func(code int) []string { return []string{"exit-" + strconv.Itoa(code)} },
+		ExitCmd:      func(code int) []string { return []string{"/bin/exit-" + strconv.Itoa(code)} },
 		StderrCmd:    []string{"stderr"},
 		StderrText:   contractStderrText,
 		BlockCmd:     []string{"block"},

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
 // localModelEndpoint is the resolved local-model target: the OpenAI-compatible
@@ -31,6 +33,13 @@ type localModelEndpoint struct {
 	// below is an override held by ONE member, and the entry it produces lands
 	// in a CredStore the whole crew shares under a fixed synthetic id.
 	AgentIDs []string
+	// Delivery metadata of the source credential (no value), handed to the
+	// orchestrator with the key so its write gate decides an inlined key like
+	// any other credential (security review 3, finding 6).
+	Type                   string
+	Provider               string
+	Sensitivity            string
+	AgentDeliveryException bool
 }
 
 // resolveLocalModelEndpoint returns the OpenAI-compatible endpoint a coding
@@ -55,7 +64,13 @@ type endpointQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func resolveLocalModelEndpoint(ctx context.Context, db endpointQuerier, logger *slog.Logger, agentID, workspaceID string, assigned []mcpCredEntry) localModelEndpoint {
+// consumer is where the caller hands the key: the sidecar proxy for a run (the
+// key is proxied, appendProxiedEndpointCredential; when the orchestrator cannot
+// proxy it, its write gate decides the inlined key for the agent env), the
+// server for a server-side use. The workspace default is decided with gate
+// BEFORE it is decrypted (branch 2); the per-agent credential was decided by
+// the run's resolve.
+func resolveLocalModelEndpoint(ctx context.Context, db endpointQuerier, logger *slog.Logger, agentID, workspaceID string, assigned []mcpCredEntry, gate *credDeliveryGate, consumer creddelivery.Consumer) localModelEndpoint {
 	// 1. Per-agent override: an assigned ENDPOINT_URL credential. `assigned`
 	//    is already ACTIVE-filtered and sentinel-filtered by
 	//    resolveAgentCredentials, and ordered by priority ASC — take the
@@ -76,6 +91,8 @@ func resolveLocalModelEndpoint(ctx context.Context, db endpointQuerier, logger *
 			ep.LeaseExpiresAt = c.LeaseExpiresAt
 			ep.AgentGrants = c.AgentGrants
 			ep.SourceRevision = c.SourceRevision
+			ep.Type, ep.Provider = c.Type, c.Provider
+			ep.Sensitivity, ep.AgentDeliveryException = c.Sensitivity, c.AgentDeliveryException
 			return ep
 		}
 	}
@@ -105,27 +122,14 @@ func resolveLocalModelEndpoint(ctx context.Context, db endpointQuerier, logger *
 	//    row is not a workspace default), and a row linked or bound to crews
 	//    serves only agents of one of those crews. The same query runs inside
 	//    proxy admission, so a stale sidecar cannot keep a foreign endpoint.
-	var credID, encValue string
-	err := db.QueryRowContext(ctx, `
-		SELECT c.id, c.encrypted_value FROM credentials c
-		WHERE c.workspace_id = ? AND c.type = ? AND c.status = 'ACTIVE' AND c.deleted_at IS NULL
-		  AND NOT EXISTS (
-		      SELECT 1 FROM agent_credentials ac WHERE ac.credential_id = c.id
-		  )
-		  AND NOT EXISTS (
-		      SELECT 1 FROM credential_bindings b
-		      WHERE b.credential_id = c.id AND b.scope = 'AGENT'
-		  )
-		  AND (c.scope = 'WORKSPACE'
-		       OR EXISTS (SELECT 1 FROM credential_crews cc JOIN agents a ON a.crew_id=cc.crew_id WHERE cc.credential_id=c.id AND a.id=? AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL))
-		  AND (NOT EXISTS (SELECT 1 FROM credential_crews cc WHERE cc.credential_id=c.id)
-		       OR EXISTS (SELECT 1 FROM credential_crews cc JOIN agents a ON a.crew_id=cc.crew_id WHERE cc.credential_id=c.id AND a.id=? AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL))
-		  AND (NOT EXISTS (SELECT 1 FROM credential_bindings cb WHERE cb.credential_id=c.id AND cb.scope='CREW')
-		       OR EXISTS (SELECT 1 FROM credential_bindings cb JOIN agents a ON a.crew_id=cb.crew_id WHERE cb.credential_id=c.id AND cb.scope='CREW' AND cb.workspace_id=c.workspace_id AND a.id=? AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL))
-		  AND COALESCE(c.handle_only,0)=0
+	var encValue string
+	meta, err := scanCredDeliveryMeta(db.QueryRowContext(ctx, `
+		SELECT `+credDeliveryMetaColumns+`, c.encrypted_value FROM credentials c
+		WHERE `+workspaceDefaultEndpointWhere+`
 		ORDER BY c.created_at DESC, c.id ASC
 		LIMIT 1
-	`, workspaceID, CredTypeEndpointURL, agentID, agentID, agentID).Scan(&credID, &encValue)
+	`, workspaceDefaultEndpointArgs(workspaceID, agentID)...), &encValue)
+	credID := meta.ID
 	if err != nil {
 		if err != sql.ErrNoRows && logger != nil {
 			logger.Warn("resolve workspace local-model endpoint", "error", err)
@@ -141,6 +145,16 @@ func resolveLocalModelEndpoint(ctx context.Context, db endpointQuerier, logger *
 		}
 		return localModelEndpoint{}
 	}
+	// Credentials v2 (security review 3, finding 6): decided before the value
+	// is opened, like every other delivered credential. A refusal withholds
+	// the endpoint entirely.
+	consumer, use := gate.endpointConsumer(consumer)
+	if !use {
+		return localModelEndpoint{}
+	}
+	if !gate.allowDelivery(ctx, meta, creddelivery.PartValue, consumer) {
+		return localModelEndpoint{}
+	}
 	dec, err := decryptCredential(encValue)
 	if err != nil {
 		if logger != nil {
@@ -152,8 +166,17 @@ func resolveLocalModelEndpoint(ctx context.Context, db endpointQuerier, logger *
 		return localModelEndpoint{}
 	}
 	ep, _ := endpointFromValue(dec)
+	// Rechecked by the shape of the key once open, like every delivered row
+	// (security review 4, finding 6): the key, not the endpoint object, is
+	// what the orchestrator may inline. Not recorded as the row's marker,
+	// which classifies the stored value as a whole.
+	if !gate.allowOpenedMeta(ctx, meta, "", consumer, ep.APIKey) {
+		return localModelEndpoint{}
+	}
 	ep.CredentialID = credID
 	ep.SourceRevision = endpointSourceRevision(encValue)
+	ep.Type, ep.Provider, ep.Sensitivity = meta.Type, meta.Provider, meta.Sensitivity
+	ep.AgentDeliveryException = meta.AgentDelivery == credAgentDeliveryException
 	return ep
 }
 
@@ -202,4 +225,58 @@ func endpointFromValue(value string) (localModelEndpoint, bool) {
 		return localModelEndpoint{}, false
 	}
 	return localModelEndpoint{BaseURL: baseURL, APIKey: apiKey, Headers: headers}, true
+}
+
+// localModelCredentialMeta is the local_model_credential object of the run
+// resolve: the value-less metadata of the credential the local-model key came
+// from.
+type localModelCredentialMeta struct {
+	ID                     string `json:"id,omitempty"`
+	Type                   string `json:"type,omitempty"`
+	Provider               string `json:"provider,omitempty"`
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
+}
+
+// workspaceDefaultEndpointWhere selects, for credentials aliased as c, the
+// ENDPOINT_URL rows that are a workspace default for one agent (branch 2 of
+// resolveLocalModelEndpoint); its arguments are workspaceDefaultEndpointArgs.
+// The mode view asks the same question, so it lists exactly the endpoint a
+// run would get.
+const workspaceDefaultEndpointWhere = `c.workspace_id = ? AND c.type = ? AND c.status = 'ACTIVE' AND c.deleted_at IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM agent_credentials ac WHERE ac.credential_id = c.id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM credential_bindings b
+		      WHERE b.credential_id = c.id AND b.scope = 'AGENT'
+		  )
+		  AND (c.scope = 'WORKSPACE'
+		       OR EXISTS (SELECT 1 FROM credential_crews cc JOIN agents a ON a.crew_id=cc.crew_id WHERE cc.credential_id=c.id AND a.id=? AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL))
+		  AND (NOT EXISTS (SELECT 1 FROM credential_crews cc WHERE cc.credential_id=c.id)
+		       OR EXISTS (SELECT 1 FROM credential_crews cc JOIN agents a ON a.crew_id=cc.crew_id WHERE cc.credential_id=c.id AND a.id=? AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL))
+		  AND (NOT EXISTS (SELECT 1 FROM credential_bindings cb WHERE cb.credential_id=c.id AND cb.scope='CREW')
+		       OR EXISTS (SELECT 1 FROM credential_bindings cb JOIN agents a ON a.crew_id=cb.crew_id WHERE cb.credential_id=c.id AND cb.scope='CREW' AND cb.workspace_id=c.workspace_id AND a.id=? AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL))
+		  AND COALESCE(c.handle_only,0)=0`
+
+func workspaceDefaultEndpointArgs(workspaceID, agentID string) []any {
+	return []any{workspaceID, CredTypeEndpointURL, agentID, agentID, agentID}
+}
+
+// endpointConsumer is where the workspace-default endpoint's key goes under
+// this gate, and whether the run uses the endpoint at all. A run hands it to
+// consumer (the sidecar proxy). An agent-to-agent query has no sidecar path:
+// the orchestrator inlines the key into OPENCODE_CONFIG_CONTENT, an agent env
+// variable, so it is decided by the same peer-query rule as every other row
+// (peerQueryConsumer), before it is opened (security review 6, finding 1).
+// Such a query uses the endpoint only when the queried agent runs a local
+// model; otherwise the key is neither decided nor opened.
+func (g *credDeliveryGate) endpointConsumer(consumer creddelivery.Consumer) (creddelivery.Consumer, bool) {
+	if g == nil || !g.peerQuery {
+		return consumer, true
+	}
+	if !orchestrator.UsesLocalEndpointModel(g.run.CLIAdapter, g.run.LLMModel) {
+		return consumer, false
+	}
+	return peerQueryConsumer(consumer, CredTypeEndpointURL, "", g.run), true
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/credpolicy"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/llmroute"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -49,6 +50,69 @@ const (
 	sidecarLogKeepBytes = 1 << 18 // …down to this much of the NEWEST output
 	sidecarLogTrimEvery = 300     // seconds between size checks
 )
+
+// The sidecar's own identity and binary. Every exec as sidecarExecUser names
+// its program by absolute path and pins PATH (sidecarExecEnv): the crew
+// container's PATH starts with agent-writable directories
+// (~/.local/bin, /opt/crew-tools/bin), so a bare `sh`, `base64` or
+// `crewship-sidecar` would run whatever the agent planted there as UID 1002,
+// with the credential blob on its stdin. The provider enforces the same
+// (dockerutil.ConfineExec); these call sites do not rely on it.
+const (
+	sidecarExecUser   = "1002:1002"
+	sidecarBinaryPath = "/usr/local/bin/crewship-sidecar"
+
+	// sidecarStopScript stops every running sidecar and waits for it to
+	// exit. The patterns are anchored so pkill does not match its own sh -c
+	// wrapper. Both argv[0] spellings are matched: sidecars started before
+	// the launcher used the absolute path run as plain `crewship-sidecar`.
+	sidecarStopScript = `command -v pkill >/dev/null 2>&1 || exit 1; ` +
+		`pkill -f '^crewship-sidecar' 2>/dev/null; pkill -f '^` + sidecarBinaryPath + `' 2>/dev/null; ` +
+		`i=0; while [ $i -lt 20 ]; do pkill -0 -f '^crewship-sidecar' 2>/dev/null || pkill -0 -f '^` + sidecarBinaryPath + `' 2>/dev/null || exit 0; sleep 0.1; i=$((i+1)); done; ` +
+		`echo "sidecar did not stop" >&2; exit 1`
+)
+
+// sidecarReadyLine is the last line the launch script prints once the
+// sidecar it started answers its health check. startSidecar requires it next
+// to exit status 0: a wrapper that exits 0 without running the script at all
+// (env(1) turned into ldd by an LD_TRACE_LOADED_OBJECTS in its environment,
+// see dockerutil.ConfineExec) must not read as a started sidecar.
+const sidecarReadyLine = "crewship-sidecar launch: ready"
+
+// sidecarLaunchReady reports whether a launch exec's output ends with
+// sidecarReadyLine.
+func sidecarLaunchReady(output []byte) bool {
+	out := strings.TrimRight(string(output), "\n")
+	return out == sidecarReadyLine || strings.HasSuffix(out, "\n"+sidecarReadyLine)
+}
+
+// sidecarHealthScript prints the running sidecar's /health body as the
+// sidecar UID; see sidecarHealthProbeScript.
+var sidecarHealthScript = sidecarHealthProbeScript(sidecarBinaryPath)
+
+// sidecarHealthProbeScript is the state probe checkSidecar and the private
+// document task run as the sidecar UID. It asks the bind-mounted sidecar
+// binary (--health-json), which reads no configuration at all. It used to be
+// `curl || wget`, which read ~/.curlrc and ~/.wgetrc from the container's HOME,
+// /home/agent in most images: a planted `use_askpass` made wget run agent code
+// as UID 1002, and a planted curlrc wrote and read files as that UID.
+//
+// curl and wget remain only for a container still running a sidecar binary
+// older than --health-json, which rejects the flag with the flag package's
+// exit status 2; the new binary exits 1 when the sidecar does not answer, so
+// the fallback never runs beside it. The fallback runs with the confined
+// environment (HOME=/nonexistent, dockerutil.ConfineExec), and curl -q skips
+// any curlrc as well.
+func sidecarHealthProbeScript(bin string) string {
+	return bin + ` --health-json --addr 127.0.0.1:9119 2>/dev/null; rc=$?; [ "$rc" -eq 2 ] || exit "$rc"; ` +
+		`curl -q -sf --max-time 2 http://127.0.0.1:9119/health 2>/dev/null || wget -q -T 2 -O - http://127.0.0.1:9119/health 2>/dev/null`
+}
+
+// sidecarExecEnv pins PATH for an exec as sidecarExecUser, including every
+// bare name inside its script (curl, wget, pkill, tail, ...).
+func sidecarExecEnv() []string {
+	return []string{"PATH=" + dockerutil.PrivilegedExecPath}
+}
 
 var (
 	sidecarLogMaxBytesStr  = strconv.Itoa(sidecarLogMaxBytes)
@@ -123,7 +187,7 @@ func sidecarLaunchScript(credsB64 string) string {
 			// /proc/<pid>/mem, which is a same-UID restriction, not a
 			// cmdline one. See the ExecConfig this script is handed to
 			// in startSidecar.
-			`echo '%[1]s' | base64 -d | crewship-sidecar --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
+			`echo '%[1]s' | /usr/bin/base64 -d | `+sidecarBinaryPath+` --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
 			`SIDECAR_PID=$!`+"\n"+
 			// Background size cap. Detached from the exec's stdio so it neither
 			// holds the stream open nor takes a SIGPIPE when it closes.
@@ -150,9 +214,11 @@ func sidecarLaunchScript(credsB64 string) string {
 			// crewship-sidecar is bind-mounted read-only at
 			// /usr/local/bin/crewship-sidecar by the container provider, so
 			// unlike wget/curl it is present by construction. wget/curl stay
-			// as fallbacks: a container may still be running an older
-			// bind-mounted sidecar that predates --health-check, and on that
-			// binary the flag exits non-zero as an unknown flag.
+			// as fallbacks only for an older bind-mounted sidecar that
+			// predates --health-check: on that binary the flag exits 2 as an
+			// unknown flag. The current binary exits 1 when the sidecar is
+			// not up yet, so the fallbacks, which read config from HOME, do
+			// not run beside it (see sidecarHealthProbeScript).
 			// One elapsed-time deadline covers all probes, including a stuck one.
 			// Counting polling sleeps also counts fork and scheduler delays.
 			//
@@ -181,10 +247,14 @@ probe() {
   done
   wait "$probe_pid" && kill -0 "$SIDECAR_PID" 2>/dev/null
 }
+health() {
+  probe `+sidecarBinaryPath+` --health-check --addr 127.0.0.1:9119
+  rc=$?
+  [ "$rc" -eq 2 ] || return "$rc"
+  probe wget -q -O /dev/null http://127.0.0.1:9119/health || probe curl -q -sf http://127.0.0.1:9119/health
+}
 while pause; do
-  probe crewship-sidecar --health-check --addr 127.0.0.1:9119 && exit 0
-  probe wget -q -O /dev/null http://127.0.0.1:9119/health && exit 0
-  probe curl -sf http://127.0.0.1:9119/health && exit 0
+  health && { echo '`+sidecarReadyLine+`'; exit 0; }
 done
 if kill -0 "$SIDECAR_PID" 2>/dev/null; then
   kill "$SIDECAR_PID" 2>/dev/null
@@ -438,7 +508,7 @@ func PreRunInstallPackages(
 	script := "apt-get update -qq && apt-get install -y -qq " + strings.Join(packages, " ")
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"sh", "-c", script},
+		Cmd:         []string{"/bin/sh", "-c", script},
 		User:        "0:0",
 		// Installing OS packages requires root; #1158 opt-in (see ExecConfig).
 		AllowPrivileged: true,
@@ -975,8 +1045,9 @@ func checkSidecar(ctx context.Context, ctr provider.ContainerProvider, container
 	}
 	result, err := ctr.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"sh", "-c", "curl -sf http://127.0.0.1:9119/health 2>/dev/null || wget -q -O - http://127.0.0.1:9119/health 2>/dev/null"},
-		User:        "1002:1002",
+		Cmd:         []string{"/bin/sh", "-c", sidecarHealthScript},
+		Env:         sidecarExecEnv(),
+		User:        sidecarExecUser,
 	})
 	if err != nil {
 		return nil
@@ -1189,6 +1260,34 @@ func startSidecar(
 	configFingerprint string,
 	logger *slog.Logger,
 ) error {
+	return startSidecarWithOptions(ctx, container, containerID, runID, creds, memoryCfg, ipcCfg, routeAuth,
+		crewMembers, networkPolicy, mcpServers, configFingerprint, logger, sidecarStartOptions{})
+}
+
+// sidecarStartOptions carries the credentials-v2 switches of the boot payload.
+// The zero value is today's payload.
+type sidecarStartOptions struct {
+	// MCPGatewayV1 marks the payload mcp_gateway_v1=true and pushes no MCP
+	// servers: the sidecar fetches each agent's servers and upstream
+	// credentials from crewshipd, so none travel in the boot payload.
+	MCPGatewayV1 bool
+}
+
+func startSidecarWithOptions(
+	ctx context.Context,
+	container provider.ContainerProvider,
+	containerID, runID string,
+	creds []Credential,
+	memoryCfg *SidecarMemoryConfig,
+	ipcCfg *SidecarIPCConfig,
+	routeAuth *SidecarRouteAuth,
+	crewMembers []SidecarCrewMember,
+	networkPolicy *SidecarNetworkPolicy,
+	mcpServers []MCPServerConfig,
+	configFingerprint string,
+	logger *slog.Logger,
+	opts sidecarStartOptions,
+) error {
 	sc := buildSidecarCreds(creds, logger)
 
 	// Build the input payload (new object format that includes memory config and IPC config)
@@ -1214,12 +1313,16 @@ func startSidecar(
 		NetworkPolicy     *SidecarNetworkPolicy `json:"network_policy,omitempty"`
 		MCPServers        []sidecarMCPServer    `json:"mcp_servers,omitempty"`
 		ConfigFingerprint string                `json:"config_fingerprint,omitempty"`
+		MCPGatewayV1      bool                  `json:"mcp_gateway_v1,omitempty"`
 	}
 
 	// Only pass HTTP servers to sidecar — stdio servers are handled
 	// by Claude Code directly via .mcp.json, not the gateway.
 	var mcpInput []sidecarMCPServer
 	for _, s := range mcpServers {
+		if opts.MCPGatewayV1 {
+			break
+		}
 		if s.Transport != "streamable-http" {
 			continue
 		}
@@ -1240,6 +1343,7 @@ func startSidecar(
 		NetworkPolicy:     networkPolicy,
 		MCPServers:        mcpInput,
 		ConfigFingerprint: configFingerprint,
+		MCPGatewayV1:      opts.MCPGatewayV1,
 	}
 
 	credsJSON, err := json.Marshal(input)
@@ -1298,8 +1402,9 @@ func startSidecar(
 	// #1646 fix for the credential-file preflight script.
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         []string{"sh"},
-		User:        "1002:1002",
+		Cmd:         []string{"/bin/sh"},
+		Env:         sidecarExecEnv(),
+		User:        sidecarExecUser,
 		Stdin:       strings.NewReader(script),
 	}
 
@@ -1346,6 +1451,11 @@ func startSidecar(
 			msg = msg[len(msg)-2048:]
 		}
 		return fmt.Errorf("sidecar health check failed (exit %d): %s", exitCode, msg)
+	}
+	// Exit 0 alone is no proof: the launch script must have run and seen its
+	// sidecar answer. Do not echo the output; it did not come from the script.
+	if !sidecarLaunchReady(output) {
+		return fmt.Errorf("sidecar launch exited 0 without reporting a ready sidecar (%d bytes of output); the launch script did not run", len(output))
 	}
 
 	logger.Info("sidecar started",

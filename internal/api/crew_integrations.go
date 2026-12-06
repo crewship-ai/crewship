@@ -40,6 +40,7 @@ type crewIntegrationOverview struct {
 
 func (h *IntegrationHandler) ListAllCrewIntegrations(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
+	role := RoleFromContext(r.Context())
 
 	// Auto-migrate any crews that still have JSON blob config.
 	blobRows, err := h.db.QueryContext(r.Context(), `
@@ -86,6 +87,7 @@ func (h *IntegrationHandler) ListAllCrewIntegrations(w http.ResponseWriter, r *h
 			continue
 		}
 		s.Enabled = enabled == 1
+		redactCrewMCPServer(role, &s.crewMCPServerResponse)
 		results = append(results, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -155,6 +157,7 @@ func (h *IntegrationHandler) ListAllCrewIntegrations(w http.ResponseWriter, r *h
 
 func (h *IntegrationHandler) ListCrewIntegrations(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
+	role := RoleFromContext(r.Context())
 	crewID := r.PathValue("crewId")
 
 	// Verify crew belongs to workspace
@@ -203,6 +206,7 @@ func (h *IntegrationHandler) ListCrewIntegrations(w http.ResponseWriter, r *http
 			continue
 		}
 		s.Enabled = enabled == 1
+		redactCrewMCPServer(role, &s)
 		results = append(results, s)
 	}
 	if err := rows.Err(); err != nil {

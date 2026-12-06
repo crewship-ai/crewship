@@ -118,8 +118,21 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 	if p.fenceCurrent(containerID, startedAt, key) {
 		return nil
 	}
-	if image == "" && inspect.Container.Config != nil {
-		image = inspect.Container.Config.Image
+	var containerEnv []string
+	if inspect.Container.Config != nil {
+		containerEnv = inspect.Container.Config.Env
+		if image == "" {
+			image = inspect.Container.Config.Image
+		}
+	}
+	// The helper runs the sidecar as root from the crew image, whose ENV
+	// carries the crew's containerEnv. It starts with the confined-exec
+	// environment, and a presence-only loader variable is refused here: it
+	// would turn the helper into ldd, which exits 0, and exit 0 reads as
+	// "fence present".
+	helperEnv, err := dockerutil.PrivilegedHelperEnv(containerEnv)
+	if err != nil {
+		return fmt.Errorf("egress fence: %w", err)
 	}
 	// One helper per container at a time: concurrent execs after an outside
 	// restart would otherwise each start one. The second waiter finds the
@@ -131,7 +144,7 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 		return nil
 	}
 	began := time.Now()
-	out, err := p.runFenceHelper(ctx, team, containerID, image, targets.dests)
+	out, err := p.runFenceHelper(ctx, team, containerID, image, helperEnv, targets.dests)
 	if err != nil {
 		return fmt.Errorf("egress fence: %w", err)
 	}
@@ -151,7 +164,7 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 }
 
 // runFenceHelper runs the one-shot helper. A non-zero exit is an error.
-func (p *Provider) runFenceHelper(ctx context.Context, team provider.CrewConfig, containerID, image string, dests []egressfence.Dest) (string, error) {
+func (p *Provider) runFenceHelper(ctx context.Context, team provider.CrewConfig, containerID, image string, env []string, dests []egressfence.Dest) (string, error) {
 	cmd := []string{"--fence-apply", "--fence-allow-uids", fenceSidecarUID}
 	if len(dests) > 0 {
 		parts := make([]string, len(dests))
@@ -175,6 +188,7 @@ func (p *Provider) runFenceHelper(ctx context.Context, team provider.CrewConfig,
 		Config: &container.Config{
 			Image:      image,
 			User:       "0:0",
+			Env:        env,
 			Entrypoint: []string{"/usr/local/bin/crewship-sidecar"},
 			Cmd:        cmd,
 			Labels: map[string]string{
@@ -425,6 +439,8 @@ func (p *Provider) stopCrewContainer(ctx context.Context, team provider.CrewConf
 	p.evictWarm(team.ID)
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
+	// Forced path: a bounded drain that never blocks the stop.
+	_ = p.drainGatewayAudit(stopCtx, containerID, false)
 	timeout := 5
 	if _, err := p.client.ContainerStop(stopCtx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		p.logger.Warn("could not stop unfenced crew container", "container_id", shortID(containerID), "error", err)

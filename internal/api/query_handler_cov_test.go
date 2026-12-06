@@ -118,8 +118,7 @@ func TestCovQCreateNilOrchEmitsJournal(t *testing.T) {
 	execOrFatal(t, db,
 		`INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chatX', 'from1', ?, 'CHAT', 'ACTIVE')`, wsID)
 
-	// Wire a credential to the target so loadAgentCredentials walks its
-	// populated path (scan + decrypt), not just the empty-rows path.
+	// Wire a credential to the target.
 	enc, err := encryption.Encrypt("sk-secret-value")
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
@@ -206,70 +205,6 @@ func TestCovQCreateNilFromSlug(t *testing.T) {
 	// from_agent_id should be empty string (no from lookup performed).
 	if fromAgent != nil && *fromAgent != "" {
 		t.Errorf("expected empty from_agent_id, got %q", *fromAgent)
-	}
-}
-
-// TestCovQLoadAgentCredentialsEmpty covers loadAgentCredentials when the agent
-// has no credentials wired (rows iterate zero times, nil slice returned).
-func TestCovQLoadAgentCredentialsEmpty(t *testing.T) {
-	db := setupTestDB(t)
-	userID := seedTestUser(t, db)
-	wsID := seedTestWorkspace(t, db, userID)
-
-	execOrFatal(t, db,
-		`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crewZ', ?, 'Eng', 'eng')`, wsID)
-	execOrFatal(t, db,
-		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('agZ', 'crewZ', ?, 'Solo', 'solo')`, wsID)
-
-	h := NewQueryHandler(db, nil, nil, "token", newTestLogger())
-
-	creds, err := h.loadAgentCredentials(context.Background(), "agZ")
-	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
-	}
-	if len(creds) != 0 {
-		t.Errorf("expected 0 creds, got %d", len(creds))
-	}
-}
-
-// TestCovQLoadAgentCredentialsPopulated covers the scan+decrypt happy path of
-// loadAgentCredentials directly, asserting the plaintext round-trips.
-func TestCovQLoadAgentCredentialsPopulated(t *testing.T) {
-	setTestEncryptionKey(t)
-	db := setupTestDB(t)
-	userID := seedTestUser(t, db)
-	wsID := seedTestWorkspace(t, db, userID)
-
-	execOrFatal(t, db,
-		`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crewC', ?, 'Eng', 'eng')`, wsID)
-	execOrFatal(t, db,
-		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('agC', 'crewC', ?, 'Solo', 'solo')`, wsID)
-
-	enc, err := encryption.Encrypt("plaintext-token")
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
-	execOrFatal(t, db,
-		`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, created_by)
-		 VALUES ('credC', ?, 'Key', ?, 'API_KEY', 'ANTHROPIC', ?)`, wsID, enc, userID)
-	execOrFatal(t, db,
-		`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority)
-		 VALUES ('acC', 'agC', 'credC', 'ANTHROPIC_API_KEY', 1)`)
-
-	h := NewQueryHandler(db, nil, nil, "token", newTestLogger())
-
-	creds, err := h.loadAgentCredentials(context.Background(), "agC")
-	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
-	}
-	if len(creds) != 1 {
-		t.Fatalf("expected 1 cred, got %d", len(creds))
-	}
-	if creds[0].PlainValue != "plaintext-token" {
-		t.Errorf("expected decrypted plaintext-token, got %q", creds[0].PlainValue)
-	}
-	if creds[0].EnvVarName != "ANTHROPIC_API_KEY" {
-		t.Errorf("expected env var ANTHROPIC_API_KEY, got %q", creds[0].EnvVarName)
 	}
 }
 

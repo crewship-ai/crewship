@@ -84,12 +84,18 @@ func covCfgSeedCrewServer(t *testing.T, db *sql.DB, id, crewID, name, transport,
 
 // covCfgBindServer binds an agent to an MCP server, optionally with a
 // credential. scope is "workspace" or "crew". credID "" → no credential.
+// covCfgBindServer inserts a binding as an OWNER/ADMIN makes it: a credential
+// on it carries the admin's approval (mcp_binding_authz.go).
 func covCfgBindServer(t *testing.T, db *sql.DB, id, agentID, serverID, scope, credID, credType, envVarName string, enabled int) {
 	t.Helper()
+	approvedBy := ""
+	if credID != "" {
+		approvedBy = "test-admin"
+	}
 	if _, err := db.Exec(`INSERT INTO agent_mcp_bindings
-		(id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, env_var_name, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, agentID, serverID, scope, covCfgNull(credID), credType, envVarName, enabled); err != nil {
+		(id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, env_var_name, enabled, credential_approved_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, agentID, serverID, scope, covCfgNull(credID), credType, envVarName, enabled, covCfgNull(approvedBy)); err != nil {
 		t.Fatalf("covCfgBindServer %s: %v", id, err)
 	}
 }

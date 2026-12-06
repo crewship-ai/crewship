@@ -30,6 +30,23 @@ type CredentialHandler struct {
 	// loginRefresher runs POST /{id}/refresh (docs/prd/provider-logins.md
 	// §10.3). nil when not wired (tests); the route then answers 503.
 	loginRefresher *ProviderLoginRefresher
+	// mcpGatewayV1 mirrors Config.Credentials.MCPGatewayV1: an HTTP MCP
+	// server's credential is computed as reaching the sidecar gateway
+	// (protected) only when it is on. Set via WithCredentialsConfig.
+	mcpGatewayV1 bool
+	// keeperEnabled reports whether Keeper is on for the instance
+	// (keepercfg). With it on, a credential granted to an agent can be
+	// injected by /keeper/execute into a command in that agent's container,
+	// which the mode view shows. nil means off (tests).
+	keeperEnabled func() bool
+}
+
+// deliveryMode computes a credential's mode with this handler's rollout
+// flags and Keeper setting.
+func (h *CredentialHandler) deliveryMode(f credentialModeFacts) credentialDeliveryMode {
+	f.KeeperOn = h.keeperEnabled != nil && h.keeperEnabled()
+	f.DeliveryV2 = processCredentialDeliveryV2.Load()
+	return computeCredentialDeliveryMode(f, h.mcpGatewayV1)
 }
 
 // decryptEndpointURLForRead returns the decrypted endpoint URL for an
@@ -167,6 +184,23 @@ type credentialResponse struct {
 	// own; this only feeds the "needs attention" view.
 	ReplaceDue   bool    `json:"replace_due"`
 	ReplaceAfter *string `json:"replace_after"`
+	// DeliveryMode is how this credential would reach an agent (credentials
+	// PRD 1.0 §1): PROTECTED, EXCEPTION or REFUSED, computed by
+	// creddelivery.Decide for every consumer the credential would actually
+	// be handed to (credentials_mode.go). DeliveryReason is Decide's stable
+	// reason for the worst of them. Empty when the mode could not be loaded.
+	DeliveryMode      string   `json:"delivery_mode"`
+	DeliveryReason    string   `json:"delivery_reason"`
+	DeliveryConsumers []string `json:"delivery_consumers"`
+	// DeliveryPeerQuery is the agent-to-agent query line (credentials_mode.go),
+	// absent when a peer query would not move the credential.
+	DeliveryPeerQuery *credentialConsumerLine `json:"delivery_peer_query,omitempty"`
+	// DeliveryCrewService is the crew service line (credentials_mode.go),
+	// absent when no crew service's env_refs reference the credential.
+	DeliveryCrewService *credentialConsumerLine `json:"delivery_crew_service,omitempty"`
+	// AgentDeliveryException is the admin-approved plaintext exception
+	// (credentials.agent_delivery), nil when none is approved.
+	AgentDeliveryException *credentialModeExceptionView `json:"agent_delivery_exception"`
 }
 
 // Batch loaders and junction-table helpers live in credentials_loaders.go
@@ -262,6 +296,7 @@ func (h *CredentialHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.enrichCredentials(r.Context(), result)
+	redactCredentialEndpointURLs(role, result)
 	writeListMeta(w, total, limit, offset)
 	writeJSON(w, http.StatusOK, result)
 }
@@ -320,6 +355,7 @@ func (h *CredentialHandler) listCredentialsPaginated(w http.ResponseWriter, r *h
 		nextCursor = &c
 	}
 	h.enrichCredentials(r.Context(), result)
+	redactCredentialEndpointURLs(RoleFromContext(r.Context()), result)
 	// A cursor page has no offset; the total and the page size still describe
 	// the window, so the same two headers as the offset path carry them.
 	w.Header().Set("X-Total-Count", strconv.Itoa(total))
@@ -429,6 +465,7 @@ func (h *CredentialHandler) enrichCredentials(ctx context.Context, result []cred
 		result[i].AgentNames, result[i].AgentIDs = splitAgentRefs(agentRefsMap[result[i].ID])
 		result[i].MCPUsed = mcpUsedSet[result[i].ID]
 	}
+	h.attachDeliveryModes(ctx, result)
 }
 
 // splitAgentRefs fans one ordered list of agents out into the two parallel
@@ -532,6 +569,11 @@ func (h *CredentialHandler) Get(w http.ResponseWriter, r *http.Request) {
 	c.AgentNames, c.AgentIDs = splitAgentRefs(h.loadAgentRefsBatch(r.Context(), []string{c.ID})[c.ID])
 	c.MCPUsed = h.loadMCPUsedBatch(r.Context(), []string{c.ID})[c.ID]
 	applyFolderInfo(&c, h.loadFolderInfoBatch(r.Context(), []string{c.ID})[c.ID], time.Now().UTC())
+	one := []credentialResponse{c}
+	h.attachDeliveryModes(r.Context(), one)
+	c = one[0]
+	redactCredentialEndpointURLs(role, one)
+	c.EndpointURL = one[0].EndpointURL
 	writeJSON(w, http.StatusOK, c)
 }
 
@@ -574,7 +616,7 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// Clear credential references from agent bindings so integrations
 	// show a "credential missing" warning in the UI.
 	if _, err := h.db.ExecContext(r.Context(),
-		"UPDATE agent_mcp_bindings SET credential_id = NULL WHERE credential_id = ?", credID); err != nil {
+		"UPDATE agent_mcp_bindings SET credential_id = NULL, credential_approved_by = NULL WHERE credential_id = ?", credID); err != nil {
 		h.logger.Warn("clear credential from MCP bindings", "credential_id", credID, "error", err)
 	}
 

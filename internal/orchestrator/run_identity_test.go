@@ -643,8 +643,17 @@ func TestEveryDispatchSiteSetsRunID(t *testing.T) {
 // mechanical scope (it is also the parent of .memory, which must stay shared);
 // the MEMORY PRD §4 flags file-delivered logins as needing a per-run HOME, and
 // that is a design decision this test deliberately does not pre-empt.
+//
+// LLMKeyInAgentEnv (llm_key_agent_env.go) builds a request only to ask the
+// env builder's own routing predicate whether a key would land in the agent
+// env; it dispatches nothing and no run exists for it.
+//
+// UsesLocalEndpointModel (exec_env.go) builds a request only to ask whether an
+// adapter/model pair runs on the local-model endpoint; it dispatches nothing.
 var dispatchSiteExemptions = map[string]bool{
-	"DeliverProviderLogin": true,
+	"DeliverProviderLogin":   true,
+	"LLMKeyInAgentEnv":       true,
+	"UsesLocalEndpointModel": true,
 }
 
 // isAgentRunRequestType reports whether a composite-literal type is

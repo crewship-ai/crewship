@@ -45,6 +45,7 @@ var grandfatheredPrefixes = map[string]bool{
 // route set; it cannot live here, because a leaf package cannot import the
 // package it is describing.
 var reservedSegments = []string{
+	".well-known", // MCP gateway v1 answers OAuth discovery with 404 here
 	"agent",
 	"api",
 	"assign",

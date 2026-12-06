@@ -57,13 +57,31 @@ CREATE TABLE IF NOT EXISTS credentials (
 	status TEXT NOT NULL DEFAULT 'ACTIVE',
 	deleted_at TEXT,
 	allowed_hosts TEXT,
+	sensitivity TEXT NOT NULL DEFAULT 'STANDARD',
+	handle_only INTEGER NOT NULL DEFAULT 0,
+	agent_delivery TEXT,
 	created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE TABLE credential_crews (credential_id TEXT NOT NULL, crew_id TEXT NOT NULL, PRIMARY KEY (credential_id, crew_id));`); err != nil {
+CREATE TABLE credential_crews (credential_id TEXT NOT NULL, crew_id TEXT NOT NULL, PRIMARY KEY (credential_id, crew_id));
+CREATE TABLE routine_http_credential_approvals (pipeline_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+	credential_id TEXT NOT NULL DEFAULT '', credential_type TEXT NOT NULL, url_template TEXT NOT NULL,
+	inject_as TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', query_name TEXT NOT NULL DEFAULT '',
+	step_id TEXT, definition_hash TEXT, approved_by TEXT NOT NULL, approved_at TEXT NOT NULL,
+	PRIMARY KEY (pipeline_id, credential_id, credential_type, url_template, inject_as, header_name, query_name));`); err != nil {
 		_ = db.Close()
 		t.Fatalf("policy schema: %v", err)
 	}
 	return db
+}
+
+// approveRoutineStep records an OWNER/ADMIN approval of routine pipelineID's
+// http step sending credential credentialID (type API_KEY, bearer) to url.
+func approveRoutineStep(t *testing.T, db *sql.DB, pipelineID, credentialID, url string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO routine_http_credential_approvals (pipeline_id, workspace_id, credential_id, credential_type, url_template, approved_by, approved_at)
+		VALUES (?, 'ws_test', ?, 'api_key', ?, 'admin-1', '2026-12-05T00:00:00Z')`, pipelineID, credentialID, url); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedCrew(t *testing.T, db *sql.DB, id, mode, domainsJSON string) {

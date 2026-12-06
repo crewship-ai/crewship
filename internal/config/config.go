@@ -57,6 +57,7 @@ type Config struct {
 	Auth        AuthConfig               `yaml:"auth"`
 	LLMProxy    LLMProxyConfig           `yaml:"llm_proxy"`
 	Keeper      KeeperConfig             `yaml:"keeper"`
+	Credentials CredentialsConfig        `yaml:"credentials"`
 	License     LicenseConfig            `yaml:"license"`
 	Composio    ComposioConfig           `yaml:"composio"`
 	Documents   DocumentsConfig          `yaml:"documents"`
@@ -249,6 +250,20 @@ type LLMProxyConfig struct {
 	Enabled             bool          `yaml:"enabled"`
 	TokenSyncInterval   time.Duration `yaml:"token_sync_interval"`
 	HealthCheckInterval time.Duration `yaml:"health_check_interval"`
+}
+
+// CredentialsConfig gates the credentials-v2 delivery model (PRD "agent never
+// sees credentials", Crewship 1.0). Both default to false; enabling them is a
+// staged rollout.
+type CredentialsConfig struct {
+	// DeliveryV2 enforces creddelivery.Decide refusals for every credential.
+	// When false, only SEALED and handle_only refusals are enforced and other
+	// refusals are logged and audited as warnings.
+	DeliveryV2 bool `yaml:"delivery_v2"`
+	// MCPGatewayV1 routes HTTP MCP servers through the sidecar MCP gateway
+	// (/mcp/gateway/v1/{server_id}); the agent's MCP config then contains only
+	// the sidecar URL and the per-run agent token.
+	MCPGatewayV1 bool `yaml:"mcp_gateway_v1"`
 }
 
 // KeeperConfig holds settings for the Keeper AI assistant, which uses a local
@@ -843,6 +858,12 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("GOOGLE_CLIENT_SECRET"); v != "" {
 		cfg.Auth.GoogleSecret = v
+	}
+	if val, ok := envBool("CREWSHIP_CRED_DELIVERY_V2"); ok {
+		cfg.Credentials.DeliveryV2 = val
+	}
+	if val, ok := envBool("CREWSHIP_MCP_GATEWAY_V1"); ok {
+		cfg.Credentials.MCPGatewayV1 = val
 	}
 	if val, ok := envBool("KEEPER_ENABLED"); ok {
 		cfg.Keeper.Enabled = val

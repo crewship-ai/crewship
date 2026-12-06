@@ -6,10 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 // ---------------------------------------------------------------------------
@@ -63,16 +68,32 @@ func isReservedMCPEnvVar(name string) bool {
 // References whose name matches reservedMCPEnvVarPrefixes are rejected with
 // a WARN log — those namespaces are owned by crewshipd-internal config and
 // must not be exfiltrated through MCP server env injection.
+// Scope (credentials v2, matrix row A2): a reference resolves only to a
+// credential the agent actually receives (scope.granted — the delivered set of
+// agentDeliveredCredentialsSQL, which already applies grants, leases, ACTIVE
+// and the host-bound gate), only while it is ACTIVE, and only after the
+// delivery gate allowed the part. The lookup used to run `name LIKE` across the
+// whole workspace and accept PENDING rows.
 func autoResolveMCPCredentials(
 	ctx context.Context,
 	db *sql.DB,
 	logger *slog.Logger,
-	workspaceID string,
+	scope mcpRefScope,
 	existing []mcpCredEntry,
 	configs ...string,
 ) []mcpCredEntry {
+	workspaceID := scope.workspaceID
 	// Collect ${VAR} references from MCP configs.
 	refs := collectMCPEnvVarRefs(configs...)
+	if scope.consumers == nil {
+		scope.consumers = collectMCPEnvVarRefConsumers(configs...)
+	}
+	// A reference that names a row the run already delivers is resolved by
+	// the orchestrator from that row's value, into the agent env. Decide it
+	// here for that consumer too, so the audit and the mode match what the
+	// orchestrator does (it re-decides and withholds; nothing is decrypted or
+	// failed here).
+	scope.auditDeliveredRefs(ctx, logger, existing)
 	if len(refs) == 0 {
 		return existing
 	}
@@ -99,7 +120,7 @@ func autoResolveMCPCredentials(
 	}
 
 	for _, envVar := range missing {
-		entry, ok := resolveOneEnvVar(ctx, db, logger, workspaceID, envVar)
+		entry, ok := resolveOneEnvVar(ctx, db, logger, scope, envVar)
 		if ok {
 			existing = append(existing, entry)
 		}
@@ -113,8 +134,23 @@ func resolveOneEnvVar(
 	ctx context.Context,
 	db *sql.DB,
 	logger *slog.Logger,
-	workspaceID, envVar string,
+	scope mcpRefScope,
+	envVar string,
 ) (mcpCredEntry, bool) {
+	workspaceID := scope.workspaceID
+	if len(scope.granted) == 0 {
+		return mcpCredEntry{}, false
+	}
+	grantedIDs := make([]string, 0, len(scope.granted))
+	for id := range scope.granted {
+		grantedIDs = append(grantedIDs, id)
+	}
+	sort.Strings(grantedIDs)
+	grantedSQL := " AND c.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(grantedIDs)), ",") + ")"
+	grantedArgs := make([]interface{}, len(grantedIDs))
+	for i, id := range grantedIDs {
+		grantedArgs[i] = id
+	}
 	prefix := strings.ToLower(strings.ReplaceAll(envVar, "_", "-"))
 
 	// For CLIENT_ID/CLIENT_SECRET env vars, also search OAUTH2 credentials
@@ -138,53 +174,75 @@ func resolveOneEnvVar(
 		// Scope the OAUTH2 fallback to credentials whose name matches the provider prefix,
 		// not any arbitrary OAUTH2 credential in the workspace.
 		query = `
-			SELECT id, encrypted_value, type,
-				oauth_client_id, oauth_client_secret_enc, oauth_token_url,
-				oauth_refresh_token_enc, oauth_token_expires_at, COALESCE(oauth_resource, '')
-			FROM credentials
-			WHERE workspace_id = ? AND deleted_at IS NULL AND status != 'REVOKED'
-			  AND (name LIKE ? OR (type = 'OAUTH2' AND name LIKE ? AND oauth_client_id != '' AND oauth_client_id IS NOT NULL))
-			ORDER BY created_at DESC LIMIT 1`
-		queryArgs = []interface{}{workspaceID, prefix + "%", oauthNamePrefix + "%"}
+			SELECT ` + credDeliveryMetaColumns + `, c.encrypted_value,
+				c.oauth_client_id, c.oauth_client_secret_enc, c.oauth_token_url,
+				c.oauth_refresh_token_enc, c.oauth_token_expires_at, COALESCE(c.oauth_resource, '')
+			FROM credentials c
+			WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND c.status = 'ACTIVE'
+			  AND (c.name LIKE ? OR (c.type = 'OAUTH2' AND c.name LIKE ? AND c.oauth_client_id != '' AND c.oauth_client_id IS NOT NULL))` + grantedSQL + `
+			ORDER BY c.created_at DESC LIMIT 1`
+		queryArgs = append([]interface{}{workspaceID, prefix + "%", oauthNamePrefix + "%"}, grantedArgs...)
 	} else {
 		query = `
-			SELECT id, encrypted_value, type,
-				oauth_client_id, oauth_client_secret_enc, oauth_token_url,
-				oauth_refresh_token_enc, oauth_token_expires_at, COALESCE(oauth_resource, '')
-			FROM credentials
-			WHERE workspace_id = ? AND name LIKE ? AND deleted_at IS NULL
-			  AND status != 'REVOKED'
-			ORDER BY created_at DESC LIMIT 1`
-		queryArgs = []interface{}{workspaceID, prefix + "%"}
+			SELECT ` + credDeliveryMetaColumns + `, c.encrypted_value,
+				c.oauth_client_id, c.oauth_client_secret_enc, c.oauth_token_url,
+				c.oauth_refresh_token_enc, c.oauth_token_expires_at, COALESCE(c.oauth_resource, '')
+			FROM credentials c
+			WHERE c.workspace_id = ? AND c.name LIKE ? AND c.deleted_at IS NULL
+			  AND c.status = 'ACTIVE'` + grantedSQL + `
+			ORDER BY c.created_at DESC LIMIT 1`
+		queryArgs = append([]interface{}{workspaceID, prefix + "%"}, grantedArgs...)
 	}
 
 	row := db.QueryRowContext(ctx, query, queryArgs...)
 
-	var id, encValue, credType string
+	var encValue string
 	var oaClientID, oaSecretEnc, oaTokenURL, oaRefreshEnc, oaExpiresAt, oaResource sql.NullString
-	if err := row.Scan(&id, &encValue, &credType,
-		&oaClientID, &oaSecretEnc, &oaTokenURL, &oaRefreshEnc, &oaExpiresAt, &oaResource); err != nil {
+	meta, err := scanCredDeliveryMeta(row, &encValue,
+		&oaClientID, &oaSecretEnc, &oaTokenURL, &oaRefreshEnc, &oaExpiresAt, &oaResource)
+	id, credType := meta.ID, meta.Type
+	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			logger.Warn("auto-resolve MCP credential", "env_var", envVar, "error", err)
 		}
 		return mcpCredEntry{}, false
 	}
 
+	// Credentials v2 (security review 2, finding 2): an LLM key is never
+	// resolved into an MCP config or env, by any part; decided before any
+	// decrypt.
+	if mcpRefLLMKey(meta, envVar) {
+		scope.refuseLLMKeyRef(ctx, logger, meta, envVar)
+		return mcpCredEntry{}, false
+	}
+
 	// For OAUTH2 credentials, map env var names to the correct fields.
+	valueDecided := false
 	if credType == "OAUTH2" {
 		if isClientID && oaClientID.Valid && oaClientID.String != "" {
 			logger.Debug("auto-resolved MCP credential (oauth_client_id)", "env_var", envVar, "credential_id", id)
-			return mcpCredEntry{ID: id, EnvVar: envVar, Value: oaClientID.String, Type: credType}, true
+			return meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: oaClientID.String, Type: credType}), true
 		}
 		if isClientSecret && oaSecretEnc.Valid && oaSecretEnc.String != "" {
+			// The client secret is refresh material: Decide refuses it for the
+			// agent's environment (warned only while delivery_v2 is off).
+			if !scope.allowDelivery(ctx, meta, creddelivery.PartRefreshToken, envVar) {
+				return mcpCredEntry{}, false
+			}
 			dec, err := encryption.Decrypt(oaSecretEnc.String)
 			if err != nil {
 				logger.Warn("decrypt oauth_client_secret", "id", id, "error", err)
 				return mcpCredEntry{}, false
 			}
 			logger.Debug("auto-resolved MCP credential (oauth_client_secret)", "env_var", envVar, "credential_id", id)
-			return mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}, true
+			return meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}), true
 		}
+		// The access token is the credential's value: decide before the
+		// pre-run refresh, so a refused token is not refreshed either.
+		if !scope.allowDelivery(ctx, meta, creddelivery.PartValue, envVar) {
+			return mcpCredEntry{}, false
+		}
+		valueDecided = true
 		// For access token env vars, refresh if needed.
 		if oaRefreshEnc.Valid && oaRefreshEnc.String != "" && oaTokenURL.Valid {
 			encValue = ensureFreshOAuthToken(ctx, db, logger, id, encValue,
@@ -193,6 +251,9 @@ func resolveOneEnvVar(
 		}
 	}
 
+	if !valueDecided && !scope.allowDelivery(ctx, meta, creddelivery.PartValue, envVar) {
+		return mcpCredEntry{}, false
+	}
 	dec, err := encryption.Decrypt(encValue)
 	if err != nil {
 		logger.Warn("decrypt auto-resolved MCP credential", "id", id, "error", err)
@@ -206,8 +267,205 @@ func resolveOneEnvVar(
 	// into the sidecar's CredStore — but it is worth stating, because
 	// resolveAgentCredentials is not the only producer of mcpCredEntry and a
 	// reader who assumes it is will conclude every entry carries ownership.
-	return mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType}, true
+	entry := meta.annotate(mcpCredEntry{ID: id, EnvVar: envVar, Value: dec, Type: credType})
+	if credType == "AI_CLI_TOKEN" {
+		// M-03: a legacy subscription login's value is the CLI's whole login
+		// (a Codex auth.json or Gemini oauth_creds.json carries the real
+		// refresh token). The orchestrator tells those file-delivered logins
+		// from a Claude setup-token by provider, and keeps them out of the
+		// env only when it can.
+		entry.Provider = meta.Provider
+	}
+	return entry, true
 }
+
+// mcpRefScope is what a ${VAR} reference may resolve against: the workspace,
+// the credential ids the agent receives, and the run's delivery gate.
+type mcpRefScope struct {
+	workspaceID string
+	granted     map[string]bool
+	gate        *credDeliveryGate
+	// consumers is, per referenced name, where its value goes: the env of a
+	// stdio MCP server or, for an HTTP server, the agent env the CLI expands
+	// it from (collectMCPEnvVarRefConsumers). A name without an entry is the
+	// agent env.
+	consumers map[string]map[creddelivery.Consumer]bool
+}
+
+// refConsumers lists the consumers of one reference, sorted.
+func (s mcpRefScope) refConsumers(envVar string) []creddelivery.Consumer {
+	set := s.consumers[envVar]
+	if len(set) == 0 {
+		return []creddelivery.Consumer{creddelivery.ConsumerAgentEnv}
+	}
+	out := make([]creddelivery.Consumer, 0, len(set))
+	for c := range set {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// allowDelivery asks the gate about part for every consumer of the reference; all
+// must allow it.
+func (s mcpRefScope) allowDelivery(ctx context.Context, meta credDeliveryMeta, part creddelivery.Part, envVar string) bool {
+	ok := true
+	for _, c := range s.refConsumers(envVar) {
+		if !s.gate.allowDelivery(ctx, meta, part, c) {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// loginMode is a delivered provider login's cleartext mode part ("" for
+// every other credential, and for a login delivered without it).
+func (e mcpCredEntry) loginMode() string {
+	if e.Type != providerlogin.Type {
+		return ""
+	}
+	for _, f := range e.Fields {
+		if f.Key == providerlogin.PartMode && !f.IsSecret {
+			return f.Value
+		}
+	}
+	return ""
+}
+
+// mcpRefLLMKey reports whether a ${VAR} reference resolves to an LLM key
+// (orchestrator.LLMShapedKey, the rule the orchestrator applies before it
+// writes a referenced value into the agent env).
+func mcpRefLLMKey(meta credDeliveryMeta, envVar string) bool {
+	return orchestrator.LLMShapedKey(classificationCredential(meta.ID, meta.Type, providerlogin.Canonical(meta.Provider), envVar, meta.LoginMode))
+}
+
+// refuseLLMKeyRef logs and audits an LLM key withheld from an MCP reference.
+// It never fails the run: the key keeps working through the sidecar.
+func (s mcpRefScope) refuseLLMKeyRef(ctx context.Context, logger *slog.Logger, meta credDeliveryMeta, envVar string) {
+	if logger != nil {
+		logger.Warn("LLM key referenced by MCP config withheld: the sidecar holds it, no MCP server gets it",
+			"credential_id", meta.ID, "env_var", envVar)
+	}
+	g := s.gate
+	if g == nil || g.db == nil || meta.ID == "" {
+		return
+	}
+	for _, c := range s.refConsumers(envVar) {
+		if !g.dedup.first(strings.Join([]string{g.agentID, meta.ID, "mcp_ref", string(c), orchestrator.ReasonLLMKeyMCPReference}, "\x00")) {
+			continue
+		}
+		agentID := g.agentID
+		var one int
+		if agentID != "" && g.db.QueryRowContext(ctx, `SELECT 1 FROM agents WHERE id = ?`, agentID).Scan(&one) != nil {
+			agentID = ""
+		}
+		recordCredentialEventBestEffort(ctx, g.db, logger, meta.ID, AuditEventDeliveryDecision, agentID, "", map[string]any{
+			"outcome":  "withheld",
+			"mode":     string(creddelivery.ModeRefused),
+			"reason":   orchestrator.ReasonLLMKeyMCPReference,
+			"part":     string(creddelivery.PartValue),
+			"consumer": string(c),
+			"purpose":  g.purpose,
+			"agent":    g.agentID,
+			"env_var":  envVar,
+			"enforced": true,
+		})
+	}
+}
+
+// auditDeliveredRefs decides, for the audit only, every reference that names
+// an already-delivered entry: an LLM key is recorded as withheld, anything
+// else is decided for the reference's consumers as a withhold (never a run
+// failure). The orchestrator applies the same rule before it writes the
+// value into the agent env.
+func (s mcpRefScope) auditDeliveredRefs(ctx context.Context, logger *slog.Logger, existing []mcpCredEntry) {
+	if s.gate == nil || len(s.consumers) == 0 {
+		return
+	}
+	audit := *s.gate
+	audit.withholdOnly = true
+	audit.refused = nil
+	view := s
+	view.gate = &audit
+	seen := map[string]bool{}
+	for _, e := range existing {
+		if e.ID == "" || e.Value == "" || seen[e.EnvVar] {
+			continue
+		}
+		if _, ok := s.consumers[e.EnvVar]; !ok {
+			continue
+		}
+		seen[e.EnvVar] = true
+		meta := credDeliveryMeta{ID: e.ID, Type: e.Type, Provider: e.Provider, Sensitivity: e.Sensitivity, HandleOnly: e.HandleOnly,
+			LoginMode: e.loginMode()}
+		if e.AgentDeliveryException {
+			meta.AgentDelivery = credAgentDeliveryException
+		}
+		if mcpRefLLMKey(meta, e.EnvVar) {
+			view.refuseLLMKeyRef(ctx, logger, meta, e.EnvVar)
+			continue
+		}
+		view.allowDelivery(ctx, meta, creddelivery.PartValue, e.EnvVar)
+	}
+}
+
+// collectMCPEnvVarRefConsumers lists, per ${VAR} named anywhere in the MCP
+// configs (env, headers, url, httpUrl), the consumers its value reaches: the
+// env of a stdio server, otherwise the agent env the CLI expands it from.
+func collectMCPEnvVarRefConsumers(configs ...string) map[string]map[creddelivery.Consumer]bool {
+	out := map[string]map[creddelivery.Consumer]bool{}
+	for _, cfg := range configs {
+		if cfg == "" {
+			continue
+		}
+		var wrapper struct {
+			MCPServers map[string]struct {
+				Command   string            `json:"command"`
+				Type      string            `json:"type"`
+				Transport string            `json:"transport"`
+				Env       map[string]string `json:"env"`
+				Headers   map[string]string `json:"headers"`
+				URL       string            `json:"url"`
+				HTTPURL   string            `json:"httpUrl"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal([]byte(cfg), &wrapper); err != nil {
+			continue
+		}
+		for _, srv := range wrapper.MCPServers {
+			c := creddelivery.ConsumerAgentEnv
+			switch t := firstNonEmptyOf(srv.Type, srv.Transport); {
+			case t != "":
+				if strings.EqualFold(t, "stdio") {
+					c = creddelivery.ConsumerStdioMCP
+				}
+			case srv.Command != "" && srv.URL == "" && srv.HTTPURL == "":
+				c = creddelivery.ConsumerStdioMCP
+			}
+			vals := []string{srv.URL, srv.HTTPURL}
+			for _, v := range srv.Env {
+				vals = append(vals, v)
+			}
+			for _, v := range srv.Headers {
+				vals = append(vals, v)
+			}
+			for _, v := range vals {
+				for _, m := range mcpRefNameRE.FindAllStringSubmatch(v, -1) {
+					name := firstNonEmptyOf(m[1], m[2], m[3])
+					if out[name] == nil {
+						out[name] = map[creddelivery.Consumer]bool{}
+					}
+					out[name][c] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// mcpRefNameRE matches ${env:VAR}, ${VAR} and $VAR, as the orchestrator's
+// envRefScanRE does.
+var mcpRefNameRE = regexp.MustCompile(`\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 
 // collectMCPEnvVarRefs extracts ${VAR} references from the "env" blocks of
 // MCP config JSON strings.
@@ -258,6 +516,13 @@ func ensureFreshOAuthToken(
 		}
 	}
 
+	// The refresh runs inside crewshipd (the value never leaves it), which
+	// Decide allows for any credential; asked anyway so this decrypt site is
+	// registered with the delivery decision like every other one.
+	if !creddelivery.Decide(creddelivery.Input{CredentialID: credID, Type: CredTypeOAuth2,
+		Part: creddelivery.PartRefreshToken, Consumer: creddelivery.ConsumerOAuthRefresh, Purpose: "pre_run_refresh"}).Allow {
+		return currentEncValue
+	}
 	// Decrypt client secret (may be empty for public/PKCE OAuth clients).
 	clientSecret := ""
 	if clientSecretEnc != "" {
@@ -323,4 +588,13 @@ func ensureFreshOAuthToken(
 
 	logger.Info("refreshed OAuth token before agent exec", "credential_id", credID, "new_expiry", newExpiry)
 	return newEnc
+}
+
+func firstNonEmptyOf(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

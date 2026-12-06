@@ -14,6 +14,9 @@ import { cn } from "@/lib/utils"
 
 interface OAuthAutoConnectProps {
   serverName: string
+  /** The MCP server the account is connected for. The server binds the new
+   *  token to this server's crew only; without it nothing is bound. */
+  serverId: string
   mcpURL: string
   workspaceId: string | null
   authStatus: "connected" | "missing" | "expired" | "none"
@@ -27,6 +30,7 @@ interface OAuthAutoConnectProps {
  */
 export function OAuthAutoConnect({
   serverName,
+  serverId,
   mcpURL,
   workspaceId,
   authStatus,
@@ -63,7 +67,7 @@ export function OAuthAutoConnect({
     completedRef.current = false
 
     try {
-      const body: Record<string, string> = { mcp_url: mcpURL, server_name: serverName }
+      const body: Record<string, string> = { mcp_url: mcpURL, server_name: serverName, mcp_server_id: serverId }
       if (clientId.trim()) {
         body.oauth_client_id = clientId.trim()
         if (clientSecret) body.oauth_client_secret = clientSecret

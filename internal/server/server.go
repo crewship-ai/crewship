@@ -46,6 +46,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/scheduler"
+	"github.com/crewship-ai/crewship/internal/sidecar"
 	"github.com/crewship-ai/crewship/internal/telemetry"
 	"github.com/crewship-ai/crewship/internal/terminal"
 	"github.com/crewship-ai/crewship/internal/usermodel"
@@ -371,6 +372,12 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 		s.containerCleanup = deps.ContainerCleanup
 		s.containerCleanup.DB = deps.DB
 		s.containerCleanup.BootAt = time.Now().UTC()
+	}
+	// D8: a provider reads the MCP gateway audit spool out of a running crew
+	// runtime before stopping it; the records land in the same store, with
+	// the same validation, as the sidecar's own delivery.
+	if drainer, ok := ctr.(provider.GatewayAuditDrainer); ok && deps != nil && deps.DB != nil {
+		drainer.SetGatewayAuditSink(goapi.NewMCPGatewayAuditSpoolSink(deps.DB, logger), sidecar.DefaultRunStateDir)
 	}
 	if docker, ok := ctr.(*dockerprovider.Provider); ok && deps != nil && deps.DB != nil {
 		docker.SetCrewOwnerCheck(func(ctx context.Context, id string) error {
@@ -882,7 +889,7 @@ func (s *Server) mountAPIRouter(
 	})
 
 	// Wire Composio managed-integration provider (API key from env/yaml)
-	opts = append(opts, goapi.WithComposioConfig(&cfg.Composio), goapi.WithSkillGitImportPolicy(cfg.Skills))
+	opts = append(opts, goapi.WithComposioConfig(&cfg.Composio), goapi.WithCredentialsConfig(&cfg.Credentials), goapi.WithSkillGitImportPolicy(cfg.Skills))
 
 	// M2a/M2b (#1001): ONE gov-model resolver shared by the access
 	// gatekeeper AND the Phase-2 aux evaluators, so a workspace's
@@ -1310,6 +1317,7 @@ func (s *Server) mountAPIRouter(
 func buildOrchestrator(cfg *config.Config, logger *slog.Logger, ctr provider.ContainerProvider, sta provider.StateProvider) (*orchestrator.Orchestrator, string) {
 	orch := orchestrator.New(ctr, sta, logger, orchestrator.WithMaxConcurrentRuns(cfg.Orchestrator.MaxConcurrentRuns))
 	orch.SetHostOutputRoot(cfg.Storage.RunOutputPath)
+	orch.SetCredentialDeliveryFlags(cfg.Credentials.DeliveryV2, cfg.Credentials.MCPGatewayV1)
 	orch.SetHostOutputCapacity(cfg.Storage.RunOutputMaxBytes, cfg.Storage.RunOutputMaxRuns)
 	if managed, ok := ctr.(interface {
 		SetRuntimeIdleVerifier(func(context.Context, string, string) error)

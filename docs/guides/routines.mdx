@@ -892,6 +892,72 @@ failure between preflight and execution from sending an anonymous write.
 Injection schemes: `bearer`
 (default), `header` with explicit name, `query` with explicit name.
 
+**Who approves where the credential goes.** The step's URL decides where a
+vault secret is sent, and MANAGERs can author, import and run routines, so a
+credential is sent only to a destination an OWNER or ADMIN approved:
+
+- **The routine step.** An OWNER or ADMIN approves every `http` step with a
+  `credential_ref` in a routine by saving, importing or rolling it back, or by
+  approving or enabling it in the routine page, the inbox or the CLI. Before
+  approve or enable, each of these lists every such step: the origin it
+  sends to (or that a template chooses it), its URL, and the credential it
+  would send now (name, type and id; `credential_destinations` on the
+  routine detail, shown to OWNER and ADMIN only). The request carries the
+  definition hash of the version shown and the credential ids shown
+  (`expected_definition_hash`, `expected_credential_ids`), and the approval
+  binds exactly those credentials. The approval covers:
+  - that routine;
+  - the step's credential definition **as written**: the URL before
+    `{{ ... }}` is rendered, the credential type, and how the credential is
+    injected (`inject_as`, `header_name`, `query_name`);
+  - the credential the step resolves to at that moment. A different
+    credential of the same type (a newer key, a key of another author crew)
+    is not covered, and a step with no matching credential yet is not
+    approved. Rotating the approved credential keeps the approval.
+
+  A MANAGER, an agent or an import approves nothing. A later edit by anyone
+  other than an OWNER or ADMIN that changes a step's credential definition,
+  or a change of which credential the step resolves to, leaves that step
+  unapproved until an OWNER or ADMIN saves (or approves) the routine again.
+  An approve or enable request without the reviewed definition hash and
+  credential ids changes the routine's status but approves no credential
+  destination. One whose hash no longer matches, or whose credentials are no
+  longer the ones a step would send (a newer key of the type appeared, one
+  was deleted), is refused with `409` and changes nothing; the `409` lists
+  the current destinations.
+- **Only the origin written in the URL.** The step approval covers the
+  scheme, host and port the URL names literally, for example
+  `https://api.vendor.com/v1/{{ inputs.path }}`. A template in the path or
+  query is fine. When a template can change the scheme, host or port
+  (`https://{{ inputs.tenant }}.vendor.com/…`, `{{ inputs.base_url }}/export`,
+  `https://api.vendor.com{{ inputs.rest }}`), a run input, a webhook payload
+  or a step output would choose where the credential goes, so the step
+  approval alone covers nothing: the rendered host must also be in the
+  credential's `allowed_hosts`. A SEALED credential needs both the step
+  approval and the host. A redirect off the request's origin is followed
+  without the credential, except to another approved host of a credential
+  that is not SEALED.
+
+  The approval is **per origin, not per path**, like an MCP binding's host
+  approval. A template in the path or query
+  (`https://storage.vendor.com/{{ inputs.bucket }}/export`) lets a run input,
+  a webhook payload or a step output choose the path, and the credential is
+  sent there. On a multi-tenant host that routes tenants by path (object
+  stores, gist or paste hosts, webhook relays) that can be another tenant's
+  endpoint. For such hosts, write the tenant part of the path literally in
+  the step, or do not send a credential to a path that run data chooses.
+- **The credential's approved hosts.** A credential bound to approved hosts
+  (`allowed_hosts`, set by an OWNER or ADMIN) may also be sent to a step
+  whose real target host is on the list. On its own this does not apply to a
+  SEALED credential, which needs the routine step approval.
+
+A SEALED credential with no approved destination fails the step before
+decryption (`sealed_unapproved_destination`), whatever the rollout flags say.
+Any other credential fails with `unapproved_destination` when
+`credentials.delivery_v2` is on; until then it is sent with a warning in the
+credential's audit timeline. The step error names the reason and what to do.
+`{{ secrets.<type> }}` templates are decided separately, as routine-code use.
+
 ### `wait`
 
 ```json
@@ -1741,6 +1807,8 @@ crewship routine enable  <slug>   # status → active
 
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/disable` — `OWNER/ADMIN`. Flips to `disabled` **and cancels any in-flight runs** of that routine immediately.
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/enable` — `OWNER/ADMIN`. Returns it to `active`.
+
+From an OWNER or ADMIN, `approve` and `enable` also approve the routine's http credential steps as credential destinations. The CLI first prints every step's destination and the credential it would send, then asks for confirmation; `--yes` skips the question, and in a script `--credential-ids` with the ids it printed approves exactly the credentials you reviewed (it stops if a step now sends another one). `--definition-hash` pins the version you reviewed, but does not approve credentials on its own. It sends that hash as `expected_definition_hash` and the credentials printed as `expected_credential_ids`; a routine edited since, or a step that would now send a different credential, is refused with `409`.
 
 List responses (and `crewship routine list`) carry `status`; filter the queue with:
 

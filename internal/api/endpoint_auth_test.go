@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
 
@@ -186,7 +187,7 @@ func TestResolveLocalModelEndpoint_CarriesAuth(t *testing.T) {
 		VALUES ('cr-auth', ?, 'ollama-auth', ?, 'ENDPOINT_URL', 'OLLAMA', 'ACTIVE', 'u1')`,
 		wsID, enc)
 
-	got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, nil)
+	got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, nil, nil, creddelivery.ConsumerSidecarProxy)
 	if got.BaseURL != "https://llm.example.com/v1" {
 		t.Errorf("BaseURL = %q", got.BaseURL)
 	}

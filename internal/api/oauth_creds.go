@@ -123,8 +123,11 @@ func (h *OAuthHandler) storeOAuthTokens(ctx context.Context, credID string, resp
 
 // storeStateWithPKCE persists the OAuth state, credential context, and PKCE verifier.
 // V-14: The code_verifier is encrypted before storage for defense-in-depth.
-
-func (h *OAuthHandler) storeStateWithPKCE(ctx context.Context, state, credID, wsID, redirectURI, codeVerifier string) error {
+//
+// target is the MCP server the flow was started for and the origin of its MCP
+// URL (zero when the flow re-authorizes an existing credential); the callback
+// auto-binds the credential only to that server (oauth_autobind.go).
+func (h *OAuthHandler) storeStateWithPKCE(ctx context.Context, state, credID, wsID, redirectURI, codeVerifier string, target oauthBindTarget) error {
 	encVerifier, err := encryption.Encrypt(codeVerifier)
 	if err != nil {
 		return fmt.Errorf("encrypt code_verifier: %w", err)
@@ -133,8 +136,9 @@ func (h *OAuthHandler) storeStateWithPKCE(ctx context.Context, state, credID, ws
 	h.db.ExecContext(ctx, "DELETE FROM oauth_states WHERE created_at < datetime('now', '-15 minutes')")
 
 	_, err = h.db.ExecContext(ctx,
-		"INSERT INTO oauth_states (state, credential_id, workspace_id, redirect_uri, code_verifier) VALUES (?, ?, ?, ?, ?)",
-		state, credID, wsID, redirectURI, encVerifier)
+		`INSERT INTO oauth_states (state, credential_id, workspace_id, redirect_uri, code_verifier, mcp_origin, mcp_server_id, mcp_server_scope)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		state, credID, wsID, redirectURI, encVerifier, target.origin, target.serverID, target.scope)
 	return err
 }
 
@@ -196,6 +200,7 @@ func (h *OAuthHandler) AutoConnect(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		MCPURL            string `json:"mcp_url"`
+		MCPServerID       string `json:"mcp_server_id"`
 		ServerName        string `json:"server_name"`
 		ProviderHint      string `json:"provider_hint"`
 		OAuthClientID     string `json:"oauth_client_id"`
@@ -207,6 +212,21 @@ func (h *OAuthHandler) AutoConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ServerName == "" {
 		req.ServerName = "mcp-server"
+	}
+	// The server the account is connected for: the callback binds the token
+	// to that server only (oauth_autobind.go). Without one nothing is bound.
+	target := oauthBindTarget{origin: mcpEndpointOrigin(req.MCPURL), serverID: strings.TrimSpace(req.MCPServerID)}
+	if target.serverID != "" {
+		scope, err := oauthTargetScope(r.Context(), h.db, workspaceID, target.serverID)
+		if err != nil {
+			replyInternalError(w, h.logger, "resolve MCP server", err)
+			return
+		}
+		if scope == "" {
+			replyError(w, http.StatusBadRequest, "MCP server not found")
+			return
+		}
+		target.scope = scope
 	}
 	req.OAuthClientID = strings.TrimSpace(req.OAuthClientID)
 	if req.OAuthClientID == "" && req.OAuthClientSecret != "" {
@@ -341,7 +361,7 @@ func (h *OAuthHandler) AutoConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.storeStateWithPKCE(r.Context(), state, credID, workspaceID, redirectURI, codeVerifier); err != nil {
+	if err := h.storeStateWithPKCE(r.Context(), state, credID, workspaceID, redirectURI, codeVerifier, target); err != nil {
 		h.logger.Error("store OAuth state", "error", err)
 		replyError(w, http.StatusInternalServerError, "Failed to store state")
 		return

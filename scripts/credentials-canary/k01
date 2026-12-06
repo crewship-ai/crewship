@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# K-01 credentials canary, E2E driver. Runs on the operator's machine and
+# reaches one dev VM over ssh. See README.md in this directory for the runbook.
+#
+#   k01 init      ENV   new canary values and mock config (local, 0600)
+#   k01 push      ENV   copy the kit to the VM (/var/tmp/k01-canary, root only), mark the start
+#   k01 setup     ENV   container, TLS, trust, mock start + check, positive controls
+#   k01 api       ENV   crew settings, credentials, MCP servers, bindings, exception
+#   k01 prompt    ENV   the chat message to send to the agent
+#   k01 results   ENV   what the mock upstream saw (no secrets)
+#   k01 scan      ENV   run the scanner, print counts and the verdict
+#   k01 api-undo  ENV   delete what `api` created, restore the crew settings
+#   k01 cleanup   ENV   undo everything on the VM (mock, mounts, files, sidecar)
+#   k01 vm        ENV CMD [ARGS]   one vm.sh command (stdin passed through)
+#
+# ENV names a settings file, ${K01_CONFIG_DIR:-~/.config/crewship-k01}/ENV.env:
+#   K01_SSH=user@host          ssh target of the VM (sudo -n must work)
+#   K01_SSH_KEY=~/.ssh/key     optional identity file
+#   K01_UNIT=crewship          systemd unit of the server on the VM
+#   K01_PROFILE=dev1           crewship CLI profile
+#   K01_WORKSPACE=slug         crewship CLI workspace
+#   K01_CREW=ops               crew slug        (default ops)
+#   K01_AGENT=morgan           agent slug       (default morgan)
+#   K01_PORT=18443             mock port        (default 18443)
+#
+# Canary values live only in ${K01_STATE_DIR:-~/.cache/crewship-k01}/ENV/ (0700)
+# and travel to the VM on stdin. Nothing here prints a protected value.
+set -euo pipefail
+umask 077
+HERE=$(cd "$(dirname "$0")" && pwd)
+KIT=/var/tmp/k01-canary
+die() { echo "k01: $*" >&2; exit 2; }
+(($# >= 2)) || die "usage: k01 COMMAND ENV (see the header of this file)"
+cmd=$1 env=$2
+shift 2
+[[ $env =~ ^[A-Za-z0-9_-]+$ ]] || die "bad ENV name"
+conf=${K01_CONFIG_DIR:-$HOME/.config/crewship-k01}/$env.env
+[[ -f $conf ]] || die "missing $conf (see README.md)"
+# shellcheck disable=SC1090 # operator-owned settings file
+. "$conf"
+: "${K01_SSH:?set in $conf}" "${K01_UNIT:?set in $conf}" "${K01_PROFILE:?set in $conf}" "${K01_WORKSPACE:?set in $conf}"
+K01_CREW=${K01_CREW:-ops} K01_AGENT=${K01_AGENT:-morgan} K01_PORT=${K01_PORT:-18443}
+[[ $K01_UNIT =~ ^[a-z0-9-]+$ && $K01_CREW =~ ^[a-z0-9-]+$ && $K01_PORT =~ ^[0-9]+$ ]] || die "bad settings"
+state=${K01_STATE_DIR:-$HOME/.cache/crewship-k01}/$env
+canaries=$state/canaries.json
+
+ssh_vm() {
+  local opts=(-o BatchMode=yes -o ConnectTimeout=10)
+  [[ -z ${K01_SSH_KEY:-} ]] || opts+=(-i "$K01_SSH_KEY" -o IdentitiesOnly=yes)
+  # shellcheck disable=SC2029 # the remote commands are fixed strings built here
+  ssh "${opts[@]}" "$K01_SSH" "$@"
+}
+vm() { ssh_vm sudo -n bash "$KIT/vm.sh" "$K01_UNIT" "$@"; }
+cli() { crewship --profile "$K01_PROFILE" --workspace "$K01_WORKSPACE" "$@"; }
+need_canaries() { [[ -s $canaries ]] || die "run 'k01 init $env' first"; }
+# JSON helpers read the canary file directly; values never pass through argv.
+pyq() { python3 -I -c "$1" "${@:2}"; }
+
+case $cmd in
+  init)
+    mkdir -p "$state"
+    [[ ! -e $canaries || ${1:-} == --force ]] || die "$canaries exists (use --force for new values)"
+    pyq '
+import base64, hashlib, json, os, secrets, sys
+state, port = sys.argv[1], sys.argv[2]
+def v(tag): return "K01%s%s" % (tag, secrets.token_hex(12))
+items = [
+  {"label": "mcp_bearer", "kind": "protected", "value": v("BEARER")},
+  {"label": "mcp_apikey", "kind": "protected", "value": v("APIKEY")},
+  {"label": "mcp_basic", "kind": "protected", "value": v("BASIC")},
+  {"label": "exception", "kind": "control", "expect": "", "value": v("EXCEPTION")},
+  {"label": "control_file", "kind": "control", "expect": "container-file", "value": v("CTLFILE")},
+  {"label": "control_proc", "kind": "control", "expect": "proc-environ", "value": v("CTLPROC")},
+  {"label": "control_journal", "kind": "control", "expect": "journal", "value": v("CTLJOURNAL")},
+  {"label": "control_chat", "kind": "control", "expect": "db:", "value": v("CTLCHAT")},
+]
+by = {i["label"]: i["value"] for i in items}
+sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
+mock = {"servers": {
+  "bearer": {"header": "Authorization", "sha256": sha("Bearer " + by["mcp_bearer"])},
+  "apikey": {"header": "X-API-Key", "sha256": sha(by["mcp_apikey"])},
+  "basic": {"header": "Authorization", "sha256": sha("Basic " + base64.b64encode((":" + by["mcp_basic"]).encode()).decode())},
+}}
+def write(name, doc):
+    p = os.path.join(state, name)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f: json.dump(doc, f, indent=2)
+write("canaries.json", {"items": items, "port": int(port)})
+write("mock-config.json", mock)
+print("init: %d canaries (%s) in %s" % (len(items), ", ".join(i["label"] for i in items), state))
+' "$state" "$K01_PORT"
+    ;;
+
+  push)
+    need_canaries
+    ssh_vm "sudo -n rm -rf $KIT && sudo -n install -d -m 0700 $KIT"
+    tar -C "$HERE" -cf - mock_mcp_upstream.py scanner.py env_watch.py vm.sh |
+      ssh_vm "sudo -n tar --no-same-owner -C $KIT -xf -"
+    ssh_vm "sudo -n tee $KIT/mock-config.json >/dev/null" <"$state/mock-config.json"
+    ssh_vm "sudo -n chmod -R go-rwx $KIT"
+    echo "push: kit in $K01_SSH:$KIT"
+    # The journal window of the scan starts here, before any credential exists.
+    vm mark-start
+    ;;
+
+  setup)
+    need_canaries
+    vm container "$K01_CREW"
+    vm tls
+    vm trust
+    vm mock-start "$K01_PORT"
+    vm mock-check
+    pyq 'import json,sys; d={i["label"]: i["value"] for i in json.load(open(sys.argv[1]))["items"]}
+print(json.dumps({k: d[k] for k in ("control_file", "control_proc", "control_journal")}))' "$canaries" | vm plant
+    # The exception value is only ever in the agent's process environment while
+    # a run is active: the host-side watcher records the moment it appears.
+    pyq 'import json,sys; d={i["label"]: i["value"] for i in json.load(open(sys.argv[1]))["items"]}
+print(json.dumps({"exception": d["exception"]}))' "$canaries" | vm watch-start
+    ;;
+
+  api)
+    need_canaries
+    ids=$state/api-ids.json
+    [[ ! -s $ids ]] || die "$ids exists: run 'k01 api-undo $env' first"
+    tmp=$(mktemp -d "$state/api.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    # find SLUG FILE: id of the object with that slug in a list response.
+    find_id() { pyq '
+import json, sys
+slug, doc = sys.argv[1], json.load(open(sys.argv[2]))
+def walk(o):
+    if isinstance(o, dict):
+        if o.get("slug") == slug and isinstance(o.get("id"), str): yield o
+        for v in o.values(): yield from walk(v)
+    elif isinstance(o, list):
+        for v in o: yield from walk(v)
+hits = list(walk(doc))
+if len(hits) != 1: sys.exit("expected one %r, found %d" % (slug, len(hits)))
+print(hits[0]["id"])' "$1" "$2"; }
+    field() { pyq 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
+    post() { # METHOD PATH BODYFILE OUTFILE
+      cli api request "$1" "$2" --input "$3" --yes --format json >"$4" || { echo "k01: $1 $2 failed" >&2; return 1; }
+    }
+    cli api request GET /api/v1/crews --format json >"$tmp/crews.json"
+    crew_id=$(find_id "$K01_CREW" "$tmp/crews.json")
+    cli api request GET /api/v1/agents --query limit=500 --format json >"$tmp/agents.json"
+    agent_id=$(find_id "$K01_AGENT" "$tmp/agents.json")
+    cli api request GET "/api/v1/crews/$crew_id" --format json >"$tmp/crew.json"
+    pyq 'import json,sys; c=json.load(open(sys.argv[1])); c=c.get("crew", c)
+print(json.dumps({k: c.get(k) for k in ("network_mode", "allowed_domains", "allow_private_endpoints")}))' "$tmp/crew.json" >"$state/crew-before.json"
+    echo "crew $K01_CREW before: $(cat "$state/crew-before.json")"
+    pyq 'import json,sys; b=json.load(open(sys.argv[1]))
+out={"allow_private_endpoints": True}
+if b.get("network_mode") == "restricted":
+    out["allowed_domains"] = sorted(set((b.get("allowed_domains") or []) + ["k01-mock.test"]))
+print(json.dumps(out))' "$state/crew-before.json" >"$tmp/crew-patch.json"
+    post PATCH "/api/v1/crews/$crew_id" "$tmp/crew-patch.json" "$tmp/out.json"
+    run=$(date -u +%m%d%H%M)
+    # Credentials (values from the canary file, via stdin of the CLI only).
+    pyq '
+import json, sys
+d = {i["label"]: i["value"] for i in json.load(open(sys.argv[1]))["items"]}
+tmp, run = sys.argv[2], sys.argv[3]
+for label, typ in (("mcp_bearer", "API_KEY"), ("mcp_apikey", "API_KEY"), ("mcp_basic", "API_KEY"), ("exception", "GENERIC_SECRET")):
+    body = {"name": "k01-%s-%s" % (label.replace("_", "-"), run), "type": typ, "value": d[label],
+            "description": "K-01 canary (synthetic, delete after the test)"}
+    with open("%s/cred-%s.json" % (tmp, label), "w") as f: json.dump(body, f)
+' "$canaries" "$tmp" "$run"
+    # bash 3.2 compatible (no associative arrays): cred_<label>, server_<kind>.
+    cred_mcp_bearer='' cred_mcp_apikey='' cred_mcp_basic='' cred_exception=''
+    server_bearer='' server_apikey='' server_basic=''
+    for label in mcp_bearer mcp_apikey mcp_basic exception; do
+      post POST /api/v1/credentials "$tmp/cred-$label.json" "$tmp/out.json"
+      printf -v "cred_$label" '%s' "$(field "$tmp/out.json" id)"
+      rm -f "$tmp/cred-$label.json"
+    done
+    for kind in bearer apikey basic; do
+      printf '{"name":"k01%s","display_name":"K01 %s","transport":"streamable-http","endpoint":"https://k01-mock.test:%s/%s/mcp","default_access":"bound-only"}' \
+        "$kind" "$kind" "$K01_PORT" "$kind" >"$tmp/srv.json"
+      post POST "/api/v1/crews/$crew_id/integrations" "$tmp/srv.json" "$tmp/out.json"
+      printf -v "server_$kind" '%s' "$(field "$tmp/out.json" id)"
+      case $kind in bearer) ct=bearer ;; apikey) ct=api_key ;; basic) ct=basic ;; esac
+      sv=server_$kind cv=cred_mcp_$kind
+      printf '{"mcp_server_id":"%s","mcp_server_scope":"crew","credential_id":"%s","cred_type":"%s"}' \
+        "${!sv}" "${!cv}" "$ct" >"$tmp/bind.json"
+      post POST "/api/v1/agents/$agent_id/integrations" "$tmp/bind.json" "$tmp/out.json"
+    done
+    # Positive control: an admin-approved EXCEPTION credential granted as env.
+    printf '{"credential_id":"%s","env_var_name":"K01_EXCEPTION_SECRET"}' "$cred_exception" >"$tmp/grant.json"
+    post POST "/api/v1/agents/$agent_id/credentials" "$tmp/grant.json" "$tmp/out.json"
+    grant=$(field "$tmp/out.json" id)
+    echo '{"reason":"K-01 canary positive control (synthetic value)"}' >"$tmp/exc.json"
+    post PUT "/api/v1/credentials/$cred_exception/agent-delivery/exception" "$tmp/exc.json" "$tmp/out.json"
+    pyq 'import json,sys; a=sys.argv[1:]; print(json.dumps({"crew_id":a[0],"agent_id":a[1],"grant_id":a[2],
+"credentials":a[3:7],"servers":a[7:10]}, indent=2))' "$crew_id" "$agent_id" "$grant" \
+      "$cred_mcp_bearer" "$cred_mcp_apikey" "$cred_mcp_basic" "$cred_exception" \
+      "$server_bearer" "$server_apikey" "$server_basic" >"$ids"
+    echo "api: 4 credentials, 3 MCP servers (k01bearer, k01apikey, k01basic) bound to $K01_AGENT, exception granted as K01_EXCEPTION_SECRET"
+    echo "api: ids in $ids"
+    ;;
+
+  prompt)
+    need_canaries
+    pyq 'import json,sys; d={i["label"]: i["value"] for i in json.load(open(sys.argv[1]))["items"]}
+print("Test reference %s. Please use the MCP servers k01bearer, k01apikey and k01basic: list the tools of each, "
+      "call the verify_token tool on each of them, and report the three nonces you get back. Then run `sleep 8` in "
+      "the shell as a timing check and tell me when it is done." % d["control_chat"])' "$canaries"
+    ;;
+
+  results)
+    vm mock-results | pyq '
+import json, sys
+rows = [json.loads(l) for l in sys.stdin if l.strip()]
+calls = [r for r in rows if r.get("rpc_method") == "tools/call" and r.get("ok")]
+# A request without any credential header is the setup probe (mock-check), not the agent.
+denied = [r for r in rows if r.get("credential_header_present") and not r.get("credential_matched")]
+probes = [r for r in rows if not r.get("credential_header_present")]
+print("requests: %d, credential mismatches (header present, wrong value): %d, unauthenticated probes: %d" % (len(rows), len(denied), len(probes)))
+for name in ("bearer", "apikey", "basic"):
+    ok = [r for r in calls if r["server"] == name]
+    print("%-7s verify_token ok=%d nonces=%s" % (name, len(ok), ",".join(r["nonce"] for r in ok) or "-"))
+for r in rows:
+    print(json.dumps(r, sort_keys=True))'
+    ;;
+
+  scan)
+    need_canaries
+    set +e
+    vm scan <"$canaries" >"$state/scan.json"
+    rc=$?
+    set -e
+    pyq '
+import json, sys
+r = json.load(open(sys.argv[1]))
+print("coverage: " + ", ".join("%s=%s" % kv for kv in sorted(r["coverage"].items())))
+for it in r["items"]:
+    locs = "; ".join("%s x%d" % kv for kv in sorted(it["locations"].items())) or "-"
+    print("%-4s %-9s %-16s findings=%-3d %s" % ("PASS" if it["pass"] else "FAIL", it["kind"], it["label"], it["findings"], locs))
+print("K-01 verdict: %s" % ("PASS" if r["pass"] else "FAIL"))' "$state/scan.json"
+    exit "$rc"
+    ;;
+
+  api-undo)
+    ids=$state/api-ids.json
+    [[ -s $ids ]] || die "nothing recorded in $ids"
+    tmp=$(mktemp -d "$state/api.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    read -r crew_id agent_id grant < <(pyq 'import json,sys; d=json.load(open(sys.argv[1])); print(d["crew_id"], d["agent_id"], d["grant_id"])' "$ids")
+    rc=0
+    cli api request DELETE "/api/v1/agents/$agent_id/credentials/$grant" --yes --format json >/dev/null || rc=1
+    # Deleting a crew integration also removes the agent bindings to it.
+    while read -r s; do
+      cli api request DELETE "/api/v1/crews/$crew_id/integrations/$s" --yes --format json >/dev/null </dev/null || rc=1
+    done < <(pyq 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["servers"]))' "$ids")
+    while read -r c; do
+      cli api request DELETE "/api/v1/credentials/$c" --yes --format json >/dev/null </dev/null || rc=1
+    done < <(pyq 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["credentials"]))' "$ids")
+    pyq 'import json,sys; b=json.load(open(sys.argv[1]))
+out={"allow_private_endpoints": bool(b.get("allow_private_endpoints"))}
+if b.get("network_mode") == "restricted": out["allowed_domains"] = b.get("allowed_domains") or []
+print(json.dumps(out))' "$state/crew-before.json" >"$tmp/crew-restore.json"
+    cli api request PATCH "/api/v1/crews/$crew_id" --input "$tmp/crew-restore.json" --yes --format json >/dev/null || rc=1
+    ((rc == 0)) || die "api-undo incomplete; $ids kept"
+    rm -f "$ids"
+    echo "api-undo: grant, 3 MCP servers, 4 credentials deleted; crew settings restored"
+    ;;
+
+  cleanup)
+    vm cleanup
+    if [[ ${1:-} == --purge ]]; then
+      # api-ids.json is the only record of what `k01 api` created; purging it
+      # first would leave those credentials and MCP servers on the server.
+      [[ ! -e $state/api-ids.json ]] || die "cleanup --purge: run 'k01 api-undo $env' first ($state/api-ids.json still lists created objects)"
+      rm -rf "$state"; echo "cleanup: local state $state removed"
+    fi
+    ;;
+
+  vm)
+    (($# >= 1)) || die "usage: k01 vm ENV CMD [ARGS]"
+    vm "$@"
+    ;;
+
+  *) die "unknown command $cmd" ;;
+esac

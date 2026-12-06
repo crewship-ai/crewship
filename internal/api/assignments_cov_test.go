@@ -12,8 +12,7 @@ import (
 )
 
 // assignments_cov_test.go covers the remaining branches of
-// assignments.go: setters, credential loading (incl. the decrypt-skip
-// path), closed-DB 500s on List/Get, and the DispatchAssignment
+// assignments.go: setters, closed-DB 500s on List/Get, and the DispatchAssignment
 // queued path. All helpers here are prefixed covAsg.
 
 type covAsgMissionCB struct{ called bool }
@@ -47,49 +46,6 @@ func TestCovAsg_SetJournal_NilMapsToNoop(t *testing.T) {
 	h.SetJournal(em)
 	if h.journal == nil {
 		t.Fatalf("SetJournal(non-nil) left journal nil")
-	}
-}
-
-func TestCovAsg_LoadAgentCredentials_DecryptSkipAndSuccess(t *testing.T) {
-	ensureEncryptionKey(t)
-	db := setupTestDB(t)
-	userID := seedTestUser(t, db)
-	wsID := seedTestWorkspace(t, db, userID)
-	execOrFatal(t, db, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('covasg-crew', ?, 'C', 'covasg-c')`, wsID)
-	execOrFatal(t, db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('covasg-ag', 'covasg-crew', ?, 'A', 'covasg-a')`, wsID)
-
-	// One credential that decrypts fine, one with garbage ciphertext.
-	seedCredentialEnc(t, db, wsID, userID, "covasg-cred-ok", "covasg-ok", "plain-token-value")
-	execOrFatal(t, db, `
-		INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, status, created_by, created_at, updated_at)
-		VALUES ('covasg-cred-bad', ?, 'covasg-bad', 'not-a-ciphertext', 'SECRET', 'GITHUB', 'WORKSPACE', 'ACTIVE', ?, datetime('now'), datetime('now'))`,
-		wsID, userID)
-	execOrFatal(t, db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
-		VALUES ('covasg-ac1', 'covasg-ag', 'covasg-cred-ok', 'TOKEN_OK', 0, datetime('now'))`)
-	execOrFatal(t, db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
-		VALUES ('covasg-ac2', 'covasg-ag', 'covasg-cred-bad', 'TOKEN_BAD', 1, datetime('now'))`)
-
-	h := NewAssignmentHandler(db, nil, nil, "tok", newTestLogger())
-	creds, err := h.loadAgentCredentials(context.Background(), "covasg-ag")
-	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
-	}
-	// The bad-ciphertext credential is skipped, the good one survives
-	// with its decrypted plaintext.
-	if len(creds) != 1 {
-		t.Fatalf("creds = %d, want 1 (bad ciphertext skipped)", len(creds))
-	}
-	if creds[0].EnvVarName != "TOKEN_OK" || creds[0].PlainValue != "plain-token-value" {
-		t.Errorf("cred = %+v, want TOKEN_OK / plain-token-value", creds[0])
-	}
-}
-
-func TestCovAsg_LoadAgentCredentials_QueryError(t *testing.T) {
-	db := setupTestDB(t)
-	h := NewAssignmentHandler(db, nil, nil, "tok", newTestLogger())
-	db.Close()
-	if _, err := h.loadAgentCredentials(context.Background(), "any"); err == nil {
-		t.Fatalf("expected error on closed db")
 	}
 }
 

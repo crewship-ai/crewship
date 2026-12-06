@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -67,6 +68,9 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	user, err := p.resolveExecUser(ctx, "exec", cfg.ContainerID, cfg.User, cfg.AllowPrivileged)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+		return nil, fmt.Errorf("exec: %w", err)
 	}
 
 	args := []string{"exec"}
@@ -136,6 +140,53 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 		ExecID: execID,
 		Reader: spool,
 	}, nil
+}
+
+// confineExplicitExecUser confines an exec whose caller named a non-agent
+// user (the sidecar UID, root); see dockerutil.ConfineExec. The command runs
+// under `/usr/bin/env -i` with a fixed environment. The returned Env
+// overrides the loader variables for env(1) itself; it carries no secret and
+// travels off argv like any other exec environment (execEnvFor). An empty
+// caller user resolved to the container's own configured user, the agent,
+// which keeps the container environment.
+//
+// Before a confined exec the container's configured environment (image plus
+// crew containerEnv, from `container inspect`) is checked, as on Docker and
+// Podman (security review 5, finding 5): a presence-only loader variable
+// would make env(1) exit 0 without running the command, and a code-loading
+// one (LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, GCONV_PATH, GLIBC_TUNABLES) is
+// refused too: nobody has verified that the CLI's exec replaces a container
+// variable instead of appending a duplicate. On a CLI whose
+// environment transport is not verified the override Env is left out rather
+// than failing every root step, so there any loader variable in the
+// container environment is refused too: env(1) would run as root with it.
+func (p *Provider) confineExplicitExecUser(ctx context.Context, containerID, callerUser, resolvedUser string, cmd, env []string) ([]string, []string, error) {
+	if callerUser == "" {
+		return cmd, env, nil
+	}
+	confinedCmd, confinedEnv, err := dockerutil.ConfineExec(resolvedUser, cmd, env)
+	if err != nil || dockerutil.IsAgentExecUser(resolvedUser) {
+		return confinedCmd, confinedEnv, err
+	}
+	info, err := p.inspectContainer(ctx, containerID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("inspect container %s before a privileged exec: %w", containerID, err)
+	}
+	containerEnv := info.Configuration.InitProcess.Environment
+	if checkExecEnvCLIVersion(p.cliVersion) != nil {
+		if err := dockerutil.CheckUnoverriddenExecContainerEnv(containerEnv); err != nil {
+			return nil, nil, err
+		}
+		return confinedCmd, nil, nil
+	}
+	// Even a verified CLI may append the exec Env to the container's
+	// environment rather than replace the same-named variables, so the empty
+	// LD_AUDIT, LD_PRELOAD, … in confinedEnv are not relied on: a container
+	// that sets one is refused (security review 7, finding 1).
+	if err := dockerutil.CheckAppendedExecContainerEnv(containerEnv); err != nil {
+		return nil, nil, err
+	}
+	return confinedCmd, confinedEnv, nil
 }
 
 // resolveExecUser returns the user an exec must run as, or an error refusing to
@@ -246,6 +297,9 @@ func (p *Provider) ExecInteractive(ctx context.Context, cfg provider.Interactive
 	user, err := p.resolveExecUser(ctx, "exec interactive", cfg.ContainerID, cfg.User, false)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Cmd, cfg.Env, err = p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, user, cfg.Cmd, cfg.Env); err != nil {
+		return nil, fmt.Errorf("exec interactive: %w", err)
 	}
 
 	args := []string{"exec", "--tty"}

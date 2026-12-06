@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -144,8 +145,10 @@ func (p *assignmentWorkContainer) Exec(ctx context.Context, cfg provider.ExecCon
 	}
 	output := ""
 	execID := "assignment-integration-exec"
+	// Privileged execs (sidecar start, health check) now carry a pinned PATH in
+	// Env; only the agent CLI exec carries HOME.
 	switch {
-	case len(cfg.Env) > 0:
+	case slices.ContainsFunc(cfg.Env, func(v string) bool { return strings.HasPrefix(v, "HOME=") }):
 		env := map[string]string{}
 		for _, v := range cfg.Env {
 			k, v, ok := strings.Cut(v, "=")
@@ -205,6 +208,9 @@ func (p *assignmentWorkContainer) Exec(ctx context.Context, cfg provider.ExecCon
 		p.health = string(b)
 		p.launches++
 		p.mu.Unlock()
+		// The real launch script's last line once its sidecar answers
+		// (orchestrator.sidecarReadyLine); exit 0 alone is not a start.
+		output = "crewship-sidecar launch: ready\n"
 	case strings.Contains(script, "127.0.0.1:9119/health"):
 		p.mu.Lock()
 		output = p.health

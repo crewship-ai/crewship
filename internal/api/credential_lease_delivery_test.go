@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"database/sql"
 	"net/http/httptest"
 	"testing"
@@ -16,8 +15,8 @@ import (
 //
 //	InternalHandler.resolveAgentCredentials  — the BOOT path: env vars,
 //	                                           /secrets files, sidecar credstore
-//	QueryHandler.loadAgentCredentials        — the peer-query path
-//	AssignmentHandler.loadAgentCredentials   — the delegation/hire path
+//	the peer-query resolve (buildPeerQueryRequest)       — the peer-query path
+//	the agent resolve (buildAssignmentRunRequest)        — the delegation/hire path
 //
 // A lapsed lease delivered through any of them is a standing credential wearing
 // a lease's label, so each gets the same fail-closed gate.
@@ -91,9 +90,9 @@ func TestLease_PeerQueryResolver_RefusesExpiredLease(t *testing.T) {
 	h, userID, wsID, _, _, _ := newQueryHandler(t)
 	agentID, standingEnv, expiredEnv := seedLeasedGrantIn(t, h.db, "peer", userID, wsID)
 
-	creds, err := h.loadAgentCredentials(context.Background(), agentID)
+	creds, err := delegationLoaders["peer_query"](t, NewInternalHandler(h.db, "tok", newTestLogger()), agentID)
 	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
+		t.Fatalf("peer-query resolve: %v", err)
 	}
 	for _, c := range creds {
 		if c.EnvVarName == expiredEnv {
@@ -112,10 +111,9 @@ func TestLease_DelegationResolver_RefusesExpiredLease(t *testing.T) {
 	db := setupTestDB(t)
 	agentID, standingEnv, expiredEnv := seedLeasedGrant(t, db, "dele")
 
-	h := NewAssignmentHandler(db, nil, nil, "tok", newTestLogger())
-	creds, err := h.loadAgentCredentials(context.Background(), agentID)
+	creds, err := delegationLoaders["assignment"](t, NewInternalHandler(db, "tok", newTestLogger()), agentID)
 	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
+		t.Fatalf("delegation resolve: %v", err)
 	}
 	for _, c := range creds {
 		if c.EnvVarName == expiredEnv {
@@ -148,10 +146,9 @@ func TestLease_LiveLeaseStillDelivered(t *testing.T) {
 		}
 	})
 	t.Run("delegation", func(t *testing.T) {
-		creds, err := NewAssignmentHandler(db, nil, nil, "tok", newTestLogger()).
-			loadAgentCredentials(context.Background(), agentID)
+		creds, err := delegationLoaders["assignment"](t, NewInternalHandler(db, "tok", newTestLogger()), agentID)
 		if err != nil {
-			t.Fatalf("loadAgentCredentials: %v", err)
+			t.Fatalf("delegation resolve: %v", err)
 		}
 		if len(creds) != 2 {
 			t.Fatalf("creds = %d, want 2 (standing + live lease)", len(creds))
@@ -160,7 +157,7 @@ func TestLease_LiveLeaseStillDelivered(t *testing.T) {
 }
 
 // TestLease_PeerQueryResolver_SkipsNonActive is the #1051 gap in the third
-// loader: QueryHandler.loadAgentCredentials never got the status='ACTIVE' filter
+// loader: the peer-query loader (now the peer-query resolve) never got the status='ACTIVE' filter
 // that resolveAgentCredentials and the delegation loader received, so a PENDING
 // credential's sentinel body ("pending_oauth") was decrypted and injected as a
 // real env value on the peer-query path.
@@ -178,9 +175,9 @@ func TestLease_PeerQueryResolver_SkipsNonActive(t *testing.T) {
 	execOrFatal(t, h.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
 		VALUES ('pq-ac2','pq-ag','pq-pending','TOK_P',1,datetime('now'))`)
 
-	creds, err := h.loadAgentCredentials(context.Background(), "pq-ag")
+	creds, err := delegationLoaders["peer_query"](t, NewInternalHandler(h.db, "tok", newTestLogger()), "pq-ag")
 	if err != nil {
-		t.Fatalf("loadAgentCredentials: %v", err)
+		t.Fatalf("peer-query resolve: %v", err)
 	}
 	if len(creds) != 1 || creds[0].EnvVarName != "TOK_A" {
 		t.Fatalf("creds = %+v, want only the ACTIVE TOK_A", creds)

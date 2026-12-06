@@ -8,12 +8,14 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/codexauth"
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/credpolicy"
 	"github.com/crewship-ai/crewship/internal/geminiauth"
@@ -98,9 +100,14 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 			// see auth_delivery.go. Writing the JSON blob into the env would
 			// hand the agent the refresh token for nothing.
 		} else if credEnvDeliverable(*activeCred) {
-			envVar := resolveEnvVar(activeCred)
-			env = append(env, envVar+"="+activeCred.PlainValue)
-			env = appendCredentialFields(env, *activeCred, true)
+			// Credentials v2: there is no sidecar on this path, so the value
+			// lands in the agent env and the write gate has the last word
+			// (credential_write_gate.go).
+			if req.allowCredentialWrite(*activeCred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
+				envVar := resolveEnvVar(activeCred)
+				env = append(env, envVar+"="+activeCred.PlainValue)
+				env = appendCredentialFields(env, *activeCred, true)
+			}
 		} else {
 			slog.Default().Warn("credential withheld from agent env: type has no credpolicy delivery row",
 				"agent_slug", req.AgentSlug, "cred_type", activeCred.Type,
@@ -130,6 +137,12 @@ func BuildEnvVars(req AgentRunRequest, activeCred *Credential, keeper ...bool) [
 				slog.Default().Warn("credential withheld from agent env: type has no credpolicy delivery row",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			// Credentials v2: there is no sidecar on this path, so every value
+			// here lands in the agent env, whatever the API tier classified it
+			// as, and the write gate has the last word.
+			if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 				continue
 			}
 			envVar := resolveEnvVar(&cred)
@@ -355,7 +368,11 @@ func injectMCPCredentialEnvVars(req AgentRunRequest, env []string, keeperEnabled
 	// headers. Substring match on regex so "Bearer ${LINEAR_TOKEN}" gets
 	// picked up — the pre-fix prefix-suffix check missed every header in
 	// every adapter, causing all HTTP MCP servers to 401 in production.
-	mcpEnvRefs := collectRequestMCPEnvRefs(req)
+	refConsumers := collectRequestMCPEnvRefConsumers(req)
+	mcpEnvRefs := make(map[string]bool, len(refConsumers))
+	for name := range refConsumers {
+		mcpEnvRefs[name] = true
+	}
 
 	if len(mcpEnvRefs) == 0 {
 		return env
@@ -378,6 +395,14 @@ func injectMCPCredentialEnvVars(req AgentRunRequest, env []string, keeperEnabled
 			continue
 		}
 		if cred.EnvVarName == "" || cred.PlainValue == "" {
+			continue
+		}
+		// #2428 / M-03: a Codex or Gemini login is a file, never an env var,
+		// on this path too. A legacy AI_CLI_TOKEN login's value is the whole
+		// auth.json / oauth_creds.json, real refresh token included; an MCP
+		// config naming its variable must not copy that into the env the
+		// rendered login file exists to keep it out of.
+		if credentialOAuthKind(cred).fileDelivered() {
 			continue
 		}
 		if cred.Type == "OAUTH2" && (cred.HandleOnly || credentialLeaseLapsed(cred, time.Now())) {
@@ -412,6 +437,20 @@ func injectMCPCredentialEnvVars(req AgentRunRequest, env []string, keeperEnabled
 					"env_var", cred.EnvVarName)
 			}
 			continue
+		}
+		// Credentials v2 (security review 2, finding 2): this path writes the
+		// real value into the agent env, so it is decided for the consumer
+		// that actually receives it, never taken from the API tier's answer
+		// for the row (which may be the sidecar's).
+		if withheld, consumer, reason, enforced := mcpEnvRefRefusal(req, cred, refConsumers[cred.EnvVarName]); withheld || reason != "" {
+			if logger != nil {
+				logger.Warn("credential referenced by MCP config refused by credential delivery",
+					"credential_id", cred.ID, "env_var", cred.EnvVarName, "consumer", string(consumer),
+					"reason", reason, "withheld", withheld, "enforced", enforced)
+			}
+			if withheld {
+				continue
+			}
 		}
 		env = append(env, cred.EnvVarName+"="+cred.PlainValue)
 		existing[cred.EnvVarName] = true
@@ -464,12 +503,22 @@ func extractEnvRefs(s string) []string {
 // collectRequestMCPEnvRefs is shared by explicit value injection and native
 // alias preparation, including workers and migrated table-based MCP bindings.
 func collectRequestMCPEnvRefs(req AgentRunRequest) map[string]bool {
-	refs := collectMCPEnvRefs(req.CrewMCPConfigJSON, req.AgentMCPConfigJSON)
+	// Credentials v2: references that exist only for a gateway-routed server
+	// (its HTTP headers) or for a stdio server creddelivery.Decide refused are
+	// not served from the agent env. Both flags off: excluded is empty.
+	var excluded map[string]bool
+	if req.mcpCredentialPolicyActive() {
+		excluded = mcpExcludedServers(req)
+	}
+	refs := collectMCPEnvRefsExcluding(excluded, req.CrewMCPConfigJSON, req.AgentMCPConfigJSON)
 
 	// Also collect from table-based MCPServers (after JSON blob migration).
 	// Substring-aware scan covers values like "Bearer ${TOKEN}" and bare
 	// $VAR, not just whole-string ${VAR} as before.
 	for _, srv := range req.MCPServers {
+		if excluded[srv.Name] {
+			continue
+		}
 		for _, v := range srv.Env {
 			for _, name := range extractEnvRefs(v) {
 				refs[name] = true
@@ -481,15 +530,134 @@ func collectRequestMCPEnvRefs(req AgentRunRequest) map[string]bool {
 }
 
 type credentialMCPReferenceConfig struct {
-	MCPServers map[string]struct {
-		Env     map[string]string `json:"env"`
-		Headers map[string]string `json:"headers"`
-		URL     string            `json:"url"`
-		HTTPURL string            `json:"httpUrl"`
-	} `json:"mcpServers"`
+	MCPServers map[string]credentialMCPReferenceServer `json:"mcpServers"`
+}
+
+type credentialMCPReferenceServer struct {
+	Command   string            `json:"command"`
+	Type      string            `json:"type"`
+	Transport string            `json:"transport"`
+	Env       map[string]string `json:"env"`
+	Headers   map[string]string `json:"headers"`
+	URL       string            `json:"url"`
+	HTTPURL   string            `json:"httpUrl"`
+}
+
+// stdio reports whether a raw MCP entry is a stdio server: declared so, or a
+// command with no URL.
+func (s credentialMCPReferenceServer) stdio() bool {
+	for _, t := range []string{s.Type, s.Transport} {
+		if t != "" {
+			return strings.EqualFold(t, "stdio")
+		}
+	}
+	return s.Command != "" && s.URL == "" && s.HTTPURL == ""
+}
+
+// ReasonLLMKeyMCPReference is why an LLM key is never resolved into an MCP config
+// or MCP env; the sidecar holds it (security review 2, finding 2).
+const ReasonLLMKeyMCPReference = "llm_key_mcp_reference"
+
+// collectRequestMCPEnvRefConsumers is collectRequestMCPEnvRefs with, for each
+// referenced name, the consumers its value would reach: the env of a stdio
+// MCP server (ConsumerStdioMCP), or, for an HTTP server's env, headers or URL,
+// the agent env the CLI expands the reference from (ConsumerAgentEnv). A
+// gateway-routed server's references are excluded upstream, so the gateway
+// never shows up here.
+func collectRequestMCPEnvRefConsumers(req AgentRunRequest) map[string]map[creddelivery.Consumer]bool {
+	var excluded map[string]bool
+	if req.mcpCredentialPolicyActive() {
+		excluded = mcpExcludedServers(req)
+	}
+	out := map[string]map[creddelivery.Consumer]bool{}
+	add := func(name string, c creddelivery.Consumer) {
+		if out[name] == nil {
+			out[name] = map[creddelivery.Consumer]bool{}
+		}
+		out[name][c] = true
+	}
+	for _, cfg := range []string{req.CrewMCPConfigJSON, req.AgentMCPConfigJSON} {
+		if cfg == "" {
+			continue
+		}
+		var wrapper credentialMCPReferenceConfig
+		if err := json.Unmarshal([]byte(cfg), &wrapper); err != nil {
+			continue
+		}
+		for srvName, srv := range wrapper.MCPServers {
+			if excluded[srvName] {
+				continue
+			}
+			c := creddelivery.ConsumerAgentEnv
+			if srv.stdio() {
+				c = creddelivery.ConsumerStdioMCP
+			}
+			vals := []string{srv.URL, srv.HTTPURL}
+			for _, v := range srv.Env {
+				vals = append(vals, v)
+			}
+			for _, v := range srv.Headers {
+				vals = append(vals, v)
+			}
+			for _, v := range vals {
+				for _, name := range extractEnvRefs(v) {
+					add(name, c)
+				}
+			}
+		}
+	}
+	for _, srv := range req.MCPServers {
+		if excluded[srv.Name] {
+			continue
+		}
+		c := creddelivery.ConsumerAgentEnv
+		if strings.EqualFold(srv.Transport, "stdio") || (srv.Transport == "" && srv.Endpoint == "") {
+			c = creddelivery.ConsumerStdioMCP
+		}
+		for _, v := range srv.Env {
+			for _, name := range extractEnvRefs(v) {
+				add(name, c)
+			}
+		}
+	}
+	return out
+}
+
+// mcpEnvRefRefusal decides cred for every consumer an MCP ${VAR} reference
+// hands it to. An LLM-shaped key is withheld always: the sidecar holds it and
+// no MCP server gets it, whatever the flags. Otherwise creddelivery.Decide
+// answers per consumer; an enforced refusal withholds the value, an
+// unenforced one (delivery_v2 off) is reported and delivered. reason is empty
+// when every consumer allows it.
+func mcpEnvRefRefusal(req AgentRunRequest, cred Credential, consumers map[creddelivery.Consumer]bool) (withheld bool, consumer creddelivery.Consumer, reason string, enforced bool) {
+	if LLMShapedKey(cred) {
+		return true, creddelivery.ConsumerAgentEnv, ReasonLLMKeyMCPReference, true
+	}
+	order := make([]creddelivery.Consumer, 0, len(consumers))
+	for c := range consumers {
+		order = append(order, c)
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
+	for _, c := range order {
+		// The write gate, per consumer that receives the value.
+		d, ok := req.gateCredentialWrite(cred, c, sinkMCPEnvReference)
+		if d.Allow {
+			continue
+		}
+		if !ok {
+			return true, c, d.Reason, true
+		}
+		consumer, reason = c, d.Reason
+	}
+	return false, consumer, reason, false
 }
 
 func collectMCPEnvRefs(configs ...string) map[string]bool {
+	return collectMCPEnvRefsExcluding(nil, configs...)
+}
+
+// collectMCPEnvRefsExcluding is collectMCPEnvRefs that skips the named servers.
+func collectMCPEnvRefsExcluding(excluded map[string]bool, configs ...string) map[string]bool {
 	refs := make(map[string]bool)
 	for _, cfg := range configs {
 		if cfg == "" {
@@ -499,7 +667,10 @@ func collectMCPEnvRefs(configs ...string) map[string]bool {
 		if err := json.Unmarshal([]byte(cfg), &wrapper); err != nil {
 			continue
 		}
-		for _, srv := range wrapper.MCPServers {
+		for name, srv := range wrapper.MCPServers {
+			if excluded[name] {
+				continue
+			}
 			for _, v := range srv.Env {
 				for _, name := range extractEnvRefs(v) {
 					refs[name] = true
@@ -618,6 +789,13 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 			slog.Default().Warn("credential withheld from agent env: OAuth-shaped value but type has no credpolicy delivery row",
 				"agent_slug", req.AgentSlug, "cred_type", cred.Type,
 				"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+			continue
+		}
+		// Credentials v2 (security review 3, finding 2): the token goes into
+		// the agent env, so the write gate decides it as the long-lived token
+		// it is (D6), whatever its type says: an API_KEY holding a setup-token
+		// is selected here by its value.
+		if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 			continue
 		}
 		hasOAuth = true
@@ -750,15 +928,10 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 			if fileOnlyCredential(cred) || (keeperEnabled && credpolicy.IsKeeperGated(cred.Type)) {
 				continue
 			}
-			if cred.PlainValue == "" {
-				continue
-			}
-			if _, ok := allowed[cred.EnvVarName]; !ok {
-				continue
-			}
-			if isRouted && credentialRoutesTo(cred, routed.Spec) {
-				// The sidecar CredStore holds this one; the config block sends
-				// the CLI to 127.0.0.1 and the proxy injects it mid-flight.
+			// A routed provider's key is skipped here: the sidecar CredStore
+			// holds it, the config block sends the CLI to 127.0.0.1 and the
+			// proxy injects it mid-flight.
+			if !adapterEnvKeyCandidate(cred, allowed, routed, isRouted) {
 				continue
 			}
 			// #2092/#2246: this selector matches by EnvVarName only, never by
@@ -769,6 +942,12 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 				slog.Default().Warn("credential withheld from agent env: env var recognized by adapter but type has no credpolicy delivery row",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type, "adapter", req.CLIAdapter,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			// Credentials v2: the API tier may have passed this key as
+			// sidecar-held, but here it goes to the agent env, so the write
+			// gate has the last word.
+			if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 				continue
 			}
 			env = overrideEnv(env, cred.EnvVarName, cred.PlainValue)
@@ -788,14 +967,16 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 	// CLI tools (gh, glab, vercel...) read credentials from env vars, not HTTP proxy.
 	// The sidecar proxy cannot inject credentials into HTTPS CONNECT tunnels.
 	for _, cred := range req.Credentials {
-		if cred.Type == "CLI_TOKEN" && cred.EnvVarName != "" && cred.PlainValue != "" {
+		if cred.Type == "CLI_TOKEN" && cred.EnvVarName != "" && cred.PlainValue != "" &&
+			req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 			env = overrideEnv(env, cred.EnvVarName, cred.PlainValue)
 		}
 	}
 	// Primary OAuth access tokens use their explicit consumer slot. MCP
 	// companions are not primary and retain their separately requested channel.
 	for _, cred := range req.Credentials {
-		if name, ok := nativeOAuthSlot(cred, keeperEnabled, time.Now()); ok {
+		if name, ok := nativeOAuthSlot(cred, keeperEnabled, time.Now()); ok &&
+			req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 			env = append(env, name+"="+cred.PlainValue)
 		}
 	}
@@ -831,6 +1012,9 @@ func BuildEnvVarsSidecar(req AgentRunRequest, keeperEnabled bool) []string {
 				slog.Default().Warn("credential withheld from agent env: unclassified type has no credpolicy delivery row, so it cannot be delivered by any path with Keeper off",
 					"agent_slug", req.AgentSlug, "env_var", cred.EnvVarName, "cred_type", cred.Type,
 					"hint", "add a credpolicy.TypePolicy row for this type in internal/credpolicy")
+				continue
+			}
+			if !req.allowCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv) {
 				continue
 			}
 			env = append(env, cred.EnvVarName+"="+cred.PlainValue)
@@ -981,6 +1165,16 @@ func localEndpointModel(req AgentRunRequest) (string, bool) {
 		return "", false // not an ollama/… model
 	}
 	return modelID, true
+}
+
+// UsesLocalEndpointModel reports whether a run of this adapter and model would
+// target the local-model endpoint once one is resolved (localEndpointModel
+// without the base URL). The API tier asks it before it decides or opens the
+// workspace-default endpoint for a run that cannot proxy it (a peer query): an
+// agent that never uses the endpoint is not handed its key.
+func UsesLocalEndpointModel(cliAdapter, llmModel string) bool {
+	_, ok := localEndpointModel(AgentRunRequest{CLIAdapter: cliAdapter, LLMModel: llmModel, LocalModelBaseURL: "x"})
+	return ok
 }
 
 // routedProvider is the OpenCode provider block for a run whose LLM traffic goes
@@ -1427,9 +1621,16 @@ func localModelConfigEnv(req AgentRunRequest, viaSidecar bool) (string, bool) {
 		// this branch they DO land in the agent environment — reported by
 		// AgentEnvCredentialExposures and redacted from logs by the scrubber's
 		// (case-insensitive) apiKey pattern.
-		p.Options.APIKey = req.LocalModelAPIKey
-		if len(req.LocalModelHeaders) > 0 {
-			p.Headers = req.LocalModelHeaders
+		//
+		// Credentials v2 (security review 3, finding 6): that makes the key and
+		// the headers an agent-env delivery of the ENDPOINT_URL credential
+		// they came from, so the write gate decides them; refused, the block
+		// keeps the endpoint and carries no auth material.
+		if localModelAuthAllowed(req) {
+			p.Options.APIKey = req.LocalModelAPIKey
+			if len(req.LocalModelHeaders) > 0 {
+				p.Headers = req.LocalModelHeaders
+			}
 		}
 	}
 
@@ -1651,19 +1852,15 @@ func AgentEnvCredentialExposures(req AgentRunRequest, keeperEnabled bool) []Cred
 	if allowed := apiKeyEnvVarsForAdapter(req.CLIAdapter); len(allowed) > 0 {
 		routed, isRouted := resolveRoutedProvider(req, true)
 		for _, cred := range req.Credentials {
-			if cred.PlainValue == "" {
+			// A routed key is isolated: the sidecar holds it, the env does not.
+			if !adapterEnvKeyCandidate(cred, allowed, routed, isRouted) {
 				continue
-			}
-			if _, ok := allowed[cred.EnvVarName]; !ok {
-				continue
-			}
-			if isRouted && credentialRoutesTo(cred, routed.Spec) {
-				continue // isolated: the sidecar holds it, the env does not
 			}
 			// #2092/#2246: mirror the credEnvDeliverable gate — an
 			// unclassified credential named after an adapter-recognized env
 			// var is no longer injected, so it must not be reported here.
-			if !credEnvDeliverable(cred) {
+			// Nor is a key the credentials-v2 gate withholds.
+			if !credEnvDeliverable(cred) || decideCredentialWrite(cred, creddelivery.ConsumerAgentEnv, sinkAgentEnv).Enforced(req.credDeliveryV2) {
 				continue
 			}
 			out = append(out, CredentialEnvExposure{
@@ -1820,28 +2017,9 @@ func apiKeyEnvVarsForAdapter(adapter string) map[string]struct{} {
 		// OpenCode is BYOK across 75+ providers via models.dev. Accept all
 		// the common provider env vars so users can route to whichever
 		// upstream their opencode.json chose without us blocking the cred at
-		// the sidecar layer. The list is the union of the most-deployed
-		// providers in the wild — Anthropic, OpenAI, Google, plus the
-		// alternative model gateways (OpenRouter, xAI, Groq, DeepSeek) and
-		// Cursor's BYO key for users routing through Cursor.
-		return map[string]struct{}{
-			"ANTHROPIC_API_KEY":   {},
-			"OPENAI_API_KEY":      {},
-			"GOOGLE_API_KEY":      {},
-			"GEMINI_API_KEY":      {},
-			"OPENROUTER_API_KEY":  {},
-			"OPENCODE_API_KEY":    {},
-			"OPENCODE_GO_API_KEY": {},
-			"XAI_API_KEY":         {},
-			"GROQ_API_KEY":        {},
-			"DEEPSEEK_API_KEY":    {},
-			// #944: remaining providers the OPENCODE model registry
-			// advertises (lib/cli-adapters.ts) — env-var names follow the
-			// models.dev/AI-SDK provider conventions OpenCode reads.
-			"MOONSHOT_API_KEY": {},
-			"ZAI_API_KEY":      {},
-			"MINIMAX_API_KEY":  {},
-		}
+		// the sidecar layer: the Env entries of opencodeKeySlots, the one
+		// table that also says what auth.json carries.
+		return opencodeEnvKeySlots()
 	case "CURSOR_CLI":
 		// #1030 residual: cursor-agent has no endpoint / base-URL override in
 		// its configuration surface (cursor.com/docs/cli/reference/
@@ -1918,7 +2096,14 @@ func DefaultEnvVarForProvider(provider string) string {
 }
 
 func bedrockRun(req AgentRunRequest) bool {
-	return providerlogin.Canonical(req.LLMProvider) == bedrock.Provider || strings.HasPrefix(req.LLMModel, bedrock.NativeProvider+"/")
+	return IsBedrockRun(req.LLMProvider, req.LLMModel)
+}
+
+// IsBedrockRun reports whether a run with this provider and model is an
+// Amazon Bedrock run: the one run that keeps the crew sidecar even as an
+// agent-to-agent query (ensureSidecar).
+func IsBedrockRun(llmProvider, llmModel string) bool {
+	return providerlogin.Canonical(llmProvider) == bedrock.Provider || strings.HasPrefix(llmModel, bedrock.NativeProvider+"/")
 }
 
 // File-only credentials expose paths, never their values, to process env.

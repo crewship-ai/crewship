@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,8 +234,8 @@ func contractRunCommand(d *contractDaemon, cmd []string, stdin []byte, sawEOF bo
 	case cmd[0] == "block":
 		<-d.unblockCh
 		return "", "", 0
-	case strings.HasPrefix(cmd[0], "exit-"):
-		n, _ := strconv.Atoi(strings.TrimPrefix(cmd[0], "exit-"))
+	case strings.HasPrefix(path.Base(cmd[0]), "exit-"):
+		n, _ := strconv.Atoi(strings.TrimPrefix(path.Base(cmd[0]), "exit-"))
 		return "", "", n
 	}
 	return "", "", 0
@@ -293,7 +294,7 @@ func newDockerContractRuntime(t *testing.T) providertest.Runtime {
 		ContainerID:  "contract-container",
 		SafeUser:     contractContainerUser,
 		EchoStdinCmd: []string{"echo-stdin"},
-		ExitCmd:      func(code int) []string { return []string{"exit-" + strconv.Itoa(code)} },
+		ExitCmd:      func(code int) []string { return []string{"/bin/exit-" + strconv.Itoa(code)} },
 		StderrCmd:    []string{"stderr"},
 		StderrText:   contractStderrText,
 		BlockCmd:     []string{"block"},

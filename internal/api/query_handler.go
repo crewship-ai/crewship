@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
-	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/hooks"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -36,8 +35,8 @@ type QueryHandler struct {
 	journal       journal.Emitter
 	provisioner   crewProvisioner
 	// resolver funnels the peer-query run through the one request-builder
-	// (#810). nil → the legacy raw-SQL build (system_prompt_legacy, no MCP).
-	resolver agentConfigResolver
+	// (#810). nil fails the query (no legacy build).
+	resolver peerQueryConfigResolver
 
 	escalationMu      sync.Mutex
 	escalationWaiters map[string][]chan escalationResult
@@ -48,9 +47,18 @@ type QueryHandler struct {
 	askJudge CredentialAskJudge
 }
 
+// peerQueryConfigResolver resolves the queried agent's config for a peer
+// query. It is a resolve of its own, not the agent's ordinary one: the query
+// runs without a sidecar path, and the server decides the credentials for
+// where they really go (security review 5, finding 1). Satisfied by
+// *chatbridge.IPCResolver.
+type peerQueryConfigResolver interface {
+	ResolveAgentForPeerQuery(ctx context.Context, agentID, workspaceID string) (*chatbridge.ChatInfo, error)
+}
+
 // SetResolver wires the agent-config resolver so a peer query builds its run
-// through the one request-builder (#810). nil leaves the legacy path.
-func (h *QueryHandler) SetResolver(rz agentConfigResolver) {
+// through the one request-builder (#810).
+func (h *QueryHandler) SetResolver(rz peerQueryConfigResolver) {
 	h.resolver = rz
 }
 
@@ -493,6 +501,16 @@ Question: %s`, body.FromSlug, body.Question)
 
 	req, buildErr := h.buildPeerQueryRequest(r.Context(), body, target, containerID, peerQueryBlock, runID)
 	req.RuntimeUse = runtimeUse
+	var refused *peerQueryRefusedError
+	if errors.As(buildErr, &refused) {
+		// The server refused a credential before decrypting it. Its message
+		// names the credentials and what would let the query use them, never
+		// a value (security review 6, finding 7).
+		h.logger.Warn("peer query refused by credential delivery", "error", buildErr, "query_id", convID)
+		h.finishQuery(r.Context(), convID, runID, body.ChatID, body.FromSlug, body.TargetSlug, body.WorkspaceID, body.CrewID, target.ID, "", refused.msg, startTime, acc)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": refused.msg, "query_id": convID})
+		return
+	}
 	if buildErr != nil {
 		// Fail closed: the single builder could not assemble the request (no
 		// resolver / resolve failure). Fail the query loudly rather than answer
@@ -576,8 +594,14 @@ func (h *QueryHandler) buildPeerQueryRequest(
 	if h.resolver == nil {
 		return orchestrator.AgentRunRequest{}, fmt.Errorf("peer query dispatch: no agent resolver wired")
 	}
-	info, rerr := h.resolver.ResolveAgent(ctx, target.ID, body.WorkspaceID)
+	// The peer-query resolve: the server decides every credential for this
+	// sidecar-less run before it decrypts anything (SkipSidecar below).
+	info, rerr := h.resolver.ResolveAgentForPeerQuery(ctx, target.ID, body.WorkspaceID)
 	if rerr != nil {
+		var rs *chatbridge.ResolveStatusError
+		if errors.As(rerr, &rs) && rs.Refusal != "" {
+			return orchestrator.AgentRunRequest{}, &peerQueryRefusedError{msg: rs.Refusal}
+		}
 		return orchestrator.AgentRunRequest{}, fmt.Errorf("peer query dispatch: resolve agent %s: %w", target.ID, rerr)
 	}
 	if info == nil {
@@ -759,115 +783,6 @@ func (h *QueryHandler) finishQuery(
 	h.logger.Info("peer query finished", "query_id", convID, "status", status, "duration_ms", durationMs)
 }
 
-// loadAgentCredentials queries and decrypts all credentials for an agent, for
-// the peer-query run.
-//
-// The set is defined once, in loadDeliveredCredentials: explicit
-// agent_credentials grants UNION credentials linked to the agent's own crew via
-// credential_crews. Three filters here are load-bearing, and every one of them
-// arrived late to THIS loader specifically:
-//
-//   - status = 'ACTIVE' (#1051): PENDING rows (manifest slots, OAuth
-//     mid-handshake, rotation in progress) carry sentinel encrypted bodies.
-//     resolveAgentCredentials and the delegation loader were both fixed for this;
-//     this third loader was not, so a peer query decrypted and injected
-//     "pending_oauth" as a real env value. The in-code sentinel guard below
-//     mirrors theirs as defence in depth.
-//   - the #1373 lease gate: a grant may be a short-lived lease, and a peer query
-//     is a full agent run — delivering a lapsed lease here reintroduces exactly
-//     the standing credential the TTL was meant to remove.
-//   - the crew fanout (PRD-CREDENTIALS-V2 §1.2): a peer query is a full agent
-//     run, so an agent answering one needs what it boots with. Fixing the other
-//     two loaders and leaving this one would have made a crew-assigned secret
-//     present at boot and at the sub-agent boundary and absent when a peer asks
-//     — a difference nobody could explain from the outside.
-//
-// Three arrivals, three near-misses, one shared definition now. Do not spell the
-// query out here again.
-func (h *QueryHandler) loadAgentCredentials(ctx context.Context, agentID string) ([]orchestrator.Credential, error) {
-	delivered, slotNotices, err := loadDeliveredCredentialsForRun(ctx, h.db, agentID, h.loginRefresher)
-	if err != nil {
-		return nil, fmt.Errorf("query credentials: %w", err)
-	}
-	logDeliveredCredentialNotices(h.logger, agentID, delivered, slotNotices)
-
-	var creds []orchestrator.Credential
-	for _, d := range delivered {
-		c := orchestrator.Credential{
-			ID:             d.ID,
-			EnvVarName:     d.EnvVar,
-			Priority:       d.Priority,
-			Type:           d.Type,
-			OAuthPrimary:   d.Type == CredTypeOAuth2,
-			Provider:       d.Provider,
-			LeaseExpiresAt: d.LeaseExpiresAt,
-			AgentIDs:       d.GrantedAgentIDs,
-			AgentGrants:    d.AgentGrants,
-			HandleOnly:     d.HandleOnly,
-		}
-		// A handle-only credential is delivered as its NAME and nothing else
-		// (#2376): the value is never decrypted on a delivery path, so there is
-		// nothing for a later gate to forget to withhold.
-		if d.HandleOnly {
-			logHandleOnlyWithheld(h.logger, agentID, d.EnvVar)
-			creds = append(creds, c)
-			continue
-		}
-		dec, err := encryption.Decrypt(d.EncryptedValue)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt credential %s: %w", c.ID, err)
-		}
-		if isPendingSentinel(dec) {
-			continue
-		}
-		c.PlainValue = dec
-		// A provider whose upstream lives in the credential (OPENAI_COMPAT)
-		// stores {baseURL,apiKey,headers} as one object. PlainValue becomes the
-		// sidecar's bearer token, so the object has to be split here too — this
-		// loader carries the provider column exactly like the boot path, and
-		// without the split the base URL and every custom header would be sent
-		// upstream AS the secret.
-		//
-		// A malformed endpoint value FAILS the query, matching the decrypt
-		// branch above and the parts branch below rather than the `continue`
-		// used by the boot loader in assignments.go. The two loaders differ on
-		// purpose and this one is not free to choose: it already fails the whole
-		// peer query on a failed decrypt, so continuing here would start a run
-		// without its provider credential, and that run dies at the first model
-		// call with an error about something else. One policy per function, and
-		// this function's is stated three lines below.
-		if providerNeedsEndpointValue(d.Provider) {
-			token, baseURL, headers, perr := providerEndpointFromValue(d.Provider, dec)
-			if perr != nil {
-				return nil, fmt.Errorf("endpoint credential %s (provider %s): %w", c.ID, d.Provider, perr)
-			}
-			c.PlainValue, c.BaseURL, c.Headers = token, baseURL, headers
-		}
-		// The previous value while a rotation's grace window is open (#1882).
-		// Optional: nothing usable delivers nothing, and this loader's
-		// fail-the-query policy does not extend to it.
-		if grace := deliveredGraceToken(d, c.BaseURL, encryption.Decrypt); grace != "" {
-			c.GraceToken, c.GraceExpiresAt, c.GraceRotationID = grace, d.GraceExpiresAt, d.GraceRotationID
-		}
-		// The credential's parts (PRD §2.2), through the same opener. This
-		// loader's policy for a failed decrypt is to fail the whole peer query
-		// rather than to run one credential short, and a part is no different:
-		// a run that answers with a broken tool call is worse than one that
-		// says it could not start.
-		fields, err := decryptDeliveredFields(d, encryption.Decrypt)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range fields {
-			c.Fields = append(c.Fields, orchestrator.CredentialField{
-				Key: f.Key, EnvVar: f.EnvVar, Value: f.Value, IsSecret: f.IsSecret,
-			})
-		}
-		creds = append(creds, c)
-	}
-	return creds, nil
-}
-
 // ListPeerConversations handles GET /api/v1/crews/{crewId}/peer-conversations.
 func (h *QueryHandler) ListPeerConversations(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("crewId")
@@ -931,3 +846,9 @@ func (h *QueryHandler) ListPeerConversations(w http.ResponseWriter, r *http.Requ
 
 	writeJSON(w, http.StatusOK, items)
 }
+
+// peerQueryRefusedError is the server's credential delivery refusal of a peer
+// query's resolve, relayed as the query's answer.
+type peerQueryRefusedError struct{ msg string }
+
+func (e *peerQueryRefusedError) Error() string { return e.msg }

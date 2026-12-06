@@ -37,14 +37,14 @@ type cliMemoryStoppedProvider struct {
 }
 
 func (p *cliMemoryStoppedProvider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
-	if len(cfg.Env) == 0 && strings.Contains(strings.Join(cfg.Cmd, " "), "tmux kill-session") {
+	if !execHasHome(cfg.Env) && strings.Contains(strings.Join(cfg.Cmd, " "), "tmux kill-session") {
 		p.mu.Lock()
 		p.stopped = true
 		p.mu.Unlock()
 		return &provider.ExecResult{ExecID: "stop-exact-memory-exec", Reader: io.NopCloser(strings.NewReader("ABSENT"))}, nil
 	}
 	result, err := p.cliMemoryProvider.Exec(ctx, cfg)
-	if err == nil && len(cfg.Env) > 0 {
+	if err == nil && execHasHome(cfg.Env) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		err = p.db.QueryRowContext(ctx, `SELECT work_id,generation FROM work_attempts WHERE run_id=?`, p.run).Scan(&p.workID, &p.generation)

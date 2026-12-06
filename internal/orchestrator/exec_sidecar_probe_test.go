@@ -96,7 +96,7 @@ func TestSidecarLaunchScriptKeepsCredentialsOffArgv(t *testing.T) {
 		t.Error("credentials appear on the sidecar's argv, where any process in the " +
 			"container can read them from /proc")
 	}
-	if !strings.Contains(script, "base64 -d | crewship-sidecar") {
+	if !strings.Contains(script, "/usr/bin/base64 -d | /usr/local/bin/crewship-sidecar") {
 		t.Error("credentials are no longer piped in on stdin")
 	}
 }

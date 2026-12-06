@@ -62,6 +62,10 @@ type fakeSidecarDaemon struct {
 	// containers that mount them, deliberately) keep their current shape.
 	refcountVolumes bool
 
+	// pulled is set by POST /images/create: like a real daemon, an image
+	// inspects only after it was pulled.
+	pulled bool
+
 	// recorded, in call order
 	createdNames   []string
 	createdVolumes []string
@@ -118,8 +122,14 @@ func (f *fakeSidecarDaemon) handler(t *testing.T) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(map[string]any{"Volumes": out})
 
 		case r.Method == http.MethodGet && strings.Contains(path, "/images/") && strings.HasSuffix(path, "/json"):
-			http.Error(w, `{"message":"no such image"}`, http.StatusNotFound)
+			if !f.pulled {
+				http.Error(w, `{"message":"no such image"}`, http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"sha256:svc","Config":{"Env":["PATH=/usr/local/bin:/usr/bin:/bin"]}}`))
 		case strings.HasSuffix(path, "/images/create"):
+			f.pulled = true
 			_, _ = w.Write([]byte("{}"))
 
 		case r.Method == http.MethodGet && strings.Contains(path, "/volumes/"):

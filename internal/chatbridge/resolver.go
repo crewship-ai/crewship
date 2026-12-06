@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,10 +104,15 @@ type chatResolveResponse struct {
 	DevcontainerConfig    string                   `json:"devcontainer_config"`
 	MiseConfig            string                   `json:"mise_config"`
 	ServicesJSON          string                   `json:"services_json"`
-	MCPServers            []mcpServerResponse      `json:"mcp_servers,omitempty"`
-	CrewMCPConfigJSON     string                   `json:"crew_mcp_config_json"`
-	AgentMCPConfigJSON    string                   `json:"agent_mcp_config_json"`
-	InstalledSkills       []installedSkillEntry    `json:"installed_skills,omitempty"`
+	// ServiceEnv is the value of every env_ref the crew's services name,
+	// resolved by the server from the CREW's delivery set and decided as
+	// crew_service (internal/api crewServiceEnvForRefs). The agent's own
+	// credentials above are never a service's env source.
+	ServiceEnv         map[string]string     `json:"service_env,omitempty"`
+	MCPServers         []mcpServerResponse   `json:"mcp_servers,omitempty"`
+	CrewMCPConfigJSON  string                `json:"crew_mcp_config_json"`
+	AgentMCPConfigJSON string                `json:"agent_mcp_config_json"`
+	InstalledSkills    []installedSkillEntry `json:"installed_skills,omitempty"`
 
 	// PR-E F6 — opener identity + role title for PERSONA / peer
 	// card injection. Resolver populates from chats.created_by and
@@ -136,6 +142,31 @@ type chatResolveResponse struct {
 	// agent env and never on a user-facing credential read path.
 	LocalModelAPIKey  string            `json:"local_model_api_key,omitempty"`
 	LocalModelHeaders map[string]string `json:"local_model_headers,omitempty"`
+	// LocalModelCredential is the value-less delivery metadata of the
+	// credential the key came from; the orchestrator's write gate decides an
+	// inlined key on it (credentials v2, security review 3 finding 6).
+	LocalModelCredential *localModelCredentialEntry `json:"local_model_credential,omitempty"`
+}
+
+// localModelCredentialEntry mirrors internal/api.localModelCredentialMeta.
+type localModelCredentialEntry struct {
+	ID                     string `json:"id,omitempty"`
+	Type                   string `json:"type,omitempty"`
+	Provider               string `json:"provider,omitempty"`
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
+}
+
+// orchestratorCredential is the value-less orchestrator.Credential the write
+// gate decides the local-model key as; nil stays nil.
+func (e *localModelCredentialEntry) orchestratorCredential() *orchestrator.Credential {
+	if e == nil {
+		return nil
+	}
+	return &orchestrator.Credential{
+		ID: e.ID, Type: e.Type, Provider: e.Provider,
+		Sensitivity: e.Sensitivity, AgentDeliveryException: e.AgentDeliveryException,
+	}
 }
 
 // installedSkillEntry mirrors internal/api.installedSkillResponse.
@@ -160,6 +191,13 @@ type mcpServerResponse struct {
 	CredType    string            `json:"cred_type,omitempty"`
 	CredHeader  string            `json:"cred_header,omitempty"`
 	EnvVarName  string            `json:"env_var_name,omitempty"`
+	// Delivery metadata of the bound credential for creddelivery.Decide
+	// (credentials v2). Absent from an API that predates it.
+	CredID                     string `json:"cred_id,omitempty"`
+	CredCredentialType         string `json:"cred_credential_type,omitempty"`
+	CredSensitivity            string `json:"cred_sensitivity,omitempty"`
+	CredHandleOnly             bool   `json:"cred_handle_only,omitempty"`
+	CredAgentDeliveryException bool   `json:"cred_agent_delivery_exception,omitempty"`
 	// DisabledTools: switched-off mcp_tool_bindings, enforced by the sidecar
 	// MCP gateway (#2178).
 	DisabledTools []string `json:"disabled_tools,omitempty"`
@@ -255,6 +293,10 @@ type credentialResponse struct {
 	// HandleOnly mirrors mcpCredEntry.HandleOnly (#2376): the value is
 	// deliberately empty and must not be delivered as an empty env value.
 	HandleOnly bool `json:"handle_only,omitempty"`
+	// Sensitivity / AgentDeliveryException feed creddelivery.Decide
+	// (credentials v2): credentials.sensitivity and agent_delivery='exception'.
+	Sensitivity            string `json:"sensitivity,omitempty"`
+	AgentDeliveryException bool   `json:"agent_delivery_exception,omitempty"`
 	// Fields are the credential's additional named parts (PRD-CREDENTIALS-V2
 	// §2.2). Absent for every credential that has none, so an unchanged
 	// credential decodes to an unchanged struct. Dropping this key here would
@@ -644,11 +686,47 @@ func (r *IPCResolver) ResolveHumanChat(ctx context.Context, userID, chatID strin
 // When workspaceID is non-empty it is sent as ?workspace_id= so the server
 // constrains the lookup to that tenant (404 on cross-tenant id).
 func (r *IPCResolver) ResolveAgent(ctx context.Context, agentID, workspaceID string) (*ChatInfo, error) {
+	return r.resolve(ctx, r.agentResolveURL(agentID, workspaceID, ""))
+}
+
+// ResolveAgentForPeerQuery is ResolveAgent for an agent-to-agent query. The
+// query runs the agent without a sidecar path, so the server must know: it
+// decides every key the agent's own runs keep in the sidecar for the queried
+// agent's env, before decrypting it (SEALED refused, anything else refused
+// under credentials.delivery_v2 or delivered with a warning and an audit row
+// without it, unless an admin exception).
+func (r *IPCResolver) ResolveAgentForPeerQuery(ctx context.Context, agentID, workspaceID string) (*ChatInfo, error) {
+	return r.resolve(ctx, r.agentResolveURL(agentID, workspaceID, purposePeerQuery))
+}
+
+// purposePeerQuery is the resolve purpose of an agent-to-agent query
+// (internal/api purposePeerQuery).
+const purposePeerQuery = "peer_query"
+
+// ResolveAgentForDelegation is ResolveAgent for a delegated sub-agent run
+// (an assignment). It resolves exactly what ResolveAgent does; the purpose
+// only labels the run's delivery audit rows (security review 6, finding 5).
+func (r *IPCResolver) ResolveAgentForDelegation(ctx context.Context, agentID, workspaceID string) (*ChatInfo, error) {
+	return r.resolve(ctx, r.agentResolveURL(agentID, workspaceID, purposeDelegation))
+}
+
+// purposeDelegation is the resolve purpose of a delegated sub-agent run
+// (internal/api purposeDelegation).
+const purposeDelegation = "delegation"
+
+func (r *IPCResolver) agentResolveURL(agentID, workspaceID, purpose string) string {
 	resolveURL := fmt.Sprintf("%s/api/v1/internal/agents/%s/resolve", r.baseURL, url.PathEscape(agentID))
+	q := url.Values{}
 	if workspaceID != "" {
-		resolveURL += "?workspace_id=" + url.QueryEscape(workspaceID)
+		q.Set("workspace_id", workspaceID)
 	}
-	return r.resolve(ctx, resolveURL)
+	if purpose != "" {
+		q.Set("purpose", purpose)
+	}
+	if len(q) > 0 {
+		resolveURL += "?" + q.Encode()
+	}
+	return resolveURL
 }
 
 func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo, error) {
@@ -673,7 +751,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 
 	if resp.StatusCode != http.StatusOK {
 		r.logger.Error("resolve failed", "url", resolveURL, "status", resp.StatusCode)
-		return nil, &ResolveStatusError{Status: resp.StatusCode}
+		return nil, &ResolveStatusError{Status: resp.StatusCode, Refusal: credentialRefusalFromBody(resp.StatusCode, body)}
 	}
 
 	var data chatResolveResponse
@@ -702,6 +780,9 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 			GraceRotationID: c.GraceRotationID,
 			SourceRevision:  c.SourceRevision,
 			HandleOnly:      c.HandleOnly,
+
+			Sensitivity:            c.Sensitivity,
+			AgentDeliveryException: c.AgentDeliveryException,
 		}
 		for _, f := range c.Fields {
 			creds[i].Fields = append(creds[i].Fields, orchestrator.CredentialField{
@@ -769,6 +850,12 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 				PlainValue: s.CredToken,
 				Type:       s.CredType,
 				Header:     header,
+
+				CredentialID:           s.CredID,
+				CredentialType:         s.CredCredentialType,
+				Sensitivity:            s.CredSensitivity,
+				HandleOnly:             s.CredHandleOnly,
+				AgentDeliveryException: s.CredAgentDeliveryException,
 			}
 		}
 		mcpServers = append(mcpServers, cfg)
@@ -883,7 +970,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		DevcontainerConfig:    data.DevcontainerConfig,
 		MiseConfig:            data.MiseConfig,
 		ServicesJSON:          data.ServicesJSON,
-		ServiceEnvLookup:      buildServiceEnvLookup(creds),
+		ServiceEnvLookup:      serviceEnvLookup(data.ServiceEnv),
 		ContainerEnv:          containerEnv,
 		CachedRequirements:    cachedReqs,
 		RootPostStart:         rootPostStart,
@@ -894,6 +981,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		LocalModelBaseURL:     data.LocalModelBaseURL,
 		LocalModelAPIKey:      data.LocalModelAPIKey,
 		LocalModelHeaders:     data.LocalModelHeaders,
+		LocalModelCredential:  data.LocalModelCredential.orchestratorCredential(),
 		OpenedByUserID:        data.OpenedByUserID,
 		RoleTitle:             data.RoleTitle,
 		Visibility:            data.Visibility,
@@ -924,6 +1012,48 @@ func convertInstalledSkills(in []installedSkillEntry) []orchestrator.SkillBundle
 }
 
 // ResolveStatusError is a resolve the host answered with a non-200 status.
-type ResolveStatusError struct{ Status int }
+type ResolveStatusError struct {
+	Status int
+	// Refusal is the host's credential delivery refusal ("credential delivery
+	// refused: ..."), which names the refused credentials and never carries
+	// a value. Empty for every other failure.
+	Refusal string
+}
 
 func (e *ResolveStatusError) Error() string { return fmt.Sprintf("resolve returned %d", e.Status) }
+
+// credentialDeliveryRefusalPrefix starts the host's 422 message when a run is
+// refused before decryption (internal/api credentialDeliveryRefusedError).
+const credentialDeliveryRefusalPrefix = "credential delivery refused: "
+
+// credentialRefusalFromBody returns the refusal message of a 422 resolve
+// answer, or "" when the body is anything else. The message is bounded so a
+// misbehaving host cannot flood the chat.
+func credentialRefusalFromBody(status int, body []byte) string {
+	if status != http.StatusUnprocessableEntity {
+		return ""
+	}
+	var env struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &env) != nil || !strings.HasPrefix(env.Error, credentialDeliveryRefusalPrefix) {
+		return ""
+	}
+	const maxRefusal = 2000
+	msg := env.Error
+	if len(msg) > maxRefusal {
+		msg = msg[:maxRefusal] + "…"
+	}
+	return msg
+}
+
+// chatResolveFailureMessage is what the user sees when a chat cannot be
+// resolved: the credential refusal when there is one, so the user learns
+// which credential blocked the run, otherwise the generic message.
+func chatResolveFailureMessage(err error) string {
+	var status *ResolveStatusError
+	if errors.As(err, &status) && status.Refusal != "" {
+		return status.Refusal
+	}
+	return "failed to resolve chat"
+}

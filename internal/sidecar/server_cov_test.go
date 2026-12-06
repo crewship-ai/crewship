@@ -71,9 +71,12 @@ func TestCovBuildHandlerRoutesAllControlPlanePaths(t *testing.T) {
 		{"POST", "/skills/generate", "", http.StatusServiceUnavailable},
 		{"POST", "/credentials/create", "", http.StatusServiceUnavailable},
 		{"POST", "/credentials/cred-1/rotate", "", http.StatusServiceUnavailable},
-		{"GET", "/mcp/tools", "", http.StatusOK},
-		{"POST", "/mcp/call", `{"server":"s","tool":"t"}`, http.StatusServiceUnavailable},
-		{"GET", "/mcp/status", "", http.StatusOK},
+		// Legacy MCP gateway routes require the acting agent's token.
+		{"GET", "/mcp/tools", "", http.StatusUnauthorized},
+		{"POST", "/mcp/call", `{"server":"s","tool":"t"}`, http.StatusUnauthorized},
+		{"GET", "/mcp/status", "", http.StatusUnauthorized},
+		// The v1 gateway route exists only when the flag is on.
+		{"POST", "/mcp/gateway/v1/srv-1", "", http.StatusNotFound},
 		{"GET", "/connections", "", http.StatusServiceUnavailable},
 		{"POST", "/connections/conn-1/message", "", http.StatusServiceUnavailable},
 		{"GET", "/connections/conn-1/messages", "", http.StatusServiceUnavailable},

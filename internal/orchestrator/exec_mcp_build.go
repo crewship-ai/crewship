@@ -9,6 +9,12 @@ import (
 	"strings"
 )
 
+// buildMCPConfig is the legacy per-binding .mcp.json builder.
+//
+// Deprecated: it inlines the decrypted HTTP credential (PlainValue) into the
+// headers of a file the agent can read (PRD-credentials 1.0 G-01). It is only
+// used with Config.Credentials.MCPGatewayV1 off; flag on uses
+// buildMCPConfigGateway. Remove together with the flag.
 func buildMCPConfig(servers []MCPServerConfig) (string, error) {
 	if len(servers) == 0 {
 		return "", nil
@@ -78,6 +84,55 @@ func buildMCPConfig(servers []MCPServerConfig) (string, error) {
 	// Claude Code expects {"mcpServers": {...}} wrapper
 	wrapper := map[string]interface{}{"mcpServers": mcpConfig}
 	b, err := json.Marshal(wrapper)
+	if err != nil {
+		return "", fmt.Errorf("marshal MCP config: %w", err)
+	}
+	return string(b), nil
+}
+
+// buildMCPConfigGateway is buildMCPConfig with MCPGatewayV1 on: HTTP servers
+// point at the sidecar gateway with only the run-token reference, and no
+// PlainValue of an HTTP credential is read. stdio servers are built exactly as
+// before (their credential was classified by creddelivery.Decide in
+// classifyStdioMCPCredentials; refused servers are filtered by the caller).
+func buildMCPConfigGateway(servers []MCPServerConfig) (string, error) {
+	var stdio []MCPServerConfig
+	gateway := map[string]any{}
+	for _, s := range servers {
+		switch {
+		case mcpGatewayRouted(s):
+			gateway[s.Name] = gatewayClaudeEntry(s)
+		case s.Transport == "stdio":
+			stdio = append(stdio, s)
+		}
+	}
+	doc := map[string]json.RawMessage{}
+	if len(stdio) > 0 {
+		legacy, err := buildMCPConfig(stdio)
+		if err != nil {
+			return "", err
+		}
+		if legacy != "" {
+			var wrapper struct {
+				MCPServers map[string]json.RawMessage `json:"mcpServers"`
+			}
+			if err := json.Unmarshal([]byte(legacy), &wrapper); err != nil {
+				return "", err
+			}
+			doc = wrapper.MCPServers
+		}
+	}
+	for name, entry := range gateway {
+		b, err := json.Marshal(entry)
+		if err != nil {
+			return "", err
+		}
+		doc[name] = b
+	}
+	if len(doc) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(map[string]any{"mcpServers": doc})
 	if err != nil {
 		return "", fmt.Errorf("marshal MCP config: %w", err)
 	}

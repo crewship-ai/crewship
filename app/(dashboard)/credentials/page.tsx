@@ -64,6 +64,7 @@ import { useUserPreference } from "@/hooks/use-user-preference"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { Capability } from "@/lib/capabilities"
 import { useAbilities } from "@/hooks/use-abilities"
+import { BindingApprovalHint } from "@/components/features/integrations/workspace-binding-approvals"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useCredentialSpendThisMonth, useSubscriptionUsage } from "@/hooks/use-paymaster"
@@ -843,6 +844,7 @@ export default function CredentialsPage() {
   return (
     <div className="flex h-app-content flex-col bg-background">
       {subBar}
+      <BindingApprovalHint workspaceId={workspaceId} canApprove={canBind} />
       <div className="relative flex flex-1 overflow-hidden">
         {!loadError && (
           <SecondaryPanel id="vault" label="Vault">

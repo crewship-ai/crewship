@@ -1395,7 +1395,15 @@ func (h *AssignmentHandler) buildAssignmentRunRequest(
 	if h.resolver == nil {
 		return orchestrator.AgentRunRequest{}, fmt.Errorf("assignment dispatch: no agent resolver wired")
 	}
-	info, rerr := h.resolver.ResolveAgent(ctx, target.ID, body.WorkspaceID)
+	resolve := h.resolver.ResolveAgent
+	// The IPC resolver labels the resolve as a delegation, so its delivery
+	// audit rows carry their real purpose (security review 6, finding 5).
+	if d, ok := h.resolver.(interface {
+		ResolveAgentForDelegation(ctx context.Context, agentID, workspaceID string) (*chatbridge.ChatInfo, error)
+	}); ok {
+		resolve = d.ResolveAgentForDelegation
+	}
+	info, rerr := resolve(ctx, target.ID, body.WorkspaceID)
 	if rerr != nil {
 		return orchestrator.AgentRunRequest{}, fmt.Errorf("assignment dispatch: resolve agent %s: %w", target.ID, rerr)
 	}

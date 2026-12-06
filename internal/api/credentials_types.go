@@ -231,6 +231,11 @@ func validateCredentialPayload(req *createCredentialRequest) string {
 		// pasted bare key would store fine and fail at run time as a 502
 		// from a provider with no upstream to reach.
 		if providerNeedsEndpointValue(req.Provider) {
+			// The strict write rule first, so its message (no plaintext
+			// exemption) wins over the read-time gate's.
+			if msg := endpointAuthTLSError(req.Value); msg != "" {
+				return msg
+			}
 			if _, _, _, err := providerEndpointFromValue(req.Provider, req.Value); err != nil {
 				return err.Error()
 			}
@@ -254,7 +259,7 @@ func validateCredentialPayload(req *createCredentialRequest) string {
 		// like /v1 — different runtimes (Ollama vs vLLM vs LM Studio) expose
 		// the OpenAI shim at different roots, and OpenCode's provider config
 		// takes the base verbatim.
-		if msg := validateEndpointURL(req.Value); msg != "" {
+		if msg := validateEndpointURLForWrite(req.Value); msg != "" {
 			return msg
 		}
 	}
@@ -408,6 +413,13 @@ func validateEndpointURL(value string) string {
 	// endpoint would be sent in cleartext. Require https UNLESS the host is a
 	// loopback or RFC1918 literal — the on-prem/LAN Ollama case where the
 	// operator controls the wire and TLS is often absent.
+	//
+	// This lenient rule is now only the READ-time gate (resolve and delivery
+	// of values stored before the stricter write rule). Writes go through
+	// validateEndpointURLForWrite, which allows no plaintext exemption, and
+	// the sidecar refuses to inject such a credential into an http upstream
+	// at run time with a named 502 — so a stored LAN value fails loudly
+	// instead of being skipped silently here.
 	if apiKey != "" || len(headers) > 0 {
 		allowPlaintext := false
 		if ip := net.ParseIP(u.Hostname()); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
@@ -431,6 +443,40 @@ func validateEndpointURL(value string) string {
 	// hard-block gate (#988 review).
 	if ip := httpsafe.ParseIPStripZone(u.Hostname()); ip != nil && httpsafe.IsHardBlockedIP(ip) {
 		return "endpoint URL points at a link-local/metadata/reserved address (" + ip.String() + "), which is never a valid model endpoint"
+	}
+	return ""
+}
+
+// validateEndpointURLForWrite is the gate for a value being CREATED, UPDATED
+// or ROTATED: validateEndpointURL plus endpointAuthTLSError.
+func validateEndpointURLForWrite(value string) string {
+	// The strict TLS rule first: the read-time gate's message for a public
+	// http host still mentions the loopback/LAN exemption, which writes no
+	// longer have.
+	if msg := endpointAuthTLSError(value); msg != "" {
+		return msg
+	}
+	return validateEndpointURL(value)
+}
+
+// endpointAuthTLSError refuses an endpoint value that carries an API key or
+// custom headers with a non-https base URL. There is no loopback or private-
+// network exemption: the sidecar injects the key and dials the upstream, and
+// from the sidecar 127.0.0.1 is the agent's own network namespace while an
+// RFC1918 hop is shared with other containers. A bare endpoint (no secret)
+// may still use http. Returns "" for a value with nothing to protect or one
+// that does not parse (the shape gate reports that).
+func endpointAuthTLSError(value string) string {
+	baseURL, apiKey, headers, err := parseEndpointValue(value)
+	if err != nil || (apiKey == "" && len(headers) == 0) {
+		return ""
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return ""
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "an endpoint with an auth token or custom headers must use https; the token is never sent over plaintext http (remove the token for an unauthenticated local endpoint)"
 	}
 	return ""
 }

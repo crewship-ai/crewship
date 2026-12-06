@@ -14,6 +14,7 @@ import { apiFetch } from "@/lib/api-fetch"
 import { entityHref } from "@/lib/entity-links"
 import { cn } from "@/lib/utils"
 import { CrewToolSwitches } from "../crew-tool-switches"
+import { WorkspaceBindingApprovals } from "../workspace-binding-approvals"
 import {
   bindCredentialToCrewTool,
   fetchCrewTools,
@@ -107,6 +108,8 @@ export function CrewToolsView({
           <RefreshCw className="h-3 w-3" /> Refresh
         </Button>
       </div>
+
+      <WorkspaceBindingApprovals workspaceId={workspaceId} canApprove={canManage} search={search} />
 
       {error ? (
         <PageBanner
@@ -257,6 +260,7 @@ function ConnectPanel({ workspaceId, tool, onDone }: { workspaceId: string; tool
         {oauthPossible ? (
           <OAuthAutoConnect
             serverName={tool.name}
+            serverId={tool.id}
             mcpURL={tool.endpoint ?? ""}
             workspaceId={workspaceId}
             authStatus={tool.auth_status as "connected" | "missing" | "expired" | "none"}

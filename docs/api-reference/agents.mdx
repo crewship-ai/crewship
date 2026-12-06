@@ -2135,6 +2135,24 @@ These are the agent MCP-binding routes. `POST` requires `mcp_server_id` and
 require workspace membership. The resolved route returns the effective
 workspace → crew → agent integration cascade.
 
+Each binding in the `GET` list says whether its credential is served to the
+MCP server, and where it would go:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `credential_approval` | string | `none` (no credential), `approved` (an OWNER or ADMIN set it, or the pre-upgrade Composio pair), `legacy` (a workspace-server binding made before approvals were recorded; served while the credential is granted to the agent or its crew), `granted` (no approval of its own; served while the credential is granted and an OWNER or ADMIN approved this host for it), `needs_admin_approval` (a SEALED credential or provider login without an OWNER/ADMIN approval: not served), `origin_not_approved` (granted, but no OWNER or ADMIN approved this host for the credential: not served), `not_granted` (no approval and no grant: not served) |
+| `credential_approved_by` | string \| null | The approving user's id, `legacy`, `legacy-composio`, or `null` |
+| `server_endpoint_origin` | string | `scheme://host[:port]` the credential is sent to; empty for a stdio server |
+
+An OWNER or ADMIN approves a binding by sending its credential again:
+`PATCH … {"credential_id": "<same id>"}`. A MANAGER may bind only an ordinary
+credential already granted to the agent or its crew, and a MANAGER's re-save
+drops an earlier approval. So does a MANAGER's change to `cred_type`,
+`cred_header` or `env_var_name`, which decide how the credential is presented;
+sending the same values again keeps it. The host approval is per origin
+(`scheme://host[:port]`), not per path: see
+[binding approvals](/api-reference/integrations) for multi-tenant hosts.
+
 **Auth:** Authenticated workspace member.
 
 **Request:** No body; `agentId` is required and workspace context scopes the

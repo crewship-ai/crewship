@@ -71,7 +71,7 @@ func integrationsAuthRequestBodySchemaCatalog() (map[string]DomainSchema, map[st
 		"IntegrationsAuthOAuthLoopbackRequest":  object(map[string]any{"credential_id": str()}, "credential_id"),
 		"IntegrationsAuthOAuthDiscoveryRequest": object(map[string]any{"mcp_url": str()}, "mcp_url"),
 		"IntegrationsAuthOAuthAutoConnectRequest": object(map[string]any{
-			"mcp_url": str(), "server_name": str(), "provider_hint": str(),
+			"mcp_url": str(), "mcp_server_id": str(), "server_name": str(), "provider_hint": str(),
 			"oauth_client_id": str(), "oauth_client_secret": str(),
 		}, "mcp_url"),
 		"IntegrationsAuthNotificationChannelCreateRequest": object(channelFields, "type"),

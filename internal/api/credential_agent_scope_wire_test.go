@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 )
 
 // The agent_ids hop, end to end (#2052).
@@ -163,7 +165,7 @@ func TestAgentScope_ProxiedEndpointInheritsItsSourceScope(t *testing.T) {
 			"this test would prove nothing", assigned[0].AgentIDs)
 	}
 
-	ep := resolveLocalModelEndpoint(context.Background(), db, newTestLogger(), "", wsID, assigned)
+	ep := resolveLocalModelEndpoint(context.Background(), db, newTestLogger(), "", wsID, assigned, nil, creddelivery.ConsumerSidecarProxy)
 	if ep.BaseURL != "https://a-gateway.example/v1" {
 		t.Fatalf("resolved endpoint = %q, want A's gateway", ep.BaseURL)
 	}
@@ -263,7 +265,7 @@ func TestAgentScope_WorkspaceEndpointFallbackSkipsAPeersGrant(t *testing.T) {
 			tt.seed()
 			// `assigned` is empty: A holds no endpoint credential, which is what
 			// sends resolveLocalModelEndpoint down the workspace-default branch.
-			ep := resolveLocalModelEndpoint(context.Background(), db, newTestLogger(), "", wsID, nil)
+			ep := resolveLocalModelEndpoint(context.Background(), db, newTestLogger(), "", wsID, nil, nil, creddelivery.ConsumerSidecarProxy)
 			if ep.BaseURL != tt.wantURL {
 				t.Errorf("resolved endpoint = %q, want %q: an agent with no endpoint of its "+
 					"own was handed one granted to a peer, and it is delivered crew-wide",

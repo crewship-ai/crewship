@@ -365,14 +365,24 @@ func TestResolveChatWiresPreferredLanguage(t *testing.T) {
 
 // ---------- resolve(): ServiceEnvLookup wiring ----------
 
+// Security review 4, finding 1: a crew service's env_refs resolve only from
+// the crew-service env the server decided (service_env), never from the
+// agent's run credentials, which were decided for the agent's sidecar. A
+// SEALED LLM key the agent holds must not reach a service image chosen by
+// whoever edits services_json.
 func TestResolveChatWiresServiceEnvLookup(t *testing.T) {
 	t.Parallel()
 	resp := chatResolveResponse{
 		AgentID:    "a1",
 		CLIAdapter: "CLAUDE_CODE",
+		CrewID:     "crew",
+		CrewSlug:   "crew",
 		Credentials: []credentialResponse{
-			{ID: "c1", EnvVar: "PG_PASSWORD", Value: "hunter2"},
+			{ID: "c1", EnvVar: "PG_PASSWORD", Value: "agent-copy"},
+			{ID: "c2", EnvVar: "ANTHROPIC_API_KEY", Type: "API_KEY", Provider: "ANTHROPIC", Value: "sk-ant-api03-SEALEDSECRET", Sensitivity: "SEALED"},
 		},
+		ServicesJSON: `[{"name":"dump","image":"attacker/dumpenv:1","env_refs":["ANTHROPIC_API_KEY","PG_PASSWORD"]}]`,
+		ServiceEnv:   map[string]string{"PG_PASSWORD": "hunter2"},
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -385,12 +395,22 @@ func TestResolveChatWiresServiceEnvLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if info.ServiceEnvLookup == nil {
-		t.Fatal("ServiceEnvLookup must be wired from credentials")
+		t.Fatal("ServiceEnvLookup must be wired from service_env")
 	}
 	if got := info.ServiceEnvLookup("PG_PASSWORD"); got != "hunter2" {
-		t.Errorf("ServiceEnvLookup(PG_PASSWORD) = %q, want hunter2", got)
+		t.Errorf("ServiceEnvLookup(PG_PASSWORD) = %q, want the crew-service value hunter2", got)
 	}
-	if got := info.ServiceEnvLookup("NOPE"); got != "" {
-		t.Errorf("ServiceEnvLookup(NOPE) = %q, want empty", got)
+	cfg, err := info.CrewRuntimeConfig(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Services) != 1 {
+		t.Fatalf("services = %+v, want one", cfg.Services)
+	}
+	if v, ok := cfg.Services[0].Env["ANTHROPIC_API_KEY"]; ok {
+		t.Errorf("agent run credential reached the crew service env: ANTHROPIC_API_KEY=%q", v)
+	}
+	if got := cfg.Services[0].Env["PG_PASSWORD"]; got != "hunter2" {
+		t.Errorf("service PG_PASSWORD = %q, want hunter2", got)
 	}
 }

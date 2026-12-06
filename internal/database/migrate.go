@@ -2132,6 +2132,15 @@ END;
 	{version: 20261124213500, name: "convert_waitpoint_identities", fn: func(ctx context.Context, tx *sql.Tx, _ *slog.Logger) error {
 		return ConvertWaitpointIdentities(ctx, tx)
 	}},
+	// Explicit plaintext exception for agent delivery. See
+	// migrate_consts_credential_agent_delivery.go.
+	{version: 20261205120000, name: "credential_agent_delivery", sql: migrationCredentialAgentDelivery},
+	// Cleartext value-shape marker for the delivery decision. See
+	// migrate_consts_credential_value_shape.go.
+	{version: 20261205190000, name: "credential_value_shape", sql: migrationCredentialValueShape},
+	// Classify the value shape of every credential type. See
+	// migrate_consts_credential_value_shape.go.
+	{version: 20261205210000, name: "credential_value_shape_all_types", sql: migrationCredentialValueShapeAllTypes},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

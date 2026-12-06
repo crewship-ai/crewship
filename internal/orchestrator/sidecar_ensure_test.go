@@ -26,7 +26,7 @@ import (
 // /health probe answers with `health` ("" = nothing listening on 9119).
 func ensureCrewOrch(health string) (*Orchestrator, *covContainer) {
 	c := &covContainer{route: func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
-		if strings.Contains(covScript(cfg), "127.0.0.1:9119/health") {
+		if strings.Contains(strings.Join(cfg.Cmd, " "), "127.0.0.1:9119/health") {
 			return covResult("health", health), nil
 		}
 		return nil, nil
@@ -323,7 +323,7 @@ func TestEnsureCrewSidecar_ConcurrentCallersStartOne(t *testing.T) {
 			mu.Lock()
 			started++
 			mu.Unlock()
-			return covResult("sidecar-start", ""), nil
+			return covResult("sidecar-start", sidecarReadyLine+"\n"), nil
 		}
 		return nil, nil
 	}
@@ -368,7 +368,7 @@ func TestSettleSidecar_StopUsesOwnerAndFailurePreventsLaunch(t *testing.T) {
 					}
 					return covResult("stop", ""), nil
 				}
-				if strings.Contains(covScript(cfg), "127.0.0.1:9119/health") {
+				if strings.Contains(strings.Join(cfg.Cmd, " "), "127.0.0.1:9119/health") {
 					return covResult("health", `{"status":"ok","network_mode":"free","config_fingerprint":"old"}`), nil
 				}
 				return nil, nil

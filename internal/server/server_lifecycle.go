@@ -210,6 +210,9 @@ func (s *Server) Start(ctx context.Context) error {
 		// Recover assignments first, then resume committed outbox work using
 		// the same server lifetime as the dispatchers it calls.
 		s.apiRouter.StartIssueMutationOutbox(ctx)
+		// Credentials v2: classify the value-shape marker of credentials
+		// stored before it existed, off any delivery path.
+		go s.apiRouter.ClassifyCredentialValueShapes(ctx)
 		// Workbook revisions whose live push was lost to a crash are pushed
 		// by this sweeper; a no-op when the workbook API is not installed.
 		s.apiRouter.StartGridCraftOutbox(ctx)

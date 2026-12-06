@@ -14,7 +14,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
-	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/ws"
@@ -270,103 +269,6 @@ func refuseHeldAgent(slug, status string) error {
 			"operator approves it, so it cannot be given work. Approve it from the inbox "+
 			"(or with `crewship hire approve <agent-id>`) and ask again — do this task "+
 			"yourself or report the block in the meantime.", slug)}
-}
-
-// loadAgentCredentials queries and decrypts all credentials for an agent.
-
-func (h *AssignmentHandler) loadAgentCredentials(ctx context.Context, agentID string) ([]orchestrator.Credential, error) {
-	// The set is defined once, in loadDeliveredCredentials: explicit
-	// agent_credentials grants UNION credentials linked to the agent's own crew
-	// via credential_crews. This loader reading agent_credentials on its own was
-	// half of PRD-CREDENTIALS-V2 §1.2 — a crew-assigned credential never crossed
-	// the sub-agent boundary, so a hired agent ran without the crew's secrets
-	// even when its parent had them.
-	//
-	// The filters that were spelled out here now live in that one query:
-	//
-	//	status='ACTIVE' (#1051) — PENDING rows (manifest slots, OAuth
-	//	  mid-handshake, rotation in progress) carry sentinel encrypted bodies,
-	//	  and without the filter this loader would inject "pending_manifest" /
-	//	  "pending_oauth" as a real env value at the sub-agent boundary.
-	//	the #1373 lease gate — a lapsed lease handed over here is worse than at
-	//	  boot: the value crosses to an agent the lease was never issued to.
-	delivered, slotNotices, err := loadDeliveredCredentialsForRun(ctx, h.db, agentID, h.loginRefresher)
-	if err != nil {
-		return nil, fmt.Errorf("query credentials: %w", err)
-	}
-	logDeliveredCredentialNotices(h.logger, agentID, delivered, slotNotices)
-
-	var creds []orchestrator.Credential
-	for _, d := range delivered {
-		c := orchestrator.Credential{
-			ID:             d.ID,
-			EnvVarName:     d.EnvVar,
-			Priority:       d.Priority,
-			Type:           d.Type,
-			OAuthPrimary:   d.Type == CredTypeOAuth2,
-			Provider:       d.Provider,
-			LeaseExpiresAt: d.LeaseExpiresAt,
-			AgentIDs:       d.GrantedAgentIDs,
-			AgentGrants:    d.AgentGrants,
-			HandleOnly:     d.HandleOnly,
-		}
-		// Handle-only (#2376): the name crosses the sub-agent boundary, the
-		// value does not — this is the path #2261 found handing SECRET plaintext
-		// to a sub-agent regardless of Keeper, and a handle-only row must not
-		// depend on that decision.
-		if d.HandleOnly {
-			logHandleOnlyWithheld(h.logger, agentID, d.EnvVar)
-			creds = append(creds, c)
-			continue
-		}
-		dec, err := encryption.Decrypt(d.EncryptedValue)
-		if err != nil {
-			h.logger.Error("decrypt credential", "id", c.ID, "error", err)
-			continue
-		}
-		// Defence in depth: a future code path that decrypts a row the SQL
-		// filter missed must not leak a sentinel placeholder to the agent.
-		if isPendingSentinel(dec) {
-			continue
-		}
-		c.PlainValue = dec
-		// A provider whose upstream lives in the credential (OPENAI_COMPAT)
-		// stores {baseURL,apiKey,headers} as one object. PlainValue becomes the
-		// sidecar's bearer token, so the object has to be split here too — this
-		// loader carries the provider column exactly like the boot path, and
-		// without the split the base URL and every custom header would be sent
-		// upstream AS the secret.
-		if providerNeedsEndpointValue(d.Provider) {
-			token, baseURL, headers, perr := providerEndpointFromValue(d.Provider, dec)
-			if perr != nil {
-				h.logger.Error("endpoint credential rejected at delivery",
-					"id", c.ID, "provider", d.Provider, "error", perr)
-				continue
-			}
-			c.PlainValue, c.BaseURL, c.Headers = token, baseURL, headers
-		}
-		// The previous value while a rotation's grace window is open (#1882).
-		// Optional: nothing usable delivers nothing.
-		if grace := deliveredGraceToken(d, c.BaseURL, encryption.Decrypt); grace != "" {
-			c.GraceToken, c.GraceExpiresAt, c.GraceRotationID = grace, d.GraceExpiresAt, d.GraceRotationID
-		}
-		// The credential's parts (PRD §2.2), opened with the same helper the
-		// value was. A failure drops the whole credential — a sub-agent handed
-		// an AWS key with no secret fails at the point of use, blaming the
-		// wrong thing.
-		fields, err := decryptDeliveredFields(d, encryption.Decrypt)
-		if err != nil {
-			h.logger.Error("decrypt credential field", "id", c.ID, "error", err)
-			continue
-		}
-		for _, f := range fields {
-			c.Fields = append(c.Fields, orchestrator.CredentialField{
-				Key: f.Key, EnvVar: f.EnvVar, Value: f.Value, IsSecret: f.IsSecret,
-			})
-		}
-		creds = append(creds, c)
-	}
-	return creds, nil
 }
 
 // runAssignment executes the sub-agent for an assignment in a goroutine.

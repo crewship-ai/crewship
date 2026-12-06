@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/encryption"
@@ -750,10 +751,38 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Credentials v2: Keeper is the handle-only use path, but a SEALED
+	// credential never enters an agent container at all, and a Claude
+	// setup-token needs an admin exception (D6). Decided before the value is
+	// read from the boot store or the vault, under the real delivery_v2 flag:
+	// with it off a non-SEALED refusal is a warning in the audit timeline.
+	deliveryMeta, err := loadCredDeliveryMeta(r.Context(), h.db, body.CredentialID)
+	if err != nil {
+		h.logger.Error("keeper execute: load delivery metadata", "credential_id", body.CredentialID, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "credential not available"})
+		return
+	}
+	deliveryGate := newCredDeliveryGate(h.db, h.logger, processCredentialDeliveryV2.Load(), body.RequestingAgentID, "keeper_execute")
+	// A legacy Codex / Gemini login's value is its whole login file, refresh
+	// token included: refused before the value is read (finding 9).
+	if keeperLoginCarriesRefresh(deliveryMeta) {
+		deliveryGate.audit(r.Context(), deliveryMeta, creddelivery.PartRefreshToken, creddelivery.ConsumerKeeper, keeperRefreshRefusal, "refused")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("credential delivery refused: %q (%s) to %s: %s",
+			deliveryMeta.Name, deliveryMeta.ID, creddelivery.ConsumerKeeper, creddelivery.ReasonRefreshMaterial)})
+		return
+	}
+	if !deliveryGate.allowDelivery(r.Context(), deliveryMeta, creddelivery.PartValue, creddelivery.ConsumerKeeper) {
+		msg := "credential delivery refused"
+		if gerr := deliveryGate.err(); gerr != nil {
+			msg = gerr.Error()
+		}
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+		return
+	}
+
 	// Revoke the pending decision durably if run authority disappears before
 	// execution. A refusal must not leave a misleading PENDING audit row.
-	denyUnavailableRun := func() {
-		reason := "keeper calling run ended or unavailable"
+	denyAdmitted := func(reason, msg string) {
 		err := updateKeeperDecisionWithTransition(r.Context(), h.db,
 			`UPDATE keeper_requests SET decision='DENY',reason=?,decided_at=? WHERE id=?`,
 			[]any{reason, time.Now().UTC().Format(time.RFC3339), reqID},
@@ -764,7 +793,10 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.emitExecuteDecision(r.Context(), body, reqID, agentName, credName, "DENY", reason, gkResp.RiskScore, secLevel, nil, approvedVia, journal.ActorSystem, "keeper-run-admission")
-		replyError(w, http.StatusForbidden, "keeper calling run unavailable")
+		replyError(w, http.StatusForbidden, msg)
+	}
+	denyUnavailableRun := func() {
+		denyAdmitted("keeper calling run ended or unavailable", "keeper calling run unavailable")
 	}
 
 	// Admission, lease mutation and its Vault audit share one write transaction.
@@ -837,6 +869,26 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		plainValue = dec
+	}
+	if keeperValueCarriesRefresh(deliveryMeta.Type, plainValue) {
+		h.logger.Warn("keeper execute: subscription login value carries refresh material; refused",
+			"credential_id", body.CredentialID)
+		deliveryGate.audit(r.Context(), deliveryMeta, creddelivery.PartRefreshToken, creddelivery.ConsumerKeeper, keeperRefreshRefusal, "refused")
+		denyAdmitted("credential delivery refused: "+creddelivery.ReasonRefreshMaterial, "credential delivery refused: "+creddelivery.ReasonRefreshMaterial)
+		return
+	}
+	// The value's shape, now that it is open: a Claude setup-token stored as
+	// a SECRET, GENERIC_SECRET or not-yet-classified API_KEY is the long-lived
+	// token of D6 and needs an admin exception like a typed one (security
+	// review 4, finding 5). Under the same flag semantics as the decision
+	// above: with delivery_v2 off a missing exception is warned and audited.
+	if !deliveryGate.allowOpenedMeta(r.Context(), deliveryMeta, "", creddelivery.ConsumerKeeper, plainValue) {
+		msg := "credential delivery refused"
+		if gerr := deliveryGate.err(); gerr != nil {
+			msg = gerr.Error()
+		}
+		denyAdmitted(msg, msg)
+		return
 	}
 
 	// #1016: pin the exec target to the requesting agent's OWN crew container,

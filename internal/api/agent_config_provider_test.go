@@ -240,6 +240,7 @@ func TestEveryCredentialLoader_SplitsTheEndpointObject(t *testing.T) {
 		"internal/api/crew_ai.go":                  "reads a key for a first-party LLM call, no endpoint-backed provider reaches it",
 		"internal/api/internal_credentials.go":     "sidecar boot payload; the sidecar splits on its own side",
 		"internal/api/internal_mcp.go":             "MCP server credential, not an LLM provider",
+		"internal/api/internal_mcp_gateway.go":     "MCP gateway snapshot for the crew sidecar: an HTTP MCP server's bearer/headers, never an LLM provider API_KEY endpoint object",
 		"internal/api/internal_handler.go":         "dispatch only",
 		"internal/api/issue_code_links.go":         "forge token, not an LLM provider",
 		"internal/api/keeper_execute.go":           "#2391 store-miss fallback: injects the value as an env var into the agent's OWN container for one command, then scrubs it from the output — it is never sent to a provider or any third party",

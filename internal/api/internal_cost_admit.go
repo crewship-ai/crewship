@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 )
 
 // This is a host policy gate, not a reservation protocol. Legacy proxy requests
@@ -97,8 +99,8 @@ func (r *Router) handleSidecarCostAdmit(w http.ResponseWriter, req *http.Request
 			// authorize a removed grant, changed selection or foreign crew.
 			delivered, _, loadErr := loadDeliveredCredentialSnapshot(req.Context(), tx, body.Agent)
 			if loadErr == nil {
-				assigned := resolvedDeliveredCredentialEntries(r.logger, body.Agent, delivered)
-				ep := resolveLocalModelEndpoint(req.Context(), tx, r.logger, body.Agent, ws, assigned)
+				assigned := resolvedDeliveredCredentialEntries(req.Context(), r.logger, body.Agent, delivered, nil)
+				ep := resolveLocalModelEndpoint(req.Context(), tx, r.logger, body.Agent, ws, assigned, nil, creddelivery.ConsumerSidecarProxy)
 				collision := false
 				for _, c := range assigned {
 					if providerNeedsEndpointValue(c.Provider) {

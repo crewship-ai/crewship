@@ -42,6 +42,7 @@ without copying private environment settings into the audit.
 | `mcp` | Show or set MCP server configuration for a crew |
 | `config` | Manage runtime configuration (devcontainer, mise, runtime image) |
 | `credential-readiness` | Report credentials whose CLI is missing from the crew's container |
+| `credential-modes` | Show how each of the crew's credentials reaches its agents (protected, exception, refused) |
 | `start` | Start the crew's runtime container (builds its image first if needed) |
 | `stop` | Stop the crew's runtime container and its sidecar services |
 | `container-status` | Show the crew's runtime container state and whether its configuration is current |
@@ -780,6 +781,36 @@ A provider with no known CLI (Notion, Stripe, anything unrecognised) reports not
 Credentials are considered when they are workspace-scoped, scoped to this crew, or assigned to one of its agents with a live lease. Revoked and deleted credentials are ignored.
 
 ---
+
+
+## `crewship crew credential-modes`
+
+Show the delivery mode of every credential the crew's agents would receive, so you see before a run which ones will fail it.
+
+| Mode | Meaning |
+|------|---------|
+| `PROTECTED` | The agent never holds the value: the sidecar proxy or the MCP gateway uses it. |
+| `EXCEPTION` | An OWNER or ADMIN approved plaintext delivery, with a reason ([`crewship credential exception`](/cli/credential#crewship-credential-exception)). |
+| `REFUSED` | No protected path and no exception. The run fails once credential delivery v2 is enforced (`CREWSHIP_CRED_DELIVERY_V2`); until then it is logged and audited as a warning. |
+
+```bash
+crewship crew credential-modes engineering
+crewship crew credential-modes engineering --format json
+```
+
+```
+Crew engineering: 1 protected, 0 exception, 1 refused.
+
+CREDENTIAL  TYPE     MODE       CONSUMERS      WHY
+legacy-db   SECRET   REFUSED    agent_env      no_protected_path
+anthropic   API_KEY  PROTECTED  sidecar_proxy  sidecar
+
+Other paths (not runs of the crew's agents):
+  anthropic – agent-to-agent queries: delivered in plaintext into the queried agent's environment, with a warning in the audit timeline; refused once credentials.delivery_v2 is on
+  anthropic – crew services: delivered in plaintext to the service image, with a warning in the audit timeline; refused once credentials.delivery_v2 is on
+```
+
+Refused credentials are listed first. "Other paths" lists agent-to-agent queries and crew service containers that would get a credential: their outcome does not change the mode unless an exception allows them, so while credential delivery v2 is off a `PROTECTED` key can still go there in plaintext. The workspace's default local-model endpoint is listed when one of the crew's agents runs a local model. MEMBER and VIEWER see only the credentials they could list with `crewship credential list`. `--format json` prints the API response (`crew_id`, `mcp_gateway_v1`, `summary`, `credentials`, with `delivery_peer_query` and `delivery_crew_service` on a credential that has those paths).
 
 ## `crewship crew services`
 

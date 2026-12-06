@@ -221,6 +221,8 @@ func TestAgentMCPBindings_CRUD(t *testing.T) {
 	seedCrew(t, db, "crew1", wsID, "Finance", "finance")
 	seedAgent(t, db, "agent1", wsID, "crew1", "Pepa", "pepa")
 	seedCredential(t, db, "cred1", wsID, "pepa-gmail-token")
+	// A MANAGER binds only a credential the agent is granted.
+	grantCredentialForTest(t, db, "agent1", "cred1")
 
 	// Create workspace integration first
 	req := makeReq(t, "POST", "/api/v1/integrations", map[string]string{
@@ -235,13 +237,15 @@ func TestAgentMCPBindings_CRUD(t *testing.T) {
 	var wsServer workspaceMCPServerResponse
 	json.NewDecoder(rr.Body).Decode(&wsServer)
 
-	// Create agent binding with credential
+	// Create agent binding with credential. Putting a credential on a
+	// server is an OWNER/ADMIN decision unless one already approved its
+	// origin for that credential (mcp_binding_authz.go).
 	credID := "cred1"
 	req = makeReq(t, "POST", "/api/v1/agents/agent1/integrations", map[string]interface{}{
 		"mcp_server_id":    wsServer.ID,
 		"mcp_server_scope": "workspace",
 		"credential_id":    credID,
-	}, wsID, "MANAGER")
+	}, wsID, "ADMIN")
 	req.SetPathValue("agentId", "agent1")
 	rr = httptest.NewRecorder()
 	h.CreateAgentBinding(rr, req)
@@ -286,6 +290,8 @@ func TestCascadeResolution_TwoAgentsSameServerDifferentCreds(t *testing.T) {
 	seedAgent(t, db, "franta", wsID, "crew1", "Franta", "franta")
 	seedCredential(t, db, "cred-pepa", wsID, "pepa-gmail")
 	seedCredential(t, db, "cred-franta", wsID, "franta-gmail")
+	grantCredentialForTest(t, db, "pepa", "cred-pepa")
+	grantCredentialForTest(t, db, "franta", "cred-franta")
 
 	// Create workspace Gmail integration
 	req := makeReq(t, "POST", "/api/v1/integrations", map[string]string{
@@ -300,10 +306,11 @@ func TestCascadeResolution_TwoAgentsSameServerDifferentCreds(t *testing.T) {
 	var gmail workspaceMCPServerResponse
 	json.NewDecoder(rr.Body).Decode(&gmail)
 
-	// Bind Pepa to Gmail with pepa's credential
+	// Bind Pepa to Gmail with pepa's credential (an OWNER/ADMIN decision:
+	// mcp_binding_authz.go)
 	req = makeReq(t, "POST", "/api/v1/agents/pepa/integrations", map[string]interface{}{
 		"mcp_server_id": gmail.ID, "mcp_server_scope": "workspace", "credential_id": "cred-pepa",
-	}, wsID, "MANAGER")
+	}, wsID, "ADMIN")
 	req.SetPathValue("agentId", "pepa")
 	rr = httptest.NewRecorder()
 	h.CreateAgentBinding(rr, req)
@@ -314,7 +321,7 @@ func TestCascadeResolution_TwoAgentsSameServerDifferentCreds(t *testing.T) {
 	// Bind Franta to Gmail with franta's credential
 	req = makeReq(t, "POST", "/api/v1/agents/franta/integrations", map[string]interface{}{
 		"mcp_server_id": gmail.ID, "mcp_server_scope": "workspace", "credential_id": "cred-franta",
-	}, wsID, "MANAGER")
+	}, wsID, "ADMIN")
 	req.SetPathValue("agentId", "franta")
 	rr = httptest.NewRecorder()
 	h.CreateAgentBinding(rr, req)

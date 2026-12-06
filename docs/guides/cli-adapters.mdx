@@ -210,6 +210,8 @@ crewship credential create --name ollama-prod --provider OLLAMA --type ENDPOINT_
 
 The token and headers are **encrypted and never displayed** — `crewship credential list/get` shows only the base URL. They travel to OpenCode inside the generated `OPENCODE_CONFIG_CONTENT` (`options.apiKey` / `options.headers`), never as an agent environment variable. Existing bare-URL credentials keep working unchanged (no auth).
 
+A token or custom headers require an `https://` base URL, including for a loopback or LAN address: a create, update or rotate that pairs them with `http://` is refused with `400`, and the sidecar refuses (`502`) to send a stored credential of that shape to a plaintext upstream. An endpoint without a token or headers may still use `http://`.
+
 #### Private endpoints & the SSRF fence
 
 A workspace-configured endpoint URL is a destination the sandbox will dial, so it's guarded against pointing an agent at internal infrastructure (an SSRF vector, acute in multi-tenant/cloud). By default the fence **blocks** any endpoint whose host resolves into a private range — RFC1918 (`10/8`, `172.16/12`, `192.168/16`), loopback (`127/8`, `::1`), IPv6 ULA (`fc00::/7`) — checked at credential-create time (literal IPs) **and** at dial time (the sidecar re-resolves the host and connects to the exact validated IP, defeating DNS-rebinding).

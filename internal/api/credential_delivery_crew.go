@@ -44,7 +44,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
@@ -83,7 +85,11 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	       rb.spec           AS source_rank,
 	       c.id              AS credential_id,
 	       c.handle_only     AS handle_only,
-	       c.sensitivity     AS sensitivity
+	       c.sensitivity     AS sensitivity,
+	       COALESCE(c.name,'')           AS cred_name,
+	       COALESCE(c.type,'')           AS cred_type,
+	       COALESCE(c.provider,'')       AS cred_provider,
+	       COALESCE(c.agent_delivery,'') AS agent_delivery
 	FROM resolved_bindings rb
 	JOIN credentials c ON c.id = rb.credential_id
 	WHERE c.deleted_at IS NULL AND c.status = 'ACTIVE'
@@ -96,7 +102,11 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	       %d                AS source_rank,
 	       c.id              AS credential_id,
 	       c.handle_only     AS handle_only,
-	       c.sensitivity     AS sensitivity
+	       c.sensitivity     AS sensitivity,
+	       COALESCE(c.name,'')           AS cred_name,
+	       COALESCE(c.type,'')           AS cred_type,
+	       COALESCE(c.provider,'')       AS cred_provider,
+	       COALESCE(c.agent_delivery,'') AS agent_delivery
 	FROM crew_scope s
 	JOIN credential_crews cc ON cc.crew_id = s.crew_id
 	JOIN credentials c ON c.id = cc.credential_id
@@ -109,7 +119,10 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 	ORDER BY source_rank ASC
 `, credSourceBindingCrew, credSourceBindingWorkspace, credSourceCrewLink)
 
-// loadCrewDeliveredEnv returns env-var name → plaintext value for one crew.
+// loadCrewDeliveredEnv returns env-var name → plaintext value for one crew,
+// for the env-var names in refs (the env_refs its services name) and nothing
+// else. A slot no service references is not decided, decrypted or audited
+// (security review 5, finding 3).
 //
 // First writer wins, and the ORDER BY is what makes that meaningful: a binding
 // (the deliberate statement about an env var) outranks a crew link (a name that
@@ -118,41 +131,25 @@ var crewDeliveredCredentialsSQL = fmt.Sprintf(`
 // A credential that will not decrypt, or that carries a PENDING sentinel, is
 // dropped rather than delivered: half a secret in a sidecar's environment is
 // worse than none, because the container starts and then misbehaves.
-func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[string]string, error) {
+func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string, refs map[string]bool) (map[string]string, error) {
 	out := map[string]string{}
-	if db == nil || crewID == "" {
-		return out, nil
-	}
-	rows, err := db.QueryContext(ctx, crewDeliveredCredentialsSQL, crewID)
-	if err != nil {
-		return nil, fmt.Errorf("query crew delivered credentials: %w", err)
-	}
-	type crewRow struct {
-		envVar, encrypted, credID, sensitivity string
-		handleOnly                             bool
-	}
-	var all []crewRow
-	for rows.Next() {
-		var r crewRow
-		var rank int
-		if err := rows.Scan(&r.envVar, &r.encrypted, &rank, &r.credID, &r.handleOnly, &r.sensitivity); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan crew delivered credential: %w", err)
-		}
-		all = append(all, r)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
+	all, err := loadCrewServiceRows(ctx, db, crewID, refs)
+	if err != nil || len(all) == 0 {
+		return out, err
 	}
 	// #5045: a host-bound credential reaches a service only when this crew's
 	// egress allowlist covers its approved hosts. Unknown policy withholds.
 	ids := make([]string, 0, len(all))
 	for _, r := range all {
-		ids = append(ids, r.credID)
+		ids = append(ids, r.meta.ID)
 	}
 	withheld := map[string]bool{}
+	gate := newCredDeliveryGate(db, slog.Default(), processCredentialDeliveryV2.Load(), "", "crew_service")
+	gate.withholdOnly = true
+	// Every agent resolve and crew start decides the same slots again: one
+	// row per crew, credential and outcome an hour, like the run gate
+	// (security review 6, finding 5).
+	gate.crewID, gate.dedup = crewID, crewServiceAuditDedup
 	allowed := credhostgate.DeliverableManyForCrew(ctx, db, crewID, ids)
 	for _, r := range all {
 		if r.envVar == "" {
@@ -163,11 +160,13 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 		if _, taken := out[r.envVar]; taken || withheld[r.envVar] {
 			continue
 		}
-		if r.handleOnly || r.sensitivity == SensitivitySealed {
+		if !allowed[r.meta.ID] {
 			withheld[r.envVar] = true
 			continue
 		}
-		if !allowed[r.credID] {
+		// Credentials v2: decided before decryption. handle_only and SEALED
+		// are always withheld; other refusals only with delivery_v2.
+		if !gate.allowDelivery(ctx, r.meta, creddelivery.PartValue, creddelivery.ConsumerCrewService) {
 			withheld[r.envVar] = true
 			continue
 		}
@@ -176,6 +175,73 @@ func loadCrewDeliveredEnv(ctx context.Context, db *sql.DB, crewID string) (map[s
 			continue
 		}
 		out[r.envVar] = plain
+	}
+	return out, nil
+}
+
+// crewServiceAuditDedup deduplicates the crew-service gate's audit rows for
+// the process: the agent resolve, the DB start paths and managed-service
+// restarts all decide the same crew's slots.
+var crewServiceAuditDedup = newCredDeliveryAuditDedup()
+
+// crewServiceRow is one candidate of the crew's delivery set for a service
+// env_ref, still encrypted.
+type crewServiceRow struct {
+	envVar, encrypted string
+	meta              credDeliveryMeta
+}
+
+// loadCrewServiceRows is the crew's delivery set narrowed to the env-var
+// names in refs, in rank order (best first per slot). Nothing is decrypted.
+func loadCrewServiceRows(ctx context.Context, db *sql.DB, crewID string, refs map[string]bool) ([]crewServiceRow, error) {
+	if db == nil || crewID == "" || len(refs) == 0 {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, crewDeliveredCredentialsSQL, crewID)
+	if err != nil {
+		return nil, fmt.Errorf("query crew delivered credentials: %w", err)
+	}
+	defer rows.Close()
+	var all []crewServiceRow
+	for rows.Next() {
+		var r crewServiceRow
+		var rank int
+		if err := rows.Scan(&r.envVar, &r.encrypted, &rank, &r.meta.ID, &r.meta.HandleOnly, &r.meta.Sensitivity,
+			&r.meta.Name, &r.meta.Type, &r.meta.Provider, &r.meta.AgentDelivery); err != nil {
+			return nil, fmt.Errorf("scan crew delivered credential: %w", err)
+		}
+		if r.envVar == "" || !refs[r.envVar] {
+			continue
+		}
+		all = append(all, r)
+	}
+	return all, rows.Err()
+}
+
+// crewServiceSlotHolders is the set of credential ids that hold a slot of
+// the crew's services (a referenced env_ref, won by rank, not withheld by the
+// host gate): the credentials loadCrewDeliveredEnv decides for crew_service.
+// The mode view lists them on their own line.
+func crewServiceSlotHolders(ctx context.Context, db *sql.DB, crewID, servicesJSON string) (map[string]bool, error) {
+	all, err := loadCrewServiceRows(ctx, db, crewID, serviceEnvRefs(servicesJSON))
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	ids := make([]string, 0, len(all))
+	for _, r := range all {
+		ids = append(ids, r.meta.ID)
+	}
+	allowed := credhostgate.DeliverableManyForCrew(ctx, db, crewID, ids)
+	taken := map[string]bool{}
+	out := map[string]bool{}
+	for _, r := range all {
+		if taken[r.envVar] {
+			continue
+		}
+		taken[r.envVar] = true
+		if allowed[r.meta.ID] {
+			out[r.meta.ID] = true
+		}
 	}
 	return out, nil
 }

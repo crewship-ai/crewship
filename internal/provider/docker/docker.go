@@ -174,6 +174,14 @@ type Provider struct {
 	runtimeIdleVerifier func(context.Context, string, string) error
 	crewPruneVerifier   func(context.Context, []string) error
 
+	// MCP gateway audit drain (D8, gateway_audit_drain.go): the sink that
+	// stores spool records read out of a crew runtime before it stops, and
+	// how often a drain could not be completed.
+	gatewayAuditMu            sync.RWMutex
+	gatewayAuditSink          provider.GatewayAuditSink
+	gatewayAuditStateDir      string
+	gatewayAuditDrainFailures atomic.Int64
+
 	// Outdated-sidecar recreation (#3964, sidecar_refresh.go): the observer
 	// told about each replacement, and the replacement noted under the crew
 	// lock while its successor is being created.
@@ -2046,6 +2054,9 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	if !cfg.AllowPrivileged && provider.IsPrivilegedExecUser(execCfg.User) {
 		return nil, fmt.Errorf("exec: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
 	}
+	if err := p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, &execCfg); err != nil {
+		return nil, fmt.Errorf("exec: %w", err)
+	}
 
 	exec, err := p.client.ExecCreate(ctx, cfg.ContainerID, execCfg)
 	if err != nil {
@@ -2086,6 +2097,75 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 		ExecID: exec.ID,
 		Reader: pr,
 	}, nil
+}
+
+// confineExplicitExecUser pins PATH and an absolute command for an exec whose
+// caller named a user other than the agent (the sidecar UID, root). An empty
+// caller user was resolved to the container's own configured user above,
+// which is the agent and keeps the container PATH. See
+// dockerutil.ConfineExec for why.
+//
+// A confined exec into a container whose own environment sets a
+// presence-only loader variable is refused: it would exit 0 without running
+// (dockerutil.CheckConfinedExecContainerEnv).
+func (p *Provider) confineExplicitExecUser(ctx context.Context, containerID, callerUser string, execCfg *client.ExecCreateOptions) error {
+	if callerUser == "" {
+		return nil
+	}
+	if !dockerutil.IsAgentExecUser(execCfg.User) {
+		if err := p.checkConfinedExecContainerEnv(ctx, containerID); err != nil {
+			return err
+		}
+	}
+	cmd, env, err := dockerutil.ConfineExec(execCfg.User, execCfg.Cmd, execCfg.Env)
+	if err != nil {
+		return err
+	}
+	execCfg.Cmd, execCfg.Env = cmd, env
+	return nil
+}
+
+// checkConfinedExecContainerEnv reads the container's configured Env and
+// refuses a confined exec into it when a presence-only loader variable is set.
+func (p *Provider) checkConfinedExecContainerEnv(ctx context.Context, containerID string) error {
+	insp, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("inspect container %s before a privileged exec: %w", containerID, err)
+	}
+	if insp.Container.Config == nil {
+		return nil
+	}
+	return dockerutil.CheckConfinedExecContainerEnv(insp.Container.Config.Env)
+}
+
+// privilegedHelperEnv returns the Config.Env of a root helper container
+// started from image (dockerutil.PrivilegedHelperEnv). It inspects the image
+// and refuses, before anything is created, when the image ENV sets a
+// presence-only loader variable. When the inspect itself fails the override
+// is still applied: it is what keeps the image's PATH and code-loading
+// variables away from root. A presence-only variable could then only turn the
+// helper into a no-op, and the crew container's own privileged steps refuse
+// such an environment (CheckConfinedExecContainerEnv).
+//
+// requireInspect turns a failed inspect into an error instead. A helper whose
+// exit 0 leads to a destructive step (the legacy home copy, which then removes
+// its source volume) must not start unverified: a presence-only variable
+// (LD_TRACE_LOADED_OBJECTS) makes the loader print and exit 0 without running
+// the copy at all.
+func (p *Provider) privilegedHelperEnv(ctx context.Context, image string, requireInspect bool) ([]string, error) {
+	insp, err := p.client.ImageInspect(ctx, image)
+	if err != nil {
+		if requireInspect {
+			return nil, fmt.Errorf("inspect helper image %q for presence-only loader variables: %w", image, err)
+		}
+		p.logger.Warn("root helper image not inspected; starting it with the confined environment anyway", "image", image, "error", err)
+		return dockerutil.PrivilegedExecWrapperEnv(), nil
+	}
+	var imageEnv []string
+	if insp.Config != nil {
+		imageEnv = insp.Config.Env
+	}
+	return dockerutil.PrivilegedHelperEnv(imageEnv)
 }
 
 // ExecInspect checks if an exec process is still running and returns its exit code.
@@ -2166,6 +2246,9 @@ func (p *Provider) ExecInteractive(ctx context.Context, cfg provider.Interactive
 	// also catches an explicitly-supplied privileged user (see Exec's comment).
 	if provider.IsPrivilegedExecUser(execCfg.User) {
 		return nil, fmt.Errorf("exec interactive: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
+	}
+	if err := p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, &execCfg); err != nil {
+		return nil, fmt.Errorf("exec interactive: %w", err)
 	}
 
 	exec, err := p.client.ExecCreate(ctx, cfg.ContainerID, execCfg)

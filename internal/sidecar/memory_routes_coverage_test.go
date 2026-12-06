@@ -169,10 +169,15 @@ var sidecarRouteGuards = map[string]routeGuardKind{
 	"POST /skills/author":             guardNone,
 	"POST /credentials/create":        guardNone,
 	"POST /credentials/ /rotate":      guardNone,
-	"GET /mcp/tools":                  guardNone,
-	"POST /mcp/call":                  guardNone,
-	"GET /mcp/status":                 guardNone,
-	"GET /connections":                guardNone,
+	// Legacy MCP gateway: acting identity required; gone when v1 is on.
+	"GET /mcp/tools":  guardHandlerIdentity,
+	"POST /mcp/call":  guardHandlerIdentity,
+	"GET /mcp/status": guardHandlerIdentity,
+	// MCP gateway v1: run token required (401 otherwise).
+	"POST /mcp/gateway/v1/": guardHandlerIdentity,
+	// OAuth discovery probes get a definite 404; nothing is served.
+	"GET /.well-known/": guardNone,
+	"GET /connections":  guardNone,
 }
 
 // A NOTE ON THE OTHER QUESTION, and where it is answered.

@@ -7,6 +7,12 @@ import { Play, Check, Ban, Inbox, Eye, Upload, Power } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { RoutineCredentialDestinations } from "@/components/features/routines/routine-credential-destinations"
+import {
+  readCredentialDestinations,
+  reviewedApprovalBody,
+  type RoutineCredentialDestination,
+} from "@/lib/routine-credential-destinations"
 import { SubBarPrimary, SubBarSecondary } from "@/components/layout/sub-bar"
 import { PageError, PageNoAccess, PageNotFound } from "@/components/layout/page-state"
 import {
@@ -71,6 +77,9 @@ export interface RoutineDetail {
   dsl_version: string
   definition: Record<string, unknown>
   definition_hash: string
+  // Each http credential step's destination and the credential it would
+  // send; OWNER/ADMIN only. Approve and enable list them and send the ids.
+  credential_destinations?: RoutineCredentialDestination[]
   ephemeral: boolean
   workspace_visible: boolean
   invocation_count: number
@@ -427,10 +436,12 @@ export function RoutinesDetailPanel({
   // endpoint, toasts the outcome, then refetches so the hero badge +
   // run-guard reflect the new status. enable/disable confirm first
   // (matches the rollback confirm() pattern in the Versions tab).
-  // Approve is the reviewer's one click; Reject, Turn off and Turn on ask
-  // first, in the shared confirmation dialog.
+  // Approve is the reviewer's one click unless it also approves credential
+  // destinations; then, like Reject, Turn off and Turn on, it asks first in
+  // the shared confirmation dialog, which lists them.
+  const credentialDestinations = readCredentialDestinations(routine)
   const requestGovernance = (action: GovernanceAction) => {
-    if (action === "approve") void governanceAction(action)
+    if (action === "approve" && credentialDestinations.length === 0) void governanceAction(action)
     else setConfirmGov(action)
   }
 
@@ -445,10 +456,19 @@ export function RoutinesDetailPanel({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          // Approve and enable cover the version and the credentials on
+          // screen: the server refuses (409) if the routine or a step's
+          // credential changed since, and binds exactly the credentials shown.
+          ...((action === "approve" || action === "enable") && routine.definition_hash
+            ? { body: JSON.stringify(reviewedApprovalBody(routine.definition_hash, credentialDestinations)) }
+            : {}),
         },
       )
       if (!res.ok) {
         const t = await res.text().catch(() => "")
+        // The routine or a step's credential changed since it was shown:
+        // reload it, so the next approval lists what it would approve now.
+        if (res.status === 409) fetchRoutine()
         throw new Error(`${res.status}: ${t || res.statusText}`)
       }
       toast.success(governanceLabel(action))
@@ -875,14 +895,18 @@ export function RoutinesDetailPanel({
             ? `Reject ${routine?.name || slug}?`
             : confirmGov === "disable"
               ? `Turn off ${routine?.name || slug}?`
-              : `Turn on ${routine?.name || slug}?`
+              : confirmGov === "approve"
+                ? `Approve ${routine?.name || slug}?`
+                : `Turn on ${routine?.name || slug}?`
         }
         description={
           confirmGov === "reject"
             ? "The proposed routine is discarded."
             : confirmGov === "disable"
               ? "It cannot run until it is turned on again."
-              : "It can run again: schedules, webhooks and the Run button start it."
+              : confirmGov === "approve"
+                ? "It can run: schedules, webhooks and the Run button start it."
+                : "It can run again: schedules, webhooks and the Run button start it."
         }
         consequences={
           confirmGov === "reject"
@@ -894,12 +918,24 @@ export function RoutinesDetailPanel({
                 ]
               : []
         }
-        confirmLabel={confirmGov === "reject" ? "Reject routine" : confirmGov === "disable" ? "Turn off" : "Turn on"}
-        destructive={confirmGov !== "enable"}
+        confirmLabel={
+          confirmGov === "reject"
+            ? "Reject routine"
+            : confirmGov === "disable"
+              ? "Turn off"
+              : confirmGov === "approve"
+                ? "Approve routine"
+                : "Turn on"
+        }
+        destructive={confirmGov === "reject" || confirmGov === "disable"}
         onConfirm={async () => {
           if (confirmGov && !(await governanceAction(confirmGov))) throw new Error("refused")
         }}
-      />
+      >
+        {(confirmGov === "approve" || confirmGov === "enable") && credentialDestinations.length > 0 ? (
+          <RoutineCredentialDestinations destinations={credentialDestinations} />
+        ) : null}
+      </ConfirmDialog>
     </div>
   )
 }

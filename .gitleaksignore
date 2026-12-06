@@ -165,3 +165,21 @@ a8fdf3bb8e16c2cad606149edeff2da498cf826a:internal/artifacts/data_runs_test.go:gc
 a8fdf3bb8e16c2cad606149edeff2da498cf826a:internal/artifacts/data_runs_test.go:private-key:34
 b58556de65fe4ee6dd933b3f61563c85c11cb00d:internal/artifacts/data_runs_test.go:jwt:33
 61425160c15318d87d3fe7b91b7c603d7596c311:internal/api/pages_artifact_data_producer_runs_test.go:generic-api-key:92
+
+# Credentials v2 redaction test fixtures (internal/api/integration_secrets_v2_test.go):
+# synthetic "sk-arg-secret-…" and a hex-like URL path segment used to check that
+# args_json and MCP endpoint URLs are redacted below ADMIN. Not real secrets;
+# HEAD uses gitleaks-stopword placeholders, these entries cover the original commit.
+3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:16
+3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:19
+
+# K-01 canary test (internal/orchestrator/credentials_canary_k01_test.go): a
+# synthetic "K01-CANARY-…" needle the test searches for; renamed on HEAD so the
+# rule no longer matches, this pins the original commit.
+e58cce70ba92b234f6604a14b01758b1167e12e6:internal/orchestrator/credentials_canary_k01_test.go:generic-api-key:49
+
+# M-03 end-to-end login tests: synthetic "M03CANARY…" needles (a fake Codex
+# access JWT signed with the canary string, and a fake Anthropic key).
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/testdata/m03_resolve_credentials.json:jwt:24
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/credentials_m03_login_e2e_test.go:generic-api-key:30
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/api/credential_delivery_m03_login_test.go:generic-api-key:45

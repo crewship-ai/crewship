@@ -162,7 +162,7 @@ func (s *scriptedContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*p
 	// Both the tmux snapshot writer and CLI carry the fresh run Env.
 	// The writer supplies its bootstrap on stdin; only the subsequent CLI
 	// invocation represents the agent process whose lifecycle we simulate.
-	if len(cfg.Env) > 0 && cfg.Stdin == nil {
+	if execHasHome(cfg.Env) && cfg.Stdin == nil {
 		if s.agentExecErr != nil {
 			return nil, s.agentExecErr
 		}

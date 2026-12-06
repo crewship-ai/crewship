@@ -154,6 +154,17 @@ func (h *PipelineHandler) Get(w http.ResponseWriter, r *http.Request) {
 		out.RiskReasons = h.riskReasonsForRoutine(r.Context(), workspaceID, p.Slug)
 		out.InboxItemID = h.inboxItemForRoutine(r.Context(), workspaceID, p.Slug)
 	}
+	// What approving or enabling would approve (security review 5, finding
+	// 4): every http credential step's destination and the credential it
+	// would send. Shown to the OWNER/ADMIN who approves them; they send the
+	// credential ids back, and the approval binds exactly those.
+	if mcpBindingCallerApproves(r) {
+		if _, dests, derr := routineCredentialDestinations(r.Context(), h.db, workspaceID, p); derr != nil {
+			h.logger.Warn("pipeline get: credential destinations", "error", derr, "slug", slug)
+		} else if len(dests) > 0 {
+			out.CredentialDestinations = dests
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -403,6 +414,7 @@ func (h *PipelineHandler) ImportPipeline(w http.ResponseWriter, r *http.Request)
 		replyError(w, http.StatusInternalServerError, "Failed to import pipeline")
 		return
 	}
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved, "import")
 	writeJSON(w, http.StatusCreated, toPipelineResponse(saved, true))
 }
 
@@ -609,6 +621,7 @@ func (h *PipelineHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "Failed to roll back pipeline")
 		return
 	}
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, rolled, "rollback")
 	writeJSON(w, http.StatusOK, toPipelineResponse(rolled, true))
 }
 
@@ -1019,6 +1032,7 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		replyError(w, http.StatusInternalServerError, "Failed to save pipeline")
 		return
 	}
+	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved, "save")
 	// Only raise the maker-checker review item when the save actually landed
 	// as 'proposed'. A re-save of a routine the store kept 'disabled' (the
 	// airbag invariant) must not spawn a misleading "awaiting approval" item.

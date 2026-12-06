@@ -231,6 +231,14 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Validate mcp_config_json if being updated
 	if mcpVal, ok := body["mcp_config_json"]; ok {
 		if mcpStr, ok := mcpVal.(string); ok && mcpStr != "" {
+			if mcpConfigBlobHasRedacted(mcpStr) {
+				replyError(w, http.StatusBadRequest, errIntegrationRedactedWrite)
+				return
+			}
+			if mcpBlobWriteRefused(role, mcpStr) {
+				replyError(w, http.StatusForbidden, errMCPBlobCredentialRefs)
+				return
+			}
 			var mcpCheck struct {
 				MCPServers map[string]json.RawMessage `json:"mcpServers"`
 			}

@@ -5,10 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"sort"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
+	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/llmroute"
 )
@@ -102,7 +103,9 @@ func NewVaultCredentialResolver(db *sql.DB) func(ctx context.Context, scope RunS
 			return "", fmt.Errorf("credential_ref.type is empty")
 		}
 		var encryptedValue, allowedRaw string
-		err := selectedVaultCredential(db, ctx, scope, credType, true).Scan(new(string), &encryptedValue, &allowedRaw)
+		var meta vaultCredentialMeta
+		err := selectedVaultCredential(db, ctx, scope, credType, true).Scan(&meta.id, &encryptedValue, &allowedRaw,
+			&meta.name, &meta.credType, &meta.provider, &meta.sensitivity, &meta.handleOnly, &meta.agentDelivery)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", fmt.Errorf("no active credential of type %q in workspace vault", credType)
 		}
@@ -119,6 +122,20 @@ func NewVaultCredentialResolver(db *sql.DB) func(ctx context.Context, scope RunS
 				return "", fmt.Errorf("credential of type %q is bound to approved hosts and is withheld", credType)
 			}
 			target.bound, target.hosts = true, hosts
+		}
+		// Credentials v2: decided before decryption. An http step's
+		// destination needs an OWNER/ADMIN approval of the routine step, or
+		// (not for SEALED) the credential's approved hosts, checked above.
+		var approval destinationApproval
+		if target, ok := credentialTargetFrom(ctx); ok {
+			target.sealed = meta.sensitivity == creddelivery.SensitivitySealed
+			approval, err = stepDestinationApproval(ctx, db, scope.WorkspaceID, meta.id, target)
+			if err != nil {
+				return "", fmt.Errorf("routine step approval for type %q: %w", credType, err)
+			}
+		}
+		if err := decidePipelineDelivery(ctx, db, meta, approval); err != nil {
+			return "", err
 		}
 		plain, err := encryption.Decrypt(encryptedValue)
 		if err != nil {
@@ -154,7 +171,9 @@ func selectedVaultCredential(db *sql.DB, ctx context.Context, scope RunScope, cr
 	projection := "v.id"
 	join := ""
 	if includeValue {
-		projection += ", c.encrypted_value, COALESCE(c.allowed_hosts, '[]')"
+		projection += ", c.encrypted_value, COALESCE(c.allowed_hosts, '[]')" +
+			", COALESCE(c.name, ''), COALESCE(c.type, ''), COALESCE(c.provider, '')" +
+			", COALESCE(c.sensitivity, ''), COALESCE(c.handle_only, 0), COALESCE(c.agent_delivery, '')"
 		join = " JOIN credentials c ON c.id = v.id"
 	}
 	return db.QueryRowContext(ctx, query+`SELECT `+projection+` FROM candidates v`+join+`
@@ -289,6 +308,19 @@ type credentialTarget struct {
 	host  string
 	bound bool
 	hosts []string
+	// pipelineID and step name the routine step that sends the credential
+	// (the saved routine's id, "" for an unsaved draft, and the step's
+	// credential definition), for its OWNER/ADMIN approval (third security
+	// review, #5).
+	pipelineID string
+	step       HTTPCredentialStep
+	// origin is the rendered request's origin (urlOrigin). A step approval
+	// covers it only when the step's URL names this origin literally
+	// (fourth security review, #3).
+	origin string
+	// sealed is set by the resolver for a SEALED credential: a redirect
+	// never carries it off the request's origin.
+	sealed bool
 }
 
 type credentialTargetKey struct{}

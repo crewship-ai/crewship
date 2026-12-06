@@ -302,6 +302,17 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 			legacy, target)
 	}
 
+	// The image ENV carries the crew's containerEnv: the helper overrides
+	// its loader variables and PATH and names its shell absolutely, so
+	// nothing under the agent's old home at /from runs as root. The image
+	// must be inspected: an exit 0 below removes the legacy volume, and an
+	// unseen presence-only loader variable would make that exit 0 a copy
+	// that never ran.
+	helperEnv, err := p.privilegedHelperEnv(ctx, image, true)
+	if err != nil {
+		return failSafe("prepare copy helper", err)
+	}
+
 	// copySucceeded gates the target-volume rollback defer below. The legacy
 	// volume is removed ONLY after a verified-good copy, so if any step between
 	// here and that point fails we must also remove the half-written target —
@@ -344,7 +355,8 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 	helperCfg := &container.Config{
 		Image:      image,
 		User:       "0:0",
-		Entrypoint: []string{"sh", "-c", "cp -a /from/. /to/ 2>/dev/null"},
+		Env:        helperEnv,
+		Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", "cp -a /from/. /to/ 2>/dev/null"},
 	}
 	helperHost := &container.HostConfig{
 		NetworkMode: "none",
@@ -1423,13 +1435,22 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 			return err
 		}
 		chownCmd := buildChownInitCmd(dirs.all, dirs.crew, volTargets, p.detected.Runtime == "podman")
+		// The runtime image's ENV carries the crew's containerEnv and the
+		// helper mounts the agent's home at /mntvol/0: start it with the
+		// confined-exec environment and an absolute shell, so the agent's
+		// PATH or LD_PRELOAD cannot run its own file as root here.
+		helperEnv, err := p.privilegedHelperEnv(ctx, runtimeImage, false)
+		if err != nil {
+			return fmt.Errorf("crew bind preparation: %w", err)
+		}
 		spans := phasetime.From(ctx)
 		spans.Mark("ownership_prepare")
 		initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 			Config: &container.Config{
 				Image:      runtimeImage,
 				User:       "0:0",
-				Entrypoint: []string{"sh", "-c", chownCmd},
+				Env:        helperEnv,
+				Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", chownCmd},
 			},
 			HostConfig: host,
 		})
@@ -1890,8 +1911,19 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 func (p *Provider) runByoiSidecarCheck(ctx context.Context, containerID, image string) error {
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	cmd, env, err := dockerutil.ConfineExec("0:0", []string{"/usr/local/bin/crewship-sidecar", "--version"}, nil)
+	if err != nil {
+		return nil
+	}
+	// A custom image that sets a presence-only loader variable makes every
+	// privileged step a silent no-op, this check included: refuse it here,
+	// at start, with the reason.
+	if err := p.checkConfinedExecContainerEnv(checkCtx, containerID); errors.Is(err, dockerutil.ErrPresenceLoaderEnv) {
+		return fmt.Errorf("custom base image %q: %w", image, err)
+	}
 	execCfg := client.ExecCreateOptions{
-		Cmd:          []string{"/usr/local/bin/crewship-sidecar", "--version"},
+		Cmd:          cmd,
+		Env:          env,
 		User:         "0:0",
 		AttachStdout: true,
 		AttachStderr: true,
@@ -1942,6 +1974,8 @@ func (p *Provider) forceTeardown(ctx context.Context, containerID, crewID string
 	if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, crewSlugFromInspect(c.Config)); err != nil {
 		return err
 	}
+	// Forced path: a bounded drain that never blocks the teardown.
+	_ = p.drainGatewayAudit(ctx, containerID, false)
 	timeout := 10
 	if _, err := p.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !cerrdefs.IsNotFound(err) {
 		// Force removal is still permitted for crash recovery if graceful
@@ -2100,6 +2134,11 @@ func (p *Provider) stopIdleCrewRuntime(ctx context.Context, containerID string) 
 }
 
 func (p *Provider) stopCrewRuntime(ctx context.Context, containerID string, timeout int) error {
+	// The audit spool dies with the container's tmpfs: store it first, and
+	// keep the runtime running when it cannot be stored (gateway_audit_drain.go).
+	if err := p.drainGatewayAudit(ctx, containerID, true); err != nil {
+		return fmt.Errorf("stop crew runtime %s: %w", provider.ShortID(containerID), err)
+	}
 	p.evictWarmContainer(containerID)
 	if _, err := p.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		return fmt.Errorf("stop crew runtime %s: %w", provider.ShortID(containerID), err)
@@ -2107,8 +2146,12 @@ func (p *Provider) stopCrewRuntime(ctx context.Context, containerID string, time
 	return nil
 }
 
-// RemoveCrewRuntime forcefully removes a crew container.
+// RemoveCrewRuntime forcefully removes a crew container. A running one has
+// its MCP gateway audit spool drained first; see gateway_audit_drain.go.
 func (p *Provider) RemoveCrewRuntime(ctx context.Context, containerID string) error {
+	if err := p.drainGatewayAudit(ctx, containerID, true); err != nil {
+		return fmt.Errorf("remove crew runtime %s: %w", provider.ShortID(containerID), err)
+	}
 	p.forgetFenced(containerID)
 	p.evictWarmContainer(containerID)
 	if _, err := p.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true}); err != nil {

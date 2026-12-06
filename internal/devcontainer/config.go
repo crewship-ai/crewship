@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 )
 
 // Typed errors for validation failures.
@@ -25,6 +27,7 @@ var (
 	ErrPrivilegedNotAllowed = errors.New("devcontainer: privileged mode requires the workspace allow_privileged_credentials flag")
 	ErrCapabilityNotAllowed = errors.New("devcontainer: capability not allowed")
 	ErrMountNotAllowed      = errors.New("devcontainer: mount source not allowed")
+	ErrLoaderEnvNotAllowed  = errors.New("devcontainer: containerEnv may not set a presence-only loader variable")
 )
 
 // Config represents the subset of devcontainer.json that Crewship supports.
@@ -587,6 +590,21 @@ func (c *Config) ValidateSecurity(allowPrivileged bool) error {
 		if !IsAllowedMountSource(m.Source) {
 			return fmt.Errorf("%w: %q", ErrMountNotAllowed, m.Source)
 		}
+	}
+	// A presence-only loader variable in the crew's environment acts in the
+	// env(1) that wraps every privileged exec (sidecar launch, root preflight
+	// steps) whatever its value, so none of them could run. Every other
+	// loader variable is overridden for env(1) and cleared for the command,
+	// and stays allowed (security review 5, finding 5; review 6, finding 6).
+	names := make([]string, 0, len(c.ContainerEnv))
+	for name := range c.ContainerEnv {
+		if dockerutil.IsPresenceLoaderEnvName(name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		sort.Strings(names)
+		return fmt.Errorf("%w: %s (the C library acts on these by their mere presence, so no privileged step such as the sidecar launch could run; remove them, or set them inside the command that needs them)", ErrLoaderEnvNotAllowed, strings.Join(names, ", "))
 	}
 	return nil
 }

@@ -119,13 +119,16 @@ type ChatInfo struct {
 	// LocalModelAPIKey / LocalModelHeaders carry optional endpoint auth (#961).
 	LocalModelAPIKey  string
 	LocalModelHeaders map[string]string
-	SystemPrompt      string
-	ToolProfile       string
-	Credentials       []orchestrator.Credential
-	TimeoutSecs       int
-	WorkspaceID       string
-	MemoryEnabled     bool
-	CrewMembers       []orchestrator.CrewMember
+	// LocalModelCredential is the delivery metadata of the key's source
+	// credential (no value); see orchestrator.AgentRunRequest.
+	LocalModelCredential *orchestrator.Credential
+	SystemPrompt         string
+	ToolProfile          string
+	Credentials          []orchestrator.Credential
+	TimeoutSecs          int
+	WorkspaceID          string
+	MemoryEnabled        bool
+	CrewMembers          []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew
@@ -140,11 +143,11 @@ type ChatInfo struct {
 	DevcontainerConfig    string
 	MiseConfig            string
 	ServicesJSON          string
-	// ServiceEnvLookup resolves a credential env-var name to its
-	// plaintext value (for env_refs in services_json). Nil is a
-	// safe default — env_refs that can't be resolved are simply
-	// not injected. Provided by the agent-config loader which has
-	// access to the credential vault.
+	// ServiceEnvLookup resolves an env_ref in services_json to its value,
+	// from the crew-service env the server decided (service_env on the
+	// resolve response), never from the agent's run credentials. Nil is a
+	// safe default — env_refs that can't be resolved are simply not
+	// injected.
 	ServiceEnvLookup func(envVar string) string
 	ContainerEnv     map[string]string
 	// CachedRequirements are aggregated feature requirements (privileged,
@@ -574,7 +577,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	info, err := resolver.ResolveHumanChat(ctx, userID, chatID)
 	if err != nil {
 		b.logger.Debug("ResolveChat failed", "error", err)
-		streamFn(ws.ChatEvent{Type: "error", Content: "failed to resolve chat"})
+		streamFn(ws.ChatEvent{Type: "error", Content: chatResolveFailureMessage(err)})
 		if msgOpt.HumanAuthority != nil && authorityRefusal(err) {
 			return fmt.Errorf("resolve chat: %w: %v", ErrHumanAuthorityRefused, err)
 		}

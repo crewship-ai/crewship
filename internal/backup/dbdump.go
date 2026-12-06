@@ -307,15 +307,16 @@ var BackupTables = []string{
 	"workspace_conversation_outbox",
 	"workspace_conversation_activity",
 	"workspace_conversation_continuations",
-	"chat_participants",          // FK chat_id → chats (scoped below)
-	"chat_read_cursors",          // FK chat_id → chats (scoped below)
-	"run_tags",                   // FK run_id → pipeline_runs; has workspace_id
-	"routine_step_overrides",     // FK pipeline_id; has workspace_id
-	"composio_settings",          // workspace_id PK
-	"keeper_governance_settings", // workspace_id PK
-	"retention_settings",         // (workspace_id, key) PK
-	"user_models",                // has workspace_id
-	"user_model_provenance",      // has workspace_id; FK users(id) — dumped after users; no FK on message_id by design
+	"chat_participants",                 // FK chat_id → chats (scoped below)
+	"chat_read_cursors",                 // FK chat_id → chats (scoped below)
+	"run_tags",                          // FK run_id → pipeline_runs; has workspace_id
+	"routine_step_overrides",            // FK pipeline_id; has workspace_id
+	"routine_http_credential_approvals", // FK pipeline_id; has workspace_id
+	"composio_settings",                 // workspace_id PK
+	"keeper_governance_settings",        // workspace_id PK
+	"retention_settings",                // (workspace_id, key) PK
+	"user_models",                       // has workspace_id
+	"user_model_provenance",             // has workspace_id; FK users(id) — dumped after users; no FK on message_id by design
 
 	// Pages. Order is FK-safe and load-bearing: `pages` owns everything
 	// below it, `page_panels` must precede `page_panel_data`, and both

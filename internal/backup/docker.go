@@ -13,6 +13,8 @@ import (
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 )
 
 // DockerOps abstracts the Docker operations the backup / restore flow
@@ -361,8 +363,18 @@ func (m *MobyDockerOps) execWithInput(ctx context.Context, containerID, user str
 	if err != nil {
 		return -1, nil, err
 	}
+	// A root or sidecar-UID exec must not resolve its program through the
+	// crew container's PATH, which starts with agent-writable directories.
+	cmd, env, err := dockerutil.ConfineExec(user, cmd, nil)
+	if err != nil {
+		return -1, nil, fmt.Errorf("backup: %s into %s: %w", operation, target, err)
+	}
+	if err := m.checkConfinedExecEnv(ctx, containerID, user); err != nil {
+		return -1, nil, fmt.Errorf("backup: %s into %s: %w", operation, target, err)
+	}
 	exec, err := m.Client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
 		Cmd:          cmd,
+		Env:          env,
 		User:         user,
 		AttachStdin:  true,
 		AttachStdout: true,
@@ -451,8 +463,18 @@ func (m *MobyDockerOps) ExecAs(ctx context.Context, containerID, user string, cm
 	if err != nil {
 		return -1, nil, err
 	}
+	// See execWithInput: a non-agent exec gets an absolute command and a
+	// pinned PATH.
+	cmd, env, err := dockerutil.ConfineExec(user, cmd, nil)
+	if err != nil {
+		return -1, nil, fmt.Errorf("backup: exec into %s: %w", containerID, err)
+	}
+	if err := m.checkConfinedExecEnv(ctx, containerID, user); err != nil {
+		return -1, nil, fmt.Errorf("backup: exec into %s: %w", containerID, err)
+	}
 	exec, err := m.Client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
 		Cmd:          cmd,
+		Env:          env,
 		User:         user,
 		AttachStdout: true,
 		AttachStderr: true,
@@ -821,4 +843,22 @@ func RepackTarWithExcludes(src io.Reader, dst *TarZstWriter, prefix string, excl
 		res.Bytes += hdr.Size
 	}
 	return res, nil
+}
+
+// checkConfinedExecEnv refuses a confined (non-agent) exec into a container
+// whose own environment sets a presence-only loader variable: the exec would
+// exit 0 without running, and a backup would read an empty archive as a
+// successful one (dockerutil.CheckConfinedExecContainerEnv).
+func (m *MobyDockerOps) checkConfinedExecEnv(ctx context.Context, containerID, user string) error {
+	if dockerutil.IsAgentExecUser(user) {
+		return nil
+	}
+	insp, err := m.Client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("inspect before a privileged exec: %w", err)
+	}
+	if insp.Container.Config == nil {
+		return nil
+	}
+	return dockerutil.CheckConfinedExecContainerEnv(insp.Container.Config.Env)
 }

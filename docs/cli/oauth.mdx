@@ -286,7 +286,7 @@ the built-in catalogue instead.
 
 ```bash
 crewship oauth auto-connect https://mcp.linear.app/sse --name linear-mcp
-crewship oauth auto-connect https://mcp.linear.app/sse --name linear
+crewship oauth auto-connect https://mcp.linear.app/sse --name linear --server <crew-server-id>
 crewship oauth auto-connect https://mcp.example/sse --name example \
   --oauth-client-id "$CLIENT_ID" --oauth-client-secret-stdin
 ```
@@ -294,6 +294,7 @@ crewship oauth auto-connect https://mcp.example/sse --name example \
 | Flag | Type | Description |
 |---|---|---|
 | `--name` | `string` | Name for the MCP server. Server default: `mcp-server`. |
+| `--server` | `string` | ID of the crew MCP server the account is for. When you authorize through the printed URL, the token is bound to that server for the agents of its crew only. Without it, or for a workspace server, nothing is bound; bind the credential to the agents yourself. |
 | `--oauth-client-id` | `string` | Existing OAuth app client ID when the provider does not support DCR. |
 | `--oauth-client-secret` | `string` | Existing app client secret. Prefer the stdin form so it does not reach shell history or the process table. |
 | `--oauth-client-secret-stdin` | `boolean` | Read the existing app client secret from stdin. Public PKCE clients can omit both secret flags. |

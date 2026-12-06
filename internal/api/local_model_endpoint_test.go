@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/creddelivery"
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
 
@@ -50,7 +51,7 @@ func TestResolveLocalModelEndpoint_Precedence(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, tc.assigned)
+			got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, tc.assigned, nil, creddelivery.ConsumerSidecarProxy)
 			if got.BaseURL != tc.want {
 				t.Errorf("resolveLocalModelEndpoint.BaseURL = %q, want %q", got.BaseURL, tc.want)
 			}
@@ -66,7 +67,7 @@ func TestResolveLocalModelEndpoint_NoneConfigured(t *testing.T) {
 	const wsID = "ws-empty"
 	mustExec(t, db, `INSERT INTO workspaces (id, name, slug) VALUES (?, 'E', 'e')`, wsID)
 
-	if got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, nil); got.BaseURL != "" {
+	if got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, nil, nil, creddelivery.ConsumerSidecarProxy); got.BaseURL != "" {
 		t.Errorf("expected empty (env fallback), got %q", got.BaseURL)
 	}
 }
@@ -90,7 +91,7 @@ func TestResolveLocalModelEndpoint_SkipsMalformedStored(t *testing.T) {
 		VALUES ('cr-bad', ?, 'bad', ?, 'ENDPOINT_URL', 'OLLAMA', 'ACTIVE', 'u1')`,
 		wsID, enc)
 
-	if got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, nil); got.BaseURL != "" {
+	if got := resolveLocalModelEndpoint(context.Background(), db, logger, "", wsID, nil, nil, creddelivery.ConsumerSidecarProxy); got.BaseURL != "" {
 		t.Errorf("expected malformed stored URL skipped, got %q", got.BaseURL)
 	}
 }
@@ -128,7 +129,7 @@ func TestResolveLocalModelEndpoint_WorkspaceDefaultHonoursHostGate(t *testing.T)
 			execOrFatal(t, db, `DELETE FROM agent_credentials`)
 			execOrFatal(t, db, `UPDATE credentials SET type = 'ENDPOINT_URL', encrypted_value = ? WHERE id = 'hb-cred'`,
 				mustEncrypt(t, `{"baseURL":"https://ep.example.com/v1","apiKey":"sk-endpoint-key"}`))
-			got := resolveLocalModelEndpoint(t.Context(), db, discardLogger(), "hb-agent", wsID, nil)
+			got := resolveLocalModelEndpoint(t.Context(), db, discardLogger(), "hb-agent", wsID, nil, nil, creddelivery.ConsumerSidecarProxy)
 			if has := got.BaseURL != "" && got.APIKey == "sk-endpoint-key"; has != tc.deliver {
 				t.Fatalf("workspace-default endpoint delivered = %v, want %v (%+v)", has, tc.deliver, got)
 			}

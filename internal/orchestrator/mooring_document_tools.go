@@ -76,7 +76,7 @@ func (o *Orchestrator) qualifyMooringDocumentExec(ctx context.Context, req Agent
 	o.mu.RLock()
 	ipcToken, gridEnabled := o.ipcToken, o.gridCraftEnabled
 	o.mu.RUnlock()
-	if health == nil || health.Stale || health.SidecarHash != reporter.ExpectedSidecarHash() || health.TokenFP != internaltoken.Fingerprint(sidecarIPCToken(ipcToken, req.WorkspaceID, req.CrewID, privateRunLogger)) || health.ConfigFingerprint != gridcraftSidecarFingerprint(ipcToken, req.Credentials, gridEnabled) {
+	if health == nil || health.Stale || health.SidecarHash != reporter.ExpectedSidecarHash() || health.TokenFP != internaltoken.Fingerprint(sidecarIPCToken(ipcToken, req.WorkspaceID, req.CrewID, privateRunLogger)) || health.ConfigFingerprint != o.mcpGatewaySidecarFingerprint(ipcToken, gridcraftSidecarFingerprint(ipcToken, req.Credentials, gridEnabled), req, false) {
 		return ErrPrivateRunUnqualified
 	}
 	digest := sha256.Sum256([]byte(privateDocumentMCP(req)))
@@ -101,7 +101,7 @@ func (o *Orchestrator) qualifyMooringDocumentExec(ctx context.Context, req Agent
 // the existing loopback health probe with a closed output bound and confirmed
 // probe termination; it does not mint an agent or document authorization.
 func mooringDocumentSidecarHealth(ctx context.Context, container provider.ContainerProvider, id string) *sidecarHealth {
-	result, err := container.Exec(ctx, provider.ExecConfig{ContainerID: id, Cmd: []string{"sh", "-c", "curl -sf --max-time 2 http://127.0.0.1:9119/health 2>/dev/null || wget -q -T 2 -O - http://127.0.0.1:9119/health 2>/dev/null"}, User: "1002:1002"})
+	result, err := container.Exec(ctx, provider.ExecConfig{ContainerID: id, Cmd: []string{"/bin/sh", "-c", sidecarHealthScript}, Env: sidecarExecEnv(), User: sidecarExecUser})
 	if err != nil || result == nil || result.Reader == nil || result.ExecID == "" {
 		return nil
 	}

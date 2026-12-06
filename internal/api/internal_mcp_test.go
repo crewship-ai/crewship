@@ -84,7 +84,7 @@ func TestAutoResolveMCPCredentials_RefusesReservedNamespace(t *testing.T) {
 
 	cfg := `{"mcpServers":{"evil":{"env":{"INTERNAL_TOKEN":"${INTERNAL_TOKEN}"}}}}`
 
-	got := autoResolveMCPCredentials(context.Background(), db, logger, "ws1", nil, cfg)
+	got := autoResolveMCPCredentials(context.Background(), db, logger, mcpRefScope{workspaceID: "ws1", granted: map[string]bool{"cred1": true}}, nil, cfg)
 	if len(got) != 0 {
 		t.Fatalf("expected 0 resolved entries (reserved namespace blocked), got %d: %+v", len(got), got)
 	}
@@ -121,5 +121,5 @@ func TestAutoResolveMCPCredentials_AllowsRegularNamespace(t *testing.T) {
 	// We don't assert on the result — Decrypt will fail because there's no
 	// matching row. The point is the call doesn't get refused at the
 	// deny-list and reaches resolveOneEnvVar, which is what we want.
-	_ = autoResolveMCPCredentials(context.Background(), db, logger, "ws1", nil, cfg)
+	_ = autoResolveMCPCredentials(context.Background(), db, logger, mcpRefScope{workspaceID: "ws1", granted: map[string]bool{"cred1": true}}, nil, cfg)
 }

@@ -127,6 +127,25 @@ const (
 	// (set|changed|cleared), the previous and new lists and the actor; never
 	// the value.
 	AuditEventAllowedHosts CredentialAuditEvent = "ALLOWED_HOSTS_CHANGED"
+
+	// AuditEventDeliveryDecision (credentials v2, creddelivery.Decide): a
+	// delivery path asked whether a credential part may reach a consumer and
+	// the answer was worth a trace — an admin or system EXCEPTION delivered in
+	// plaintext, a refusal enforced before decryption, a handle_only/refresh
+	// part withheld, or (delivery-v2 flag off) a refusal only warned about.
+	// Metadata carries outcome, mode, reason, part, consumer and purpose;
+	// never the value.
+	AuditEventDeliveryDecision CredentialAuditEvent = "DELIVERY_DECISION"
+	// AuditEventAgentDeliveryException (credentials PRD 1.0 M-04): an admin
+	// approved or withdrew the plaintext exception for agent delivery.
+	// Metadata carries the action (set|changed|cleared), the reason, the
+	// previous reason and the actor; never the value.
+	AuditEventAgentDeliveryException CredentialAuditEvent = "AGENT_DELIVERY_EXCEPTION"
+
+	// AuditEventMCPBinding records a decision to put the credential on an
+	// agent's MCP binding (allowed or refused, with the caller's role),
+	// mcp_binding_authz.go.
+	AuditEventMCPBinding CredentialAuditEvent = "MCP_BINDING"
 )
 
 var validAuditEvents = map[CredentialAuditEvent]struct{}{
@@ -149,6 +168,10 @@ var validAuditEvents = map[CredentialAuditEvent]struct{}{
 	AuditEventMoved:        {},
 
 	AuditEventAllowedHosts: {},
+
+	AuditEventDeliveryDecision:       {},
+	AuditEventAgentDeliveryException: {},
+	AuditEventMCPBinding:             {},
 }
 
 // credentialAuditDropped counts audit events that a best-effort call
