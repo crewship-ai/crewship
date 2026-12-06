@@ -8,11 +8,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"net/http"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -507,6 +509,15 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
 		return
 	}
+	var oldMode string
+	var oldDomains *string
+	networkEdit := req.NetworkMode != nil || req.AllowedDomains != nil
+	if networkEdit {
+		if err := tx.QueryRowContext(r.Context(), "SELECT network_mode, allowed_domains FROM crews WHERE id=? AND workspace_id=?", crewID, workspaceID).Scan(&oldMode, &oldDomains); err != nil {
+			replyInternalError(w, h.logger, "read previous network policy", err)
+			return
+		}
+	}
 	var previousCodexOuter bool
 	if req.AllowCodexOuterSandbox != nil {
 		if err := tx.QueryRowContext(r.Context(), `SELECT allow_codex_outer_sandbox FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&previousCodexOuter); err != nil {
@@ -637,6 +648,19 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "recheck crew settings authority", err)
 		}
 		return
+	}
+	if networkEdit {
+		expansion := networkExpansion(oldMode, parseAllowedDomains(oldDomains), c.NetworkMode, c.AllowedDomains)
+		if expansion != networkUnchangedOrNarrower {
+			if err := h.authorizeNetworkExpansion(r, tx, crewID, expansion); err != nil {
+				if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) {
+					replyError(w, http.StatusForbidden, "Insufficient permission to expand this crew's network")
+				} else {
+					replyInternalError(w, h.logger, "authorize network expansion", err)
+				}
+				return
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "commit crew settings", err)
