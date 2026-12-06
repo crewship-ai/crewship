@@ -342,7 +342,8 @@ Both `PATCH` and `PUT` are supported and behave identically (partial update -- o
 | `container_ttl_hours` | integer | Idle hours before the crew container is stopped (`0` = never stop, stored as `0`; negative is rejected) |
 | `max_ephemeral_agents` | integer | Per-crew hire-flow quota; must be between `0` and `100` |
 | `network_mode` | string | `"free"` or `"restricted"` |
-| `allowed_domains` | string[] | Allowed domains (restricted mode) |
+| `allowed_domains` | string[] | Replace the restricted-mode allowlist |
+| `add_allowed_domain` | string | Atomically add one exact host to a restricted crew. Send this separately from `allowed_domains` and `network_mode`. |
 | `mcp_config_json` | string | Raw MCP server config JSON (must contain `mcpServers` object) |
 | `escalation_config` | string | Escalation policy config JSON (thresholds 0-1, `auto_approve_threshold` > `require_approval_below`) |
 | `issue_prefix` | string | Issue identifier prefix (e.g., `"ENG"`); must match `^[A-Za-z0-9_-]{1,16}$` — letters, digits, underscore or hyphen, 1-16 characters — because it becomes part of the issue identifier, which is a single URL path segment. Empty string clears it (identifiers then use the first three letters of the crew slug upper-cased). Prefixes stored before this rule existed are left alone and keep working; they are refused on the next write |
@@ -366,7 +367,11 @@ Both `PATCH` and `PUT` are supported and behave identically (partial update -- o
 </Note>
 
 <Note>
-  Changing `network_mode`, `allowed_domains`, or `services_json` triggers a container restart so the docker provider picks up the new policy / sidecar set on the next agent run. Changing `runtime_image`, `devcontainer_config`, or `mise_config` invalidates `cached_image` + `config_hash` to force a rebuild.
+  An OWNER or ADMIN can expand network access. A MANAGER with a current manage grant for this crew can add exact hosts. Removing access can interrupt running work. In restricted mode the API saves added hosts immediately and applies them when the runtime is idle.
+
+  Read `network_apply_state` on the crew to follow a change. `saved` records the change, `pending_idle` means work is still running, and `applied_on_next_start` means the next start will use it. `active` confirms the running policy. If application fails, `apply_failed` includes a reason in `network_apply_error`.
+
+  Changing `runtime_image`, `devcontainer_config`, or `mise_config` invalidates `cached_image` + `config_hash` to force a rebuild.
 </Note>
 
 <Note>
