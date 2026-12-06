@@ -218,6 +218,7 @@ func TestServiceNetworkInternal(t *testing.T) {
 	}{
 		{"shared internal", `[{"Name":"instance","Internal":true}]`, "", false, true},
 		{"outbound", `[{"Name":"instance","Internal":false}]`, "", false, false},
+		{"ambiguous network name", `[{"Name":"instance","Internal":true},{"Name":"instance","Internal":false}]`, "", false, false},
 		{"missing instance", "[]", "", true, false},
 		{"unavailable", "", "", false, false},
 		{"dedicated inherits internal", `[{"Name":"instance","Internal":true}]`, "", true, true},

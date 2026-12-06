@@ -354,13 +354,20 @@ func (p *Provider) ServiceNetworkInternal(ctx context.Context, id, slug string) 
 	if err != nil {
 		return false
 	}
+	// Attachment uses a network name. A duplicate daemon entry cannot
+	// establish which bridge the next container will actually join.
+	byName := make(map[string]bool, len(nets.Items))
+	for _, n := range nets.Items {
+		_, duplicate := byName[n.Name]
+		byName[n.Name] = n.Internal && !duplicate
+	}
 	internal := func(name string) bool {
-		result, err := instanceNetworkInternal(nets.Items, name)
-		if err != nil && name == p.crewNetworkName(id) {
+		result, found := byName[name]
+		if !found && name == p.crewNetworkName(id) {
 			// A new per-crew bridge inherits the instance network's Internal flag.
-			result, err = instanceNetworkInternal(nets.Items, p.cfg.Network)
+			return p.cfg.Network != "" && byName[p.cfg.Network]
 		}
-		return err == nil && result
+		return name != "" && result
 	}
 	return internal(current) && internal(p.crewNetworkFor(id, slug))
 }
