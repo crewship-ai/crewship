@@ -30,7 +30,7 @@ func assertConfinedHelper(t *testing.T, name, user string, env, entrypoint []str
 	if !slices.Equal(env, dockerutil.PrivilegedExecWrapperEnv()) {
 		t.Fatalf("%s: Env = %v, want the privileged wrapper env", name, env)
 	}
-	for _, want := range []string{"PATH=" + dockerutil.PrivilegedExecPath, "LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH=", "GCONV_PATH=", "GLIBC_TUNABLES="} {
+	for _, want := range []string{"PATH=" + dockerutil.PrivilegedExecPath, "LD_PRELOAD=", "LD_AUDIT=", "LD_LIBRARY_PATH=", "GCONV_PATH=", "GLIBC_TUNABLES=", "SHELLOPTS=", "BASHOPTS="} {
 		if !slices.Contains(env, want) {
 			t.Fatalf("%s: Env lacks %q: %v", name, want, env)
 		}

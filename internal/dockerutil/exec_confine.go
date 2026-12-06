@@ -80,6 +80,12 @@ var privilegedExecLoaderVars = []string{
 	"GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "NLSPATH", "MALLOC_TRACE",
 	"MALLOC_CHECK_", "MALLOC_PERTURB_", "HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN",
 	"LANGUAGE", "XDG_CONFIG_HOME", "BASH_ENV", "ENV", "CURL_HOME", "WGETRC",
+	// bash imports both at startup and enables every option they list;
+	// SHELLOPTS=noexec makes a root helper's /bin/sh (bash on Fedora, RHEL
+	// and UBI images) read its script without running it and exit 0, which
+	// the legacy home copy would take for a finished copy and then remove
+	// the source volume (security review 9, finding 1). Empty enables none.
+	"SHELLOPTS", "BASHOPTS",
 }
 
 // privilegedExecPresenceLoaderVars are loader variables glibc's ld.so acts on

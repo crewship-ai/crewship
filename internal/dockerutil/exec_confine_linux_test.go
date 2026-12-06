@@ -109,3 +109,38 @@ func TestConfineExec_PresenceLoaderVariablesStopEnv(t *testing.T) {
 		}
 	}
 }
+
+// A crew containerEnv of SHELLOPTS=noexec makes bash read a script without
+// running it and exit 0. A root helper whose /bin/sh is bash (Fedora, RHEL,
+// UBI images) would then report a copy that never ran as done, and the legacy
+// home migration removes its source volume after exit 0 (security review 9,
+// finding 1). The helper and wrapper Env set SHELLOPTS and BASHOPTS empty, so
+// the script runs. The control run proves the probe works on this host.
+func TestPrivilegedHelperEnv_NeutralisesBashShellOptions(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	crewEnv := []string{"PATH=/usr/bin:/bin", "SHELLOPTS=noexec", "BASHOPTS=nullglob"}
+	script := []string{bash, "-c", "echo helper-script-ran"}
+
+	stdout, stderr, err := runMerged(t, script, crewEnv, nil)
+	if err != nil {
+		t.Fatalf("control run: %v (%s)", err, stderr)
+	}
+	if strings.Contains(stdout, "helper-script-ran") {
+		t.Fatalf("control: bash ran the script despite SHELLOPTS=noexec (%q); the probe does not work here", stdout)
+	}
+
+	helperEnv, err := PrivilegedHelperEnv(crewEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err = runMerged(t, script, crewEnv, helperEnv)
+	if err != nil {
+		t.Fatalf("helper run: %v (%s)", err, stderr)
+	}
+	if strings.TrimSpace(stdout) != "helper-script-ran" {
+		t.Fatalf("helper script output = %q (stderr %q): the crew's SHELLOPTS reached the root helper's shell", stdout, stderr)
+	}
+}
