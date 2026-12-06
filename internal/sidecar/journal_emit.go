@@ -3,10 +3,13 @@ package sidecar
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -321,15 +324,26 @@ func (s *Server) emitJournal(ctx context.Context, entryType, summary string, pay
 	_ = resp.Body.Close()
 }
 
-func (s *Server) recordNetworkDenial(ctx context.Context, authority string, port int) string {
+func (s *Server) recordNetworkDenial(denied *http.Request, authority string, port int) string {
 	if s.ipc == nil || s.ipc.CrewID == "" || s.ipc.BaseURL == "" {
 		return ""
 	}
-	body, err := json.Marshal(map[string]any{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "authority": authority, "default_port": port})
+	var proof string
+	scheme, value, _ := strings.Cut(denied.Header.Get("Proxy-Authorization"), " ")
+	if strings.EqualFold(scheme, "Basic") && len(value) < 4096 {
+		if raw, err := base64.StdEncoding.DecodeString(value); err == nil {
+			if name, p, found := strings.Cut(string(raw), ":"); found && name == "network-request" {
+				if ws, _, _, ok := internaltoken.VerifyNetworkDenialProof(s.ipc.AgentRunKey, p); ok && ws == s.ipc.WorkspaceID {
+					proof = p
+				}
+			}
+		}
+	}
+	body, err := json.Marshal(map[string]any{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "authority": authority, "default_port": port, "origin_proof": proof})
 	if err != nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(denied.Context(), 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.ipc.BaseURL+"/api/v1/internal/network-requests", bytes.NewReader(body))
 	if err != nil {

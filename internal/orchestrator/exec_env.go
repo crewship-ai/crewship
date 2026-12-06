@@ -2203,3 +2203,15 @@ func providerAuthSlot(name string) bool {
 	}
 	return false
 }
+
+func bindNetworkDenialProof(env []string, proof string) {
+	if proof == "" {
+		return
+	}
+	for i, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if value == "http://127.0.0.1:9119" && (strings.EqualFold(name, "http_proxy") || strings.EqualFold(name, "https_proxy")) {
+			env[i] = name + "=http://network-request:" + proof + "@127.0.0.1:9119"
+		}
+	}
+}

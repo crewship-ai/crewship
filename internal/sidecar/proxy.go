@@ -97,7 +97,7 @@ type Proxy struct {
 	transport          http.RoundTripper
 	freeMode           bool
 	allowPrivate       bool // #961: permit RFC1918/loopback dial targets (crew opt-in); link-local/metadata always blocked
-	onNetworkDenial    func(context.Context, string, int) string
+	onNetworkDenial    func(*http.Request, string, int) string
 	onEgress           EgressObserver
 	onLLMCall          LLMCallObserver
 	onLLMAdmission     func(context.Context, string, string, string) error
@@ -156,7 +156,7 @@ type ProxyConfig struct {
 	// callback by reference (no copy), so installing a new observer
 	// requires rebuilding the Proxy; for the sidecar's lifecycle that
 	// happens at startup only, which keeps this lock-free on the hot path.
-	OnNetworkDenial func(context.Context, string, int) string
+	OnNetworkDenial func(*http.Request, string, int) string
 	OnEgress        EgressObserver
 	// OnLLMCall is invoked after a successful LLM-provider call, with the
 	// parsed usage and quota signal. Optional. See LLMCallObserver.
@@ -1391,7 +1391,7 @@ func isLoopbackIP(s string) bool {
 func (p *Proxy) denyNetwork(w http.ResponseWriter, r *http.Request, authority string, defaultPort int) {
 	w.Header().Set("X-Crewship-Denial-Reason", "network_policy")
 	if p.onNetworkDenial != nil {
-		if id := p.onNetworkDenial(r.Context(), authority, defaultPort); id != "" {
+		if id := p.onNetworkDenial(r, authority, defaultPort); id != "" {
 			w.Header().Set("X-Crewship-Network-Request", id)
 		}
 	}

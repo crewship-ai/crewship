@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"net"
 	"net/http"
 	"strconv"
@@ -41,6 +42,7 @@ func deniedNetworkTarget(authority string, defaultPort int) (string, int, bool) 
 }
 
 type networkDenial struct {
+	OriginProof string `json:"origin_proof"`
 	CrewID      string `json:"crew_id"`
 	WorkspaceID string `json:"workspace_id"`
 	Authority   string `json:"authority"`
@@ -67,7 +69,24 @@ func (r *Router) recordNetworkDenial(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	id, err := recordCrewNetworkRequest(req.Context(), tx, d.WorkspaceID, d.CrewID, host, port, nil)
+	var origin *networkRequestOrigin
+	key := internaltoken.DeriveAgentRunKey(r.internalToken, d.WorkspaceID, d.CrewID)
+	if ws, agent, run, ok := internaltoken.VerifyNetworkDenialProof(key, d.OriginProof); ok && ws == d.WorkspaceID {
+		var chat string
+		err := tx.QueryRowContext(req.Context(), `SELECT json_extract(j.payload,'$.chat_id') FROM journal_entries j
+        JOIN agents a ON a.id=j.agent_id AND a.workspace_id=j.workspace_id AND a.crew_id=? AND a.deleted_at IS NULL
+        JOIN chats ch ON ch.id=json_extract(j.payload,'$.chat_id') AND ch.agent_id=a.id AND ch.workspace_id=a.workspace_id
+        WHERE j.trace_id=? AND j.workspace_id=? AND j.agent_id=? AND j.entry_type='run.started' AND (j.actor_type='orchestrator' OR json_extract(j.payload,'$.host_admitted')=1)
+        AND NOT EXISTS(SELECT 1 FROM journal_entries ended WHERE ended.trace_id=j.trace_id AND ended.workspace_id=j.workspace_id AND ended.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))
+        GROUP BY j.trace_id HAVING COUNT(*)=1`, d.CrewID, run, ws, agent).Scan(&chat)
+		if err == nil {
+			origin = &networkRequestOrigin{RunID: run, ChatID: chat, AgentID: agent}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			replyInternalError(w, r.logger, "resolve network request run", err)
+			return
+		}
+	}
+	id, err := recordCrewNetworkRequest(req.Context(), tx, d.WorkspaceID, d.CrewID, host, port, origin)
 	if err == nil {
 		err = tx.Commit()
 	}

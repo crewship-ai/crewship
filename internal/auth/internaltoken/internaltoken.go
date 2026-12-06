@@ -582,3 +582,19 @@ func Fingerprint(token string) string {
 	m.Write([]byte(fingerprintContext))
 	return hex.EncodeToString(m.Sum(nil))[:12]
 }
+
+// NetworkDenialProof binds a proxy refusal to a run. Domain separation means
+// this proof cannot authenticate agent API calls or approve network access.
+func NetworkDenialProof(runKey, workspace, agent, run string) string {
+	if runKey == "" {
+		return ""
+	}
+	return DeriveAgentRunToken("network-denial-v1:"+runKey, workspace, agent, run)
+}
+
+func VerifyNetworkDenialProof(runKey, proof string) (workspace, agent, run string, ok bool) {
+	if runKey == "" {
+		return "", "", "", false
+	}
+	return ValidateAgentRunToken("network-denial-v1:"+runKey, proof)
+}

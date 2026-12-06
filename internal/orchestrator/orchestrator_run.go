@@ -1897,6 +1897,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			o.warnCredentialIsolationFailOpenOnce(req.AgentID)
 		}
 		env = BuildEnvVarsSidecar(*req, keeperEnabled)
+		bindNetworkDenialProof(env, internaltoken.NetworkDenialProof(runKey, req.WorkspaceID, req.AgentID, req.RunID))
 		// #812: hand THIS agent its own per-agent bearer token. The agent
 		// presents it (Authorization: Bearer $CREWSHIP_AGENT_TOKEN) on sidecar
 		// calls — escalate/query curls and the memory MCP config — so the
