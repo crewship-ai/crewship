@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise persisted policy recovery inside a throwaway-server.sh run."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -105,6 +106,7 @@ class Instance:
                 (image_id, crew_id),
             ).rowcount
             require(changed == 1, "could not set the fixture's initial image")
+        return image_id
 
     def policy(self, crew_id):
         # Observe the revision and persisted state using a read-only connection.
@@ -113,6 +115,25 @@ class Instance:
                 "SELECT network_policy_revision, network_apply_state "
                 "FROM crews WHERE id=? AND deleted_at IS NULL", (crew_id,),
             ).fetchone()
+
+
+def remove_image_reference(instance_id, image_id):
+    # Image retention creates a never-started container outside the helper's
+    # runtime prefix. Remove only the reference for this installation and image.
+    digest = sha256(f"{instance_id}\0{image_id}".encode()).hexdigest()
+    name = "crewship-image-ref-" + digest
+    references = docker("ps", "--all", "--quiet", "--no-trunc", "--filter", f"name=^/{name}$").stdout.split()
+    if not references:
+        return
+    require(len(references) == 1, "multiple containers matched the fixture image reference name")
+    reference = json.loads(docker("inspect", references[0]).stdout)[0]
+    labels = reference["Config"]["Labels"]
+    require(reference["Name"] == "/" + name and reference["State"]["Status"] == "created"
+            and reference["Image"] == image_id
+            and labels.get("crewship.image.reference.instance-id") == instance_id
+            and labels.get("crewship.image.reference.image-id") == image_id,
+            "refusing to remove a container that is not this fixture's image reference")
+    docker("rm", reference["Id"])
 
 
 def container_facts(container):
@@ -146,23 +167,23 @@ def exercise(instance, helper, image, slug):
         "allow_private_endpoints": True,
         "devcontainer_config": json.dumps({"image": image}),
     })["id"]
-    instance.select_fixture_image(crew_id, image)
-    crew_path = "/crews/" + crew_id
-    container = instance.api("POST", crew_path + "/container-start")["container_id"]
-    runtime = container_facts(container)
-    networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", container).stdout)
-    require(len(networks) == 1, "expected one crew network for the HTTP fixture")
-    network = next(iter(networks))
-    # HTTP uses the ordinary non-model proxy path. Opaque TLS CONNECT
-    # requires host admission over TCP, but this server is bound to loopback.
-    peer = docker("run", "--detach", "--network", network, "--network-alias", HOST,
-                  image, "node", "-e",
-                  'require("node:http").createServer((req, res) => res.end("fence-fixture")).listen(80, "0.0.0.0")',
-                  ).stdout.strip()
-    try:
+    image_id = instance.select_fixture_image(crew_id, image)
+    with ExitStack() as cleanup:
+        cleanup.callback(remove_image_reference, instance.original["instance_id"], image_id)
+        crew_path = "/crews/" + crew_id
+        container = instance.api("POST", crew_path + "/container-start")["container_id"]
+        runtime = container_facts(container)
+        networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", container).stdout)
+        require(len(networks) == 1, "expected one crew network for the HTTP fixture")
+        network = next(iter(networks))
+        # HTTP uses the ordinary non-model proxy path. Opaque TLS CONNECT
+        # requires host admission over TCP, but this server is bound to loopback.
+        peer = docker("run", "--detach", "--network", network, "--network-alias", HOST,
+                      image, "node", "-e",
+                      'require("node:http").createServer((req, res) => res.end("fence-fixture")).listen(80, "0.0.0.0")',
+                      ).stdout.strip()
+        cleanup.callback(docker, "rm", "--force", peer)
         verify_restart(instance, helper, crew_path, crew_id, container, runtime, peer, network)
-    finally:
-        docker("rm", "--force", peer)
 
 
 def verify_restart(instance, helper, crew_path, crew_id, container, runtime, peer, network):
