@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"time"
 
@@ -66,11 +68,10 @@ func (h *ProxyHandler) CrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 
 func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspaceID string) (*crewHomeBackup, error) {
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT b.file_path
-		FROM backup_catalog b JOIN crews c ON c.id = ? AND c.workspace_id = b.workspace_id
-		WHERE b.workspace_id = ? AND (b.scope = 'workspace' OR (b.scope = 'crew' AND b.slug = c.slug))
-		ORDER BY b.created_at DESC, b.id DESC
-		LIMIT 20`, crewID, workspaceID)
+		SELECT file_path FROM backup_catalog
+		WHERE workspace_id = ? AND scope IN ('workspace', 'crew')
+		ORDER BY created_at DESC, id DESC
+		LIMIT 20`, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +82,9 @@ func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspa
 			return nil, err
 		}
 		manifest, err := backup.Inspect(ctx, file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
