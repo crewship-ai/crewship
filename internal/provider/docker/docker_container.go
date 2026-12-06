@@ -308,7 +308,7 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 	// must be inspected: an exit 0 below removes the legacy volume, and an
 	// unseen presence-only loader variable would make that exit 0 a copy
 	// that never ran.
-	helperEnv, err := p.privilegedHelperEnv(ctx, image, true)
+	helperImage, helperEnv, err := p.privilegedHelperImage(ctx, image)
 	if err != nil {
 		return failSafe("prepare copy helper", err)
 	}
@@ -353,10 +353,10 @@ func (p *Provider) migrateLegacyVolumeLabeled(ctx context.Context, legacy, targe
 	// root-owned target; without these caps cp -a under CapDrop ALL silently
 	// drops ownership, landing the agent's home as root and breaking the agent.
 	helperCfg := &container.Config{
-		Image:      image,
+		Image:      helperImage,
 		User:       "0:0",
 		Env:        helperEnv,
-		Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", "cp -a /from/. /to/ 2>/dev/null"},
+		Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", "cp -a /from/. /to/ 2>/dev/null"),
 	}
 	helperHost := &container.HostConfig{
 		NetworkMode: "none",
@@ -1439,7 +1439,7 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 		// helper mounts the agent's home at /mntvol/0: start it with the
 		// confined-exec environment and an absolute shell, so the agent's
 		// PATH or LD_PRELOAD cannot run its own file as root here.
-		helperEnv, err := p.privilegedHelperEnv(ctx, runtimeImage, false)
+		helperImage, helperEnv, err := p.privilegedHelperImage(ctx, runtimeImage)
 		if err != nil {
 			return fmt.Errorf("crew bind preparation: %w", err)
 		}
@@ -1447,10 +1447,10 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 		spans.Mark("ownership_prepare")
 		initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 			Config: &container.Config{
-				Image:      runtimeImage,
+				Image:      helperImage,
 				User:       "0:0",
 				Env:        helperEnv,
-				Entrypoint: []string{dockerutil.PrivilegedHelperShell, "-c", chownCmd},
+				Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", chownCmd),
 			},
 			HostConfig: host,
 		})

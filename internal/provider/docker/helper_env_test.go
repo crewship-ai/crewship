@@ -35,8 +35,8 @@ func assertConfinedHelper(t *testing.T, name, user string, env, entrypoint []str
 			t.Fatalf("%s: Env lacks %q: %v", name, want, env)
 		}
 	}
-	if len(entrypoint) == 0 || entrypoint[0] != "/bin/sh" {
-		t.Fatalf("%s: entrypoint %v, want an absolute /bin/sh", name, entrypoint)
+	if len(entrypoint) < 2 || !slices.Equal(entrypoint[:len(entrypoint)-1], dockerutil.PrivilegedHelperCommand("/bin/sh","-c")) {
+		t.Fatalf("%s: entrypoint %v, want a confined /bin/sh", name, entrypoint)
 	}
 }
 
@@ -77,7 +77,8 @@ func TestLegacyHomeCopyHelper_StartsWithConfinedEnv(t *testing.T) {
 		t.Fatal("copy helper not created")
 	}
 	c := f.creates[0]
-	assertConfinedHelper(t, "copy helper", c.User, c.Env, c.Entrypoint)
+	if c.Image != "sha256:cov" {t.Fatalf("copy image = %q", c.Image)}
+ assertConfinedHelper(t, "copy helper", c.User, c.Env, c.Entrypoint)
 }
 
 func TestLegacyHomeCopyHelper_RefusesPresenceLoaderImage(t *testing.T) {
@@ -111,24 +112,15 @@ func TestLegacyHomeCopyHelper_InspectFailureKeepsLegacyVolume(t *testing.T) {
 	}
 }
 
-// The ownership helper keeps its fallback: an inspect failure still starts it
-// with the confined environment, because a no-op there loses no data.
-func TestOwnershipHelper_InspectFailureStillConfined(t *testing.T) {
-	f := &covRT{imgInspectFn: func(int) (string, int) { return `{"message":"daemon busy"}`, 500 }}
-	p := f.provider(t, covRTConfig(t))
-	p.detected.Runtime = "docker"
-	if err := p.fixBindMountOwnership(context.Background(), "crew-image", crewDirs{}, []string{"home"}); err != nil {
-		t.Fatalf("ownership helper: %v", err)
-	}
-	if len(f.creates) != 1 {
-		t.Fatalf("creates = %d, want the one ownership helper", len(f.creates))
-	}
-	c := f.creates[0]
-	assertConfinedHelper(t, "ownership helper", c.User, c.Env, c.Entrypoint)
+func TestOwnershipHelper_InspectFailurePreventsCreate(t *testing.T) {
+ f:= &covRT{imgInspectFn:func(int)(string,int){return `{"message":"daemon busy"}`,500}}
+ p:=f.provider(t,covRTConfig(t))
+ p.detected.Runtime="docker"
+ if err:=p.fixBindMountOwnership(context.Background(),"crew-image",crewDirs{},[]string{"home"}); err==nil || len(f.creates)!=0 {t.Fatalf("inspect failure: err=%v creates=%d",err,len(f.creates))}
 }
 
 func fenceCrewContainer(env string) string {
-	return `{"Id":"0123456789abcdef0123","Config":{"Image":"crew-image","Env":` + env + `},"State":{"Running":true,"StartedAt":"2026-12-06T10:00:00Z"}}`
+	return `{"Id":"0123456789abcdef0123","Image":"sha256:crew","Config":{"Image":"crew-image","Env":` + env + `},"State":{"Running":true,"StartedAt":"2026-12-06T10:00:00Z"}}`
 }
 
 func TestEgressFenceHelper_StartsWithConfinedEnv(t *testing.T) {
@@ -143,7 +135,8 @@ func TestEgressFenceHelper_StartsWithConfinedEnv(t *testing.T) {
 		t.Fatalf("creates = %d, want the fence helper", len(f.creates))
 	}
 	c := f.creates[0]
-	if !slices.Equal(c.Env, dockerutil.PrivilegedExecWrapperEnv()) {
+	if c.Image != "sha256:crew" || !slices.Equal(c.Entrypoint,dockerutil.PrivilegedHelperCommand("/usr/local/bin/crewship-sidecar")) { t.Fatalf("unexpected fence image or entrypoint: %q %v",c.Image,c.Entrypoint) }
+ if !slices.Equal(c.Env, dockerutil.PrivilegedExecWrapperEnv()) {
 		t.Fatalf("fence helper Env = %v, want the privileged wrapper env", c.Env)
 	}
 }

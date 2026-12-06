@@ -205,7 +205,7 @@ func TestExec_PrivilegedRefusesLoaderVariablesInContainerEnv(t *testing.T) {
 		{"LD_LIBRARY_PATH, verified CLI", "1.7.1", []string{"LD_LIBRARY_PATH=/workspace/lib"}, dockerutil.ErrAppendedLoaderEnv},
 		{"GCONV_PATH, verified CLI", "1.7.1", []string{"GCONV_PATH=/workspace/gconv"}, dockerutil.ErrAppendedLoaderEnv},
 		{"GLIBC_TUNABLES, verified CLI", "1.7.1", []string{"GLIBC_TUNABLES=glibc.malloc.check=3"}, dockerutil.ErrAppendedLoaderEnv},
-		{"RES_OPTIONS, verified CLI (overridden)", "1.7.1", []string{"RES_OPTIONS=ndots:2"}, nil},
+		{"RES_OPTIONS, verified CLI", "1.7.1", []string{"RES_OPTIONS=ndots:2"}, dockerutil.ErrAppendedLoaderEnv},
 		{"clean env, old CLI", "0.9.0", []string{"PATH=/usr/bin", "LANGUAGE=en"}, nil},
 	}
 	for _, tc := range cases {
