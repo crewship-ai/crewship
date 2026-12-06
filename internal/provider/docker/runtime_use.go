@@ -199,7 +199,7 @@ func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containe
 		if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, cfg.Slug); err != nil {
 			return err
 		}
-		if err := p.ensureEgressFence(ctx, *cfg, containerID, c.Image); err != nil {
+		if err := p.ensureEgressFence(ctx, *cfg, containerID); err != nil {
 			return fmt.Errorf("%w: prepare fence for occupancy probe: %w", provider.ErrRuntimeImageUpdatePending, err)
 		}
 	}

@@ -87,20 +87,19 @@ func (p *Provider) egressFenceApplicable(team provider.CrewConfig) error {
 
 // ensureEgressFence installs the fence on containerID when team is on the
 // pilot list and the fence is not already in place for the container's
-// current start. image is the crew container's image, reused for the helper
-// because it is guaranteed to be present locally.
-func (p *Provider) ensureEgressFence(ctx context.Context, team provider.CrewConfig, containerID, image string) error {
+// current start. The helper uses the running container's image ID.
+func (p *Provider) ensureEgressFence(ctx context.Context, team provider.CrewConfig, containerID string) error {
 	if !p.egressFenceWanted(team) {
 		return nil
 	}
-	return p.installEgressFence(ctx, team, containerID, image)
+	return p.installEgressFence(ctx, team, containerID)
 }
 
 // installEgressFence installs the fence for team on containerID unless it is
 // already confirmed for the container's current start. It does not ask
 // whether the crew is on the list: the exec guard calls it for a container
 // this provider fenced before, whatever the list or labels say now.
-func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewConfig, containerID, image string) error {
+func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewConfig, containerID string) error {
 	if err := p.egressFenceApplicable(team); err != nil {
 		return err
 	}
@@ -118,19 +117,10 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 	if p.fenceCurrent(containerID, startedAt, key) {
 		return nil
 	}
-	var containerEnv []string
-	if inspect.Container.Config != nil {
-		containerEnv = inspect.Container.Config.Env
-
-	}
-	// The helper runs the sidecar as root from the crew image, whose ENV
-	// carries the crew's containerEnv. It starts with the confined-exec
-	// environment, and a presence-only loader variable is refused here: it
-	// would turn the helper into ldd, which exits 0, and exit 0 reads as
-	// "fence present".
-	helperEnv, err := dockerutil.PrivilegedHelperEnv(containerEnv)
-	if err != nil {
-		return fmt.Errorf("egress fence: %w", err)
+	if cfg := inspect.Container.Config; cfg != nil {
+		if err := dockerutil.CheckConfinedExecContainerEnv(cfg.Env); err != nil {
+			return fmt.Errorf("egress fence: %w", err)
+		}
 	}
 	// One helper per container at a time: concurrent execs after an outside
 	// restart would otherwise each start one. The second waiter finds the
@@ -142,9 +132,12 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 		return nil
 	}
 	began := time.Now()
-	image = inspect.Container.Image
-	if image == "" {
+	if inspect.Container.Image == "" {
 		return errors.New("egress fence: crew container inspect has no image ID")
+	}
+	image, helperEnv, err := p.privilegedHelperImage(ctx, inspect.Container.Image)
+	if err != nil {
+		return fmt.Errorf("egress fence: %w", err)
 	}
 	out, err := p.runFenceHelper(ctx, team, containerID, image, helperEnv, targets.dests)
 	if err != nil {
@@ -338,11 +331,7 @@ func (p *Provider) guardFencedExec(ctx context.Context, containerID string) (fen
 	// EnsureCrewRuntime installs it.
 	if v, ok := p.fenceTeams.Load(team.ID); ok && c.State != nil && c.State.Running {
 		known := v.(provider.CrewConfig)
-		image := ""
-		if c.Config != nil {
-			image = c.Config.Image
-		}
-		if err := p.installEgressFence(ctx, known, id, image); err != nil {
+		if err := p.installEgressFence(ctx, known, id); err != nil {
 			p.stopUnfenced(ctx, known, id, err)
 			return fencedExec{}, err
 		}
@@ -597,7 +586,7 @@ func (p *Provider) refreshFenceServices(ctx context.Context, team provider.CrewC
 	if err != nil || cid == "" || !running {
 		return err
 	}
-	if err := p.installEgressFence(ctx, team, cid, ""); err != nil {
+	if err := p.installEgressFence(ctx, team, cid); err != nil {
 		p.stopUnfenced(ctx, team, cid, err)
 		return err
 	}

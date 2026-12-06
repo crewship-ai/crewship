@@ -66,7 +66,7 @@ func TestEgressFenceApplicable(t *testing.T) {
 // every existing crew keeps today's behaviour byte for byte.
 func TestEnsureEgressFenceNoopWhenNotListed(t *testing.T) {
 	p := &Provider{logger: slog.Default()} // nil client: any call would panic
-	if err := p.ensureEgressFence(context.Background(), provider.CrewConfig{Slug: "lab", NetworkMode: "restricted"}, "cid", "img"); err != nil {
+	if err := p.ensureEgressFence(context.Background(), provider.CrewConfig{Slug: "lab", NetworkMode: "restricted"}, "cid"); err != nil {
 		t.Fatalf("unlisted crew: %v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestEnsureEgressFenceNoopWhenNotListed(t *testing.T) {
 func TestEnsureEgressFenceRefusesInapplicable(t *testing.T) {
 	t.Setenv("CREWSHIP_RUNTIME", "runc")
 	p := &Provider{cfg: Config{EgressFenceCrews: []string{"lab"}}, logger: slog.Default()}
-	err := p.ensureEgressFence(context.Background(), provider.CrewConfig{Slug: "lab", NetworkMode: "restricted", Privileged: true}, "cid", "img")
+	err := p.ensureEgressFence(context.Background(), provider.CrewConfig{Slug: "lab", NetworkMode: "restricted", Privileged: true}, "cid")
 	if !errors.Is(err, errFenceUnsupported) {
 		t.Fatalf("privileged listed crew must be refused, got %v", err)
 	}

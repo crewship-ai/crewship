@@ -129,10 +129,12 @@ func fenceCrewContainer(env string) string {
 
 func TestEgressFenceHelper_StartsWithConfinedEnv(t *testing.T) {
 	t.Setenv("CREWSHIP_RUNTIME", "runc")
-	f := &covRT{inspectBody: fenceCrewContainer(`["PATH=/home/agent/.local/bin:/usr/bin","LD_PRELOAD=/home/agent/x.so"]`)}
+	f := &covRT{inspectBody: fenceCrewContainer(`[]`), imgInspectFn: func(int) (string, int) {
+		return `{"Id":"sha256:crew","Config":{"Env":["PATH=/usr/bin:/bin"]}}`, 200
+	}}
 	p := f.provider(t, covRTConfig(t))
 	team := provider.CrewConfig{ID: "crew-1", Slug: "lab", NetworkMode: "restricted"}
-	if err := p.installEgressFence(context.Background(), team, "0123456789abcdef0123", ""); err != nil {
+	if err := p.installEgressFence(context.Background(), team, "0123456789abcdef0123"); err != nil {
 		t.Fatalf("fence: %v", err)
 	}
 	if len(f.creates) != 1 {
@@ -153,7 +155,7 @@ func TestEgressFenceHelper_RefusesPresenceLoaderEnv(t *testing.T) {
 	f := &covRT{inspectBody: fenceCrewContainer(`["LD_TRACE_LOADED_OBJECTS=1"]`)}
 	p := f.provider(t, covRTConfig(t))
 	team := provider.CrewConfig{ID: "crew-1", Slug: "lab", NetworkMode: "restricted"}
-	err := p.installEgressFence(context.Background(), team, "0123456789abcdef0123", "")
+	err := p.installEgressFence(context.Background(), team, "0123456789abcdef0123")
 	if !errors.Is(err, dockerutil.ErrPresenceLoaderEnv) {
 		t.Fatalf("err = %v, want ErrPresenceLoaderEnv", err)
 	}
