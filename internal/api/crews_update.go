@@ -266,23 +266,6 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if networkChanged && !deferExpansion {
-		// Revocations may interrupt existing work. Wait for crewshipd to
-		// acknowledge the stop before reporting the result to the operator.
-		state := "applied_on_next_start"
-		var reason *string
-		if err := h.restartCrewContainer(r.Context(), crewID); err != nil {
-			state = "apply_failed"
-			message := "Could not confirm runtime stop"
-			reason = &message
-			h.logger.Warn("apply immediate crew network change", "crew_id", crewID, "error", err)
-		}
-		if _, err := h.db.ExecContext(r.Context(), `UPDATE crews SET network_apply_state=?, network_apply_error=? WHERE id=? AND network_policy_revision=?`, state, reason, crewID, policyRevision); err != nil {
-			replyInternalError(w, h.logger, "record runtime stop result", err)
-			return
-		}
-		c.NetworkApplyState, c.NetworkApplyError = &state, reason
-	}
 	// #1638: an explicit 0 means "reset to the server default" — the wording
 	// docs/cli/crew.mdx uses for `--memory-mb 0`. This used to store the 0,
 	// and the runtime's `<= 0` fallback then sized the crew at 8 GiB: double
@@ -724,6 +707,24 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if notify != nil {
 		notify()
+	}
+
+	if networkChanged && !deferExpansion {
+		// Revocations may interrupt existing work. Wait for crewshipd to
+		// acknowledge the stop before reporting the result to the operator.
+		state := "applied_on_next_start"
+		var reason *string
+		if err := h.restartCrewContainer(r.Context(), crewID); err != nil {
+			state = "apply_failed"
+			message := "Could not confirm runtime stop"
+			reason = &message
+			h.logger.Warn("apply immediate crew network change", "crew_id", crewID, "error", err)
+		}
+		if _, err := h.db.ExecContext(r.Context(), `UPDATE crews SET network_apply_state=?, network_apply_error=? WHERE id=? AND network_policy_revision=?`, state, reason, crewID, policyRevision); err != nil {
+			replyInternalError(w, h.logger, "record runtime stop result", err)
+			return
+		}
+		c.NetworkApplyState, c.NetworkApplyError = &state, reason
 	}
 
 	// #1638: same advisory as Create, computed from the row as it now stands
