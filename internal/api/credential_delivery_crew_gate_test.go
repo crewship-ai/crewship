@@ -15,6 +15,12 @@ func crewGateRig(t *testing.T, set string, v2 bool) (got map[string]string, rows
 	prev := processCredentialDeliveryV2.Load()
 	setProcessCredentialDeliveryV2(v2)
 	t.Cleanup(func() { setProcessCredentialDeliveryV2(prev) })
+	// The crew-service audit dedup is process-wide and every rig uses the
+	// same crew and credential ids: start each rig with an empty one, or a
+	// row an earlier test wrote (in shuffled order) suppresses this one.
+	prevDedup := crewServiceAuditDedup
+	crewServiceAuditDedup = newCredDeliveryAuditDedup()
+	t.Cleanup(func() { crewServiceAuditDedup = prevDedup })
 	db, wsID, _ := seedHostBoundRig(t, "free", "", "")
 	if set != "" {
 		execOrFatal(t, db, `UPDATE credentials SET `+set+` WHERE id = 'hb-cred'`)

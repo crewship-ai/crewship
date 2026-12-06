@@ -151,7 +151,12 @@ func rawToolCall(name string) string {
 func TestMCPGatewayV1_RefusalFloodIsAggregated(t *testing.T) {
 	h := newGatewayHarness(t)
 	h.authority.auditFail.Store(true)
-	h.s.mcpV1.audit.denialWindow = 300 * time.Millisecond
+	// A window longer than the test: the flood must aggregate however slowly
+	// it runs (the race detector makes 200 calls take longer than any short
+	// window), and the summaries are flushed explicitly below.
+	h.s.mcpV1.audit.mu.Lock()
+	h.s.mcpV1.audit.denialWindow = time.Hour
+	h.s.mcpV1.audit.mu.Unlock()
 	up := newFakeMCPUpstream(t, eraModern, true)
 	h.authority.set("agent-a", bearerSpec("srv-1", up))
 	tok := h.token("agent-a", "run-1")
@@ -169,7 +174,7 @@ func TestMCPGatewayV1_RefusalFloodIsAggregated(t *testing.T) {
 	if n := h.s.mcpV1.audit.Pending(); n > mcpAuditMaxDenialKeysPerAgent+2 {
 		t.Fatalf("cycling server ids queued %d audit records", n)
 	}
-	time.Sleep(400 * time.Millisecond) // the window ends; summaries are queued
+	h.s.mcpV1.audit.flushDenials(true) // end every window; summaries are queued
 	h.authority.auditFail.Store(false)
 	total := flood + 3*mcpAuditMaxDenialKeysPerAgent
 	deadline := time.Now().Add(5 * time.Second)
