@@ -14,6 +14,7 @@ import (
 	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -2189,31 +2190,45 @@ func (p *Provider) StopRevokedNetworkRuntime(ctx context.Context, crewID, slug s
 }
 
 func (p *Provider) stopRevokedCrewContainers(ctx context.Context, crewID, name string) error {
-	err := p.stopCrewRuntime(ctx, name, 1)
-	if err != nil && !cerrdefs.IsNotFound(err) {
-		return err
+	var stops sync.WaitGroup
+	var errMu sync.Mutex
+	var stopErrs []error
+	recordError := func(err error) {
+		errMu.Lock()
+		stopErrs = append(stopErrs, err)
+		errMu.Unlock()
 	}
-	if p.cfg.InstanceID == "" {
-		return nil
+	stop := func(id string) {
+		stops.Go(func() {
+			if err := p.stopCrewRuntime(ctx, id, 1); err != nil && !cerrdefs.IsNotFound(err) {
+				recordError(err)
+			}
+		})
 	}
 
 	// A slug edit can leave a runtime under the previous name. Confirm stop
 	// for every runtime with this crew's immutable installation/crew labels.
-	filters := make(client.Filters).Add("label", crewCrewIDLabel+"="+crewID)
-	listed, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
-	if err != nil {
-		return fmt.Errorf("list crew runtimes for revocation: %w", err)
-	}
-	for _, c := range listed.Items {
-		if c.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID || c.Labels[crewCrewIDLabel] != crewID ||
-			c.Labels[crewKindLabel] != crewRuntimeKind || slices.Contains(c.Names, "/"+name) {
-			continue
+	// Issue stops independently so one slow audit drain or stop does not
+	// consume the revocation deadline before the other runtimes are tried.
+	stop(name)
+	if p.cfg.InstanceID != "" {
+		filters := make(client.Filters).Add("label", crewCrewIDLabel+"="+crewID)
+		listed, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+		if err != nil {
+			recordError(fmt.Errorf("list crew runtimes for revocation: %w", err))
 		}
-		if err := p.stopCrewRuntime(ctx, c.ID, 1); err != nil && !cerrdefs.IsNotFound(err) {
-			return err
+		for _, c := range listed.Items {
+			if c.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID || c.Labels[crewCrewIDLabel] != crewID ||
+				c.Labels[crewKindLabel] != crewRuntimeKind || slices.ContainsFunc(c.Names, func(alias string) bool {
+				return strings.TrimPrefix(alias, "/") == name
+			}) {
+				continue
+			}
+			stop(c.ID)
 		}
 	}
-	return nil
+	stops.Wait()
+	return errors.Join(stopErrs...)
 }
 
 // stopIdleCrewRuntime stops a runtime whose idleness the caller confirmed

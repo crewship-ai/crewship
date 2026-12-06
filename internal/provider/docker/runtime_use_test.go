@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -313,6 +314,89 @@ func TestNetworkRevocationStopsRuntimeUnderPreviousSlug(t *testing.T) {
 	if len(stops) != 1 || <-stops != "old-runtime" {
 		t.Fatal("expected to stop only this installation's runtime under the old slug")
 	}
+}
+
+func TestNetworkRevocationRetriesPartialStopAfterRename(t *testing.T) {
+	const instance = "installation"
+	const crewID = "crew"
+	const current = "crewship-team-new-crew"
+	const previous = "previous-runtime"
+	const oldest = "oldest-runtime"
+	oldestStopped := make(chan struct{})
+	attempts := make(map[string]int)
+	var mu sync.Mutex
+	labels := map[string]string{
+		resourcelifecycle.InstanceLabel: instance, crewCrewIDLabel: crewID, crewKindLabel: crewRuntimeKind,
+	}
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "current-runtime", "Names": []string{current}, "Labels": labels},
+				{"Id": previous, "Names": []string{"/crewship-team-previous-crew"}, "Labels": labels},
+				{"Id": oldest, "Names": []string{"/crewship-team-oldest-crew"}, "Labels": labels},
+				{"Id": "foreign-runtime", "Labels": map[string]string{
+					resourcelifecycle.InstanceLabel: "foreign", crewCrewIDLabel: crewID, crewKindLabel: crewRuntimeKind,
+				}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/stop"):
+			id := extractContainerID(r.URL.Path)
+			mu.Lock()
+			attempts[id]++
+			attempt := attempts[id]
+			mu.Unlock()
+			switch id {
+			case current, previous:
+				if attempt == 1 {
+					select {
+					case <-oldestStopped:
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_ = json.NewEncoder(w).Encode(map[string]string{"message": id + " stop failed"})
+					case <-r.Context().Done():
+					}
+					return
+				}
+			case oldest:
+				if attempt == 1 {
+					close(oldestStopped)
+				} else {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			default:
+				t.Errorf("unexpected stop of %q", id)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected daemon request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	t.Cleanup(cleanup)
+	p.cfg.InstanceID = instance
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	assertAttempts := func(want int) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(attempts) != 3 || attempts[current] != want || attempts[previous] != want || attempts[oldest] != want {
+			t.Fatalf("stop attempts = %v; want %d each for current and both previous runtimes", attempts, want)
+		}
+	}
+
+	err := p.StopRevokedNetworkRuntime(ctx, crewID, "new")
+	if err == nil || !strings.Contains(err.Error(), current+" stop failed") || !strings.Contains(err.Error(), previous+" stop failed") {
+		t.Fatalf("partial revocation = %v; want both stop errors", err)
+	}
+	assertAttempts(1)
+	if err := p.StopRevokedNetworkRuntime(ctx, crewID, "new"); err != nil {
+		t.Fatalf("retry after partial revocation: %v", err)
+	}
+	assertAttempts(2)
 }
 
 func TestRuntimeUseCancelledWhileWaitingForCrewOperationReleasesReservation(t *testing.T) {
