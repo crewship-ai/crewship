@@ -688,6 +688,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return ErrArtifactRefUnavailable
 	}
 	triggerMessageID := generateMsgID()
+	if msgOpt.NetworkContinuation {
+		triggerMessageID = conversation.NetworkContinuationMessageID(msgOpt.QueuedItemID)
+	}
 	if (msgOpt.HumanResume || resend) && msgOpt.OriginalTriggerMessageID != "" {
 		triggerMessageID = msgOpt.OriginalTriggerMessageID
 	}
@@ -879,11 +882,17 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if documentCreation != nil {
 			return b.convStore.AppendDocumentCreation(ctx, chatID, message, *documentCreation, info.HumanAuthority)
 		}
-		if err := b.convStore.Append(ctx, chatID, message); err != nil {
-			return err
-		}
-		if err := b.convStore.SyncSession(ctx, chatID); err != nil {
-			return err
+		if msgOpt.NetworkContinuation {
+			if err := b.convStore.AppendNetworkContinuation(ctx, chatID, msgOpt.QueuedItemID, message, msgOpt.HumanAuthority); err != nil {
+				return err
+			}
+		} else {
+			if err := b.convStore.Append(ctx, chatID, message); err != nil {
+				return err
+			}
+			if err := b.convStore.SyncSession(ctx, chatID); err != nil {
+				return err
+			}
 		}
 		if hasArtifactRefs {
 			if err := b.artifactRefRecorder.RecordArtifactRefVersions(ctx, info.HumanAuthority, triggerMessageID, artifactRefs, artifactRefVersions); err != nil {
@@ -999,6 +1008,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			if err := persistUserMsg(); err != nil {
 				if errors.Is(err, ErrArtifactConsentStale) {
 					return reportSavedSheetConsent(), nil
+				}
+				if errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) {
+					return err, nil
 				}
 				b.logger.Error("failed to save the refused user message", "error", err, "chat_id", chatID, "code", code)
 				return refusal, nil

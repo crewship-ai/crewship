@@ -46,8 +46,9 @@ type ChatMessageOption struct {
 	// QueueIfBusy asks the handler to queue the message when the chat already
 	// has a live run (send_message.queue_if_busy, Chat v5 B4) instead of
 	// refusing it. QueuedItemID marks a server-started run of a queued message.
-	QueueIfBusy  bool   `json:"-"`
-	QueuedItemID string `json:"-"`
+	QueueIfBusy         bool   `json:"-"`
+	QueuedItemID        string `json:"-"`
+	NetworkContinuation bool   `json:"-"`
 	// Chat v5 client opt-ins. A client that omits them gets today's
 	// behaviour exactly.
 	//   - DeferOnMissingCredential (B9): a message whose agent has no model

@@ -77,7 +77,8 @@ type Item struct {
 	NotRunReason string `json:"not_run_reason,omitempty"`
 	// Authority is the author's chat authority receipt (JSON) the run
 	// resumes on. Never sent to clients.
-	Authority string `json:"-"`
+	Authority           string `json:"-"`
+	NetworkContinuation bool   `json:"-"`
 }
 
 // Item not-run reasons.
@@ -180,12 +181,12 @@ func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID,
 	return id, nil
 }
 
-const itemColumns = `id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, not_run_reason, authority`
+const itemColumns = `id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, not_run_reason, authority,` + isNetworkContinuation
 
 func scanItem(row interface{ Scan(...any) error }) (Item, error) {
 	var it Item
 	var rawAttachments, created string
-	if err := row.Scan(&it.ID, &it.ChatID, &it.UserID, &it.Content, &rawAttachments, &it.MaxTurns, &it.Position, &it.State, &created, &it.NotRunReason, &it.Authority); err != nil {
+	if err := row.Scan(&it.ID, &it.ChatID, &it.UserID, &it.Content, &rawAttachments, &it.MaxTurns, &it.Position, &it.State, &created, &it.NotRunReason, &it.Authority, &it.NetworkContinuation); err != nil {
 		return Item{}, err
 	}
 	if json.Unmarshal([]byte(rawAttachments), &it.Attachments) != nil || it.Attachments == nil {
@@ -228,11 +229,14 @@ func (s *Store) List(ctx context.Context, chatID string) ([]Item, error) {
 	return items, nil
 }
 
-// A human may revoke a request between listing a queued continuation and
-// claiming it. Use the predicate on both operations to fence that race.
+const isNetworkContinuation = `EXISTS (
+	SELECT 1 FROM crew_network_request_runs o WHERE o.queued_message_id=chat_queued_messages.id
+)`
+
+// Use the same policy predicate for wake, claim and transcript admission.
 const networkRequestsActive = `NOT EXISTS (
 	SELECT 1 FROM crew_network_request_runs o JOIN crew_network_requests q ON q.id=o.request_id
-	WHERE o.queued_message_id=chat_queued_messages.id AND q.state<>'active'
+	WHERE o.queued_message_id=chat_queued_messages.id AND (q.state<>'active' OR o.wait_authority IS NULL)
 )`
 
 // ClaimNext moves the first queued item of a chat to starting and returns
@@ -323,7 +327,7 @@ func (s *Store) PromoteWithAuthority(ctx context.Context, chatID, id, userID, au
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages
 		SET state = 'queued', updated_at = ?, not_run_reason = '',
-		    authority = CASE WHEN ? <> '' THEN ? ELSE authority END,
+		    authority = CASE WHEN ? <> '' AND NOT `+isNetworkContinuation+` THEN ? ELSE authority END,
 		    position = COALESCE((SELECT MIN(position) FROM chat_queued_messages WHERE chat_id = ?), 1) - 1
 		WHERE id = ? AND chat_id = ? AND user_id = ? AND state IN ('queued', 'paused')`,
 		formatTime(s.now()), authority, authority, chatID, id, chatID, userID)
@@ -359,12 +363,14 @@ func (s *Store) PauseChat(ctx context.Context, chatID string) (int, error) {
 	return int(n), nil
 }
 
-// PauseAllAfterRestart sets every queued or starting item to paused and
-// every starting credential wait back to waiting. Called once at boot: no
-// run survives a restart, and a restart must never start a turn on its own.
+// PauseAllAfterRestart pauses ordinary chat turns and resets claimed waits.
+// An explicit network wait keeps its pending wake, including an interrupted
+// claim. User-paused items stay paused.
 func (s *Store) PauseAllAfterRestart(ctx context.Context) error {
 	now := formatTime(s.now())
-	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'paused', updated_at = ? WHERE state IN ('queued', 'starting')`, now); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages
+		SET state=CASE WHEN `+isNetworkContinuation+` AND `+networkRequestsActive+` THEN 'queued' ELSE 'paused' END, updated_at=?
+		WHERE state IN ('queued', 'starting')`, now); err != nil {
 		return fmt.Errorf("pause queues after restart: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE chat_credential_waits SET state = 'waiting', updated_at = ? WHERE state = 'starting'`, now); err != nil {

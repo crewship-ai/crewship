@@ -41,8 +41,9 @@ func UpdateRequestAvailability(ctx context.Context, tx *sql.Tx, crew, mode strin
 	for _, c := range changes {
 		if c.state == "revoked" {
 			// A continuation may depend on several requests. Retire the entire
-			// wait and any still-unclaimed message in this policy transaction.
-			if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_messages WHERE state IN ('queued','paused') AND id IN (
+			// wait and its pending message in this policy transaction. A claim
+			// cannot reach the transcript without consuming this same row.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_messages WHERE id IN (
 				SELECT queued_message_id FROM crew_network_request_runs WHERE request_id=?)`, c.id); err != nil {
 				return err
 			}

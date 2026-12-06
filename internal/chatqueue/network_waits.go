@@ -53,7 +53,8 @@ func (s *Store) QueueReadyNetworkRuns(ctx context.Context) ([]string, error) {
 		}
 	}
 	// A restart after the enqueue but before the wake still drains this item.
-	rows, err = s.db.QueryContext(ctx, `SELECT DISTINCT m.chat_id FROM chat_queued_messages m JOIN crew_network_request_runs o ON o.queued_message_id=m.id WHERE m.state='queued' ORDER BY m.chat_id LIMIT 50`)
+	rows, err = s.db.QueryContext(ctx, `SELECT DISTINCT chat_id FROM chat_queued_messages
+		WHERE state='queued' AND `+isNetworkContinuation+` AND `+networkRequestsActive+` ORDER BY chat_id LIMIT 50`)
 	if err != nil {
 		return nil, err
 	}

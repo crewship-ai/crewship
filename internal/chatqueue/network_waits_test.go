@@ -123,3 +123,44 @@ func TestNetworkWaitRevocationBeforeClaim(t *testing.T) {
 		t.Fatal(reason, err)
 	}
 }
+
+func TestNetworkWaitRestartPreservesContinuationAndPausesOrdinaryMessage(t *testing.T) {
+	ctx := t.Context()
+	db := seedNetworkWait(t)
+	store := NewStore(db)
+	for _, q := range []string{
+		`UPDATE work_items SET state='succeeded'`, `UPDATE work_attempts SET ended_at='now'`,
+		`UPDATE crew_network_requests SET state='active'`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.QueueReadyNetworkRuns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first, ok, err := store.ClaimNext(ctx, "chat")
+	if err != nil || !ok || !first.NetworkContinuation {
+		t.Fatalf("initial claim: %+v %t %v", first, ok, err)
+	}
+	ordinary, err := store.Enqueue(ctx, "chat", "alice", "ordinary message", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := NewStore(db)
+	for range 2 {
+		if err := restarted.PauseAllAfterRestart(ctx); err != nil {
+			t.Fatal(err)
+		}
+		chats, err := restarted.QueueReadyNetworkRuns(ctx)
+		if err != nil || len(chats) != 1 || chats[0] != "chat" {
+			t.Fatalf("wake after restart = %v, %v", chats, err)
+		}
+		items, err := restarted.List(ctx, "chat")
+		if err != nil || len(items) != 2 || items[0].ID != first.ID || items[0].State != StateQueued ||
+			items[1].ID != ordinary.ID || items[1].State != StatePaused {
+			t.Fatalf("queue after restart: %+v, %v", items, err)
+		}
+	}
+}

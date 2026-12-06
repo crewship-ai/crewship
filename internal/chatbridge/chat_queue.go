@@ -113,8 +113,8 @@ func (b *Bridge) deliverStagedUploads(ctx context.Context, crewID, containerID s
 	}
 }
 
-// RecoverQueueAfterRestart pauses every queued message and resets claimed
-// credential waits. Call once at boot, before the server accepts sends.
+// RecoverQueueAfterRestart pauses ordinary messages and recovers claimed
+// waits. Call once at boot, before the server accepts sends.
 func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 	if b.queue == nil {
 		return nil
@@ -380,7 +380,7 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 // afterQueuedTurn is called once a turn that owned the run slot returned.
 // Success continues the queue; a Stop or any failure pauses it.
 func (b *Bridge) afterQueuedTurn(chatID string, runErr error) {
-	if b.queue == nil {
+	if b.queue == nil || errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) {
 		return
 	}
 	if runErr != nil {
@@ -420,14 +420,23 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	b.broadcastQueue(item.ChatID)
 	authority := decodeAuthority(item.Authority)
 	if authority == nil || authority.UserID != item.UserID || authority.ChatID != item.ChatID {
+		if item.NetworkContinuation {
+			b.retireQueuedNetworkContinuation(item)
+			return
+		}
 		// Nothing to resume on: only the author's own "Send now" runs it.
 		b.refuseQueuedItem(item, chatqueue.NotRunAuthorityRequired, nil)
 		return
 	}
 	opt := v5ServerRunOptions()
 	opt.MaxTurns, opt.QueuedItemID = item.MaxTurns, item.ID
+	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)
+	if item.NetworkContinuation && (errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(err, ErrHumanAuthorityRefused)) {
+		b.retireQueuedNetworkContinuation(item)
+		return
+	}
 	if errors.Is(err, ErrHumanAuthorityRefused) {
 		b.refuseQueuedItem(item, chatqueue.NotRunAuthorityRevoked, err)
 		return
@@ -468,6 +477,18 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		go b.drainQueue(item.ChatID)
 	}
 	b.broadcastQueue(item.ChatID)
+}
+
+func (b *Bridge) retireQueuedNetworkContinuation(item chatqueue.Item) {
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	if err := b.queue.RetireNetworkContinuation(ctx, item.ChatID, item.ID); err != nil {
+		b.logger.Warn("cannot retire network continuation", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+	}
+	b.broadcastQueue(item.ChatID)
+	if !b.runInFlight(item.ChatID) {
+		go b.drainQueue(item.ChatID)
+	}
 }
 
 // refuseQueuedItem returns a claimed item to paused with the reason it did
