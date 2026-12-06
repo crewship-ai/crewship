@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 )
 
@@ -129,6 +130,22 @@ type runtimeUseRefs struct {
 	refs                int
 	crewID, containerID string
 	release             func()
+	network             *CrewRuntimeNetwork
+}
+
+// CrewRuntimeNetwork is the effective sidecar policy read while a runtime
+// reservation is held. Deferred allowlist edits keep returning the old policy
+// until the idle reconciler confirms that it applied the new one.
+type CrewRuntimeNetwork struct {
+	Mode                  string
+	AllowedDomains        []string
+	AllowPrivateEndpoints bool
+}
+
+func (n CrewRuntimeNetwork) ApplyTo(cfg *CrewConfig) {
+	cfg.NetworkMode = n.Mode
+	cfg.AllowedDomains = n.AllowedDomains
+	cfg.AllowPrivateEndpoints = n.AllowPrivateEndpoints
 }
 
 // RuntimeUse pins one concrete runtime. Each retained handle is independently
@@ -141,7 +158,25 @@ type RuntimeUse struct {
 }
 
 func NewRuntimeUse(crewID, containerID string, release func()) *RuntimeUse {
-	return &RuntimeUse{state: &runtimeUseRefs{refs: 1, crewID: crewID, containerID: containerID, release: release}}
+	return NewRuntimeUseWithNetwork(crewID, containerID, release, nil)
+}
+
+func NewRuntimeUseWithNetwork(crewID, containerID string, release func(), network *CrewRuntimeNetwork) *RuntimeUse {
+	if network != nil {
+		copy := *network
+		copy.AllowedDomains = slices.Clone(network.AllowedDomains)
+		network = &copy
+	}
+	return &RuntimeUse{state: &runtimeUseRefs{refs: 1, crewID: crewID, containerID: containerID, release: release, network: network}}
+}
+
+func (u *RuntimeUse) Network() (CrewRuntimeNetwork, bool) {
+	if u == nil || u.state == nil || u.state.network == nil {
+		return CrewRuntimeNetwork{}, false
+	}
+	n := *u.state.network
+	n.AllowedDomains = slices.Clone(n.AllowedDomains)
+	return n, true
 }
 func (u *RuntimeUse) ContainerID() string {
 	if u == nil || u.state == nil {

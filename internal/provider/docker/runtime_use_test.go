@@ -10,9 +10,139 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
+
+func TestRuntimeUseReadsNetworkAfterExclusiveWait(t *testing.T) {
+	p, daemon, hash := newSidecarRefreshFixture(t, "", "running")
+	daemon.containers[refreshOldID].labels[crewSidecarHashLabel] = hash
+	release, ok := p.runtimeUseGate(refreshCrewID).TryExclusive()
+	if !ok {
+		t.Fatal("could not reserve the runtime for a network update")
+	}
+	defer release()
+
+	var reads atomic.Int32
+	var haveNewPolicy atomic.Bool
+	p.SetRuntimeNetworkResolver(func(_ context.Context, id string) (provider.CrewRuntimeNetwork, error) {
+		reads.Add(1)
+		if id != refreshCrewID || !haveNewPolicy.Load() {
+			return provider.CrewRuntimeNetwork{}, errors.New("network policy read before exclusive update finished")
+		}
+		return provider.CrewRuntimeNetwork{Mode: "restricted", AllowedDomains: []string{"new.example"}}, nil
+	})
+	waiting := make(chan struct{}, 1)
+	cfg := refreshCrew()
+	cfg.NetworkMode = "restricted"
+	cfg.AllowedDomains = []string{"old.example"}
+	cfg.ProvisionSink = func(ev devcontainer.ProvisionEvent) {
+		if ev.Step == devcontainer.ProvStepRuntimeDrain {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	type result struct {
+		use *provider.RuntimeUse
+		err error
+	}
+	finished := make(chan result, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		use, err := p.AcquireCrewRuntimeUse(ctx, cfg)
+		finished <- result{use, err}
+	}()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("acquisition did not wait for exclusive update")
+	}
+	if reads.Load() != 0 {
+		t.Fatal("network policy was read without a runtime reservation")
+	}
+	haveNewPolicy.Store(true)
+	release()
+	got := <-finished
+	defer got.use.Release()
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	retained, err := got.use.Retain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retained.Release()
+	network, ok := retained.Network()
+	if !ok || network.Mode != "restricted" || len(network.AllowedDomains) != 1 || network.AllowedDomains[0] != "new.example" {
+		t.Fatalf("admitted network = %+v, present=%t", network, ok)
+	}
+}
+
+func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
+	t.Setenv("CREWSHIP_RUNTIME", "runc")
+	const id = "runtime-0123456789"
+	const started = "2026-12-06T16:30:00Z"
+	var helperExited atomic.Bool
+	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/images/") && strings.HasSuffix(r.URL.Path, "/json"):
+			_, _ = w.Write([]byte(`{"Id":"sha256:runtime","Config":{"Env":[]}}`))
+		case strings.HasSuffix(r.URL.Path, "/json"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": id, "Image": "sha256:runtime", "State": map[string]any{"Running": true, "Status": "running", "StartedAt": started},
+				"Config": map[string]any{"Labels": map[string]string{
+					resourcelifecycle.InstanceLabel: "installation", crewCrewIDLabel: "crew", crewCrewLabel: "eng", crewKindLabel: crewRuntimeKind,
+				}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/containers/create"):
+			var body struct{ HostConfig struct{ NetworkMode string } }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.HostConfig.NetworkMode != "container:"+id {
+				t.Errorf("helper namespace = %q, err=%v", body.HostConfig.NetworkMode, err)
+			}
+			_, _ = w.Write([]byte(`{"Id":"fence-helper"}`))
+		case strings.HasSuffix(r.URL.Path, "/fence-helper/start") || r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/fence-helper/wait"):
+			helperExited.Store(true)
+			_, _ = w.Write([]byte(`{"StatusCode":0}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	t.Cleanup(cleanup)
+	p.cfg.InstanceID = "installation"
+	p.cfg.EgressFenceCrews = []string{"crew"}
+	p.cfg.SidecarBinaryPath = "/test/crewship-sidecar"
+	p.SetRuntimeIdleVerifier(func(ctx context.Context, crewID, containerID string) error {
+		if crewID != "crew" || containerID != id || !helperExited.Load() {
+			t.Fatal("occupancy census ran without restoring the runtime fence")
+		}
+		_, err := p.guardFencedExec(ctx, containerID)
+		return err
+	})
+
+	applied := false
+	err := p.WithIdleNetworkRuntime(t.Context(), "crew", "eng", func() (provider.CrewConfig, error) {
+		if unlock, ok := p.runtimeUseGate("crew").TryExclusive(); ok {
+			unlock()
+			t.Fatal("fence configuration read outside the exclusive reservation")
+		}
+		return provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted"}, nil
+	}, func(containerID string) error {
+		applied = containerID == id
+		return nil
+	})
+	if err != nil || !applied {
+		t.Fatalf("idle apply after restart = %t, %v", applied, err)
+	}
+}
 
 func TestRuntimeUseCancelledWhileWaitingForCrewOperationReleasesReservation(t *testing.T) {
 	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {

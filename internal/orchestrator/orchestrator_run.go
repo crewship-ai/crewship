@@ -503,6 +503,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		releaseAgent()
 		return fmt.Errorf("reserve run runtime: %w", useErr)
 	}
+	if network, ok := runtimeUse.Network(); ok {
+		req.NetworkMode = network.Mode
+		req.AllowedDomains = network.AllowedDomains
+		req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(network.AllowPrivateEndpoints)
+	}
 	spans.Mark("admission")
 	releaseRunSlot := func() { runtimeUse.Release(); releaseServer(); releaseAgent() }
 	// slotTransferredToHold is set when a detached exec whose stop could not
