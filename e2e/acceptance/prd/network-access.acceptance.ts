@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { APIRequestContext, APIResponse, Page } from "@playwright/test"
 import { loginStorageState } from "./auth"
 import { expect, prdRequirement, test, type PrdScenario } from "./fixtures"
-import { pinWorkspace, scoped } from "./project/project-api"
+import { pinWorkspace, wsQuery } from "./project/project-api"
 
 type Right = { kind: "crew" | "agent"; id: string; operation: string }
 type Scenario = {
@@ -21,6 +21,10 @@ const scenarios = [
   { id: "member-with-grant", title: "Member with crew/manage sees who can approve", role: "MEMBER", grant: "target" },
   { id: "guest", title: "Guest can see the request in their own chat", role: "MEMBER", grant: "guest" },
 ] as const satisfies readonly Scenario[]
+
+function scoped(path: string, workspace: string) {
+  return `${path}?${wsQuery(workspace)}`
+}
 
 async function read<T>(response: APIResponse, status: number, label: string): Promise<T> {
   expect(response.status(), label).toBe(status)
