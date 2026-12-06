@@ -42,7 +42,7 @@ import (
 )
 
 const (
-	m03AnthropicKey     = "M03CANARY-ANTHROPIC-KEY-4c1e9a7b20"
+	m03AnthropicKey     = "M03CANARY-ANTHROPIC-KEY-4c1e9a7b20" //gitleaks:allow synthetic M-03 canary, not a key
 	m03AnthropicIDToken = "M03CANARY-ANTHROPIC-IDTOKEN-8f3a6d1c55"
 	m03CodexIDToken     = "M03CANARY-CODEX-IDTOKEN-2b7e0c9f14"
 	m03CodexRefresh     = "M03CANARY-CODEX-REFRESH-6d5a3e8b91"
