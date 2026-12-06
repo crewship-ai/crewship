@@ -718,6 +718,17 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 				where = "(" + where + `) OR id IN (SELECT user_id FROM workspace_members WHERE workspace_id = ?)`
 				args = append(args, workspaceID)
 			}
+			// A feedback author may have left the workspace. Include exactly the
+			// authors of the feedback rows in this dump, using the same scope.
+			hasFeedback, err := tableExists(ctx, tx, "crew_network_request_feedback")
+			if err != nil {
+				return nil, fmt.Errorf("backup: probe network feedback authors: %w", err)
+			}
+			if hasFeedback {
+				feedbackScope, feedbackArgs, _ := workspaceFilterSQL("crew_network_request_feedback", workspaceID)
+				where = "(" + where + ") OR id IN (SELECT user_id FROM crew_network_request_feedback WHERE " + feedbackScope + ")"
+				args = append(args, feedbackArgs...)
+			}
 			where, args, err = includePresetSelectionUsers(ctx, tx, workspaceID, where, args)
 			if err != nil {
 				return nil, err
