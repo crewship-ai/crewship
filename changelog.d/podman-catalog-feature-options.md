@@ -1,0 +1,1 @@
+- **Terraform in experimental Podman feature builds.** The opt-in layer builder accepts reviewed Terraform and GitHub CLI manifests with their known public options. Custom options continue through the in-container installer.

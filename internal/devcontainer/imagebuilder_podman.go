@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,7 @@ func (b *podmanFeatureBuilder) supportsBuild(ctx context.Context, features []*Re
 		id := feature.Metadata.ID
 		// Buildah records RUN instructions in image history. Do not copy
 		// caller-supplied feature options into that history.
-		if !featureIDRe.MatchString(id) || seen[id] || !featureOptionsSafeForImageHistory(feature.Ref, options[feature.Ref]) {
+		if !featureIDRe.MatchString(id) || seen[id] || !featureOptionsSafeForImageHistory(*feature, options[feature.Ref]) {
 			return false
 		}
 		for _, assignment := range featureBuildEnv(feature.Metadata, nil) {
@@ -130,13 +131,24 @@ func (b *podmanFeatureBuilder) supportsBase(id string) bool {
 	return !cfg.ArgsEscaped && len(cfg.Entrypoint) == 0 && len(cfg.OnBuild) == 0 && len(cfg.Shell) == 0 && len(cfg.Volumes) == 0
 }
 
-// Crewship injects the fixed account and Boolean settings below into its
-// standard common-utils feature. Those values cannot carry credentials.
-func featureOptionsSafeForImageHistory(ref string, options map[string]any) bool {
+// Only fixed public values may be recorded in builder instruction history.
+// The two catalog tuples also require the specific reviewed OCI manifest.
+func featureOptionsSafeForImageHistory(feature ResolvedFeature, options map[string]any) bool {
 	if len(options) == 0 {
 		return true
 	}
-	if featureRefKey(ref) != featureRefKey(commonUtilsFeatureRef) {
+	switch featureRefKey(feature.Ref) {
+	case "ghcr.io/devcontainers/features/terraform":
+		return feature.Metadata.ID == "terraform" &&
+			feature.Digest == "sha256:bc1c2b37b85835269260a71914cfc70a6ca2e3d6f601f9a1769386f6f4e63390" &&
+			maps.Equal(options, map[string]any{"version": "1.11.4", "tflint": "none", "terragrunt": "none"})
+	case "ghcr.io/devcontainers/features/github-cli":
+		// The reviewed Terraform manifest declares this literal dependency option.
+		return feature.Metadata.ID == "github-cli" &&
+			feature.Digest == "sha256:bd7ab48a832228f633239277552c30b353867fef2e5b037e064b4e64f0b843f2" &&
+			maps.Equal(options, map[string]any{"version": "latest"})
+	case featureRefKey(commonUtilsFeatureRef):
+	default:
 		return false
 	}
 	for key, value := range options {
