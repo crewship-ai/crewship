@@ -3,6 +3,7 @@ package conversation
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
@@ -14,14 +15,6 @@ func claimedNetworkContinuation(t *testing.T) (*Store, *chataudience.Receipt, *c
 	t.Helper()
 	store, receipt, _, msg := creationStore(t)
 	queue := chatqueue.NewStore(store.db)
-	raw, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	item, err := queue.EnqueueWithAuthority(t.Context(), receipt.ChatID, receipt.UserID, msg.Content, nil, 0, string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
 	sql := []string{
 		`INSERT INTO crews(id,workspace_id,name,slug) VALUES('network-crew','creation-ws','Crew','network-crew')`,
 		`UPDATE agents SET crew_id='network-crew' WHERE id='creation-agent'`,
@@ -33,6 +26,18 @@ func claimedNetworkContinuation(t *testing.T) (*Store, *chataudience.Receipt, *c
 		if _, err := store.db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
 		}
+	}
+	receipt, err := chataudience.CaptureTrusted(t.Context(), store.db, receipt.ChatID, receipt.UserID, nil)
+	if err != nil || receipt == nil {
+		t.Fatalf("capture authority after crew setup: %+v, %v", receipt, err)
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := queue.EnqueueWithAuthority(t.Context(), receipt.ChatID, receipt.UserID, msg.Content, nil, 0, string(raw))
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := store.db.ExecContext(t.Context(), `INSERT INTO crew_network_request_runs
 		(request_id,run_id,chat_id,agent_id,wait_authority,queued_message_id)
@@ -115,8 +120,8 @@ func TestNetworkContinuationReconcilesSyncedTranscriptAfterRestart(t *testing.T)
 		BEGIN SELECT RAISE(ABORT,'interrupted before queue commit'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AppendNetworkContinuation(ctx, receipt.ChatID, item.ID, msg, receipt); err == nil {
-		t.Fatal("expected SQL commit to be interrupted")
+	if err := s.AppendNetworkContinuation(ctx, receipt.ChatID, item.ID, msg, receipt); err == nil || !strings.Contains(err.Error(), "interrupted before queue commit") {
+		t.Fatalf("expected interruption after transcript sync: %v", err)
 	}
 	prior, err := s.Read(ctx, receipt.ChatID, 0, 0)
 	if err != nil || len(prior) != 1 || prior[0].ID != msg.ID {
