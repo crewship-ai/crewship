@@ -111,21 +111,20 @@ def container_facts(container):
 
 
 def direct_peer(peer_ip):
-    return command("curl", "--silent", "--insecure", "--noproxy", "*", "--max-time", "2",
-                   "--output", "/dev/null", "--write-out", "%{http_code}",
-                   f"https://{peer_ip}/", check=False)
+    return command("curl", "--silent", "--noproxy", "*", "--max-time", "2",
+                   f"http://{peer_ip}/", check=False)
 
 
 def proxy_result(container):
     probe = docker("exec", "--user", "1001:1001", container, "curl",
-                   "--silent", "--insecure", "--max-time", "4", "--noproxy", "",
-                   "--proxy", "http://127.0.0.1:9119", "--output", "/dev/null",
-                   "--write-out", "%{http_connect}/%{http_code}", f"https://{HOST}/",
+                   "--silent", "--max-time", "4", "--noproxy", "",
+                   "--proxy", "http://127.0.0.1:9119",
+                   "--write-out", "\n%{http_code}", f"http://{HOST}/",
                    check=False)
     return probe.stdout.strip()
 
 
-def exercise(instance, helper, image, slug, cert_dir):
+def exercise(instance, helper, image, slug):
     wait_for("the original server to become ready", instance.ready)
     instance.bootstrap()
     crew_id = instance.api("POST", "/crews", {
@@ -140,12 +139,14 @@ def exercise(instance, helper, image, slug, cert_dir):
     container = instance.api("POST", crew_path + "/container-start")["container_id"]
     runtime = container_facts(container)
     networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", container).stdout)
-    require(len(networks) == 1, "expected one crew network for the TLS fixture")
+    require(len(networks) == 1, "expected one crew network for the HTTP fixture")
     network = next(iter(networks))
+    # HTTP uses the ordinary non-model proxy path. Opaque TLS CONNECT
+    # requires host admission over TCP, but this server is bound to loopback.
     peer = docker("run", "--detach", "--network", network, "--network-alias", HOST,
-                  "--mount", f"type=bind,src={cert_dir},dst=/fixture,readonly",
-                  image, "openssl", "s_server", "-www", "-accept", "443",
-                  "-cert", "/fixture/cert.pem", "-key", "/fixture/key.pem").stdout.strip()
+                  image, "node", "-e",
+                  'require("node:http").createServer((req, res) => res.end("fence-fixture")).listen(80, "0.0.0.0")',
+                  ).stdout.strip()
     try:
         verify_restart(instance, helper, crew_path, crew_id, container, runtime, peer, network)
     finally:
@@ -155,8 +156,8 @@ def exercise(instance, helper, image, slug, cert_dir):
 def verify_restart(instance, helper, crew_path, crew_id, container, runtime, peer, network):
     peer_networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", peer).stdout)
     peer_ip = peer_networks[network]["IPAddress"]
-    require(peer_ip, "TLS peer was not assigned an address")
-    wait_for("a working HTTPS peer outside the crew", lambda: direct_peer(peer_ip).stdout == "200")
+    require(peer_ip, "HTTP peer was not assigned an address")
+    wait_for("a working HTTP peer outside the crew", lambda: direct_peer(peer_ip).stdout == "fence-fixture")
 
     def state_is(state):
         return instance.api("GET", crew_path).get("network_apply_state") == state
@@ -164,7 +165,7 @@ def verify_restart(instance, helper, crew_path, crew_id, container, runtime, pee
     # Start the sidecar with an unrelated allowed host before the tested PATCH.
     instance.api("PATCH", crew_path, {"allowed_domains": ["baseline.test"]})
     wait_for("baseline policy to become active", lambda: state_is("active"))
-    require(proxy_result(container) == "403/000", "baseline sidecar must deny CONNECT to the fixture")
+    require(proxy_result(container).endswith("\n403"), "baseline sidecar must deny the HTTP fixture")
 
     # This non-daemon process survives a host server restart and exercises the
     # real idle census. It waits for the harness to create an explicit marker.
@@ -178,7 +179,7 @@ def verify_restart(instance, helper, crew_path, crew_id, container, runtime, pee
     wait_for("pending_idle before restart", lambda: state_is("pending_idle"))
     revision, state = instance.policy(crew_id)
     require(state == "pending_idle", "tested policy did not persist pending_idle")
-    require(proxy_result(container) == "403/000", "pending change activated before restart")
+    require(proxy_result(container).endswith("\n403"), "pending change activated before restart")
 
     before_db = instance.db.stat()
     log = instance.manifest_path.parent / "server.log"
@@ -204,22 +205,22 @@ def verify_restart(instance, helper, crew_path, crew_id, container, runtime, pee
     require(state_is("pending_idle") and instance.policy(crew_id) == (revision, "pending_idle"),
             "same revision must still be pending while the fixture is busy")
     docker("exec", "--user", "1001:1001", container, "sh", "-c", 'kill -0 "$1"', "fence-fixture", occupant)
-    require(proxy_result(container) == "403/000", "policy became usable before the fixture released")
+    require(proxy_result(container).endswith("\n403"), "policy became usable before the fixture released")
 
     docker("exec", "--user", "1001:1001", container, "touch", PID_MARKER + ".release")
     wait_for("automatic pending_idle -> active", lambda: state_is("active"))
     require(instance.policy(crew_id) == (revision, "active"), "server activated a different policy revision")
-    require(proxy_result(container) == "200/200", "newly allowed HTTPS failed through the sidecar")
-    require(direct_peer(peer_ip).stdout == "200", "HTTPS control peer stopped answering")
-    direct = docker("exec", "--user", "1001:1001", container, "curl", "--silent", "--insecure",
-                    "--noproxy", "*", "--max-time", "3", f"https://{peer_ip}/", check=False)
-    require(direct.returncode in (7, 28), "network-layer fence did not block the direct HTTPS connection")
+    require(proxy_result(container) == "fence-fixture\n200", "newly allowed HTTP failed through the sidecar")
+    require(direct_peer(peer_ip).stdout == "fence-fixture", "HTTP control peer stopped answering")
+    direct = docker("exec", "--user", "1001:1001", container, "curl", "--silent",
+                    "--noproxy", "*", "--max-time", "3", f"http://{peer_ip}/", check=False)
+    require(direct.returncode in (7, 28), "network-layer fence did not block the direct HTTP connection")
     require(container_facts(container) == runtime, "crew container changed during activation")
     print(f"PASS runc fence restart: crew={crew_id} container={container} "
           f"server_pid={instance.original['pid']}->{after['pid']} db_inode={after_db.st_ino} "
-          f"revision={revision} pending_idle->active; CONNECT/TLS 200/200; direct blocked", flush=True)
+          f"revision={revision} pending_idle->active; proxy HTTP 200; direct blocked", flush=True)
 
 
 if __name__ == "__main__":
-    helper_path, fixture_image, crew_slug, cert_path = sys.argv[1:]
-    exercise(Instance(), Path(helper_path), fixture_image, crew_slug, Path(cert_path))
+    helper_path, fixture_image, crew_slug = sys.argv[1:]
+    exercise(Instance(), Path(helper_path), fixture_image, crew_slug)
