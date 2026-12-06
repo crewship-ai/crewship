@@ -889,7 +889,7 @@ func TestRunAgent_RestrictedModeRestartsSidecarWithDomains(t *testing.T) {
 	// The launch script (including "crewship-sidecar --addr") rides stdin,
 	// not argv, so scan the combined Cmd+stdin text snapshotScripts builds.
 	for _, script := range c.snapshotScripts() {
-		if strings.Contains(script, "pkill -f '^crewship-sidecar'") {
+		if strings.Contains(script, sidecarBinaryPath+" --stop-sidecar") {
 			sawPkill = true
 		}
 		if strings.Contains(script, "crewship-sidecar --addr") {

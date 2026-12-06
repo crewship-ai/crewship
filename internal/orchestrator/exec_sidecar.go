@@ -61,15 +61,6 @@ const (
 const (
 	sidecarExecUser   = "1002:1002"
 	sidecarBinaryPath = "/usr/local/bin/crewship-sidecar"
-
-	// sidecarStopScript stops every running sidecar and waits for it to
-	// exit. The patterns are anchored so pkill does not match its own sh -c
-	// wrapper. Both argv[0] spellings are matched: sidecars started before
-	// the launcher used the absolute path run as plain `crewship-sidecar`.
-	sidecarStopScript = `command -v pkill >/dev/null 2>&1 || exit 1; ` +
-		`pkill -f '^crewship-sidecar' 2>/dev/null; pkill -f '^` + sidecarBinaryPath + `' 2>/dev/null; ` +
-		`i=0; while [ $i -lt 20 ]; do pkill -0 -f '^crewship-sidecar' 2>/dev/null || pkill -0 -f '^` + sidecarBinaryPath + `' 2>/dev/null || exit 0; sleep 0.1; i=$((i+1)); done; ` +
-		`echo "sidecar did not stop" >&2; exit 1`
 )
 
 // sidecarReadyLine is the last line the launch script prints once the
@@ -109,7 +100,7 @@ func sidecarHealthProbeScript(bin string) string {
 }
 
 // sidecarExecEnv pins PATH for an exec as sidecarExecUser, including every
-// bare name inside its script (curl, wget, pkill, tail, ...).
+// bare name inside its script (curl, wget, tail, ...).
 func sidecarExecEnv() []string {
 	return []string{"PATH=" + dockerutil.PrivilegedExecPath}
 }
@@ -1305,6 +1296,7 @@ func startSidecarWithOptions(
 		DisabledTools []string `json:"disabled_tools,omitempty"`
 	}
 	type sidecarInput struct {
+		ManagedStop       bool                  `json:"managed_stop,omitempty"`
 		Credentials       []sidecarCred         `json:"credentials"`
 		Memory            *SidecarMemoryConfig  `json:"memory,omitempty"`
 		IPC               *SidecarIPCConfig     `json:"ipc,omitempty"`
@@ -1335,6 +1327,7 @@ func startSidecarWithOptions(
 	}
 
 	input := sidecarInput{
+		ManagedStop:       true,
 		Credentials:       sc,
 		Memory:            memoryCfg,
 		IPC:               ipcCfg,

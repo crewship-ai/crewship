@@ -14,7 +14,7 @@ package orchestrator
 //
 //	Failed to connect to 127.0.0.1 port 9119 after 0 ms: Couldn't connect to server
 //
-// settleSidecar is the shared check→decide→pkill→start sequence, and the two
+// settleSidecar is the shared check→decide→stop→start sequence, and the two
 // entry points differ only in what they can resolve. That divergence between
 // crew starts is the recurring bug in this area (see internal/pipeline's
 // crew_start.go), so the answer is one sequence with two callers, not two
@@ -129,9 +129,9 @@ type sidecarSettleSpec struct {
 // settleSidecar leaves the container with a sidecar that matches spec's policy,
 // reusing a healthy one where it can. Reports whether it started one.
 //
-// #1220: the whole check→decide→pkill→start sequence runs under a per-container
+// #1220: the whole check→decide→stop→start sequence runs under a per-container
 // lock. Without it, two execs dispatching at nearly the same moment both sample
-// the same health state, both decide to (re)start, and both pkill +
+// the same health state, both decide to (re)start, and both stop +
 // startSidecar — one killing the other's freshly started sidecar, or
 // double-starting it. The lock is released on return, so it never spans the
 // caller's own long-lived work (the agent exec, or the script step).
@@ -176,10 +176,10 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 			// without CAP_KILL. Stop as the sidecar owner, and refuse to launch
 			// a replacement if the old listener did not exit. Otherwise the
 			// health probe can falsely accept the stale process on the port.
-			// Anchor the pattern so pkill does not match its own sh -c wrapper.
+			// The sidecar owner requests shutdown and waits for its lifetime lock.
 			if err := o.execSidecarStop(ctx, provider.ExecConfig{
 				ContainerID: spec.containerID,
-				Cmd:         []string{"/bin/sh", "-c", sidecarStopScript},
+				Cmd:         []string{sidecarBinaryPath, "--stop-sidecar"},
 				Env:         sidecarExecEnv(),
 				User:        sidecarExecUser,
 			}); err != nil {

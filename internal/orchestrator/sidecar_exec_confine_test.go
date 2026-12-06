@@ -64,12 +64,8 @@ func TestSidecarSettle_StopAndLaunchNeverResolveThroughContainerPath(t *testing.
 			if regexp.MustCompile(`(?m)^\s*probe crewship-sidecar`).MatchString(script) {
 				t.Errorf("readiness probe resolves crewship-sidecar through PATH")
 			}
-		case strings.Contains(script, "pkill"):
+		case slices.Equal(cfg.Cmd, []string{sidecarBinaryPath, "--stop-sidecar"}):
 			sawStop = true
-			// Old sidecars run as `crewship-sidecar`, new ones by absolute path.
-			if !strings.Contains(script, "'^crewship-sidecar'") || !strings.Contains(script, "'^/usr/local/bin/crewship-sidecar'") {
-				t.Errorf("stop does not match both sidecar argv[0] spellings: %s", script)
-			}
 		case strings.Contains(script, "/health"):
 			sawCheck = true
 		}
