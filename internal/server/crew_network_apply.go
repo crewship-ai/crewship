@@ -9,6 +9,7 @@ import (
 	"time"
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
+	"github.com/crewship-ai/crewship/internal/egresspolicy"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -127,6 +128,9 @@ func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJo
 					}
 				}
 				if err := s.orchestrator.ApplyCrewNetworkPolicy(ctx, spec); err != nil {
+					return err
+				}
+				if err := egresspolicy.UpdateRequestAvailability(ctx, tx, j.crew, spec.NetworkMode, spec.AllowedDomains, true); err != nil {
 					return err
 				}
 				state = "active"

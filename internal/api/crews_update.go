@@ -16,6 +16,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/egresspolicy"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/serviceconfig"
 )
@@ -723,6 +724,10 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 				network_runtime_domains=CASE WHEN ? THEN COALESCE(network_runtime_domains,?) ELSE NULL END WHERE id=? RETURNING network_policy_revision`, deferExpansion, deferExpansion, effective, crewID).Scan(&policyRevision)
 			if err != nil {
 				replyInternalError(w, h.logger, "save pending network policy", err)
+				return
+			}
+			if err := egresspolicy.UpdateRequestAvailability(r.Context(), tx, crewID, c.NetworkMode, c.AllowedDomains, false); err != nil {
+				replyInternalError(w, h.logger, "update network request availability", err)
 				return
 			}
 			state := "saved"
