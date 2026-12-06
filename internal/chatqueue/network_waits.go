@@ -55,9 +55,40 @@ func (s *Store) QueueReadyNetworkRuns(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 	}
-	// A restart after the enqueue but before the wake still drains this item.
-	rows, err = s.db.QueryContext(ctx, `SELECT DISTINCT chat_id FROM chat_queued_messages
-		WHERE state='queued' AND `+isNetworkContinuation+` AND `+networkRequestsActive+` ORDER BY chat_id LIMIT 50`)
+	return s.nextNetworkWakeBatch(ctx)
+}
+
+const networkWakeBatchSize = 50
+
+// Keep scanning past chats with an in-flight run: their continuation stays
+// queued even after a wake. On restart, scanning the same persisted rows
+// from the beginning also recovers wakes lost between enqueue and dispatch.
+func (s *Store) nextNetworkWakeBatch(ctx context.Context) ([]string, error) {
+	s.networkWakeMu.Lock()
+	defer s.networkWakeMu.Unlock()
+
+	chats, err := s.networkWakeChatsAfter(ctx, s.networkWakeAfter)
+	if err != nil {
+		return nil, err
+	}
+	if len(chats) == 0 && s.networkWakeAfter != "" {
+		// The prior page was full, but there are no remaining chats.
+		chats, err = s.networkWakeChatsAfter(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+	}
+	s.networkWakeAfter = ""
+	if len(chats) == networkWakeBatchSize {
+		s.networkWakeAfter = chats[len(chats)-1]
+	}
+	return chats, nil
+}
+
+func (s *Store) networkWakeChatsAfter(ctx context.Context, after string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT chat_id FROM chat_queued_messages
+		WHERE chat_id > ? AND state='queued' AND `+isNetworkContinuation+` AND `+networkRequestsActive+`
+		ORDER BY chat_id LIMIT ?`, after, networkWakeBatchSize)
 	if err != nil {
 		return nil, err
 	}

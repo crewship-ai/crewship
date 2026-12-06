@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -105,6 +106,9 @@ type Wait struct {
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+
+	networkWakeMu    sync.Mutex
+	networkWakeAfter string
 }
 
 // NewStore wraps db.

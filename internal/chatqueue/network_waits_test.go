@@ -159,6 +159,65 @@ func TestNetworkWaitClosesWhenAttemptFails(t *testing.T) {
 	}
 }
 
+func TestNetworkWaitWakeBatchAdvancesPastBusyChats(t *testing.T) {
+	ctx := t.Context()
+	db := seedNetworkWait(t)
+	store := NewStore(db)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE crew_network_requests SET state='active'`)
+	var chats []string
+	for i := range 51 {
+		chat := fmt.Sprintf("ready-%02d", i)
+		exec(`INSERT INTO chats(id,workspace_id,agent_id,created_by,mode,origin)
+			VALUES (?, 'ws', 'agent', 'alice', 'CHAT', 'UI')`, chat)
+		receipt, err := chataudience.CaptureTrusted(ctx, db, chat, "alice", nil)
+		if err != nil || receipt == nil {
+			t.Fatalf("receipt for %s: %v, %v", chat, receipt, err)
+		}
+		raw, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queuedItems := 1
+		if i == 0 {
+			queuedItems = 2 // Two continuations for one chat consume only one wake slot.
+		}
+		for position := range queuedItems {
+			item, err := store.EnqueueWithAuthority(ctx, chat, "alice", "continue", nil, 0, string(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec(`INSERT INTO crew_network_request_runs(request_id,run_id,chat_id,agent_id,wait_authority,queued_message_id)
+				VALUES ('request', ?, ?, 'agent', ?, ?)`, fmt.Sprintf("%s-%d", chat, position), chat, string(raw), item.ID)
+		}
+		chats = append(chats, chat)
+	}
+	sweep := func(want []string) {
+		t.Helper()
+		got, err := store.QueueReadyNetworkRuns(ctx)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("wake=%v, err=%v, want %v", got, err, want)
+		}
+	}
+	sweep(chats[:50])
+	// Busy chats do not claim their notified items. Their rows are still queued
+	// when the next sweep must let the first idle chat through.
+	sweep(chats[50:])
+	item, ok, err := store.ClaimNext(ctx, chats[50])
+	if err != nil || !ok || !item.NetworkContinuation {
+		t.Fatalf("claim for %s: %+v, %t, %v", chats[50], item, ok, err)
+	}
+	sweep(chats[:50])
+	// Revocation keeps the queued messages from being woken after wrapping.
+	exec(`UPDATE crew_network_requests SET state='revoked'`)
+	sweep(nil)
+}
+
 func TestNetworkWaitRevocationBeforeClaim(t *testing.T) {
 	db := seedNetworkWait(t)
 	store := NewStore(db)
