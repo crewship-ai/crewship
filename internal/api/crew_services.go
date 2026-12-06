@@ -15,7 +15,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
+	stdmaps "maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -178,7 +178,7 @@ func sameServiceProcess(a, b serviceWire) bool {
 		return m
 	}
 	return a.Image == b.Image && slices.Equal(a.Command, b.Command) &&
-		maps.Equal(a.Env, b.Env) && slices.Equal(a.EnvRefs, b.EnvRefs) &&
+		stdmaps.Equal(a.Env, b.Env) && slices.Equal(a.EnvRefs, b.EnvRefs) &&
 		slices.Equal(a.Ports, b.Ports) && reflect.DeepEqual(a.Healthcheck, b.Healthcheck) &&
-		maps.Equal(mounts(a), mounts(b))
+		stdmaps.Equal(mounts(a), mounts(b))
 }
