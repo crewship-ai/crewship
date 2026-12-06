@@ -15,10 +15,10 @@ import (
 )
 
 // These tests lock #1220: multiple agents share ONE Docker container per crew,
-// and RunAgent's sidecar sequence (checkSidecar → sidecarNeedsRestart → pkill →
+// and RunAgent's sidecar sequence (checkSidecar → sidecarNeedsRestart → stop →
 // startSidecar) had no mutual exclusion keyed by container. Two execs
 // dispatching at nearly the same moment could both observe the same health
-// state, both decide to (re)start, and both pkill + startSidecar — one killing
+// state, both decide to (re)start, and both stop + startSidecar — one killing
 // the other's freshly started sidecar, or double-starting it. #1214 fixed the
 // single-exec restart ordering (wait for the old process to die) and the
 // needless restricted-mode restarts, but explicitly deferred cross-exec mutual
@@ -34,7 +34,7 @@ import (
 
 // sidecarRaceContainer is a stub ContainerProvider that models the running
 // sidecar of each container as (network_mode, domains_hash) state, mutated by
-// the pkill and startSidecar exec scripts, and reported by the health-check
+// the stop and startSidecar exec scripts, and reported by the health-check
 // exec script — the exact three execs RunAgent's sidecar sequence issues.
 type sidecarRaceContainer struct {
 	mu   sync.Mutex
@@ -86,7 +86,7 @@ func (c *sidecarRaceContainer) Exec(_ context.Context, cfg provider.ExecConfig) 
 	}
 
 	switch {
-	case strings.Contains(joined, "pkill -f '^crewship-sidecar'"):
+	case strings.Contains(joined, sidecarBinaryPath+" --stop-sidecar"):
 		atomic.AddInt32(&c.kills, 1)
 		c.mu.Lock()
 		c.mode[cfg.ContainerID] = "" // sidecar killed
@@ -216,7 +216,7 @@ func TestRunAgent_ConcurrentColdStart_SingleSidecarStart(t *testing.T) {
 // TestRunAgent_ConcurrentPolicyRestart_SingleKillSingleStart: the shared
 // container runs a free-mode sidecar while both agents want restricted mode.
 // Both health probes are held until both sampled the STALE pre-restart state;
-// without serialization both decide "needs restart" and both pkill + start —
+// without serialization both decide "needs restart" and both stop + start —
 // the double kill/double start interleaving from #1220 where one exec kills
 // the other's freshly started sidecar. Serialized, the second exec sees the
 // already-restarted sidecar (matching mode + allowlist hash) and reuses it:

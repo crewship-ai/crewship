@@ -36,7 +36,7 @@ import (
 
 // preflightExecTimeout bounds each individual pre-flight setup exec (mkdir,
 // manifest pre-create, memory-dir creation, the one-time memory migration, and
-// the stale-sidecar pkill). These are expected to be near-instant; without a
+// the stale-sidecar stop). These are expected to be near-instant; without a
 // per-op deadline a hung container exec on any one of them would pin the run
 // goroutine (and its runSem slot) for the full request timeout (default 30m).
 // M2 in the 2026-06 audit — cheap, so applied here alongside the P1 cap.

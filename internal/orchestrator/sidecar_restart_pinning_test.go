@@ -105,7 +105,7 @@ func (c *payloadDrivenContainer) exec(t *testing.T, cfg provider.ExecConfig) (*p
 	}
 
 	switch {
-	case strings.Contains(joined, "pkill -f '^crewship-sidecar'"):
+	case strings.Contains(joined, sidecarBinaryPath+" --stop-sidecar"):
 		atomic.AddInt32(&c.kills, 1)
 		c.mu.Lock()
 		c.mode[cfg.ContainerID] = "" // sidecar killed

@@ -288,13 +288,13 @@ func TestSettleSidecar_AgentReplacesACrewStartedSidecar(t *testing.T) {
 			"would go through a proxy that injects nothing")
 	}
 	scripts := c.snapshotScripts()
-	pkilled := false
+	stopped := false
 	for _, s := range scripts {
-		if strings.Contains(s, "pkill -f '^crewship-sidecar'") {
-			pkilled = true
+		if strings.Contains(s, sidecarBinaryPath+" --stop-sidecar") {
+			stopped = true
 		}
 	}
-	if !pkilled {
+	if !stopped {
 		t.Error("the crew-only sidecar was not killed before the replacement launched")
 	}
 }
@@ -361,7 +361,7 @@ func TestSettleSidecar_StopUsesOwnerAndFailurePreventsLaunch(t *testing.T) {
 			stopped := false
 			c := &covContainer{}
 			c.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
-				if strings.Contains(covScript(cfg), "pkill -f '^crewship-sidecar'") {
+				if strings.Contains(covScript(cfg), sidecarBinaryPath+" --stop-sidecar") {
 					stopped = true
 					if cfg.User != "1002:1002" || cfg.AllowPrivileged {
 						t.Errorf("stop must run as sidecar owner without privilege: user=%s privileged=%v", cfg.User, cfg.AllowPrivileged)

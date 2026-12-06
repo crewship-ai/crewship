@@ -32,6 +32,7 @@ var newServer = sidecar.NewServer
 // sidecarInput is the JSON payload piped via stdin from the orchestrator.
 // It carries credentials, optional memory configuration, and IPC config for assignment routing.
 type sidecarInput struct {
+	ManagedStop   bool                         `json:"managed_stop,omitempty"`
 	Credentials   []sidecar.Credential         `json:"credentials"`
 	Memory        *sidecar.MemoryConfig        `json:"memory,omitempty"`
 	IPC           *sidecar.IPCConfig           `json:"ipc,omitempty"`
@@ -97,7 +98,16 @@ func main() {
 		"comma-separated socket owner UIDs allowed through the fence (the sidecar's)")
 	fenceAllowDests := flag.String("fence-allow-dests", "",
 		"comma-separated ip:port/proto endpoints any process may reach directly (the crew's own services)")
+
+	stopSidecar := flag.Bool("stop-sidecar", false, "request shutdown of the managed sidecar and await its exit")
 	flag.Parse()
+	if *stopSidecar {
+		if err := requestManagedStop(sidecar.DefaultRunStateDir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	// --fence-apply / --fence-check run in a short-lived helper container that
 	// joins the crew container's network namespace with CAP_NET_ADMIN, so the
@@ -233,10 +243,23 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	if input.ManagedStop {
+		closeControl, err := enableManagedStop(sidecar.DefaultRunStateDir, cancel)
+		if err != nil {
+			logger.Error("sidecar stop control", "error", err)
+			os.Exit(1)
+		}
+		defer closeControl()
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sig)
 	go func() {
-		<-sig
+		select {
+		case <-ctx.Done():
+			return
+		case <-sig:
+		}
 		logger.Info("sidecar shutting down")
 		cancel()
 	}()

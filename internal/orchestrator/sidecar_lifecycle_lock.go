@@ -2,11 +2,11 @@ package orchestrator
 
 import "sync"
 
-// lockSidecarLifecycle serializes the sidecar check→decide→pkill→start
+// lockSidecarLifecycle serializes the sidecar check→decide→stop→start
 // sequence per container (#1220). Multiple agents share ONE Docker container
 // per crew, and without this lock two execs dispatching at nearly the same
 // moment could both run checkSidecar, both observe the same health state, both
-// decide a (re)start is needed, and both pkill + startSidecar — one killing
+// decide a (re)start is needed, and both stop + startSidecar — one killing
 // the other's freshly started sidecar, or double-starting it. #1214 fixed the
 // single-exec restart ordering (wait for the old process to exit) but
 // explicitly deferred this cross-exec mutual exclusion.
@@ -21,7 +21,7 @@ import "sync"
 // Deadlock posture: callers must NOT hold o.mu when acquiring, and the locked
 // region must not acquire o.mu.Lock (RunAgent's sidecar block only reads
 // snapshot-copied config and uses nil-safe helpers). The lock IS held across
-// container execs (health probe, pkill wait, sidecar start) — that is the
+// container execs (health probe, stop wait, sidecar start) — that is the
 // point: the decision is only valid if the state it was based on can't be
 // mutated mid-sequence. Each of those execs is bounded (execPreflight timeout,
 // startSidecar's in-script health deadline), so the hold time is bounded too.
