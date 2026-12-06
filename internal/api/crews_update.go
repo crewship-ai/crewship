@@ -718,19 +718,19 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if networkChanged && !deferExpansion {
 		// Revocations may interrupt existing work. Wait for crewshipd to
 		// acknowledge the stop before reporting the result to the operator.
-		state := "applied_on_next_start"
-		var reason *string
 		if err := h.recycleCrewContainer(r.Context(), crewID, "network-revoke"); err != nil {
-			state = "apply_failed"
-			message := "Could not confirm runtime stop"
-			reason = &message
 			h.logger.Warn("apply immediate crew network change", "crew_id", crewID, "error", err)
+			if _, err := h.db.ExecContext(r.Context(), `UPDATE crews SET network_apply_state='apply_failed',network_apply_error='Could not confirm runtime stop' WHERE id=? AND network_policy_revision=? AND network_recycle_required=1`, crewID, policyRevision); err != nil {
+				replyInternalError(w, h.logger, "record runtime stop failure", err)
+				return
+			}
 		}
-		if _, err := h.db.ExecContext(r.Context(), `UPDATE crews SET network_apply_state=?, network_apply_error=? WHERE id=? AND network_policy_revision=? AND network_apply_state IN ('saved','apply_failed')`, state, reason, crewID, policyRevision); err != nil {
-			replyInternalError(w, h.logger, "record runtime stop result", err)
+		// The daemon or a concurrent PATCH may have advanced the revision
+		// while IPC was outstanding. Only the daemon acknowledges a stop.
+		if err := h.db.QueryRowContext(r.Context(), `SELECT network_apply_state,network_apply_error FROM crews WHERE id=?`, crewID).Scan(&c.NetworkApplyState, &c.NetworkApplyError); err != nil {
+			replyInternalError(w, h.logger, "read network apply result", err)
 			return
 		}
-		c.NetworkApplyState, c.NetworkApplyError = &state, reason
 	}
 
 	// #1638: same advisory as Create, computed from the row as it now stands

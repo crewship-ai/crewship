@@ -11,6 +11,7 @@ import { useAbilities } from "@/hooks/use-abilities"
 import { usePagedList } from "@/hooks/use-paged-list"
 import { useProvisioningStatus, type ProvisioningStatus } from "@/hooks/use-provisioning-status"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
+import { useCrewManagement } from "@/hooks/use-crew-management"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
 import { backfillAgentAvatars } from "@/lib/agent-avatar-persist"
@@ -103,6 +104,7 @@ export function CrewCanvas({
   }, [tab, networkState, fetchCrew])
 
   const { abilities, role } = useAbilities()
+  const management = useCrewManagement(workspaceId, crew?.id ?? "")
   const canUpdate = abilities.can("update", "Crew")
   const isAdmin = role === "OWNER" || role === "ADMIN"
   const { newAgent } = useCrewsCreate()
@@ -373,6 +375,7 @@ export function CrewCanvas({
               crew={crew}
               canEdit={canUpdate}
               isAdmin={isAdmin}
+              canRevokePrivate={management.canManage}
               containers={containers}
               runningAgents={agents.filter((a) => a.status === "RUNNING").length}
               onRestartAgents={() => setConfirmRestart(true)}

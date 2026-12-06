@@ -89,6 +89,7 @@ export function CrewEnvironment({
   onSaved,
   canEdit = true,
   isAdmin = false,
+  canRevokePrivate = canEdit,
   containers = null,
   runningAgents = 0,
   onRestartAgents,
@@ -104,6 +105,7 @@ export function CrewEnvironment({
   canEdit?: boolean
   /** OWNER/ADMIN: privileged mode, private network, service quotas. */
   isAdmin?: boolean
+  canRevokePrivate?: boolean
   containers?: ContainerStatus[] | null
   runningAgents?: number
   onRestartAgents?: () => void
@@ -185,7 +187,7 @@ export function CrewEnvironment({
     if (!patch) return
     try {
       await patch({ allow_private_endpoints: next })
-      toast.success(next ? "Private network allowed" : "Private network blocked", { description: "The container picks it up on the next run." })
+      toast.success("Private network setting saved")
     } catch (err) {
       toastSwitchError("Private network", err instanceof Error ? err.message : String(err), () => void flipPrivateNetwork(next))
     }
@@ -316,8 +318,8 @@ export function CrewEnvironment({
             )}
             <CrLine
               title="Private network"
-              sub="10.x, 192.168.x and localhost services; cloud metadata stays blocked · admins only"
-              right={<Switch aria-label="Private network" checked={crew.allow_private_endpoints ?? false} disabled={!isAdmin || !patch} onCheckedChange={(v) => void flipPrivateNetwork(v)} />}
+              sub="10.x, 192.168.x and localhost services; cloud metadata stays blocked"
+              right={<Switch aria-label="Private network" checked={crew.allow_private_endpoints ?? false} disabled={!patch || !(isAdmin || (crew.allow_private_endpoints && canRevokePrivate))} onCheckedChange={(v) => void flipPrivateNetwork(v)} />}
             />
             <CrLine
               title="Enforced"
