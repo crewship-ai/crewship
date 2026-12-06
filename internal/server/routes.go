@@ -57,6 +57,7 @@ func (s *Server) registerIPCRoutes() {
 	s.ipcMux.HandleFunc("GET /agents/{id}/logs", s.handleAgentLogs)
 	s.ipcMux.HandleFunc("GET /crews/{id}/stats", s.handleCrewStats)
 	s.ipcMux.HandleFunc("GET /crews/{id}/container-files", s.handleContainerFileList)
+	s.ipcMux.HandleFunc("GET /crews/{id}/home-folders", s.handleCrewHomeFolders)
 	s.ipcMux.HandleFunc("GET /crews/{id}/git-log", s.handleContainerGitLog)
 	s.ipcMux.HandleFunc("GET /crews/{id}/git-diff", s.handleContainerGitDiff)
 	s.ipcMux.HandleFunc("GET /crews/{id}/files", s.handleFileList)

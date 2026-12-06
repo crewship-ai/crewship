@@ -25,6 +25,7 @@ import { changedCrewFields, crewToWizardState, saveCrew } from "./create-crew-di
 import { NetworkSection, SizeDisclosure } from "./create-crew/step-container"
 import { BaseImagePanel, effectiveBaseImage, patchImage } from "./create-crew/base-image"
 import { CrewImageFreshness } from "./crew-image-freshness"
+import { CrewHomeFolders } from "./crew-home-folders"
 import { CrewServiceQuotas } from "./crew-service-quotas"
 import { CrewServiceLifecycle } from "./crew-service-lifecycle"
 import { CrewMCPConfig } from "./crew-mcp-config"
@@ -44,7 +45,7 @@ const RuntimeConfig = dynamic(() => import("./runtime-config").then((m) => m.Run
   loading: () => <p className="py-6 text-center text-label text-muted-foreground" role="status">Loading the catalogue…</p>,
 })
 
-export type EnvSegment = "all" | "container" | "tools" | "network" | "services" | "advanced"
+export type EnvSegment = "all" | "container" | "tools" | "network" | "services" | "advanced" | "home"
 
 export const ENV_SEGMENTS: Array<{ id: EnvSegment; label: string }> = [
   { id: "all", label: "All" },
@@ -52,6 +53,7 @@ export const ENV_SEGMENTS: Array<{ id: EnvSegment; label: string }> = [
   { id: "tools", label: "Tools" },
   { id: "network", label: "Network" },
   { id: "services", label: "Services" },
+  { id: "home", label: "Home folder" },
   { id: "advanced", label: "Advanced" },
 ]
 
@@ -203,6 +205,7 @@ export function CrewEnvironment({
       {!canEdit && <p className="text-label text-muted-foreground">A manager or an admin changes the environment.</p>}
 
       <div className="grid gap-4 xl:grid-cols-2">
+        {segment === "home" && <CrewHomeFolders key={crew.id} crewId={crew.id} workspaceId={workspaceId} onOpenTerminal={onOpenTerminal} />}
         {show("container") && (
           <CrCard title="Container" concept="crews" data-testid="env-container">
             <CrKv rows={[
