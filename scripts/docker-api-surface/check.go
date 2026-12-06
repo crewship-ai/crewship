@@ -70,6 +70,13 @@ func checkMethods(s *Surface) []string {
 		}
 	}
 
+	for _, call := range s.Calls {
+		if endpoint := declared[call.Method]; endpoint.Tier == TierDirectPodman && call.File != endpoint.DirectFile {
+			problems = append(problems, fmt.Sprintf("%s:%d: %s is only reviewed for the opt-in Podman caller %s",
+				call.File, call.Line, call.Method, endpoint.DirectFile))
+		}
+	}
+
 	for _, e := range allowList {
 		if _, ok := s.Methods[e.Method]; !ok {
 			problems = append(problems, fmt.Sprintf(

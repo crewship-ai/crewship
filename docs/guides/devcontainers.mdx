@@ -240,6 +240,53 @@ For a stdio server that downloads an executable through `npx`, the run might
 report that the default npm cache is on a `noexec` mount. Use an executable
 installed in the crew image for that server.
 
+### Experimental Podman feature layer cache
+
+Operators testing an existing local Podman socket can set
+`CREWSHIP_EXPERIMENTAL_PODMAN_FEATURE_BUILDER=1` in the Crewship server process
+environment and restart Crewship. The setting is off by default. Crewship uses
+the configured container API client for both the feature build and subsequent
+container creation.
+
+Set `CREWSHIP_EXPERIMENTAL_PODMAN_BASE_CONFIG_DIR` to an absolute, operator-managed
+directory readable by Crewship. Place the original OCI or Docker config blob
+for each supported base in `<config-id-without-sha256-prefix>.json`. Use the
+config blob from the selected platform's registry manifest and keep its bytes
+unchanged. With Skopeo, use `skopeo inspect --raw --config` on that platform's
+digest-pinned registry reference. A reserialized `podman image inspect` response cannot supply this
+proof. Keep the directory read-only to Crewship and private if the configs
+contain environment values.
+
+Crewship hashes the blob and compares it with the immutable config ID that the
+configured daemon resolves after refreshing the base. Missing, mismatched and
+unsupported configs use the usual in-container installer. The experimental
+builder requires Linux bases without inherited `ONBUILD`, custom `SHELL`,
+`ENTRYPOINT` or `VOLUME` settings.
+
+An ordinary provisioning run can reuse earlier image layers when the new
+feature follows an unchanged ordered prefix. Changing feature inputs or
+dependency order can require rebuilding the affected layers. An explicit
+rebuild bypasses the Podman feature-layer cache. Crewship still runs mise and
+lifecycle hooks in the scratch container and verifies the requested adapter
+CLIs before publishing the crew image.
+
+The experimental build context is limited to 64 MiB after tar framing.
+Feature install scripts run as root in the builder. A build stage has no
+Crewship scratch-container ID, and independently running feature scripts can
+observe different process lifetimes than installs in the same container.
+Check feature behavior on the intended Podman installation before relying on
+the setting. Podman retains intermediate build layers in its image storage,
+which needs its own disk headroom in addition to the final crew image.
+Crews with explicit feature options outside Crewship's standard common-utils
+account and layout values, or with multiline feature defaults, use the
+existing provisioning path so those values stay out of the experimental
+build instructions.
+
+To fall back to the existing installer, unset the variable and restart
+Crewship. Existing selected image IDs remain valid. Trigger an explicit
+rebuild if a crew needs a fresh image from the existing installer after
+switching back.
+
 ### Feature dependencies
 
 A feature's `dependsOn` declares required OCI features and their options.
@@ -661,9 +708,9 @@ The corresponding environment overrides are
 limit. Size the memory and CPU settings for the host and the most demanding
 supported build.
 
-Docker BuildKit feature layers and build-only workers run outside the scratch
-container. Those builds still use a server build slot, and their worker
-memory and CPU are controlled by the engine's own worker settings.
+Docker BuildKit, experimental Podman feature layers and build-only workers
+run outside the scratch container. Those builds still use a server build
+slot, and their worker memory and CPU are controlled by the engine settings.
 
 ## Running agents on the cached image
 

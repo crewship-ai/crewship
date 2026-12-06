@@ -278,7 +278,7 @@ func TestExplicitFeatureRebuildWithoutCatalogCLIBypassesLayerCache(t *testing.T)
 	p := NewProvisioner(&mockCommitClient{}, nil, nil, testLogger())
 	b := &uncachedFeatureBuilder{fakeBuilder: fakeBuilder{available: true}}
 	p.SetImageBuilder(b)
-	tag, err := p.buildFeatureImage(context.Background(), offlineBaseImage, features, nil, nil, func(string) {}, nil, true)
+	tag, err := p.buildFeatureImage(context.Background(), nil, offlineBaseImage, features, nil, nil, func(string) {}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

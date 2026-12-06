@@ -66,17 +66,21 @@ const (
 	// mise config. internal/api/crew_runtime_config.go:crewNeedsProvision
 	// decides that per crew; instances with neither can leave it off.
 	TierDevcontainer = "devcontainer"
+	// TierDirectPodman declares the experimental same-socket build. The
+	// supported production socket-proxy profile gets no permissions from it.
+	TierDirectPodman = "direct-podman"
 )
 
 // Endpoint is one Docker Engine API operation we reach, with the proxy
 // permissions it needs and the packages allowed to reach it.
 type Endpoint struct {
-	Method    string   // Docker SDK method name
-	HTTP      string   // verb and path on the Engine API
-	ProxyVars []string // Tecnativa docker-socket-proxy variables that must be 1
-	Tier      string
-	Packages  []string // packages with a call site, repo-relative
-	Why       string
+	Method     string   // Docker SDK method name
+	HTTP       string   // verb and path on the Engine API
+	ProxyVars  []string // Tecnativa docker-socket-proxy variables that must be 1
+	Tier       string
+	Packages   []string // packages with a call site, repo-relative
+	DirectFile string   // sole reviewed call site file for the direct Podman tier
+	Why        string
 }
 
 // proxyVarPOST gates every verb HAProxy does not match with METH_GET. That is
@@ -191,6 +195,11 @@ var allowList = []Endpoint{
 		Method: "ExecStart", HTTP: "POST /exec/{id}/start", ProxyVars: []string{"EXEC", proxyVarPOST},
 		Tier: TierCore, Packages: []string{"internal/provider/docker"},
 		Why: "runs a detached exec",
+	},
+	{
+		Method: "ImageBuild", HTTP: "POST /build", Tier: TierDirectPodman,
+		Packages: []string{"internal/devcontainer"}, DirectFile: "internal/devcontainer/imagebuilder_podman.go",
+		Why: "default-off feature caching on the configured Podman Unix endpoint with a verified immutable base",
 	},
 	{
 		Method: "ImageInspect", HTTP: "GET /images/{name}/json", ProxyVars: []string{"IMAGES"},

@@ -70,8 +70,14 @@ func TestAllowListNamesRealSDKMethods(t *testing.T) {
 		if !sdk[e.Method] {
 			t.Errorf("allowList declares %q, which is not a method on *client.Client", e.Method)
 		}
+		if e.Tier == TierDirectPodman {
+			if len(e.ProxyVars) != 0 || e.DirectFile == "" {
+				t.Errorf("%s must name its direct call site without granting proxy permissions", e.Method)
+			}
+			continue
+		}
 		if len(e.ProxyVars) == 0 {
-			t.Errorf("%s declares no proxy variable; every endpoint needs at least one", e.Method)
+			t.Errorf("%s declares no proxy variable; every proxied endpoint needs at least one", e.Method)
 		}
 		if e.Tier != TierCore && e.Tier != TierDevcontainer {
 			t.Errorf("%s has tier %q", e.Method, e.Tier)
@@ -98,7 +104,7 @@ import (
 type H struct{ docker *client.Client }
 
 func (h *H) Build(ctx context.Context) {
-	_, _ = h.docker.ImageBuild(ctx, nil, client.ImageBuildOptions{})
+	_, _ = h.docker.ImagePush(ctx, "fixture", client.ImagePushOptions{})
 }
 `)
 
@@ -106,16 +112,34 @@ func (h *H) Build(ctx context.Context) {
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	if _, ok := surface.Methods["ImageBuild"]; !ok {
-		t.Fatalf("scan missed the new ImageBuild call site entirely; methods found: %v", surface.Methods)
+	if _, ok := surface.Methods["ImagePush"]; !ok {
+		t.Fatalf("scan missed the new ImagePush call site entirely; methods found: %v", surface.Methods)
 	}
 
 	problems := checkMethods(surface)
-	if !mentions(problems, "ImageBuild") {
-		t.Fatalf("checkMethods stayed silent about an undeclared ImageBuild call: %v", problems)
+	if !mentions(problems, "ImagePush") {
+		t.Fatalf("checkMethods stayed silent about an undeclared ImagePush call: %v", problems)
 	}
 	if !mentions(problems, "internal/rogue/rogue.go") {
 		t.Errorf("the failure should point at the call site; got: %v", problems)
+	}
+}
+
+func TestDirectPodmanSDKCallRequiresTheReviewedFile(t *testing.T) {
+	const approved = "internal/devcontainer/imagebuilder_podman.go"
+	surface := &Surface{
+		Methods: map[string][]string{"ImageBuild": {"internal/devcontainer"}},
+		Calls:   []Call{{Method: "ImageBuild", Pkg: "internal/devcontainer", File: approved, Line: 5}},
+	}
+	if problems := checkMethods(surface); mentions(problems, "ImageBuild") {
+		t.Fatalf("declared opt-in Podman call rejected: %v", problems)
+	}
+	surface.Calls = append(surface.Calls, Call{Method: "ImageBuild", Pkg: "internal/devcontainer", File: "internal/devcontainer/unreviewed.go", Line: 9})
+	if problems := checkMethods(surface); !mentions(problems, "internal/devcontainer/unreviewed.go:9") {
+		t.Fatalf("missed a new call in the same package: %v", problems)
+	}
+	if len(varsForTier(TierDirectPodman)) != 0 {
+		t.Fatal("direct Podman API would grant socket proxy permissions")
 	}
 }
 
