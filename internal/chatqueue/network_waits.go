@@ -23,13 +23,16 @@ func (s *Store) QueueReadyNetworkRuns(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Exclude full chats before applying the batch limit so they cannot keep
+	// other chats out of every sweep. insertQueued rechecks capacity on write.
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT origin.run_id FROM crew_network_request_runs origin
         JOIN crew_network_requests q ON q.id=origin.request_id AND q.state='active'
         JOIN work_attempts t ON t.run_id=origin.run_id AND t.ended_at IS NOT NULL
         JOIN work_items i ON i.id=t.work_id AND i.generation=t.generation AND i.state='succeeded'
         WHERE origin.wait_authority IS NOT NULL AND origin.queued_message_id IS NULL
+        AND (SELECT COUNT(*) FROM chat_queued_messages m WHERE m.chat_id=origin.chat_id) < ?
         AND NOT EXISTS(SELECT 1 FROM crew_network_request_runs other JOIN crew_network_requests oq ON oq.id=other.request_id WHERE other.run_id=origin.run_id AND other.wait_authority IS NOT NULL AND oq.state<>'active')
-        ORDER BY origin.run_id LIMIT 50`)
+        ORDER BY origin.run_id LIMIT 50`, MaxQueuedPerChat)
 	if err != nil {
 		return nil, err
 	}

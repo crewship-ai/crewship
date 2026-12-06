@@ -3,6 +3,8 @@ package chatqueue
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
@@ -61,6 +63,81 @@ func TestNetworkWaitResumesOnceAfterReleaseAndActivation(t *testing.T) {
 	exec(`UPDATE work_attempts SET ended_at='now'`)
 	check(1)
 	check(1)
+}
+
+func TestNetworkWaitFullChatDoesNotExhaustSweepBatch(t *testing.T) {
+	ctx := t.Context()
+	db := seedNetworkWait(t)
+	store := NewStore(db)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE crew_network_requests SET state='active'`)
+	for i := range MaxQueuedPerChat {
+		// Paused messages also take up queue capacity.
+		exec(`INSERT INTO chat_queued_messages(id,chat_id,user_id,content,position,state,created_at,updated_at)
+			VALUES (?, 'chat', 'alice', 'ordinary message', ?, 'paused', 'now', 'now')`, fmt.Sprintf("message-%02d", i), i+1)
+	}
+	receipt, err := chataudience.CaptureTrusted(ctx, db, "other", "alice", nil)
+	if err != nil || receipt == nil {
+		t.Fatalf("receipt for other chat: %v, %v", receipt, err)
+	}
+	otherAuthority, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fifty-one runs for the full chat sort before the run that can be queued.
+	for i := range 52 {
+		runID := fmt.Sprintf("run-%02d", i)
+		chatID := "chat"
+		if i == 51 {
+			chatID = "other"
+		}
+		exec(`INSERT INTO work_items(id,workspace_id,source,source_ref,domain_kind,agent_id,crew_id,session_id,authorized_by_user_id,state,eligible_at,created_at,updated_at)
+			VALUES (?, 'ws', 'chat', ?, 'host_chat_turn', 'agent', 'crew', ?, 'alice', 'succeeded', 'now', 'now', 'now')`, runID, runID, chatID)
+		exec(`INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at,ended_at)
+			VALUES (?, ?, 1, 0, 'worker', 'later', 'now', 'now', 'now')`, runID, runID)
+		if chatID == "other" {
+			exec(`INSERT INTO crew_network_request_runs(request_id,run_id,chat_id,agent_id,wait_authority)
+				VALUES ('request', ?, 'other', 'agent', ?)`, runID, string(otherAuthority))
+		} else {
+			exec(`INSERT INTO crew_network_request_runs(request_id,run_id,chat_id,agent_id,wait_authority)
+				SELECT request_id, ?, chat_id, agent_id, wait_authority FROM crew_network_request_runs WHERE run_id='run'`, runID)
+		}
+	}
+	sweep := func(want ...string) {
+		t.Helper()
+		got, err := store.QueueReadyNetworkRuns(ctx)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("wake=%v, err=%v, want %v", got, err, want)
+		}
+	}
+	sweep("other")
+	sweep("other")
+	if err := store.Delete(ctx, "chat", "message-00"); err != nil {
+		t.Fatal(err)
+	}
+	sweep("chat", "other")
+	sweep("chat", "other")
+
+	for chat, wantSize := range map[string]int{"chat": MaxQueuedPerChat, "other": 1} {
+		items, err := store.List(ctx, chat)
+		if err != nil || len(items) != wantSize {
+			t.Fatalf("queue for %s: len=%d, err=%v, want %d", chat, len(items), err, wantSize)
+		}
+		continuations := 0
+		for _, item := range items {
+			if item.NetworkContinuation {
+				continuations++
+			}
+		}
+		if continuations != 1 {
+			t.Fatalf("queue for %s has %d continuations, want 1", chat, continuations)
+		}
+	}
 }
 
 func TestNetworkWaitClosesWhenAttemptFails(t *testing.T) {
