@@ -57,8 +57,8 @@ func (s *Server) reconcilePendingNetworkPolicies(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) applyCrewNetworkPolicy(ctx context.Context, j networkApplyJob) {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJob) {
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
 	runtime, ok := s.container.(interface {
 		WithIdleNetworkRuntime(context.Context, string, string, func(string) error) error
@@ -116,7 +116,9 @@ func (s *Server) applyCrewNetworkPolicy(ctx context.Context, j networkApplyJob) 
 	} else {
 		s.logger.Warn("apply crew network policy", "crew_id", j.crew, "error", err)
 	}
-	_, writeErr := s.db.ExecContext(ctx, `UPDATE crews SET network_apply_state=?,network_apply_error=? WHERE id=? AND network_policy_revision=? AND network_apply_state<>'active'`, state, reason, j.crew, j.revision)
+	recordCtx, cancelRecord := context.WithTimeout(parent, 3*time.Second)
+	defer cancelRecord()
+	_, writeErr := s.db.ExecContext(recordCtx, `UPDATE crews SET network_apply_state=?,network_apply_error=? WHERE id=? AND network_policy_revision=? AND network_apply_state<>'active'`, state, reason, j.crew, j.revision)
 	if writeErr != nil {
 		s.logger.Warn("record network policy apply result", "crew_id", j.crew, "error", writeErr)
 	}

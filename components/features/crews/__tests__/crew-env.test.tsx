@@ -78,7 +78,7 @@ describe("Crew Environment (C-ENV)", () => {
   it("lists pinned tools and features; removing one is a pending change on the one save bar, with the restart warning on screen", () => {
     stub()
     renderEnv()
-    expect(screen.getByText(/Saving network, resources or tools restarts the container/)).toBeInTheDocument()
+    expect(screen.getByText(/New allowed domains take effect after current work finishes/)).toBeInTheDocument()
     const tools = screen.getByRole("region", { name: "Tools and versions" })
     expect(within(tools).getByText("node")).toBeInTheDocument()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument()

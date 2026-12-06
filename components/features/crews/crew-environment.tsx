@@ -56,7 +56,7 @@ export const ENV_SEGMENTS: Array<{ id: EnvSegment; label: string }> = [
 ]
 
 /** Saving any of these stops the crew container so the next run starts with them. */
-const RESTARTING_FIELDS = new Set(["network_mode", "allowed_domains", "container_memory_mb", "container_cpus", "mise_config", "devcontainer_config", "runtime_image"])
+const RESTARTING_FIELDS = new Set(["network_mode", "container_memory_mb", "container_cpus", "mise_config", "devcontainer_config", "runtime_image"])
 
 export function restartsContainer(changed: Record<string, unknown>): boolean {
   return Object.keys(changed).some((k) => RESTARTING_FIELDS.has(k))
