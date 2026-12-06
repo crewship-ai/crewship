@@ -87,12 +87,6 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyJSONBodyError(w, err, "Invalid JSON body")
 		return
 	}
-	// Private-network egress remains a workspace administrator decision.
-	if req.AllowPrivateEndpoints != nil && !canRole(role, "manage") {
-		replyError(w, http.StatusForbidden, "Workspace administration required for private endpoints")
-		return
-	}
-
 	if req.AllowCodexOuterSandbox != nil && !canRole(role, "manage") {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
 		return
@@ -193,6 +187,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var previousServices sql.NullString
+	var previousServiceConfig string
 	if req.ServicesJSON != nil {
 		if err := h.db.QueryRowContext(r.Context(), "SELECT services_json FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL", crewID, workspaceID).Scan(&previousServices); err != nil {
 			replyInternalError(w, h.logger, "read service configuration for update", err)
@@ -211,6 +206,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "open service configuration for update", openErr)
 			return
 		}
+		previousServiceConfig = previousPlain
 		if req.ExpectedServicesJSON != nil && *req.ExpectedServicesJSON != previousPlain {
 			replyError(w, http.StatusConflict, "Service configuration changed; refresh before saving disk policy")
 			return
@@ -499,11 +495,6 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if tx == nil {
 		return
 	}
-	if req.AllowPrivateEndpoints != nil && !canRole(currentRole, "manage") {
-		_ = tx.Rollback()
-		replyError(w, http.StatusForbidden, "Workspace administration required for private endpoints")
-		return
-	}
 	defer tx.Rollback()
 	if req.AllowCodexOuterSandbox != nil && !canRole(currentRole, "manage") {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
@@ -511,9 +502,19 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	var oldMode string
 	var oldDomains *string
-	networkEdit := req.NetworkMode != nil || req.AllowedDomains != nil || req.AddAllowedDomain != nil
+	var oldPrivate bool
+	servicesChanged := false
+	if req.ServicesJSON != nil {
+		var err error
+		servicesChanged, err = serviceConfigurationChanged(previousServiceConfig, *req.ServicesJSON)
+		if err != nil {
+			replyInternalError(w, h.logger, "compare crew services", err)
+			return
+		}
+	}
+	networkEdit := req.NetworkMode != nil || req.AllowedDomains != nil || req.AddAllowedDomain != nil || req.AllowPrivateEndpoints != nil
 	if networkEdit {
-		if err := tx.QueryRowContext(r.Context(), "SELECT network_mode, allowed_domains FROM crews WHERE id=? AND workspace_id=?", crewID, workspaceID).Scan(&oldMode, &oldDomains); err != nil {
+		if err := tx.QueryRowContext(r.Context(), "SELECT network_mode, allowed_domains, allow_private_endpoints FROM crews WHERE id=? AND workspace_id=?", crewID, workspaceID).Scan(&oldMode, &oldDomains, &oldPrivate); err != nil {
 			replyInternalError(w, h.logger, "read previous network policy", err)
 			return
 		}
@@ -662,7 +663,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.crewMutationActorIn(r, tx, crewID, "manage", req.AllowPrivateEndpoints == nil && req.AllowCodexOuterSandbox == nil); err != nil {
+	if err := h.crewMutationActorIn(r, tx, crewID, "manage", req.AllowCodexOuterSandbox == nil); err != nil {
 		if err == sql.ErrNoRows {
 			replyError(w, http.StatusForbidden, "Forbidden")
 		} else {
@@ -675,14 +676,18 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	networkChanged := false
 	if networkEdit {
 		expansion := networkExpansion(oldMode, parseAllowedDomains(oldDomains), c.NetworkMode, c.AllowedDomains)
+		privateChanged := oldPrivate != c.AllowPrivateEndpoints
+		if privateChanged && c.AllowPrivateEndpoints {
+			expansion = networkBroadAccess
+		}
 		if expansion != networkUnchangedOrNarrower && !h.requireNetworkExpansion(w, r, tx, crewID, expansion) {
 			return
 		}
 		before := parseAllowedDomains(oldDomains)
 		removed := networkExpansion(c.NetworkMode, c.AllowedDomains, oldMode, before) != networkUnchangedOrNarrower
-		networkChanged = removed || expansion != networkUnchangedOrNarrower
+		networkChanged = privateChanged || removed || expansion != networkUnchangedOrNarrower
 		if networkChanged {
-			deferExpansion = oldMode == "restricted" && c.NetworkMode == "restricted" && !removed && req.ServicesJSON == nil && req.AllowPrivateEndpoints == nil
+			deferExpansion = oldMode == "restricted" && c.NetworkMode == "restricted" && !removed && !servicesChanged && !privateChanged
 			var effective any
 			if deferExpansion {
 				effective = "[]"
@@ -791,7 +796,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// re-reads services_json on EnsureCrewRuntime, and a reused
 	// warm container skips that path. Runs after response is sent
 	// to avoid SQLite lock contention.
-	if !networkChanged && (req.ServicesJSON != nil || req.AllowPrivateEndpoints != nil) {
+	if servicesChanged {
 		// WithoutCancel preserves the request's OTel span + auth values
 		// so the async IPC stop is observable, while shedding the
 		// request's cancellation -- the 200 has already been flushed.

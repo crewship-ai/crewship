@@ -153,6 +153,7 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 			spec.onStale(health.SidecarHash)
 		}
 		restart := sidecarNeedsRestart(health, spec.desiredMode, spec.desiredDomains, spec.restartFingerprint) ||
+			(spec.desiredMode == "restricted" && spec.networkPolicy != nil && health.AllowPrivateEndpoints != nil && *health.AllowPrivateEndpoints != spec.networkPolicy.AllowPrivateEndpoints) ||
 			crewOnlySidecarMustBeReplaced(health, spec.crewOnly) ||
 			sidecarMissingGrantedCredentials(health, spec.creds)
 		if !restart {
@@ -385,7 +386,7 @@ func (o *Orchestrator) ApplyCrewNetworkPolicy(ctx context.Context, spec CrewSide
 	}
 	health := checkSidecar(ctx, o.container, spec.ContainerID)
 	domains := o.crewDesiredDomains(spec.ContainerID, "", spec.AllowedDomains, nil)
-	if health == nil || health.NetworkMode != spec.NetworkMode || (spec.NetworkMode == "restricted" && health.DomainsHash != DomainsHash(domains)) {
+	if health == nil || health.NetworkMode != spec.NetworkMode || (spec.NetworkMode == "restricted" && (health.DomainsHash != DomainsHash(domains) || health.AllowPrivateEndpoints == nil || *health.AllowPrivateEndpoints != effectiveAllowPrivateEndpoints(spec.AllowPrivateEndpoints))) {
 		return fmt.Errorf("sidecar has not confirmed the configured network policy")
 	}
 	return nil

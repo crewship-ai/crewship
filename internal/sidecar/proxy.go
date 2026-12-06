@@ -687,16 +687,17 @@ func (p *Proxy) handleLocal(w http.ResponseWriter, r *http.Request) {
 // restart-skip and the stale-sidecar / orphan-token checks all read it, and two
 // tests assert on raw substrings). provider_creds is appended last.
 type healthPayload struct {
-	Status            string         `json:"status"`
-	AnthropicCreds    int            `json:"anthropic_creds"`
-	OpenAICreds       int            `json:"openai_creds"`
-	GoogleCreds       int            `json:"google_creds"`
-	NetworkMode       string         `json:"network_mode"`
-	SidecarHash       string         `json:"sidecar_hash"`
-	DomainsHash       string         `json:"domains_hash"`
-	TokenFP           string         `json:"token_fp"`
-	ProviderCreds     map[string]int `json:"provider_creds"`
-	ConfigFingerprint string         `json:"config_fingerprint,omitempty"`
+	Status                string         `json:"status"`
+	AnthropicCreds        int            `json:"anthropic_creds"`
+	OpenAICreds           int            `json:"openai_creds"`
+	GoogleCreds           int            `json:"google_creds"`
+	NetworkMode           string         `json:"network_mode"`
+	SidecarHash           string         `json:"sidecar_hash"`
+	DomainsHash           string         `json:"domains_hash"`
+	TokenFP               string         `json:"token_fp"`
+	ProviderCreds         map[string]int `json:"provider_creds"`
+	ConfigFingerprint     string         `json:"config_fingerprint,omitempty"`
+	AllowPrivateEndpoints bool           `json:"allow_private_endpoints"`
 }
 
 // writeHealth emits the /health payload. Credential counts come from ONE
@@ -729,16 +730,17 @@ func (p *Proxy) writeHealth(w http.ResponseWriter) {
 	}
 
 	body, err := json.Marshal(healthPayload{
-		Status:            "ok",
-		AnthropicCreds:    legacy["anthropic_creds"],
-		OpenAICreds:       legacy["openai_creds"],
-		GoogleCreds:       legacy["google_creds"],
-		NetworkMode:       networkMode,
-		SidecarHash:       p.buildHash,
-		DomainsHash:       p.policyDomainsHash,
-		TokenFP:           p.tokenFP,
-		ProviderCreds:     perProvider,
-		ConfigFingerprint: p.configFingerprint,
+		Status:                "ok",
+		AnthropicCreds:        legacy["anthropic_creds"],
+		OpenAICreds:           legacy["openai_creds"],
+		GoogleCreds:           legacy["google_creds"],
+		NetworkMode:           networkMode,
+		SidecarHash:           p.buildHash,
+		DomainsHash:           p.policyDomainsHash,
+		TokenFP:               p.tokenFP,
+		ProviderCreds:         perProvider,
+		ConfigFingerprint:     p.configFingerprint,
+		AllowPrivateEndpoints: p.allowPrivate,
 	})
 	if err != nil {
 		// Unreachable: every field is a string/int/map[string]int. Fail loudly

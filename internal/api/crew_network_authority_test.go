@@ -98,3 +98,40 @@ func TestCrewNetworkNarrowingImmediatelyReportsRecycleFailure(t *testing.T) {
 		t.Fatalf("state=%s revoked=%t reason=%t", state, empty, hasReason)
 	}
 }
+
+func TestCrewNetworkPrivateEndpointChanges(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	path := "/api/v1/crews/" + f.crew
+	if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+		t.Fatal(rr.Code)
+	}
+	execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted',allow_private_endpoints=1 WHERE id=?`, f.crew)
+	if rr := f.do(f.user, "PATCH", path, `{"allow_private_endpoints":false}`); rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	if rr := f.do(f.user, "PATCH", path, `{"allow_private_endpoints":true}`); rr.Code != 403 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	var off, retry bool
+	if err := f.db.QueryRow(`SELECT NOT allow_private_endpoints,network_recycle_required FROM crews WHERE id=?`, f.crew).Scan(&off, &retry); err != nil || !off || !retry {
+		t.Fatalf("off=%t retry=%t err=%v", off, retry, err)
+	}
+}
+
+func TestCrewNetworkAddHostWithUnchangedEnvironment(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	if rr := f.grant(t, []access.Right{{Kind: "crew", ID: f.crew, Operation: "manage"}}, "trusted"); rr.Code != 200 {
+		t.Fatal(rr.Code)
+	}
+	execOrFatal(t, f.db, `UPDATE workspace_members SET role='MANAGER' WHERE id=?`, f.member)
+	execOrFatal(t, f.db, `UPDATE crews SET network_mode='restricted',services_json=NULL WHERE id=?`, f.crew)
+	rr := f.do(f.user, "PATCH", "/api/v1/crews/"+f.crew, `{"allowed_domains":["docs.example.org"],"services_json":"[]","allow_private_endpoints":false}`)
+	if rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	var state, domains string
+	var retry bool
+	if err := f.db.QueryRow(`SELECT network_apply_state,network_runtime_domains,network_recycle_required FROM crews WHERE id=?`, f.crew).Scan(&state, &domains, &retry); err != nil || state != "saved" || domains != "[]" || retry {
+		t.Fatalf("state=%s effective=%s retry=%t err=%v", state, domains, retry, err)
+	}
+}

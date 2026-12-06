@@ -350,7 +350,11 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "insert crew", err)
 		return
 	}
-	if scope := networkExpansion(database.DefaultCrewNetworkMode, nil, networkMode, allowedDomainsOut); scope != networkUnchangedOrNarrower {
+	scope := networkExpansion(database.DefaultCrewNetworkMode, nil, networkMode, allowedDomainsOut)
+	if req.AllowPrivateEndpoints {
+		scope = networkBroadAccess
+	}
+	if scope != networkUnchangedOrNarrower {
 		if !h.requireNetworkExpansion(w, r, tx, crewID, scope) {
 			return
 		}

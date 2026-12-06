@@ -1000,7 +1000,8 @@ type sidecarHealth struct {
 	// allowlist (#1160). Empty on pre-#1160 sidecars. Compared against the
 	// desired policy's hash so a restricted-mode crew only restarts its
 	// sidecar when the allowlist actually changed, instead of on every exec.
-	DomainsHash string `json:"domains_hash"`
+	DomainsHash           string `json:"domains_hash"`
+	AllowPrivateEndpoints *bool  `json:"allow_private_endpoints"`
 	// Stale is set by checkSidecar when SidecarHash differs from the hash of
 	// the sidecar binary currently on disk — i.e. the container is serving an
 	// OLD bind-mounted sidecar after a redeploy. Not part of the wire format.

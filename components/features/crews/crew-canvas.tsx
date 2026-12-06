@@ -88,6 +88,20 @@ export function CrewCanvas({
   })
   useEffect(() => { if (crew) onLoaded?.(crew) }, [crew, onLoaded])
 
+  const networkState = crew?.network_apply_state
+  useEffect(() => {
+    if (tab !== "env" || !networkState || networkState === "active") return
+    const controller = new AbortController()
+    const delay = networkState === "saved" || networkState === "pending_idle" ? 3000 : 15000
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      await fetchCrew(controller.signal)
+      if (!controller.signal.aborted) timer = setTimeout(poll, delay)
+    }
+    timer = setTimeout(poll, delay)
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [tab, networkState, fetchCrew])
+
   const { abilities, role } = useAbilities()
   const canUpdate = abilities.can("update", "Crew")
   const isAdmin = role === "OWNER" || role === "ADMIN"

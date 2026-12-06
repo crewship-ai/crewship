@@ -15,6 +15,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -128,4 +129,28 @@ func validateServicesJSON(body string) error {
 		}
 	}
 	return nil
+}
+
+// Compare service definitions by name. Array order and JSON formatting do
+// not change which containers are declared.
+func serviceConfigurationChanged(before, after string) (bool, error) {
+	parse := func(raw string) (map[string]serviceWire, error) {
+		var items []serviceWire
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &items); err != nil {
+				return nil, err
+			}
+		}
+		services := make(map[string]serviceWire, len(items))
+		for _, s := range items {
+			services[s.Name] = s
+		}
+		return services, nil
+	}
+	prior, err := parse(before)
+	if err != nil {
+		return false, err
+	}
+	next, err := parse(after)
+	return !reflect.DeepEqual(prior, next), err
 }
