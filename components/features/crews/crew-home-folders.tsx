@@ -19,7 +19,9 @@ interface HomeFolder {
 
 interface HomeFolders {
   folders: HomeFolder[]
+  folders_available: boolean
   latest_backup: { created_at: string; home_captured: boolean } | null
+  backup_status: "available" | "none" | "unavailable"
 }
 
 export function CrewHomeFolders({ workspaceId, crewId, onOpenTerminal }: {
@@ -79,10 +81,15 @@ export function CrewHomeFolders({ workspaceId, crewId, onOpenTerminal }: {
         <>
           <p className="px-4 py-3 text-label text-muted-foreground">
             {latest
-              ? `Latest catalogued crew or workspace backup (${new Date(latest.created_at).toLocaleString()}) ${latest.home_captured ? "captured the home volume" : "has no home volume data"}.`
-              : "No home volume capture could be confirmed from recent crew or workspace backups."}
+              ? `Latest readable crew or workspace backup (${new Date(latest.created_at).toLocaleString()}) ${latest.home_captured ? "captured the home volume" : "has no home volume data"}.`
+              : data.backup_status === "unavailable"
+                ? "Backup evidence is unavailable."
+                : "No crew or workspace backup was found for this crew."}
           </p>
-          {data.folders.length === 0 && <p className="px-4 pb-3 text-body text-muted-foreground">No folders yet.</p>}
+          {!data.folders_available && (
+            <p className="px-4 pb-3 text-body text-muted-foreground">The folder scan is unavailable. Try again while the crew container is running.</p>
+          )}
+          {data.folders_available && data.folders.length === 0 && <p className="px-4 pb-3 text-body text-muted-foreground">No folders yet.</p>}
           {data.folders.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-label">

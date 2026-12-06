@@ -141,7 +141,7 @@ This section is written under a shared lease on the page project store, held fro
 
 From `format_version` 3 onward every per-crew inclusion flag in the manifest is derived from what the collector observed itself writing, not from what it expected to write. A section that captured nothing reports `false`, which is also what stops the restore preflight from demanding a provisioned container for a crew that has no data.
 
-Standard and Full include state under `/home/agent/.local/state` and continue to skip regenerable caches such as `/home/agent/.cache` and `node_modules`. In **Crew → Environment → Home folder**, the backup policy describes the current filter for each displayed folder. The latest catalogued crew or workspace backup reports capture of the home volume as a whole.
+Standard and Full include state under `/home/agent/.local/state` and continue to skip regenerable caches such as `/home/agent/.cache` and `node_modules`. In **Crew → Environment → Home folder**, the backup policy describes the current filter for each displayed folder. The latest readable catalogued crew or workspace backup reports capture of the home volume as a whole, even when the live folder scan is unavailable.
 
 ### Attached files, and what a bundle records as missing
 

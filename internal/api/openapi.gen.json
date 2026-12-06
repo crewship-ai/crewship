@@ -96874,6 +96874,14 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "backup_status": {
+                      "enum": [
+                        "available",
+                        "none",
+                        "unavailable"
+                      ],
+                      "type": "string"
+                    },
                     "folders": {
                       "items": {
                         "properties": {
@@ -96903,6 +96911,9 @@
                       },
                       "type": "array"
                     },
+                    "folders_available": {
+                      "type": "boolean"
+                    },
                     "latest_backup": {
                       "nullable": true,
                       "properties": {
@@ -96923,7 +96934,9 @@
                   },
                   "required": [
                     "folders",
-                    "latest_backup"
+                    "folders_available",
+                    "latest_backup",
+                    "backup_status"
                   ],
                   "type": "object"
                 }

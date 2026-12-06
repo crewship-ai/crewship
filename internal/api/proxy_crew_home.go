@@ -3,11 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"time"
 
@@ -19,8 +17,15 @@ type crewHomeBackup struct {
 	HomeCaptured bool      `json:"home_captured"`
 }
 
-// CrewHomeFolders returns read-only metadata about the crew home and the
-// home section in the most recent catalogued backup of the crew.
+type crewHomeFoldersResponse struct {
+	Folders          []json.RawMessage `json:"folders"`
+	FoldersAvailable bool              `json:"folders_available"`
+	LatestBackup     *crewHomeBackup   `json:"latest_backup"`
+	BackupStatus     string            `json:"backup_status"`
+}
+
+// CrewHomeFolders reports the live directory scan and the latest readable
+// catalogued backup independently.
 func (h *ProxyHandler) CrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	crewID := r.PathValue("crewId")
@@ -39,54 +44,72 @@ func (h *ProxyHandler) CrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.ipcGet(ctx, fmt.Sprintf("/crews/%s/home-folders", url.PathEscape(crewID)))
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to fetch home folders")
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		h.proxyJSON(w, resp)
-		return
-	}
-	defer resp.Body.Close()
-	var data struct {
-		Folders json.RawMessage `json:"folders"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil || len(data.Folders) == 0 {
-		replyError(w, http.StatusBadGateway, "Invalid home folder listing")
-		return
+	data := crewHomeFoldersResponse{Folders: []json.RawMessage{}, BackupStatus: "none"}
+	if folders, err := h.scanCrewHomeFolders(ctx, crewID); err != nil {
+		h.logger.Debug("crew home folders unavailable", "crew_id", crewID, "error", err)
+	} else {
+		data.Folders = folders
+		data.FoldersAvailable = true
 	}
 
 	backupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	latest, err := h.latestCrewHomeBackup(backupCtx, crewID, workspaceID)
+	data.LatestBackup, err = h.latestCrewHomeBackup(backupCtx, crewID, workspaceID)
 	if err != nil {
 		h.logger.Debug("crew home backup metadata unavailable", "crew_id", crewID, "error", err)
+		data.BackupStatus = "unavailable"
+	} else if data.LatestBackup != nil {
+		data.BackupStatus = "available"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"folders": data.Folders, "latest_backup": latest})
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (h *ProxyHandler) scanCrewHomeFolders(ctx context.Context, crewID string) ([]json.RawMessage, error) {
+	scanCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
+	defer cancel()
+	resp, err := h.ipcGet(scanCtx, fmt.Sprintf("/crews/%s/home-folders", url.PathEscape(crewID)))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("home folder scan returned HTTP %d", resp.StatusCode)
+	}
+	var data struct {
+		Folders []json.RawMessage `json:"folders"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, err
+	}
+	if data.Folders == nil {
+		return nil, fmt.Errorf("invalid home folder listing")
+	}
+	return data.Folders, nil
 }
 
 func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspaceID string) (*crewHomeBackup, error) {
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT file_path FROM backup_catalog
 		WHERE workspace_id = ? AND scope IN ('workspace', 'crew')
-		ORDER BY created_at DESC, id DESC
-		LIMIT 20`, workspaceID)
+		ORDER BY created_at DESC, id DESC`, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	// Older catalog rows don't identify individual crews. Read manifests in
+	// order and match stable IDs, including crews in workspace-scope backups.
+	var unreadable error
 	for rows.Next() {
 		var file string
 		if err := rows.Scan(&file); err != nil {
 			return nil, err
 		}
 		manifest, err := backup.Inspect(ctx, file)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
 		if err != nil {
-			return nil, err
+			if unreadable == nil {
+				unreadable = err
+			}
+			continue
 		}
 		if manifest.Contents.Workspace != nil && manifest.Contents.Workspace.ID != workspaceID {
 			continue
@@ -100,5 +123,8 @@ func (h *ProxyHandler) latestCrewHomeBackup(ctx context.Context, crewID, workspa
 			}
 		}
 	}
-	return nil, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, unreadable
 }
