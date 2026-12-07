@@ -41,6 +41,8 @@ without copying private environment settings into the audit.
 | `file-access` | Change directed shared-file access using the observed version |
 | `mcp` | Show or set MCP server configuration for a crew |
 | `config` | Manage runtime configuration (devcontainer, mise, runtime image) |
+| `network show\|allow\|remove\|access\|private` | Show and change which sites the crew can reach |
+| `network requests\|approve` | List and approve sites agents asked for |
 | `credential-readiness` | Report credentials whose CLI is missing from the crew's container |
 | `credential-modes` | Show how each of the crew's credentials reaches its agents (protected, exception, refused) |
 | `start` | Start the crew's runtime container (builds its image first if needed) |
@@ -402,6 +404,45 @@ no longer match its crew is rebuilt, not restarted, the next time the crew
 wakes. `crewship crew container-status` shows the configured and effective
 figures side by side — see [`Limits:`](#limits-is-this-container-running-today-s-crew-configuration).
 </Note>
+
+---
+
+## `crewship crew network`
+
+The same settings as **Crew → Environment → Network**, plus the site requests agents raise in chat and the Inbox.
+
+```bash
+crewship crew network show ops                      # access, allowed hosts, private endpoints
+crewship crew network allow ops httpbin.org "*.github.com"
+crewship crew network remove ops httpbin.org        # applies at once; running work stops
+crewship crew network access ops providers          # Provider APIs only, clears the list
+crewship crew network access ops hosts              # Selected hosts, keeps the list
+crewship crew network access ops open               # Open internet (owner or admin)
+crewship crew network private ops on                # private and LAN addresses (owner or admin)
+crewship crew network requests                      # requests you can approve (your Inbox)
+crewship crew network requests ops                  # every request for one crew
+crewship crew network approve ops <request-id>
+```
+
+Adding a site or approving a request needs an owner, admin or a manager of the crew. Removing a site or narrowing access is open to anyone who can change the crew. An approved site stays allowed for every agent of the crew, on every port, until someone removes it. It applies once the crew's current work finishes, and the waiting chat continues by itself.
+
+To keep the list in a file, put it in the crew's manifest and run `crewship apply`:
+
+```yaml
+apiVersion: crewship/v1
+kind: Crew
+metadata:
+  name: Operations
+  slug: ops
+spec:
+  devcontainer:
+    network_mode: restricted
+    allowed_domains:
+      - httpbin.org
+      - "*.github.com"
+```
+
+`allowed_domains: []` clears the list; leaving the key out keeps the crew's current list. `crewship export crew ops` writes the current list back out.
 
 ---
 

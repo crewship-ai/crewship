@@ -178,8 +178,8 @@ func (h *CrewHandler) approveNetworkRequest(w http.ResponseWriter, r *http.Reque
 	var body struct {
 		Source string `json:"source"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || (body.Source != "chat" && body.Source != "inbox") {
-		replyError(w, 400, "Expected chat or inbox source")
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || (body.Source != "chat" && body.Source != "inbox" && body.Source != "cli") {
+		replyError(w, 400, "Expected chat, inbox or cli source")
 		return
 	}
 	h.update(w, r, &networkDecision{ID: r.PathValue("request"), Source: body.Source})
