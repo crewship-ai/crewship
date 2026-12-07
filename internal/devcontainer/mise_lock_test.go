@@ -91,6 +91,10 @@ func TestMiseLockBundleValidation(t *testing.T) {
 
 func TestMiseLockIsPreservedByAdapterPlanningAndChangesBuildIdentity(t *testing.T) {
 	input := `{"tools":{"node":"22"},"lock":{"schema_version":1,"files":{"mise.lock":"original"}}}`
+	codexCLI, ok := AdapterCLIFor("CODEX_CLI")
+	if !ok {
+		t.Fatal("missing managed Codex")
+	}
 	plan, err := EnsureAdapterCLIs(&Config{}, input, []string{"CODEX_CLI"})
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +103,7 @@ func TestMiseLockIsPreservedByAdapterPlanningAndChangesBuildIdentity(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Lock == nil || cfg.Lock.Files["mise.lock"] != "original" || cfg.Tools["codex"] != "0.169.0" {
+	if cfg.Lock == nil || cfg.Lock.Files["mise.lock"] != "original" || cfg.Tools["codex"] != codexCLI.Version {
 		t.Fatalf("plan=%s", plan.MiseConfig)
 	}
 	changed := strings.Replace(input, "original", "replacement", 1)
