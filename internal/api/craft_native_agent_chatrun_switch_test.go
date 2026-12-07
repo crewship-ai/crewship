@@ -216,3 +216,26 @@ func TestChatSheetSwitchFolderAgentAccessKeepsTheStoredFlag(t *testing.T) {
 		t.Fatalf("the switch made folder agent access available: %v", doc)
 	}
 }
+
+// The switch's policy default covers only a Sheet attached to the message. A
+// Sheet given to the agent earlier (agent_files), with the stored flag on and
+// no saved policy, keeps the strict policy and is refused.
+func TestChatRunSheetSwitchKeepsAgentFilesOnTheSavedPolicy(t *testing.T) {
+	s := newChatRunScenario(t, true)
+	db, workspace := s.f.rig.db, s.f.a.WorkspaceID
+	mustExec(t, db, `DELETE FROM workspace_artifact_creation_crews WHERE workspace_id=?`, workspace)
+	mustExec(t, db, `DELETE FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace)
+	mustExec(t, db, `INSERT INTO agent_files(agent_id,page_id,workspace_id,added_by,added_at) VALUES(?,'sheet-own',?,?,'2026-11-26T00:00:00Z')`, s.f.a.AgentID, workspace, s.f.a.HumanUserID)
+	policy := enableInstanceAgents(t, db, s.f.pages)
+	s.resolver.internal.instanceAgents = policy
+	if err := s.trySend("What is in Data A1?"); !errors.Is(err, errScenarioModel) {
+		t.Fatalf("the message did not reach a run: %v", err)
+	}
+	text, isError, _ := s.agent()("tools/call", map[string]any{"name": "craft_sheet_acquire", "arguments": map[string]any{}})
+	var answer struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(text), &answer) != nil || !isError || answer.Reason != CraftSheetReasonAgentPolicy {
+		t.Fatalf("acquire through agent_files: error=%v %s, want reason %q", isError, text, CraftSheetReasonAgentPolicy)
+	}
+}

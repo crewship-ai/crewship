@@ -677,7 +677,13 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 		}
 		ctx = withChatSheetRun(ctx, a.WorkspaceID)
 	}
-	if !pages.artifactChatSheetPolicyAllows(ctx, a.WorkspaceID, a.CrewID) {
+	// The switch's policy default covers only a Sheet attached to this message;
+	// the agent-files fallback keeps the strict saved policy.
+	policyAllows := pages.artifactChatSheetPolicyAllows
+	if viaFiles {
+		policyAllows = pages.artifactAgentPolicyAllows
+	}
+	if !policyAllows(ctx, a.WorkspaceID, a.CrewID) {
 		return nil, craftNativeChatRefusal{CraftSheetReasonAgentPolicy}
 	}
 	if rec == nil {
@@ -714,7 +720,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	if ttl <= 0 || now > time.Duration(math.MaxInt64)-ttl {
 		return nil, chatRunDenied(15)
 	}
-	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *origin.HumanAuthority, MessageID: a.MessageID, AgentID: a.AgentID, CrewID: a.CrewID, Proof: proof, Boot: boot, Deadline: now + ttl, Instruction: instruction, ChatSheet: true}
+	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *origin.HumanAuthority, MessageID: a.MessageID, AgentID: a.AgentID, CrewID: a.CrewID, Proof: proof, Boot: boot, Deadline: now + ttl, Instruction: instruction, ChatSheet: !viaFiles}
 	g.Mode, g.ModeExplicit = craftNativeAgentMode("", true)
 	if g.Epochs, err = craftNativeAgentEpochs(ctx, tx, g, true); err != nil {
 		return nil, err
