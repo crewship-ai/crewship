@@ -375,7 +375,11 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		h.ensureCrewImageHasAdapter(r.Context(), *req.CrewID, workspaceID, req.CLIAdapter)
 	}
 
-	if req.AssignCredentials {
+	// Assigning a credential by hand needs a workspace OWNER or ADMIN
+	// (agent_credentials.go). The flag follows the same rule, so a crew
+	// MANAGER cannot hand their agent credentials they could not assign
+	// themselves; for them it is ignored and an admin assigns later.
+	if req.AssignCredentials && canRole(role, "manage") {
 		autoAssignCredentials(r.Context(), h.db, h.logger, h.journal, workspaceID, agentID, now)
 	}
 

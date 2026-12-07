@@ -108,14 +108,17 @@ func TestCreateAgentAssignsCredentialsOnlyWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
+		role string
 		body string
 		want int
 	}{
-		{`{"name":"Plain","slug":"plain","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE"}`, 0},
-		{`{"name":"Wizard","slug":"wizard","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE","assign_credentials":true}`, 1},
+		{"ADMIN", `{"name":"Plain","slug":"plain","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE"}`, 0},
+		{"ADMIN", `{"name":"Wizard","slug":"wizard","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE","assign_credentials":true}`, 1},
+		// Assigning by hand needs OWNER or ADMIN, so a MANAGER's flag is ignored.
+		{"MANAGER", `{"name":"Manager","slug":"manager","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE","assign_credentials":true}`, 0},
 	} {
 		rec := httptest.NewRecorder()
-		r.h.Create(rec, r.req(t, "ADMIN", tc.body))
+		r.h.Create(rec, r.req(t, tc.role, tc.body))
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
 		}
