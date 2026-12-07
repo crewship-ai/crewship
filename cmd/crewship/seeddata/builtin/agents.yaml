@@ -23,7 +23,7 @@ agents:
   agent_role: AGENT
   cli_adapter: CLAUDE_CODE
   llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm_model: claude-haiku-5-5
   tool_profile: FULL
   timeout_seconds: 7200
   memory_enabled: true
@@ -40,7 +40,7 @@ agents:
   agent_role: AGENT
   cli_adapter: CLAUDE_CODE
   llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm_model: claude-haiku-5-5
   tool_profile: FULL
   timeout_seconds: 7200
   memory_enabled: true
@@ -74,7 +74,7 @@ agents:
   agent_role: AGENT
   cli_adapter: CLAUDE_CODE
   llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm_model: claude-haiku-5-5
   tool_profile: FULL
   timeout_seconds: 7200
   memory_enabled: true
@@ -109,7 +109,7 @@ agents:
   agent_role: AGENT
   cli_adapter: CLAUDE_CODE
   llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm_model: claude-haiku-5-5
   tool_profile: FULL
   timeout_seconds: 7200
   memory_enabled: true
@@ -126,7 +126,7 @@ agents:
   agent_role: AGENT
   cli_adapter: CLAUDE_CODE
   llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm_model: claude-haiku-5-5
   tool_profile: FULL
   timeout_seconds: 7200
   memory_enabled: true
@@ -143,7 +143,7 @@ agents:
   agent_role: AGENT
   cli_adapter: CLAUDE_CODE
   llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm_model: claude-haiku-5-5
   tool_profile: FULL
   timeout_seconds: 7200
   memory_enabled: true
