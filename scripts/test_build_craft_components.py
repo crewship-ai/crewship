@@ -102,6 +102,20 @@ class LicensePolicy(unittest.TestCase):
                 build.check_licenses([crate], 'wordcraft', lock)
 
 
+    def test_cad_jpeg_exception_is_its_own_pin(self):
+        crate = build.CAD_JPEG_LICENSE
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            lock.write_text('[[package]]\n' + ''.join(
+                f'{key} = {json.dumps(value)}\n' for key, value in build.CAD_JPEG_LOCK_PIN.items()))
+            notices = build.check_licenses([crate], 'cadcraft', lock)
+            self.assertIn(b'Independent JPEG Group', notices['jpeg-encoder-0.6.1/ATTRIBUTION.md'])
+            self.assertIn('jpeg-encoder-0.6.1/IJG-NOTICE.txt', notices)
+            # Word's exception does not admit CAD's version, nor CAD's another application's.
+            for app in ('wordcraft', 'pdfcraft', 'figcraft'):
+                with self.subTest(app=app), self.assertRaises(ValueError):
+                    build.check_licenses([crate], app, lock)
+
 class WordArtifactInventory(unittest.TestCase):
     def test_records_only_artifacts_for_the_requested_wasm_target(self):
         target = 'wasm32-unknown-unknown'

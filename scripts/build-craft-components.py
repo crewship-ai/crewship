@@ -410,19 +410,42 @@ WORD_JPEG_LOCK_PIN = {
 }
 
 
+CAD_JPEG_LICENSE = {
+    'name': 'jpeg-encoder',
+    'version': '0.6.1',
+    'license': '(MIT OR Apache-2.0) AND IJG',
+}
+CAD_JPEG_LOCK_PIN = {
+    'name': CAD_JPEG_LICENSE['name'],
+    'version': CAD_JPEG_LICENSE['version'],
+    'source': 'registry+https://github.com/rust-lang/crates.io-index',
+    'checksum': 'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f',
+}
+# The IJG notice obliges an acknowledgement, which the package carries next to
+# its other notices. Each exception names the application, the exact crate and
+# its Cargo.lock entry, so another version or another source still stops.
+IJG_EXCEPTIONS = {
+    'wordcraft': (WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
+                  ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
+    'cadcraft': (CAD_JPEG_LICENSE, CAD_JPEG_LOCK_PIN, 'jpeg-encoder-0.6.1',
+                 ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
+}
+
+
 def check_licenses(crates, application=None, lock_path=None):
     notices = {}
     refused = []
     for crate in crates:
         if license_allowed(crate['license']):
             continue
-        if application == 'wordcraft' and crate == WORD_JPEG_LICENSE and lock_path is not None:
+        exception = IJG_EXCEPTIONS.get(application)
+        if exception and crate == exception[0] and lock_path is not None:
+            _, lock_pin, folder, files = exception
             packages = tomllib.loads(lock_path.read_text())['package']
             matches = [p for p in packages if p['name'] == crate['name'] and p['version'] == crate['version']]
-            if matches == [WORD_JPEG_LOCK_PIN]:
-                directory = RECIPE / 'notices/jpeg-encoder-0.7.1'
-                notices.update({f'jpeg-encoder-0.7.1/{name}': (directory / name).read_bytes()
-                                for name in ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')})
+            if matches == [lock_pin]:
+                directory = RECIPE / 'notices' / folder
+                notices.update({f'{folder}/{name}': (directory / name).read_bytes() for name in files})
                 continue
         refused.append(f'{crate["name"]} {crate["version"]}: {crate["license"]}')
     if refused:
