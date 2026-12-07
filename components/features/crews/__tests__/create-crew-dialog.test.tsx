@@ -471,7 +471,7 @@ describe("<CreateCrewDialog> full wizard flow", () => {
 
       // Picker cells are radios, not plain buttons — CreateSurfacePicker
       // renders a radiogroup so a keyboard user gets arrow-key selection.
-      fireEvent.click(await screen.findByRole("radio", { name: /Ubuntu 24\.04/ }))
+      fireEvent.click(await screen.findByRole("radio", { name: /Ubuntu 26\.04/ }))
       fireEvent.click(screen.getByRole("button", { name: /Use this image/ }))
 
       await waitFor(() => expect(screen.getByRole("button", { name: /Change/ })).toHaveTextContent("ubuntu"))

@@ -259,8 +259,8 @@ describe("<StepContainer> — base image", () => {
   })
 
   it("shows a picked image by its catalogue name", () => {
-    renderStep({ runtimeImage: "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm" })
-    expect(screen.getByRole("button", { name: /Change/ })).toHaveTextContent(/Node 22/)
+    renderStep({ runtimeImage: "mcr.microsoft.com/devcontainers/javascript-node:26-trixie" })
+    expect(screen.getByRole("button", { name: /Change/ })).toHaveTextContent(/Node 26/)
   })
 
   it("calls up to the wizard rather than opening a catalogue in place", () => {
