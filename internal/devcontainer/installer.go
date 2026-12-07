@@ -6,16 +6,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/moby/moby/client"
+
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 )
 
 var featureIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,49}$`)
@@ -51,6 +55,21 @@ func NewInstaller(docker DockerClient, logger *slog.Logger) *Installer {
 // InstallFeature copies the resolved feature into the container and runs its
 // install.sh script as root. User-provided options are passed as uppercase
 // environment variables (e.g., option key "version" becomes VERSION=value).
+// RemoveBrokenAptSources runs the same remediation the image build does
+// before its first feature (removeBrokenAptSourcesScript): a base image that
+// ships a repository with a broken signing key otherwise fails the first
+// feature's apt-get update on the exec path used by Podman.
+func (inst *Installer) RemoveBrokenAptSources(ctx context.Context, containerID string) error {
+	output, exitCode, err := inst.execInContainer(ctx, containerID, []string{"sh", "-c", removeBrokenAptSourcesScript}, nil)
+	if err != nil {
+		return fmt.Errorf("removing broken apt sources: %w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("removing broken apt sources: exit code %d: %s", exitCode, output)
+	}
+	return nil
+}
+
 func (inst *Installer) InstallFeature(ctx context.Context, containerID string, feature *ResolvedFeature, options map[string]any) error {
 	featureID := feature.Metadata.ID
 
@@ -86,11 +105,8 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 		return fmt.Errorf("creating tar for feature %s: %w", featureID, err)
 	}
 
-	// 3. Copy into container at destBase.
-	if _, err := inst.docker.CopyToContainer(installCtx, containerID, client.CopyToContainerOptions{
-		DestinationPath: destBase,
-		Content:         tarBuf,
-	}); err != nil {
+	// 3. Stage only this feature, before running its installer.
+	if err := inst.copyFeature(installCtx, containerID, destBase, tarBuf); err != nil {
 		return fmt.Errorf("copying feature %s to container: %w", featureID, err)
 	}
 
@@ -126,6 +142,66 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 	return nil
 }
 
+func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string, archive io.Reader) error {
+	useExec, err := inst.rootlessPodmanFeatureCopy(ctx)
+	if err != nil {
+		return err
+	}
+	if useExec {
+		// Podman's archive API joins the running scratch container's mount
+		// namespace in an OS thread of the service. When that is the process
+		// leader, its altered root can outlive the copy and fail the later
+		// SELinux peer check. Extract through the OCI exec instead. Minimal
+		// custom images without tar retain the daemon copy path.
+		_, code, err := inst.execInContainer(ctx, containerID, []string{"sh", "-c", "command -v tar >/dev/null"}, nil)
+		if err != nil {
+			return fmt.Errorf("check feature archive extractor: %w", err)
+		}
+		if code == 0 {
+			output, code, err := inst.execInContainerStream(ctx, containerID, []string{"tar", "-xpkf", "-", "-C", dest}, "0:0", "", nil, false, archive)
+			if err != nil {
+				return fmt.Errorf("stream feature archive: %w", err)
+			}
+			if code != 0 {
+				return fmt.Errorf("extract feature archive: exit code %d: %s", code, output)
+			}
+			return nil
+		}
+		if code != 1 && code != 127 {
+			return fmt.Errorf("check feature archive extractor: exit code %d", code)
+		}
+	}
+	_, err = inst.docker.CopyToContainer(ctx, containerID, client.CopyToContainerOptions{
+		DestinationPath: dest,
+		Content:         archive,
+	})
+	return err
+}
+
+func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context) (bool, error) {
+	daemon, ok := inst.docker.(interface {
+		Info(context.Context, client.InfoOptions) (client.SystemInfoResult, error)
+		ServerVersion(context.Context, client.ServerVersionOptions) (client.ServerVersionResult, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	podman, err := dockerutil.DetectPodman(probe, daemon)
+	if err != nil {
+		return false, fmt.Errorf("detect feature copy runtime: %w", err)
+	}
+	if !podman {
+		return false, nil
+	}
+	info, err := daemon.Info(probe, client.InfoOptions{})
+	if err != nil {
+		return false, fmt.Errorf("inspect Podman feature copy runtime: %w", err)
+	}
+	return slices.Contains(info.Info.SecurityOptions, "name=rootless"), nil
+}
+
 // execInContainer runs a command inside the container as root (0:0) and returns
 // the combined stdout+stderr output, exit code, and any error.
 func (inst *Installer) execInContainer(ctx context.Context, containerID string, cmd, env []string) (string, int, error) {
@@ -154,11 +230,16 @@ func (inst *Installer) execCaptureInContainerAsUser(ctx context.Context, contain
 // when empty, no WorkingDir override is applied and the container's default
 // WORKDIR is used.
 func (inst *Installer) execInContainerFull(ctx context.Context, containerID string, cmd []string, user, workDir string, env []string, exactOutput bool) (string, int, error) {
+	return inst.execInContainerStream(ctx, containerID, cmd, user, workDir, env, exactOutput, nil)
+}
+
+func (inst *Installer) execInContainerStream(ctx context.Context, containerID string, cmd []string, user, workDir string, env []string, exactOutput bool, input io.Reader) (string, int, error) {
 	execCfg := client.ExecCreateOptions{
 		Cmd:          cmd,
 		Env:          env,
 		User:         user,
 		WorkingDir:   workDir,
+		AttachStdin:  input != nil,
 		AttachStdout: true,
 		AttachStderr: true,
 	}
@@ -176,9 +257,25 @@ func (inst *Installer) execInContainerFull(ctx context.Context, containerID stri
 	stopRead := context.AfterFunc(ctx, resp.Close)
 	defer stopRead()
 
+	var written chan error
+	if input != nil {
+		written = make(chan error, 1)
+		go func() {
+			_, err := io.Copy(resp.Conn, input)
+			written <- errors.Join(err, resp.CloseWrite())
+		}()
+	}
 	mediaType, _ := resp.MediaType()
 	output := &provisionExecOutput{exact: exactOutput}
 	readErr := copyProvisionExecStream(output, resp.Reader, mediaType == "application/vnd.docker.multiplexed-stream")
+	if written != nil {
+		if readErr != nil {
+			resp.Close()
+		}
+		if err := <-written; err != nil && readErr == nil {
+			return output.String(), -1, fmt.Errorf("write exec input: %w", err)
+		}
+	}
 	if ctx.Err() != nil {
 		return "", -1, fmt.Errorf("read exec output: %w", ctx.Err())
 	}

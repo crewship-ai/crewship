@@ -40,7 +40,7 @@ conf=${K01_CONFIG_DIR:-$HOME/.config/crewship-k01}/$env.env
 . "$conf"
 : "${K01_SSH:?set in $conf}" "${K01_UNIT:?set in $conf}" "${K01_PROFILE:?set in $conf}" "${K01_WORKSPACE:?set in $conf}"
 K01_CREW=${K01_CREW:-ops} K01_AGENT=${K01_AGENT:-morgan} K01_PORT=${K01_PORT:-18443}
-[[ $K01_UNIT =~ ^[a-z0-9-]+$ && $K01_CREW =~ ^[a-z0-9-]+$ && $K01_PORT =~ ^[0-9]+$ ]] || die "bad settings"
+[[ $K01_UNIT =~ ^[a-z0-9-]+$ && $K01_CREW =~ ^[a-z0-9-]+$ && $K01_AGENT =~ ^[a-z0-9-]+$ && $K01_PORT =~ ^[0-9]+$ ]] || die "bad settings"
 state=${K01_STATE_DIR:-$HOME/.cache/crewship-k01}/$env
 canaries=$state/canaries.json
 
@@ -105,7 +105,7 @@ print("init: %d canaries (%s) in %s" % (len(items), ", ".join(i["label"] for i i
 
   setup)
     need_canaries
-    vm container "$K01_CREW"
+    vm container "$K01_CREW" "$K01_AGENT"
     vm tls
     vm trust
     vm mock-start "$K01_PORT"
@@ -245,33 +245,73 @@ print("K-01 verdict: %s" % ("PASS" if r["pass"] else "FAIL"))' "$state/scan.json
     [[ -s $ids ]] || die "nothing recorded in $ids"
     tmp=$(mktemp -d "$state/api.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT
-    read -r crew_id agent_id grant < <(pyq 'import json,sys; d=json.load(open(sys.argv[1])); print(d["crew_id"], d["agent_id"], d["grant_id"])' "$ids")
-    rc=0
-    cli api request DELETE "/api/v1/agents/$agent_id/credentials/$grant" --yes --format json >/dev/null || rc=1
-    # Deleting a crew integration also removes the agent bindings to it.
-    while read -r s; do
-      cli api request DELETE "/api/v1/crews/$crew_id/integrations/$s" --yes --format json >/dev/null </dev/null || rc=1
-    done < <(pyq 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["servers"]))' "$ids")
-    while read -r c; do
-      cli api request DELETE "/api/v1/credentials/$c" --yes --format json >/dev/null </dev/null || rc=1
-    done < <(pyq 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["credentials"]))' "$ids")
+    # Read the complete undo plan before changing anything on the server.
+    pyq '
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+def segment(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", value):
+        sys.exit("invalid ID in undo manifest")
+    return value
+def ids(key):
+    if not isinstance(d[key], list):
+        sys.exit("invalid ID list in undo manifest: " + key)
+    return [segment(value) for value in d[key]]
+crew = "/api/v1/crews/" + segment(d["crew_id"])
+print(crew)
+print("/api/v1/agents/%s/credentials/%s" % (segment(d["agent_id"]), segment(d["grant_id"])))
+# Deleting a crew integration also removes the agent bindings to it.
+for server in ids("servers"):
+    print(crew + "/integrations/" + server)
+for credential in ids("credentials"):
+    print("/api/v1/credentials/" + credential)
+' "$ids" >"$tmp/undo-paths" || die "cannot read undo plan; $ids kept"
     pyq 'import json,sys; b=json.load(open(sys.argv[1]))
 out={"allow_private_endpoints": bool(b.get("allow_private_endpoints"))}
 if b.get("network_mode") == "restricted": out["allowed_domains"] = b.get("allowed_domains") or []
 print(json.dumps(out))' "$state/crew-before.json" >"$tmp/crew-restore.json"
-    cli api request PATCH "/api/v1/crews/$crew_id" --input "$tmp/crew-restore.json" --yes --format json >/dev/null || rc=1
+    delete_recorded_object() {
+      local path=$1 status
+      if cli api request DELETE "$path" --yes --format json </dev/null >/dev/null 2>"$tmp/delete-error"; then
+        return 0
+      else
+        status=$?
+      fi
+      # Exit code 3 can also come from client-side lookup failures. Only a
+      # DELETE that reached the API and returned HTTP 404 counts as absent.
+      if ((status == 3)) && pyq 'import json, sys
+sys.exit(json.load(sys.stdin)["error"].get("status") != 404)' <"$tmp/delete-error" 2>/dev/null; then
+        return 0
+      fi
+      printf 'k01: DELETE %s failed (exit %s)\n' "$path" "$status" >&2
+      cat "$tmp/delete-error" >&2
+      return 1
+    }
+    rc=0
+    {
+      read -r crew_path
+      while IFS= read -r path; do
+        delete_recorded_object "$path" || rc=1
+      done
+    } <"$tmp/undo-paths"
+    cli api request PATCH "$crew_path" --input "$tmp/crew-restore.json" --yes --format json >/dev/null || rc=1
     ((rc == 0)) || die "api-undo incomplete; $ids kept"
     rm -f "$ids"
-    echo "api-undo: grant, 3 MCP servers, 4 credentials deleted; crew settings restored"
+    echo "api-undo: recorded grant, MCP servers and credentials absent; crew settings restored"
     ;;
 
   cleanup)
-    vm cleanup
     if [[ ${1:-} == --purge ]]; then
       # api-ids.json is the only record of what `k01 api` created; purging it
       # first would leave those credentials and MCP servers on the server.
       [[ ! -e $state/api-ids.json ]] || die "cleanup --purge: run 'k01 api-undo $env' first ($state/api-ids.json still lists created objects)"
-      rm -rf "$state"; echo "cleanup: local state $state removed"
+    fi
+    # The first successful cleanup removed the kit, including vm.sh. Keep
+    # SSH and sudo failures visible, and only accept an absent kit directory.
+    ssh_vm "sudo -n test ! -e $KIT || sudo -n bash $KIT/vm.sh $K01_UNIT cleanup"
+    if [[ ${1:-} == --purge ]]; then
+      rm -rf "$state"
+      echo "cleanup: local state $state removed"
     fi
     ;;
 

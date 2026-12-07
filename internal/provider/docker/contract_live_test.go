@@ -3,14 +3,18 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/pkg/stdcopy"
 	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/providertest"
 )
@@ -65,6 +69,7 @@ func TestDockerProvider_LiveContractSuite(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build crew container config: %v", err)
 		}
+		cfg.Env = append(cfg.Env, "LOCPATH=/nonexistent/container-marker")
 		created, err := p.client.ContainerCreate(ctx, client.ContainerCreateOptions{
 			Config:           cfg,
 			HostConfig:       hostCfg,
@@ -85,6 +90,10 @@ func TestDockerProvider_LiveContractSuite(t *testing.T) {
 		if _, err := p.client.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 			t.Fatalf("start crew container: %v", err)
 		}
+
+		t.Run("exec env replaces container values", func(t *testing.T) {
+			assertExecEnvOverrides(t, ctx, p.client, created.ID)
+		})
 
 		// BlockCmd waits on a file the agent user can create, so Unblock needs
 		// no second exec path and is safe to call more than once.
@@ -117,6 +126,50 @@ func TestDockerProvider_LiveContractSuite(t *testing.T) {
 			},
 		}
 	})
+}
+
+// Check the runtime-side merge before env -i can hide duplicate values.
+func assertExecEnvOverrides(t *testing.T, ctx context.Context, cli *client.Client, cid string) {
+	t.Helper()
+	for _, tc := range []struct {
+		name      string
+		overrides []string
+		locpath   string
+	}{
+		{"container", nil, "LOCPATH=/nonexistent/container-marker"},
+		{"exec override", dockerutil.PrivilegedExecWrapperEnv(), "LOCPATH="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec, err := cli.ExecCreate(ctx, cid, client.ExecCreateOptions{
+				Cmd: []string{"/usr/bin/env"}, Env: tc.overrides, User: providertest.DefaultSafeUser, AttachStdout: true, AttachStderr: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := cli.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Close()
+			var stdout, stderr bytes.Buffer
+			if _, err := stdcopy.StdCopy(&stdout, &stderr, resp.Reader); err != nil {
+				t.Fatal(err)
+			}
+			result, err := cli.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
+			if err != nil || result.Running || result.ExitCode != 0 || stderr.Len() != 0 {
+				t.Fatalf("exec result=%+v stderr=%q err=%v", result, stderr.String(), err)
+			}
+			var entries []string
+			for line := range strings.SplitSeq(stdout.String(), "\n") {
+				if strings.HasPrefix(line, "LOCPATH=") {
+					entries = append(entries, line)
+				}
+			}
+			if len(entries) != 1 || entries[0] != tc.locpath {
+				t.Errorf("LOCPATH entries = %q, want exactly %q", entries, tc.locpath)
+			}
+		})
+	}
 }
 
 func itoaContract(n int) string {

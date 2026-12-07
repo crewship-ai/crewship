@@ -32,6 +32,7 @@ CREATE TABLE crews (
     -- memory_write_hooks_test.go) fails closed without these columns.
     network_mode TEXT NOT NULL DEFAULT 'free',
     allowed_domains TEXT NOT NULL DEFAULT '[]',
+    network_runtime_domains TEXT,
     deleted_at TEXT
 );
 CREATE TABLE journal_entries (

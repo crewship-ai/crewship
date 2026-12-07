@@ -1,9 +1,10 @@
 import type { InboxItem } from "@/hooks/use-inbox"
 import type { ApprovalRow } from "@/lib/types/approvals"
 import type { Mission, MissionTask } from "@/lib/types/mission"
+import type { NetworkRequest } from "@/components/features/crews/network-access-requests"
 
 export type InboxV2View = "action" | "updates" | "history"
-export type InboxV2Source = "inbox" | "approval" | "mission" | "group"
+export type InboxV2Source = "inbox" | "approval" | "mission" | "group" | "network"
 
 export interface InboxV2Entry {
   key: string
@@ -24,6 +25,7 @@ export interface InboxV2Entry {
   mission?: Mission
   task?: MissionTask
   groupedItems?: InboxItem[]
+  networkRequest?: NetworkRequest
 }
 
 export interface InboxV2Confirmation {

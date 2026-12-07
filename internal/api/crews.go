@@ -233,9 +233,13 @@ func (h *CrewHandler) stopCrewContainerIPC(ctx context.Context, crewID string) (
 	return resp.StatusCode, nil
 }
 
-func (h *CrewHandler) restartCrewContainer(ctx context.Context, crewID string) {
+func (h *CrewHandler) restartCrewContainer(ctx context.Context, crewID string) error {
+	return h.recycleCrewContainer(ctx, crewID, "recycle")
+}
+
+func (h *CrewHandler) recycleCrewContainer(ctx context.Context, crewID, action string) error {
 	if h.socketPath == "" {
-		return
+		return errors.New("container control socket unavailable")
 	}
 	client := &http.Client{
 		Timeout: 60 * time.Second,
@@ -245,19 +249,22 @@ func (h *CrewHandler) restartCrewContainer(ctx context.Context, crewID string) {
 			},
 		},
 	}
-	reqURL := fmt.Sprintf("http://crewshipd/crews/%s/container/recycle", url.PathEscape(crewID))
+	reqURL := fmt.Sprintf("http://crewshipd/crews/%s/container/%s", url.PathEscape(crewID), action)
 	req, err := http.NewRequestWithContext(ctx, "POST", reqURL, nil)
 	if err != nil {
 		h.logger.Warn("failed to build container stop request", "error", err)
-		return
+		return err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		h.logger.Debug("container stop via IPC (may not be running)", "crew_id", crewID, "error", err)
-		return
+		return err
 	}
 	resp.Body.Close()
-	h.logger.Info("crew container stopped after network policy change", "crew_id", crewID, "status", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("container recycle returned HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // crewContainerIsRunning asks crewshipd whether this crew's container is up
@@ -424,8 +431,10 @@ type crewResponse struct {
 	// read path that forgets to annotate cannot invent an alarm — but the two
 	// read paths that matter (List, Get) are both covered, and
 	// TestCrewGet/List pin it.
-	NetworkMode         string `json:"network_mode"`
-	NetworkModeEnforced bool   `json:"network_mode_enforced"`
+	NetworkApplyState   *string `json:"network_apply_state,omitempty"`
+	NetworkApplyError   *string `json:"network_apply_error,omitempty"`
+	NetworkMode         string  `json:"network_mode"`
+	NetworkModeEnforced bool    `json:"network_mode_enforced"`
 	// NetworkModeUnenforcedReason is the provider's own words for what is
 	// missing. Empty (and omitted) whenever the mode is enforced.
 	NetworkModeUnenforcedReason string   `json:"network_mode_unenforced_reason,omitempty"`
@@ -477,7 +486,7 @@ func scanCrewRow(sc interface{ Scan(...any) error }, c *crewResponse, withIssueP
 	dest := make([]any, 0, 28)
 	dest = append(dest, &c.ID, &c.WorkspaceID, &c.Name, &c.Slug, &c.Description,
 		&c.Color, &c.Icon, &c.AvatarStyle, &c.ContainerMemoryMB, &c.ContainerCPUs,
-		&c.ContainerTTLHours, &c.NetworkMode, &allowedDomainsJSON, &c.AllowPrivateEndpoints, &c.AllowCodexOuterSandbox,
+		&c.ContainerTTLHours, &c.NetworkMode, &allowedDomainsJSON, &c.NetworkApplyState, &c.NetworkApplyError, &c.AllowPrivateEndpoints, &c.AllowCodexOuterSandbox,
 		&c.MCPConfigJSON, &c.EscalationConfig)
 	if withIssuePrefix {
 		dest = append(dest, &c.IssuePrefix)

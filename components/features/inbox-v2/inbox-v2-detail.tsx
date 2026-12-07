@@ -9,6 +9,9 @@ import {
   Inbox, MessageSquare, ShieldAlert,
 } from "lucide-react"
 import { toast } from "@/lib/toast"
+import { useQueryClient } from "@tanstack/react-query"
+import { NETWORK_REQUEST_STATE, approveNetworkRequest } from "@/components/features/crews/network-access-requests"
+import { useWorkspace } from "@/hooks/use-workspace"
 
 import { InboxDetail } from "@/components/features/inbox/inbox-detail"
 import type { WorkspaceRole } from "@/components/features/inbox/inbox-derive"
@@ -109,6 +112,7 @@ export function InboxV2Detail(props: Props) {
   }
   if (entry.source === "approval") return <ApprovalDetail entry={entry} role={props.role} onDecide={props.onApprovalDecide} lookup={lookup} />
   if (entry.source === "mission") return <MissionDetail entry={entry} lookup={lookup} />
+  if (entry.source === "network") return <NetworkRequestDetail entry={entry} lookup={lookup} />
   return <GroupedIncident entry={entry} role={props.role} lookup={lookup} onArchive={props.onArchiveGroup} />
 }
 
@@ -237,6 +241,88 @@ function ApprovalDetail({
         )}
       </DecisionBlock>
       <RailPart><OriginChips links={origin} /></RailPart>
+    </DetailFrame>
+  )
+}
+
+/**
+ * A refused site. The decision is one honest choice: allow it for the whole
+ * crew, effective once its current work finishes. The server listed this only
+ * because the reader may approve it, and checks again on the click.
+ */
+function NetworkRequestDetail({ entry, lookup }: { entry: InboxV2Entry; lookup: InboxLookup }) {
+  const request = entry.networkRequest!
+  const workspaceId = useWorkspace().workspaceId ?? ""
+  const client = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const pending = request.state === "pending_approval"
+  const crew = lookup.crewById.get(request.crew_id) ?? null
+  const agent = request.agent_slug ? lookup.agentBySlug.get(request.agent_slug) ?? null : null
+  const state = NETWORK_REQUEST_STATE[request.state]
+
+  async function allow() {
+    setBusy(true)
+    try {
+      await approveNetworkRequest(request, workspaceId, "inbox")
+      toast.success(`${request.host} allowed for ${request.crew_name}`, { description: "It opens once the crew's current work finishes." })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not allow this site")
+    } finally {
+      await client.invalidateQueries({ queryKey: ["network-access-requests"] })
+      setBusy(false)
+    }
+  }
+
+  const origin = [
+    ...(agent ? [{ label: `Chat with ${agent.name}`, href: entityHref({ kind: "chat", agentSlug: agent.slug }), icon: MessageSquare }] : []),
+    ...(crew ? [{ label: `${crew.name} network`, href: entityHref({ kind: "crew", slug: crew.slug, tab: "env" }), icon: ArrowUpRight }] : []),
+  ]
+  return (
+    <DetailFrame entry={entry} lookup={lookup}>
+      <div data-testid="network-access-request" data-request-id={request.id} data-state={request.state}>
+        <DecisionBlock
+          icon={ShieldAlert}
+          heading={pending ? "Waiting on your decision" : "Decision record"}
+          badge={<StatusPill tone={state.tone} label={state.label} />}
+          tone={pending ? "warn" : "default"}
+          note={pending ? <RoleNote>Checked again on the server when you click.</RoleNote> : undefined}
+          actions={pending && request.can_approve ? (
+            <Button size="sm" disabled={busy} onClick={() => void allow()}>{busy ? "Allowing…" : `Allow for ${request.crew_name}`}</Button>
+          ) : undefined}
+        >
+          <dl className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border border-border px-3 py-2.5 text-body">
+            <dt className="text-muted-foreground">Site and port</dt>
+            <dd className="m-0 min-w-0 font-mono">{request.host}:{request.port}</dd>
+            <dt className="text-muted-foreground">Asked by</dt>
+            <dd className="m-0 min-w-0">
+              {agent ? <Link href={entityHref({ kind: "agent", slug: agent.slug })} className="hover:underline">{agent.name}</Link> : request.agent_name || "An agent"}
+              {crew ? <> · <Link href={entityHref({ kind: "crew", slug: crew.slug })} className="hover:underline">{crew.name}</Link></> : <> · {request.crew_name}</>}
+            </dd>
+            <dt className="text-muted-foreground">Attempts</dt>
+            <dd className="m-0">{request.attempts} · first {formatDateTime(request.created_at)}{request.attempts > 1 ? `, last ${formatDateTime(request.last_requested_at)}` : ""}</dd>
+            <dt className="text-muted-foreground">Who gets it</dt>
+            <dd className="m-0">All agents of {request.crew_name}, on every port of {request.host}</dd>
+            <dt className="text-muted-foreground">When</dt>
+            <dd className="m-0">After {request.crew_name} finishes its current work · nothing running is interrupted</dd>
+            <dt className="text-muted-foreground">Credential</dt>
+            <dd className="m-0">None. Allowing a site does not give anyone a password or key.</dd>
+            {request.approved_at && (
+              <>
+                <dt className="text-muted-foreground">Approved</dt>
+                <dd className="m-0">{request.approved_by_name ? `${request.approved_by_name} · ` : ""}{formatDateTime(request.approved_at)}</dd>
+              </>
+            )}
+          </dl>
+          {request.reasons && request.reasons.length > 0 && (
+            <div className="grid gap-1.5">
+              <span className="text-label text-muted-foreground">Reasons from the chat</span>
+              {request.reasons.map((reason, i) => <p key={i} className="m-0 rounded-md bg-muted/60 px-2.5 py-1.5 text-body">“{reason}”</p>)}
+            </div>
+          )}
+          <p className="m-0 text-label text-muted-foreground">You can remove the site later in the crew's Environment → Network. Removing it takes effect at once.</p>
+        </DecisionBlock>
+      </div>
+      {origin.length > 0 && <RailPart><OriginChips links={origin} /></RailPart>}
     </DetailFrame>
   )
 }

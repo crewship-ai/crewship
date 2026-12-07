@@ -244,6 +244,7 @@ POST /api/v1/automations roleManage
 POST /api/v1/automations/preview roleCreate
 POST /api/v1/chats/{chatId}/decisions/{sourceType}/{sourceId}/answer roleInline
 POST /api/v1/chats/{chatId}/messages/{messageId}/reactions roleSelf
+POST /api/v1/chats/{chatId}/network-requests/{request}/feedback roleInline
 POST /api/v1/chats/{chatId}/participants roleSelf
 POST /api/v1/chats/{chatId}/proposals/{sourceId}/confirm roleInline
 POST /api/v1/chats/{chatId}/proposals/{sourceId}/discard roleInline
@@ -305,6 +306,7 @@ POST /api/v1/crews/{crewId}/missions/{missionId}/restart roleCreate
 POST /api/v1/crews/{crewId}/missions/{missionId}/resume roleCreate
 POST /api/v1/crews/{crewId}/missions/{missionId}/start roleCreate
 POST /api/v1/crews/{crewId}/missions/{missionId}/tasks roleCreate
+POST /api/v1/crews/{crewId}/network-requests/{request}/approve roleInline
 POST /api/v1/crews/{crewId}/port-expose/{id}/revoke roleCreate
 POST /api/v1/crews/{crewId}/provision roleCreate
 POST /api/v1/crews/{crewId}/provision/lock-resolve roleManage

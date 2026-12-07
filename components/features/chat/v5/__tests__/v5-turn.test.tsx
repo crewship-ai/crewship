@@ -20,6 +20,17 @@ const base = { isLast: true, agentId: "a1", agentName: "Ledger", chatId: "c1", w
 const t = (extra: Partial<ChatTurn>): ChatTurn => ({ id: "t1", role: "assistant", parts: [], timestamp: at, ...extra } as ChatTurn)
 
 describe("V5Turn", () => {
+  it("shows Crewship's network continuation as a notice, and the same words typed by a person as their bubble", () => {
+    const words = "The requested network access is active. Continue the work that was waiting for it."
+    const { unmount } = render(<V5Turn {...base} turn={t({ id: "msg_network_cq_1", role: "user", parts: [part({ id: "u", type: "text", content: words })] })} />)
+    expect(screen.getByTestId("network-continuation").textContent).toMatch(/approved site is available\. Ledger continues/)
+    expect(screen.queryByTestId("v5-user-bubble")).toBeNull()
+    unmount()
+    render(<V5Turn {...base} turn={t({ id: "msg_1765062000000000000_0123456789abcdef", role: "user", parts: [part({ id: "u", type: "text", content: words })] })} />)
+    expect(screen.queryByTestId("network-continuation")).toBeNull()
+    expect(screen.getByTestId("v5-user-bubble").textContent).toContain(words)
+  })
+
   it("draws the person's message as a right bubble with its attachment card", () => {
     const content = composeMessageWithAttachments("Check this", [{ name: "Loan book.xlsx", status: "ready", path: "attachments/Loan book.xlsx" }])
     const onOpen = vi.fn()

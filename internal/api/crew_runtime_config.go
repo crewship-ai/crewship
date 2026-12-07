@@ -95,7 +95,7 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 		allowPrivateEndpoints      sql.NullBool
 	)
 	err := db.QueryRowContext(ctx, `
-		SELECT slug, network_mode, allowed_domains, allow_private_endpoints,
+		SELECT slug, network_mode, COALESCE(network_runtime_domains, allowed_domains), allow_private_endpoints,
 		       container_memory_mb, container_cpus, container_ttl_hours,
 		       runtime_image, cached_image, cached_requirements,
 		       devcontainer_config, services_json

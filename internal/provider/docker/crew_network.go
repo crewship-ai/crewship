@@ -305,6 +305,22 @@ func parseProcNetRoute(sc *bufio.Scanner) ([]netip.Prefix, error) {
 // runtime container actually uses when that container exists, otherwise the
 // one crewNetworkFor names. It makes sure that network exists.
 func (p *Provider) serviceNetworkFor(ctx context.Context, id, slug string) (string, error) {
+	name, err := p.serviceNetworkName(ctx, id, slug)
+	if err != nil {
+		return "", err
+	}
+	if name == p.crewNetworkName(id) {
+		return p.ensureCrewNetworkNamed(ctx, id, slug)
+	}
+	if name == "" {
+		return "", nil
+	}
+	return name, p.ensureNetwork(ctx, name)
+}
+
+// serviceNetworkName resolves the same attachment for provisioning and RBAC,
+// without creating or changing any Docker resources during authorization.
+func (p *Provider) serviceNetworkName(ctx context.Context, id, slug string) (string, error) {
 	cid, _, err := p.FindCrewContainer(ctx, id, slug)
 	if err != nil {
 		return "", err
@@ -317,14 +333,57 @@ func (p *Provider) serviceNetworkFor(ctx context.Context, id, slug string) (stri
 		if hc := insp.Container.HostConfig; hc != nil && hc.NetworkMode != "" && hc.NetworkMode.IsUserDefined() {
 			name := string(hc.NetworkMode)
 			if name == p.cfg.Network {
-				return name, p.ensureNetwork(ctx, name)
+				return name, nil
 			}
 			if name == p.crewNetworkName(id) {
-				return p.ensureCrewNetworkNamed(ctx, id, slug)
+				return name, nil
 			}
 		}
 	}
-	return p.ensureCrewNetwork(ctx, id, slug)
+	return p.crewNetworkFor(id, slug), nil
+}
+
+// ServiceNetworkUnchangedOnRename checks both the running attachment and
+// the configured bridge. Their selection can depend on the mutable slug.
+func (p *Provider) ServiceNetworkUnchangedOnRename(ctx context.Context, id, oldSlug, newSlug string) bool {
+	if p.crewNetworkFor(id, oldSlug) != p.crewNetworkFor(id, newSlug) {
+		return false
+	}
+	before, err := p.serviceNetworkName(ctx, id, oldSlug)
+	if err != nil {
+		return false
+	}
+	after, err := p.serviceNetworkName(ctx, id, newSlug)
+	return err == nil && before == after
+}
+
+// ServiceNetworkInternal confirms isolation both for the current attachment
+// and for the one provisioning will use after a runtime replacement.
+func (p *Provider) ServiceNetworkInternal(ctx context.Context, id, slug string) bool {
+	current, err := p.serviceNetworkName(ctx, id, slug)
+	if err != nil {
+		return false
+	}
+	nets, err := p.client.NetworkList(ctx, client.NetworkListOptions{})
+	if err != nil {
+		return false
+	}
+	// Attachment uses a network name. A duplicate daemon entry cannot
+	// establish which bridge the next container will actually join.
+	byName := make(map[string]bool, len(nets.Items))
+	for _, n := range nets.Items {
+		_, duplicate := byName[n.Name]
+		byName[n.Name] = n.Internal && !duplicate
+	}
+	internal := func(name string) bool {
+		result, found := byName[name]
+		if !found && name == p.crewNetworkName(id) {
+			// A new per-crew bridge inherits the instance network's Internal flag.
+			return p.cfg.Network != "" && byName[p.cfg.Network]
+		}
+		return name != "" && result
+	}
+	return internal(current) && internal(p.crewNetworkFor(id, slug))
 }
 
 // moveServiceNetwork attaches a service container to netName under its

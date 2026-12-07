@@ -2,7 +2,9 @@ package docker
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
@@ -206,5 +208,76 @@ func TestInstanceNetworkInternal(t *testing.T) {
 	}
 	if _, err := instanceNetworkInternal(nets, "missing"); err == nil {
 		t.Fatal("a missing instance network must be an error")
+	}
+}
+
+func TestServiceNetworkInternal(t *testing.T) {
+	for _, tc := range []struct {
+		name, networks, liveNetwork string
+		dedicated, want             bool
+	}{
+		{"shared internal", `[{"Name":"instance","Internal":true}]`, "", false, true},
+		{"outbound", `[{"Name":"instance","Internal":false}]`, "", false, false},
+		{"ambiguous network name", `[{"Name":"instance","Internal":true},{"Name":"instance","Internal":false}]`, "", false, false},
+		{"missing instance", "[]", "", true, false},
+		{"unavailable", "", "", false, false},
+		{"dedicated inherits internal", `[{"Name":"instance","Internal":true}]`, "", true, true},
+		{"current outbound future internal", `[{"Name":"instance","Internal":false},{"Name":"instance-crew-id","Internal":true}]`, "instance", true, false},
+		{"dedicated internal", `[{"Name":"instance","Internal":false},{"Name":"instance-crew-id","Internal":true}]`, "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var containerName string
+			p, done := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/containers/json"):
+					if tc.liveNetwork == "" {
+						_, _ = w.Write([]byte("[]"))
+					} else {
+						_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "runtime", "Names": []string{"/" + containerName}, "State": "running"}})
+					}
+				case strings.HasSuffix(r.URL.Path, "/containers/runtime/json"):
+					_ = json.NewEncoder(w).Encode(map[string]any{"HostConfig": map[string]string{"NetworkMode": tc.liveNetwork}})
+				case strings.HasSuffix(r.URL.Path, "/networks"):
+					if tc.networks == "" {
+						http.Error(w, "unavailable", 503)
+						return
+					}
+					_, _ = w.Write([]byte(tc.networks))
+				default:
+					t.Errorf("unexpected network operation %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(404)
+				}
+			})
+			defer done()
+			p.cfg.Network = "instance"
+			if tc.dedicated {
+				p.cfg.CrewNetworkCrews = []string{"id"}
+			}
+			containerName = p.CrewContainerName("id", "crew")
+			if got := p.ServiceNetworkInternal(t.Context(), "id", "crew"); got != tc.want {
+				t.Errorf("internal=%t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServiceNetworkRenameSelection(t *testing.T) {
+	p, done := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/containers/json") {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	})
+	defer done()
+	p.cfg.Network = "outbound"
+	p.cfg.CrewNetworkCrews = []string{"old-slug"}
+	if p.ServiceNetworkUnchangedOnRename(t.Context(), "id", "old-slug", "new-slug") {
+		t.Fatal("rename from per-crew bridge to shared bridge reported unchanged")
+	}
+	p.cfg.CrewNetworkCrews = []string{"id"}
+	if !p.ServiceNetworkUnchangedOnRename(t.Context(), "id", "old-slug", "new-slug") {
+		t.Fatal("immutable crew selection changed on rename")
 	}
 }

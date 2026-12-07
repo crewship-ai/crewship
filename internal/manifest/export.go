@@ -102,6 +102,9 @@ func ExportCrew(ctx context.Context, c *Client, slug string, opts ExportOptions)
 			AllowedDomains: crew.AllowedDomains,
 			RuntimeImage:   deref(crew.RuntimeImage),
 		}
+		if crew.AllowPrivateEndpoints != nil && *crew.AllowPrivateEndpoints {
+			spec.Devcontainer.AllowPrivateEndpoints = crew.AllowPrivateEndpoints
+		}
 		if deref(crew.MiseConfig) != "" {
 			spec.Devcontainer.Mise = *crew.MiseConfig
 		}

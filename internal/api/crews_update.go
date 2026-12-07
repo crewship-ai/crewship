@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/egresspolicy"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/serviceconfig"
 )
@@ -30,6 +32,8 @@ type updateCrewRequest struct {
 	ContainerCPUs          *float64  `json:"container_cpus"`
 	ContainerTTLHours      *int      `json:"container_ttl_hours"`
 	NetworkMode            *string   `json:"network_mode"`
+	NetworkChangeSource    string    `json:"network_change_source"`
+	AddAllowedDomain       *string   `json:"add_allowed_domain"`
 	AllowedDomains         *[]string `json:"allowed_domains"`
 	AllowPrivateEndpoints  *bool     `json:"allow_private_endpoints"`
 	AllowCodexOuterSandbox *bool     `json:"allow_codex_outer_sandbox"`
@@ -53,6 +57,10 @@ type updateCrewRequest struct {
 // GET /api/v1/crews
 
 func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, nil)
+}
+
+func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *networkDecision) {
 	releaseImages := resourcelifecycle.Images(h.db).Use()
 	defer releaseImages()
 
@@ -81,16 +89,16 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req updateCrewRequest
-	if err := readCrewConfigJSON(r, &req); err != nil {
-		replyJSONBodyError(w, err, "Invalid JSON body")
+	if decision == nil {
+		if err := readCrewConfigJSON(r, &req); err != nil {
+			replyJSONBodyError(w, err, "Invalid JSON body")
+			return
+		}
+	}
+	if req.NetworkChangeSource != "" && req.NetworkChangeSource != "api" && (req.NetworkChangeSource != "log" || req.AddAllowedDomain == nil) {
+		replyError(w, 400, "Invalid network change source")
 		return
 	}
-	// Private-network egress remains a workspace administrator decision.
-	if req.AllowPrivateEndpoints != nil && !canRole(role, "manage") {
-		replyError(w, http.StatusForbidden, "Workspace administration required for private endpoints")
-		return
-	}
-
 	if req.AllowCodexOuterSandbox != nil && !canRole(role, "manage") {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
 		return
@@ -191,6 +199,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var previousServices sql.NullString
+	var previousServiceConfig string
 	if req.ServicesJSON != nil {
 		if err := h.db.QueryRowContext(r.Context(), "SELECT services_json FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL", crewID, workspaceID).Scan(&previousServices); err != nil {
 			replyInternalError(w, h.logger, "read service configuration for update", err)
@@ -209,6 +218,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "open service configuration for update", openErr)
 			return
 		}
+		previousServiceConfig = previousPlain
 		if req.ExpectedServicesJSON != nil && *req.ExpectedServicesJSON != previousPlain {
 			replyError(w, http.StatusConflict, "Service configuration changed; refresh before saving disk policy")
 			return
@@ -497,15 +507,84 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if tx == nil {
 		return
 	}
-	if req.AllowPrivateEndpoints != nil && !canRole(currentRole, "manage") {
-		_ = tx.Rollback()
-		replyError(w, http.StatusForbidden, "Workspace administration required for private endpoints")
-		return
-	}
 	defer tx.Rollback()
 	if req.AllowCodexOuterSandbox != nil && !canRole(currentRole, "manage") {
 		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
 		return
+	}
+	if decision != nil {
+		if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
+			return
+		}
+		var host string
+		err := tx.QueryRowContext(r.Context(), `SELECT host FROM crew_network_requests WHERE id=? AND crew_id=? AND state='pending_approval'`, decision.ID, crewID).Scan(&host)
+		if err == sql.ErrNoRows {
+			replyError(w, 409, "Request is no longer pending")
+			return
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "load network request", err)
+			return
+		}
+		req.AddAllowedDomain = &host
+	}
+	var oldSlug string
+	var renameWithServices bool
+	if req.Slug != nil {
+		var stored string
+		if err := tx.QueryRowContext(r.Context(), "SELECT slug,COALESCE(services_json,'') FROM crews WHERE id=? AND workspace_id=?", crewID, workspaceID).Scan(&oldSlug, &stored); err != nil {
+			replyInternalError(w, h.logger, "read service topology before rename", err)
+			return
+		}
+		if *req.Slug != oldSlug {
+			if req.ServicesJSON != nil {
+				stored = *req.ServicesJSON
+			}
+			// A sealed or unreadable document can contain services. A rename
+			// needs no access to the private values inside that document.
+			services, err := serviceDefinitions(stored)
+			renameWithServices = err != nil || len(services) > 0
+		}
+	}
+	var oldMode string
+	var oldDomains *string
+	var oldPrivate bool
+	var servicesChanged, serviceProcessChanged bool
+	if req.ServicesJSON != nil {
+		var err error
+		servicesChanged, serviceProcessChanged, err = serviceChanges(previousServiceConfig, *req.ServicesJSON)
+		if err != nil {
+			replyInternalError(w, h.logger, "compare crew services", err)
+			return
+		}
+	}
+	networkEdit := req.NetworkMode != nil || req.AllowedDomains != nil || req.AddAllowedDomain != nil || req.AllowPrivateEndpoints != nil
+	if networkEdit {
+		if err := tx.QueryRowContext(r.Context(), "SELECT network_mode, allowed_domains, allow_private_endpoints FROM crews WHERE id=? AND workspace_id=?", crewID, workspaceID).Scan(&oldMode, &oldDomains, &oldPrivate); err != nil {
+			replyInternalError(w, h.logger, "read previous network policy", err)
+			return
+		}
+	}
+	if req.AddAllowedDomain != nil {
+		host := normalizeDomain(*req.AddAllowedDomain)
+		if host == "" || strings.HasPrefix(host, "*.") || req.NetworkMode != nil || req.AllowedDomains != nil {
+			replyError(w, http.StatusBadRequest, "add_allowed_domain requires a single host without network_mode or allowed_domains")
+			return
+		}
+		if oldMode != "restricted" {
+			replyError(w, http.StatusConflict, "Crew is not in restricted mode")
+			return
+		}
+		domains := parseAllowedDomains(oldDomains)
+		if !slices.Contains(domains, host) {
+			domains = append(domains, host)
+			encoded, err := json.Marshal(domains)
+			if err != nil {
+				replyInternalError(w, h.logger, "encode crew allowlist", err)
+				return
+			}
+			ub.Set("allowed_domains", string(encoded))
+		}
 	}
 	var previousCodexOuter bool
 	if req.AllowCodexOuterSandbox != nil {
@@ -575,7 +654,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var c crewResponse
 	err = scanCrewRow(tx.QueryRowContext(r.Context(), `
 		SELECT c.id, c.workspace_id, c.name, c.slug, c.description, c.color, c.icon, c.avatar_style,
-			c.container_memory_mb, c.container_cpus, c.container_ttl_hours, c.network_mode, c.allowed_domains, c.allow_private_endpoints, c.allow_codex_outer_sandbox,
+			c.container_memory_mb, c.container_cpus, c.container_ttl_hours, c.network_mode, c.allowed_domains, c.network_apply_state, c.network_apply_error, c.allow_private_endpoints, c.allow_codex_outer_sandbox,
 			c.mcp_config_json, c.escalation_config,
 			c.runtime_image, c.devcontainer_config, c.mise_config, c.cached_image, c.config_hash,
 			c.max_ephemeral_agents,
@@ -630,7 +709,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.crewMutationActorIn(r, tx, crewID, "manage", req.AllowPrivateEndpoints == nil && req.AllowCodexOuterSandbox == nil); err != nil {
+	if err := h.crewMutationActorIn(r, tx, crewID, "manage", req.AllowCodexOuterSandbox == nil); err != nil {
 		if err == sql.ErrNoRows {
 			replyError(w, http.StatusForbidden, "Forbidden")
 		} else {
@@ -638,12 +717,120 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if serviceProcessChanged || renameWithServices {
+		previous := ""
+		if renameWithServices && !serviceProcessChanged {
+			previous = oldSlug
+		}
+		if !h.requireServiceNetworkAuthority(w, r, tx, crewID, previous, c.Slug) {
+			return
+		}
+	}
+	var policyRevision int64
+	deferExpansion := false
+	networkChanged := false
+	if networkEdit {
+		expansion := networkExpansion(oldMode, parseAllowedDomains(oldDomains), c.NetworkMode, c.AllowedDomains)
+		privateChanged := oldPrivate != c.AllowPrivateEndpoints
+		if privateChanged && c.AllowPrivateEndpoints {
+			expansion = networkBroadAccess
+		}
+		if expansion != networkUnchangedOrNarrower && !h.requireNetworkExpansion(w, r, tx, crewID, expansion) {
+			return
+		}
+		before := parseAllowedDomains(oldDomains)
+		removed := networkExpansion(c.NetworkMode, c.AllowedDomains, oldMode, before) != networkUnchangedOrNarrower
+		// What the runtime enforces can still be the older, narrower set while
+		// an approved host waits for idle. Removing only such a host takes
+		// nothing away from the live runtime, so it must not stop the crew.
+		removedLive := removed
+		if removed {
+			var runtimeDomains sql.NullString
+			if err := tx.QueryRowContext(r.Context(), `SELECT network_runtime_domains FROM crews WHERE id=?`, crewID).Scan(&runtimeDomains); err != nil {
+				replyInternalError(w, h.logger, "read effective network policy", err)
+				return
+			}
+			if runtimeDomains.Valid {
+				live := runtimeDomains.String
+				removedLive = networkExpansion(c.NetworkMode, c.AllowedDomains, oldMode, parseAllowedDomains(&live)) != networkUnchangedOrNarrower
+			}
+		}
+		networkChanged = privateChanged || removed || expansion != networkUnchangedOrNarrower
+		if networkChanged {
+			deferExpansion = oldMode == "restricted" && c.NetworkMode == "restricted" && !removedLive && !servicesChanged && !privateChanged
+			var effective any
+			if deferExpansion {
+				effective = "[]"
+				if oldDomains != nil {
+					effective = *oldDomains
+				}
+			}
+			// A deferred change keeps an unconfirmed revocation visible: while
+			// network_recycle_required is still set, the old runtime may serve a
+			// removed host, and "saved" would hide that.
+			var applyState string
+			var applyError sql.NullString
+			err := tx.QueryRowContext(r.Context(), `UPDATE crews SET network_policy_revision=network_policy_revision+1,
+				network_apply_state=CASE WHEN ? AND network_recycle_required=1 AND network_apply_state='apply_failed' THEN network_apply_state ELSE 'saved' END,
+				network_apply_error=CASE WHEN ? AND network_recycle_required=1 AND network_apply_state='apply_failed' THEN network_apply_error ELSE NULL END,
+                network_recycle_required=CASE WHEN ? THEN network_recycle_required ELSE 1 END,
+				network_runtime_domains=CASE WHEN ? THEN COALESCE(network_runtime_domains,?) ELSE NULL END WHERE id=? RETURNING network_policy_revision,network_apply_state,network_apply_error`,
+				deferExpansion, deferExpansion, deferExpansion, deferExpansion, effective, crewID).Scan(&policyRevision, &applyState, &applyError)
+			if err != nil {
+				replyInternalError(w, h.logger, "save pending network policy", err)
+				return
+			}
+			if err := egresspolicy.UpdateRequestAvailability(r.Context(), tx, crewID, c.NetworkMode, c.AllowedDomains, false); err != nil {
+				replyInternalError(w, h.logger, "update network request availability", err)
+				return
+			}
+			c.NetworkApplyState, c.NetworkApplyError = &applyState, nil
+			if applyError.Valid {
+				c.NetworkApplyError = &applyError.String
+			}
+		}
+	}
+	if decision != nil || networkChanged {
+		source := req.NetworkChangeSource
+		if source == "" {
+			source = "api"
+		}
+		if decision != nil {
+			if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
+				return
+			}
+			source = decision.Source
+		}
+		err := recordNetworkApprovals(r.Context(), tx, crewID, workspaceID, UserFromContext(r.Context()).ID, source, oldMode, parseAllowedDomains(oldDomains), c.NetworkMode, c.AllowedDomains, decision)
+		if err != nil {
+			replyInternalError(w, h.logger, "record network approvals", err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "commit crew settings", err)
 		return
 	}
 	if notify != nil {
 		notify()
+	}
+
+	if networkChanged && !deferExpansion {
+		// Revocations may interrupt existing work. Wait for crewshipd to
+		// acknowledge the stop before reporting the result to the operator.
+		if err := h.recycleCrewContainer(r.Context(), crewID, "network-revoke"); err != nil {
+			h.logger.Warn("apply immediate crew network change", "crew_id", crewID, "error", err)
+			if _, err := h.db.ExecContext(r.Context(), `UPDATE crews SET network_apply_state='apply_failed',network_apply_error='Could not confirm runtime stop' WHERE id=? AND network_policy_revision=? AND network_recycle_required=1`, crewID, policyRevision); err != nil {
+				replyInternalError(w, h.logger, "record runtime stop failure", err)
+				return
+			}
+		}
+		// The daemon or a concurrent PATCH may have advanced the revision
+		// while IPC was outstanding. Only the daemon acknowledges a stop.
+		if err := h.db.QueryRowContext(r.Context(), `SELECT network_apply_state,network_apply_error FROM crews WHERE id=?`, crewID).Scan(&c.NetworkApplyState, &c.NetworkApplyError); err != nil {
+			replyInternalError(w, h.logger, "read network apply result", err)
+			return
+		}
 	}
 
 	// #1638: same advisory as Create, computed from the row as it now stands
@@ -709,7 +896,7 @@ func (h *CrewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// re-reads services_json on EnsureCrewRuntime, and a reused
 	// warm container skips that path. Runs after response is sent
 	// to avoid SQLite lock contention.
-	if req.NetworkMode != nil || req.AllowedDomains != nil || req.ServicesJSON != nil || req.AllowPrivateEndpoints != nil {
+	if servicesChanged {
 		// WithoutCancel preserves the request's OTel span + auth values
 		// so the async IPC stop is observable, while shedding the
 		// request's cancellation -- the 200 has already been flushed.
@@ -769,7 +956,7 @@ func changedCrewFields(req *updateCrewRequest) []string {
 	add("container_cpus", req.ContainerCPUs != nil)
 	add("container_ttl_hours", req.ContainerTTLHours != nil)
 	add("network_mode", req.NetworkMode != nil)
-	add("allowed_domains", req.AllowedDomains != nil)
+	add("allowed_domains", req.AllowedDomains != nil || req.AddAllowedDomain != nil)
 	add("allow_private_endpoints", req.AllowPrivateEndpoints != nil)
 	add("allow_codex_outer_sandbox", req.AllowCodexOuterSandbox != nil)
 	add("mcp_config_json", req.MCPConfigJSON != nil)

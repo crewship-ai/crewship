@@ -462,6 +462,7 @@ func NewServer(cfg ServerConfig) *Server {
 		Logger:             cfg.Logger,
 		FreeMode:           freeMode,
 		AllowPrivate:       allowPrivateEndpoints,
+		OnNetworkDenial:    s.recordNetworkDenial,
 		OnEgress:           s.buildEgressObserver(),
 		OnLLMCall:          s.buildLLMCallObserver(),
 		OnLLMAdmission:     s.buildLLMAdmission(),
@@ -652,6 +653,9 @@ func (s *Server) buildHandler(proxy *Proxy) http.Handler {
 			// to the very test that exists to stop routes going unclassified.
 			case r.Method == http.MethodPost && r.URL.Path == "/agent/run/end":
 				s.handleRunEnd(w, r)
+			case r.Method == http.MethodPost && r.URL.Path == "/agent/run/network-wait":
+				s.handleNetworkWait(w, r)
+				return
 			case r.Method == http.MethodPost && r.URL.Path == "/agent/run/inbox-grant":
 				s.handleInboxGrant(w, r)
 				return

@@ -17,6 +17,9 @@ vi.mock("@/lib/api-fetch", () => ({
 }))
 
 let role = "OWNER"
+vi.mock("@/hooks/use-crew-management", () => ({
+  useCrewManagement: () => ({ trusted: true, canManage: role === "MANAGER" }),
+}))
 vi.mock("@/hooks/use-abilities", () => ({
   useAbilities: () => ({ abilities: { can: () => true }, role, loading: false }),
 }))
@@ -127,7 +130,8 @@ describe("<EgressAllowlistAction>", () => {
     expect(patchCall?.[0]).toBe("/api/v1/crews/crew_1")
     // Existing entries preserved — this must never clobber the allowlist.
     expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
-      allowed_domains: ["github.com", "raw.githubusercontent.com"],
+      add_allowed_domain: "raw.githubusercontent.com",
+      network_change_source: "log",
     })
     expect(await screen.findByText(/added to allowlist/i)).toBeInTheDocument()
   })

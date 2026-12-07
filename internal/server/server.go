@@ -57,6 +57,9 @@ import (
 // listener, WebSocket hub, orchestrator, scheduler, and all supporting services.
 
 type Server struct {
+	// networkWaitPoker wakes the chat queue once a network policy change has
+	// made requested sites available (SetNetworkWaitPoker).
+	networkWaitPoker atomic.Pointer[func()]
 	// craft is the startup view of the Word and Sheet applications (#5315).
 	craft               *craftApps
 	sheetSessions       *sheetSessions
@@ -65,6 +68,7 @@ type Server struct {
 	mooringAssets       *mooringassets.Prepared
 	containerCleanup    *resourcelifecycle.Controller
 
+	networkRevocations   sync.Map // crew ID -> channel closed when its stop completes
 	recoveredStopsMu     sync.Mutex
 	recoveredStopsCursor string
 	// deletedOrphanCursor resumes the deleted-agent orphan scan after the
@@ -414,6 +418,11 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// an operator's edit land on the next tick instead of the next restart.
 	if deps != nil && deps.DB != nil {
 		db := deps.DB
+		if managed, ok := ctr.(interface {
+			SetRuntimeNetworkResolver(func(context.Context, string) (provider.CrewRuntimeNetwork, error))
+		}); ok {
+			managed.SetRuntimeNetworkResolver(s.loadCrewRuntimeNetwork)
+		}
 		orch.SetCrewTTLResolver(func(ctx context.Context) map[string]int {
 			return loadCrewTTLHours(ctx, db, logger)
 		})

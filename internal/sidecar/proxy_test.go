@@ -508,3 +508,19 @@ func testUpstreamTLS(srv *httptest.Server) *tls.Config {
 	pool.AddCert(srv.Certificate())
 	return &tls.Config{RootCAs: pool, ServerName: "example.com", MinVersion: tls.VersionTLS12}
 }
+
+// A refused agent sees the request id in the error body, not only in a
+// CONNECT response header that most HTTP clients never surface.
+func TestProxyDenialBodyNamesNetworkRequest(t *testing.T) {
+	proxy := newTestProxy(nil, []string{"api.anthropic.com"})
+	proxy.onNetworkDenial = func(*http.Request, string, int) string { return "req_123" }
+	req := httptest.NewRequest("GET", "http://api.stripe.com/v1/prices", nil)
+	w := httptest.NewRecorder()
+	proxy.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || w.Header().Get("X-Crewship-Network-Request") != "req_123" {
+		t.Fatalf("code=%d header=%q", w.Code, w.Header().Get("X-Crewship-Network-Request"))
+	}
+	if body := w.Body.String(); !strings.Contains(body, "domain not allowed") || !strings.Contains(body, "request req_123") {
+		t.Fatalf("body does not name the request: %q", body)
+	}
+}

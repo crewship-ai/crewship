@@ -405,3 +405,10 @@ func (s Store) CheckContextAttempt(ctx context.Context, handle string) error {
 	}
 	return tx.Commit()
 }
+
+// CheckRestrictedChatAudience checks a projected chat item within the same
+// read snapshot as its contents.
+func CheckRestrictedChatAudience(ctx context.Context, tx *sql.Tx, user, workspace, agent, chat string) error {
+	_, err := currentContextAudience(ctx, tx, user, workspace, agent, chat)
+	return err
+}

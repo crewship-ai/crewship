@@ -37,6 +37,8 @@ export interface CrewRecord {
   avatar_style: string | null
   issue_prefix: string | null
   /** The CONFIGURED egress policy — the operator's intent, as stored. */
+  network_apply_state?: "saved" | "pending_idle" | "applied_on_next_start" | "active" | "apply_failed"
+  network_apply_error?: string
   network_mode: string
   /** #1648 — whether the server's container provider actually applies
    *  network_mode. Optional so a client talking to an older backend renders

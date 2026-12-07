@@ -13,6 +13,13 @@
 # Three kinds of line live here, and only the first kind is meant to stay.
 
 # --- Not a CLI surface ------------------------------------------------------
+GET /api/v1/network-requests                                      Approval inbox cards for the signed-in user's workspace.
+GET /api/v1/crews/{crewId}/network-requests                       Crew settings approval cards use the caller's current authority.
+GET /api/v1/chats/{chatId}/network-requests                       Source-chat cards scoped to the signed-in participant's audience.
+POST /api/v1/chats/{chatId}/network-requests/{request}/feedback   Participant action on a request card in its originating chat.
+POST /api/v1/crews/{crewId}/network-requests/{request}/approve    Records the originating Chat or Inbox card for this approval action.
+GET /api/v1/crews/{crewId}/home-folders                           Home view combines live directory metadata with backup coverage for display.
+
 /api/health                                        unauthenticated liveness probe; `crewship doctor` reads /healthz
 GET /api/v1/auth/google/status                     retained legacy compatibility metadata, always enabled=false; current CLI and UI do not support Google sign-in and there is no CLI authentication action
 /api/v1/auth/forgot                                password-reset e-mail flow, driven from the login page

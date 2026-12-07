@@ -11,6 +11,7 @@ import { useAbilities } from "@/hooks/use-abilities"
 import { usePagedList } from "@/hooks/use-paged-list"
 import { useProvisioningStatus, type ProvisioningStatus } from "@/hooks/use-provisioning-status"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
+import { useCrewManagement } from "@/hooks/use-crew-management"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
 import { backfillAgentAvatars } from "@/lib/agent-avatar-persist"
@@ -88,7 +89,22 @@ export function CrewCanvas({
   })
   useEffect(() => { if (crew) onLoaded?.(crew) }, [crew, onLoaded])
 
+  const networkState = crew?.network_apply_state
+  useEffect(() => {
+    if (tab !== "env" || !networkState || networkState === "active") return
+    const controller = new AbortController()
+    const delay = networkState === "saved" || networkState === "pending_idle" ? 3000 : 15000
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      await fetchCrew(controller.signal)
+      if (!controller.signal.aborted) timer = setTimeout(poll, delay)
+    }
+    timer = setTimeout(poll, delay)
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [tab, networkState, fetchCrew])
+
   const { abilities, role } = useAbilities()
+  const management = useCrewManagement(workspaceId, crew?.id ?? "")
   const canUpdate = abilities.can("update", "Crew")
   const isAdmin = role === "OWNER" || role === "ADMIN"
   const { newAgent } = useCrewsCreate()
@@ -359,6 +375,8 @@ export function CrewCanvas({
               crew={crew}
               canEdit={canUpdate}
               isAdmin={isAdmin}
+              canRevokePrivate={management.canManage}
+              networkAuthority={isAdmin ? "open" : role === "MANAGER" && management.canManage ? "hosts" : "narrow"}
               containers={containers}
               runningAgents={agents.filter((a) => a.status === "RUNNING").length}
               onRestartAgents={() => setConfirmRestart(true)}

@@ -49,6 +49,9 @@ type AdapterExecError struct {
 	// up. False when the container is running or could not be inspected:
 	// an unknown state is never reported as a stop.
 	ContainerGone bool
+	// StopReason says why Crewship stopped the container on purpose, when
+	// it did (provider.StopReasonNetworkRevoked). Empty otherwise.
+	StopReason string
 	// msg is the pre-rendered, exit-code-specific sentence (e.g. the exit
 	// 123 CLI-token hint) that Error() returns verbatim. Kept private so the
 	// zero value is never mistaken for a real instance — construct these

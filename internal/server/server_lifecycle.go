@@ -151,6 +151,10 @@ func (s *Server) Start(ctx context.Context) error {
 	go s.wsHub.Run(ctx)
 	s.startConversationNotifications(ctx)
 	go s.orchestrator.Start(ctx)
+	if s.db != nil {
+		s.bgWg.Add(1)
+		go func() { defer s.bgWg.Done(); s.reconcileNetworkPolicies(ctx) }()
+	}
 
 	// Stuck-QUEUED assignment sweeper: crash-recovery net for the
 	// assignment queue (see the stuckQueueSweep* vars above for the
