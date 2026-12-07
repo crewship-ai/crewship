@@ -55,6 +55,21 @@ func NewInstaller(docker DockerClient, logger *slog.Logger) *Installer {
 // InstallFeature copies the resolved feature into the container and runs its
 // install.sh script as root. User-provided options are passed as uppercase
 // environment variables (e.g., option key "version" becomes VERSION=value).
+// RemoveBrokenAptSources runs the same remediation the image build does
+// before its first feature (removeBrokenAptSourcesScript): a base image that
+// ships a repository with a broken signing key otherwise fails the first
+// feature's apt-get update on the exec path used by Podman.
+func (inst *Installer) RemoveBrokenAptSources(ctx context.Context, containerID string) error {
+	output, exitCode, err := inst.execInContainer(ctx, containerID, []string{"sh", "-c", removeBrokenAptSourcesScript}, nil)
+	if err != nil {
+		return fmt.Errorf("removing broken apt sources: %w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("removing broken apt sources: exit code %d: %s", exitCode, output)
+	}
+	return nil
+}
+
 func (inst *Installer) InstallFeature(ctx context.Context, containerID string, feature *ResolvedFeature, options map[string]any) error {
 	featureID := feature.Metadata.ID
 
