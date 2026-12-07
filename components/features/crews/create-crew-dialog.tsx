@@ -304,7 +304,7 @@ export function CreateCrewDialog({ workspaceId, open, onOpenChange, onCreated, c
           />
         )}
         {!panel && !crew && step === 2 && start === "suggest" && (
-          <StepSuggest workspaceId={workspaceId} state={state} setState={setState} />
+          <StepSuggest workspaceId={workspaceId} state={state} setState={setState} onAddManually={() => setStart("empty")} />
         )}
         {!panel && !crew && step === 2 && start === "yaml" && (
           <ImportCrewPanel
