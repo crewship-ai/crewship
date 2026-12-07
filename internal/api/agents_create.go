@@ -40,6 +40,11 @@ type createAgentRequest struct {
 	TimeoutSeconds int     `json:"timeout_seconds"`
 	ToolProfile    string  `json:"tool_profile"`
 	MemoryEnabled  bool    `json:"memory_enabled"`
+	// AssignCredentials asks for the matching workspace credentials the way
+	// a template deploy assigns them. The New crew dialog sends it for the
+	// agents it creates; the Create Agent dialog and a plain API call leave
+	// it false and assign credentials by hand.
+	AssignCredentials bool `json:"assign_credentials"`
 }
 
 // Create provisions a new agent in the workspace, optionally assigning it to a crew.
@@ -370,9 +375,14 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		h.ensureCrewImageHasAdapter(r.Context(), *req.CrewID, workspaceID, req.CLIAdapter)
 	}
 
+	if req.AssignCredentials {
+		autoAssignCredentials(r.Context(), h.db, h.logger, h.journal, workspaceID, agentID, now)
+	}
+
 	// CLI/UI-created agents require explicit credential assignment per
 	// CLAUDE.md policy ("Agents created via CLI/UI assign credentials
-	// manually"). The Create Agent dialog does NOT surface a follow-up
+	// manually") unless they ask with assign_credentials, as the New crew
+	// dialog does. The Create Agent dialog does NOT surface a follow-up
 	// prompt after the 201 — it toasts, closes, and routes to the new
 	// agent's canvas (create-agent-dialog.tsx submit handler). What flags
 	// the gap instead is the agent overview's Credentials cell, which warns

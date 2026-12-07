@@ -114,6 +114,7 @@ crewship agent create --name "Viktor" --crew backend-team --role LEAD
 | `--memory` | `bool` | `false` | Enable memory. |
 | `--lead-mode` | `string` | | Lead mode: `active` or `passive`. |
 | `--timeout` | `int` | `0` | Timeout in seconds. |
+| `--assign-credentials` | `bool` | `false` | Assign the workspace credentials that match the agent's provider, as the New crew dialog does. Without it, assign them with `crewship credential assign`. |
 | `--avatar-seed` | `string` | _(the agent slug)_ | Avatar seed for avatar generation. |
 | `--avatar-style` | `string` | _(the crew's, else `voxel-bot`)_ | Avatar style, one of the [avatar styles](/api-reference/agents#avatar-styles), for example `voxel-bot`, `voxel-art`, `bottts-neutral`, `pixel-art`. An unknown slug fails before anything is sent. |
 
