@@ -32,6 +32,19 @@ type crewHomeView struct {
 	BackupStatus string `json:"backup_status" yaml:"backup_status"`
 }
 
+func homeFolderSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
 var crewHomeCmd = &cobra.Command{
 	Use:   "home <crew>",
 	Short: "Show the folders in the crew's shared home and whether the last backup captured them",
@@ -66,7 +79,7 @@ var crewHomeCmd = &cobra.Command{
 			if d.BackupExcluded {
 				backup = "no"
 			}
-			rows = append(rows, []string{d.Path, humanBytes(d.SizeBytes), d.ModifiedAt.Local().Format("2006-01-02 15:04"), backup})
+			rows = append(rows, []string{d.Path, homeFolderSize(d.SizeBytes), d.ModifiedAt.Local().Format("2006-01-02 15:04"), backup})
 		}
 		if !view.FoldersAvailable {
 			cli.PrintWarning("The crew container is not running, so its home cannot be listed now.")
