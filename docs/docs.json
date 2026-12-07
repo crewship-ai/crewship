@@ -478,7 +478,8 @@
               "cli/hooks",
               "cli/automation",
               "cli/checkpoint",
-              "cli/keeper"
+              "cli/keeper",
+              "cli/network-wait"
             ]
           },
           {
