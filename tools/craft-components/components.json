@@ -21,10 +21,10 @@
     {
       "application": "gridcraft",
       "repository": "https://github.com/storytold/gridcraft.git",
-      "commit": "97f2754c1ddf4caddff865015563d7f342b34c52",
+      "commit": "fc9fd456b70041e7beced6d295085b83349c3ea3",
       "patch": "patches/gridcraft-wasi.patch",
       "document_format": "workbook",
-      "patch_sha256": "bf196c616a28ef5c752d5b42652213548a01e3e9de565d33d0cd7a4acbddcb6a",
+      "patch_sha256": "eb6f40205998257177e326394954e457180cf0f72604647ec5be14ed248453a5",
       "cli_package": "gridcraft-cli",
       "web_package": "gridcraft-web",
       "license": {"name": "GridCraft", "spdx": "MIT OR Apache-2.0"},
