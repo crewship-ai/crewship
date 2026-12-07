@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,6 +110,8 @@ func TestApprovedSiteOnStoppedCrewBecomesAvailable(t *testing.T) {
 	s := newTestServerWithDeps(t)
 	rt := &stoppedNetworkRuntime{}
 	s.container = rt
+	var pokes atomic.Int32
+	s.SetNetworkWaitPoker(func() { pokes.Add(1) })
 	mustExec(t, s.db, `INSERT INTO workspaces (id,name,slug) VALUES ('w','W','w')`)
 	mustExec(t, s.db, `INSERT INTO crews (id,workspace_id,name,slug,network_mode,allowed_domains,network_runtime_domains,network_policy_revision,network_apply_state)
 		VALUES ('c','w','C','c','restricted','["api.stripe.com"]','[]',2,'pending_idle')`)
@@ -127,6 +130,10 @@ func TestApprovedSiteOnStoppedCrewBecomesAvailable(t *testing.T) {
 	}
 	if crewState != "applied_on_next_start" || runtimeDomains.Valid || requestState != "active" {
 		t.Fatalf("crew=%s runtime=%v request=%s, want applied_on_next_start, cleared runtime domains, active request", crewState, runtimeDomains, requestState)
+	}
+	// The waiting continuations start now, not on the queue's next sweep.
+	if pokes.Load() == 0 {
+		t.Fatal("the chat queue was not woken once the site became available")
 	}
 	// A crew waiting for its next start is settled: the reconciler leaves it alone.
 	if err := s.reconcilePendingNetworkPolicies(ctx); err != nil {

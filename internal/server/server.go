@@ -57,6 +57,9 @@ import (
 // listener, WebSocket hub, orchestrator, scheduler, and all supporting services.
 
 type Server struct {
+	// networkWaitPoker wakes the chat queue once a network policy change has
+	// made requested sites available (SetNetworkWaitPoker).
+	networkWaitPoker atomic.Pointer[func()]
 	// craft is the startup view of the Word and Sheet applications (#5315).
 	craft               *craftApps
 	sheetSessions       *sheetSessions

@@ -572,6 +572,7 @@ var startCmd = &cobra.Command{
 				logger.Warn("chat queue recovery after restart failed", "error", err)
 			}
 			bridge.StartCredentialWaitSweeper(ctx)
+			srv.SetNetworkWaitPoker(bridge.PokeCredentialWaits)
 			if apiRouter := srv.APIRouter(); apiRouter != nil {
 				apiRouter.SetCredentialWaitPoker(bridge.PokeCredentialWaits)
 				apiRouter.SetAskFollowup(bridge)

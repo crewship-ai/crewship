@@ -149,6 +149,7 @@ func (s *Server) applyCrewNetworkPolicy(parent context.Context, j networkApplyJo
 		})
 	}
 	if err == nil {
+		s.pokeNetworkWaits()
 		return
 	}
 	state := "apply_failed"
@@ -247,5 +248,9 @@ func (s *Server) revokeCrewNetwork(ctx context.Context, crew string) error {
 	if err := egresspolicy.UpdateRequestAvailability(ctx, tx, crew, mode, domains, true); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.pokeNetworkWaits()
+	return nil
 }
