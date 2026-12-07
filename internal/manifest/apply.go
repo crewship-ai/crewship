@@ -290,8 +290,11 @@ func buildCrewBody(name, slug string, spec *CrewSpec) (map[string]any, error) {
 		if dc.NetworkMode != "" {
 			body["network_mode"] = dc.NetworkMode
 		}
-		if len(dc.AllowedDomains) > 0 {
+		if dc.AllowedDomains != nil {
 			body["allowed_domains"] = dc.AllowedDomains
+		}
+		if dc.AllowPrivateEndpoints != nil {
+			body["allow_private_endpoints"] = *dc.AllowPrivateEndpoints
 		}
 		if dc.RuntimeImage != "" {
 			body["runtime_image"] = dc.RuntimeImage

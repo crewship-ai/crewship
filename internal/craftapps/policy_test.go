@@ -180,3 +180,27 @@ func TestEvaluate(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsOpenOnlyWhileEnabled(t *testing.T) {
+	db := settingsDB(t)
+	ctx := context.Background()
+	p := &Policy{}
+	if AgentsOpen(ctx, nil, db) || AgentsOpen(ctx, p, nil) || AgentsOpen(ctx, p, db) {
+		t.Fatal("agents open without a policy, reader or administrator choice")
+	}
+	if _, _, err := p.Set(ctx, db, Agents, Enabled, "admin", 0); err != nil {
+		t.Fatal(err)
+	}
+	if !AgentsOpen(ctx, p, db) {
+		t.Fatal("enabled agents not open")
+	}
+	if AgentsOpen(ctx, &Policy{Locked: map[string]bool{Agents: false}}, db) {
+		t.Fatal("server configuration lock ignored")
+	}
+	if _, _, err := p.Set(ctx, db, Agents, Disabled, "admin", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if AgentsOpen(ctx, p, db) {
+		t.Fatal("draining agents still open")
+	}
+}

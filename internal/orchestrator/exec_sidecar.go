@@ -178,7 +178,7 @@ func sidecarLaunchScript(credsB64 string) string {
 			// /proc/<pid>/mem, which is a same-UID restriction, not a
 			// cmdline one. See the ExecConfig this script is handed to
 			// in startSidecar.
-			`echo '%[1]s' | /usr/bin/base64 -d | `+sidecarBinaryPath+` --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
+			`echo '%[1]s' | /bin/base64 -d | `+sidecarBinaryPath+` --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
 			`SIDECAR_PID=$!`+"\n"+
 			// Background size cap. Detached from the exec's stdio so it neither
 			// holds the stream open nor takes a SIGPIPE when it closes.
@@ -1000,7 +1000,8 @@ type sidecarHealth struct {
 	// allowlist (#1160). Empty on pre-#1160 sidecars. Compared against the
 	// desired policy's hash so a restricted-mode crew only restarts its
 	// sidecar when the allowlist actually changed, instead of on every exec.
-	DomainsHash string `json:"domains_hash"`
+	DomainsHash           string `json:"domains_hash"`
+	AllowPrivateEndpoints *bool  `json:"allow_private_endpoints"`
 	// Stale is set by checkSidecar when SidecarHash differs from the hash of
 	// the sidecar binary currently on disk — i.e. the container is serving an
 	// OLD bind-mounted sidecar after a redeploy. Not part of the wire format.

@@ -131,3 +131,15 @@ func TestClassifyAdapterExecError_ContainerGone(t *testing.T) {
 		t.Fatalf("code=%q msg=%q", code, msg)
 	}
 }
+
+// A stop Crewship made because the crew's network was narrowed says so, and
+// keeps the container_stopped code every run state reader understands.
+func TestNetworkRevocationStopNamesItsCause(t *testing.T) {
+	code, msg, meta := classifyAdapterExecError(&orchestrator.AdapterExecError{Adapter: "CLAUDE_CODE", Binary: "claude", ExitCode: 137, ContainerGone: true, StopReason: provider.StopReasonNetworkRevoked})
+	if code != "container_stopped" || meta["stop_reason"] != provider.StopReasonNetworkRevoked {
+		t.Fatalf("code=%q meta=%v", code, meta)
+	}
+	if !strings.Contains(msg, "network access was narrowed") || !strings.Contains(msg, "Send a message") {
+		t.Fatalf("message: %q", msg)
+	}
+}

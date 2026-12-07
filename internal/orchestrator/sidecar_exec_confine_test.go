@@ -58,7 +58,7 @@ func TestSidecarSettle_StopAndLaunchNeverResolveThroughContainerPath(t *testing.
 		case strings.Contains(script, "SIDECAR_PID"):
 			sawLaunch = true
 			// The credential pipe must not look anything up either.
-			if !strings.Contains(script, "| /usr/bin/base64 -d | /usr/local/bin/crewship-sidecar --addr") {
+			if !strings.Contains(script, "| /bin/base64 -d | /usr/local/bin/crewship-sidecar --addr") {
 				t.Errorf("launch pipe resolves base64 or crewship-sidecar through PATH:\n%s", script)
 			}
 			if regexp.MustCompile(`(?m)^\s*probe crewship-sidecar`).MatchString(script) {

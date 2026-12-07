@@ -359,28 +359,32 @@ func TestInstallFeatures_DependencyOrderAndCallback(t *testing.T) {
 	if strings.Join(callbackOrder, ",") != "bbb,aaa" {
 		t.Errorf("beforeInstall order = %v, want [bbb aaa]", callbackOrder)
 	}
-	// Per feature: mkdir, install.sh, rm → 6 execs; 2 tar copies.
-	if len(exec.execs) != 6 {
-		t.Fatalf("expected 6 execs, got %d", len(exec.execs))
+	// The broken-apt-source removal first, then per feature: mkdir,
+	// install.sh, rm → 7 execs; 2 tar copies.
+	if len(exec.execs) != 7 {
+		t.Fatalf("expected 7 execs, got %d", len(exec.execs))
+	}
+	if !strings.Contains(exec.execCmd(0), "yarn.list") {
+		t.Errorf("first exec = %q, want the broken apt source removal", exec.execCmd(0))
 	}
 	if len(exec.copies) != 2 {
 		t.Errorf("expected 2 CopyToContainer calls, got %d", len(exec.copies))
 	}
-	if !strings.Contains(exec.execCmd(1), "/tmp/devcontainer-features/bbb/install.sh") {
-		t.Errorf("first install exec = %q, want bbb install.sh", exec.execCmd(1))
+	if !strings.Contains(exec.execCmd(2), "/tmp/devcontainer-features/bbb/install.sh") {
+		t.Errorf("first install exec = %q, want bbb install.sh", exec.execCmd(2))
 	}
-	if !strings.Contains(exec.execCmd(4), "/tmp/devcontainer-features/aaa/install.sh") {
-		t.Errorf("second install exec = %q, want aaa install.sh", exec.execCmd(4))
+	if !strings.Contains(exec.execCmd(5), "/tmp/devcontainer-features/aaa/install.sh") {
+		t.Errorf("second install exec = %q, want aaa install.sh", exec.execCmd(5))
 	}
 	// User options are passed as uppercased env vars to aaa's install.sh.
 	foundVersion := false
-	for _, e := range exec.execs[4].Env {
+	for _, e := range exec.execs[5].Env {
 		if e == "VERSION=2" {
 			foundVersion = true
 		}
 	}
 	if !foundVersion {
-		t.Errorf("aaa install env missing VERSION=2: %v", exec.execs[4].Env)
+		t.Errorf("aaa install env missing VERSION=2: %v", exec.execs[5].Env)
 	}
 }
 

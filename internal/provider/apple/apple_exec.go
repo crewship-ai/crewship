@@ -153,8 +153,7 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 // Before a confined exec the container's configured environment (image plus
 // crew containerEnv, from `container inspect`) is checked, as on Docker and
 // Podman (security review 5, finding 5): a presence-only loader variable
-// would make env(1) exit 0 without running the command, and a code-loading
-// one (LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, GCONV_PATH, GLIBC_TUNABLES) is
+// would make env(1) exit 0 without running the command, and other loader variables are
 // refused too: nobody has verified that the CLI's exec replaces a container
 // variable instead of appending a duplicate. On a CLI whose
 // environment transport is not verified the override Env is left out rather

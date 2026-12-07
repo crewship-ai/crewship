@@ -188,6 +188,8 @@ var BackupTables = []string{
 	"credentials",
 	// Depth 2: workspace via crews
 	"crew_members",
+	"crew_network_requests",
+	"crew_network_request_feedback",
 	"agents",
 	"chat_issue_proposals",     // after chats, workspaces and agents
 	"chat_proposal_operations", // after proposal source
@@ -518,7 +520,9 @@ func workspaceFilterSQL(table, workspaceID string) (string, []any, bool) {
 		)`, []any{workspaceID}, true
 	case "agent_skills":
 		return "agent_id IN (SELECT a.id FROM agents a JOIN crews c ON a.crew_id = c.id WHERE c.workspace_id = ?)", []any{workspaceID}, true
-	case "crew_members", "service_runtime_intents":
+	case "crew_network_request_feedback":
+		return `request_id IN (SELECT r.id FROM crew_network_requests r JOIN crews c ON c.id = r.crew_id WHERE c.workspace_id = ?) AND chat_id IN (SELECT id FROM chats WHERE workspace_id = ?)`, []any{workspaceID, workspaceID}, true
+	case "crew_members", "service_runtime_intents", "crew_network_requests":
 		return "crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)", []any{workspaceID}, true
 	case "chats":
 		// chats has a direct workspace_id column. The explicit case
@@ -713,6 +717,17 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 			if hasMembers {
 				where = "(" + where + `) OR id IN (SELECT user_id FROM workspace_members WHERE workspace_id = ?)`
 				args = append(args, workspaceID)
+			}
+			// A feedback author may have left the workspace. Include exactly the
+			// authors of the feedback rows in this dump, using the same scope.
+			hasFeedback, err := tableExists(ctx, tx, "crew_network_request_feedback")
+			if err != nil {
+				return nil, fmt.Errorf("backup: probe network feedback authors: %w", err)
+			}
+			if hasFeedback {
+				feedbackScope, feedbackArgs, _ := workspaceFilterSQL("crew_network_request_feedback", workspaceID)
+				where = "(" + where + ") OR id IN (SELECT user_id FROM crew_network_request_feedback WHERE " + feedbackScope + ")"
+				args = append(args, feedbackArgs...)
 			}
 			where, args, err = includePresetSelectionUsers(ctx, tx, workspaceID, where, args)
 			if err != nil {

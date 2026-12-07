@@ -102,6 +102,7 @@ for bad in CREWSHIP_DATA_DIR=$tmp/live CREWSHIP_HOST=0.0.0.0 CREWSHIP_PORT=9999 
            CREWSHIP_CONTAINER_PREFIX=live-prefix CREWSHIP_CONFIG=/etc/x \
            CREWSHIP_BOLT_PATH=/x.db CREWSHIP_LOG_PATH=/var/log CREWSHIP_STORAGE_BASE_PATH=/srv \
            DATABASE_URL=file:/live.db HOME=/root PATH=/bin CREWSHIP_PAGE_PROJECTS_PATH=/outside/projects \
+           CREWSHIP_EGRESS_FENCE_CREWS=outside CREWSHIP_RUNTIME=runc \
            CREWSHIP_DOCUMENTS_ENABLED=true CREWSHIP_DOCUMENTS_AUTHORITY_SOCKET=/outside/a \
            CREWSHIP_DOCUMENTS_SERVICE_SOCKET=/outside/s CREWSHIP_DOCUMENTS_SERVICE_TOKEN_FILE=/outside/token; do
   key="${bad%%=*}"
@@ -114,6 +115,14 @@ check "--env refuses a multi-line value (restart replays settings by line)" "$r"
 check "multi-line refusal creates no instance state" "$([[ -e "$tmp/state/envreject" ]] && echo created || echo absent)" absent
 if (cmd_start envreject --binary /bin/true --env) >/dev/null 2>&1; then r=started; else r=refused; fi
 check "--env without a value is refused, not a set -u crash" "$r" refused
+
+for bad in '' 'crew-a,crew-b' 'Crew-A' $'crew-a\nCREWSHIP_PORT=9999'; do
+  if (cmd_start pilotreject --binary /bin/true --fence-pilot-crew "$bad") >/dev/null 2>&1; then r=started; else r=refused; fi
+  check "invalid fence pilot refused before starting" "$r" refused
+done
+if (cmd_start pilotreject --binary /bin/true --fence-pilot-crew crew-a --fence-pilot-crew crew-b) >/dev/null 2>&1; then r=started; else r=refused; fi
+check "duplicate fence pilot refused" "$r" refused
+check "fence pilot refusal creates no instance state" "$([[ -e "$tmp/state/pilotreject" ]] && echo created || echo absent)" absent
 
 # --- --env acceptance + --page-projects ownership, against a fake server ---
 # The script starts the server under `env -i`, so nothing from this shell
@@ -299,7 +308,7 @@ for bad_native in CREWSHIP_CRAFT_NATIVE_WORD_ACTOR_ID=forged CREWSHIP_CRAFT_NATI
 # reach the new process too.
 : >"$FAKE_SERVER_ENV"
 if (cmd_start rs --binary "$tmp/bin/fake-crewship" --port "$FAKE_PORT" \
-    --env CREWSHIP_RATELIMIT_DISABLED=1 --page-projects) >/dev/null 2>"$tmp/rs-start.err"; then r=started; else r=failed; cat "$tmp/rs-start.err" >&2; fi
+    --env CREWSHIP_RATELIMIT_DISABLED=1 --page-projects --fence-pilot-crew crew-a) >/dev/null 2>"$tmp/rs-start.err"; then r=started; else r=failed; cat "$tmp/rs-start.err" >&2; fi
 check "restart fixture started" "$r" started
 mkdir -p "$tmp/state/rs/data/installations"
 echo iid-rs >"$tmp/state/rs/data/installations/self"
@@ -321,6 +330,7 @@ check "restart keeps the port" "$(manifest_get "$tmp/state/rs" port)" "$FAKE_POR
 check "restart keeps the container prefix" "$(manifest_get "$tmp/state/rs" prefix)" "$rs_prefix"
 check "restart keeps the installation identity" "$(manifest_get "$tmp/state/rs" instance_id)" iid-rs
 check "restart keeps the data directory" "$(cat "$tmp/state/rs/data/marker" 2>/dev/null)" kept
+check "restart passes the single selected fence pilot crew" "$(grep '^CREWSHIP_EGRESS_FENCE_CREWS=' "$FAKE_SERVER_ENV")" CREWSHIP_EGRESS_FENCE_CREWS=crew-a
 check "restart passes the same environment to the new process" "$(grep -v '^_=' "$FAKE_SERVER_ENV" | sort)" "$env_before"
 check "restart removes no container or volume" "$(grep -cE '^(rm|volume rm|run)' "$FAKE_LOG" || true)" 0
 check "restart records the restart count" "$(manifest_get "$tmp/state/rs" restarts)" 1

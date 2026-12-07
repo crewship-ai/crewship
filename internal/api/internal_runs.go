@@ -13,6 +13,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -30,19 +31,20 @@ const runVerdictFlagKey = "run_verdict_summaries"
 // POST /api/v1/internal/runs
 func (h *InternalHandler) CreateRun(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID                      string                     `json:"id"`
-		AgentID                 string                     `json:"agent_id"`
-		ChatID                  string                     `json:"chat_id"`
-		WorkspaceID             string                     `json:"workspace_id"`
-		TriggerType             string                     `json:"trigger_type"`
-		Metadata                json.RawMessage            `json:"metadata"`
-		HostChatWork            bool                       `json:"host_chat_work,omitempty"`
-		HumanAuthority          *chataudience.Receipt      `json:"human_authority"`
-		TriggerMessageID        string                     `json:"trigger_message_id"`
-		ChatOriginID            string                     `json:"chat_origin_id"`
-		DocumentCreationIntent  *documents.CreationIntent  `json:"document_creation_intent"`
-		DocumentIterationIntent *documents.IterationIntent `json:"document_iteration_intent"`
-		ArtifactProjectIntent   *artifacts.ProjectIntent   `json:"artifact_project_intent"`
+		ID                         string                     `json:"id"`
+		AgentID                    string                     `json:"agent_id"`
+		ChatID                     string                     `json:"chat_id"`
+		WorkspaceID                string                     `json:"workspace_id"`
+		TriggerType                string                     `json:"trigger_type"`
+		Metadata                   json.RawMessage            `json:"metadata"`
+		HostChatWork               bool                       `json:"host_chat_work,omitempty"`
+		HumanAuthority             *chataudience.Receipt      `json:"human_authority"`
+		NetworkContinuationQueueID string                     `json:"network_continuation_queue_id"`
+		TriggerMessageID           string                     `json:"trigger_message_id"`
+		ChatOriginID               string                     `json:"chat_origin_id"`
+		DocumentCreationIntent     *documents.CreationIntent  `json:"document_creation_intent"`
+		DocumentIterationIntent    *documents.IterationIntent `json:"document_iteration_intent"`
+		ArtifactProjectIntent      *artifacts.ProjectIntent   `json:"artifact_project_intent"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON")
@@ -152,6 +154,11 @@ func (h *InternalHandler) CreateRun(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 403, "host human chat execution required")
 		return
 	}
+	if body.NetworkContinuationQueueID != "" && (!body.HostChatWork ||
+		body.TriggerMessageID != conversation.NetworkContinuationMessageID(body.NetworkContinuationQueueID)) {
+		replyError(w, 403, "host network continuation admission required")
+		return
+	}
 
 	if h.rejectRecoveredStopWrite(w, r, body.WorkspaceID, body.AgentID, body.ID) {
 		return
@@ -163,7 +170,11 @@ func (h *InternalHandler) CreateRun(w http.ResponseWriter, r *http.Request) {
 	startCommitted := false
 	if body.HostChatWork {
 		var ok bool
-		hostChatManaged, hostChatFresh, ok = h.beginHostChatWork(w, r, work.HostChatRequest{RunID: body.ID, WorkspaceID: body.WorkspaceID, AgentID: body.AgentID, CrewID: agentCrewID, ChatID: body.ChatID, UserID: body.HumanAuthority.UserID, TriggerMessageID: body.TriggerMessageID})
+		hostChatManaged, hostChatFresh, ok = h.beginHostChatWork(w, r, work.HostChatRequest{
+			RunID: body.ID, WorkspaceID: body.WorkspaceID, AgentID: body.AgentID, CrewID: agentCrewID,
+			ChatID: body.ChatID, UserID: body.HumanAuthority.UserID, TriggerMessageID: body.TriggerMessageID,
+			NetworkContinuationQueueID: body.NetworkContinuationQueueID, NetworkContinuationAuthority: body.HumanAuthority,
+		})
 		if !ok {
 			return
 		}

@@ -171,7 +171,7 @@ func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, sc
 	if profile, ok := m.agents.documents.application(craftapps.Sheet); ok && profile.ChatSheetPreviewOnly {
 		return CraftSheetReasonPreviewOnly, "", nil
 	}
-	if !m.pages.artifactRunModesOn(ctx, scope.WorkspaceID) {
+	if !m.pages.chatSheetModesOn(ctx, scope.WorkspaceID, rec.ID) {
 		return CraftSheetReasonFeatureOff, craftSheetDetailWorkspaceFlag, nil
 	}
 	// The person's own private chat with one agent. A chat that is someone
@@ -207,7 +207,7 @@ func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, sc
 	if err != nil {
 		return "", "", err
 	}
-	if !m.pages.artifactAgentPolicyAllows(ctx, scope.WorkspaceID, crew) {
+	if !m.pages.artifactChatSheetPolicyAllows(ctx, scope.WorkspaceID, crew) {
 		return CraftSheetReasonAgentPolicy, "", nil
 	}
 	source, err := craftNativeHuman(ctx)

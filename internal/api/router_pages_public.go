@@ -44,7 +44,7 @@ package api
 import "net/http"
 
 func (r *Router) registerPagePublicRoutes() {
-	base := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal())
+	base := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
 	pub := NewPagePublicHandler(base)
 	pub.passwordWork = newPagePasswordAdmission(r.publicPagePasswords)
 	r.pagePublicHandler = pub

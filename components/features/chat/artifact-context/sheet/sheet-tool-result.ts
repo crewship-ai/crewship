@@ -57,6 +57,7 @@ export const SHEET_REFUSAL_TEXT = {
   engine_failed: "The Sheet engine did not finish the change.",
   fidelity_loss: "Saving would change parts of the original workbook.",
   busy: "The Sheet engine is busy with other Sheets; nothing was changed. Try again shortly.",
+  replace_not_contiguous: "The cells to replace are not one block; nothing was changed. The agent can replace each block separately.",
 } as const
 
 export type SheetRefusalReason = keyof typeof SHEET_REFUSAL_TEXT
@@ -72,7 +73,7 @@ export function isSheetApplyToolName(name: string | undefined | null): boolean {
 }
 
 export function isGridCraftWriteToolName(name: string): boolean {
-  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell" || name === "mcp__gridcraft__clear_range"
+  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell" || name === "mcp__gridcraft__clear_range" || name === "mcp__gridcraft__replace_in_range"
 }
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)

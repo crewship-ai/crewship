@@ -158,17 +158,64 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 		"POST /api/v1/oauth/initiate":                              {Request: objectSchema(map[string]any{"provider": stringSchema(), "redirect_uri": stringSchema()}), Response: anyObject()},
 		"POST /api/v1/oauth/exchange":                              {Request: objectSchema(map[string]any{"code": stringSchema(), "state": stringSchema()}), Response: anyObject()},
 	}
+	networkCards := array(object(map[string]any{
+		"id": stringSchema(), "crew_id": stringSchema(), "crew_name": stringSchema(),
+		"host": stringSchema(), "port": intSchema(), "state": stringSchema(), "can_approve": boolSchema(),
+		"recipients": array(stringSchema()), "reasons": array(stringSchema()), "agent_name": stringSchema(),
+		"agent_slug": stringSchema(), "attempts": intSchema(), "created_at": stringSchema(),
+		"last_requested_at": stringSchema(), "approved_at": stringSchema(), "approved_by_name": stringSchema(),
+	}, "id", "crew_id", "crew_name", "host", "port", "state", "can_approve", "recipients", "attempts", "created_at", "last_requested_at"))
+	networkRequestWorkspace := []map[string]any{
+		{"name": "workspace_id", "in": "query", "required": false, "schema": stringSchema(), "description": "Workspace ID or slug. Supply this query parameter or X-Workspace-ID. The query takes precedence."},
+		{"name": "X-Workspace-ID", "in": "header", "required": false, "schema": stringSchema(), "description": "Workspace ID or slug when workspace_id is absent."},
+	}
+	networkRequests := map[string]DomainSchema{
+		"GET /api/v1/network-requests":                {Response: networkCards},
+		"GET /api/v1/crews/{crewId}/network-requests": {Response: networkCards},
+		"GET /api/v1/chats/{chatId}/network-requests": {Response: networkCards},
+		"POST /api/v1/chats/{chatId}/network-requests/{request}/feedback": {
+			Request: map[string]any{"oneOf": []any{
+				object(map[string]any{"reason": map[string]any{"type": "string", "description": "Nonblank reason, up to 2000 bytes after trimming."}, "remind": map[string]any{"type": "boolean", "enum": []bool{false}}}, "reason"),
+				object(map[string]any{"remind": map[string]any{"type": "boolean", "enum": []bool{true}}, "reason": map[string]any{"type": "string", "nullable": true, "enum": []any{nil}}}, "remind"),
+			}}, RequestRequired: true, SuccessStatuses: []string{"204"}, Parameters: networkRequestWorkspace,
+		},
+		"POST /api/v1/crews/{crewId}/network-requests/{request}/approve": {
+			Request:         object(map[string]any{"source": map[string]any{"type": "string", "enum": []string{"chat", "inbox"}}}, "source"),
+			RequestRequired: true,
+			Parameters:      networkRequestWorkspace,
+			Response: map[string]any{"allOf": []any{
+				map[string]any{"$ref": "#/components/schemas/RemainingCrewUpdatedV1"},
+				objectSchema(map[string]any{"warnings": array(stringSchema())}),
+			}},
+			ErrorStatuses: []string{"400", "403", "404", "409", "500", "503"},
+		},
+	}
 	filesMedia := map[string]DomainSchema{
 		"GET /api/v1/agents/{agentId}/files":                       {Response: list(anyObject())},
 		"GET /api/v1/agents/{agentId}/files/download":              {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
 		"PUT /api/v1/agents/{agentId}/files/save":                  {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
 		"POST /api/v1/agents/{agentId}/chats/{chatId}/attachments": {Request: multipartRequest(map[string]any{"file": binaryRequest()}, []string{"file"}), RequestMedia: []string{"multipart/form-data"}, Response: anyObject()},
 		"GET /api/v1/crews/{crewId}/files":                         {Response: list(anyObject())},
-		"GET /api/v1/crews/{crewId}/files/download":                {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
-		"PUT /api/v1/crews/{crewId}/files/save":                    {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
-		"GET /api/v1/agents/{agentId}/container-files":             {Response: list(anyObject())},
-		"GET /api/v1/users/{id}/avatar":                            {Response: binary(), ResponseMedia: []string{"image/svg+xml"}},
-		"POST /api/v1/users/me/avatar":                             {Request: binary(), Response: anyObject()},
+		"GET /api/v1/crews/{crewId}/home-folders": {Response: object(map[string]any{
+			"folders": array(object(map[string]any{
+				"path":            stringSchema(),
+				"size_bytes":      map[string]any{"type": "integer", "format": "int64", "minimum": 0},
+				"modified_at":     map[string]any{"type": "string", "format": "date-time"},
+				"backup_excluded": boolSchema(),
+			}, "path", "size_bytes", "modified_at", "backup_excluded")),
+			"folders_available": boolSchema(),
+			"folders_partial":   boolSchema(),
+			"latest_backup": nullableObject(object(map[string]any{
+				"created_at":    map[string]any{"type": "string", "format": "date-time"},
+				"home_captured": boolSchema(),
+			}, "created_at", "home_captured")),
+			"backup_status": map[string]any{"type": "string", "enum": []string{"available", "none", "unavailable"}},
+		}, "folders", "folders_available", "folders_partial", "latest_backup", "backup_status")},
+		"GET /api/v1/crews/{crewId}/files/download":    {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
+		"PUT /api/v1/crews/{crewId}/files/save":        {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
+		"GET /api/v1/agents/{agentId}/container-files": {Response: list(anyObject())},
+		"GET /api/v1/users/{id}/avatar":                {Response: binary(), ResponseMedia: []string{"image/svg+xml"}},
+		"POST /api/v1/users/me/avatar":                 {Request: binary(), Response: anyObject()},
 	}
 	authPublic := map[string]DomainSchema{
 		"GET /api/health":                 {Response: objectSchema(map[string]any{"status": stringSchema()})},
@@ -191,7 +238,8 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 		"GET /api/v1/crewshipd":         {Response: anyObject()},
 	}
 	return map[string]map[string]DomainSchema{
-		"admin": admin, "backups": backups, "memory": memory,
+		"networkRequests": networkRequests,
+		"admin":           admin, "backups": backups, "memory": memory,
 		"notifications": notifications, "integrations": integrations,
 		"files-media": filesMedia, "auth-public": authPublic, "system": system,
 	}

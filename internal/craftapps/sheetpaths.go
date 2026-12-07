@@ -47,11 +47,11 @@ var (
 	}
 	SheetChatGridCraft = SheetPath{
 		Name:              "chat attachment with GridCraft MCP",
-		Tools:             []string{"inspect_workbook", "read_range", "get_cell", "list_commands", "list_functions", "evaluate_formula", "write_range", "set_cell", "clear_range"},
-		Writes:            []string{"write_range", "set_cell", "clear_range"},
+		Tools:             []string{"inspect_workbook", "read_range", "get_cell", "list_commands", "list_functions", "evaluate_formula", "write_range", "set_cell", "clear_range", "replace_in_range"},
+		Writes:            []string{"write_range", "set_cell", "clear_range", "replace_in_range"},
 		ConditionalWrites: true,
 		Order:             []string{"inspect_workbook", "read_range", "write_range"},
-		Required:          map[string][]string{"write_range": {"read_receipt"}, "set_cell": {"read_receipt"}, "clear_range": {"read_receipt"}},
+		Required:          map[string][]string{"write_range": {"read_receipt"}, "set_cell": {"read_receipt"}, "clear_range": {"read_receipt"}, "replace_in_range": {"read_receipt"}},
 	}
 	SheetNativeApply = SheetPath{
 		Name:     "confirmed native task in apply mode",

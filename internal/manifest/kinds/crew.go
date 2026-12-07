@@ -78,6 +78,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -260,6 +261,43 @@ type Devcontainer struct {
 	// occasionally export-edit-reapply and the round-trip should
 	// not produce spurious failures.
 	Raw map[string]any `yaml:"raw,omitempty" json:"raw,omitempty"`
+
+	// Network access of the crew (crews.network_mode, allowed_domains,
+	// allow_private_endpoints) — the same keys the combined crew bundle
+	// takes. They are crew columns, not devcontainer.json keys, so they
+	// never reach devcontainer_config. allowed_domains: [] clears the
+	// list; leaving the key out keeps the crew's list.
+	NetworkMode           string   `yaml:"network_mode,omitempty" json:"network_mode,omitempty"`
+	AllowedDomains        []string `yaml:"allowed_domains,omitempty" json:"allowed_domains,omitempty"`
+	AllowPrivateEndpoints *bool    `yaml:"allow_private_endpoints,omitempty" json:"allow_private_endpoints,omitempty"`
+}
+
+// hasBuildFields reports whether the block carries anything for
+// devcontainer.json. A block with only network keys must not create or
+// rewrite devcontainer_config.
+func (dc *Devcontainer) hasBuildFields() bool {
+	return dc.Image != "" || len(dc.Features) > 0 || len(dc.Env) > 0 || dc.PostCreateCommand != "" ||
+		dc.MemoryMB > 0 || dc.CPUs > 0 || len(dc.Raw) > 0
+}
+
+// networkFields adds the declared network keys to a crew create or
+// update body, skipping those that already match remote (nil on create).
+func (dc *Devcontainer) networkFields(body map[string]any, remote *CrewRemote) {
+	if dc == nil {
+		return
+	}
+	if dc.NetworkMode != "" && (remote == nil || deref(remote.NetworkMode) != dc.NetworkMode) {
+		body["network_mode"] = dc.NetworkMode
+	}
+	if dc.AllowedDomains != nil && (remote == nil || !slices.Equal(remote.AllowedDomains, dc.AllowedDomains)) {
+		if remote == nil && len(dc.AllowedDomains) == 0 {
+			return
+		}
+		body["allowed_domains"] = dc.AllowedDomains
+	}
+	if dc.AllowPrivateEndpoints != nil && (remote == nil || remote.AllowPrivateEndpoints != *dc.AllowPrivateEndpoints) {
+		body["allow_private_endpoints"] = *dc.AllowPrivateEndpoints
+	}
 }
 
 // MiseConfig models the .mise.toml document. The server stores it as
@@ -355,6 +393,10 @@ type CrewRemote struct {
 	// emitted no-op PATCHes after convergence.
 	ContainerMemoryMB int     `json:"container_memory_mb"`
 	ContainerCPUs     float64 `json:"container_cpus"`
+	// Network access, diffed against devcontainer.network_* keys.
+	NetworkMode           *string  `json:"network_mode"`
+	AllowedDomains        []string `json:"allowed_domains"`
+	AllowPrivateEndpoints bool     `json:"allow_private_endpoints"`
 }
 
 // ── Validate ─────────────────────────────────────────────────────────────
@@ -791,7 +833,7 @@ func (d *CrewDocument) createBody() (map[string]any, error) {
 	if d.Spec.Icon != "" {
 		body["icon"] = d.Spec.Icon
 	}
-	if d.Spec.Devcontainer != nil {
+	if d.Spec.Devcontainer != nil && d.Spec.Devcontainer.hasBuildFields() {
 		cfg, err := d.devcontainerJSON()
 		if err != nil {
 			return nil, err
@@ -800,6 +842,7 @@ func (d *CrewDocument) createBody() (map[string]any, error) {
 			body["devcontainer_config"] = cfg
 		}
 	}
+	d.Spec.Devcontainer.networkFields(body, nil)
 	if d.Spec.Mise != nil {
 		cfg, err := d.miseJSON()
 		if err != nil {
@@ -869,12 +912,13 @@ func (d *CrewDocument) updatePatch(remote *CrewRemote) (map[string]any, error) {
 		patch["runtime_image"] = d.Spec.RuntimeImage
 	}
 
+	d.Spec.Devcontainer.networkFields(patch, remote)
 	if d.Spec.Devcontainer != nil {
 		want, err := d.devcontainerJSON()
 		if err != nil {
 			return nil, err
 		}
-		if want != "" {
+		if want != "" && d.Spec.Devcontainer.hasBuildFields() {
 			// Compare and send the form the server stores: create and
 			// update inject the agent account (#5337). Comparing the bare
 			// manifest config planned an update on every re-apply, and an
@@ -1116,7 +1160,8 @@ func listCrewRemotes(ctx context.Context, c internalapi.Client) ([]CrewRemote, e
 // ExportCrews fetches every crew in the workspace and re-assembles
 // each as a CrewDocument suitable for re-applying. The inverse of
 // Plan/Create — fields the manifest doesn't model (cached_image,
-// config_hash, container_ttl_hours, network_mode, …) are dropped.
+// config_hash, container_ttl_hours, …) are dropped. Network access
+// comes back under devcontainer.network_mode / allowed_domains.
 //
 // Lossy round-trip
 // ----------------
@@ -1161,6 +1206,17 @@ func ExportCrews(ctx context.Context, c internalapi.Client) ([]*CrewDocument, er
 			// Decode error: silently skip — exporting half a config
 			// is worse than dropping it. The server's source row is
 			// untouched; operators re-export after fixing.
+		}
+		if deref(r.NetworkMode) == "restricted" || r.AllowPrivateEndpoints {
+			if doc.Spec.Devcontainer == nil {
+				doc.Spec.Devcontainer = &Devcontainer{}
+			}
+			doc.Spec.Devcontainer.NetworkMode = deref(r.NetworkMode)
+			doc.Spec.Devcontainer.AllowedDomains = append([]string{}, r.AllowedDomains...)
+			if r.AllowPrivateEndpoints {
+				v := true
+				doc.Spec.Devcontainer.AllowPrivateEndpoints = &v
+			}
 		}
 		if r.MiseConfig != nil && *r.MiseConfig != "" {
 			if mc, err := parseMiseConfigJSON(*r.MiseConfig); err == nil && mc != nil {

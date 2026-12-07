@@ -172,6 +172,7 @@ type Provider struct {
 	runtimeUses         sync.Map // crew id -> *provider.RuntimeUseGate
 	runtimeIdleMu       sync.RWMutex
 	runtimeIdleVerifier func(context.Context, string, string) error
+	runtimeNetwork      func(context.Context, string) (provider.CrewRuntimeNetwork, error)
 	crewPruneVerifier   func(context.Context, []string) error
 
 	// MCP gateway audit drain (D8, gateway_audit_drain.go): the sink that
@@ -2138,34 +2139,21 @@ func (p *Provider) checkConfinedExecContainerEnv(ctx context.Context, containerI
 	return dockerutil.CheckConfinedExecContainerEnv(insp.Container.Config.Env)
 }
 
-// privilegedHelperEnv returns the Config.Env of a root helper container
-// started from image (dockerutil.PrivilegedHelperEnv). It inspects the image
-// and refuses, before anything is created, when the image ENV sets a
-// presence-only loader variable. When the inspect itself fails the override
-// is still applied: it is what keeps the image's PATH and code-loading
-// variables away from root. A presence-only variable could then only turn the
-// helper into a no-op, and the crew container's own privileged steps refuse
-// such an environment (CheckConfinedExecContainerEnv).
-//
-// requireInspect turns a failed inspect into an error instead. A helper whose
-// exit 0 leads to a destructive step (the legacy home copy, which then removes
-// its source volume) must not start unverified: a presence-only variable
-// (LD_TRACE_LOADED_OBJECTS) makes the loader print and exit 0 without running
-// the copy at all.
-func (p *Provider) privilegedHelperEnv(ctx context.Context, image string, requireInspect bool) ([]string, error) {
+// Inspect and create by the same immutable identity. A failed inspect leaves
+// both the image environment and the intended helper image unverified.
+func (p *Provider) privilegedHelperImage(ctx context.Context, image string) (string, []string, error) {
 	insp, err := p.client.ImageInspect(ctx, image)
 	if err != nil {
-		if requireInspect {
-			return nil, fmt.Errorf("inspect helper image %q for presence-only loader variables: %w", image, err)
-		}
-		p.logger.Warn("root helper image not inspected; starting it with the confined environment anyway", "image", image, "error", err)
-		return dockerutil.PrivilegedExecWrapperEnv(), nil
+		return "", nil, fmt.Errorf("inspect helper image %q: %w", image, err)
 	}
-	var imageEnv []string
-	if insp.Config != nil {
-		imageEnv = insp.Config.Env
+	if insp.ID == "" {
+		return "", nil, fmt.Errorf("inspect helper image %q: missing image ID", image)
 	}
-	return dockerutil.PrivilegedHelperEnv(imageEnv)
+	if insp.Config == nil {
+		return "", nil, fmt.Errorf("inspect helper image %q: missing image configuration", image)
+	}
+	env, err := dockerutil.PrivilegedHelperEnv(insp.Config.Env)
+	return insp.ID, env, err
 }
 
 // ExecInspect checks if an exec process is still running and returns its exit code.

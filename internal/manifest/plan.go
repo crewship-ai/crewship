@@ -1192,6 +1192,9 @@ func crewBodyDiffers(existing *CrewResponse, body map[string]any) bool {
 	if v, ok := body["allowed_domains"].([]string); ok && !stringSliceEq(existing.AllowedDomains, v) {
 		return true
 	}
+	if v, ok := body["allow_private_endpoints"].(bool); ok && (existing.AllowPrivateEndpoints == nil || *existing.AllowPrivateEndpoints != v) {
+		return true
+	}
 	return false
 }
 

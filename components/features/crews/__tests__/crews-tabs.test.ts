@@ -39,6 +39,7 @@ describe("crew page helpers", () => {
   })
 
   it("only network, resources, tools and the image restart the container", () => {
+    expect(restartsContainer({ allowed_domains: ["example.org"] })).toBe(false)
     expect(restartsContainer({ network_mode: "free" })).toBe(true)
     expect(restartsContainer({ container_memory_mb: 2048 })).toBe(true)
     expect(restartsContainer({ mcp_config_json: "{}" })).toBe(false)

@@ -27,6 +27,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	internal := NewInternalHandler(r.db, r.internalToken, r.logger)
 	internal.agentInboxEnabled = r.agentInboxFlags.Enabled
 	internal.loginRefresher = r.loginRefresher
+	internal.instanceAgents = r.craftNativeHTTPConfig.Policy
 	if r.hub != nil {
 		internal.SetHub(r.hub)
 	}
@@ -239,6 +240,8 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// Sidecar-emitted Crow's Nest journal events (network.egress, file.written).
 	// Handler enforces a strict entry-type allowlist so agents can't fabricate
 	// assignment.completed / approval.granted rows via the sidecar.
+	r.mux.Handle("POST /api/v1/internal/network-requests/wait", internalAuth(http.HandlerFunc(r.waitForNetworkRequest)))
+	r.mux.Handle("POST /api/v1/internal/network-requests", internalAuth(http.HandlerFunc(r.recordNetworkDenial)))
 	r.mux.Handle("POST /api/v1/internal/journal/emit", internalAuth(http.HandlerFunc(r.handleSidecarEmit)))
 	// Sidecar-emitted cost ledger rows. Sidecar parses LLM provider responses
 	// (Anthropic/OpenAI/Google) for token usage + rate-limit headers, then

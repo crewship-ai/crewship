@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -488,5 +489,16 @@ func TestSidecarProxyEnvRoutesNodeFetch(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("SidecarProxyEnv() = %q, want NODE_USE_ENV_PROXY=1", env)
+	}
+}
+
+// Claude Code's telemetry would only be refused by the proxy and show up as
+// a network request nobody made.
+func TestBaseAgentEnvDisablesClaudeTelemetry(t *testing.T) {
+	if env := baseAgentEnv(AgentRunRequest{CLIAdapter: "CLAUDE_CODE", AgentSlug: "a", RunID: "r"}); !slices.Contains(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+		t.Fatalf("claude env: %v", env)
+	}
+	if env := baseAgentEnv(AgentRunRequest{CLIAdapter: "CODEX_CLI", AgentSlug: "a", RunID: "r"}); slices.Contains(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+		t.Fatalf("codex env: %v", env)
 	}
 }

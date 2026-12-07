@@ -97,7 +97,7 @@ func TestSidecarLaunchScript_TrimmerExitsWithTheSidecar(t *testing.T) {
 func TestSidecarLaunchScript_KeepsCredsOnStdinAndHealthCheck(t *testing.T) {
 	s := sidecarLaunchScript("QUJD")
 
-	if !strings.Contains(s, "echo 'QUJD' | /usr/bin/base64 -d | /usr/local/bin/crewship-sidecar") {
+	if !strings.Contains(s, "echo 'QUJD' | /bin/base64 -d | /usr/local/bin/crewship-sidecar") {
 		t.Errorf("credentials no longer reach the sidecar over stdin:\n%s", s)
 	}
 	if !strings.Contains(s, "/health") || !strings.Contains(s, "exit 1") {

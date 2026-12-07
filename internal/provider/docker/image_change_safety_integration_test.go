@@ -208,7 +208,7 @@ func testUpgradeOccupancy(t *testing.T, fenced bool) {
 		// controller shares Docker and the installation identity, but none
 		// of the old controller's in-memory confirmations.
 		previous := &Provider{client: cli, cfg: p.cfg, logger: p.logger}
-		if err := previous.ensureEgressFence(ctx, crew, created.ID, image.ID); err != nil {
+		if err := previous.ensureEgressFence(ctx, crew, created.ID); err != nil {
 			t.Fatalf("previous controller could not fence its runtime: %v", err)
 		}
 		if _, err := p.guardFencedExec(ctx, created.ID); !errors.Is(err, errFenceNotInPlace) {

@@ -42,6 +42,10 @@ func baseAgentEnv(req AgentRunRequest) []string {
 		"CREWSHIP_CHAT_ID=" + req.ChatID,
 		"CREWSHIP_CREW_SHARED=/crew/shared",
 	}
+	if req.CLIAdapter == "CLAUDE_CODE" {
+		// Telemetry and crash reports would only be refused by the proxy.
+		env = append(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	}
 	if req.CLIAdapter == "CLAUDE_CODE" && req.ToolProfile != "MINIMAL" && !req.mooringDocumentTools && !req.nativeCraftTools {
 		env = append(env, planToolEnv)
 	}
@@ -2202,4 +2206,16 @@ func providerAuthSlot(name string) bool {
 		return true
 	}
 	return false
+}
+
+func bindNetworkDenialProof(env []string, proof string) {
+	if proof == "" {
+		return
+	}
+	for i, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if value == "http://127.0.0.1:9119" && (strings.EqualFold(name, "http_proxy") || strings.EqualFold(name, "https_proxy")) {
+			env[i] = name + "=http://network-request:" + proof + "@127.0.0.1:9119"
+		}
+	}
 }

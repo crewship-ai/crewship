@@ -97,6 +97,7 @@ type Proxy struct {
 	transport          http.RoundTripper
 	freeMode           bool
 	allowPrivate       bool // #961: permit RFC1918/loopback dial targets (crew opt-in); link-local/metadata always blocked
+	onNetworkDenial    func(*http.Request, string, int) string
 	onEgress           EgressObserver
 	onLLMCall          LLMCallObserver
 	onLLMAdmission     func(context.Context, string, string, string) error
@@ -155,7 +156,8 @@ type ProxyConfig struct {
 	// callback by reference (no copy), so installing a new observer
 	// requires rebuilding the Proxy; for the sidecar's lifecycle that
 	// happens at startup only, which keeps this lock-free on the hot path.
-	OnEgress EgressObserver
+	OnNetworkDenial func(*http.Request, string, int) string
+	OnEgress        EgressObserver
 	// OnLLMCall is invoked after a successful LLM-provider call, with the
 	// parsed usage and quota signal. Optional. See LLMCallObserver.
 	OnLLMCall LLMCallObserver
@@ -212,6 +214,7 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 		logger:             cfg.Logger,
 		freeMode:           cfg.FreeMode,
 		allowPrivate:       cfg.AllowPrivate,
+		onNetworkDenial:    cfg.OnNetworkDenial,
 		onEgress:           cfg.OnEgress,
 		onLLMCall:          cfg.OnLLMCall,
 		onLLMAdmission:     cfg.OnLLMAdmission,
@@ -447,7 +450,7 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		if p.onEgress != nil {
 			p.onEgress(host, r.Method, "", http.StatusForbidden, true)
 		}
-		http.Error(w, "domain not allowed", http.StatusForbidden)
+		p.denyNetwork(w, r, host, 80)
 		return
 	}
 
@@ -588,7 +591,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		if p.onEgress != nil {
 			p.onEgress(host, http.MethodConnect, "", http.StatusForbidden, true)
 		}
-		http.Error(w, "domain not allowed", http.StatusForbidden)
+		p.denyNetwork(w, r, host, 443)
 		return
 	}
 
@@ -687,16 +690,17 @@ func (p *Proxy) handleLocal(w http.ResponseWriter, r *http.Request) {
 // restart-skip and the stale-sidecar / orphan-token checks all read it, and two
 // tests assert on raw substrings). provider_creds is appended last.
 type healthPayload struct {
-	Status            string         `json:"status"`
-	AnthropicCreds    int            `json:"anthropic_creds"`
-	OpenAICreds       int            `json:"openai_creds"`
-	GoogleCreds       int            `json:"google_creds"`
-	NetworkMode       string         `json:"network_mode"`
-	SidecarHash       string         `json:"sidecar_hash"`
-	DomainsHash       string         `json:"domains_hash"`
-	TokenFP           string         `json:"token_fp"`
-	ProviderCreds     map[string]int `json:"provider_creds"`
-	ConfigFingerprint string         `json:"config_fingerprint,omitempty"`
+	Status                string         `json:"status"`
+	AnthropicCreds        int            `json:"anthropic_creds"`
+	OpenAICreds           int            `json:"openai_creds"`
+	GoogleCreds           int            `json:"google_creds"`
+	NetworkMode           string         `json:"network_mode"`
+	SidecarHash           string         `json:"sidecar_hash"`
+	DomainsHash           string         `json:"domains_hash"`
+	TokenFP               string         `json:"token_fp"`
+	ProviderCreds         map[string]int `json:"provider_creds"`
+	ConfigFingerprint     string         `json:"config_fingerprint,omitempty"`
+	AllowPrivateEndpoints bool           `json:"allow_private_endpoints"`
 }
 
 // writeHealth emits the /health payload. Credential counts come from ONE
@@ -729,16 +733,17 @@ func (p *Proxy) writeHealth(w http.ResponseWriter) {
 	}
 
 	body, err := json.Marshal(healthPayload{
-		Status:            "ok",
-		AnthropicCreds:    legacy["anthropic_creds"],
-		OpenAICreds:       legacy["openai_creds"],
-		GoogleCreds:       legacy["google_creds"],
-		NetworkMode:       networkMode,
-		SidecarHash:       p.buildHash,
-		DomainsHash:       p.policyDomainsHash,
-		TokenFP:           p.tokenFP,
-		ProviderCreds:     perProvider,
-		ConfigFingerprint: p.configFingerprint,
+		Status:                "ok",
+		AnthropicCreds:        legacy["anthropic_creds"],
+		OpenAICreds:           legacy["openai_creds"],
+		GoogleCreds:           legacy["google_creds"],
+		NetworkMode:           networkMode,
+		SidecarHash:           p.buildHash,
+		DomainsHash:           p.policyDomainsHash,
+		TokenFP:               p.tokenFP,
+		ProviderCreds:         perProvider,
+		ConfigFingerprint:     p.configFingerprint,
+		AllowPrivateEndpoints: p.allowPrivate,
 	})
 	if err != nil {
 		// Unreachable: every field is a string/int/map[string]int. Fail loudly
@@ -869,7 +874,7 @@ func (p *Proxy) reverseProxyToProvider(w http.ResponseWriter, r *http.Request, s
 		if p.onEgress != nil {
 			p.onEgress(up.Host, r.Method, s.ID, http.StatusForbidden, true)
 		}
-		http.Error(w, "domain not allowed", http.StatusForbidden)
+		p.denyNetwork(w, r, up.Host, 443)
 		return
 	}
 
@@ -1381,4 +1386,18 @@ func isLoopbackIP(s string) bool {
 		return false
 	}
 	return ip.IsLoopback()
+}
+
+func (p *Proxy) denyNetwork(w http.ResponseWriter, r *http.Request, authority string, defaultPort int) {
+	w.Header().Set("X-Crewship-Denial-Reason", "network_policy")
+	body := "domain not allowed (network_policy)"
+	if p.onNetworkDenial != nil {
+		if id := p.onNetworkDenial(r, authority, defaultPort); id != "" {
+			w.Header().Set("X-Crewship-Network-Request", id)
+			// HTTP clients rarely surface headers of a refused CONNECT, so
+			// the request id is in the body too, where a tool error shows it.
+			body = "domain not allowed (network_policy, request " + id + "). The crew's approvers were asked; a chat message does not change the network."
+		}
+	}
+	http.Error(w, body, http.StatusForbidden)
 }

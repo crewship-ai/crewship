@@ -106,7 +106,7 @@ func (c *sidecarScriptContainer) snapshot() []string {
 // take exit 0 alone as a started sidecar.
 const sidecarLaunchReadyOutput = "crewship-sidecar launch: ready\n"
 
-var sidecarLaunchRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -d \| /usr/local/bin/crewship-sidecar`)
+var sidecarLaunchRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| /bin/base64 -d \| /usr/local/bin/crewship-sidecar`)
 
 // indexOfSidecarLaunch / indexOfScriptExec locate the two calls the ordering
 // assertion is about: the sidecar must be up BEFORE the step's argv runs, not

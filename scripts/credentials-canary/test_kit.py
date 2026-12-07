@@ -39,6 +39,199 @@ def sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+class CleanupTest(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.root = os.path.realpath(fixture.name)
+        self.bin = self.make_dir("bin")
+        self.config = self.make_dir("config")
+        self.state = self.make_dir("local/dev")
+        self.remote = self.make_dir("remote")
+        self.output = self.make_dir("crew-output")
+        self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"],
+                        K01_CONFIG_DIR=self.config, K01_STATE_DIR=os.path.join(self.root, "local"))
+        self.write(self.config, "dev.env", "K01_SSH=fake\nK01_UNIT=crewship\n"
+                   "K01_PROFILE=dev\nK01_WORKSPACE=test\n")
+        for binary, body in {"ssh": "shift 5; exec bash -c \"$1\"", "sudo": "shift; exec \"$@\"",
+                             "id": "echo 0", "systemctl": "exit 0"}.items():
+            os.chmod(self.write(self.bin, binary, "#!/bin/bash\n" + body + "\n"), 0o700)
+        with open(os.path.join(HERE, "k01")) as script:
+            self.driver = self.write(self.root, "k01", script.read().replace(
+                "KIT=/var/tmp/k01-canary", "KIT=" + self.remote))
+        with open(os.path.join(HERE, "vm.sh")) as script:
+            vm_script = script.read().replace("KIT=/var/tmp/k01-canary", "KIT=" + self.remote)
+        # Bash cleanup uses GNU stat and sha256sum on the VM. Here the
+        # fixture records the same identity and supplies portable stubs.
+        self.write(self.remote, "vm.sh", vm_script)
+        os.chmod(self.write(self.bin, "stat", "#!/bin/bash\nprintf \"test-output-id\\n\"\n"), 0o700)
+        os.chmod(self.write(self.bin, "sha256sum", "#!/bin/bash\nexec shasum -a 256\n"), 0o700)
+        os.chmod(self.write(self.bin, "realpath", "#!/bin/bash\nshift 2; exec python3 -c '"
+                                "import os, sys; print(os.path.realpath(sys.argv[1]))' \"$1\"\n"), 0o700)
+        remote_state = self.make_dir("remote/state")
+        self.write(remote_state, "crew-output", self.output + "\n")
+        self.write(remote_state, "crew-output-id", "test-output-id\n")
+        self.write(remote_state, "clean-probe", "")
+        self.write(remote_state, "crew-control-sha", sha("test marker") + "\n")
+
+    def make_dir(self, name):
+        path = os.path.join(self.root, name)
+        os.makedirs(path)
+        return path
+
+    def write(self, directory, name, content):
+        path = os.path.join(directory, name)
+        with open(path, "w") as file:
+            file.write(content)
+        return path
+
+    def cleanup(self, *args):
+        return subprocess.run(["bash", self.driver, "cleanup", "dev", *args],
+                              env=self.env, capture_output=True, text=True)
+
+    def test_cleanup_stopped_container_then_purge(self):
+        control = self.write(self.output, "k01-control.txt", "test marker")
+        probe = self.make_dir("crew-output/agents/k01-probe")
+        peer = self.make_dir("crew-output/agents/another-agent")
+        result = self.cleanup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(control))
+        self.assertFalse(os.path.exists(probe))
+        self.assertTrue(os.path.isdir(peer))
+        self.assertTrue(os.path.isdir(self.state))
+        result = self.cleanup("--purge")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_cleanup_preserves_unrelated_control_file(self):
+        control = self.write(self.output, "k01-control.txt", "different file")
+        result = self.cleanup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("crew control changed", result.stderr)
+        self.assertTrue(os.path.isfile(control))
+        self.assertTrue(os.path.isdir(self.remote))
+
+    def test_cleanup_preserves_nonempty_probe_output(self):
+        probe = self.make_dir("crew-output/runs/k01-probe")
+        report = self.write(probe, "report.txt", "retained")
+        result = self.cleanup("--purge")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("probe directory needs manual cleanup", result.stderr)
+        self.assertTrue(os.path.isfile(report))
+        self.assertTrue(os.path.isdir(self.remote))
+        self.assertTrue(os.path.isdir(self.state))
+
+    def test_purge_requires_api_undo(self):
+        self.write(self.state, "api-ids.json", "{}")
+        result = self.cleanup("--purge")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("api-undo", result.stderr)
+        self.assertTrue(os.path.isdir(self.remote))
+        self.assertTrue(os.path.isdir(self.state))
+
+    def api_undo_fixture(self, failures):
+        manifest = {"crew_id": "crew", "agent_id": "agent", "grant_id": "grant",
+                    "servers": ["server"], "credentials": ["credential"]}
+        self.ids = self.write(self.state, "api-ids.json", json.dumps(manifest))
+        self.policy = {"allow_private_endpoints": False, "allowed_domains": ["example.test"]}
+        self.write(self.state, "crew-before.json", json.dumps(dict(self.policy, network_mode="restricted")))
+        self.grant = "/api/v1/agents/agent/credentials/grant"
+        self.integration = "/api/v1/crews/crew/integrations/server"
+        self.credential = "/api/v1/credentials/credential"
+        self.restore = "/api/v1/crews/crew"
+        mock = {"remaining": [self.grant, self.integration, self.credential],
+                "failures": failures, "calls": []}
+        self.mock_state = self.write(self.root, "api.json", json.dumps(mock))
+        self.env["K01_TEST_API_STATE"] = self.mock_state
+        os.chmod(self.write(self.bin, "crewship", """#!/usr/bin/env python3
+import json, os, sys
+method, path = sys.argv[7:9]
+filename = os.environ["K01_TEST_API_STATE"]
+with open(filename) as f:
+    state = json.load(f)
+state["calls"].append([method, path])
+code, status = state["failures"].pop(path, (0, None))
+if not code:
+    if method == "PATCH":
+        with open(sys.argv[sys.argv.index("--input") + 1]) as f:
+            state["restored"] = json.load(f)
+    elif path in state["remaining"]:
+        state["remaining"].remove(path)
+    else:
+        code, status = 3, 404
+with open(filename, "w") as f:
+    json.dump(state, f)
+if code:
+    error = {"exit_code": code}
+    if status is not None:
+        error["status"] = status
+    print(json.dumps({"error": error}), file=sys.stderr)
+sys.exit(code)
+"""), 0o700)
+
+    def api_undo(self):
+        return subprocess.run(["bash", self.driver, "api-undo", "dev"],
+                              env=self.env, capture_output=True, text=True)
+
+    def api_state(self):
+        with open(self.mock_state) as f:
+            return json.load(f)
+
+    def test_api_undo_retries_partial_delete(self):
+        self.api_undo_fixture({"/api/v1/crews/crew/integrations/server": [7, 503]})
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("503", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [self.integration])
+        self.assertEqual(self.api_state()["restored"], self.policy)
+        self.assertEqual(self.cleanup("--purge").returncode, 2)
+
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertFalse(os.path.exists(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [])
+        self.assertEqual(self.api_state()["calls"], [
+            ["DELETE", self.grant], ["DELETE", self.integration],
+            ["DELETE", self.credential], ["PATCH", self.restore],
+        ] * 2)
+        self.assertEqual(self.cleanup("--purge").returncode, 0)
+
+    def test_api_undo_keeps_manifest_when_restore_fails(self):
+        self.api_undo_fixture({"/api/v1/crews/crew": [3, 404]})
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("404", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [])
+        self.assertNotIn("restored", self.api_state())
+
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(self.ids))
+        self.assertEqual(self.api_state()["restored"], self.policy)
+
+    def test_api_undo_rejects_not_found_without_http_status(self):
+        self.api_undo_fixture({"/api/v1/credentials/credential": [3, None]})
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("exit 3", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["remaining"], [self.credential])
+
+    def test_api_undo_rejects_invalid_manifest_before_requests(self):
+        self.api_undo_fixture({})
+        with open(self.ids, "w") as f:
+            json.dump({"crew_id": "crew", "agent_id": "agent", "grant_id": "grant",
+                       "servers": ["server"]}, f)
+        result = self.api_undo()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("cannot read undo plan", result.stderr)
+        self.assertTrue(os.path.isfile(self.ids))
+        self.assertEqual(self.api_state()["calls"], [])
+
+
 @unittest.skipIf(shutil.which("openssl") is None, "openssl not installed")
 class MockUpstreamTest(unittest.TestCase):
     @classmethod

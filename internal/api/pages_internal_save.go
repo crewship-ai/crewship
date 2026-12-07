@@ -46,7 +46,7 @@ import (
 // wire from one place; kept in its own function because this one also
 // needs the policy resolver, which the routine write path does not.
 func (r *Router) registerInternalPageSaveRoute(internalAuth func(http.Handler) http.Handler) {
-	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal())
+	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
 	p.SetPolicyResolver(r.PolicyResolver())
 	// Verifies the agent run token save_page forwards (#5336).
 	p.artifactMasterToken = r.internalToken

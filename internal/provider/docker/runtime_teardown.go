@@ -57,7 +57,7 @@ func (p *Provider) inspectTeardownRuntime(ctx context.Context, crew provider.Cre
 		}
 	case "running":
 		if c.State.Running {
-			return c, p.verifyUnusedCrewRuntime(ctx, crew.ID, c.ID, nil)
+			return c, p.verifyUnusedCrewRuntime(ctx, crew.ID, c.ID, nil, false)
 		}
 	}
 	return container.InspectResponse{}, fmt.Errorf("%w: crew runtime is changing state", provider.ErrRuntimeObservation)

@@ -21,7 +21,7 @@ type crewManageHTTPFixture struct {
 	do                                            func(string, string, string, string) *httptest.ResponseRecorder
 }
 
-func newCrewManageHTTPFixture(t *testing.T) *crewManageHTTPFixture {
+func newCrewManageHTTPFixture(t *testing.T, opts ...RouterOption) *crewManageHTTPFixture {
 	t.Helper()
 	db := setupTestDB(t)
 	owner, workspace := seedInviter(t, db)
@@ -38,7 +38,7 @@ func newCrewManageHTTPFixture(t *testing.T) *crewManageHTTPFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router, err := NewRouter(db, secret, newTestLogger(), WithJournal(writer))
+	router, err := NewRouter(db, secret, newTestLogger(), append(opts, WithJournal(writer))...)
 	if err != nil {
 		t.Fatal(err)
 	}

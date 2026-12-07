@@ -75,7 +75,7 @@ import (
 // across both doors, and across replicas, is the floor in the push
 // transaction — see pages_data.go.
 func (r *Router) registerInternalPageRoutes(internalAuth func(http.Handler) http.Handler) {
-	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal())
+	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
 	r.mux.Handle("PUT /api/v1/internal/pages/{page}/data",
 		internalAuth(http.HandlerFunc(p.PushDataInternal)))
 }

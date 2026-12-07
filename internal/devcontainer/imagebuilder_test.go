@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeBuilder is an ImageBuilder test double: it records build invocations and
@@ -284,5 +286,46 @@ func TestExplicitFeatureRebuildWithoutCatalogCLIBypassesLayerCache(t *testing.T)
 	}
 	if len(b.builds) != 0 || len(b.uncached) != 1 || b.uncached[0] != tag {
 		t.Fatalf("cached builds %v, uncached builds %v, tag %q", b.builds, b.uncached, tag)
+	}
+}
+
+// A download that breaks off mid-build is retried; a failure the build
+// itself causes is not.
+func TestDockerBuilder_RetriesNetworkFailures(t *testing.T) {
+	old := buildRetryBackoff
+	buildRetryBackoff = time.Millisecond
+	t.Cleanup(func() { buildRetryBackoff = old })
+	for _, tc := range []struct {
+		name, failure string
+		failFirst     int
+		wantRuns      int
+		wantErr       bool
+	}{
+		{"broken HTTP/2 stream", "curl: (92) HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)", 1, 2, false},
+		{"gives up after the bound", "curl: (56) Recv failure: Connection reset by peer", 9, buildNetworkAttempts, true},
+		{"not a network failure", "E: The repository 'https://dl.yarnpkg.com/debian stable InRelease' is not signed.", 1, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			runs := filepath.Join(dir, "runs")
+			bin := filepath.Join(dir, "docker")
+			script := "#!/bin/sh\n" +
+				"if [ \"$1\" = info ]; then echo '[]'; exit 0; fi\n" +
+				"echo x >> " + runs + "\n" +
+				"n=$(wc -l < " + runs + ")\n" +
+				"if [ \"$n\" -le " + strconv.Itoa(tc.failFirst) + " ]; then echo '" + tc.failure + "'; exit 1; fi\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			b := &DockerBuildKitBuilder{bin: bin, logger: testLogger()}
+			err := b.Build(context.Background(), dir, "crewship-feat:r", nil)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			raw, _ := os.ReadFile(runs)
+			if got := strings.Count(string(raw), "x"); got != tc.wantRuns {
+				t.Fatalf("builds = %d, want %d", got, tc.wantRuns)
+			}
+		})
 	}
 }
