@@ -1,0 +1,1 @@
+- **A new crew can start without the AI team suggestion.** In **New crew**, the **Start with** choice now sits right after the name and slug. The suggestion step offers **Add agents myself** before asking, after a failed suggestion and after an empty one, and it switches to an empty crew. Agents taken from a suggested lineup get the credentials that match their adapter.
