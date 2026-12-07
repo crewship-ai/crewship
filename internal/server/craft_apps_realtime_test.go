@@ -34,6 +34,14 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if !craftRealtimeChatSheetPin(preserveLayout) {
 		t.Fatal("the verified layout-preserving GridCraft pair should be admitted")
 	}
+	v020 := preserveLayout
+	v020.Engine.SHA256 = "6f5ef422f156de49982900a75bd6a5e5072e85ddbf0796eb7cccd0685a8c7a85"
+	v020.Editor.Digest = "d08b9a501895811c0d8e77a29d0989e5aa1ae0b00792d87a05bfb50d1481048d"
+	if !craftRealtimeChatSheetPin(v020) {
+		t.Fatal("the GridCraft 0.20.0 pair should be admitted")
+	}
+	v020Engine, v020Editor := v020, v020
+	v020Engine.Editor, v020Editor.Engine = preserveLayout.Editor, preserveLayout.Engine
 	layoutEngine, layoutEditor := preserveLayout, preserveLayout
 	layoutEngine.Editor, layoutEditor.Engine = clear.Editor, clear.Engine
 	clearEngine, clearEditor := clear, clear
@@ -56,6 +64,8 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 		"previous engine with clear editor":          clearEditor,
 		"layout-preserving engine with clear editor": layoutEngine,
 		"clear engine with layout-preserving editor": layoutEditor,
+		"0.20.0 engine with 0.19.1 editor":           v020Engine,
+		"0.19.1 engine with 0.20.0 editor":           v020Editor,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if craftRealtimeChatSheetPin(component) {
