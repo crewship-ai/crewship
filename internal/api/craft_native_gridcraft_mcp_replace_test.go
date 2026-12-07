@@ -25,6 +25,7 @@ func TestGridCraftMCPReplaceToolPolicy(t *testing.T) {
 		{"apostrophe sheet", `{"name":"replace_in_range","arguments":{"range":"'O''Brien'!B8:B9","find":"L_","replace":"M_"}}`, CraftSheetReasonInvalid},
 		{"too many cells", `{"name":"replace_in_range","arguments":{"range":"B8:B10008","find":"L_","replace":"M_"}}`, CraftSheetReasonTooLarge},
 		{"too many columns", `{"name":"replace_in_range","arguments":{"range":"A1:GT1","find":"L_","replace":"M_"}}`, CraftSheetReasonTooLarge},
+		{"too many rows", `{"name":"replace_in_range","arguments":{"range":"B8:B1008","find":"L_","replace":"M_"}}`, CraftSheetReasonTooLarge},
 		{"write values smuggled", `{"name":"replace_in_range","arguments":{"range":"B8","find":"L_","replace":"M_","values":[["=1"]]}}`, CraftSheetReasonInvalid},
 		{"external range", `{"name":"replace_in_range","arguments":{"range":"[x.xlsx]L!B8","find":"L_","replace":"M_"}}`, CraftSheetReasonInvalid},
 	} {

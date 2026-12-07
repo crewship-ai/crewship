@@ -123,7 +123,7 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 			return call, CraftSheetReasonInvalid
 		}
 		if (call.Name == "read_range" || call.Name == "clear_range" || call.Name == gridCraftMCPReplaceTool) && area.cells() > nativeAgentReadCells ||
-			call.Name == gridCraftMCPReplaceTool && area.width() > nativeAgentWriteCols {
+			call.Name == gridCraftMCPReplaceTool && (area.width() > nativeAgentWriteCols || area.height() > nativeAgentWriteRows) {
 			return call, CraftSheetReasonTooLarge
 		}
 	}
