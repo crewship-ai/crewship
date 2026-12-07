@@ -601,7 +601,7 @@ func TestImageReferenceRegistryDigestProtectsDistinctConfigID(t *testing.T) {
 // The dormant feature has lost its catalog entry. A cache miss for an
 // optional external base is a different observation from a failed inspect.
 func TestMissingFeaturePinWithColdConfiguredBase(t *testing.T) {
-	const base = "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm"
+	const base = "mcr.microsoft.com/devcontainers/javascript-node:26-trixie"
 	modes := []string{"base not pulled", "base selects missing feature", "base selects another image", "engine failure", "unknown origin", "required reference", "active build input", "managed feature", "managed cache", "operator snapshot", "private base", "similar MCR repository", "similar MCR registry", "uncataloged tag", "service only", "absent digest", "recorded alias", "no feature provenance", "unparseable tag"}
 	for _, base := range devcontainer.BuiltinBaseImages() {
 		modes = append(modes, base.Image)
