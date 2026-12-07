@@ -338,9 +338,12 @@ type Bridge struct {
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
 	keyRetryMu       sync.Mutex
-	keyRetries       map[string]int
-	stagedUploads    StagedUploadDeliverer
-	credentialWake   chan struct{}
+	// continuationFailures counts failed starts of one network continuation
+	// (queue item ID); guarded by keyRetryMu.
+	continuationFailures map[string]int
+	keyRetries           map[string]int
+	stagedUploads        StagedUploadDeliverer
+	credentialWake       chan struct{}
 }
 
 // SetPageChatContextResolver enables server-verified Page references in chat.

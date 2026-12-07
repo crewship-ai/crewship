@@ -216,6 +216,7 @@ func (s *Server) revokeCrewNetwork(ctx context.Context, crew string) error {
 		}
 	}
 	if err != nil {
+		provider.ForgetCrewStop(crew)
 		_, recordErr := s.db.ExecContext(ctx, `UPDATE crews SET network_apply_state='apply_failed',network_apply_error='Could not confirm runtime stop' WHERE id=? AND network_policy_revision=?`, crew, revision)
 		return errors.Join(err, recordErr)
 	}

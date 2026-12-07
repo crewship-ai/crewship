@@ -191,7 +191,7 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
   const chatAgent = useChatAgent()
   if (turn.role === "user") {
     const textContent = turn.parts.find((p) => p.type === "text")?.content ?? ""
-    if (isNetworkContinuation(textContent)) {
+    if (isNetworkContinuation(textContent, [turn.id, turn.originalMessageId])) {
       return (
         <motion.div
           initial={initialAnim}

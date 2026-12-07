@@ -45,13 +45,14 @@ func deniedNetworkTarget(authority string, defaultPort int) (string, int, bool) 
 	return host, port, true
 }
 
-// cliTelemetrySuffixes are the coding CLIs' own telemetry and crash report
-// endpoints. The proxy still refuses them, but a refusal there is not the
+// cliTelemetryDomains are telemetry endpoints that only a coding CLI itself
+// calls. The proxy still refuses them, but a refusal there is not the
 // agent's work asking for a site, so no approver gets a card for it.
+// General services (Datadog, Sentry, Statsig) stay out of this list: an
+// agent may integrate them for real, and its request must reach a person.
+// The CLIs' own traffic to them is switched off in the agent environment.
 var cliTelemetryDomains = []string{
-	"logs.datadoghq.com", "logs.us3.datadoghq.com", "logs.us5.datadoghq.com", "logs.datadoghq.eu",
-	"ingest.sentry.io", "ingest.us.sentry.io", "ingest.de.sentry.io",
-	"statsig.anthropic.com", "api.statsig.com", "featuregates.org",
+	"statsig.anthropic.com",
 }
 
 func isCLITelemetryHost(host string) bool {
@@ -125,8 +126,13 @@ func (r *Router) recordNetworkDenial(w http.ResponseWriter, req *http.Request) {
 type networkRequestOrigin struct{ RunID, ChatID, AgentID string }
 
 // maxOpenNetworkRequests bounds the approvers' queue for one crew. An agent
-// probing many hosts still gets refused; only new cards stop appearing.
-const maxOpenNetworkRequests = 50
+// probing many hosts still gets refused; only new cards stop appearing. Only
+// requests asked for within openNetworkRequestWindow count, so hosts nobody
+// approved stop blocking new requests a day after their last attempt.
+const (
+	maxOpenNetworkRequests   = 50
+	openNetworkRequestWindow = 24 * time.Hour
+)
 
 var errNetworkRequestLimit = errors.New("too many open network requests for this crew")
 
@@ -135,8 +141,8 @@ func recordCrewNetworkRequest(ctx context.Context, tx *sql.Tx, workspaceID, crew
 		return "", errors.New("invalid request destination")
 	}
 	var open int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_network_requests WHERE crew_id=? AND state='pending_approval'
-        AND NOT EXISTS(SELECT 1 FROM crew_network_requests s WHERE s.crew_id=? AND s.host=? AND s.port=? AND s.state IN ('pending_approval','pending_idle'))`, crewID, crewID, host, port).Scan(&open); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_network_requests WHERE crew_id=? AND state='pending_approval' AND last_requested_at>?
+        AND NOT EXISTS(SELECT 1 FROM crew_network_requests s WHERE s.crew_id=? AND s.host=? AND s.port=? AND s.state IN ('pending_approval','pending_idle'))`, crewID, tsformat.Format(time.Now().Add(-openNetworkRequestWindow)), crewID, host, port).Scan(&open); err != nil {
 		return "", err
 	}
 	if open >= maxOpenNetworkRequests {

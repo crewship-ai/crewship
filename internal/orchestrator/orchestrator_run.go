@@ -1585,7 +1585,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		adapterErr := newAdapterExecError(req.CLIAdapter, binary, exitCode, scrubbedOutput)
 		adapterErr.ContainerGone = o.containerGoneAfterExit(ctx, req.ContainerID, exitCode)
 		if adapterErr.ContainerGone {
-			adapterErr.StopReason = provider.RecentCrewStop(req.CrewID, 2*time.Minute)
+			adapterErr.StopReason = provider.CrewStopReason(req.CrewID, runState.StartedAt)
 		}
 		execErr = adapterErr
 		if outputErr != nil {

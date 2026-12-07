@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 func TestCrewNetworkWriteAuthority(t *testing.T) {
@@ -385,8 +387,9 @@ func TestCrewNetworkRequestCardDetails(t *testing.T) {
 // that already waits keeps counting its attempts.
 func TestCrewNetworkRequestQueueIsBounded(t *testing.T) {
 	f := newCrewManageHTTPFixture(t)
+	recent := tsformat.Format(time.Now().Add(-time.Hour))
 	for i := range maxOpenNetworkRequests {
-		execOrFatal(t, f.db, `INSERT INTO crew_network_requests(id,crew_id,host,port,created_at,last_requested_at) VALUES(?,?,?,443,'now','now')`, fmt.Sprintf("r%d", i), f.crew, fmt.Sprintf("h%d.example.org", i))
+		execOrFatal(t, f.db, `INSERT INTO crew_network_requests(id,crew_id,host,port,created_at,last_requested_at) VALUES(?,?,?,443,?,?)`, fmt.Sprintf("r%d", i), f.crew, fmt.Sprintf("h%d.example.org", i), recent, recent)
 	}
 	record := func(host string) (string, error) {
 		tx, err := f.db.BeginTx(t.Context(), nil)
@@ -410,11 +413,18 @@ func TestCrewNetworkRequestQueueIsBounded(t *testing.T) {
 	if err := f.db.QueryRow(`SELECT attempts FROM crew_network_requests WHERE id='r7'`).Scan(&attempts); err != nil || attempts != 2 {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
+	// Requests nobody approved stop counting a day after their last attempt.
+	stale := tsformat.Format(time.Now().Add(-openNetworkRequestWindow - time.Hour))
+	execOrFatal(t, f.db, `UPDATE crew_network_requests SET last_requested_at=? WHERE id='r3'`, stale)
+	if id, err := record("new.example.org"); err != nil || id == "" {
+		t.Fatalf("new host after a request went stale: %q %v", id, err)
+	}
 }
 
 func TestCLITelemetryHostsRaiseNoRequest(t *testing.T) {
 	for host, want := range map[string]bool{
-		"http-intake.logs.us5.datadoghq.com": true, "o1.ingest.us.sentry.io": true, "statsig.anthropic.com": true,
+		"statsig.anthropic.com":              true,
+		"http-intake.logs.us5.datadoghq.com": false, "o1.ingest.us.sentry.io": false, "api.statsig.com": false,
 		"api.datadoghq.com": false, "example.com": false, "sentry.io": false, "evilstatsig.anthropic.com": false, "statsig.anthropic.com.example.org": false,
 	} {
 		if got := isCLITelemetryHost(host); got != want {

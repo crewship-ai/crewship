@@ -461,7 +461,7 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		}
 		return
 	}
-	if item.NetworkContinuation {
+	if item.NetworkContinuation && b.retryNetworkContinuation(item, err) {
 		// Nobody is at the keyboard for a continuation: pausing the chat on a
 		// passing failure (agent busy elsewhere, no capacity) would strand it
 		// until a person resumes it by hand. Keep it queued; the network wake
@@ -550,6 +550,29 @@ func (b *Bridge) retryAfterKeyHolder(item chatqueue.Item) {
 	}
 	b.broadcastQueue(item.ChatID)
 	time.AfterFunc(keyRetryBase<<(n-1), func() { b.drainQueue(item.ChatID) })
+}
+
+// networkContinuationRetryMax bounds how often a continuation that keeps
+// failing for another reason than a busy agent goes back to the queue. Past
+// it the chat pauses like any queued message, so the failure is visible and
+// later messages are not held behind it.
+const networkContinuationRetryMax = 5
+
+func (b *Bridge) retryNetworkContinuation(item chatqueue.Item, err error) bool {
+	if errors.Is(err, ws.ErrAgentBusy) || errors.Is(err, ErrAgentBusyElsewhere) {
+		return true
+	}
+	b.keyRetryMu.Lock()
+	defer b.keyRetryMu.Unlock()
+	if b.continuationFailures == nil {
+		b.continuationFailures = map[string]int{}
+	}
+	b.continuationFailures[item.ID]++
+	if b.continuationFailures[item.ID] <= networkContinuationRetryMax {
+		return true
+	}
+	delete(b.continuationFailures, item.ID)
+	return false
 }
 
 func (b *Bridge) clearKeyRetry(chatID string) {
