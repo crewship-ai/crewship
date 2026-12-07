@@ -115,6 +115,7 @@ EXPECTED_MAP and either:
       ttlHours: 24,
       networkMode: "restricted",
       allowedDomains: ["github.com"],
+      runtimeImage: "ubuntu:26.04",
       mode: "empty",
     }
 
@@ -132,7 +133,7 @@ EXPECTED_MAP and either:
   // Devil's-advocate audit (lock-in for future readers)
   // -----------------------------------------------------------------------------
 
-  it("wizard exposes container fields that CLI does NOT (runtime_image, devcontainer_config, mise_config, mcp_config_json) — superset", () => {
+  it("wizard exposes container fields that CLI does NOT (devcontainer_config, mise_config, mcp_config_json) — superset", () => {
     expect(INITIAL_STATE).toHaveProperty("runtimeImage")
     expect(INITIAL_STATE).toHaveProperty("devcontainerConfig")
     expect(INITIAL_STATE).toHaveProperty("miseConfig")
