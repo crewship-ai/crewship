@@ -43,14 +43,9 @@
     "colorKey": "java"
   },
   {
-    "image": "mcr.microsoft.com/devcontainers/universal:6",
-    "label": "Universal (kitchen sink)",
-    "description": "Node + Python + Go + Rust + Java + Ruby pre-installed. ~8GB."
-  },
-  {
     "image": "mcr.microsoft.com/devcontainers/base:alpine-3.22",
     "label": "Alpine 3.22 (experimental)",
-    "description": "Tiny (~7MB). WARNING: musl incompatible with Claude Code.",
+    "description": "Small Alpine (musl) image with common utilities.",
     "colorKey": "alpine"
   }
 ]

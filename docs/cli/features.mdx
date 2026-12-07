@@ -78,16 +78,15 @@ Lists the curated base images recommended by Crewship for crew runtimes. Same se
 ```bash
 crewship features base-images
 # IMAGE                                                       LABEL                          DESCRIPTION
-# mcr.microsoft.com/devcontainers/javascript-node:22-bookworm Node 22 (Debian) [RECOMMENDED] Node.js 22 + npm + git + curl. Best for Claude Code and most AI workloads.
-# mcr.microsoft.com/devcontainers/base:bookworm               Debian 12 (bookworm)           Minimal Debian with common utilities. Add features/runtimes as needed.
-# mcr.microsoft.com/devcontainers/base:ubuntu-24.04           Ubuntu 24.04                   Ubuntu LTS with common utilities.
-# mcr.microsoft.com/devcontainers/python:3.12-bookworm        Python 3.12 (Debian)           Python 3.12 + pip + venv pre-installed on Debian.
-# mcr.microsoft.com/devcontainers/go:1.23-bookworm            Go 1.23 (Debian)               Go 1.23 toolchain on Debian.
-# mcr.microsoft.com/devcontainers/universal:2                 Universal (kitchen sink)       Node + Python + Go + Rust + Java + Ruby pre-installed. ~8GB.
-# mcr.microsoft.com/devcontainers/base:alpine-3.20            Alpine 3.20 (experimental)     Tiny (~7MB). WARNING: musl incompatible with Claude Code.
+# mcr.microsoft.com/devcontainers/javascript-node:26-trixie   Node 26 LTS (Debian) [RECOMMENDED] Node.js 26 LTS + npm + git + curl. Best for Claude Code and most AI workloads.
+# mcr.microsoft.com/devcontainers/base:trixie                 Debian 13 (trixie)             Minimal Debian with common utilities. Add features/runtimes as needed.
+# mcr.microsoft.com/devcontainers/base:ubuntu26.04            Ubuntu 26.04                   Ubuntu LTS with common utilities.
+# mcr.microsoft.com/devcontainers/python:3.15-trixie          Python 3.15 (Debian)           Python 3.15 + pip + venv pre-installed on Debian.
+# mcr.microsoft.com/devcontainers/go:1.27-trixie              Go 1.27 (Debian)               Go 1.27 toolchain on Debian.
+# mcr.microsoft.com/devcontainers/base:alpine-3.22            Alpine 3.22 (experimental)     Small Alpine (musl) image with common utilities.
 ```
 
-The full catalog also includes Rust (`mcr.microsoft.com/devcontainers/rust:bookworm`) and Java 21 (`mcr.microsoft.com/devcontainers/java:21-bookworm`) entries.
+The full catalog also includes Rust (`mcr.microsoft.com/devcontainers/rust:1-trixie`) and Java 25 (`mcr.microsoft.com/devcontainers/java:25-trixie`) entries. Universal is not offered for new crews: its current releases hold GID 1001, which the agent user needs. Crews that already use it keep their image.
 
 The `[RECOMMENDED]` tag is appended to the label of the curated default(s); there is no separate "default" column. Operators are not restricted to this list — any glibc-based Linux image works. The catalog is what the UI offers in the runtime picker, and the source of truth lives in `cmd/crewship/cmd_features.go` (`baseImagesCatalog`).
 
