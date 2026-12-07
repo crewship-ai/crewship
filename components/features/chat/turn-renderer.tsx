@@ -32,6 +32,7 @@ import { pageProvenanceForTurn } from "./page-provenance"
 import { AssistantTurn } from "./assistant-turn"
 import { EditableUserMessage } from "./messages/editable-user-message"
 import { isNativeCraftInstruction } from "@/lib/native-craft-instruction"
+import { isNetworkContinuationTurn, NetworkContinuationNotice } from "./network-continuation-notice"
 import { RunInDocument } from "./run-in-document"
 import { CrewProvisioningCard } from "./crew-provisioning-card"
 import { useChatAgent } from "./chat-agent-context"
@@ -189,6 +190,13 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
   const chatAgent = useChatAgent()
   if (turn.role === "user") {
     const textContent = turn.parts.find((p) => p.type === "text")?.content ?? ""
+    if (isNetworkContinuationTurn(turn)) {
+      return (
+        <motion.div initial={initialAnim} animate={arrival.animate} transition={transition}>
+          <NetworkContinuationNotice turnId={turn.id} />
+        </motion.div>
+      )
+    }
     const shownUserText = splitAttachmentBlock(textContent)
     // Group-chat attribution: a teammate's message shows their name; the local
     // user's own turns (resolver returns null) render as today.

@@ -58,6 +58,7 @@ const EXPECTED_MAP: Record<string, { wizardField: keyof WizardState | "n/a"; bod
   // kept out of the self-serve create wizard so it isn't a one-click toggle for
   // a MANAGER — it's set by an operator/admin via the CLI or crew update.
   "allow-private-endpoints": { wizardField: "n/a", bodyKey: null, note: "ADMIN-only private-egress opt-in; gated by instance ceiling — not a self-serve wizard toggle" },
+  "runtime-image": { wizardField: "runtimeImage", bodyKey: "runtime_image" },
 }
 
 // =============================================================================
@@ -114,6 +115,7 @@ EXPECTED_MAP and either:
       ttlHours: 24,
       networkMode: "restricted",
       allowedDomains: ["github.com"],
+      runtimeImage: "ubuntu:26.04",
       mode: "empty",
     }
 
@@ -131,7 +133,7 @@ EXPECTED_MAP and either:
   // Devil's-advocate audit (lock-in for future readers)
   // -----------------------------------------------------------------------------
 
-  it("wizard exposes container fields that CLI does NOT (runtime_image, devcontainer_config, mise_config, mcp_config_json) — superset", () => {
+  it("wizard exposes container fields that CLI does NOT (devcontainer_config, mise_config, mcp_config_json) — superset", () => {
     expect(INITIAL_STATE).toHaveProperty("runtimeImage")
     expect(INITIAL_STATE).toHaveProperty("devcontainerConfig")
     expect(INITIAL_STATE).toHaveProperty("miseConfig")

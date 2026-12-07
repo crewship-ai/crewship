@@ -1,7 +1,7 @@
 ---
 name: crewship-excel
 display_name: Excel
-version: 1.2.1
+version: 1.3.0
 category: DATA
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -24,21 +24,34 @@ directory is only a copy, and changing it changes nothing the person sees.
 
 ### Attached in chat: GridCraft tools
 
-Start with `inspect_workbook`, then `read_range` on the exact sheet and range
-with `formulas: true`. Read only the cells you need. Use `list_commands`,
+Start with `inspect_workbook`, which returns a short summary of the sheets
+and their used ranges, or, when the person named the sheet and range, go
+straight to `read_range` on exactly that sheet and range with
+`formulas: true`. Read only the cells you need. Use `list_commands`,
 `list_functions` and `evaluate_formula` when needed.
 
-If the person authorized a change and `write_range` is offered, send one
-bounded write for the range you read, with the `read_receipt` from that read.
-When `set_cell` is offered, use it for a single cell with the `read_receipt`.
-When `clear_range` is offered, use it with the `read_receipt` to clear
-contents while keeping formatting. A string beginning with `=` is a formula: preserve its
-references and change only the requested part. Never replace a formula with
-its cached or displayed text.
+If `replace_in_range` is offered and the person asked for a bulk text or
+prefix change, such as `L_` to `Loan_` in a column, send one
+`replace_in_range` call for that range with the `read_receipt` from your read
+instead of rewriting the cells yourself. It changes text cells that start
+with the prefix and the leading string literal of formulas, so `="L_"&E8`
+becomes `="Loan_"&E8` with the reference intact. If it answers
+`replace_not_contiguous`, call it again for each block of matching cells.
 
-If only read tools are offered, report that limitation. On a refusal, report
-the tool's reason and stop. After a lost reply, never send the write again as
-a new call. Report the saved result the tool returns.
+If the person authorized another change and `write_range` is offered, send
+one bounded write for the range you read, with the `read_receipt` from that
+read. When `set_cell` is offered, use it for a single cell with the
+`read_receipt`. When `clear_range` is offered, use it with the
+`read_receipt` to clear contents while keeping formatting. A string
+beginning with `=` is a formula: preserve its references and change only the
+requested part. Never replace a formula with its cached or displayed text.
+
+The saved result is the confirmation: report its changed cells and version,
+and do not read the range back to verify it. If only read tools are offered,
+or a write is refused because agent edits are off, tell the person to turn on
+Allow agent edits on their message for this Sheet and send it again. On any
+other refusal, report the tool's reason and stop. After a lost reply, never
+send the write again as a new call.
 
 ### Attached in chat: craft_sheet tools
 

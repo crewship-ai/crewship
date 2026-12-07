@@ -39,7 +39,7 @@ func (r *Router) registerPageActionRoutes() {
 	// to PageHandler and read the statuses these two operations actually write.
 	// A handler passed in as a parameter is invisible to that resolution, and
 	// the published contract then claims a bare 200.
-	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal())
+	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
 	p.restrictedWorkflow = func() *restrictedworkflow.Service { return r.restrictedWorkflow }
 
 	authed := r.authMw.RequireAuth

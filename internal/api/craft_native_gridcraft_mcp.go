@@ -351,7 +351,7 @@ func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []jso
 		var tool struct {
 			Name string `json:"name"`
 		}
-		if json.Unmarshal(rawTool, &tool) != nil {
+		if json.Unmarshal(rawTool, &tool) != nil || tool.Name == gridCraftMCPReplaceTool {
 			continue
 		}
 		switch gridCraftMCPAccess(tool.Name) {
@@ -363,6 +363,13 @@ func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []jso
 					tools = append(tools, described)
 				}
 			}
+		}
+	}
+	// The host defines replace_in_range itself; the engine only applies the
+	// write_range it resolves to.
+	if writeEnabled {
+		if described := gridCraftMCPDeclareReadReceipt(gridCraftMCPReplaceDefinition); described != nil {
+			tools = append(tools, described)
 		}
 	}
 	return tools
@@ -422,6 +429,9 @@ func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedRead
 		return nil, CraftSheetReasonEngineFailed
 	}
 	if answer.OK && len(answer.Result) != 0 && answer.Result[0] == '{' {
+		if method == "tools/call" && call.Name == "inspect_workbook" {
+			return gridCraftMCPInspectSummary(answer.Result), ""
+		}
 		return answer.Result, ""
 	}
 	switch answer.Reason {

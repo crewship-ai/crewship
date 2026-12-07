@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 88181d25..27ceb90d 100644
+index 5984a110..d8d53d58 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -3068,9 +3068,11 @@ dependencies = [
@@ -5138,7 +5138,7 @@ index 00000000..0ed73d3a
 +}
 diff --git a/apps/gridcraft-web/src/realtime.rs b/apps/gridcraft-web/src/realtime.rs
 new file mode 100644
-index 0000000..291e8d8
+index 00000000..291e8d8d
 --- /dev/null
 +++ b/apps/gridcraft-web/src/realtime.rs
 @@ -0,0 +1,285 @@
@@ -6615,32 +6615,6 @@ index 94ab1504..7e7048fa 100644
                  let sh = cx.sheet_mut(si)?;
                  match cell {
                      Some(cell) => sh.set_cell(c, cell),
-diff --git a/crates/engine/src/cmd/quick_analysis.rs b/crates/engine/src/cmd/quick_analysis.rs
-index fc435877..4c3f4ad7 100644
---- a/crates/engine/src/cmd/quick_analysis.rs
-+++ b/crates/engine/src/cmd/quick_analysis.rs
-@@ -215,7 +215,7 @@ fn add_total(s: &mut Session, p: &Json) -> Result<Json> {
-     let count = writes.len();
-     edit(s, |cx| {
-         for (t, f) in &writes {
--            let cell = super::edit::input_to_cell(f, sheet, *t, &mut cx.wb)?.unwrap_or_default();
-+            let cell = cx.input_to_cell(f, sheet, *t)?.unwrap_or_default();
-             cx.sheet_mut(sheet)?.set_cell(*t, cell);
-             if percent {
-                 let cur = cx.wb.sheet(sheet).map(|sh| sh.style_id(*t)).unwrap_or_default();
-diff --git a/crates/engine/src/cmd/whatif/scenarios.rs b/crates/engine/src/cmd/whatif/scenarios.rs
-index 9ebb1efb..d5da9dff 100644
---- a/crates/engine/src/cmd/whatif/scenarios.rs
-+++ b/crates/engine/src/cmd/whatif/scenarios.rs
-@@ -162,7 +162,7 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
-                     let style = cx.wb.sheet(si).map(|sh| sh.style_id(*c)).unwrap_or_default();
-                     Some(Cell { value: Value::Number(n), formula: None, style, py: None })
-                 }
--                None => crate::cmd::edit::input_to_cell(&crate::cmd::edit::json_to_input(v), si, *c, &mut cx.wb)?,
-+                None => cx.input_to_cell(&crate::cmd::edit::json_to_input(v), si, *c)?,
-             };
-             let sh = cx.sheet_mut(si)?;
-             match cell {
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
 index 1887b06a..35b120ec 100644
 --- a/crates/engine/src/cmd/file.rs
@@ -6771,7 +6745,7 @@ index 1887b06a..35b120ec 100644
 @@ -209,12 +266,58 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
      save(s, p)
  }
-
+ 
 -fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
 +pub(crate) fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
      let fmt = str_param(p, "format").unwrap_or("xlsx");
@@ -7056,8 +7030,34 @@ index 5dfac1d2..f0fa15b9 100644
 +    r.execute("file.open", json!({"name": "doc.xlsx", "base64": crate::io::base64_encode(&again)})).unwrap();
 +    assert_eq!(read(&mut r)["values"][0], json!([1.0]));
 +}
+diff --git a/crates/engine/src/cmd/quick_analysis.rs b/crates/engine/src/cmd/quick_analysis.rs
+index fc435877..4c3f4ad7 100644
+--- a/crates/engine/src/cmd/quick_analysis.rs
++++ b/crates/engine/src/cmd/quick_analysis.rs
+@@ -215,7 +215,7 @@ fn add_total(s: &mut Session, p: &Json) -> Result<Json> {
+     let count = writes.len();
+     edit(s, |cx| {
+         for (t, f) in &writes {
+-            let cell = super::edit::input_to_cell(f, sheet, *t, &mut cx.wb)?.unwrap_or_default();
++            let cell = cx.input_to_cell(f, sheet, *t)?.unwrap_or_default();
+             cx.sheet_mut(sheet)?.set_cell(*t, cell);
+             if percent {
+                 let cur = cx.wb.sheet(sheet).map(|sh| sh.style_id(*t)).unwrap_or_default();
+diff --git a/crates/engine/src/cmd/whatif/scenarios.rs b/crates/engine/src/cmd/whatif/scenarios.rs
+index 9ebb1efb..d5da9dff 100644
+--- a/crates/engine/src/cmd/whatif/scenarios.rs
++++ b/crates/engine/src/cmd/whatif/scenarios.rs
+@@ -162,7 +162,7 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
+                     let style = cx.wb.sheet(si).map(|sh| sh.style_id(*c)).unwrap_or_default();
+                     Some(Cell { value: Value::Number(n), formula: None, style, py: None })
+                 }
+-                None => crate::cmd::edit::input_to_cell(&crate::cmd::edit::json_to_input(v), si, *c, &mut cx.wb)?,
++                None => cx.input_to_cell(&crate::cmd::edit::json_to_input(v), si, *c)?,
+             };
+             let sh = cx.sheet_mut(si)?;
+             match cell {
 diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
-index 17fe80e4..b578c968 100644
+index 63415fd8..bc1fffca 100644
 --- a/crates/engine/src/io.rs
 +++ b/crates/engine/src/io.rs
 @@ -78,9 +78,24 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
@@ -7095,7 +7095,7 @@ index 17fe80e4..b578c968 100644
      warnings.insert(0, DECRYPTED_NOTICE.into());
      Ok((wb, warnings))
  }
-@@ -1010,10 +1025,10 @@ fn script_sandbox_check(path: &str) -> Result<()> {
+@@ -1013,10 +1028,10 @@ fn script_sandbox_check(path: &str) -> Result<()> {
  
  /// The largest native file the reader still touches: its own cap plus one, used to stop
  /// reads whose bytes arrive faster than metadata can claim (device files, growing files).
@@ -7108,7 +7108,7 @@ index 17fe80e4..b578c968 100644
  pub fn read_file(path: &str) -> Result<Vec<u8>> {
      use std::io::Read;
      script_sandbox_check(path)?;
-@@ -1038,13 +1053,13 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
+@@ -1041,13 +1056,13 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
      Ok(buf)
  }
  
@@ -7124,7 +7124,7 @@ index 17fe80e4..b578c968 100644
  pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
      use std::io::Write;
      script_sandbox_check(path)?;
-@@ -1128,14 +1143,14 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
+@@ -1131,14 +1146,14 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
  /// Apple targets ENOTSUP (45, which std leaves uncategorized there), or an unsupported-operation
  /// error (EOPNOTSUPP/ENOSYS, and ENOTSUP where it equals EOPNOTSUPP). Any other error is a real
  /// failure.
@@ -7141,7 +7141,7 @@ index 17fe80e4..b578c968 100644
  fn flush_unsupported_on(e: &std::io::Error, unix: bool, apple: bool) -> bool {
      let raw = e.raw_os_error();
      (unix && raw == Some(25)) || (apple && raw == Some(45)) || e.kind() == std::io::ErrorKind::Unsupported
-@@ -1148,7 +1163,7 @@ fn restored_mode(old: u32, group_kept: bool) -> u32 {
+@@ -1151,7 +1166,7 @@ fn restored_mode(old: u32, group_kept: bool) -> u32 {
      if group_kept { old & 0o7777 } else { old & 0o707 }
  }
  
@@ -8084,6 +8084,552 @@ index dfca164a..45202785 100644
  pub(crate) mod database;
  pub(crate) mod date;
  pub(crate) mod dynamic;
+diff --git a/crates/mcp/src/backend.rs b/crates/mcp/src/backend.rs
+index e345ee0e..a89157b6 100644
+--- a/crates/mcp/src/backend.rs
++++ b/crates/mcp/src/backend.rs
+@@ -15,6 +15,10 @@ pub trait Backend {
+     fn has_ui(&self) -> bool;
+     /// Short human description ("headless", "connected to 127.0.0.1:7979").
+     fn describe(&self) -> String;
++    /// Private requests used only by the host-owned stdio profile.
++    fn hosted_request(&mut self, _method: &str, _params: &Value) -> Option<Value> {
++        None
++    }
+ }
+ 
+ /// Read/write timeout on the control connection.
+diff --git a/crates/mcp/src/hosted.rs b/crates/mcp/src/hosted.rs
+new file mode 100644
+index 00000000..d394a84f
+--- /dev/null
++++ b/crates/mcp/src/hosted.rs
+@@ -0,0 +1,481 @@
++//! Private GridCraft RPC for a host-owned, isolated workbook worker.
++use std::io::{self, BufRead, Read, Write};
++
++use gridcraft_engine::core::{CellRef, RangeRef, split_sheet};
++use gridcraft_engine::formula::{BinOp, Expr, SheetSel};
++use gridcraft_engine::{Session, Target};
++use serde_json::{Map, Value, json};
++
++use crate::server::MAX_LINE;
++use crate::tools::{check_arguments, direct_write};
++use crate::{Backend, COMMANDS_URI, FUNCTIONS_URI, Headless, Server, ToolResult, WORKBOOK_URI, call_tool, tool_definitions};
++
++const PROFILE: &str = "gridcraft-hosted-v1";
++// Measured from the pinned command registry. This detects drift in classified
++// IDs; the host independently authenticates the entire WASI module by SHA-256.
++const REGISTRY_COUNT: usize = 392;
++const REGISTRY_FINGERPRINT: u64 = 0x4b20_80df_96ec_1289;
++
++const INSTRUCTIONS: &str = "GridCraft works on the Sheet attached to this run. Use read_range with formulas:true to read formulas, write_range or set_cell to edit them, and clear_range to clear contents. Address cells in A1 notation.";
++const READ_TOOLS: &[&str] = &["read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula"];
++const WRITE_TOOLS: &[&str] = &["write_range", "set_cell", "clear_range"];
++const DISCOVERABLE: &[&str] =
++    &["sheet.read", "document.inspect", "cell.get", "formulas.functions", "formulas.evaluate", "range.setValues", "cell.set", "edit.clearContents"];
++const HOSTED_COMMANDS: &[&str] = &[
++    "sheet.read",
++    "document.inspect",
++    "cell.get",
++    "formulas.functions",
++    "formulas.evaluate",
++    "range.setValues",
++    "cell.set",
++    "edit.clearContents",
++    "formulas.calculateNow",
++];
++const FUNCTIONS: &str = "ABS AND AVERAGE AVERAGEIF AVERAGEIFS CHOOSE COLUMN COLUMNS CONCAT CONCATENATE
++COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS DATE DAY EDATE EOMONTH EXACT FALSE FIND HLOOKUP IF IFERROR IFNA IFS INDEX INT ISBLANK ISERROR ISNUMBER ISTEXT
++LARGE LEFT LEN LOWER MATCH MAX MAXIFS MEDIAN MID MIN MINIFS MOD MONTH NOT OR POWER PRODUCT PROPER RANK RIGHT ROUND ROUNDDOWN ROUNDUP ROW ROWS SEARCH
++SMALL SQRT SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TEXT TEXTJOIN TRIM TRUE UPPER VALUE VLOOKUP XLOOKUP XMATCH YEAR";
++const MAX_CELLS: u64 = 10_000;
++const MAX_VALUE_BYTES: usize = 16 << 10;
++const MAX_RESULT_BYTES: usize = 8 << 20;
++const INVALID: &str = "invalid_request";
++const UNAVAILABLE: &str = "capability_unavailable";
++const FORMULA: &str = "formula_not_allowed";
++const FAILED: &str = "engine_failed";
++
++type HostedResult<T> = Result<T, &'static str>;
++
++pub struct CrewshipBackend {
++    engine: Headless,
++    default_sheet: String,
++    format: &'static str,
++    attempted_mutation: bool,
++    mutation_succeeded: bool,
++}
++
++impl CrewshipBackend {
++    pub fn new(mut session: Session, format: &'static str) -> HostedResult<Self> {
++        if !registry_matches_profile() {
++            return Err(UNAVAILABLE);
++        }
++        let doc = session.active().ok_or(INVALID)?;
++        if !matches!(format, "xlsx" | "xlsm") || doc.package_base.is_none() {
++            return Err(INVALID);
++        }
++        let default_sheet = doc.wb.active().ok_or(INVALID)?.name.clone();
++        session.restrict_hosted_commands(HOSTED_COMMANDS);
++        Ok(Self { engine: Headless::with_session(session), default_sheet, format, attempted_mutation: false, mutation_succeeded: false })
++    }
++
++    fn catalog(&self) -> Value {
++        let mut tools: Vec<_> = tool_definitions()
++            .into_iter()
++            .filter(|tool| tool["name"].as_str().is_some_and(|name| READ_TOOLS.contains(&name) || WRITE_TOOLS.contains(&name)))
++            .map(|mut tool| {
++                if let Some(properties) = tool["inputSchema"]["properties"].as_object_mut() {
++                    properties.remove("doc");
++                    properties.remove("window");
++                }
++                tool
++            })
++            .collect();
++        tools.push(json!({
++            "name": "clear_range",
++            "description": "Clear cell contents using GridCraft's Clear Contents command. Formatting and filtered-out rows are preserved.",
++            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["range"],
++                "properties": {"range": {"type": "string", "description": "A bounded A1 cell or rectangle, optionally sheet-qualified."}}},
++        }));
++        json!({"tools": tools, "resources": [
++            resource(WORKBOOK_URI, "workbook", "Attached workbook"),
++            resource(COMMANDS_URI, "commands", "Commands available for the attached workbook"),
++            resource(FUNCTIONS_URI, "functions", "Supported worksheet functions"),
++        ], "instructions": INSTRUCTIONS})
++    }
++
++    fn resolve(&self, reference: &str, sheet: Option<&str>) -> HostedResult<(String, RangeRef)> {
++        let (named, address) = split_sheet(reference);
++        let workbook = &self.engine.session.active().ok_or(FAILED)?.wb;
++        let sheet_index = |name: &str| workbook.sheet_index(name).ok_or(INVALID);
++        if let (Some(prefix), Some(explicit)) = (named.as_deref(), sheet)
++            && sheet_index(prefix)? != sheet_index(explicit)?
++        {
++            return Err(INVALID);
++        }
++        let index = sheet_index(named.as_deref().or(sheet).unwrap_or(&self.default_sheet))?;
++        let canonical = workbook.sheet(index).ok_or(INVALID)?.name.clone();
++        let area = RangeRef::parse(address).filter(|r| r.start.is_valid() && r.end.is_valid()).ok_or(INVALID)?;
++        Ok((canonical, area))
++    }
++
++    fn validate_formula(&self, formula: &str) -> HostedResult<()> {
++        let text = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
++        if text.is_empty() || text.len() > 8 << 10 || text.contains('\0') {
++            return Err(FORMULA);
++        }
++        let expression = gridcraft_engine::formula::parse(text).map_err(|_| FORMULA)?;
++        let workbook = &self.engine.session.active().ok_or(FAILED)?.wb;
++        let mut accepted = true;
++        let mut referenced = 0u64;
++        expression.walk(&mut |node| {
++            accepted &= match node {
++                Expr::Call(name, _) => supported_function(name),
++                Expr::Ref(reference) => {
++                    referenced = referenced.saturating_add(reference.range().count());
++                    match &reference.sheet {
++                        SheetSel::Current => true,
++                        SheetSel::Named(name) => !name.contains(['[', ']']) && workbook.sheet_index(name).is_some(),
++                        SheetSel::Span(..) => false,
++                    }
++                }
++                Expr::Name(_) | Expr::Struct(_) | Expr::Invoke(..) | Expr::Binary(BinOp::Range, ..) => false,
++                _ => true,
++            };
++        });
++        if accepted && referenced <= MAX_CELLS { Ok(()) } else { Err(FORMULA) }
++    }
++
++    fn validate_value(&self, value: &Value, parse: bool) -> HostedResult<()> {
++        let Some(text) = value.as_str() else {
++            return if value.is_null() || value.is_boolean() || value.is_number() { Ok(()) } else { Err(INVALID) };
++        };
++        if text.len() > MAX_VALUE_BYTES || text.contains('\0') {
++            return Err(INVALID);
++        }
++        if !parse || text.starts_with('\'') {
++            return Ok(());
++        }
++        let text = text.trim();
++        if text.starts_with('=') {
++            self.validate_formula(text)
++        } else if text.starts_with('@') || text.starts_with(['+', '-']) && text.parse::<f64>().is_err() {
++            Err(FORMULA)
++        } else {
++            Ok(())
++        }
++    }
++
++    fn prepare(&self, name: &str, args: &Map<String, Value>) -> HostedResult<Value> {
++        let (command, mut params) = if name == "clear_range" {
++            ("edit.clearContents", json!({"range": args["range"]}))
++        } else {
++            direct_write(name, args).ok_or(UNAVAILABLE)?
++        };
++        if params.to_string().len() > 2 << 20 {
++            return Err(INVALID);
++        }
++        let address_key = if name == "set_cell" { "cell" } else { "range" };
++        let address = params.get(address_key).and_then(Value::as_str).ok_or(INVALID)?;
++        let (sheet, area) = self.resolve(address, None)?;
++        let footprint = if name == "set_cell" {
++            if !area.is_single() {
++                return Err(INVALID);
++            }
++            let input = params.get("input").filter(|value| value.is_string()).ok_or(INVALID)?;
++            self.validate_value(input, true)?;
++            area
++        } else if name == "clear_range" {
++            if area.is_full_cols() || area.is_full_rows() || area.count() > MAX_CELLS {
++                return Err(INVALID);
++            }
++            area
++        } else {
++            let values = params.get("values").and_then(Value::as_array).filter(|a| !a.is_empty() && a.len() <= 1000).ok_or(INVALID)?;
++            let width = values.first().and_then(Value::as_array).map(Vec::len).filter(|n| *n > 0 && *n <= 200).ok_or(INVALID)?;
++            if (width * values.len()) as u64 > MAX_CELLS || area.is_full_cols() || area.is_full_rows() {
++                return Err(INVALID);
++            }
++            let parse = params.get("parse").and_then(Value::as_bool).unwrap_or(true);
++            for row in values {
++                let row = row.as_array().filter(|row| row.len() == width).ok_or(INVALID)?;
++                for value in row {
++                    self.validate_value(value, parse)?;
++                }
++            }
++            let end = CellRef::new(area.start.row + values.len() as u32 - 1, area.start.col + width as u32 - 1);
++            let result = RangeRef::new(area.start, end);
++            if !end.is_valid() || !area.is_single() && area != result {
++                return Err(INVALID);
++            }
++            result
++        };
++        params[address_key] = json!(if name == "set_cell" { area.start.to_string() } else { footprint.a1() });
++        params["sheet"] = json!(sheet);
++        Ok(json!({"command": command, "params": params, "footprint": {"sheet": sheet, "range": footprint.a1()}}))
++    }
++
++    fn apply(&mut self, name: &str, args: &Map<String, Value>, expected: &Value) -> HostedResult<Value> {
++        let plan = self.prepare(name, args)?;
++        if &plan != expected || self.attempted_mutation {
++            return Err(INVALID);
++        }
++        self.attempted_mutation = true;
++        let command = plan.get("command").and_then(Value::as_str).ok_or(INVALID)?;
++        let params = plan.get("params").cloned().ok_or(INVALID)?;
++        let value = self.engine.session.execute_headless_in(Target::Active, command, params).map_err(|_| FAILED)?;
++        let doc = self.engine.session.active().ok_or(FAILED)?;
++        if doc.wb.calc.mode == gridcraft_engine::model::CalcMode::Manual {
++            self.engine.session.execute_headless_in(Target::Active, "formulas.calculateNow", json!({})).map_err(|_| FAILED)?;
++        }
++        self.mutation_succeeded = true;
++        Ok(ToolResult::json(&value).to_value())
++    }
++
++    fn read(&mut self, name: &str, args: &Map<String, Value>) -> HostedResult<Value> {
++        if !READ_TOOLS.contains(&name) {
++            return Err(UNAVAILABLE);
++        }
++        if name == "evaluate_formula" {
++            self.validate_formula(args.get("formula").and_then(Value::as_str).ok_or(INVALID)?)?;
++        }
++        let reply = call_tool(self, name, &Value::Object(args.clone()));
++        if reply.is_error {
++            return Err(FAILED);
++        }
++        Ok(reply.to_value())
++    }
++
++    fn resource(&mut self, uri: &str) -> HostedResult<Value> {
++        let mut params = json!({});
++        let value = match uri {
++            WORKBOOK_URI => self.execute_read("document.inspect", &mut params)?,
++            COMMANDS_URI => self.commands(&params)?,
++            FUNCTIONS_URI => self.execute_read("formulas.functions", &mut params)?,
++            _ => return Err(UNAVAILABLE),
++        };
++        Ok(json!({"contents": [{"uri":uri,"mimeType":"application/json","text":value.to_string()}]}))
++    }
++
++    fn snapshot(&mut self) -> Value {
++        if self.attempted_mutation && !self.mutation_succeeded {
++            return refusal(FAILED);
++        }
++        match self.engine.session.hosted_workbook_snapshot(self.format) {
++            Ok(out) if out.get("parts").and_then(Value::as_array).is_some_and(|parts| !parts.is_empty()) => {
++                json!({"ok":false,"reason":"fidelity_loss","parts":out["parts"]})
++            }
++            Ok(out) if out.get("base64").is_some() => json!({"ok":true,"snapshot":{
++                "format":out["format"], "base64":out["base64"], "parts": out["parts"]
++            }}),
++            _ => refusal(FAILED),
++        }
++    }
++
++    fn commands(&mut self, params: &Value) -> HostedResult<Value> {
++        let list = self.engine.call("engine.commands", params.clone()).map_err(|_| FAILED)?;
++        let rows = list.as_array().ok_or(FAILED)?;
++        Ok(Value::Array(rows.iter().filter(|row| row["id"].as_str().is_some_and(|id| DISCOVERABLE.contains(&id))).cloned().collect()))
++    }
++
++    fn execute_read(&mut self, command: &str, params: &mut Value) -> HostedResult<Value> {
++        match command {
++            "document.inspect" | "formulas.functions" | "formulas.evaluate" => {}
++            "sheet.read" => {
++                let wants = params.get("sheet").and_then(Value::as_str);
++                let (sheet, explicit) = match params.get("range").and_then(Value::as_str) {
++                    Some(address) => {
++                        let (sheet, area) = self.resolve(address, wants)?;
++                        (sheet, Some(area))
++                    }
++                    None => (self.resolve("A1", wants)?.0, None),
++                };
++                let wb = &self.engine.session.active().ok_or(FAILED)?.wb;
++                let index = wb.sheet_index(&sheet).ok_or(INVALID)?;
++                let used = wb.sheet(index).ok_or(INVALID)?.used_range();
++                let area = match explicit {
++                    Some(r) if r.is_full_cols() || r.is_full_rows() => used.and_then(|used| r.intersection(&used)).or(Some(RangeRef::cell(r.start))),
++                    Some(r) => Some(r),
++                    None => used,
++                };
++                if let Some(r) = area {
++                    if r.count() > MAX_CELLS {
++                        return Err(INVALID);
++                    }
++                    params["range"] = json!(r.a1());
++                }
++                params["sheet"] = json!(sheet);
++            }
++            "cell.get" => {
++                let (sheet, cell) = self.resolve(params["cell"].as_str().ok_or(INVALID)?, None)?;
++                if !cell.is_single() {
++                    return Err(INVALID);
++                }
++                params["cell"] = json!(cell.start.to_string());
++                params["sheet"] = json!(sheet);
++            }
++            _ => return Err(UNAVAILABLE),
++        }
++        let mut out = self.engine.session.execute_headless_in(Target::Active, command, params.clone()).map_err(|_| FAILED)?;
++        if command == "document.inspect"
++            && let Some(info) = out.as_object_mut()
++        {
++            for key in ["path", "trust", "selection", "activeCell", "undo", "redo", "mode"] {
++                info.remove(key);
++            }
++        }
++        if command == "formulas.functions"
++            && let Some(rows) = out.as_array_mut()
++        {
++            rows.retain(|row| row["name"].as_str().is_some_and(supported_function));
++        }
++        Ok(out)
++    }
++}
++
++impl Backend for CrewshipBackend {
++    fn call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
++        let result = match method {
++            "engine.commands" => self.commands(&params),
++            "engine.execute" => {
++                let id = params.get("command").and_then(Value::as_str).ok_or(INVALID)?.to_owned();
++                let mut actual = params.get_mut("params").map(std::mem::take).unwrap_or_else(|| json!({}));
++                self.execute_read(&id, &mut actual)
++            }
++            "document.inspect" | "sheet.read" => self.execute_read(method, &mut params),
++            _ => Err(UNAVAILABLE),
++        };
++        result.map_err(str::to_string)
++    }
++
++    fn has_ui(&self) -> bool {
++        false
++    }
++
++    fn describe(&self) -> String {
++        "hosted workbook".into()
++    }
++
++    fn hosted_request(&mut self, method: &str, params: &Value) -> Option<Value> {
++        let result = match method {
++            "crewship.info" if empty_object(params) => json!({
++                "profile": PROFILE, "capabilities": ["catalog","read","resource","prepare","apply","snapshot"], "defaultSheet": self.default_sheet
++            }),
++            "crewship.catalog" if empty_object(params) => self.catalog(),
++            "crewship.resource" if object_keys(params, &["uri"]) => match params["uri"].as_str().ok_or(INVALID).and_then(|uri| self.resource(uri)) {
++                Ok(result) => json!({"ok":true,"result":result}),
++                Err(reason) => refusal(reason),
++            },
++            "crewship.read" | "crewship.prepare" | "crewship.apply" => {
++                let keys = if method == "crewship.apply" { &["name", "arguments", "plan"][..] } else { &["name", "arguments"][..] };
++                let parsed = object_keys(params, keys).then(|| tool_call(params)).unwrap_or(Err(INVALID));
++                match parsed.and_then(|(name, args)| match method {
++                    "crewship.read" => self.read(name, args).map(|result| json!({"ok":true,"result":result})),
++                    "crewship.prepare" => self.prepare(name, args).map(|plan| json!({"ok":true,"plan":plan})),
++                    _ => self.apply(name, args, &params["plan"]).map(|result| json!({"ok":true,"result":result})),
++                }) {
++                    Ok(result) => result,
++                    Err(reason) => refusal(reason),
++                }
++            }
++            "crewship.snapshot" if empty_object(params) => return Some(self.snapshot()),
++            "crewship.info" | "crewship.catalog" | "crewship.resource" | "crewship.snapshot" => refusal(INVALID),
++            _ => return None,
++        };
++        if result.to_string().len() > MAX_RESULT_BYTES { Some(refusal(INVALID)) } else { Some(result) }
++    }
++}
++
++fn registry_matches_profile() -> bool {
++    let mut ids: Vec<_> = gridcraft_engine::command_specs().iter().map(|spec| spec.id).collect();
++    ids.sort_unstable();
++    let fingerprint = ids
++        .iter()
++        .flat_map(|id| id.bytes().chain(std::iter::once(0)))
++        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
++    ids.len() == REGISTRY_COUNT && fingerprint == REGISTRY_FINGERPRINT && HOSTED_COMMANDS.iter().all(|id| ids.binary_search(id).is_ok())
++}
++
++fn supported_function(name: &str) -> bool {
++    FUNCTIONS.split_ascii_whitespace().any(|function| function == name)
++}
++
++fn empty_object(params: &Value) -> bool {
++    params.is_null() || params.as_object().is_some_and(Map::is_empty)
++}
++
++fn object_keys(value: &Value, keys: &[&str]) -> bool {
++    value.as_object().is_some_and(|obj| obj.len() == keys.len() && keys.iter().all(|key| obj.contains_key(*key)))
++}
++
++fn tool_call(params: &Value) -> HostedResult<(&str, &Map<String, Value>)> {
++    let name = params.get("name").and_then(Value::as_str).ok_or(INVALID)?;
++    let arguments = params.get("arguments").ok_or(INVALID)?;
++    let fields = arguments.as_object().ok_or(INVALID)?;
++    if !READ_TOOLS.contains(&name) && !WRITE_TOOLS.contains(&name) {
++        return Err(UNAVAILABLE);
++    }
++    if name == "clear_range" {
++        if !object_keys(arguments, &["range"]) || !fields["range"].is_string() {
++            return Err(INVALID);
++        }
++    } else if fields.contains_key("doc") || fields.contains_key("window") || check_arguments(name, arguments).is_err() {
++        return Err(INVALID);
++    }
++    Ok((name, fields))
++}
++
++fn refusal(reason: &str) -> Value {
++    json!({"ok": false,"reason":reason})
++}
++
++fn resource(uri: &str, name: &str, description: &str) -> Value {
++    json!({"uri":uri,"name":name,"description":description,"mimeType":"application/json"})
++}
++
++pub fn serve(backend: CrewshipBackend, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
++    let mut server = Server::new(Box::new(backend));
++    let mut initialized = false;
++    let mut line = Vec::new();
++    loop {
++        line.clear();
++        if (&mut input).take((MAX_LINE + 1) as u64).read_until(b'\n', &mut line)? == 0 {
++            return Ok(());
++        }
++        if line.len() > MAX_LINE {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "hosted RPC line too long"));
++        }
++        let response = match serde_json::from_slice::<Value>(&line) {
++            Ok(msg) => {
++                let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
++                let id = msg.get("id").filter(|id| id.is_string() || id.is_number()).cloned();
++                match method {
++                    "initialize" if !initialized => {
++                        let mut result = server.handle(msg);
++                        if let Some(out) = result.as_mut().and_then(|reply| reply.get_mut("result")) {
++                            out["instructions"] = json!(INSTRUCTIONS);
++                            initialized = true;
++                        }
++                        result
++                    }
++                    "notifications/initialized" if initialized && id.is_none() => server.handle(msg),
++                    "ping" if initialized => server.handle(msg),
++                    _ => id.map(|id| {
++                        if initialized
++                            && msg.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
++                            && let Some(result) = server.backend().hosted_request(method, &msg["params"])
++                        {
++                            return json!({"jsonrpc":"2.0","id":id,"result":result});
++                        }
++                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"method unavailable"}})
++                    }),
++                }
++            }
++            Err(_) => Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}})),
++        };
++        if let Some(response) = response {
++            serde_json::to_writer(&mut output, &response)?;
++            output.write_all(b"\n")?;
++            output.flush()?;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn hosted_registry_matches_the_reviewed_pin() {
++        assert!(registry_matches_profile());
++    }
++}
+diff --git a/crates/mcp/src/lib.rs b/crates/mcp/src/lib.rs
+index 7c66a26f..4f39ced0 100644
+--- a/crates/mcp/src/lib.rs
++++ b/crates/mcp/src/lib.rs
+@@ -17,6 +17,7 @@
+ mod backend;
+ pub mod control_auth;
+ mod headless;
++pub mod hosted;
+ mod server;
+ mod tools;
+ 
+diff --git a/crates/mcp/src/tools.rs b/crates/mcp/src/tools.rs
+index f6168752..7cb5af5f 100644
+--- a/crates/mcp/src/tools.rs
++++ b/crates/mcp/src/tools.rs
+@@ -624,6 +624,14 @@ fn screenshot(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
+     b.call("ui.screenshot", json!({"path": req_str(a, "path")?}))
+ }
+ 
++pub(crate) fn direct_write(name: &str, args: &Args) -> Option<(&'static str, Value)> {
++    match name {
++        "write_range" => Some(("range.setValues", pick(args, &["range", "values", "parse"]))),
++        "set_cell" => Some(("cell.set", pick(args, &["cell", "input"]))),
++        _ => None,
++    }
++}
++
+ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> {
+     match name {
+         "execute_command" => {
+@@ -639,8 +647,10 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String>
+         "list_windows" => exec(b, "window.list", json!({})),
+         "inspect_workbook" => b.call("document.inspect", json!({})),
+         "read_range" => b.call("sheet.read", pick(a, &["range", "sheet", "formulas", "formatted"])),
+-        "write_range" => exec(b, "range.setValues", pick(a, &["range", "values", "parse"])),
+-        "set_cell" => exec(b, "cell.set", pick(a, &["cell", "input"])),
++        "write_range" | "set_cell" => {
++            let (command, params) = direct_write(name, a).ok_or("unknown write")?;
++            exec(b, command, params)
++        }
+         "get_cell" => exec(b, "cell.get", pick(a, &["cell"])),
+         "evaluate_formula" => {
+             let f = req_str(a, "formula")?;
 diff --git a/crates/model/src/cell.rs b/crates/model/src/cell.rs
 index 33186bd2..bd2786da 100644
 --- a/crates/model/src/cell.rs
@@ -8230,7 +8776,7 @@ index d64647b4..bb221e41 100644
      }
  }
 diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
-index 869d2df3..fd2f846c 100644
+index 9ee52a80..bb594a52 100644
 --- a/crates/model/src/lib.rs
 +++ b/crates/model/src/lib.rs
 @@ -31,8 +31,9 @@ pub use style::{
@@ -8239,16 +8785,16 @@ index 869d2df3..fd2f846c 100644
  pub use workbook::{
 +    VbaSignature,
      CalcMode, CalcSettings, DefinedName, DocProps, EQUATION_BUDGET_MESSAGE, MAX_EQUATION_LAYOUT_BYTES, PhoneticProps, PhoneticRun, PhoneticString,
--    RefHost, ShowObjects, Workbook, WorkbookView, WriteReservation,
-+    RefHost, ShowObjects, StructureId, Workbook, WorkbookView, WriteReservation,
+-    RefHost, ScriptDefault, ShowObjects, TextDefaults, Workbook, WorkbookView, WriteReservation,
++    RefHost, ScriptDefault, ShowObjects, StructureId, TextDefaults, Workbook, WorkbookView, WriteReservation,
  };
  
  /// Font used for new workbooks. Only a name: renderers substitute an available open font
 diff --git a/crates/model/src/workbook.rs b/crates/model/src/workbook.rs
-index 2c6689ec..81cdbbe2 100644
+index e38c3d19..5b423119 100644
 --- a/crates/model/src/workbook.rs
 +++ b/crates/model/src/workbook.rs
-@@ -195,6 +195,42 @@ pub struct PhoneticString {
+@@ -245,6 +245,42 @@ pub struct PhoneticString {
      pub props: Option<PhoneticProps>,
  }
  
@@ -8291,7 +8837,7 @@ index 2c6689ec..81cdbbe2 100644
  #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
  pub struct Workbook {
      pub sheets: Vec<Arc<Sheet>>,
-@@ -248,6 +284,15 @@ pub struct Workbook {
+@@ -298,6 +334,15 @@ pub struct Workbook {
      /// copy of the workbook (every edit's undo step) doesn't copy it.
      #[serde(default, with = "crate::b64::opt")]
      pub vba_project: Option<Arc<Vec<u8>>>,
@@ -8307,7 +8853,7 @@ index 2c6689ec..81cdbbe2 100644
      /// Field separator of the CSV this workbook was read from, so saving it as CSV writes the same
      /// separator back (a `;` file stays a `;` file). `None` = not read from CSV: CSV saves use `,`.
      #[serde(default, skip_serializing_if = "Option::is_none")]
-@@ -581,6 +626,8 @@ impl Workbook {
+@@ -636,6 +681,8 @@ impl Workbook {
              cell_styles: vec![],
              phonetics: vec![],
              vba_project: None,
@@ -11485,7 +12031,7 @@ index 561dce41..6dbdc66f 100644
      }
 diff --git a/crates/xlsx/src/package_edit.rs b/crates/xlsx/src/package_edit.rs
 new file mode 100644
-index 00000000..1a7e4826
+index 00000000..bd9f5e16
 --- /dev/null
 +++ b/crates/xlsx/src/package_edit.rs
 @@ -0,0 +1,1108 @@
@@ -13184,7 +13730,7 @@ index 703878f4..ebd24a12 100644
 -    assert!(rep.warnings.iter().any(|w| w.contains("styles")));
 +    assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
  }
-
+ 
  #[test]
 diff --git a/crates/xlsx/src/tests/malformed.rs b/crates/xlsx/src/tests/malformed.rs
 index ae4056fb..d3961eb0 100644
@@ -13193,7 +13739,7 @@ index ae4056fb..d3961eb0 100644
 @@ -46,6 +46,22 @@ fn missing_parts() {
      assert!(rep.warnings.iter().any(|w| w.contains("no worksheets")));
  }
-
+ 
 +#[test]
 +fn styles_are_optional_but_a_broken_styles_relationship_is_reported() {
 +    let sheet = r#"<sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData>"#;
@@ -13641,549 +14187,3 @@ index 8845f1b8..7f906ab5 100644
      }
      out.part("xl/_rels/workbook.xml.rels", None, wb_rels.xml().into_bytes());
  
-diff --git a/crates/mcp/src/backend.rs b/crates/mcp/src/backend.rs
-index e345ee0e..a89157b6 100644
---- a/crates/mcp/src/backend.rs
-+++ b/crates/mcp/src/backend.rs
-@@ -15,6 +15,10 @@ pub trait Backend {
-     fn has_ui(&self) -> bool;
-     /// Short human description ("headless", "connected to 127.0.0.1:7979").
-     fn describe(&self) -> String;
-+    /// Private requests used only by the host-owned stdio profile.
-+    fn hosted_request(&mut self, _method: &str, _params: &Value) -> Option<Value> {
-+        None
-+    }
- }
-
- /// Read/write timeout on the control connection.
-diff --git a/crates/mcp/src/hosted.rs b/crates/mcp/src/hosted.rs
-new file mode 100644
-index 00000000..d394a84f
---- /dev/null
-+++ b/crates/mcp/src/hosted.rs
-@@ -0,0 +1,481 @@
-+//! Private GridCraft RPC for a host-owned, isolated workbook worker.
-+use std::io::{self, BufRead, Read, Write};
-+
-+use gridcraft_engine::core::{CellRef, RangeRef, split_sheet};
-+use gridcraft_engine::formula::{BinOp, Expr, SheetSel};
-+use gridcraft_engine::{Session, Target};
-+use serde_json::{Map, Value, json};
-+
-+use crate::server::MAX_LINE;
-+use crate::tools::{check_arguments, direct_write};
-+use crate::{Backend, COMMANDS_URI, FUNCTIONS_URI, Headless, Server, ToolResult, WORKBOOK_URI, call_tool, tool_definitions};
-+
-+const PROFILE: &str = "gridcraft-hosted-v1";
-+// Measured from the pinned command registry. This detects drift in classified
-+// IDs; the host independently authenticates the entire WASI module by SHA-256.
-+const REGISTRY_COUNT: usize = 392;
-+const REGISTRY_FINGERPRINT: u64 = 0x4b20_80df_96ec_1289;
-+
-+const INSTRUCTIONS: &str = "GridCraft works on the Sheet attached to this run. Use read_range with formulas:true to read formulas, write_range or set_cell to edit them, and clear_range to clear contents. Address cells in A1 notation.";
-+const READ_TOOLS: &[&str] = &["read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula"];
-+const WRITE_TOOLS: &[&str] = &["write_range", "set_cell", "clear_range"];
-+const DISCOVERABLE: &[&str] =
-+    &["sheet.read", "document.inspect", "cell.get", "formulas.functions", "formulas.evaluate", "range.setValues", "cell.set", "edit.clearContents"];
-+const HOSTED_COMMANDS: &[&str] = &[
-+    "sheet.read",
-+    "document.inspect",
-+    "cell.get",
-+    "formulas.functions",
-+    "formulas.evaluate",
-+    "range.setValues",
-+    "cell.set",
-+    "edit.clearContents",
-+    "formulas.calculateNow",
-+];
-+const FUNCTIONS: &str = "ABS AND AVERAGE AVERAGEIF AVERAGEIFS CHOOSE COLUMN COLUMNS CONCAT CONCATENATE
-+COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS DATE DAY EDATE EOMONTH EXACT FALSE FIND HLOOKUP IF IFERROR IFNA IFS INDEX INT ISBLANK ISERROR ISNUMBER ISTEXT
-+LARGE LEFT LEN LOWER MATCH MAX MAXIFS MEDIAN MID MIN MINIFS MOD MONTH NOT OR POWER PRODUCT PROPER RANK RIGHT ROUND ROUNDDOWN ROUNDUP ROW ROWS SEARCH
-+SMALL SQRT SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TEXT TEXTJOIN TRIM TRUE UPPER VALUE VLOOKUP XLOOKUP XMATCH YEAR";
-+const MAX_CELLS: u64 = 10_000;
-+const MAX_VALUE_BYTES: usize = 16 << 10;
-+const MAX_RESULT_BYTES: usize = 8 << 20;
-+const INVALID: &str = "invalid_request";
-+const UNAVAILABLE: &str = "capability_unavailable";
-+const FORMULA: &str = "formula_not_allowed";
-+const FAILED: &str = "engine_failed";
-+
-+type HostedResult<T> = Result<T, &'static str>;
-+
-+pub struct CrewshipBackend {
-+    engine: Headless,
-+    default_sheet: String,
-+    format: &'static str,
-+    attempted_mutation: bool,
-+    mutation_succeeded: bool,
-+}
-+
-+impl CrewshipBackend {
-+    pub fn new(mut session: Session, format: &'static str) -> HostedResult<Self> {
-+        if !registry_matches_profile() {
-+            return Err(UNAVAILABLE);
-+        }
-+        let doc = session.active().ok_or(INVALID)?;
-+        if !matches!(format, "xlsx" | "xlsm") || doc.package_base.is_none() {
-+            return Err(INVALID);
-+        }
-+        let default_sheet = doc.wb.active().ok_or(INVALID)?.name.clone();
-+        session.restrict_hosted_commands(HOSTED_COMMANDS);
-+        Ok(Self { engine: Headless::with_session(session), default_sheet, format, attempted_mutation: false, mutation_succeeded: false })
-+    }
-+
-+    fn catalog(&self) -> Value {
-+        let mut tools: Vec<_> = tool_definitions()
-+            .into_iter()
-+            .filter(|tool| tool["name"].as_str().is_some_and(|name| READ_TOOLS.contains(&name) || WRITE_TOOLS.contains(&name)))
-+            .map(|mut tool| {
-+                if let Some(properties) = tool["inputSchema"]["properties"].as_object_mut() {
-+                    properties.remove("doc");
-+                    properties.remove("window");
-+                }
-+                tool
-+            })
-+            .collect();
-+        tools.push(json!({
-+            "name": "clear_range",
-+            "description": "Clear cell contents using GridCraft's Clear Contents command. Formatting and filtered-out rows are preserved.",
-+            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["range"],
-+                "properties": {"range": {"type": "string", "description": "A bounded A1 cell or rectangle, optionally sheet-qualified."}}},
-+        }));
-+        json!({"tools": tools, "resources": [
-+            resource(WORKBOOK_URI, "workbook", "Attached workbook"),
-+            resource(COMMANDS_URI, "commands", "Commands available for the attached workbook"),
-+            resource(FUNCTIONS_URI, "functions", "Supported worksheet functions"),
-+        ], "instructions": INSTRUCTIONS})
-+    }
-+
-+    fn resolve(&self, reference: &str, sheet: Option<&str>) -> HostedResult<(String, RangeRef)> {
-+        let (named, address) = split_sheet(reference);
-+        let workbook = &self.engine.session.active().ok_or(FAILED)?.wb;
-+        let sheet_index = |name: &str| workbook.sheet_index(name).ok_or(INVALID);
-+        if let (Some(prefix), Some(explicit)) = (named.as_deref(), sheet)
-+            && sheet_index(prefix)? != sheet_index(explicit)?
-+        {
-+            return Err(INVALID);
-+        }
-+        let index = sheet_index(named.as_deref().or(sheet).unwrap_or(&self.default_sheet))?;
-+        let canonical = workbook.sheet(index).ok_or(INVALID)?.name.clone();
-+        let area = RangeRef::parse(address).filter(|r| r.start.is_valid() && r.end.is_valid()).ok_or(INVALID)?;
-+        Ok((canonical, area))
-+    }
-+
-+    fn validate_formula(&self, formula: &str) -> HostedResult<()> {
-+        let text = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
-+        if text.is_empty() || text.len() > 8 << 10 || text.contains('\0') {
-+            return Err(FORMULA);
-+        }
-+        let expression = gridcraft_engine::formula::parse(text).map_err(|_| FORMULA)?;
-+        let workbook = &self.engine.session.active().ok_or(FAILED)?.wb;
-+        let mut accepted = true;
-+        let mut referenced = 0u64;
-+        expression.walk(&mut |node| {
-+            accepted &= match node {
-+                Expr::Call(name, _) => supported_function(name),
-+                Expr::Ref(reference) => {
-+                    referenced = referenced.saturating_add(reference.range().count());
-+                    match &reference.sheet {
-+                        SheetSel::Current => true,
-+                        SheetSel::Named(name) => !name.contains(['[', ']']) && workbook.sheet_index(name).is_some(),
-+                        SheetSel::Span(..) => false,
-+                    }
-+                }
-+                Expr::Name(_) | Expr::Struct(_) | Expr::Invoke(..) | Expr::Binary(BinOp::Range, ..) => false,
-+                _ => true,
-+            };
-+        });
-+        if accepted && referenced <= MAX_CELLS { Ok(()) } else { Err(FORMULA) }
-+    }
-+
-+    fn validate_value(&self, value: &Value, parse: bool) -> HostedResult<()> {
-+        let Some(text) = value.as_str() else {
-+            return if value.is_null() || value.is_boolean() || value.is_number() { Ok(()) } else { Err(INVALID) };
-+        };
-+        if text.len() > MAX_VALUE_BYTES || text.contains('\0') {
-+            return Err(INVALID);
-+        }
-+        if !parse || text.starts_with('\'') {
-+            return Ok(());
-+        }
-+        let text = text.trim();
-+        if text.starts_with('=') {
-+            self.validate_formula(text)
-+        } else if text.starts_with('@') || text.starts_with(['+', '-']) && text.parse::<f64>().is_err() {
-+            Err(FORMULA)
-+        } else {
-+            Ok(())
-+        }
-+    }
-+
-+    fn prepare(&self, name: &str, args: &Map<String, Value>) -> HostedResult<Value> {
-+        let (command, mut params) = if name == "clear_range" {
-+            ("edit.clearContents", json!({"range": args["range"]}))
-+        } else {
-+            direct_write(name, args).ok_or(UNAVAILABLE)?
-+        };
-+        if params.to_string().len() > 2 << 20 {
-+            return Err(INVALID);
-+        }
-+        let address_key = if name == "set_cell" { "cell" } else { "range" };
-+        let address = params.get(address_key).and_then(Value::as_str).ok_or(INVALID)?;
-+        let (sheet, area) = self.resolve(address, None)?;
-+        let footprint = if name == "set_cell" {
-+            if !area.is_single() {
-+                return Err(INVALID);
-+            }
-+            let input = params.get("input").filter(|value| value.is_string()).ok_or(INVALID)?;
-+            self.validate_value(input, true)?;
-+            area
-+        } else if name == "clear_range" {
-+            if area.is_full_cols() || area.is_full_rows() || area.count() > MAX_CELLS {
-+                return Err(INVALID);
-+            }
-+            area
-+        } else {
-+            let values = params.get("values").and_then(Value::as_array).filter(|a| !a.is_empty() && a.len() <= 1000).ok_or(INVALID)?;
-+            let width = values.first().and_then(Value::as_array).map(Vec::len).filter(|n| *n > 0 && *n <= 200).ok_or(INVALID)?;
-+            if (width * values.len()) as u64 > MAX_CELLS || area.is_full_cols() || area.is_full_rows() {
-+                return Err(INVALID);
-+            }
-+            let parse = params.get("parse").and_then(Value::as_bool).unwrap_or(true);
-+            for row in values {
-+                let row = row.as_array().filter(|row| row.len() == width).ok_or(INVALID)?;
-+                for value in row {
-+                    self.validate_value(value, parse)?;
-+                }
-+            }
-+            let end = CellRef::new(area.start.row + values.len() as u32 - 1, area.start.col + width as u32 - 1);
-+            let result = RangeRef::new(area.start, end);
-+            if !end.is_valid() || !area.is_single() && area != result {
-+                return Err(INVALID);
-+            }
-+            result
-+        };
-+        params[address_key] = json!(if name == "set_cell" { area.start.to_string() } else { footprint.a1() });
-+        params["sheet"] = json!(sheet);
-+        Ok(json!({"command": command, "params": params, "footprint": {"sheet": sheet, "range": footprint.a1()}}))
-+    }
-+
-+    fn apply(&mut self, name: &str, args: &Map<String, Value>, expected: &Value) -> HostedResult<Value> {
-+        let plan = self.prepare(name, args)?;
-+        if &plan != expected || self.attempted_mutation {
-+            return Err(INVALID);
-+        }
-+        self.attempted_mutation = true;
-+        let command = plan.get("command").and_then(Value::as_str).ok_or(INVALID)?;
-+        let params = plan.get("params").cloned().ok_or(INVALID)?;
-+        let value = self.engine.session.execute_headless_in(Target::Active, command, params).map_err(|_| FAILED)?;
-+        let doc = self.engine.session.active().ok_or(FAILED)?;
-+        if doc.wb.calc.mode == gridcraft_engine::model::CalcMode::Manual {
-+            self.engine.session.execute_headless_in(Target::Active, "formulas.calculateNow", json!({})).map_err(|_| FAILED)?;
-+        }
-+        self.mutation_succeeded = true;
-+        Ok(ToolResult::json(&value).to_value())
-+    }
-+
-+    fn read(&mut self, name: &str, args: &Map<String, Value>) -> HostedResult<Value> {
-+        if !READ_TOOLS.contains(&name) {
-+            return Err(UNAVAILABLE);
-+        }
-+        if name == "evaluate_formula" {
-+            self.validate_formula(args.get("formula").and_then(Value::as_str).ok_or(INVALID)?)?;
-+        }
-+        let reply = call_tool(self, name, &Value::Object(args.clone()));
-+        if reply.is_error {
-+            return Err(FAILED);
-+        }
-+        Ok(reply.to_value())
-+    }
-+
-+    fn resource(&mut self, uri: &str) -> HostedResult<Value> {
-+        let mut params = json!({});
-+        let value = match uri {
-+            WORKBOOK_URI => self.execute_read("document.inspect", &mut params)?,
-+            COMMANDS_URI => self.commands(&params)?,
-+            FUNCTIONS_URI => self.execute_read("formulas.functions", &mut params)?,
-+            _ => return Err(UNAVAILABLE),
-+        };
-+        Ok(json!({"contents": [{"uri":uri,"mimeType":"application/json","text":value.to_string()}]}))
-+    }
-+
-+    fn snapshot(&mut self) -> Value {
-+        if self.attempted_mutation && !self.mutation_succeeded {
-+            return refusal(FAILED);
-+        }
-+        match self.engine.session.hosted_workbook_snapshot(self.format) {
-+            Ok(out) if out.get("parts").and_then(Value::as_array).is_some_and(|parts| !parts.is_empty()) => {
-+                json!({"ok":false,"reason":"fidelity_loss","parts":out["parts"]})
-+            }
-+            Ok(out) if out.get("base64").is_some() => json!({"ok":true,"snapshot":{
-+                "format":out["format"], "base64":out["base64"], "parts": out["parts"]
-+            }}),
-+            _ => refusal(FAILED),
-+        }
-+    }
-+
-+    fn commands(&mut self, params: &Value) -> HostedResult<Value> {
-+        let list = self.engine.call("engine.commands", params.clone()).map_err(|_| FAILED)?;
-+        let rows = list.as_array().ok_or(FAILED)?;
-+        Ok(Value::Array(rows.iter().filter(|row| row["id"].as_str().is_some_and(|id| DISCOVERABLE.contains(&id))).cloned().collect()))
-+    }
-+
-+    fn execute_read(&mut self, command: &str, params: &mut Value) -> HostedResult<Value> {
-+        match command {
-+            "document.inspect" | "formulas.functions" | "formulas.evaluate" => {}
-+            "sheet.read" => {
-+                let wants = params.get("sheet").and_then(Value::as_str);
-+                let (sheet, explicit) = match params.get("range").and_then(Value::as_str) {
-+                    Some(address) => {
-+                        let (sheet, area) = self.resolve(address, wants)?;
-+                        (sheet, Some(area))
-+                    }
-+                    None => (self.resolve("A1", wants)?.0, None),
-+                };
-+                let wb = &self.engine.session.active().ok_or(FAILED)?.wb;
-+                let index = wb.sheet_index(&sheet).ok_or(INVALID)?;
-+                let used = wb.sheet(index).ok_or(INVALID)?.used_range();
-+                let area = match explicit {
-+                    Some(r) if r.is_full_cols() || r.is_full_rows() => used.and_then(|used| r.intersection(&used)).or(Some(RangeRef::cell(r.start))),
-+                    Some(r) => Some(r),
-+                    None => used,
-+                };
-+                if let Some(r) = area {
-+                    if r.count() > MAX_CELLS {
-+                        return Err(INVALID);
-+                    }
-+                    params["range"] = json!(r.a1());
-+                }
-+                params["sheet"] = json!(sheet);
-+            }
-+            "cell.get" => {
-+                let (sheet, cell) = self.resolve(params["cell"].as_str().ok_or(INVALID)?, None)?;
-+                if !cell.is_single() {
-+                    return Err(INVALID);
-+                }
-+                params["cell"] = json!(cell.start.to_string());
-+                params["sheet"] = json!(sheet);
-+            }
-+            _ => return Err(UNAVAILABLE),
-+        }
-+        let mut out = self.engine.session.execute_headless_in(Target::Active, command, params.clone()).map_err(|_| FAILED)?;
-+        if command == "document.inspect"
-+            && let Some(info) = out.as_object_mut()
-+        {
-+            for key in ["path", "trust", "selection", "activeCell", "undo", "redo", "mode"] {
-+                info.remove(key);
-+            }
-+        }
-+        if command == "formulas.functions"
-+            && let Some(rows) = out.as_array_mut()
-+        {
-+            rows.retain(|row| row["name"].as_str().is_some_and(supported_function));
-+        }
-+        Ok(out)
-+    }
-+}
-+
-+impl Backend for CrewshipBackend {
-+    fn call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
-+        let result = match method {
-+            "engine.commands" => self.commands(&params),
-+            "engine.execute" => {
-+                let id = params.get("command").and_then(Value::as_str).ok_or(INVALID)?.to_owned();
-+                let mut actual = params.get_mut("params").map(std::mem::take).unwrap_or_else(|| json!({}));
-+                self.execute_read(&id, &mut actual)
-+            }
-+            "document.inspect" | "sheet.read" => self.execute_read(method, &mut params),
-+            _ => Err(UNAVAILABLE),
-+        };
-+        result.map_err(str::to_string)
-+    }
-+
-+    fn has_ui(&self) -> bool {
-+        false
-+    }
-+
-+    fn describe(&self) -> String {
-+        "hosted workbook".into()
-+    }
-+
-+    fn hosted_request(&mut self, method: &str, params: &Value) -> Option<Value> {
-+        let result = match method {
-+            "crewship.info" if empty_object(params) => json!({
-+                "profile": PROFILE, "capabilities": ["catalog","read","resource","prepare","apply","snapshot"], "defaultSheet": self.default_sheet
-+            }),
-+            "crewship.catalog" if empty_object(params) => self.catalog(),
-+            "crewship.resource" if object_keys(params, &["uri"]) => match params["uri"].as_str().ok_or(INVALID).and_then(|uri| self.resource(uri)) {
-+                Ok(result) => json!({"ok":true,"result":result}),
-+                Err(reason) => refusal(reason),
-+            },
-+            "crewship.read" | "crewship.prepare" | "crewship.apply" => {
-+                let keys = if method == "crewship.apply" { &["name", "arguments", "plan"][..] } else { &["name", "arguments"][..] };
-+                let parsed = object_keys(params, keys).then(|| tool_call(params)).unwrap_or(Err(INVALID));
-+                match parsed.and_then(|(name, args)| match method {
-+                    "crewship.read" => self.read(name, args).map(|result| json!({"ok":true,"result":result})),
-+                    "crewship.prepare" => self.prepare(name, args).map(|plan| json!({"ok":true,"plan":plan})),
-+                    _ => self.apply(name, args, &params["plan"]).map(|result| json!({"ok":true,"result":result})),
-+                }) {
-+                    Ok(result) => result,
-+                    Err(reason) => refusal(reason),
-+                }
-+            }
-+            "crewship.snapshot" if empty_object(params) => return Some(self.snapshot()),
-+            "crewship.info" | "crewship.catalog" | "crewship.resource" | "crewship.snapshot" => refusal(INVALID),
-+            _ => return None,
-+        };
-+        if result.to_string().len() > MAX_RESULT_BYTES { Some(refusal(INVALID)) } else { Some(result) }
-+    }
-+}
-+
-+fn registry_matches_profile() -> bool {
-+    let mut ids: Vec<_> = gridcraft_engine::command_specs().iter().map(|spec| spec.id).collect();
-+    ids.sort_unstable();
-+    let fingerprint = ids
-+        .iter()
-+        .flat_map(|id| id.bytes().chain(std::iter::once(0)))
-+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
-+    ids.len() == REGISTRY_COUNT && fingerprint == REGISTRY_FINGERPRINT && HOSTED_COMMANDS.iter().all(|id| ids.binary_search(id).is_ok())
-+}
-+
-+fn supported_function(name: &str) -> bool {
-+    FUNCTIONS.split_ascii_whitespace().any(|function| function == name)
-+}
-+
-+fn empty_object(params: &Value) -> bool {
-+    params.is_null() || params.as_object().is_some_and(Map::is_empty)
-+}
-+
-+fn object_keys(value: &Value, keys: &[&str]) -> bool {
-+    value.as_object().is_some_and(|obj| obj.len() == keys.len() && keys.iter().all(|key| obj.contains_key(*key)))
-+}
-+
-+fn tool_call(params: &Value) -> HostedResult<(&str, &Map<String, Value>)> {
-+    let name = params.get("name").and_then(Value::as_str).ok_or(INVALID)?;
-+    let arguments = params.get("arguments").ok_or(INVALID)?;
-+    let fields = arguments.as_object().ok_or(INVALID)?;
-+    if !READ_TOOLS.contains(&name) && !WRITE_TOOLS.contains(&name) {
-+        return Err(UNAVAILABLE);
-+    }
-+    if name == "clear_range" {
-+        if !object_keys(arguments, &["range"]) || !fields["range"].is_string() {
-+            return Err(INVALID);
-+        }
-+    } else if fields.contains_key("doc") || fields.contains_key("window") || check_arguments(name, arguments).is_err() {
-+        return Err(INVALID);
-+    }
-+    Ok((name, fields))
-+}
-+
-+fn refusal(reason: &str) -> Value {
-+    json!({"ok": false,"reason":reason})
-+}
-+
-+fn resource(uri: &str, name: &str, description: &str) -> Value {
-+    json!({"uri":uri,"name":name,"description":description,"mimeType":"application/json"})
-+}
-+
-+pub fn serve(backend: CrewshipBackend, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-+    let mut server = Server::new(Box::new(backend));
-+    let mut initialized = false;
-+    let mut line = Vec::new();
-+    loop {
-+        line.clear();
-+        if (&mut input).take((MAX_LINE + 1) as u64).read_until(b'\n', &mut line)? == 0 {
-+            return Ok(());
-+        }
-+        if line.len() > MAX_LINE {
-+            return Err(io::Error::new(io::ErrorKind::InvalidData, "hosted RPC line too long"));
-+        }
-+        let response = match serde_json::from_slice::<Value>(&line) {
-+            Ok(msg) => {
-+                let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
-+                let id = msg.get("id").filter(|id| id.is_string() || id.is_number()).cloned();
-+                match method {
-+                    "initialize" if !initialized => {
-+                        let mut result = server.handle(msg);
-+                        if let Some(out) = result.as_mut().and_then(|reply| reply.get_mut("result")) {
-+                            out["instructions"] = json!(INSTRUCTIONS);
-+                            initialized = true;
-+                        }
-+                        result
-+                    }
-+                    "notifications/initialized" if initialized && id.is_none() => server.handle(msg),
-+                    "ping" if initialized => server.handle(msg),
-+                    _ => id.map(|id| {
-+                        if initialized
-+                            && msg.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-+                            && let Some(result) = server.backend().hosted_request(method, &msg["params"])
-+                        {
-+                            return json!({"jsonrpc":"2.0","id":id,"result":result});
-+                        }
-+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"method unavailable"}})
-+                    }),
-+                }
-+            }
-+            Err(_) => Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}})),
-+        };
-+        if let Some(response) = response {
-+            serde_json::to_writer(&mut output, &response)?;
-+            output.write_all(b"\n")?;
-+            output.flush()?;
-+        }
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn hosted_registry_matches_the_reviewed_pin() {
-+        assert!(registry_matches_profile());
-+    }
-+}
-diff --git a/crates/mcp/src/lib.rs b/crates/mcp/src/lib.rs
-index 7c66a26f..4f39ced0 100644
---- a/crates/mcp/src/lib.rs
-+++ b/crates/mcp/src/lib.rs
-@@ -17,6 +17,7 @@
- mod backend;
- pub mod control_auth;
- mod headless;
-+pub mod hosted;
- mod server;
- mod tools;
-
-diff --git a/crates/mcp/src/tools.rs b/crates/mcp/src/tools.rs
-index f6168752..7cb5af5f 100644
---- a/crates/mcp/src/tools.rs
-+++ b/crates/mcp/src/tools.rs
-@@ -624,6 +624,14 @@ fn screenshot(b: &mut dyn Backend, a: &Args) -> Result<Value, String> {
-     b.call("ui.screenshot", json!({"path": req_str(a, "path")?}))
- }
-
-+pub(crate) fn direct_write(name: &str, args: &Args) -> Option<(&'static str, Value)> {
-+    match name {
-+        "write_range" => Some(("range.setValues", pick(args, &["range", "values", "parse"]))),
-+        "set_cell" => Some(("cell.set", pick(args, &["cell", "input"]))),
-+        _ => None,
-+    }
-+}
-+
- fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> {
-     match name {
-         "execute_command" => {
-@@ -639,8 +647,10 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String>
-         "list_windows" => exec(b, "window.list", json!({})),
-         "inspect_workbook" => b.call("document.inspect", json!({})),
-         "read_range" => b.call("sheet.read", pick(a, &["range", "sheet", "formulas", "formatted"])),
--        "write_range" => exec(b, "range.setValues", pick(a, &["range", "values", "parse"])),
--        "set_cell" => exec(b, "cell.set", pick(a, &["cell", "input"])),
-+        "write_range" | "set_cell" => {
-+            let (command, params) = direct_write(name, a).ok_or("unknown write")?;
-+            exec(b, command, params)
-+        }
-         "get_cell" => exec(b, "cell.get", pick(a, &["cell"])),
-         "evaluate_formula" => {
-             let f = req_str(a, "formula")?;

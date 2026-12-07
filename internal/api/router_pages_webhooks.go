@@ -91,7 +91,7 @@ func (r *Router) registerPageWebhookRoutes() {
 	// sharing them between route groups would buy a guarantee a second replica
 	// takes straight back. What holds across every door and across replicas is
 	// the floor in the push transaction, because the ROW is shared.
-	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal())
+	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
 
 	authed := r.authMw.RequireAuth
 	wsCtx := r.authMw.RequireWorkspace

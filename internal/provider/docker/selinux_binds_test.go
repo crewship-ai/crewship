@@ -111,6 +111,8 @@ func TestPodmanSELinuxOwnershipHelperCleanupAfterCancellation(t *testing.T) {
 	p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/images/image/json"):
+			_, _ = w.Write([]byte(`{"Id":"sha256:ownership-helper","Config":{}}`))
 		case strings.HasSuffix(r.URL.Path, "/containers/create"):
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"Id":"owned-helper"}`))

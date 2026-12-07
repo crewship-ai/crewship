@@ -312,8 +312,8 @@ func TestCredTypeToProvider_Table(t *testing.T) {
 // ---- startSidecar ----
 
 // covSidecarInputRE extracts the base64 stdin payload from the launch script:
-// echo '<b64>' | /usr/bin/base64 -d | /usr/local/bin/crewship-sidecar --addr ...
-var covSidecarInputRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| /usr/bin/base64 -d \| /usr/local/bin/crewship-sidecar`)
+// echo '<b64>' | /bin/base64 -d | /usr/local/bin/crewship-sidecar --addr ...
+var covSidecarInputRE = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)' \| /bin/base64 -d \| /usr/local/bin/crewship-sidecar`)
 
 func covDecodeSidecarInput(t *testing.T, script string) map[string]any {
 	t.Helper()

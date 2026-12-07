@@ -26,6 +26,9 @@ type gridCraftMCPWriteEngine struct {
 	apply        CraftNativeAgentApply
 	inspect      CraftNativeAgentInspect
 	clearAddress string
+	// unchanged is a replace_in_range that matched no cell: nothing is
+	// written, and the save records a no-op without a new version.
+	unchanged bool
 }
 
 type gridCraftMCPPreparedWrite struct {
@@ -216,7 +219,24 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	}
 	defer closeSession()
 	started = time.Now()
-	plan, err := gridCraftMCPPlan(active, session, call)
+	var unchanged bool
+	if call.Name == gridCraftMCPReplaceTool {
+		// The replacement becomes one ordinary write_range over the cells it
+		// changes, resolved on this session's base, before the worker plans it.
+		write, err := gridCraftMCPReplaceWrite(active, session, profile, call)
+		if err != nil {
+			return zero, sheetApplyPhase(active, sheetApplyPlan, err)
+		}
+		if write == nil {
+			unchanged = true
+		} else {
+			call = *write
+		}
+	}
+	plan := gridCraftMCPPreparedWrite{commands: json.RawMessage("[]")}
+	if !unchanged {
+		plan, err = gridCraftMCPPlan(active, session, call)
+	}
 	craftsession.RecordWritePhase(active, "hosted_plan", 1, time.Since(started))
 	if err != nil {
 		return zero, sheetApplyPhase(active, sheetApplyPlan, err)
@@ -254,6 +274,7 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 		},
 		inspect:      gridCraftMCPUndoReader{session}.inspect,
 		clearAddress: clearAddress,
+		unchanged:    unchanged,
 	})
 	receipt, err := m.applyTool(active, e, store, profile, input)
 	if err != nil {

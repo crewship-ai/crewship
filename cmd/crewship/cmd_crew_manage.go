@@ -221,6 +221,9 @@ var crewCreateCmd = &cobra.Command{
 		if len(domains) > 0 {
 			body["allowed_domains"] = domains
 		}
+		if v, _ := flags.GetString("runtime-image"); v != "" {
+			body["runtime_image"] = v
+		}
 
 		client := newAPIClient()
 		resp, err := client.Post("/api/v1/crews", body)
@@ -608,6 +611,7 @@ func init() {
 	crewCreateCmd.Flags().Float64("cpus", 0, "Container CPU limit")
 	crewCreateCmd.Flags().Int("ttl", 0, "Auto-stop after idle hours (0 = never stop)")
 	crewCreateCmd.Flags().String("network-mode", "", "Network policy mode: free or restricted")
+	crewCreateCmd.Flags().String("runtime-image", "", "Base image for the crew container (see `crewship features base-images`); default is the server's")
 	crewCreateCmd.Flags().String("allowed-domains", "", "Comma-separated allowed domains for restricted mode (supports *.example.com wildcards)")
 	crewCreateCmd.Flags().Bool("allow-package-registries", false, "Also allow the common package registries (npm, pip, cargo, go, apt, Docker Hub)")
 	crewCreateCmd.Flags().Bool("allow-private-endpoints", false, "Allow agents to reach a private/LAN model endpoint (RFC1918/loopback); link-local/metadata stay blocked")

@@ -15,7 +15,10 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	stdmaps "maps"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,4 +131,54 @@ func validateServicesJSON(body string) error {
 		}
 	}
 	return nil
+}
+
+// Compare service definitions by name. Array order and JSON formatting do
+// not change which containers are declared.
+func serviceDefinitions(raw string) (map[string]serviceWire, error) {
+	var items []serviceWire
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &items); err != nil {
+			return nil, err
+		}
+	}
+	services := make(map[string]serviceWire, len(items))
+	for _, s := range items {
+		services[s.Name] = s
+	}
+	return services, nil
+}
+
+func serviceChanges(before, after string) (changed, processChanged bool, err error) {
+	prior, err := serviceDefinitions(before)
+	if err != nil {
+		return false, false, err
+	}
+	next, err := serviceDefinitions(after)
+	if err != nil {
+		return false, false, err
+	}
+	for name, svc := range next {
+		old, exists := prior[name]
+		if !exists || !sameServiceProcess(old, svc) {
+			return true, true, nil
+		}
+	}
+	return !reflect.DeepEqual(prior, next), false, nil
+}
+
+// Quota and generation settings govern storage capacity. Mounts and health
+// checks affect what the service can execute, just like its main command.
+func sameServiceProcess(a, b serviceWire) bool {
+	mounts := func(s serviceWire) map[string]string {
+		m := make(map[string]string, len(s.Volumes))
+		for _, v := range s.Volumes {
+			m[v.Mount] = v.Name
+		}
+		return m
+	}
+	return a.Image == b.Image && slices.Equal(a.Command, b.Command) &&
+		stdmaps.Equal(a.Env, b.Env) && slices.Equal(a.EnvRefs, b.EnvRefs) &&
+		slices.Equal(a.Ports, b.Ports) && reflect.DeepEqual(a.Healthcheck, b.Healthcheck) &&
+		stdmaps.Equal(mounts(a), mounts(b))
 }

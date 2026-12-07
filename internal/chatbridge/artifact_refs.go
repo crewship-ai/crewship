@@ -43,6 +43,14 @@ type ArtifactRefRecorder interface {
 	RecordArtifactRefVersions(context.Context, *chataudience.Receipt, string, []string, map[string]int64) error
 }
 
+// ArtifactSheetRefRecorder is optional. With the workspace flag off it says
+// whether these references are all Sheets that the instance administrator's
+// agents switch opens; only then are they used. Anything else is ignored as
+// with the flag off.
+type ArtifactSheetRefRecorder interface {
+	ArtifactSheetRefsEnabled(ctx context.Context, workspace string, pageIDs []string) (bool, error)
+}
+
 func (b *Bridge) SetArtifactRefRecorder(recorder ArtifactRefRecorder) {
 	b.artifactRefRecorder = recorder
 }
@@ -152,6 +160,7 @@ func attachedGridCraftRunPrompt(content, pageID string) string {
 	return content + "\n\nThe person attached the Sheet @" + pageID + " to this message. Work on that Sheet through the gridcraft MCP tools offered in this run. " +
 		"Use inspect_workbook for sheet names and read_range with formulas:true to read formulas. " +
 		"If the person requested an edit and write_range or set_cell is offered, use the appropriate tool with the read_receipt from the target read and check the save result. " +
+		"If replace_in_range is offered and the edit changes a text prefix in many cells or formula literals, send one replace_in_range call with the read_receipt instead of rewriting each cell. " +
 		"The server checks consent and permissions. If no write tool is offered or the server refuses the edit, tell the person why. " +
 		"Keep the work on the attached Sheet and do not open or edit a copy."
 }

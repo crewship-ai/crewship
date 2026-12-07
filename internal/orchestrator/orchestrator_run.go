@@ -503,6 +503,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		releaseAgent()
 		return fmt.Errorf("reserve run runtime: %w", useErr)
 	}
+	if network, ok := runtimeUse.Network(); ok {
+		req.NetworkMode = network.Mode
+		req.AllowedDomains = network.AllowedDomains
+		req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(network.AllowPrivateEndpoints)
+	}
 	spans.Mark("admission")
 	releaseRunSlot := func() { runtimeUse.Release(); releaseServer(); releaseAgent() }
 	// slotTransferredToHold is set when a detached exec whose stop could not
@@ -1579,6 +1584,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		scrubbedOutput := outScrub.Scrub(strings.TrimSpace(rawOutput))
 		adapterErr := newAdapterExecError(req.CLIAdapter, binary, exitCode, scrubbedOutput)
 		adapterErr.ContainerGone = o.containerGoneAfterExit(ctx, req.ContainerID, exitCode)
+		if adapterErr.ContainerGone {
+			adapterErr.StopReason = provider.CrewStopReason(req.CrewID, runState.StartedAt)
+		}
 		execErr = adapterErr
 		if outputErr != nil {
 			execErr = errors.Join(adapterErr, outputErr)
@@ -1892,6 +1900,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			o.warnCredentialIsolationFailOpenOnce(req.AgentID)
 		}
 		env = BuildEnvVarsSidecar(*req, keeperEnabled)
+		bindNetworkDenialProof(env, internaltoken.NetworkDenialProof(runKey, req.WorkspaceID, req.AgentID, req.RunID))
 		// #812: hand THIS agent its own per-agent bearer token. The agent
 		// presents it (Authorization: Bearer $CREWSHIP_AGENT_TOKEN) on sidecar
 		// calls — escalate/query curls and the memory MCP config — so the

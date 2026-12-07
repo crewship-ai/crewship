@@ -163,3 +163,29 @@ func TestAgentInboxState_DefaultOffAndExplicitOverrides(t *testing.T) {
 		t.Fatal("clearing the override did not disable the feature")
 	}
 }
+
+func TestIsEnabledDefaultOnWith_OnlyAnOverrideDecides(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	if got, err := IsEnabledDefaultOnWith(ctx, db, "ws_a", "missing_flag"); err != nil || !got {
+		t.Fatalf("undefined flag = %v, %v; want on", got, err)
+	}
+	insertFlag(t, db, "flag_1", "artifact_agent_access_modes", false)
+	insertOverride(t, db, "flag_1", "ws_a", false)
+	insertFlag(t, db, "flag_2", "other", false)
+	insertOverride(t, db, "flag_2", "ws_a", true)
+	for _, c := range []struct {
+		ws, key string
+		want    bool
+	}{
+		{"ws_a", "artifact_agent_access_modes", false}, // explicit workspace off wins
+		{"ws_b", "artifact_agent_access_modes", true},  // instance default off is ignored
+		{"ws_a", "other", true},                        // explicit on
+	} {
+		got, err := IsEnabledDefaultOnWith(ctx, db, c.ws, c.key)
+		if err != nil || got != c.want {
+			t.Errorf("%s/%s = %v, %v; want %v", c.ws, c.key, got, err, c.want)
+		}
+	}
+}

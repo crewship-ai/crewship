@@ -3,9 +3,13 @@ package sidecar
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -318,4 +322,72 @@ func (s *Server) emitJournal(ctx context.Context, entryType, summary string, pay
 	// We don't care about the response body — crewshipd returns the
 	// generated id, but the sidecar has nowhere to use it.
 	_ = resp.Body.Close()
+}
+
+func (s *Server) recordNetworkDenial(denied *http.Request, authority string, port int) string {
+	if s.ipc == nil || s.ipc.CrewID == "" || s.ipc.BaseURL == "" {
+		return ""
+	}
+	var proof string
+	scheme, value, _ := strings.Cut(denied.Header.Get("Proxy-Authorization"), " ")
+	if strings.EqualFold(scheme, "Basic") && len(value) < 4096 {
+		if raw, err := base64.StdEncoding.DecodeString(value); err == nil {
+			if name, p, found := strings.Cut(string(raw), ":"); found && name == "network-request" {
+				if ws, _, _, ok := internaltoken.VerifyNetworkDenialProof(s.ipc.AgentRunKey, p); ok && ws == s.ipc.WorkspaceID {
+					proof = p
+				}
+			}
+		}
+	}
+	body, err := json.Marshal(map[string]any{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "authority": authority, "default_port": port, "origin_proof": proof})
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(denied.Context(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.ipc.BaseURL+"/api/v1/internal/network-requests", bytes.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("X-Internal-Token", s.ipc.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ipcClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var result struct {
+		ID string `json:"request_id"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&result) != nil {
+		return ""
+	}
+	return result.ID
+}
+
+func (s *Server) handleNetworkWait(w http.ResponseWriter, r *http.Request) {
+	if s.ipc == nil || s.liveRunToken(r) == "" {
+		http.Error(w, "live run required", 403)
+		return
+	}
+	var body struct {
+		Request string `json:"request_id"`
+		Host    string `json:"host"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil || (body.Request == "" && body.Host == "") {
+		http.Error(w, "request_id or host required", 400)
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{"workspace_id": s.ipc.WorkspaceID, "crew_id": s.ipc.CrewID, "request_id": body.Request, "host": body.Host})
+	resp, err := s.ipcRequestJSONWithRun(r.Context(), http.MethodPost, "/api/v1/internal/network-requests/wait", payload, s.liveRunToken(r))
+	if err != nil {
+		http.Error(w, "network wait unavailable", 502)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.status)
+	_, _ = w.Write(resp.body)
 }

@@ -783,3 +783,15 @@ func TestCrewSuggestRunE_ServerAndDecodeErrors(t *testing.T) {
 		t.Fatal("want decode error for malformed suggest response")
 	}
 }
+
+func TestCrewUpdateRunENetworkPolicyDenial(t *testing.T) {
+	stub := covSetupCli4(t)
+	path := "/api/v1/crews/" + covCrewIDCli4
+	stub.OnPatch(path, clitest.ErrorResponse(403, "Insufficient permission to expand this crew's network"))
+	c := covFreshCmd(crewUpdateCmd, declareCrewUpdateFlags)
+	covSetFlagsCli4(t, c, map[string]string{"allowed-domains": "docs.example.org"})
+	err := c.RunE(c, []string{covCrewIDCli4})
+	if err == nil || !strings.Contains(err.Error(), "Insufficient permission") || len(stub.CallsFor("PATCH", path)) != 1 {
+		t.Fatalf("crew update must surface the policy denial: %v", err)
+	}
+}

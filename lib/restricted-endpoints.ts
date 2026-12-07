@@ -103,6 +103,8 @@ export const RESTRICTED_FE_ENDPOINTS = [
   "GET /api/v1/chats/{chatId}/restricted-attempts",
   "POST /api/v1/agents/{agentId}/chats",
   "GET /api/v1/chats/{chatId}/messages",
+  "GET /api/v1/chats/{chatId}/network-requests",
+  "POST /api/v1/chats/{chatId}/network-requests/{request}/feedback",
 ] as const
 
 /**

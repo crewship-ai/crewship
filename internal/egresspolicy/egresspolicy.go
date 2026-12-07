@@ -113,7 +113,7 @@ func checkInternal(ctx context.Context, db *sql.DB, crewID, host string, opts ht
 	var mode string
 	var domainsJSON sql.NullString
 	err := db.QueryRowContext(ctx,
-		`SELECT COALESCE(network_mode, 'free'), allowed_domains
+		`SELECT COALESCE(network_mode, 'free'), COALESCE(network_runtime_domains,allowed_domains)
 		   FROM crews
 		  WHERE id = ? AND deleted_at IS NULL`,
 		crewID,
@@ -182,7 +182,7 @@ type Effective struct {
 // unreadable, unknown or missing state is an error, so callers can fail closed.
 func ResolveEffective(ctx context.Context, q Querier, crewID string) (Effective, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT COALESCE(network_mode, 'free'), allowed_domains
+		`SELECT COALESCE(network_mode, 'free'), COALESCE(network_runtime_domains,allowed_domains)
 		   FROM crews WHERE id = ? AND deleted_at IS NULL`, crewID)
 	if err != nil {
 		return Effective{}, fmt.Errorf("crew network policy lookup for crew %q failed: %w", crewID, err)

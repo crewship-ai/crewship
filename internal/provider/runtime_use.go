@@ -3,11 +3,13 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 )
 
 var ErrRuntimeUseReleased = errors.New("runtime use reservation has been released")
 var ErrRuntimeUseBusy = errors.New("runtime admission is waiting for an exclusive lifecycle change")
+var ErrRuntimeUsesInvalidated = errors.New("revoked runtime users have not released their reservations")
 
 type runtimeUseNoWaitKey struct{}
 
@@ -31,6 +33,7 @@ type RuntimeUseGate struct {
 	readers        int
 	writer         bool
 	waitingWriters int
+	invalidated    bool
 	changed        chan struct{}
 }
 
@@ -57,11 +60,25 @@ func (g *RuntimeUseGate) UseNotify(ctx context.Context, onWait func()) (func(), 
 			g.mu.Unlock()
 			return nil, err
 		}
+		if g.invalidated {
+			g.mu.Unlock()
+			return nil, ErrRuntimeUsesInvalidated
+		}
 		if !g.writer && g.waitingWriters == 0 {
 			g.readers++
 			g.mu.Unlock()
 			var once sync.Once
-			return func() { once.Do(func() { g.mu.Lock(); g.readers--; g.notifyLocked(); g.mu.Unlock() }) }, nil
+			return func() {
+				once.Do(func() {
+					g.mu.Lock()
+					defer g.mu.Unlock()
+					g.readers--
+					if g.readers == 0 {
+						g.invalidated = false
+					}
+					g.notifyLocked()
+				})
+			}, nil
 		}
 		if RuntimeUseNoWait(ctx) {
 			g.mu.Unlock()
@@ -79,6 +96,26 @@ func (g *RuntimeUseGate) UseNotify(ctx context.Context, onWait func()) (func(), 
 		}
 		g.mu.Lock()
 	}
+}
+
+// InvalidateUses prevents new work from reusing a revoked runtime while an
+// old reservation can still issue commands against its container ID.
+func (g *RuntimeUseGate) InvalidateUses() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.invalidated = g.readers != 0
+	g.notifyLocked()
+}
+
+// CheckInvalidatedUses also protects callers already queued for setup when
+// revocation invalidated their reservations.
+func (g *RuntimeUseGate) CheckInvalidatedUses() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.invalidated {
+		return ErrRuntimeUsesInvalidated
+	}
+	return nil
 }
 
 func (g *RuntimeUseGate) Exclusive(ctx context.Context) (func(), error) {
@@ -129,6 +166,22 @@ type runtimeUseRefs struct {
 	refs                int
 	crewID, containerID string
 	release             func()
+	network             *CrewRuntimeNetwork
+}
+
+// CrewRuntimeNetwork is the effective sidecar policy read while a runtime
+// reservation is held. Deferred allowlist edits keep returning the old policy
+// until the idle reconciler confirms that it applied the new one.
+type CrewRuntimeNetwork struct {
+	Mode                  string
+	AllowedDomains        []string
+	AllowPrivateEndpoints bool
+}
+
+func (n CrewRuntimeNetwork) ApplyTo(cfg *CrewConfig) {
+	cfg.NetworkMode = n.Mode
+	cfg.AllowedDomains = n.AllowedDomains
+	cfg.AllowPrivateEndpoints = n.AllowPrivateEndpoints
 }
 
 // RuntimeUse pins one concrete runtime. Each retained handle is independently
@@ -141,7 +194,25 @@ type RuntimeUse struct {
 }
 
 func NewRuntimeUse(crewID, containerID string, release func()) *RuntimeUse {
-	return &RuntimeUse{state: &runtimeUseRefs{refs: 1, crewID: crewID, containerID: containerID, release: release}}
+	return NewRuntimeUseWithNetwork(crewID, containerID, release, nil)
+}
+
+func NewRuntimeUseWithNetwork(crewID, containerID string, release func(), network *CrewRuntimeNetwork) *RuntimeUse {
+	if network != nil {
+		copy := *network
+		copy.AllowedDomains = slices.Clone(network.AllowedDomains)
+		network = &copy
+	}
+	return &RuntimeUse{state: &runtimeUseRefs{refs: 1, crewID: crewID, containerID: containerID, release: release, network: network}}
+}
+
+func (u *RuntimeUse) Network() (CrewRuntimeNetwork, bool) {
+	if u == nil || u.state == nil || u.state.network == nil {
+		return CrewRuntimeNetwork{}, false
+	}
+	n := *u.state.network
+	n.AllowedDomains = slices.Clone(n.AllowedDomains)
+	return n, true
 }
 func (u *RuntimeUse) ContainerID() string {
 	if u == nil || u.state == nil {

@@ -605,7 +605,6 @@ var volumeExclusions = []string{
 	".local/share/cursor-agent/",
 	".local/share/pnpm/",
 	".local/share/yarn/",
-	".local/state/", // logs/state we don't need
 	".npm/",
 	".yarn/cache/",
 	// Anywhere in the tree
@@ -614,6 +613,12 @@ var volumeExclusions = []string{
 	".pytest_cache/",
 	".mypy_cache/",
 	".ruff_cache/",
+}
+
+// CrewHomePathExcluded reports whether a path relative to /home/agent is
+// skipped by the Standard and Full collectors.
+func CrewHomePathExcluded(relativePath string) bool {
+	return shouldExclude(relativePath, volumeExclusions)
 }
 
 // varLibExclusions filters /var/lib content. Most of /var/lib is the

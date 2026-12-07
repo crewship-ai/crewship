@@ -265,6 +265,11 @@ func (p *Provisioner) resolveFeatures(ctx context.Context, cfg *Config) ([]*Reso
 // dependency order (the container-commit path). beforeInstall fires per feature
 // for progress reporting.
 func (p *Provisioner) installResolvedFeatures(ctx context.Context, containerID string, sorted []*ResolvedFeature, optionsByRef map[string]map[string]any, beforeInstall func(featureID string), sink ProvisionSink) error {
+	if len(sorted) > 0 {
+		if err := p.installer.RemoveBrokenAptSources(ctx, containerID); err != nil {
+			return err
+		}
+	}
 	for _, feature := range sorted {
 		if beforeInstall != nil {
 			beforeInstall(feature.Metadata.ID)
@@ -272,7 +277,7 @@ func (p *Provisioner) installResolvedFeatures(ctx context.Context, containerID s
 		emitProvision(sink, ProvisionEvent{Step: ProvStepFeatureInstall, Feature: feature.Metadata.ID, Status: ProvStatusStarted})
 		start := time.Now()
 		opts := optionsByRef[feature.Ref]
-		if err := p.installer.InstallFeature(ctx, containerID, feature, opts); err != nil {
+		if err := p.installFeatureRetryingNetwork(ctx, containerID, feature, opts); err != nil {
 			emitProvision(sink, ProvisionEvent{
 				Step:       ProvStepFeatureInstall,
 				Feature:    feature.Metadata.ID,
@@ -673,4 +678,24 @@ func (p *Provisioner) cleanupMiseBuildCache(ctx context.Context, containerID str
 		return fmt.Errorf("mise cache cleanup exited with code %d", code)
 	}
 	return nil
+}
+
+// installFeatureRetryingNetwork reruns a feature whose install broke off on a
+// download (transientBuildFailure), as the image build does. Feature
+// installers are written to be rerun: they check what is already in place.
+func (p *Provisioner) installFeatureRetryingNetwork(ctx context.Context, containerID string, feature *ResolvedFeature, opts map[string]any) error {
+	var err error
+	for attempt := 1; attempt <= buildNetworkAttempts; attempt++ {
+		err = p.installer.InstallFeature(ctx, containerID, feature, opts)
+		if err == nil || ctx.Err() != nil || !transientBuildFailure.MatchString(err.Error()) || attempt == buildNetworkAttempts {
+			return err
+		}
+		p.logger.Warn("feature install hit a network failure; retrying", "feature", feature.Metadata.ID, "attempt", attempt)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(attempt) * buildRetryBackoff):
+		}
+	}
+	return err
 }

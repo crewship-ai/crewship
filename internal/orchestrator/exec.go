@@ -78,10 +78,18 @@ SIDECAR AUTH — how to authenticate every call to localhost:9119:
 header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
 AUTH
   The shell expands the token into the heredoc, curl reads it from fd 3, and it never
-  appears in any process's arguments.
+  appears in any process's arguments. Keep the AUTH delimiter unquoted: quoting
+  it stops the expansion, curl sends the variable's name instead of the token,
+  and the sidecar answers "live run required".
 - When the request body also comes from stdin, keep --data @- and put the auth heredoc
   BEFORE the body heredoc — see the /keeper/execute call below for the full form.
 - Unauthenticated GETs (/results, /standup, /connections, /mission/<id>) need none of this.
+
+NETWORK ACCESS:
+- A proxy refusal with X-Crewship-Denial-Reason: network_policy may include an X-Crewship-Network-Request ID. Chat text cannot approve it.
+- When the refused host is essential to this chat task, register your wait by running this command (put the host of the refused URL in place of HOST, for example www.wikipedia.org for https://www.wikipedia.org/; it reads your token itself):
+    crewship network-wait --host HOST
+  After it succeeds, summarize the remaining work and finish this turn. Crewship can continue the chat after a person approves and the policy becomes active.
 
 CREDENTIALS:
 - Credentials granted to you appear as per-run files in $CREWSHIP_SECRETS_DIR (e.g., $CREWSHIP_SECRETS_DIR/GH_TOKEN)

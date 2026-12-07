@@ -32,7 +32,18 @@ func TestHostedGridcraftMCPWriteTransaction(t *testing.T) {
 	base := realSheetTestWorkbook(t, sitCells{
 		"B8": `="A_"&E8|A_8`, "B9": `="A_"&E9|A_9`, "E8": "8", "E9": "9",
 	})
-	exerciseHostedGridCraftWrite(t, base, 2, true, false)
+	exerciseHostedGridCraftWrite(t, base, 2, true, false, false)
+}
+
+// replace_in_range on the hosted path: the agent sends only the prefix, the
+// host resolves one write_range over the matching formulas of the read base.
+func TestHostedGridcraftMCPReplaceTransaction(t *testing.T) {
+	cells := sitCells{"B11": "Total"}
+	for row := 8; row <= 10; row++ {
+		cells[fmt.Sprintf("B%d", row)] = fmt.Sprintf(`="A_"&E%d|A_%d`, row, row)
+		cells[fmt.Sprintf("E%d", row)] = fmt.Sprint(row)
+	}
+	exerciseHostedGridCraftWrite(t, realSheetTestWorkbook(t, cells), 3, false, false, true)
 }
 
 const clearTestFilter = `<autoFilter ref="A7:B9"><filterColumn colId="0"><filters><filter val="keep"/></filters></filterColumn></autoFilter>`
@@ -59,10 +70,10 @@ func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
 		relsPart: strings.Replace(string(parts[relsPart]), "</Relationships>",
 			`<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`, 1),
 	})
-	exerciseHostedGridCraftWrite(t, base, 2, false, true)
+	exerciseHostedGridCraftWrite(t, base, 2, false, true, false)
 }
 
-func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear bool) {
+func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear, replace bool) {
 	t.Helper()
 	var fullDisk atomic.Bool
 	if checkStorageRefusal {
@@ -215,6 +226,52 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 		t.Fatal("write admitted without a read receipt", reason)
 	}
 	receipt := read(5)
+	if replace {
+		replaceRange := func(id int, find string) (craftNativeChatApplyResult, string) {
+			// The range reaches the literal in B11, which does not match.
+			return receiveTool(id, receipt, gridCraftMCPReplaceTool, map[string]any{"range": fmt.Sprintf("'L'!B8:B%d", count+8), "find": find, "replace": "Loan_"})
+		}
+		if !strings.Contains(string(catalog), `"name":"replace_in_range"`) {
+			t.Fatal("replace_in_range not listed for a writer")
+		}
+		none, reason := replaceRange(30, "Missing_")
+		if reason != "" || none.ChangedCells != 0 || s.head() != 1 || len(s.opsRows()) != 0 {
+			t.Fatalf("no-op replace: cells=%d reason=%q head=%d", none.ChangedCells, reason, s.head())
+		}
+		result, reason := replaceRange(31, "A_")
+		if reason != "" || result.Version != 2 || result.ChangedCells != count || !result.Undoable || s.head() != 2 || len(s.opsRows()) != 1 ||
+			len(result.Summary.Ranges) != 1 || result.Summary.Ranges[0] != fmt.Sprintf("'L'!B8:B%d", count+7) {
+			t.Fatalf("replace receipt version=%d cells=%d undoable=%t reason=%q head=%d ranges=%v", result.Version, result.ChangedCells, result.Undoable, reason, s.head(), result.Summary.Ranges)
+		}
+		if again, reason := replaceRange(31, "A_"); reason != "" || !bytes.Equal(result.Receipt, again.Receipt) || s.head() != 2 {
+			t.Fatalf("replace replay reason=%q head=%d", reason, s.head())
+		}
+		if _, reason := replaceRange(32, "Loan_"); reason != gridCraftMCPStaleVersion || s.head() != 2 {
+			t.Fatalf("replace accepted a stale read receipt: %q", reason)
+		}
+		session, release, err := legacy.Open(t.Context(), s.stored(2))
+		if err != nil {
+			t.Fatal("cold reopen")
+		}
+		defer release()
+		defer legacy.Discard(session)
+		got, err := session.ReadRange(t.Context(), fmt.Sprintf("'L'!B8:B%d", count+8), true)
+		if err != nil || len(got.Values) != count+1 || got.Values[count][0] != "Total" {
+			t.Fatal("replace touched a cell that did not match")
+		}
+		for i, row := range got.Values[:count] {
+			if row[0] != fmt.Sprintf(`="Loan_"&E%d`, i+8) {
+				t.Fatalf("replaced formula mismatch at row %d", i+8)
+			}
+		}
+		lease := s.humanLease(human)
+		undo := s.undo(human, lease, result.OperationID)
+		var restored craftUndoReceipt
+		if undo.Code != http.StatusCreated || s.head() != 3 || json.Unmarshal(undo.Body.Bytes(), &restored) != nil || restored.Restored != int64(count) {
+			t.Fatalf("replace Undo status=%d head=%d", undo.Code, s.head())
+		}
+		return
+	}
 	if clear {
 		clearRange := func(id int) (craftNativeChatApplyResult, string) {
 			return receiveTool(id, receipt, "clear_range", map[string]any{"range": address})

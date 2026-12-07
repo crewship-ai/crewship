@@ -11,7 +11,10 @@ import (
 type craftWorkbookReplace struct {
 	sheet, address, find, replacement string
 	formulaLiteral                    bool
-	area                              nativeAgentEngineArea
+	// textAndFormula rewrites literal text and the leading string literal of
+	// a formula, each by the rule of its own mode (hosted replace_in_range).
+	textAndFormula bool
+	area           nativeAgentEngineArea
 }
 
 // A replacement is a standalone operation. It has to resolve its exact write
@@ -165,7 +168,7 @@ func (r craftWorkbookReplace) replaceInput(input string) (string, error) {
 	if r.find == r.replacement {
 		return "", nil
 	}
-	if !r.formulaLiteral {
+	if !r.formulaLiteral && !(r.textAndFormula && strings.HasPrefix(input, "=")) {
 		literal, ok := strings.CutPrefix(input, "'")
 		tail, matches := strings.CutPrefix(literal, r.find)
 		if ok && matches {

@@ -49,7 +49,7 @@ package api
 import "net/http"
 
 func (r *Router) registerPageTransferRoutes() {
-	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal())
+	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
 	if r.pages != nil {
 		p.SetProjectStore(r.pages.projectStore)
 	}

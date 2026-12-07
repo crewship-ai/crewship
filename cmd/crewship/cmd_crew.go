@@ -200,6 +200,8 @@ var crewGetCmd = &cobra.Command{
 			// #1648: configured vs effective. See networkModeDisplay.
 			NetworkModeEnforced         *bool    `json:"network_mode_enforced" yaml:"network_mode_enforced"`
 			NetworkModeUnenforcedReason string   `json:"network_mode_unenforced_reason" yaml:"network_mode_unenforced_reason"`
+			NetworkApplyState           string   `json:"network_apply_state,omitempty" yaml:"network_apply_state,omitempty"`
+			NetworkApplyError           string   `json:"network_apply_error,omitempty" yaml:"network_apply_error,omitempty"`
 			AllowedDomains              []string `json:"allowed_domains" yaml:"allowed_domains"`
 			// #1377: the API has always returned this; the CLI projection
 			// dropped it, so `crew get` couldn't answer "is private egress on?"
@@ -255,6 +257,12 @@ var crewGetCmd = &cobra.Command{
 			{"CPUs", fmt.Sprintf("%.1f", crew.CPUs)},
 			{"TTL", ttlStr},
 			{"Network Mode", networkMode},
+		}
+		if crew.NetworkApplyState != "" {
+			pairs = append(pairs, []string{"Network policy", crew.NetworkApplyState})
+		}
+		if crew.NetworkApplyError != "" {
+			pairs = append(pairs, []string{"Network policy error", crew.NetworkApplyError})
 		}
 		// The reason goes on its own line rather than into the mode string:
 		// it is a sentence, and an operator who sees NOT ENFORCED needs to
