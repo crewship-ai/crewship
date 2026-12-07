@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/provider"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
@@ -21,10 +22,14 @@ type ProvisioningHandler struct {
 	gcClock                    func() time.Time // nil uses the system clock
 	lastCompleteReferenceSweep time.Time        // protected by mu
 	gcWake                     chan struct{}
-	legacyImageEviction        bool   // deprecated opt-in alias; protected by mu
-	instanceID                 string // image ownership; read/written under mu
-	runtimeRestarter           provider.CrewRuntimeRestarter
-	sandboxRuntime             provider.SandboxRuntime // optional qualification backend; set before serving
+	reclaimMu                  sync.Mutex // one reclaim pass at a time (crew_image_reclaim.go)
+	// imageStorageUsage measures the image store for reclaim; nil uses
+	// imageStorageRoot with diskusage.Usage. Tests substitute it.
+	imageStorageUsage   func(ctx context.Context) (diskusage.Stats, error)
+	legacyImageEviction bool   // deprecated opt-in alias; protected by mu
+	instanceID          string // image ownership; read/written under mu
+	runtimeRestarter    provider.CrewRuntimeRestarter
+	sandboxRuntime      provider.SandboxRuntime // optional qualification backend; set before serving
 
 	db             *sql.DB
 	logger         *slog.Logger

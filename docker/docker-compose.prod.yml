@@ -110,6 +110,7 @@ services:
       # declares devcontainer FEATURES. Crewship shells out to the docker CLI
       # with DOCKER_HOST pinned here. Granting BUILD is a real widening: a
       # build runs arbitrary RUN steps against arbitrary base images.
+      # BUILD also lets image reclaim trim the build cache (POST /build/prune).
       # BUILD: 1
       # SESSION: 1
 

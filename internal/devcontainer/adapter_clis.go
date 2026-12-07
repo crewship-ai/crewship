@@ -45,10 +45,10 @@ type AdapterCLI struct {
 // ones `crewship runtimes list` shows under the "tools" category; the droid
 // installer is the one cmd/crewship/seeddata/builtin/crews.yaml runs.
 var adapterCLIs = []AdapterCLI{
-	{Adapter: "CLAUDE_CODE", Binary: "claude", MiseTool: "claude", Version: "2.1.325", FeatureIDs: []string{"claude-code"}},
-	{Adapter: "CODEX_CLI", Binary: "codex", MiseTool: "codex", Version: "0.169.0"},
-	{Adapter: "GEMINI_CLI", Binary: "gemini", MiseTool: "gemini-cli", Version: "0.68.0"},
-	{Adapter: "OPENCODE", Binary: "opencode", MiseTool: "opencode", Version: "2.3.0"},
+	{Adapter: "CLAUDE_CODE", Binary: "claude", MiseTool: "claude", Version: "2.1.337", FeatureIDs: []string{"claude-code"}},
+	{Adapter: "CODEX_CLI", Binary: "codex", MiseTool: "codex", Version: "0.174.0"},
+	{Adapter: "GEMINI_CLI", Binary: "gemini", MiseTool: "gemini-cli", Version: "0.72.1"},
+	{Adapter: "OPENCODE", Binary: "opencode", MiseTool: "opencode", Version: "2.4.5"},
 	{Adapter: "CURSOR_CLI", Binary: "cursor-agent", MiseTool: "cursor-agent", Version: "2026.11.13-eacade1"},
 	// The Factory installer copies the binary to $HOME/.local/bin, which is
 	// under the home volume and therefore invisible at runtime; it is run

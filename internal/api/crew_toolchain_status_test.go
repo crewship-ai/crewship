@@ -13,7 +13,7 @@ func TestProvisionStatusToolchainEvidenceRequiresBuiltImage(t *testing.T) {
 	h, wsID, crewID := covProvRig(t, &covCommitClient{}, "")
 	seedAgentRow(t, h.db, "toolchain-agent", wsID, crewID, "Toolchain", "toolchain", "AGENT")
 
-	requirements, err := json.Marshal(devcontainer.AggregatedRequirements{AdapterReleasePolicy: map[string]string{"claude": "2.1.325"}, Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: "sha256:fixture", Tools: []devcontainer.ToolchainTool{{Binary: "claude", Version: "2.1.263", Status: "observed"}}}})
+	requirements, err := json.Marshal(devcontainer.AggregatedRequirements{AdapterReleasePolicy: map[string]string{"claude": "2.1.337"}, Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: "sha256:fixture", Tools: []devcontainer.ToolchainTool{{Binary: "claude", Version: "2.1.263", Status: "observed"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestProvisionStatusToolchainEvidenceRequiresBuiltImage(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if got := response.Toolchain.Requested; len(got) != 1 || got[0].Binary != "claude" || got[0].Source != "devcontainer_feature" || got[0].Selector != "2.1.325" || !got[0].Exact {
+		if got := response.Toolchain.Requested; len(got) != 1 || got[0].Binary != "claude" || got[0].Source != "devcontainer_feature" || got[0].Selector != "2.1.337" || !got[0].Exact {
 			t.Fatalf("default feature pin missing from requested toolchain: %+v", got)
 		}
 		if image == "" {

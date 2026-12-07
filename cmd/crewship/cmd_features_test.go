@@ -73,7 +73,7 @@ func TestBaseImagesCatalog_ContainsCommonRuntimes(t *testing.T) {
 	t.Parallel()
 
 	// Sanity: the catalog should cover the major stacks Crewship ships.
-	wantSubstr := []string{"javascript-node", "python", "go", "rust", "base", "universal"}
+	wantSubstr := []string{"javascript-node", "python", "go", "rust", "java", "base"}
 	for _, w := range wantSubstr {
 		found := false
 		for _, b := range baseImagesCatalog {
@@ -84,6 +84,18 @@ func TestBaseImagesCatalog_ContainsCommonRuntimes(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("catalog should cover %q-based image", w)
+		}
+	}
+}
+
+// Universal 5 and 6 ship an "ssh" group at GID 1001, the agent's group, so
+// common-utils cannot create the agent user in them. Keep the image off the
+// offer for new crews until it builds and answers on Docker and both Podmans.
+func TestBaseImagesCatalog_OmitsUniversal(t *testing.T) {
+	t.Parallel()
+	for _, b := range baseImagesCatalog {
+		if strings.Contains(b.Image, "/universal:") {
+			t.Errorf("catalog offers %s", b.Image)
 		}
 	}
 }

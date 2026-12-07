@@ -82,7 +82,7 @@ func TestEnsureAdapterCLIs(t *testing.T) {
 			t.Fatal(err)
 		}
 		tools := miseTools(t, plan.MiseConfig)
-		if tools["claude"] != "2.1.325" {
+		if tools["claude"] != "2.1.337" {
 			t.Errorf("claude tool not added: %v", tools)
 		}
 		if len(plan.AddedTools) != 1 || plan.AddedTools[0] != "claude" {
@@ -100,7 +100,7 @@ func TestEnsureAdapterCLIs(t *testing.T) {
 			t.Fatal(err)
 		}
 		tools := miseTools(t, plan.MiseConfig)
-		if tools["node"] != "22" || tools["claude"] != "2.1.0" || tools["codex"] != "0.169.0" {
+		if tools["node"] != "22" || tools["claude"] != "2.1.0" || tools["codex"] != "0.174.0" {
 			t.Errorf("tools = %v", tools)
 		}
 		if !strings.Contains(plan.MiseConfig, `"FOO":"bar"`) {
@@ -132,7 +132,7 @@ func TestEnsureAdapterCLIs(t *testing.T) {
 			t.Fatal(err)
 		}
 		tools := miseTools(t, plan.MiseConfig)
-		if tools["node"] != "22" || tools["gemini-cli"] != "0.68.0" {
+		if tools["node"] != "22" || tools["gemini-cli"] != "0.72.1" {
 			t.Errorf("tools = %v", tools)
 		}
 	})
@@ -202,10 +202,10 @@ func TestImageCoversAdapter(t *testing.T) {
 // version pins must not be silently upgraded.
 func TestEnsureAdapterCLIsStableRelease(t *testing.T) {
 	for _, tc := range []struct{ adapter, tool, version string }{
-		{"CLAUDE_CODE", "claude", "2.1.325"},
-		{"CODEX_CLI", "codex", "0.169.0"},
-		{"GEMINI_CLI", "gemini-cli", "0.68.0"},
-		{"OPENCODE", "opencode", "2.3.0"},
+		{"CLAUDE_CODE", "claude", "2.1.337"},
+		{"CODEX_CLI", "codex", "0.174.0"},
+		{"GEMINI_CLI", "gemini-cli", "0.72.1"},
+		{"OPENCODE", "opencode", "2.4.5"},
 	} {
 		t.Run(tc.adapter, func(t *testing.T) {
 			for _, before := range []string{"", `{"tools":{"` + tc.tool + `":"latest"}}`} {

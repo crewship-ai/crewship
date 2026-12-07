@@ -92,6 +92,11 @@ const proxyVarPOST = "POST"
 // derivation matches it exactly.
 var allowList = []Endpoint{
 	{
+		Method: "BuildCachePrune", HTTP: "POST /build/prune", ProxyVars: []string{"BUILD", proxyVarPOST},
+		Tier: TierDevcontainer, Packages: []string{"internal/api"},
+		Why: "image reclaim trims the BuildKit cache that devcontainer feature builds leave behind when the image store runs short; refused, the pass skips it",
+	},
+	{
 		Method: "ContainerCommit", HTTP: "POST /commit", ProxyVars: []string{"COMMIT", proxyVarPOST},
 		Tier: TierDevcontainer, Packages: []string{"internal/backup", "internal/devcontainer"},
 		Why: "final step of crew provisioning: bakes the provisioned container into a cached image; also commits a crew for a complete-environment backup",

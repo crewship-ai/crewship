@@ -1,0 +1,1 @@
+- **New crews start on current base images and agent CLIs.** The crew base image catalog and the pinned agent CLIs (Claude Code and others) move to their current releases, and demo agents are seeded on Claude Haiku 5.5. Stock crews that follow the recommended image rebuild once. The Universal image is no longer offered for new crews.

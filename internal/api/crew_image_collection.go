@@ -47,7 +47,21 @@ const lastPassMarker = "last-completed-pass"
 // deletedCrewImageRetention keeps a soft-deleted crew's selections protected
 // for this long after the deletion, so reviving it (the onboarding setup crew
 // is revived routinely) does not silently rebuild its environment (#5398).
-const deletedCrewImageRetention = 7 * 24 * time.Hour
+const deletedCrewImageRetention = resourcelifecycle.DeletedCrewImageRetention
+
+// imageCollectionMode holds the grace periods of one collection pass. The
+// normal pass keeps every safety window. A reclaim pass runs only under
+// storage pressure (crew_image_reclaim.go) and shortens them; the current,
+// last and previous selections of live crews stay protected either way.
+type imageCollectionMode struct {
+	minAge           time.Duration
+	unusedWindow     time.Duration
+	deletedRetention time.Duration
+}
+
+func normalImageCollection() imageCollectionMode {
+	return imageCollectionMode{minAge: ownedImageMinAge, unusedWindow: ownedImageUnusedWindow, deletedRetention: deletedCrewImageRetention}
+}
 
 // One image collector for the installation. The legacy opt-in is restricted
 // to unlabelled artifacts; shared BuildKit records and base images are excluded.
@@ -101,6 +115,10 @@ func (h *ProvisioningHandler) gcNow() time.Time {
 }
 
 func (h *ProvisioningHandler) collectOwnedImages(ctx context.Context, policy func(context.Context) (bool, time.Time)) {
+	h.collectOwnedImagesAs(ctx, policy, normalImageCollection())
+}
+
+func (h *ProvisioningHandler) collectOwnedImagesAs(ctx context.Context, policy func(context.Context) (bool, time.Time), mode imageCollectionMode) {
 	enabled, notBefore := policy(ctx)
 	if !enabled || ctx.Err() != nil {
 		return
@@ -175,12 +193,12 @@ func (h *ProvisioningHandler) collectOwnedImages(ctx context.Context, policy fun
 			return
 		}
 	}
-	protected, err := h.protectedImageIDs(ctx, byRef, true)
+	protected, err := h.protectedImageIDsRetaining(ctx, byRef, true, mode.deletedRetention)
 	if err != nil {
 		h.logger.Warn("image collection: references unavailable; retaining images", "error", err)
 		return
 	}
-	cutoff := now.Add(-ownedImageMinAge).Unix()
+	cutoff := now.Add(-mode.minAge).Unix()
 	present := map[string]bool{}
 	for _, img := range listed.Items {
 		if ctx.Err() != nil {
@@ -202,7 +220,7 @@ func (h *ProvisioningHandler) collectOwnedImages(ctx context.Context, policy fun
 		if img.Created <= 0 || img.Created > cutoff {
 			continue
 		}
-		if ownedImageUnusedWindow > 0 {
+		if mode.unusedWindow > 0 {
 			first, tracked := unusedSince[img.ID]
 			if !tracked || first.Before(notBefore) {
 				if _, err := h.db.ExecContext(ctx, `INSERT INTO resource_retention_images(instance_id,image_id,first_unused_at) VALUES(?,?,?) ON CONFLICT(instance_id,image_id) DO UPDATE SET first_unused_at=excluded.first_unused_at`,
@@ -212,11 +230,11 @@ func (h *ProvisioningHandler) collectOwnedImages(ctx context.Context, policy fun
 				}
 				continue
 			}
-			if now.Sub(first) < ownedImageUnusedWindow {
+			if now.Sub(first) < mode.unusedWindow {
 				continue
 			}
 		}
-		if err := h.removeCollectedImage(ctx, img, validPolicy); err != nil {
+		if err := h.removeCollectedImageRetaining(ctx, img, validPolicy, mode.deletedRetention); err != nil {
 			return
 		}
 	}
@@ -334,7 +352,7 @@ func ownedImage(img image.Summary, instanceID string) bool {
 
 // Current and previous selections protect bytes; immutable build history is
 // provenance, not the sequence of cache re-selections.
-func (h *ProvisioningHandler) protectedImageIDs(ctx context.Context, byRef map[string]string, report bool) (map[string]bool, error) {
+func (h *ProvisioningHandler) protectedImageIDsRetaining(ctx context.Context, byRef map[string]string, report bool, deletedRetention time.Duration) (map[string]bool, error) {
 	rows, err := h.db.QueryContext(ctx, `SELECT COALESCE(cached_image,''),COALESCE(last_selected_image,''),COALESCE(previous_image,''),COALESCE(runtime_image,''),COALESCE(devcontainer_config,''),COALESCE(deleted_at,''),COALESCE(services_json,'') FROM crews`)
 	if err != nil {
 		return nil, err
@@ -350,7 +368,7 @@ func (h *ProvisioningHandler) protectedImageIDs(ctx context.Context, byRef map[s
 		// revived. A deletion time that cannot be read protects, never frees.
 		if deletedAt != "" {
 			at, err := time.Parse(time.RFC3339Nano, deletedAt) // tsformat:allow: parse only; deleted_at is read and compared as time.Time in Go
-			if err == nil && h.gcNow().Sub(at) > deletedCrewImageRetention {
+			if err == nil && (deletedRetention <= 0 || h.gcNow().Sub(at) > deletedRetention) {
 				continue
 			}
 		}
@@ -398,6 +416,10 @@ func (h *ProvisioningHandler) protectedImageIDs(ctx context.Context, byRef map[s
 // Inventory is outside the lifecycle gate. Final checks/removal have a small
 // deadline and exclude only this artifact's build aliases (and rare restores).
 func (h *ProvisioningHandler) removeCollectedImage(ctx context.Context, candidate image.Summary, validPolicy func(context.Context) bool) error {
+	return h.removeCollectedImageRetaining(ctx, candidate, validPolicy, deletedCrewImageRetention)
+}
+
+func (h *ProvisioningHandler) removeCollectedImageRetaining(ctx context.Context, candidate image.Summary, validPolicy func(context.Context) bool, deletedRetention time.Duration) error {
 	owned := validPolicy != nil
 	gate := resourcelifecycle.Images(h.db)
 	release, ok := gate.TryCollect()
@@ -460,7 +482,7 @@ func (h *ProvisioningHandler) removeCollectedImage(ctx context.Context, candidat
 	if !owned && current.Labels[devcontainer.ImageInstanceLabel] != "" {
 		return nil
 	}
-	protected, err := h.protectedImageIDs(finalCtx, byRef, false)
+	protected, err := h.protectedImageIDsRetaining(finalCtx, byRef, false, deletedRetention)
 	if err != nil {
 		h.logger.Warn("image collection deferred: final references unavailable", "error", err)
 		return nil

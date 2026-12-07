@@ -347,6 +347,11 @@ func (h *CrewHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	// External teardown is deliberately after the atomic database/audit commit.
 	teardown := h.removeCrewSidecars(r.Context(), crewID, crewSlug)
+	// Let the collector look now rather than at its next tick: under storage
+	// pressure it frees the deleted crew's images straight away.
+	if waker, ok := h.provisioner.(interface{ WakeImageCollection() }); ok {
+		waker.WakeImageCollection()
+	}
 
 	// The sidecars' auto-managed credentials go with them (#2771) — only the
 	// rows provably minted for this crew and used by nothing else; see

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,8 +23,9 @@ import (
 // with a message an operator can act on. On the commit path that is before
 // anything is pulled or written; on the build-only path the feature archives
 // are already in the feature cache by then (they are needed to tell a cache
-// hit), and the check precedes the image build. It never deletes anything to make
-// room, and where a volume cannot be measured the answer is "unknown" and the
+// hit), and the check precedes the image build. Before refusing it lets image
+// reclaim (crew_image_reclaim.go) free what no crew needs, then measures
+// again. Where a volume cannot be measured the answer is "unknown" and the
 // build proceeds — a guessed number would refuse builds for no reason.
 
 const (
@@ -59,9 +61,24 @@ type buildStorageCheck struct {
 	// dockerMinFree is the floor on Docker's storage; 0 disables that check.
 	dockerMinFree int64
 	unknown       func(volume string, err error)
+	// reclaim frees images and build cache Crewship no longer needs. A build
+	// short of space tries it once before it is refused. Nil skips it.
+	reclaim func(ctx context.Context) imageReclaimResult
 }
 
 func (c buildStorageCheck) check(ctx context.Context) error {
+	err := c.measure(ctx)
+	if err == nil || c.reclaim == nil || !errors.Is(err, ErrBuildStorage) {
+		return err
+	}
+	freed := c.reclaim(ctx)
+	if again := c.measure(ctx); again != nil {
+		return fmt.Errorf("%w (Crewship freed %s of images and build cache it no longer needed; %s)", again, gib(freed.FreedBytes), freed.retained())
+	}
+	return nil
+}
+
+func (c buildStorageCheck) measure(ctx context.Context) error {
 	report := func(volume string, err error) {
 		if c.unknown != nil {
 			c.unknown(volume, err)
@@ -151,6 +168,29 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 	if strings.Contains(info.OperatingSystem, "Docker Desktop") {
 		return "", errors.New("Docker Desktop image storage is inside a VM")
 	}
+	if dir := containerdSnapshotRoot(info); dir != "" {
+		// Docker's containerd image store keeps layers with the system
+		// containerd, not under DockerRootDir. Measure that directory only
+		// when it is really there; any other snapshotter stays unknown.
+		err := stat(dir)
+		if err == nil {
+			return dir, nil
+		}
+		// containerd keeps its root private to root (0700). The mount table
+		// still names the filesystem it lives on, which is what gets measured.
+		if !errors.Is(err, fs.ErrPermission) {
+			return "", fmt.Errorf("containerd snapshot store not accessible: %w", err)
+		}
+		table, mErr := readMountinfo()
+		mount := diskusage.CoveringMount(table, dir)
+		if mErr != nil || mount == "" {
+			return "", fmt.Errorf("containerd snapshot store not accessible and its filesystem is unknown: %w", err)
+		}
+		if err := stat(mount); err != nil {
+			return "", fmt.Errorf("filesystem of the containerd snapshot store not accessible: %w", err)
+		}
+		return mount, nil
+	}
 	if !info.ClassicImageStore() {
 		return "", fmt.Errorf("image storage backend %q has no measurable filesystem from daemon info", info.Driver)
 	}
@@ -161,6 +201,43 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 		return "", fmt.Errorf("daemon storage path not accessible: %w", err)
 	}
 	return info.RootDir, nil
+}
+
+// containerdOverlayfsRoot is where the system containerd's overlayfs
+// snapshotter keeps layers, which Docker's containerd image store uses.
+const containerdOverlayfsRoot = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"
+
+// readMountinfo returns this process's mount table. Tests substitute it.
+var readMountinfo = func() (string, error) {
+	raw, err := os.ReadFile("/proc/self/mountinfo")
+	return string(raw), err
+}
+
+// containerdSnapshotRoot returns the snapshot directory for Docker's
+// containerd image store with the overlayfs snapshotter, or "".
+func containerdSnapshotRoot(info dockerprovider.DaemonStorageInfo) string {
+	if info.Driver != "overlayfs" {
+		return ""
+	}
+	for _, status := range info.DriverStatus {
+		if status[0] == "driver-type" && status[1] == "io.containerd.snapshotter.v1" {
+			return containerdOverlayfsRoot
+		}
+	}
+	return ""
+}
+
+// imageStorageRoot returns the directory that holds the runtime's images when
+// this process can measure it (Docker's overlay2 root, Podman's graph root).
+func (h *ProvisioningHandler) imageStorageRoot(ctx context.Context) (string, error) {
+	if h.docker == nil {
+		return "", errors.New("no Docker client; image storage measurement unsupported")
+	}
+	return measurableDockerRoot(ctx, h.docker.DaemonHost(),
+		func(ctx context.Context) (dockerprovider.DaemonStorageInfo, error) {
+			return dockerprovider.DaemonStorage(ctx, h.docker)
+		},
+		func(p string) error { _, err := os.Stat(p); return err })
 }
 
 // EnableBuildStoragePreflight makes the provisioner check free disk space
@@ -190,16 +267,8 @@ func (h *ProvisioningHandler) EnableBuildStoragePreflight() {
 			}
 			return filepath.Dir(file)
 		},
-		dockerRoot: func(ctx context.Context) (string, error) {
-			if h.docker == nil {
-				return "", errors.New("no Docker client; image storage measurement unsupported")
-			}
-			return measurableDockerRoot(ctx, h.docker.DaemonHost(),
-				func(ctx context.Context) (dockerprovider.DaemonStorageInfo, error) {
-					return dockerprovider.DaemonStorage(ctx, h.docker)
-				},
-				func(p string) error { _, err := os.Stat(p); return err })
-		},
+		dockerRoot:    h.imageStorageRoot,
+		reclaim:       h.reclaimImageStorage,
 		usage:         diskusage.Usage,
 		dockerMinFree: floor,
 		unknown: func(volume string, err error) {

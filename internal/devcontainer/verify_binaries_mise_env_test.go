@@ -21,7 +21,7 @@ func TestVerifyBinariesResolveRunsManagedMiseShim(t *testing.T) {
 [ "${MISE_GLOBAL_CONFIG_FILE:-}" = /opt/mise/config/config.toml ] || exit 73
 [ "${MISE_STATE_DIR:-}" = /home/agent/.local/state/mise ] || exit 74
 [ "${MISE_CACHE_DIR:-}" = /home/agent/.cache/mise ] || exit 75
-printf '%s\n' 2.3.0
+printf '%s\n' 2.4.5
 `
 	if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(shim), 0700); err != nil {
 		t.Fatal(err)
