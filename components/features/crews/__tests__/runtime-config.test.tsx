@@ -94,11 +94,11 @@ describe("<RuntimeConfig> base image search", () => {
     render(<RuntimeConfig value={emptyValue()} onChange={vi.fn()} />)
     await waitFor(() => expect(screen.getAllByRole("radio").length).toBe(BASE_IMAGES.length))
 
-    // "3.12" is unique to the Python entry's label/value — unlike "python"
+    // "3.15" is unique to the Python entry's label/value — unlike "python"
     // itself, which also matches Universal's "Node + Python + Go..."
     // description (a correct match, not a test bug).
     fireEvent.change(screen.getByPlaceholderText(/search base images/i), {
-      target: { value: "3.12" },
+      target: { value: "3.15" },
     })
 
     const radios = screen.getAllByRole("radio")
