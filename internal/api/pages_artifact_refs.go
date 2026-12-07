@@ -10,7 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
-	"github.com/crewship-ai/crewship/internal/featureflags"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -100,7 +100,7 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 		}
 	}
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	enabled, err := featureflags.IsEnabledWith(ctx, tx, receipt.WorkspaceID, ArtifactAgentAccessModesFlag)
+	enabled, err := artifactAgentAccessModesOn(ctx, tx, h.instanceAgents, receipt.WorkspaceID)
 	if err != nil {
 		return err
 	}
@@ -305,7 +305,7 @@ ON CONFLICT(run_id,page_id) DO NOTHING`, run, message, workspace, human)
 // on. With it off the chat bridge ignores `artifact_refs` metadata entirely,
 // exactly as before the flag existed.
 func (h *PageHandler) ArtifactRefsEnabled(ctx context.Context, workspace string) (bool, error) {
-	return featureflags.IsEnabledWith(ctx, h.db, workspace, ArtifactAgentAccessModesFlag)
+	return artifactAgentAccessModesOn(ctx, h.db, h.instanceAgents, workspace)
 }
 
 // errArtifactRefsDisabled means the workspace flag is off: the run is started
@@ -315,7 +315,7 @@ var errArtifactRefsDisabled = errors.New("artifact agent access modes are off")
 // messageHasArtifactRefs reports whether the trusted recorder kept references
 // for this message and the workspace still has the flag on. A kill switch
 // returns runs to the ordinary path instead of failing them.
-func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, workspace, message string) (bool, error) {
+func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, agents *craftapps.Policy, workspace, message string) (bool, error) {
 	if message == "" {
 		return false, nil
 	}
@@ -323,20 +323,20 @@ func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, workspace, m
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_message_refs WHERE message_id=? AND workspace_id=?`, message, workspace).Scan(&n); err != nil || n == 0 {
 		return false, err
 	}
-	return featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag)
+	return artifactAgentAccessModesOn(ctx, q, agents, workspace)
 }
 
 // MessageHasArtifactRefs reports whether a chat message holds recorded
 // references (an edit of it would drop them, so the bridge refuses it).
 func (h *PageHandler) MessageHasArtifactRefs(ctx context.Context, workspaceID, messageID string) (bool, error) {
-	return messageHasArtifactRefs(ctx, h.db, workspaceID, messageID)
+	return messageHasArtifactRefs(ctx, h.db, h.instanceAgents, workspaceID, messageID)
 }
 
 // admitArtifactRefsRun is CreateRun's branch for a referenced human message.
 // It reports admitted=false, with no error, when the message has no
 // references or the flag is off, and the caller starts the run normally.
 func (h *InternalHandler) admitArtifactRefsRun(r *http.Request, entry journal.Entry, triggerType, originID string, receipt *chataudience.Receipt, workspace, message string) (bool, int, error) {
-	hasRefs, err := messageHasArtifactRefs(r.Context(), h.db, workspace, message)
+	hasRefs, err := messageHasArtifactRefs(r.Context(), h.db, h.instanceAgents, workspace, message)
 	if err != nil {
 		return false, http.StatusInternalServerError, err
 	}
@@ -385,7 +385,7 @@ func (h *InternalHandler) plainChatRunRecordsHuman(ctx context.Context, triggerT
 		InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
 		return false, nil
 	}
-	on, err := featureflags.IsEnabledWith(ctx, h.db, workspace, ArtifactAgentAccessModesFlag)
+	on, err := artifactAgentAccessModesOn(ctx, h.db, h.instanceAgents, workspace)
 	if err != nil || !on {
 		return false, err
 	}
@@ -414,7 +414,7 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 	if _, err := tx.ExecContext(ctx, `UPDATE workspace_members SET role=role WHERE workspace_id=? AND user_id=?`, receipt.WorkspaceID, receipt.UserID); err != nil {
 		return http.StatusInternalServerError, err
 	}
-	enabled, err := featureflags.IsEnabledWith(ctx, tx, receipt.WorkspaceID, ArtifactAgentAccessModesFlag)
+	enabled, err := artifactAgentAccessModesOn(ctx, tx, h.instanceAgents, receipt.WorkspaceID)
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
@@ -454,7 +454,7 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 	if requireRefs && len(refs) == 0 || !requireRefs && len(refs) != 0 {
 		return http.StatusForbidden, errArtifactRefUnavailable
 	}
-	pages := NewPageHandler(h.db, nil, h.logger)
+	pages := NewPageHandler(h.db, nil, h.logger).SetInstanceAgents(h.instanceAgents)
 	viewer, err := pages.delegableViewer(ctx, receipt.WorkspaceID, receipt.UserID)
 	if err != nil {
 		return http.StatusInternalServerError, err

@@ -10,7 +10,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/chataudience"
-	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -155,7 +154,7 @@ func (h *InternalHandler) admitArtifactProjectStart(r *http.Request, entry journ
 	if _, err = tx.ExecContext(ctx, `UPDATE workspace_members SET role=role WHERE workspace_id=? AND user_id=?`, receipt.WorkspaceID, receipt.UserID); err != nil {
 		return 500, err
 	}
-	pages := NewPageHandler(h.db, nil, h.logger)
+	pages := NewPageHandler(h.db, nil, h.logger).SetInstanceAgents(h.instanceAgents)
 	if err = pages.artifactProjectMessageAuthority(ctx, tx, receipt, message, intent, entry.TraceID); err != nil {
 		return 403, err
 	}
@@ -188,7 +187,7 @@ func (h *InternalHandler) admitArtifactProjectStart(r *http.Request, entry journ
 	}
 	// With agent access modes on, the message's structured references
 	// become this run's scope in the same transaction (#5317).
-	if enabled, e := featureflags.IsEnabledWith(ctx, tx, receipt.WorkspaceID, ArtifactAgentAccessModesFlag); e != nil {
+	if enabled, e := artifactAgentAccessModesOn(ctx, tx, h.instanceAgents, receipt.WorkspaceID); e != nil {
 		return 500, e
 	} else if enabled {
 		if _, e := bindArtifactRunScopeTx(ctx, tx, entry.TraceID, entry.WorkspaceID, message, receipt.UserID); e != nil {

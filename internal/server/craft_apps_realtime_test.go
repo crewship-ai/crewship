@@ -1,8 +1,10 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftassets"
 	"github.com/crewship-ai/crewship/internal/testutil"
 )
@@ -67,8 +69,8 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 
 func TestGridCraftMCPPilotSelectsExactIDs(t *testing.T) {
 	db := testutil.MigratedDB(t)
-	pilot := gridCraftMCPPilot(db.DB)
-	write := gridCraftMCPWritePilot(db.DB)
+	pilot := gridCraftMCPPilot(db.DB, &craftapps.Policy{})
+	write := gridCraftMCPWritePilot(db.DB, &craftapps.Policy{})
 	ctx := t.Context()
 	if pilot(ctx, "agent-1", "crew-1") {
 		t.Fatal("missing setting enabled the pilot")
@@ -125,5 +127,63 @@ func TestGridCraftMCPPilotSelectsExactIDs(t *testing.T) {
 	}
 	if pilot(ctx, "agent-1", "crew-1") {
 		t.Fatal("pilot remained enabled after deletion")
+	}
+}
+
+// With the instance administrator's agents in Word and Sheet on, a missing
+// pilot row lets every agent in; a present row still narrows, and a
+// malformed or oversized one is still off. With agents off nothing changes.
+func TestGridCraftMCPPilotFollowsInstanceAgents(t *testing.T) {
+	cases := []struct {
+		name          string
+		agents        bool
+		read, write   string // "" = no row
+		wantR, wantRW bool
+	}{
+		{name: "agents off, no rows", wantR: false, wantRW: false},
+		{name: "agents off, read row for agent", read: `{"agent_id":"agent-1"}`, wantR: true, wantRW: false},
+		{name: "agents on, no rows", agents: true, wantR: true, wantRW: true},
+		{name: "agents on, read row for agent", agents: true, read: `{"agent_id":"agent-1"}`, wantR: true, wantRW: true},
+		{name: "agents on, read row for another agent", agents: true, read: `{"agent_id":"agent-2"}`, wantR: false, wantRW: false},
+		{name: "agents on, write row for another agent", agents: true, write: `{"agent_id":"agent-2"}`, wantR: true, wantRW: false},
+		{name: "agents on, malformed read row", agents: true, read: `{"agent_id":"agent-1 "}`, wantR: false, wantRW: false},
+		{name: "agents on, malformed write row", agents: true, write: `not json`, wantR: true, wantRW: false},
+		{name: "agents on, oversized read row", agents: true, read: `{"agent_id":"agent-1","x":"` + strings.Repeat("a", 1100) + `"}`, wantR: false, wantRW: false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db := testutil.MigratedDB(t)
+			ctx := t.Context()
+			policy := &craftapps.Policy{}
+			if c.agents {
+				if _, _, err := policy.Set(ctx, db.DB, craftapps.Agents, craftapps.Enabled, "admin", 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for key, value := range map[string]string{gridCraftMCPReadPilotSetting: c.read, gridCraftMCPWritePilotSetting: c.write} {
+				if value == "" {
+					continue
+				}
+				if _, err := db.ExecContext(ctx, `INSERT INTO app_settings(key,value) VALUES(?,?)`, key, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := gridCraftMCPPilot(db.DB, policy)(ctx, "agent-1", "crew-1"); got != c.wantR {
+				t.Fatalf("read pilot = %v, want %v", got, c.wantR)
+			}
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if got := gridCraftMCPWritePilot(db.DB, policy)(ctx, tx, "agent-1", "crew-1"); got != c.wantRW {
+				t.Fatalf("write pilot (in transaction) = %v, want %v", got, c.wantRW)
+			}
+			// A lock in the server configuration wins over the stored choice.
+			locked := &craftapps.Policy{Locked: map[string]bool{craftapps.Agents: false}}
+			if c.read == "" && gridCraftMCPPilot(db.DB, locked)(ctx, "agent-1", "crew-1") {
+				t.Fatal("agents locked off by configuration still opened a missing pilot row")
+			}
+		})
 	}
 }

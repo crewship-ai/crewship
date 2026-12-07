@@ -27,6 +27,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	internal := NewInternalHandler(r.db, r.internalToken, r.logger)
 	internal.agentInboxEnabled = r.agentInboxFlags.Enabled
 	internal.loginRefresher = r.loginRefresher
+	internal.instanceAgents = r.craftNativeHTTPConfig.Policy
 	if r.hub != nil {
 		internal.SetHub(r.hub)
 	}

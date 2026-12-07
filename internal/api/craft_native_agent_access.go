@@ -207,7 +207,7 @@ func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, sc
 	if err != nil {
 		return "", "", err
 	}
-	if !m.pages.artifactAgentPolicyAllows(ctx, scope.WorkspaceID, crew) {
+	if !m.pages.artifactChatSheetPolicyAllows(ctx, scope.WorkspaceID, crew) {
 		return CraftSheetReasonAgentPolicy, "", nil
 	}
 	source, err := craftNativeHuman(ctx)

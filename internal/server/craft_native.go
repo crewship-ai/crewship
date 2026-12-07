@@ -86,32 +86,43 @@ type gridCraftMCPSettingsReader interface {
 }
 
 // The existing instance-admin settings API can change this selector without
-// restarting the server or its sidecars. A missing or malformed row is off.
-func gridCraftMCPPilot(db *sql.DB) func(context.Context, string, string) bool {
+// restarting the server or its sidecars. A present row narrows the pilot to
+// its agent and crew; a malformed or oversized present row is off. A missing
+// row is off, unless the instance administrator has turned on agents in Word
+// and Sheet (craftapps.AgentsOpen, read through the same reader): then every
+// agent is in (owner decision, 7 Dec 2026).
+func gridCraftMCPPilot(db *sql.DB, agents *craftapps.Policy) func(context.Context, string, string) bool {
 	if db == nil {
 		return nil
 	}
 	return func(ctx context.Context, agentID, crewID string) bool {
-		return gridCraftMCPPilotAllows(ctx, db, gridCraftMCPReadPilotSetting, agentID, crewID)
+		return gridCraftMCPPilotAllows(ctx, db, agents, gridCraftMCPReadPilotSetting, agentID, crewID)
 	}
 }
 
-func gridCraftMCPWritePilot(db *sql.DB) func(context.Context, *sql.Tx, string, string) bool {
+func gridCraftMCPWritePilot(db *sql.DB, agents *craftapps.Policy) func(context.Context, *sql.Tx, string, string) bool {
 	return func(ctx context.Context, tx *sql.Tx, agentID, crewID string) bool {
 		var reader gridCraftMCPSettingsReader = db
 		if tx != nil {
 			reader = tx
 		}
-		return gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPReadPilotSetting, agentID, crewID) &&
-			gridCraftMCPPilotAllows(ctx, reader, gridCraftMCPWritePilotSetting, agentID, crewID)
+		return gridCraftMCPPilotAllows(ctx, reader, agents, gridCraftMCPReadPilotSetting, agentID, crewID) &&
+			gridCraftMCPPilotAllows(ctx, reader, agents, gridCraftMCPWritePilotSetting, agentID, crewID)
 	}
 }
 
-func gridCraftMCPPilotAllows(ctx context.Context, db gridCraftMCPSettingsReader, setting, agentID, crewID string) bool {
-	var raw string
-	if err := db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key=? AND length(CAST(value AS BLOB))<=1024`, setting).Scan(&raw); err != nil {
+func gridCraftMCPPilotAllows(ctx context.Context, db gridCraftMCPSettingsReader, agents *craftapps.Policy, setting, agentID, crewID string) bool {
+	// An oversized row reads as NULL, so it stays present (and off) rather
+	// than looking missing.
+	var stored sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(value AS BLOB))<=1024 THEN value END FROM app_settings WHERE key=?`, setting).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return craftapps.AgentsOpen(ctx, agents, db)
+	}
+	if err != nil || !stored.Valid {
 		return false
 	}
+	raw := stored.String
 	var target struct {
 		Agent string `json:"agent_id"`
 		Crew  string `json:"crew_id"`
