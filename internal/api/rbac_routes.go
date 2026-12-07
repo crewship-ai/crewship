@@ -199,7 +199,7 @@ func scopeForRoute(pattern string) string {
 		}
 		// Source proposals and decisions keep their canonical mutation scope.
 		// Their handlers enforce live source authority and replay eligibility.
-		if has("proposals") {
+		if has("proposals") || has("network-requests") {
 			return "crews:write"
 		}
 		if has("decisions") {

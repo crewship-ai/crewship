@@ -119,6 +119,12 @@ var containerEnvBadValueRe = regexp.MustCompile(`[\x00-\x1f]`)
 // devcontainer features on top of BaseImage via BuildKit. It is pure: no Docker
 // daemon, no filesystem — so it is fully unit-testable. Determinism (sorted env
 // keys, stable layer order) is required for BuildKit layer-cache hits.
+// removeBrokenAptSourcesScript drops the apt sources whose upstream signing
+// key is known to be broken (see GenerateDockerfile). The BuildKit path, the
+// Podman feature layer and the exec installer all run it before the first
+// feature, so the same base image provisions on Docker and Podman alike.
+const removeBrokenAptSourcesScript = "if [ -e /etc/apt/sources.list.d/yarn.list ]; then rm -f /etc/apt/sources.list.d/yarn.list; fi"
+
 func GenerateDockerfile(b DockerfileBuild) (string, error) {
 	if strings.TrimSpace(b.BaseImage) == "" {
 		return "", fmt.Errorf("devcontainer: base image is required")
@@ -145,9 +151,8 @@ func GenerateDockerfile(b DockerfileBuild) (string, error) {
 	// leaving the broken repo in place to fail later with a vaguer error.
 	if b.PodmanFeatureLayer {
 		sb.WriteString("USER 0:0\n")
-	} else {
-		sb.WriteString("RUN if [ -e /etc/apt/sources.list.d/yarn.list ]; then rm -f /etc/apt/sources.list.d/yarn.list; fi\n")
 	}
+	sb.WriteString("RUN " + removeBrokenAptSourcesScript + "\n")
 
 	if b.AgentCLIRebuild != "" && !agentCLIRebuildTokenRe.MatchString(b.AgentCLIRebuild) {
 		return "", fmt.Errorf("devcontainer: invalid agent CLI rebuild token %q", b.AgentCLIRebuild)

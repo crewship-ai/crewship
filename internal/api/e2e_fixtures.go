@@ -84,6 +84,7 @@ func (r *Router) registerE2EFixtureRoutes(oh orchestrationHandlers) {
 	r.logger.Warn("CREWSHIP_E2E_FIXTURES is enabled — browser-test fixture routes are registered under /api/v1/e2e/. DO NOT set this in production.")
 	r.authedMut("POST", "/api/v1/e2e/fixtures/run-needs-human", roleManage, h.RunNeedsHuman)
 	r.authedMut("POST", "/api/v1/e2e/fixtures/feedback-message", roleManage, h.FeedbackMessage)
+	r.authedMut("POST", "/api/v1/e2e/fixtures/network-request", roleManage, h.NetworkRequest)
 }
 
 // FeedbackMessage plants a visible assistant turn for provider-free browser

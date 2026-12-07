@@ -26,6 +26,8 @@ var restrictedSurfaces = []restrictedSurface{
 		"GET /api/v1/agents/{agentId}/chats",
 		"POST /api/v1/agents/{agentId}/chats",
 		"GET /api/v1/chats/{chatId}/messages",
+		"GET /api/v1/chats/{chatId}/network-requests",
+		"POST /api/v1/chats/{chatId}/network-requests/{request}/feedback",
 		"GET /api/v1/chats/{chatId}/execution-profile",
 	}},
 	{Name: "routines", Patterns: []string{

@@ -67,7 +67,8 @@ var sidecarRouteGuards = map[string]routeGuardKind{
 	// E0 run lifecycle. handleRunEnd resolves the acting identity itself and
 	// ends only the run its OWN token binds, so there is no "end that other
 	// run" verb here to guard against in the first place.
-	"POST /agent/run/end": guardHandlerIdentity,
+	"POST /agent/run/end":          guardHandlerIdentity,
+	"POST /agent/run/network-wait": guardHandlerIdentity,
 	// #5339: registers a capability only for the run its OWN token binds.
 	"POST /agent/run/artifact-capability": guardHandlerIdentity,
 	"POST /agent/run/inbox-grant":         guardHandlerIdentity,

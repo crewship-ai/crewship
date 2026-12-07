@@ -10,7 +10,8 @@ import (
 
 type reservedRuntime struct {
 	*sidecarRuntime
-	gate provider.RuntimeUseGate
+	gate    provider.RuntimeUseGate
+	network *provider.CrewRuntimeNetwork
 }
 
 func (r *reservedRuntime) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewConfig) (*provider.RuntimeUse, error) {
@@ -20,7 +21,29 @@ func (r *reservedRuntime) AcquireCrewRuntimeUse(ctx context.Context, cfg provide
 	}
 	r.runtimeCfg = cfg
 	r.calls = append(r.calls, "reserved")
-	return provider.NewRuntimeUse(cfg.ID, "reserved-container", release), nil
+	return provider.NewRuntimeUseWithNetwork(cfg.ID, "reserved-container", release, r.network), nil
+}
+
+func TestStartUseReturnsAdmittedNetworkPolicy(t *testing.T) {
+	r := &reservedRuntime{
+		sidecarRuntime: &sidecarRuntime{fakeRuntime: &fakeRuntime{}},
+		network: &provider.CrewRuntimeNetwork{
+			Mode: "restricted", AllowedDomains: []string{"new.example"},
+		},
+	}
+	cfg := redisConfig()
+	cfg.NetworkMode = "free"
+	cfg.AllowedDomains = []string{"old.example"}
+	cfg.AllowPrivateEndpoints = true
+	use, resolved, err := New(r, nil, nil).StartUse(t.Context(), cfg, nil)
+	defer use.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.NetworkMode != "restricted" || len(resolved.AllowedDomains) != 1 || resolved.AllowedDomains[0] != "new.example" || resolved.AllowPrivateEndpoints {
+		t.Fatalf("caller received a stale policy: mode=%s hosts=%v private=%t",
+			resolved.NetworkMode, resolved.AllowedDomains, resolved.AllowPrivateEndpoints)
+	}
 }
 
 func (r *reservedRuntime) RetainCrewRuntimeUse(context.Context, string, string) (*provider.RuntimeUse, error) {

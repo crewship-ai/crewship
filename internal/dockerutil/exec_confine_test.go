@@ -259,10 +259,12 @@ func TestCheckAppendedExecContainerEnv(t *testing.T) {
 		want error
 		name string
 	}{
-		{[]string{"PATH=/usr/bin", "RES_OPTIONS=ndots:2", "LANGUAGE=en"}, nil, ""},
+		{[]string{"PATH=/usr/bin", "LANGUAGE=en"}, nil, ""},
 		{[]string{"LD_TRACE_LOADED_OBJECTS=1"}, ErrPresenceLoaderEnv, "LD_TRACE_LOADED_OBJECTS"},
 		{[]string{"LD_PRELOAD=/w/x.so"}, ErrAppendedLoaderEnv, "LD_PRELOAD"},
 		{[]string{"LD_AUDIT=/w/a.so"}, ErrAppendedLoaderEnv, "LD_AUDIT"},
+		{[]string{"LOCPATH=/w"}, ErrAppendedLoaderEnv, "LOCPATH"},
+		{[]string{"NLSPATH=/w"}, ErrAppendedLoaderEnv, "NLSPATH"},
 		{[]string{"LD_LIBRARY_PATH=/w"}, ErrAppendedLoaderEnv, "LD_LIBRARY_PATH"},
 		{[]string{"GCONV_PATH=/w"}, ErrAppendedLoaderEnv, "GCONV_PATH"},
 		{[]string{"GLIBC_TUNABLES=x=1"}, ErrAppendedLoaderEnv, "GLIBC_TUNABLES"},

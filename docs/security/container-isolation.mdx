@@ -335,10 +335,9 @@ Each crew can have a network access policy:
     A blocked request is not silent: the sidecar emits a `network.egress` journal
     entry with `payload.denied = true` and a summary naming the policy
     (`… → BLOCKED by network policy (not in allowed_domains)`). Expand that row in
-    the **Journal** timeline and an admin gets a one-click **Add ‹host› to
-    allowlist** action — it reads the crew's current `allowed_domains`, unions the
-    port-stripped host onto it, and PATCHes the crew. Nothing is clobbered, and a
-    host that is already covered reports that instead of writing a no-op.
+    the **Journal** timeline to add the host. A workspace OWNER or ADMIN, or a MANAGER
+    with a manage grant for this crew, can use **Add ‹host› to allowlist**. The server
+    adds the host atomically. Current work finishes before the runtime applies the change.
 
     The action adds the **exact host**. To cover every subdomain, edit the entry to
     a `*.example.com` wildcard in the crew's Network settings.

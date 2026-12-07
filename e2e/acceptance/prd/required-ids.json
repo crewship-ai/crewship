@@ -447,6 +447,11 @@
     }
   ],
   "diagnostic": [
+    "P2.network.owner",
+    "P2.network.own-manager",
+    "P2.network.other-manager",
+    "P2.network.member-with-grant",
+    "P2.network.guest",
     "harness.reach",
     "V05.layers",
     "V05.ids",

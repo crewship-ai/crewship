@@ -1,5 +1,6 @@
 "use client"
 
+import { NetworkAccessRequests } from "@/components/features/crews/network-access-requests"
 import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
 import { useArtifactProjectAvailability } from "@/hooks/use-artifact-project-availability"
 
@@ -1882,6 +1883,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       <SheetTitle className="sr-only">Proposal detail</SheetTitle>{proposalPanel}
     </SheetContent>
   </Sheet> : null
+  const networkRequestCards = !historyDenied && !historyLoading && currentUserId && workspaceId && sessionId
+    ? <NetworkAccessRequests key={chatReadScope} workspaceId={workspaceId} chatId={sessionId} /> : null
   const entityStatus = accessMode === "loading" || executionProfile === "pending" ? null : entities.state === "unavailable" ? <p role="status" className="px-4 py-2 text-xs text-muted-foreground">Unavailable</p>
     : entities.state === "rechecking" && !entities.slots.length ? <p role="status" className="px-4 py-2 text-xs text-muted-foreground">Checking current access…</p> : null
   const issuePanel = issueTarget && selectedRef && entities.state !== "unavailable" ? <ChatIssuePanel userId={currentUserId ?? undefined} key={`${workspaceId}:${currentUserId}:${issueTarget.id}`} target={issueTarget} reference={selectedRef}
@@ -1925,7 +1928,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       onEditUserMessage={canChat && !isStreaming ? editAndResendWithPin : undefined}
       resolveAuthorName={resolveAuthorName}
       resolveAskProvenance={resolveAskProvenance}
-      footer={<>{entityStatus}{documentResultCards}{artifactContextCards}<StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} /></>}
+      footer={<>{networkRequestCards}{entityStatus}{documentResultCards}{artifactContextCards}<StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} /></>}
     />
   ) : (
     <Conversation>
@@ -1987,7 +1990,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             />
           ))}
         </AnimatePresence>
-        {entityStatus}
+        {networkRequestCards}{entityStatus}
         {documentResultCards}
         {artifactContextCards}
         <StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} />
@@ -2196,7 +2199,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         hideComposer={v5Unavailable}
         unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
-        threadFooter={<>{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}
+        threadFooter={<>{networkRequestCards}{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}
         aboveComposer={<>
           {prepareProjectInputs}
           {executionProfile === "restricted" && currentUserId && sessionId && workspaceId && <ProjectInputPicker key={projectInputScope} userId={currentUserId} chatId={sessionId} workspaceId={workspaceId} selected={selectedProjectInputs} onChange={changeProjectInputs} disabled={isStreaming} refreshKey={turns.length * 2 + Number(isStreaming)} />}

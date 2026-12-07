@@ -484,17 +484,22 @@ type ServiceHealthcheck struct {
 // path merges Raw onto the structured fields, with structured fields
 // taking precedence (so `image:` in YAML overrides Raw["image"]).
 type Devcontainer struct {
-	Image          string            `yaml:"image,omitempty"            json:"image,omitempty"`
-	Features       map[string]any    `yaml:"features,omitempty"         json:"features,omitempty"`
-	Env            map[string]string `yaml:"env,omitempty"              json:"env,omitempty"`
-	Mise           string            `yaml:"mise,omitempty"             json:"mise,omitempty"`
-	RuntimeImage   string            `yaml:"runtime_image,omitempty"    json:"runtime_image,omitempty"`
-	MemoryMB       *int              `yaml:"memory_mb,omitempty"        json:"memory_mb,omitempty"`
-	CPUs           *float64          `yaml:"cpus,omitempty"             json:"cpus,omitempty"`
-	TTLHours       *int              `yaml:"ttl_hours,omitempty"        json:"ttl_hours,omitempty"`
-	NetworkMode    string            `yaml:"network_mode,omitempty"     json:"network_mode,omitempty"`
-	AllowedDomains []string          `yaml:"allowed_domains,omitempty"  json:"allowed_domains,omitempty"`
-	Raw            map[string]any    `yaml:"raw,omitempty"              json:"raw,omitempty"`
+	Image        string            `yaml:"image,omitempty"            json:"image,omitempty"`
+	Features     map[string]any    `yaml:"features,omitempty"         json:"features,omitempty"`
+	Env          map[string]string `yaml:"env,omitempty"              json:"env,omitempty"`
+	Mise         string            `yaml:"mise,omitempty"             json:"mise,omitempty"`
+	RuntimeImage string            `yaml:"runtime_image,omitempty"    json:"runtime_image,omitempty"`
+	MemoryMB     *int              `yaml:"memory_mb,omitempty"        json:"memory_mb,omitempty"`
+	CPUs         *float64          `yaml:"cpus,omitempty"             json:"cpus,omitempty"`
+	TTLHours     *int              `yaml:"ttl_hours,omitempty"        json:"ttl_hours,omitempty"`
+	NetworkMode  string            `yaml:"network_mode,omitempty"     json:"network_mode,omitempty"`
+	// AllowedDomains is the crew's site allowlist in restricted mode. An
+	// explicit empty list (allowed_domains: []) clears it, leaving only the
+	// provider APIs; leaving the key out keeps what the crew has.
+	AllowedDomains []string `yaml:"allowed_domains,omitempty"  json:"allowed_domains,omitempty"`
+	// AllowPrivateEndpoints lets the crew reach private and LAN addresses.
+	AllowPrivateEndpoints *bool          `yaml:"allow_private_endpoints,omitempty" json:"allow_private_endpoints,omitempty"`
+	Raw                   map[string]any `yaml:"raw,omitempty"              json:"raw,omitempty"`
 }
 
 // Credential is a slot declaration — never a value carrier. The

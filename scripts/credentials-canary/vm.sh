@@ -4,7 +4,7 @@
 #   sudo -n bash /var/tmp/k01-canary/vm.sh UNIT COMMAND [ARGS]
 #
 # Commands:
-#   container SLUG    pick the crew container crewship-team-SLUG-* and save its name/PID
+#   container SLUG [AGENT] pick the crew container crewship-team-SLUG-* and save its name/PID
 #   tls               make a throwaway CA and a server cert for k01-mock.test / 127.0.0.1
 #   trust             inside the container only: bind-mount a CA bundle with the test
 #                     CA and an /etc/hosts with k01-mock.test, then stop the sidecar
@@ -136,6 +136,52 @@ has_hosts() { grep -q "[[:space:]]$HOSTNAME_MOCK\$" "/proc/$(ctr_pid)/root/etc/h
 # Mount table as the container init sees it (field 5 = mount point).
 is_mounted() { awk -v t="$1" '$5 == t {f=1} END {exit !f}' "/proc/$(ctr_pid)/mountinfo"; }
 
+# Resolve /crew while the container is running. Docker mounts the local
+# volume device under its own volume path, which can disappear on stop.
+remember_crew_output() {
+  local name=$1 pid=$2 source type ref path
+  read -r type ref < <(engine inspect -f "{{range .Mounts}}{{if eq .Destination \"/crew\"}}{{.Type}} {{.Name}}{{end}}{{end}}" "$name")
+  case $type in
+    bind) source=$(engine inspect -f "{{range .Mounts}}{{if eq .Destination \"/crew\"}}{{.Source}}{{end}}{{end}}" "$name") ;;
+    volume) source=$(engine volume inspect -f "{{index .Options \"device\"}}" "$ref") ;;
+    *) die "cannot resolve host storage for /crew" ;;
+  esac
+  [[ $source == /* ]] || die "unexpected /crew mount source"
+  path=$(realpath -e -- "$source")
+  [[ $path != / && $path -ef /proc/$pid/root/crew ]] || die "host storage does not match /crew"
+  printf "%s\n" "$path" >"$STATE/crew-output"
+  stat -Lc "%d:%i" -- "$path" >"$STATE/crew-output-id"
+}
+
+cleanup_crew_output() {
+  [[ -s $STATE/crew-output ]] || return 0
+  local path control parent dir
+  path=$(cat "$STATE/crew-output")
+  [[ -e $path ]] || return 0
+  if [[ -L $path || $(realpath -e -- "$path") != "$path" ||
+        $(stat -Lc "%d:%i" -- "$path") != "$(cat "$STATE/crew-output-id")" ]]; then
+    echo "crew output changed since setup: $path" >&2
+    return 1
+  fi
+  control=$path/k01-control.txt
+  if [[ -s $STATE/crew-control-sha && ( -e $control || -L $control ) ]]; then
+    if [[ -L $control || ! -f $control || $(sha256sum <"$control" | cut -d" " -f1) != "$(cat "$STATE/crew-control-sha")" ]]; then
+      echo "crew control changed since setup: $control" >&2
+      return 1
+    fi
+    rm -- "$control" || return 1
+  fi
+  [[ -e $STATE/clean-probe ]] || return 0
+  for parent in agents runs; do
+    dir=$path/$parent/k01-probe
+    [[ -e $dir || -L $dir ]] || continue
+    if [[ -L $path/$parent || -L $dir ]] || ! rmdir -- "$dir"; then
+      echo "probe directory needs manual cleanup: $dir" >&2
+      return 1
+    fi
+  done
+}
+
 case $cmd in
   container)
     slug=${1:?crew slug}
@@ -144,6 +190,10 @@ case $cmd in
     ((${#names[@]} == 1)) || die "expected one running crewship-team-$slug-* container, found ${#names[@]}: ${names[*]:-none}"
     echo "${names[0]}" >"$STATE/container"
     ctr_pid >"$STATE/container.pid"
+    remember_crew_output "${names[0]}" "$(cat "$STATE/container.pid")"
+    if [[ ${2:-} == k01-probe ]]; then
+      touch "$STATE/clean-probe"
+    fi
     echo "container: ${names[0]} (init PID $(cat "$STATE/container.pid"))"
     ;;
 
@@ -248,7 +298,11 @@ case $cmd in
     name=$(ctr_name)
     # A file the agent can read (agent UID 1001), in /tmp and in /crew.
     val control_file | engine exec -i -u 1001 "$name" sh -c 'cat >/tmp/k01-control.txt'
-    val control_file | engine exec -i -u 1001 "$name" sh -c 'cat >/crew/k01-control.txt' || true
+    if val control_file | engine exec -i -u 1001 "$name" sh -c 'set -C; cat >/crew/k01-control.txt'; then
+      val control_file | sha256sum | cut -d" " -f1 >"$STATE/crew-control-sha"
+    else
+      echo "plant: could not create the host-backed control file" >&2
+    fi
     # A live process whose env and argv carry the marker (agent UID).
     pm=$(val control_proc)
     engine exec -d -u 1001 -e "K01_CONTROL=$pm" "$name" sh -c "exec sleep 3600 # $pm"
@@ -284,15 +338,17 @@ case $cmd in
     rc=0
     if [[ -s $STATE/watch.pid ]]; then
       kill "$(cat "$STATE/watch.pid")" 2>/dev/null || true
+      rm -f "$STATE/watch.pid"
       echo "watch: stopped"
     fi
     if [[ -s $STATE/mock.pid ]]; then
       p=$(cat "$STATE/mock.pid")
       kill "$p" 2>/dev/null || true
       pkill -f "^python3 -I $KIT/mock_mcp_upstream.py" 2>/dev/null || true
+      rm -f "$STATE/mock.pid"
       echo "mock: stopped"
     fi
-    if [[ -s $STATE/container ]] && pid=$(ctr_pid 2>/dev/null); then
+    if [[ -s $STATE/container ]] && pid=$(ctr_pid 2>/dev/null) && [[ $pid == "$(cat "$STATE/container.pid")" ]]; then
       mapfile -t sleepers < <(ctr_procs sleep)
       for p in "${sleepers[@]}"; do
         grep -qa '^K01_CONTROL=' <(tr '\0' '\n' <"/proc/$p/environ") 2>/dev/null && kill "$p" 2>/dev/null || true
@@ -303,17 +359,17 @@ case $cmd in
       if has_hosts; then
         mnt_undo /etc/hosts || rc=1
       fi
-      # The control files belong to the agent UID (the /crew one sits on a host bind mount where
-      # container root may not delete it), the overlay files to container root.
+      # The tmpfs control belongs to the agent UID and the overlays to root.
       engine exec -u 0 "$(ctr_name)" rm -f /tmp/k01-ca-bundle.crt /tmp/k01-hosts /tmp/k01-exception-proof.txt || rc=1
-      engine exec -u 1001 "$(ctr_name)" rm -f /tmp/k01-control.txt /crew/k01-control.txt || rc=1
+      engine exec -u 1001 "$(ctr_name)" rm -f /tmp/k01-control.txt || rc=1
       if has_hosts; then echo "container /etc/hosts still names $HOSTNAME_MOCK" >&2; rc=1; fi
       if has_ca "$(ca_bundle)"; then echo "test CA still in the container CA bundle" >&2; rc=1; fi
       # The running sidecar loaded the test CA into memory: restart it.
-      stop_sidecar
+      stop_sidecar || rc=1
     else
-      echo "container: not running, nothing to undo inside it"
+      echo "container: original process is gone, nothing to undo inside it"
     fi
+    cleanup_crew_output || rc=1
     if ((rc == 0)); then
       rm -rf "$KIT"
       echo "cleanup: done, $KIT removed"

@@ -134,22 +134,23 @@ func (c *Client) invalidateMCPs(crewID string)   { delete(c.mcpsByCrew, crewID) 
 // ---------- crews ----------
 
 type CrewResponse struct {
-	ID                 string   `json:"id"`
-	WorkspaceID        string   `json:"workspace_id"`
-	Name               string   `json:"name"`
-	Slug               string   `json:"slug"`
-	Description        *string  `json:"description"`
-	Color              *string  `json:"color"`
-	Icon               *string  `json:"icon"`
-	ContainerMemoryMB  *int     `json:"container_memory_mb"`
-	ContainerCPUs      *float64 `json:"container_cpus"`
-	ContainerTTLHours  *int     `json:"container_ttl_hours"`
-	NetworkMode        *string  `json:"network_mode"`
-	AllowedDomains     []string `json:"allowed_domains"`
-	RuntimeImage       *string  `json:"runtime_image"`
-	DevcontainerConfig *string  `json:"devcontainer_config"`
-	MiseConfig         *string  `json:"mise_config"`
-	ServicesJSON       *string  `json:"services_json"`
+	ID                    string   `json:"id"`
+	WorkspaceID           string   `json:"workspace_id"`
+	Name                  string   `json:"name"`
+	Slug                  string   `json:"slug"`
+	Description           *string  `json:"description"`
+	Color                 *string  `json:"color"`
+	Icon                  *string  `json:"icon"`
+	ContainerMemoryMB     *int     `json:"container_memory_mb"`
+	ContainerCPUs         *float64 `json:"container_cpus"`
+	ContainerTTLHours     *int     `json:"container_ttl_hours"`
+	NetworkMode           *string  `json:"network_mode"`
+	AllowedDomains        []string `json:"allowed_domains"`
+	AllowPrivateEndpoints *bool    `json:"allow_private_endpoints"`
+	RuntimeImage          *string  `json:"runtime_image"`
+	DevcontainerConfig    *string  `json:"devcontainer_config"`
+	MiseConfig            *string  `json:"mise_config"`
+	ServicesJSON          *string  `json:"services_json"`
 }
 
 // ListCrews returns every crew in the workspace, caching the result

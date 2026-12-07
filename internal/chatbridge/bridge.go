@@ -338,9 +338,12 @@ type Bridge struct {
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
 	keyRetryMu       sync.Mutex
-	keyRetries       map[string]int
-	stagedUploads    StagedUploadDeliverer
-	credentialWake   chan struct{}
+	// continuationFailures counts failed starts of one network continuation
+	// (queue item ID); guarded by keyRetryMu.
+	continuationFailures map[string]int
+	keyRetries           map[string]int
+	stagedUploads        StagedUploadDeliverer
+	credentialWake       chan struct{}
 }
 
 // SetPageChatContextResolver enables server-verified Page references in chat.
@@ -701,6 +704,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return ErrArtifactRefUnavailable
 	}
 	triggerMessageID := generateMsgID()
+	if msgOpt.NetworkContinuation {
+		triggerMessageID = conversation.NetworkContinuationMessageID(msgOpt.QueuedItemID)
+	}
 	if (msgOpt.HumanResume || resend) && msgOpt.OriginalTriggerMessageID != "" {
 		triggerMessageID = msgOpt.OriginalTriggerMessageID
 	}
@@ -892,11 +898,17 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if documentCreation != nil {
 			return b.convStore.AppendDocumentCreation(ctx, chatID, message, *documentCreation, info.HumanAuthority)
 		}
-		if err := b.convStore.Append(ctx, chatID, message); err != nil {
-			return err
-		}
-		if err := b.convStore.SyncSession(ctx, chatID); err != nil {
-			return err
+		if msgOpt.NetworkContinuation {
+			if err := b.convStore.AppendNetworkContinuation(ctx, chatID, msgOpt.QueuedItemID, message, msgOpt.HumanAuthority); err != nil {
+				return err
+			}
+		} else {
+			if err := b.convStore.Append(ctx, chatID, message); err != nil {
+				return err
+			}
+			if err := b.convStore.SyncSession(ctx, chatID); err != nil {
+				return err
+			}
 		}
 		if hasArtifactRefs {
 			if err := b.artifactRefRecorder.RecordArtifactRefVersions(ctx, info.HumanAuthority, triggerMessageID, artifactRefs, artifactRefVersions); err != nil {
@@ -1012,6 +1024,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			if err := persistUserMsg(); err != nil {
 				if errors.Is(err, ErrArtifactConsentStale) {
 					return reportSavedSheetConsent(), nil
+				}
+				if errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) {
+					return err, nil
 				}
 				b.logger.Error("failed to save the refused user message", "error", err, "chat_id", chatID, "code", code)
 				return refusal, nil
@@ -1394,6 +1409,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		b.logger.Info("rejecting send: agent already running (cross-surface)",
 			"chat_id", chatID, "agent_id", info.AgentID, "user_id", userID)
+		if msgOpt.NetworkContinuation {
+			// Nobody resends a continuation by hand: leave it unsaved and
+			// queued, and the network wake sweep starts it once the agent
+			// is free.
+			return fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy)
+		}
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
 		return refusal
 	}
@@ -1927,8 +1948,20 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if info.HumanAuthority != nil && runauthority.OriginIDFromContext(ctx) == "" {
 		ctx = WithHostChatWorkAdmission(ctx)
 	}
+	if msgOpt.HumanResume && msgOpt.NetworkContinuation && msgOpt.UserMessagePersisted {
+		if !alreadySaved || msgOpt.QueuedItemID == "" || triggerMessageID != conversation.NetworkContinuationMessageID(msgOpt.QueuedItemID) {
+			return chatqueue.ErrNetworkContinuationUnavailable
+		}
+		ctx = context.WithValue(ctx, networkContinuationAdmissionKey{}, msgOpt.QueuedItemID)
+	}
 	if err := b.resolver.CreateRun(ctx, runID, info.AgentID, chatID, info.WorkspaceID, "USER", runMeta); err != nil {
 		b.logger.Error("failed to create durable run record", "error", err)
+		if errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) {
+			const reason = "The saved network continuation is no longer available."
+			b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+			streamFn(ws.ChatEvent{Type: "error", Content: reason, Metadata: map[string]any{"code": chatqueue.NetworkContinuationUnavailableCode}})
+			return fmt.Errorf("create durable run: %w", err)
+		}
 		if errors.Is(err, ErrChatCapacityUnavailable) {
 			streamFn(ws.ChatEvent{Type: "error", Content: "The agent is busy: it is still finishing or recovering a previous turn. Try again shortly.", Metadata: map[string]any{"code": ChatCapacityUnavailableCode}})
 			return fmt.Errorf("create durable run: %w", err)
@@ -2609,6 +2642,12 @@ func classifyAdapterExecError(err error) (code, message string, meta map[string]
 		// what the person needs, along with the fact that the next message
 		// starts it again.
 		meta["container_gone"] = true
+		if execErr.StopReason == provider.StopReasonNetworkRevoked {
+			meta["stop_reason"] = execErr.StopReason
+			return "container_stopped",
+				"This crew's network access was narrowed while the agent was working. Narrowing applies at once, " +
+					"so this reply stopped. Send a message to continue with the new network settings.", meta
+		}
 		return "container_stopped",
 			"The agent's workspace stopped while it was working, so this reply could not finish. " +
 				"Send a message to start the workspace again.", meta
