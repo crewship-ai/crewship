@@ -188,8 +188,8 @@ func TestPromptRecipes_AuthHeaderIsReadFromACurlConfigOnFD3(t *testing.T) {
 var wantAuthenticatedRecipes = map[string]int{
 	// The SIDECAR AUTH worked example, then /keeper/execute, the two
 	// /escalate recipes (ask for a credential, propose one — #2376),
-	// /expose-port, /skills/author and /agent/run/network-wait.
-	"crewshipSystemPreamble": 7,
+	// /expose-port and /skills/author.
+	"crewshipSystemPreamble": 6,
 	// /assign, /query, /mission/create, cross-crew /assign, /spawn.
 	"BuildLeadContext": 5,
 	// /query, /escalate and — since #1754 unlocked delegation for non-leads —
