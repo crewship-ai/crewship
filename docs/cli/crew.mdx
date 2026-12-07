@@ -42,7 +42,7 @@ without copying private environment settings into the audit.
 | `mcp` | Show or set MCP server configuration for a crew |
 | `config` | Manage runtime configuration (devcontainer, mise, runtime image) |
 | `network show\|allow\|remove\|access\|private` | Show and change which sites the crew can reach |
-| `network requests\|approve` | List and approve sites agents asked for |
+| `network requests\|approve\|reply` | List, approve or answer sites agents asked for |
 | `home` | Show the folders in the crew's shared home and whether the last backup captured them |
 | `credential-readiness` | Report credentials whose CLI is missing from the crew's container |
 | `credential-modes` | Show how each of the crew's credentials reaches its agents (protected, exception, refused) |
@@ -424,6 +424,8 @@ crewship crew network private ops on                # private and LAN addresses 
 crewship crew network requests                      # requests you can approve (your Inbox)
 crewship crew network requests ops                  # every request for one crew
 crewship crew network approve ops <request-id>
+crewship crew network reply <chat-id> <request-id> --reason "needed for the API docs"
+crewship crew network reply <chat-id> <request-id> --remind
 ```
 
 Adding a site or approving a request needs an owner, admin or a manager of the crew. Removing a site or narrowing access is open to anyone who can change the crew. An approved site stays allowed for every agent of the crew, on every port, until someone removes it. It applies once the crew's current work finishes, and the waiting chat continues by itself.

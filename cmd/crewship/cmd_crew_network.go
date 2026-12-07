@@ -379,7 +379,49 @@ var crewNetworkApproveCmd = &cobra.Command{
 	},
 }
 
+var crewNetworkReplyCmd = &cobra.Command{
+	Use:   "reply <chat-id> <request-id> (--reason TEXT | --remind)",
+	Short: "Answer a site request in a chat: tell approvers why it is needed, or remind them",
+	Long:  "The same as the reason field and the Remind button on the network card in a chat. Use it when you cannot approve the site yourself.",
+	Args:  cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		reason, _ := cmd.Flags().GetString("reason")
+		remind, _ := cmd.Flags().GetBool("remind")
+		if (reason != "") == remind {
+			return cli.WithExitCode(fmt.Errorf("give exactly one of --reason or --remind"), cli.ExitValidation)
+		}
+		body := map[string]any{"remind": true}
+		if reason != "" {
+			body = map[string]any{"reason": reason}
+		}
+		client, err := networkCmdSetup()
+		if err != nil {
+			return err
+		}
+		resp, err := client.Post("/api/v1/chats/"+url.PathEscape(args[0])+"/network-requests/"+url.PathEscape(args[1])+"/feedback", body)
+		if err != nil {
+			return err
+		}
+		if err := cli.CheckError(resp); err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resolvedFormatter(cmd).RoutesToHuman() {
+			if remind {
+				cli.PrintSuccess("Reminder sent to the people who can approve this site.")
+			} else {
+				cli.PrintSuccess("Reason saved; approvers see it on the request.")
+			}
+			return nil
+		}
+		return resolvedFormatter(cmd).JSON(map[string]any{"ok": true})
+	},
+}
+
 func init() {
+	crewNetworkReplyCmd.Flags().String("reason", "", "Why the crew needs the site (up to 2000 bytes)")
+	crewNetworkReplyCmd.Flags().Bool("remind", false, "Remind the people who can approve it")
+	crewNetworkCmd.AddCommand(crewNetworkReplyCmd)
 	crewNetworkCmd.AddCommand(crewNetworkShowCmd, crewNetworkAllowCmd, crewNetworkRemoveCmd, crewNetworkAccessCmd,
 		crewNetworkPrivateCmd, crewNetworkRequestsCmd, crewNetworkApproveCmd)
 	crewCmd.AddCommand(crewNetworkCmd)

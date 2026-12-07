@@ -43,7 +43,7 @@ func netCLIServer(t *testing.T, domains []string) (*httptest.Server, *[]string) 
 				mode = *body.Mode
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{})
-		case strings.HasSuffix(path, "/approve"):
+		case strings.HasSuffix(path, "/approve") || strings.HasSuffix(path, "/feedback"):
 			raw, _ := io.ReadAll(r.Body)
 			writes = append(writes, "POST "+path+" "+string(raw))
 			_ = json.NewEncoder(w).Encode(map[string]any{})
@@ -120,6 +120,19 @@ func TestAcceptance_CrewNetwork(t *testing.T) {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if len(*writes) != 1 || !strings.Contains((*writes)[0], `"allowed_domains":[]`) {
+			t.Fatalf("writes %v", *writes)
+		}
+	})
+
+	t.Run("reply sends one reason", func(t *testing.T) {
+		srv, writes := netCLIServer(t, nil)
+		if out, err := runNetCLI(t, bin, srv.URL, "reply", "chat1", "req1", "--reason", "docs"); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if out, err := runNetCLI(t, bin, srv.URL, "reply", "chat1", "req1"); err == nil {
+			t.Fatalf("neither flag accepted: %s", out)
+		}
+		if len(*writes) != 1 || !strings.Contains((*writes)[0], "/chats/chat1/network-requests/req1/feedback") || !strings.Contains((*writes)[0], `"reason":"docs"`) {
 			t.Fatalf("writes %v", *writes)
 		}
 	})
