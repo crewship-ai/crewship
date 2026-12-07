@@ -35,7 +35,7 @@ import {
 } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
 import { useArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities"
 import { craftFileAppFor } from "@/lib/mooring/craft-apps"
-import { initializeNativeFile } from "@/lib/mooring/native-document-client"
+import { initializeNativeFile, releaseInitializedLease } from "@/lib/mooring/native-document-client"
 import { WORKBOOK_ACCEPT, workbookBaseName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
 
 type Start = "blank" | "tmpl" | "upload" | "describe"
@@ -193,10 +193,9 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
       const app = file ? craftFileAppFor(file.name) : undefined
       if (!app || !file || typeof confirmedId !== "string" || !confirmedId) throw new Error("This file type has no Craft editor.")
       const init = await initializeNativeFile({ workspaceId, pageId: confirmedId, applicationId: app.id, file })
-      if (!init.ok) {
-        const refused = await init.json().catch(() => null)
-        throw new Error(typeof refused?.error === "string" ? refused.error : `${app.label} could not open this file.`)
-      }
+      const reply = await init.json().catch(() => null)
+      if (!init.ok) throw new Error(typeof reply?.error === "string" ? reply.error : `${app.label} could not open this file.`)
+      await releaseInitializedLease({ workspaceId, pageId: confirmedId, reply })
     }
     intent.created = { slug: typeof value?.slug === "string" ? value.slug : intent.slug, pagesVersion: typeof value?.pages_version === "number" ? value.pages_version : 0, ...(typeof confirmedId === "string" && confirmedId ? { id: confirmedId } : {}) }
     await client.invalidateQueries({ queryKey: pagesKeys.all(workspaceId) })

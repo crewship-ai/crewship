@@ -123,6 +123,14 @@ export async function initializeNativeFile(args:{workspaceId:string;pageId:strin
  const send=args.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
  return send(`/api/v1/pages/${encodeURIComponent("@"+pageId)}/craft/initialize?${new URLSearchParams({workspace_id:workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",signal,headers:{"Content-Type":"application/json"},body:JSON.stringify({application_id:applicationId,bytes:nativeBase64(bytes)})})
 }
+/** Gives back the edit lease the initialization session holds, so the editor that opens next takes it.
+ * Best effort: a lease not given back expires on its own. */
+export async function releaseInitializedLease(args:{workspaceId:string;pageId:string;reply:unknown;fetch?:typeof fetch}):Promise<void>{
+ const v=args.reply as {session_token?:unknown;generation?:unknown}|null
+ if(!v||typeof v.session_token!=="string"||!/^[a-f0-9]{64}$/.test(v.session_token)||!validNativeVersion(v.generation)||v.generation==="0")return
+ const send=args.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
+ await send(`/api/v1/pages/${encodeURIComponent("@"+args.pageId)}/craft/lease/release?${new URLSearchParams({workspace_id:args.workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json","X-Craft-Session":v.session_token},body:JSON.stringify({generation:v.generation})}).catch(()=>undefined)
+}
 /** The server's refusal code (`{code}`), or "". */
 const refusalCode=async(response:Response)=>{try{const v:unknown=await response.clone().json();return v&&typeof v==="object"&&typeof (v as {code?:unknown}).code==="string"?(v as {code:string}).code:""}catch{return ""}}
 const identifier=(value:unknown):value is string=>typeof value==="string"&&value.length>0&&value.length<=256&&!value.includes("\0")
