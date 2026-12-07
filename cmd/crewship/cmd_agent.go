@@ -254,6 +254,7 @@ func init() {
 	agentCreateCmd.Flags().Bool("memory", false, "Enable memory")
 	agentCreateCmd.Flags().String("lead-mode", "", "Lead mode: active|passive")
 	agentCreateCmd.Flags().Int("timeout", 0, "Timeout in seconds")
+	agentCreateCmd.Flags().Bool("assign-credentials", false, "Assign the matching workspace credentials, as the New crew dialog does")
 	agentCreateCmd.Flags().String("avatar-seed", "", "Avatar seed (defaults to agent name)")
 	agentCreateCmd.Flags().String("avatar-style", "", "Avatar style (default: the crew's, else "+avatarstyle.Default+"): "+avatarstyle.List())
 

@@ -470,3 +470,23 @@ describe("submitCrew — dispatcher", () => {
     expect(fetcher.calls[0].url).not.toContain("/crew-templates/")
   })
 })
+
+describe("submitCrew — suggested lineup", () => {
+  let fetcher: ReturnType<typeof setupFetchMock>
+  beforeEach(() => { fetcher = setupFetchMock() })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it("asks the server to assign matching credentials to every suggested agent", async () => {
+    fetcher.queueResponse({ ok: true, body: { id: "crew_7", slug: "engineering", name: "Engineering" } })
+    await submitCrew(WS, fullState({
+      mode: "suggest",
+      suggested: [
+        { name: "Lead", slug: "lead", agent_role: "LEAD", role_title: "Lead", system_prompt: "" },
+        { name: "Dev", slug: "dev", agent_role: "AGENT", role_title: "Dev", system_prompt: "" },
+      ] as WizardState["suggested"],
+    }))
+    const agents = fetcher.calls.filter((c) => c.method === "POST" && c.url.includes("/api/v1/agents?"))
+    expect(agents).toHaveLength(2)
+    for (const call of agents) expect(call.body).toMatchObject({ assign_credentials: true, crew_id: "crew_7" })
+  })
+})

@@ -107,6 +107,11 @@ export function StepIdentity({ state, setState, onPickIcon, start, onStart }: Pr
         </CreateSurfaceField>
       </CreateSurfaceSection>
 
+      {/* How the crew starts comes right after its name: below the
+          description it sat out of view, and the AI suggestion it defaults
+          to looked like the only way on. */}
+      {start && onStart && <StartChoice value={start} onChange={onStart} />}
+
       {start && <InlineIconPicker state={state} setState={setState} onMore={onPickIcon} />}
 
       {start !== "yaml" && (
@@ -127,9 +132,6 @@ export function StepIdentity({ state, setState, onPickIcon, start, onStart }: Pr
           />
         </CreateSurfaceField>
       )}
-
-      {start && onStart && <StartChoice value={start} onChange={onStart} />}
-
 
     </>
   )

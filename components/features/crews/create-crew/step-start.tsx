@@ -129,11 +129,16 @@ export function InlineIconPicker({ state, setState, onMore }: {
  * (POST /crew-ai-suggest, the call behind `crewship crew suggest`). Nothing
  * exists yet; every agent can be renamed or removed before Create.
  */
-export function StepSuggest({ workspaceId, state, setState }: {
+export function StepSuggest({ workspaceId, state, setState, onAddManually }: {
   workspaceId: string
   state: WizardState
   setState: (patch: Partial<WizardState>) => void
+  /** Leave the suggestion and create the crew empty; agents are added from its Team tab. */
+  onAddManually?: () => void
 }) {
+  const manual = onAddManually && (
+    <Button size="sm" variant="ghost" onClick={onAddManually}><Plus className="size-3.5" aria-hidden /> Add agents myself</Button>
+  )
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [asked, setAsked] = useState(state.suggested.length > 0)
@@ -164,17 +169,23 @@ export function StepSuggest({ workspaceId, state, setState }: {
         <p className="text-body text-muted-foreground">
           The lead reads “{state.description.trim() || state.name.trim() || "your description"}” and proposes the agents. Nothing is created until you press Create.
         </p>
-        <Button size="sm" onClick={() => void ask()}><Sparkles className="size-3.5" aria-hidden /> Suggest a team</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={() => void ask()}><Sparkles className="size-3.5" aria-hidden /> Suggest a team</Button>
+          {manual}
+        </div>
       </div>
     )
   }
   if (loading) return <CreateSurfaceLoading rows={3} />
   if (error) {
     return (
-      <CreateSurfaceNotice tone="warn">
-        {error} Try again, or go back and start from a template or an empty crew.{" "}
-        <button type="button" className="text-primary-hover hover:underline" onClick={() => void ask()}>Try again</button>
-      </CreateSurfaceNotice>
+      <div className="space-y-2">
+        <CreateSurfaceNotice tone="warn">
+          {error} Try again, or go back and start from a template or an empty crew.{" "}
+          <button type="button" className="text-primary-hover hover:underline" onClick={() => void ask()}>Try again</button>
+        </CreateSurfaceNotice>
+        {manual}
+      </div>
     )
   }
 
@@ -191,7 +202,10 @@ export function StepSuggest({ workspaceId, state, setState }: {
         <Sparkles className="size-3.5" aria-hidden /> Suggested from your description. Nothing exists yet; rename or remove any agent.
       </p>
       {state.suggested.length === 0 && (
-        <p className="text-body text-muted-foreground">No agents were suggested. Go back and describe the crew in a little more detail.</p>
+        <div className="space-y-2">
+          <p className="text-body text-muted-foreground">No agents were suggested. Go back and describe the crew in a little more detail.</p>
+          {manual}
+        </div>
       )}
       {state.suggested.map((a, i) => (
         <div key={i} className="flex items-center gap-2 rounded-lg border border-hairline p-2">
