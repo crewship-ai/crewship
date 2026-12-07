@@ -178,7 +178,7 @@ func sidecarLaunchScript(credsB64 string) string {
 			// /proc/<pid>/mem, which is a same-UID restriction, not a
 			// cmdline one. See the ExecConfig this script is handed to
 			// in startSidecar.
-			`echo '%[1]s' | /usr/bin/base64 -d | `+sidecarBinaryPath+` --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
+			`echo '%[1]s' | /bin/base64 -d | `+sidecarBinaryPath+` --addr 127.0.0.1:9119 >/dev/null 2>>%[2]s &`+"\n"+
 			`SIDECAR_PID=$!`+"\n"+
 			// Background size cap. Detached from the exec's stdio so it neither
 			// holds the stream open nor takes a SIGPIPE when it closes.

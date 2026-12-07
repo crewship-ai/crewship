@@ -32,12 +32,14 @@ var privilegedExecDirs = strings.Split(PrivilegedExecPath, ":")
 
 // privilegedExecCommands maps the bare names privileged callers have used to
 // the absolute path that exists on Debian, Ubuntu, Fedora and Alpine alike.
+// base64 is /bin/base64: Alpine's busybox has no /usr/bin/base64, and the
+// merged /usr of Debian, Ubuntu and Fedora serves /bin/base64 too.
 // Callers should pass absolute paths; this is the fixed fallback, and a name
 // not listed here is refused rather than looked up.
 var privilegedExecCommands = map[string]string{
 	"sh":     "/bin/sh",
 	"cat":    "/bin/cat",
-	"base64": "/usr/bin/base64",
+	"base64": "/bin/base64",
 	"tar":    "/bin/tar",
 	"pkill":  "/usr/bin/pkill",
 	"sync":   "/bin/sync",
