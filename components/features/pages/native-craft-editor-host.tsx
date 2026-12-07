@@ -697,7 +697,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      const at=r,journal=at?.journal
      if(!refusal?.bytes||!refusal.format||!refusal.editorRevision||!at||!journal||!live(at))return
      const draft:NativeDraft={applicationId:'gridcraft',enginePin:at.enginePin,sessionId:at.sessionId,generation:at.generation,baseVersion:at.ackedVersion??at.version,editorRevision:refusal.editorRevision,format:refusal.format,bytes:refusal.bytes,lossy:refusal.parts}
-     void Promise.resolve().then(()=>journal.persist(draft)).then(()=>{if(live(at)&&liveMount())setFidelityKept(true)},()=>{/* not kept: the bar keeps saying so */})}}):createNativeEditorPort)({applicationId:snapshot.applicationId,workbookFormat:snapshot.format,enginePin:snapshot.enginePin,bundle:snapshot.editorBundle,frame:frame.contentWindow,scope:{workspaceId,pageId,sessionId,baseVersion:snapshot.version,generation},requireAccessProtocol:true,
+     void Promise.resolve().then(()=>journal.persist(draft)).then(()=>{if(live(at)&&liveMount())setFidelityKept(true)},()=>{/* not kept: the bar keeps saying so */})}}):createNativeEditorPort)({applicationId:snapshot.applicationId as "wordcraft"|"gridcraft",workbookFormat:snapshot.format,enginePin:snapshot.enginePin,bundle:snapshot.editorBundle,frame:frame.contentWindow,scope:{workspaceId,pageId,sessionId,baseVersion:snapshot.version,generation},requireAccessProtocol:true,
     ...({onEditAttempt(kind:'pointer'|'key'){if(r&&liveMount())editAttempt(r,kind)},onHeldInputDropped(reason:string){if(r&&liveMount()){r.held=false;if(reason!=='refused')setTakeNotice('dropped')}}}),
     onExport(file){
      if(!r||!liveMount()||!r.ready||r.blocked||!readable||offerStale||networkRetired)return

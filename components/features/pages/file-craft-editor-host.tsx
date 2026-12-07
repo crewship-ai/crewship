@@ -32,7 +32,7 @@ function leaseView(raw: unknown): LeaseView {
   return { canEdit: raw.can_edit === true, mine: raw.mine === true, canWrite: raw.can_write === true, generation, holder }
 }
 async function contentHash(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
   return "sha256:" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
 }
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("")

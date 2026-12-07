@@ -23,7 +23,7 @@ const DRAIN_CHOICES = [
   [86400, "24 hours"],
 ] as const
 
-type Subject = "wordcraft" | "gridcraft" | "agents"
+type Subject = string
 type Desired = "enabled" | "disabled"
 
 interface Application {
@@ -62,7 +62,7 @@ type Update =
   | { id: Subject; desired: Desired; drain?: number }
   | { id: Subject; file?: File }
 
-const ICON = { wordcraft: FileText, gridcraft: Table2, agents: Bot }
+const ICON: Record<string, typeof FileText> = { wordcraft: FileText, gridcraft: Table2, agents: Bot }
 const STATUS = {
   ready: { tone: "success", label: "Ready" },
   draining: { tone: "warn", label: "Turning off" },
@@ -246,7 +246,7 @@ function ApplicationCard({ app, busy, pending, diagnostic, diagnosing, diagnosti
     progress = pending.file ? `Uploading and verifying ${app.label}…` : `Installing ${app.label}…`
   }
   return (
-    <SettingsCard title={app.label} icon={ICON[app.id]} actions={<StatusPill {...status} live={installing} />}>
+    <SettingsCard title={app.label} icon={ICON[app.id] ?? FileText} actions={<StatusPill {...status} live={installing} />}>
       <SettingsRow label="Access" description={locked ? "Managed by server configuration. This setting can only be changed on the server." : undefined}>
         <Button variant="outline" size="sm" disabled={busy || locked || unavailableToEnable} onClick={onToggle}>
           {`${toggle} ${app.label}`}

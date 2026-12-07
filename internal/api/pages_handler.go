@@ -888,6 +888,9 @@ func artifactListKind(contentType string) string {
 	case "design":
 		return "design"
 	}
+	if craftapps.IsFileApp(contentType) {
+		return "file"
+	}
 	return ""
 }
 

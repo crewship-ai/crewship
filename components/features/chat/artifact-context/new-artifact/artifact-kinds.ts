@@ -1,4 +1,4 @@
-import { AppWindow, FileText, Frame, LayoutDashboard, NotebookText, PanelsTopLeft, Presentation, Sheet, type LucideIcon } from "lucide-react"
+import { AppWindow, File, FileText, Frame, LayoutDashboard, NotebookText, PanelsTopLeft, Presentation, Sheet, type LucideIcon } from "lucide-react"
 import type { PageView } from "@/hooks/use-pages"
 import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
 
@@ -7,7 +7,7 @@ import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
  * the chat "+" menu all read it, so a new kind is one entry here and no UI
  * change. Keys match the library's kinds and the server's `artifact_kind`.
  */
-export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design"
+export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design" | "file"
 
 /** Web kinds render as screens or panels; document kinds are files with an editor. */
 export type ArtifactFamily = "web" | "document"
@@ -17,7 +17,7 @@ export type ArtifactFamily = "web" | "document"
  * an empty Craft holding the lock (`edit`), or an empty Page waits for crews
  * to add panels (`panels`).
  */
-export type ArtifactMake = "agent" | "edit" | "panels" | "canvas"
+export type ArtifactMake = "agent" | "edit" | "panels" | "canvas" | "upload"
 
 /** What the current workspace and build can actually serve. Unknown is false. */
 export interface ArtifactCapabilities {
@@ -136,6 +136,14 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     placeholder: "Checkout flow", templates: [], uploadExtensions: [],
     starterPrompts: ["Add a Cart screen and unify the colors on this Design"],
     live: caps => caps.pages && caps.designs === true,
+  },
+  {
+    key: "file", drafted: false, family: "document", accent: "slate", label: "File", newLabel: "PDF, CAD or FigCraft file", plural: "Files", icon: File,
+    description: "Open a PDF, DXF drawing or FigCraft file in its Craft editor", viewer: "PdfCraft · CADCraft · FigCraft", make: "upload",
+    placeholder: "Site plan", templates: [], uploadExtensions: [".pdf", ".dxf", ".figcraft"],
+    starterPrompts: [],
+    // The file applications run on the same native Craft service as Sheet.
+    live: caps => caps.pages && caps.sheets,
   },
 ]
 
