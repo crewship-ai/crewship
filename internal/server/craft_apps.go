@@ -310,6 +310,10 @@ const hostedGridCraftEngineSHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb6
 const hostedGridCraftClearEngineSHA256 = "c83efc475f252ad63b83ad3765fc3da40df31792d6682167aebf819e280c8451"
 const hostedGridCraftPreserveLayoutEngineSHA256 = "ccca994f0afb0d791b71791cbb987fbd7cead16f239f395247a4197f5c7b40ee"
 
+// GridCraft 0.20.0 (fc9fd456b700) with the same WASI and private-host patch,
+// carried over from 0.19.1.
+const hostedGridCraft020EngineSHA256 = "6f5ef422f156de49982900a75bd6a5e5072e85ddbf0796eb7cccd0685a8c7a85"
+
 // Only the editor and engine built with head-ranges-v1 may enable
 // its write path. Another workbook package can still serve a preview.
 func craftRealtimeChatSheetPin(c craftassets.Component) bool {
@@ -325,6 +329,8 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 		return c.Editor.Digest == "1776c7506c2f9b155296637d839dd3f198bc8b4a35267f7466ff5c0d0cb84e16"
 	case hostedGridCraftPreserveLayoutEngineSHA256:
 		return c.Editor.Digest == "aa85051db36c4d775f599b90d3555ff1e476f5b66c09666019accdb751fe96ea"
+	case hostedGridCraft020EngineSHA256:
+		return c.Editor.Digest == "d08b9a501895811c0d8e77a29d0989e5aa1ae0b00792d87a05bfb50d1481048d"
 	default:
 		return false
 	}
