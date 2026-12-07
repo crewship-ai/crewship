@@ -10,6 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -104,7 +105,9 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 	if err != nil {
 		return err
 	}
-	if !enabled {
+	// With the stored flag off, only references that are all Sheets the
+	// instance switch opens are admitted (craft_chat_sheet_switch.go).
+	if !enabled && !chatSheetRefsOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID, pageIDs) {
 		return errArtifactRefUnavailable
 	}
 	current, err := chataudience.RevalidateOriginalUserQuery(ctx, tx, receipt)
@@ -315,7 +318,7 @@ var errArtifactRefsDisabled = errors.New("artifact agent access modes are off")
 // messageHasArtifactRefs reports whether the trusted recorder kept references
 // for this message and the workspace still has the flag on. A kill switch
 // returns runs to the ordinary path instead of failing them.
-func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, workspace, message string) (bool, error) {
+func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, agents *craftapps.Policy, workspace, message string) (bool, error) {
 	if message == "" {
 		return false, nil
 	}
@@ -323,20 +326,23 @@ func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, workspace, m
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_message_refs WHERE message_id=? AND workspace_id=?`, message, workspace).Scan(&n); err != nil || n == 0 {
 		return false, err
 	}
-	return featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag)
+	if on, err := featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag); err != nil || on {
+		return on, err
+	}
+	return messageSheetRefsOpen(ctx, q, agents, workspace, message)
 }
 
 // MessageHasArtifactRefs reports whether a chat message holds recorded
 // references (an edit of it would drop them, so the bridge refuses it).
 func (h *PageHandler) MessageHasArtifactRefs(ctx context.Context, workspaceID, messageID string) (bool, error) {
-	return messageHasArtifactRefs(ctx, h.db, workspaceID, messageID)
+	return messageHasArtifactRefs(ctx, h.db, h.instanceAgents, workspaceID, messageID)
 }
 
 // admitArtifactRefsRun is CreateRun's branch for a referenced human message.
 // It reports admitted=false, with no error, when the message has no
 // references or the flag is off, and the caller starts the run normally.
 func (h *InternalHandler) admitArtifactRefsRun(r *http.Request, entry journal.Entry, triggerType, originID string, receipt *chataudience.Receipt, workspace, message string) (bool, int, error) {
-	hasRefs, err := messageHasArtifactRefs(r.Context(), h.db, workspace, message)
+	hasRefs, err := messageHasArtifactRefs(r.Context(), h.db, h.instanceAgents, workspace, message)
 	if err != nil {
 		return false, http.StatusInternalServerError, err
 	}
@@ -417,6 +423,13 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 	enabled, err := featureflags.IsEnabledWith(ctx, tx, receipt.WorkspaceID, ArtifactAgentAccessModesFlag)
 	if err != nil {
 		return http.StatusInternalServerError, err
+	}
+	// With the stored flag off, only a referenced message whose references
+	// are all Sheets the instance switch opens; a plain run stays as before.
+	if !enabled && requireRefs {
+		if enabled, err = messageSheetRefsOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID, message); err != nil {
+			return http.StatusInternalServerError, err
+		}
 	}
 	if !enabled {
 		return 0, errArtifactRefsDisabled

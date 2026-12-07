@@ -111,6 +111,10 @@ type craftNativeAgentGrant struct {
 	// Mode and ModeExplicit come from craftNativeAgentMode at admission.
 	Mode         string
 	ModeExplicit bool
+	// ChatSheet marks the grant of a chat run's attached Sheet; its policy
+	// recheck is artifactChatSheetPolicyAllows. A native Craft task's grant
+	// leaves it false and keeps artifactAgentPolicyAllows.
+	ChatSheet bool
 }
 
 type craftNativeAgentEntry struct {
@@ -209,7 +213,11 @@ func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sq
 	}
 	// Rechecked on every agent write: excluding the crew or disabling the
 	// policy stops a task already running (#4681).
-	if !m.human.pages.artifactAgentPolicyAllows(context.WithValue(ctx, pageAuthReaderKey{}, tx), g.Scope.WorkspaceID, g.CrewID) {
+	policyAllows := m.human.pages.artifactAgentPolicyAllows
+	if g.ChatSheet {
+		policyAllows = m.human.pages.artifactChatSheetPolicyAllows
+	}
+	if !policyAllows(context.WithValue(ctx, pageAuthReaderKey{}, tx), g.Scope.WorkspaceID, g.CrewID) {
 		return errCraftNativeAgentDenied
 	}
 	epochs, err := craftNativeAgentEpochs(ctx, tx, g, false)

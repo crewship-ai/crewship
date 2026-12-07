@@ -1125,8 +1125,8 @@ func (s *Server) mountAPIRouter(
 		return
 	}
 	if nativeConfig.GridCraftMCPReader != nil {
-		nativeConfig.GridCraftMCPPilot = gridCraftMCPPilot(s.db)
-		nativeConfig.GridCraftMCPWritePilot = gridCraftMCPWritePilot(s.db)
+		nativeConfig.GridCraftMCPPilot = gridCraftMCPPilot(s.db, nativeConfig.Policy)
+		nativeConfig.GridCraftMCPWritePilot = gridCraftMCPWritePilot(s.db, nativeConfig.Policy)
 	}
 	opts = append(opts, goapi.WithCraftNativeHTTP(nativeConfig))
 	// The tools are listed only where native documents and agents are on; each

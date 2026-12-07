@@ -62,6 +62,10 @@ func (h *PageHandler) artifactRunModesOn(ctx context.Context, workspace string) 
 	if workspace == "" {
 		return false
 	}
+	// Only inside the craft chat-run path, for its one checked Sheet.
+	if chatSheetRunFor(ctx, workspace) {
+		return true
+	}
 	on, err := featureflags.IsEnabledWith(ctx, h.pageAuthReader(ctx), workspace, ArtifactAgentAccessModesFlag)
 	return err == nil && on
 }

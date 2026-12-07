@@ -662,6 +662,19 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		if enabled {
 			artifactRefs, hasArtifactRefs, refsErr = requestedArtifactRefs(msgOpt.Metadata)
+		} else if sheets, ok := b.artifactRefRecorder.(ArtifactSheetRefRecorder); ok {
+			// Flag off: only well-formed references that are all Sheets the
+			// instance switch opens; anything else is ignored as before.
+			if refs, has, parseErr := requestedArtifactRefs(msgOpt.Metadata); parseErr == nil && has {
+				open, err := sheets.ArtifactSheetRefsEnabled(ctx, info.WorkspaceID, refs)
+				if err != nil {
+					streamFn(ws.ChatEvent{Type: "error", Content: "failed to resolve chat"})
+					return fmt.Errorf("artifact references flag: %w", err)
+				}
+				if open {
+					artifactRefs, hasArtifactRefs = refs, true
+				}
+			}
 		}
 	}
 	// An attached workbook alone never binds a Sheet: a Sheet goes

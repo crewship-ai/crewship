@@ -15,6 +15,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/policy"
@@ -336,6 +337,9 @@ type InternalHandler struct {
 	// deliveryAuditDedup keeps repeated delivery-decision audit rows to one
 	// per hour per (agent, credential, part, consumer, outcome).
 	deliveryAuditDedup *credDeliveryAuditDedup
+	// instanceAgents is the Craft policy whose agents switch opens the chat
+	// Sheet path at run start; nil keeps the stored flag.
+	instanceAgents *craftapps.Policy
 }
 
 // postRunTriggerHook is the narrow interface UpdateRun calls. The

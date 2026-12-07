@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pagebuild"
@@ -107,6 +108,18 @@ type PageHandler struct {
 	// for every human-facing route on this handler — they need no gate, a
 	// human already passed the page.create role/capability check.
 	policyResolver *policy.Resolver
+	// instanceAgents is the instance administrator's Craft policy; with
+	// agents in Word and Sheet on, it opens the chat Sheet path only (see
+	// craft_chat_sheet_switch.go). Nil (package tests, helper handlers)
+	// leaves that path to the stored flag.
+	instanceAgents *craftapps.Policy
+}
+
+// SetInstanceAgents wires the Craft policy whose agents switch opens the chat
+// Sheet path. Returns the handler.
+func (h *PageHandler) SetInstanceAgents(p *craftapps.Policy) *PageHandler {
+	h.instanceAgents = p
+	return h
 }
 
 // SetPolicyResolver wires the autonomy resolver the internal create route

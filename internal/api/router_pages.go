@@ -60,7 +60,7 @@ func validateExplicitPageBuildImage(image string) error {
 }
 
 func (r *Router) registerPageRoutes() {
-	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal())
+	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
 	p.artifactMasterToken = r.internalToken
 	p.restrictedWorkflow = func() *restrictedworkflow.Service { return r.restrictedWorkflow }
 	// Held on the Router so cmd_start can reach THIS instance: it owns the

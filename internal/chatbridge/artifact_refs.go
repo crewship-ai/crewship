@@ -43,6 +43,14 @@ type ArtifactRefRecorder interface {
 	RecordArtifactRefVersions(context.Context, *chataudience.Receipt, string, []string, map[string]int64) error
 }
 
+// ArtifactSheetRefRecorder is optional. With the workspace flag off it says
+// whether these references are all Sheets that the instance administrator's
+// agents switch opens; only then are they used. Anything else is ignored as
+// with the flag off.
+type ArtifactSheetRefRecorder interface {
+	ArtifactSheetRefsEnabled(ctx context.Context, workspace string, pageIDs []string) (bool, error)
+}
+
 func (b *Bridge) SetArtifactRefRecorder(recorder ArtifactRefRecorder) {
 	b.artifactRefRecorder = recorder
 }
