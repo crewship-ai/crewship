@@ -213,12 +213,13 @@ The system prompt for each role reflects this equality:
 ## Agent access to artifacts from chat
 
 Behind the workspace feature flag `artifact_agent_access_modes`, off by
-default (`crewship feature-flag` turns it on per workspace). When the instance
-administrator turns on agents in Word and Sheet
-(`crewship admin instance applications enable agents`), the flag counts as on
-in every workspace that has no explicit override; a workspace override off
-still wins. Routines, schedules and webhooks follow only the stored flag. With
-it off the `artifact_refs` message key is ignored, and turning it off later
+default (`crewship feature-flag` turns it on per workspace). One exception: when the
+instance administrator turns on agents in Word and Sheet
+(`crewship admin instance applications enable agents`), a native Sheet
+attached to a message in the person's own private chat works without the
+flag, unless the workspace has an explicit override turning it off. A message
+that references anything else, and every other rule below, still needs the
+flag. With it off the `artifact_refs` message key is ignored, and turning it off later
 starts already-referenced runs the ordinary way, binding nothing.
 
 - An agent reaches an artifact from a chat run only through a **structured

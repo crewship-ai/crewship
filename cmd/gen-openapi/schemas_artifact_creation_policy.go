@@ -31,7 +31,7 @@ func artifactCreationPolicySchemaCatalog() (map[string]DomainSchema, map[string]
 			"limits": described(object(limitProps, "chat_run_create_limit", "run_read_limit", "crew_hourly_page_limit"),
 				"Per-run and per-crew limits, applied with the artifact_agent_access_modes flag on."),
 			"scoped_default": described(map[string]any{"type": "boolean"},
-				"True while no policy was ever saved and artifact_agent_access_modes is on (while the instance administrator has agents in Word and Sheet on, the flag counts as on unless the workspace overrides it off): chat runs of every live crew may use their artifact scope."),
+				"True while no policy was ever saved and artifact_agent_access_modes is on: chat runs of every live crew may use their artifact scope."),
 			"save_requires_run_token": described(map[string]any{"type": "boolean"}, saveRequiresRunToken),
 		}, "enabled", "crew_ids", "version", "limits", "scoped_default", "save_requires_run_token"),
 		"WorkspaceArtifactCreationPolicyRequest": object(map[string]any{

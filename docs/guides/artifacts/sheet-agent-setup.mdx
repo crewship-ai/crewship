@@ -6,11 +6,12 @@ stability: experimental
 tag: Experimental
 ---
 
-A clean install has every switch on this page **off**. For agents, one
-switch is enough: when the instance administrator turns on **agents in Word
-and Sheet** (step 3), any agent may change a Sheet that a person attached to
-a message in their own private chat with it, in every workspace. Steps 4
-and 5 are optional and only **narrow** that. When the last step shows
+A clean install has every switch on this page **off**. For a Sheet in chat,
+one switch is enough: when the instance administrator turns on **agents in
+Word and Sheet** (step 3), any agent may change a Sheet that a person
+attached to a message in their own private chat with it, in every
+workspace. The switch covers only that: Sheets attached in a person's own
+chat. Steps 4 and 5 are optional and only **narrow** it. When the last step shows
 `allowed: true`, a person can upload a workbook, edit it, attach it to a
 chat message and have the agent change it. Each change the agent makes is
 saved as a new version.
@@ -75,24 +76,28 @@ Otherwise it names the reason (for example `component_installing`, or
 `instance.craft_application_set`. See
 [`crewship admin instance applications`](/cli/admin#applications).
 
-With agents on, and nothing else set:
+With agents on, and nothing else set, for a Sheet attached to a message in
+a person's own private chat:
 
-- the workspace flag `artifact_agent_access_modes` counts as on in every
-  workspace (step 5);
+- the workspace flag `artifact_agent_access_modes` is not needed, unless the
+  workspace turned it off explicitly (step 5);
 - every live crew of a workspace that never saved an artifact policy may
-  change an attached Sheet from chat (step 4);
+  change the Sheet (step 4);
 - every agent may use the Sheet tools (the GridCraft MCP pilot, below).
 
-The person still decides per message: the agent may change only the one
-Sheet attached to that message, in their own private chat, in their
-personal space. Turning agents off (or a drain ending) closes all of it
-again.
+Nothing else opens. Attaching a Word document, a Doc or any other artifact
+in chat, folder access for agents, and everything else in step 5 still
+needs the workspace flag. The person still decides per message: the agent
+may change only the one Sheet attached to that message, in their own
+private chat, in their personal space. Turning agents off (or a drain
+ending) closes it again.
 
 ## 4. Optional: limit which crews may change artifacts
 
 A workspace `OWNER` or `ADMIN` can save an artifact policy. Once a policy is
 saved, it decides: only the crews it lists may change a Sheet, and a policy
-saved as disabled lets none. `set` replaces the whole list and needs the
+saved as disabled lets none. Outside the chat Sheet, a crew needs a saved
+policy that lists it, as before. `set` replaces the whole list and needs the
 version that `show` prints:
 
 ```bash
@@ -123,25 +128,23 @@ crewship feature-flag list
 `craft_version_history` turns on the version list and restore in the
 editor. It is not needed for the agent.
 
-`artifact_agent_access_modes` is what lets a chat message carry an
-attachment that an agent may use. With agents on (step 3) it is on in every
-workspace unless the workspace turns it off with an explicit override:
+`artifact_agent_access_modes` is what lets a chat message carry any other
+attachment that an agent may use. A Sheet attached in the person's own chat
+does not need it while agents are on (step 3); to close even that for one
+workspace, turn the flag off there explicitly:
 
 ```bash
 crewship feature-flag disable artifact_agent_access_modes   # this workspace only
 ```
 
-With agents off it is off unless a workspace turns it on.
-`crewship feature-flag list` shows the stored value, not this default. It does **more
-than Sheets**. With it on in a workspace:
+Turn it on only if the workspace wants the rest. It does **more than
+Sheets**. With it on in a workspace:
 
 - an agent's chat run reaches an artifact only when the person attached it
   to the message, the agent created it in that chat, or the agent holds its
   own grant on it, and the person's own access is rechecked on every use;
 - routines, schedules and webhooks that a person started can reach
-  artifacts their agent holds a grant on. This one needs the flag itself
-  turned on (`feature-flag enable`); the agents switch alone does not
-  open it;
+  artifacts their agent holds a grant on;
 - folders can let their crew's agents read (and on Docs, propose);
 - per-run limits apply: 3 artifacts created, 50 distinct reads, and
   20 pages per crew per hour; page saves count against the chat-run limit;
