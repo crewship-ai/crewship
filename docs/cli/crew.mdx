@@ -43,6 +43,7 @@ without copying private environment settings into the audit.
 | `config` | Manage runtime configuration (devcontainer, mise, runtime image) |
 | `network show\|allow\|remove\|access\|private` | Show and change which sites the crew can reach |
 | `network requests\|approve` | List and approve sites agents asked for |
+| `home` | Show the folders in the crew's shared home and whether the last backup captured them |
 | `credential-readiness` | Report credentials whose CLI is missing from the crew's container |
 | `credential-modes` | Show how each of the crew's credentials reaches its agents (protected, exception, refused) |
 | `start` | Start the crew's runtime container (builds its image first if needed) |
@@ -151,6 +152,7 @@ crewship crew create --name "Backend Team" --memory-mb 4096 --cpus 2.0
 | `--allowed-domains` | `string` | | Comma-separated allowed domains for restricted mode. Supports `*.example.com` subdomain wildcards. |
 | `--allow-package-registries` | `bool` | `false` | Also allow the common package registries (npm, pip, cargo, go, apt, Docker Hub). Appended to `--allowed-domains`. |
 | `--allow-private-endpoints` | `bool` | `false` | Allow agents to reach a private/LAN model endpoint (RFC1918/loopback). Link-local and cloud-metadata addresses stay blocked. Subject to the instance ceiling `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS`. |
+| `--runtime-image` | `string` | server default | Base image for the crew container, for example `mcr.microsoft.com/devcontainers/python:1-3.12-bookworm`. `crewship features base-images` lists the catalog. |
 
 ### Sizing a crew
 

@@ -135,3 +135,43 @@ func TestAcceptance_CrewNetwork(t *testing.T) {
 		}
 	})
 }
+
+func TestAcceptance_CrewCreateRuntimeImageAndHome(t *testing.T) {
+	bin := buildCrewshipBinary(t)
+	var created map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/crews" && r.Method == http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(&created)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": imgCLICrewID, "slug": "ops", "name": "Ops"})
+		case r.URL.Path == "/api/v1/crews":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"id": imgCLICrewID, "slug": "ops"}})
+		case r.URL.Path == "/api/v1/crews/"+imgCLICrewID+"/home-folders":
+			_ = json.NewEncoder(w).Encode(map[string]any{"folders_available": true, "backup_status": "ok",
+				"folders":       []map[string]any{{"path": ".claude", "size_bytes": 2048, "modified_at": "2026-12-07T10:00:00Z"}},
+				"latest_backup": map[string]any{"created_at": "2026-12-07T09:00:00Z", "home_captured": true}})
+		default:
+			http.Error(w, `{"error":"unexpected path"}`, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	run := func(args ...string) string {
+		cmd := exec.Command(bin, append(args, "--server", srv.URL)...)
+		cmd.Env = append(os.Environ(), "CREWSHIP_CONFIG="+imgCLIConfig(t))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	run("crew", "create", "--name", "Ops", "--runtime-image", "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm")
+	if created["runtime_image"] != "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm" {
+		t.Fatalf("create body %v", created)
+	}
+	out := run("crew", "home", "ops")
+	if !strings.Contains(out, ".claude") || !strings.Contains(out, "home included") {
+		t.Fatalf("home output:\n%s", out)
+	}
+}
