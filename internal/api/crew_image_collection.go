@@ -352,10 +352,6 @@ func ownedImage(img image.Summary, instanceID string) bool {
 
 // Current and previous selections protect bytes; immutable build history is
 // provenance, not the sequence of cache re-selections.
-func (h *ProvisioningHandler) protectedImageIDs(ctx context.Context, byRef map[string]string, report bool) (map[string]bool, error) {
-	return h.protectedImageIDsRetaining(ctx, byRef, report, deletedCrewImageRetention)
-}
-
 func (h *ProvisioningHandler) protectedImageIDsRetaining(ctx context.Context, byRef map[string]string, report bool, deletedRetention time.Duration) (map[string]bool, error) {
 	rows, err := h.db.QueryContext(ctx, `SELECT COALESCE(cached_image,''),COALESCE(last_selected_image,''),COALESCE(previous_image,''),COALESCE(runtime_image,''),COALESCE(devcontainer_config,''),COALESCE(deleted_at,''),COALESCE(services_json,'') FROM crews`)
 	if err != nil {
