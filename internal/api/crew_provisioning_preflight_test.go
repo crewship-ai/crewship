@@ -146,6 +146,25 @@ func TestMeasurableDockerRoot(t *testing.T) {
 	}
 }
 
+// Docker 29's containerd image store keeps layers in the system containerd's
+// overlayfs snapshot directory. It is measured there, and only when present.
+func TestMeasurableDockerRootFindsContainerdSnapshots(t *testing.T) {
+	info := dockerprovider.DaemonStorageInfo{RootDir: "/var/lib/docker", OperatingSystem: "Ubuntu 24.04 LTS", Driver: "overlayfs",
+		DriverStatus: [][2]string{{"driver-type", "io.containerd.snapshotter.v1"}}}
+	storage := func(context.Context) (dockerprovider.DaemonStorageInfo, error) { return info, nil }
+	var statted []string
+	root, err := measurableDockerRoot(t.Context(), "unix:///var/run/docker.sock", storage, func(p string) error { statted = append(statted, p); return nil })
+	if err != nil || root != containerdOverlayfsRoot {
+		t.Fatalf("root %q, err %v", root, err)
+	}
+	if len(statted) != 1 || statted[0] != containerdOverlayfsRoot {
+		t.Fatalf("statted %v", statted)
+	}
+	if _, err := measurableDockerRoot(t.Context(), "unix:///var/run/docker.sock", storage, func(string) error { return errors.New("absent") }); err == nil {
+		t.Fatal("absent snapshot store measured")
+	}
+}
+
 func TestBuildFailureAdvice(t *testing.T) {
 	storage := "Free up disk space on the server and send your message again."
 	config := "Fix the devcontainer configuration and send your message again."

@@ -167,6 +167,15 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 	if strings.Contains(info.OperatingSystem, "Docker Desktop") {
 		return "", errors.New("Docker Desktop image storage is inside a VM")
 	}
+	if dir := containerdSnapshotRoot(info); dir != "" {
+		// Docker's containerd image store keeps layers with the system
+		// containerd, not under DockerRootDir. Measure that directory only
+		// when it is really there; any other snapshotter stays unknown.
+		if err := stat(dir); err != nil {
+			return "", fmt.Errorf("containerd snapshot store not accessible: %w", err)
+		}
+		return dir, nil
+	}
 	if !info.ClassicImageStore() {
 		return "", fmt.Errorf("image storage backend %q has no measurable filesystem from daemon info", info.Driver)
 	}
@@ -177,6 +186,24 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 		return "", fmt.Errorf("daemon storage path not accessible: %w", err)
 	}
 	return info.RootDir, nil
+}
+
+// containerdOverlayfsRoot is where the system containerd's overlayfs
+// snapshotter keeps layers, which Docker's containerd image store uses.
+const containerdOverlayfsRoot = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"
+
+// containerdSnapshotRoot returns the snapshot directory for Docker's
+// containerd image store with the overlayfs snapshotter, or "".
+func containerdSnapshotRoot(info dockerprovider.DaemonStorageInfo) string {
+	if info.Driver != "overlayfs" {
+		return ""
+	}
+	for _, status := range info.DriverStatus {
+		if status[0] == "driver-type" && status[1] == "io.containerd.snapshotter.v1" {
+			return containerdOverlayfsRoot
+		}
+	}
+	return ""
 }
 
 // imageStorageRoot returns the directory that holds the runtime's images when
