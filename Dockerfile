@@ -202,7 +202,7 @@ RUN sh /usr/local/bin/check-no-test-barrier /crewship /crewship-sidecar /crewshi
 # own schedule, and alpine:3.24 shipped it built with go1.26.8, which the image
 # scan fails critical on (#3047). Bump the version and both checksums together;
 # check the archive's Go with `strings docker/docker | grep -m1 '^go1\.'`.
-FROM alpine:3.24 AS dockercli
+FROM alpine:3.25 AS dockercli
 ARG TARGETARCH
 ARG DOCKER_CLI_VERSION=29.9.0
 ARG DOCKER_CLI_SHA256_amd64=33e1ab8b63d14bca449f7a3d30d7f6aa669daa544e60a86b17fec87f61afe2b4
@@ -219,7 +219,7 @@ RUN set -eu; \
     install -m 0755 /tmp/docker/docker /docker; \
     /docker --version
 
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 ARG VERSION=dev
 ARG COMMIT=none
 ARG DATE=unknown
