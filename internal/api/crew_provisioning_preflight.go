@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -171,10 +172,24 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 		// Docker's containerd image store keeps layers with the system
 		// containerd, not under DockerRootDir. Measure that directory only
 		// when it is really there; any other snapshotter stays unknown.
-		if err := stat(dir); err != nil {
+		err := stat(dir)
+		if err == nil {
+			return dir, nil
+		}
+		// containerd keeps its root private to root (0700). The mount table
+		// still names the filesystem it lives on, which is what gets measured.
+		if !errors.Is(err, fs.ErrPermission) {
 			return "", fmt.Errorf("containerd snapshot store not accessible: %w", err)
 		}
-		return dir, nil
+		table, mErr := readMountinfo()
+		mount := diskusage.CoveringMount(table, dir)
+		if mErr != nil || mount == "" {
+			return "", fmt.Errorf("containerd snapshot store not accessible and its filesystem is unknown: %w", err)
+		}
+		if err := stat(mount); err != nil {
+			return "", fmt.Errorf("filesystem of the containerd snapshot store not accessible: %w", err)
+		}
+		return mount, nil
 	}
 	if !info.ClassicImageStore() {
 		return "", fmt.Errorf("image storage backend %q has no measurable filesystem from daemon info", info.Driver)
@@ -191,6 +206,12 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 // containerdOverlayfsRoot is where the system containerd's overlayfs
 // snapshotter keeps layers, which Docker's containerd image store uses.
 const containerdOverlayfsRoot = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"
+
+// readMountinfo returns this process's mount table. Tests substitute it.
+var readMountinfo = func() (string, error) {
+	raw, err := os.ReadFile("/proc/self/mountinfo")
+	return string(raw), err
+}
 
 // containerdSnapshotRoot returns the snapshot directory for Docker's
 // containerd image store with the overlayfs snapshotter, or "".

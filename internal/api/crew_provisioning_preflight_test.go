@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +163,23 @@ func TestMeasurableDockerRootFindsContainerdSnapshots(t *testing.T) {
 	}
 	if _, err := measurableDockerRoot(t.Context(), "unix:///var/run/docker.sock", storage, func(string) error { return errors.New("absent") }); err == nil {
 		t.Fatal("absent snapshot store measured")
+	}
+
+	// A server not running as root cannot enter containerd's 0700 root; the
+	// filesystem holding it is found in the mount table instead.
+	saved := readMountinfo
+	t.Cleanup(func() { readMountinfo = saved })
+	readMountinfo = func() (string, error) {
+		return "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 22 8:2 / /boot rw - ext4 /dev/sda2 rw", nil
+	}
+	denied := func(p string) error {
+		if p == containerdOverlayfsRoot {
+			return fs.ErrPermission
+		}
+		return nil
+	}
+	if root, err := measurableDockerRoot(t.Context(), "unix:///var/run/docker.sock", storage, denied); err != nil || root != "/" {
+		t.Fatalf("root %q, err %v", root, err)
 	}
 }
 
