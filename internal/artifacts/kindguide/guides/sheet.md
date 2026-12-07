@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.1.1
+version: 2.2.0
 modes: [ask, propose, edit]
 capabilities:
   supported: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues, proposal]
@@ -90,13 +90,17 @@ same `base_version` and report the proposal.
 
 ### Attached in chat: GridCraft tools
 
-Call `inspect_workbook` for the sheet names, then `read_range` with
-`formulas: true` for only the cells you need. If the person asked for a
+Call `inspect_workbook` for a short summary of the sheet names and used
+ranges, then `read_range` with `formulas: true` for only the cells you need.
+If `replace_in_range` is offered and the person asked for a bulk text or
+prefix change, send one `replace_in_range` call with the `read_receipt` from
+that read instead of rewriting the cells. If the person asked for another
 change and `write_range`, `set_cell` or `clear_range` is offered, send one
 bounded write with the `read_receipt` from that read. A value beginning
 with `=` is a formula: keep its references and never replace it with its
-displayed value. If no write tool is offered, or the server refuses the
-write, tell the person that the Sheet was not changed and why.
+displayed value. The saved result is the confirmation. If no write tool is
+offered, or the server refuses the write, tell the person that the Sheet
+was not changed and why.
 
 ### Confirmed native task: apply
 

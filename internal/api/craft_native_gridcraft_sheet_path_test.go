@@ -67,7 +67,12 @@ func TestGridCraftRunInstructionMatchesItsToolList(t *testing.T) {
 			if ok != writeEnabled {
 				t.Errorf("write=%t: %s listed %t", writeEnabled, tool, ok)
 			}
-			if ok && !strings.Contains(string(raw), `"required":["read_receipt"]`) {
+			var schema struct {
+				InputSchema struct {
+					Required []string `json:"required"`
+				} `json:"inputSchema"`
+			}
+			if ok && (json.Unmarshal(raw, &schema) != nil || !slices.Contains(schema.InputSchema.Required, "read_receipt")) {
 				t.Errorf("%s does not require the read_receipt the instruction names: %s", tool, raw)
 			}
 		}
