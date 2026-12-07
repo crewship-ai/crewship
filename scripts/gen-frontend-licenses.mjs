@@ -32,6 +32,8 @@ const pnpmDir = "node_modules/.pnpm";
 // Adding an entry requires citing where the declaration is observable and a
 // review note; versions not listed here fail hard.
 const EXCEPTIONS = {
+  // The exact locked tarball contains a nested third-party license only.
+  "@ai-sdk/provider-utils@5.0.88": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.88.tgz",
   // Combined dependency bump (2026-12-02): exact registry tarballs fetched,
   // SHA-512 matched to pnpm-lock.yaml; none ships a package-level license file.
   "@ai-sdk/provider-utils@5.0.87": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.87.tgz",
