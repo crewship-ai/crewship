@@ -53,3 +53,25 @@ func IsEnabledWith(ctx context.Context, db RowQuerier, workspaceID, key string) 
 	}
 	return enabledInt != 0, nil
 }
+
+// IsEnabledDefaultOnWith resolves key as on unless the workspace has an
+// explicit override; the override (on or off) still wins. It is for a flag
+// whose instance default another, stronger switch has already turned on, so
+// a workspace administrator can still turn it off for one workspace.
+func IsEnabledDefaultOnWith(ctx context.Context, db RowQuerier, workspaceID, key string) (bool, error) {
+	var overrideNull sql.NullInt64
+	err := db.QueryRowContext(ctx, `
+		SELECT o.enabled
+		FROM feature_flags f
+		JOIN feature_flag_overrides o
+		  ON o.flag_id = f.id AND o.workspace_id = ?
+		WHERE f.key = ?`, workspaceID, key,
+	).Scan(&overrideNull)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !overrideNull.Valid || overrideNull.Int64 != 0, nil
+}

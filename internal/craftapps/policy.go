@@ -270,3 +270,13 @@ ON CONFLICT(subject) DO UPDATE SET desired=excluded.desired, drain_until=exclude
 	after, err = p.Get(ctx, tx, subject)
 	return before, after, err
 }
+
+// AgentsOpen reports whether the instance administrator has turned on agents
+// in Word and Sheet (#5315), read through q so a caller can decide inside its
+// own transaction. It is the one switch that opens agent editing of a Sheet
+// attached in a person's private chat: with it on, the workspace flag, the
+// GridCraft MCP pilot and the creation policy only narrow (owner decision,
+// 7 Dec 2026). A nil policy, a drain, a read failure or the default is off.
+func AgentsOpen(ctx context.Context, p *Policy, q Querier) bool {
+	return p != nil && q != nil && p.Mode(ctx, q, Agents) == ModeOpen
+}
