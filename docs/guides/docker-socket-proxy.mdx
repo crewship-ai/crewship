@@ -177,6 +177,7 @@ two things the core allow-list does not grant:
 | --- | --- | --- | --- |
 | `ContainerCommit` | `COMMIT: 1` | `POST /commit` | Every provisioned crew — the last step bakes the container into a cached image |
 | `docker build` | `BUILD: 1` + `SESSION: 1` | `POST /build`, `POST /session` | Only crews that declare devcontainer **features** |
+| `BuildCachePrune` | `BUILD: 1` | `POST /build/prune` | Image reclaim, when the image store runs short, trims the build cache those builds leave. Without `BUILD` the pass skips it and still removes unused crew images |
 
 `internal/devcontainer/imagebuilder.go` invokes Docker BuildKit through the
 `docker` CLI with `DOCKER_BUILDKIT=1` and `DOCKER_HOST` pinned to the same
