@@ -579,7 +579,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}
 	// A co-write is replayed by the person's editor over their work: only commands it can replay.
 	// Server-side replacement is expanded to replayable writes against the fenced head below.
-	if replacement == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
+	if replacement == nil && !hosted.unchanged && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
 		if _, replayable := craftNativeAgentResolvedOps(input.Commands); !replayable {
 			return zero, mooring.ErrEditLeaseBusy
 		}
@@ -660,6 +660,10 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 
 	record := craftNativeAgentSheetRecord(e)
 	commands := input.Commands
+	if hosted.unchanged {
+		// A hosted replacement that matched nothing writes nothing.
+		commands = nil
+	}
 	var replacedInputs [][][]any
 	if replacement != nil {
 		commands, replacedInputs, err = replacement.plan(active, m.config.AgentInspect, profile, native)

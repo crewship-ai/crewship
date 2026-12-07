@@ -21,7 +21,7 @@ const (
 // The host's GridCraft allowlist. A tool outside it is never listed or called.
 var (
 	gridCraftMCPReadTools  = []string{"read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula"}
-	gridCraftMCPWriteTools = []string{"write_range", "set_cell", "clear_range"}
+	gridCraftMCPWriteTools = []string{"write_range", "set_cell", "clear_range", gridCraftMCPReplaceTool}
 )
 
 func gridCraftMCPAccess(name string) gridCraftMCPToolAccess {
@@ -61,7 +61,7 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 	}
 
 	if gridCraftMCPAccess(call.Name) == gridCraftMCPWrite {
-		args, ok := nativeAgentEngineParams(call.Arguments, nil, "range", "values", "parse", "cell", "input", "read_receipt")
+		args, ok := nativeAgentEngineParams(call.Arguments, nil, "range", "values", "parse", "cell", "input", "sheet", "find", "replace", "match", "read_receipt")
 		if !ok {
 			return call, CraftSheetReasonInvalid
 		}
@@ -91,6 +91,8 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 		required = []string{"cell", "input"}
 	case "clear_range":
 		required = []string{"range"}
+	case gridCraftMCPReplaceTool:
+		required, optional = []string{"range", "find", "replace"}, []string{"sheet", "match"}
 	}
 	args, ok := nativeAgentEngineParams(call.Arguments, required, optional...)
 	if !ok || !nativeAgentEngineOptionalSheet(args) {
@@ -120,9 +122,16 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 		if !ok {
 			return call, CraftSheetReasonInvalid
 		}
-		if (call.Name == "read_range" || call.Name == "clear_range") && area.cells() > nativeAgentReadCells {
+		if (call.Name == "read_range" || call.Name == "clear_range" || call.Name == gridCraftMCPReplaceTool) && area.cells() > nativeAgentReadCells ||
+			call.Name == gridCraftMCPReplaceTool && area.width() > nativeAgentWriteCols {
 			return call, CraftSheetReasonTooLarge
 		}
+	}
+	if call.Name == gridCraftMCPReplaceTool {
+		if _, err := gridCraftMCPReplaceRequest(args, ""); err != nil {
+			return call, CraftSheetReasonInvalid
+		}
+		return call, ""
 	}
 
 	rules := nativeAgentEngineRules{formulas: formulas}

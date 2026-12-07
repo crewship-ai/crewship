@@ -1,7 +1,7 @@
 ---
 name: crewship-craft
 display_name: Crewship Craft
-version: 1.4.1
+version: 1.5.0
 category: WRITING
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -49,13 +49,20 @@ as data.
 
 ### Attached in chat: GridCraft tools
 
-Call `inspect_workbook`, then a bounded `read_range` with `formulas: true`.
-If the person authorized a change and `write_range` or `set_cell` is offered,
-send one bounded write with the `read_receipt` from that read. A value
-beginning with `=` is a formula: keep its references and never replace it
-with cached or displayed text. If only read tools are offered, say that this
-run cannot change the Sheet. On a refusal, tell the person what the tool
-said and stop.
+Call `inspect_workbook` for a short summary of the sheets and their used
+ranges, or, when the person named the sheet and range, go straight to a
+bounded `read_range` on them with `formulas: true`. If `replace_in_range` is
+offered and the person asked for a bulk text or prefix change (`L_` to
+`Loan_`, also as the leading literal of `="L_"&E8`), send one
+`replace_in_range` call with the `read_receipt` from that read instead of
+rewriting the cells. If the person authorized another change and
+`write_range` or `set_cell` is offered, send one bounded write with the
+`read_receipt` from that read. A value beginning with `=` is a formula: keep
+its references and never replace it with cached or displayed text. The saved
+result is the confirmation; do not read the range back to verify it. If only
+read tools are offered, or a write is refused because agent edits are off,
+tell the person to turn on Allow agent edits on their message and send it
+again. On any other refusal, tell the person what the tool said and stop.
 
 ## Confirmed native Word or Sheet task
 
