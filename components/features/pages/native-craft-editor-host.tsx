@@ -36,6 +36,7 @@ import {registerSheetUndo} from "@/lib/mooring/native-undo"
 import {takeUnreleasedCreation} from "@/lib/mooring/creation-custody"
 import {NativeCraftLeaseBar,TAKE_OVER_HINT,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
 import {NativeCraftVersionHistory} from "./native-craft-version-history"
+import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 import type {NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
 
@@ -121,7 +122,7 @@ function owns(view:Lease,generation?:string):boolean{return holds(view,generatio
 /** The server selects the approved bundle. No query, credentials or alternative executable path is accepted. */
 export function nativeCraftFrameURL(snapshot:NativeDocumentSnapshot,hostOrigin:string):string|null {
  try{
-  if(snapshot.applicationId!=='wordcraft'&&snapshot.applicationId!=='gridcraft'||!/^([a-f0-9]{64})$/.test(snapshot.editorBundle))return null
+  if(!isCraftApp(snapshot.applicationId)||!/^([a-f0-9]{64})$/.test(snapshot.editorBundle))return null
   if(snapshot.editorURL.startsWith('//')||/[?#]/.test(snapshot.editorURL)||Array.from(snapshot.editorURL).some(c=>c.charCodeAt(0)<=32||c.charCodeAt(0)===127))return null
   const url=new URL(snapshot.editorURL,hostOrigin),host=new URL(hostOrigin)
   const loopback=new Set(['localhost','127.0.0.1','[::1]'])

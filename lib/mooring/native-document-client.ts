@@ -1,4 +1,5 @@
 import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
+import {craftApp,craftFileKind,isCraftApp,isCraftFileApp} from "./craft-apps"
 import { engineBuildToken } from "./native-editor-port"
 import { apiFetch,tryRefresh,type RefreshResult } from "../api-fetch"
 import {getAuthMode} from "../server-base"
@@ -14,11 +15,13 @@ export interface NativeDocumentClientOptions {
  refresh?:()=>Promise<RefreshResult>;bearer?:()=>boolean
 }
 export interface NativeDocumentSnapshot {
- version:string;bytes:Uint8Array;legacySource?:boolean;applicationId:"wordcraft"|"gridcraft";enginePin:string;editorBundle:string;editorURL:string
+ version:string;bytes:Uint8Array;legacySource?:boolean;applicationId:string;enginePin:string;editorBundle:string;editorURL:string
  /** The engine build the server runs for this Sheet (engineBuild); absent when the package does not name it. */
  engineBuild?:string
  /** The stored file format for a workbook Sheet. */
  format?:NativeFileFormat;fileName?:string
+ /** A file application's stored file extension (pdf, dxf, figcraft). */
+ fileFormat?:string
  /** `level` (near 80 %, critical 95 %, full) when the server reports it; older servers send only `warning`. */
  quota:{usedBytes:string;limitBytes:string;warning:boolean;retention:string;level?:"none"|"near"|"critical"|"full"}
 }
@@ -108,6 +111,17 @@ export async function initializeNativeWorkbook(args:{workspaceId:string;pageId:s
  if(file.size>MAX_NATIVE_BYTES)throw new Error("native_workbook_too_large")
  const send=args.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
  return send(`/api/v1/pages/${encodeURIComponent("@"+pageId)}/craft/initialize?${new URLSearchParams({workspace_id:workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",signal,headers:{"Content-Type":"application/json",...(chatId===undefined?{}:{"X-Craft-Chat":chatId})},body:JSON.stringify({application_id:"gridcraft",bytes:nativeBase64(new Uint8Array(await file.arrayBuffer()))})})
+}
+/** Create version 1 of a file application's document (PDF, CAD, FigCraft) from its own file. */
+export async function initializeNativeFile(args:{workspaceId:string;pageId:string;applicationId:string;file:Blob;fetch?:typeof fetch;signal?:AbortSignal}):Promise<Response>{
+ const {workspaceId,pageId,applicationId,file,signal}=args
+ const app=craftApp(applicationId)
+ if(!identifier(workspaceId)||!identifier(pageId)||!app||app.format!=="file"||!(file instanceof Blob)||!file.size)throw new Error("invalid_native_file")
+ if(file.size>MAX_NATIVE_BYTES)throw new Error("native_file_too_large")
+ const bytes=new Uint8Array(await file.arrayBuffer())
+ if(!craftFileKind(app,bytes))throw new Error("native_file_kind")
+ const send=args.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
+ return send(`/api/v1/pages/${encodeURIComponent("@"+pageId)}/craft/initialize?${new URLSearchParams({workspace_id:workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",signal,headers:{"Content-Type":"application/json"},body:JSON.stringify({application_id:applicationId,bytes:nativeBase64(bytes)})})
 }
 /** The server's refusal code (`{code}`), or "". */
 const refusalCode=async(response:Response)=>{try{const v:unknown=await response.clone().json();return v&&typeof v==="object"&&typeof (v as {code?:unknown}).code==="string"?(v as {code:string}).code:""}catch{return ""}}
@@ -218,7 +232,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     const value:unknown=await response.json()
     if(!active||!value||typeof value!=="object")throw new Error("invalid_native_session")
     const v=value as Record<string,unknown>
-    if(typeof v.session_token!=="string"||!/^[a-f0-9]{64}$/.test(v.session_token)||!identifier(v.session_id)||v.page_id!==options.pageId||(v.application_id!=="wordcraft"&&v.application_id!=="gridcraft"))throw new Error("invalid_native_session")
+    if(typeof v.session_token!=="string"||!/^[a-f0-9]{64}$/.test(v.session_token)||!identifier(v.session_id)||v.page_id!==options.pageId||!isCraftApp(v.application_id))throw new Error("invalid_native_session")
     token=v.session_token;sessionId=v.session_id;applicationId=v.application_id
     realtime=Boolean(options.chatId)&&v.realtime_sheet===true&&applicationId==="gridcraft"
     const generation=validNativeVersion(v.generation)&&v.generation!=="0"?v.generation:undefined
@@ -420,11 +434,12 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(!value||typeof value!=="object")throw new Error("invalid_native_document")
    const v=value as Record<string,unknown>,q=v.quota as Record<string,unknown>|undefined
    if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||typeof v.bytes!=="string"||!v.bytes.length||v.bytes.length>44739244||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
-   if(v.format!==undefined&&(applicationId!=="gridcraft"||v.format!=="xlsx"&&v.format!=="xlsm"))throw new Error("invalid_native_document")
+   const fileApp=isCraftFileApp(applicationId)
+   if(v.format!==undefined&&(fileApp?!craftApp(applicationId)!.files.some(k=>k.extension===v.format):applicationId!=="gridcraft"||v.format!=="xlsx"&&v.format!=="xlsm"))throw new Error("invalid_native_document")
    let bytes:Uint8Array
    try {const binary=atob(v.bytes);if(!binary.length||binary.length>32*1024*1024)throw new Error();bytes=Uint8Array.from(binary,c=>c.charCodeAt(0))}catch{throw new Error("invalid_native_document")}
-   if(v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
-   return {version:v.version,bytes,...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId as "wordcraft"|"gridcraft",enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
+   if(fileApp?!craftFileKind(craftApp(applicationId)!,bytes):v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
+   return {version:v.version,bytes,...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
   },
   async originalWorkbook(signal){
    ready()

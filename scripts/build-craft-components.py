@@ -68,7 +68,7 @@ def load_recipe():
         raise ValueError('fonts must be pinned to a commit')
     seen = set()
     for c in recipe['components']:
-        if c['application'] not in ('wordcraft', 'gridcraft') or c['application'] in seen:
+        if c['application'] not in APPLICATIONS or c['application'] in seen:
             raise ValueError('unknown or repeated application')
         seen.add(c['application'])
         if not HEX40.fullmatch(c['commit']) or not HEX64.fullmatch(c['patch_sha256']):
@@ -79,15 +79,35 @@ def load_recipe():
     return recipe
 
 
+# The bundled applications (internal/craftapps/registry.go). A file application keeps its own
+# native file as each version and is hosted through crewship-host.js (FILE_APPLICATIONS).
+FILE_APPLICATIONS = ('pdfcraft', 'cadcraft', 'figcraft')
+APPLICATIONS = ('wordcraft', 'gridcraft') + FILE_APPLICATIONS
+HOST_BRIDGE = RECIPE / 'crewship-host.js'
+
+
 def document_format(c):
     """The manifest field telling the server how a component's documents are stored: a Sheet
-    whose editor and engine keep the xlsx/xlsm file as the document says "workbook". A
-    component without it keeps native documents, as every package before it did."""
+    whose editor and engine keep the xlsx/xlsm file as the document says "workbook", a file
+    application says "file". A component without it keeps native documents, as every package
+    before it did."""
+    if c['application'] in FILE_APPLICATIONS:
+        if c.get('document_format') != 'file':
+            raise ValueError(c['application'] + ': a file application needs document_format "file"')
+        return {'document_format': 'file'}
     if 'document_format' not in c:
         return {}
     if c['application'] != 'gridcraft' or c['document_format'] != 'workbook':
         raise ValueError(c['application'] + ': unknown document_format')
     return {'document_format': c['document_format']}
+
+
+def web_profile(c):
+    """The Cargo profile of the editor build: release, or the component's own web profile."""
+    profile = c.get('web_profile', 'release')
+    if not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', profile):
+        raise ValueError(c['application'] + ': invalid web_profile')
+    return profile
 
 
 def rust_env(rust_bin, version, targets):
@@ -162,8 +182,8 @@ def remap(env, source, fonts, target_dir, application):
     return env
 
 
-def cargo_build(cargo, source, env, target_dir, target, package, artifacts):
-    args = [str(cargo), 'build', '--release', '--locked', '--target', target, '-p', package]
+def cargo_build(cargo, source, env, target_dir, target, package, artifacts, profile='release'):
+    args = [str(cargo), 'build', '--release' if profile == 'release' else '--profile=' + profile, '--locked', '--target', target, '-p', package]
     if artifacts is None:
         run(args, cwd=source, env=env)
         return
@@ -217,9 +237,12 @@ def build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, te
         profile['rust_opt_level'] = 'z'
     # The editor reports the same build identity as the engine (gridcraft:ready build).
     env.update(CRAFT_SOURCE_COMMIT=c['commit'], CRAFT_PATCH_SHA256=c['patch_sha256'])
-    cargo_build(cargo, source, env, target_dir, 'wasm32-unknown-unknown', package, artifacts)
+    cargo_profile = web_profile(c)
+    if cargo_profile != 'release':
+        profile['cargo_profile'] = cargo_profile
+    cargo_build(cargo, source, env, target_dir, 'wasm32-unknown-unknown', package, artifacts, cargo_profile)
     out = temp / (app + '-web')
-    raw_wasm = target_dir / 'wasm32-unknown-unknown/release' / (package + '.wasm')
+    raw_wasm = target_dir / 'wasm32-unknown-unknown' / cargo_profile / (package + '.wasm')
     print(f'{app}: Rust editor WASM {raw_wasm.stat().st_size} bytes', flush=True)
     run([bindgen / 'wasm-bindgen', raw_wasm,
          '--target', 'web', '--weak-refs', '--no-typescript', '--out-name', package, '--out-dir', out])
@@ -229,14 +252,27 @@ def build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, te
     run([binaryen / 'bin/wasm-opt', '-Oz', '--all-features', wasm, '-o', optimized])
     optimized.replace(wasm)
     html = (source / 'apps' / package / 'index.html').read_text()
+    file_app = app in FILE_APPLICATIONS
+    if file_app:
+        # The editor origin runs no workers (worker-src 'none'): a worker bundle (PdfCraft's OCR)
+        # is left out, and the app reports that feature unavailable.
+        html, workers = re.subn(r'[ \t]*(<!--[^\n]*-->\n[ \t]*)?<link data-trunk rel="rust"[^\n]*data-type="worker"[^\n]*\n', '', html)
+        bridge = f'<script defer src="./crewship-host.js" data-app="{app}"></script>'
+        shutil.copyfile(HOST_BRIDGE, out / 'crewship-host.js')
+    else:
+        bridge = ''
     icon = f'{app}.ico'
-    html, icons = re.subn(r'  <link data-trunk rel="icon"[^\n]*\n', f'  <link rel="icon" href="./{icon}" />\n', html)
-    html, rusts = re.subn(r'  <link data-trunk rel="rust"[^\n]*\n',
-                          f'  <script type="module">import init from "./{package}.js";await init();</script>\n', html)
-    if icons != 1 or rusts != 1 or 'data-trunk' in html:
+    html, icons = re.subn(r'[ \t]*<link data-trunk rel="icon"[^\n]*\n', f'  <link rel="icon" href="./{icon}" />\n', html)
+    html, rusts = re.subn(r'([ \t]*)<link data-trunk rel="rust"[^\n]*\n',
+                          lambda m: (m.group(1) + bridge + '\n' if bridge else '') +
+                          f'{m.group(1)}<script type="module">import init from "./{package}.js";await init();</script>\n', html)
+    if icons != (0 if file_app else 1) or rusts != 1 or 'data-trunk' in html:
         raise ValueError(app + ': unexpected editor index.html')
+    if file_app and html.count('<canvas') != 1:
+        raise ValueError(app + ': the editor page must hold exactly one canvas')
     (out / 'index.html').write_text(html)
-    shutil.copyfile(source / 'assets/app-icon' / icon, out / icon)
+    if icons:
+        shutil.copyfile(source / 'assets/app-icon' / icon, out / icon)
     assets = [p for p in sorted(out.rglob('*')) if p.is_file()]
     sizes = {str(p.relative_to(out)): p.stat().st_size for p in assets}
     for name, size in sizes.items():

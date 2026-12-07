@@ -153,8 +153,8 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	}
 	// The application is named in the body; when the administrator turned both off, refuse
 	// before reading it. The decoded application is checked again below.
-	if held == nil && !m.apps.allows(r.Context(), "gridcraft", craftapps.OpCreate) && !m.apps.allows(r.Context(), "wordcraft", craftapps.OpCreate) {
-		m.apps.refuse(w, r.Context(), "gridcraft")
+	if held == nil && !craftAnyApplicationAllows(r.Context(), m.apps, craftapps.OpCreate) {
+		m.apps.refuse(w, r.Context(), craftapps.Sheet)
 		return
 	}
 	// Resolve the target before decoding the large native body. The publication
@@ -210,7 +210,7 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 			return
 		}
 		var extra any
-		if decoder.Decode(&extra) != io.EOF || body.ApplicationID != "wordcraft" && body.ApplicationID != "gridcraft" {
+		if decoder.Decode(&extra) != io.EOF || !craftapps.IsApplication(body.ApplicationID) {
 			replyError(w, 400, "invalid native initialization request")
 			return
 		}

@@ -1,0 +1,187 @@
+"use client"
+
+import * as React from "react"
+import { Download } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { createNativeDocumentClient, type NativeDocumentClient, type NativeDocumentSnapshot } from "@/lib/mooring/native-document-client"
+import { verifyEditorHello } from "@/lib/mooring/channel"
+import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
+import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
+import { NativeSaveError } from "@/lib/mooring/single-editor-save"
+import { createEditorFrame } from "./workbook-editor-host"
+import { nativeCraftFrameURL } from "./native-craft-editor-host"
+
+/**
+ * The editor of a Craft file application (PDF, CAD, FigCraft). Each version is the application's
+ * own file. The editor runs in the same sandboxed frame as Word and Sheet; the bundle's
+ * crewship-host.js bridges Mooring's private port to the app's craft-web-host page transport.
+ *
+ * One person edits at a time under the document's edit lease. A save is the person's own Save in
+ * the app: the bytes go to the server, which stores them as the next version only for the lease
+ * holder at the version the editor opened. Anyone else views read-only.
+ */
+type Phase = "connecting" | "viewing" | "editing" | "saving" | "saved" | "failed"
+interface Holder { display_name: string; kind: string }
+interface LeaseView { canEdit: boolean; mine: boolean; canWrite: boolean; generation: string | null; holder: Holder | null }
+
+const object = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v)
+function leaseView(raw: unknown): LeaseView {
+  if (!object(raw)) throw Error("invalid_lease")
+  const holder = object(raw.holder) && typeof raw.holder.display_name === "string" ? { display_name: raw.holder.display_name.slice(0, 128), kind: String(raw.holder.kind) } : null
+  const generation = typeof raw.generation === "string" && /^[1-9]\d{0,18}$/.test(raw.generation) ? raw.generation : null
+  return { canEdit: raw.can_edit === true, mine: raw.mine === true, canWrite: raw.can_write === true, generation, holder }
+}
+async function contentHash(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+  return "sha256:" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
+}
+const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("")
+
+export function statusText(phase: Phase, holder: Holder | null, error?: string): string {
+  switch (phase) {
+    case "connecting": return "Connecting…"
+    case "viewing": return holder ? `${holder.display_name} is editing · view only` : "View only"
+    case "editing": return "Editing · save in the app to keep a version"
+    case "saving": return "Saving…"
+    case "saved": return "Saved"
+    case "failed": return error ?? "Not saved"
+  }
+}
+
+export function FileCraftEditorHost({ workspaceId, pageId, applicationId }: { workspaceId: string; pageId: string; applicationId: string }) {
+  const app = craftApp(applicationId)
+  const host = React.useRef<HTMLDivElement>(null)
+  const [phase, setPhase] = React.useState<Phase>("connecting")
+  const [holder, setHolder] = React.useState<Holder | null>(null)
+  const [error, setError] = React.useState<string>()
+  const [fatal, setFatal] = React.useState<string>()
+  const [canTake, setCanTake] = React.useState(false)
+  const control = React.useRef<{ take: () => void; release: () => void; download: () => void } | null>(null)
+
+  React.useEffect(() => {
+    if (!app || app.format !== "file" || !host.current) { setFatal("This application cannot be opened here."); return }
+    const lifetime = new AbortController()
+    const signal = lifetime.signal
+    const client: NativeDocumentClient = createNativeDocumentClient({ workspaceId, pageId })
+    let dead = false, snapshot: NativeDocumentSnapshot | undefined, sessionId = "", lease: LeaseView | undefined
+    let port: MessagePort | undefined, frame: HTMLIFrameElement | null = null, loads = 0, editorReady = false, revision = 0
+    let reauthorize: ReturnType<typeof setInterval> | undefined
+    const stop = (message: string) => { if (dead) return; dead = true; setFatal(message); lifetime.abort() }
+    const post = (message: Record<string, unknown>, transfer: Transferable[] = []) => port?.postMessage({ ...message, protocol: 1 }, transfer)
+    const writable = () => Boolean(lease && lease.mine && lease.canWrite && lease.generation)
+    const showLease = (view: LeaseView) => {
+      lease = view
+      setHolder(view.holder)
+      setCanTake(view.canEdit && !view.mine)
+      post({ type: "set-access", requestId: requestId(), readOnly: !writable() })
+      setPhase(p => p === "saving" || p === "connecting" && !editorReady ? p : writable() ? (p === "saved" ? "saved" : "editing") : "viewing")
+    }
+    const sendOpen = () => {
+      if (!snapshot || !port || !editorReady) return
+      const kind = craftFileKind(app, snapshot.bytes)
+      const bytes = snapshot.bytes.slice()
+      post({ type: "open", requestId: requestId(), name: `document.${snapshot.fileFormat ?? kind?.extension ?? "bin"}`, bytes: bytes.buffer }, [bytes.buffer])
+      post({ type: "set-access", requestId: requestId(), readOnly: !writable() })
+      setPhase(writable() ? "editing" : "viewing")
+    }
+    const save = async (bytes: Uint8Array, id?: string) => {
+      if (!snapshot || !lease?.generation || !writable()) { post({ type: "save-refused", ...(id ? { id } : {}) }); return }
+      if (!craftFileKind(app, bytes)) { setPhase("failed"); setError(`Not saved: the app did not produce a ${app.label} file.`); return }
+      setPhase("saving"); setError(undefined)
+      try {
+        const value = await client.save({ workspaceId, pageId, applicationId, enginePin: snapshot.enginePin, baseVersion: snapshot.version, generation: lease.generation, sessionId, editorRevision: String(++revision), bytes, contentHash: await contentHash(bytes) }, signal)
+        if (!object(value) || typeof value.version !== "string" || !/^[1-9]\d{0,18}$/.test(value.version)) throw Error("invalid_receipt")
+        snapshot = { ...snapshot, version: value.version, bytes }
+        if (id) post({ type: "saved", id })
+        setPhase("saved")
+      } catch (cause) {
+        if (dead) return
+        const reason = cause instanceof NativeSaveError ? cause.message : ""
+        setPhase("failed")
+        setError(/conflict|moved/.test(reason) ? "Not saved: the document changed since you opened it. Reload to continue." : /revoked/.test(reason) ? "Not saved: your edit access ended." : /quota|too_large|headroom/.test(reason) ? "Not saved: the file is too large for the space left." : "Not saved. Try saving again.")
+      }
+    }
+    const onPort = (event: MessageEvent) => {
+      const m = event.data
+      if (!object(m) || m.protocol !== 1 || typeof m.type !== "string") return
+      if (m.type === "ready") { editorReady = true; sendOpen(); return }
+      if (m.type === "save" && m.bytes instanceof ArrayBuffer) { void save(new Uint8Array(m.bytes), typeof m.id === "string" ? m.id : undefined); return }
+      if (m.type === "save-refused") { setPhase("viewing"); return }
+      if (m.type === "dirty" && m.dirty === true && writable()) setPhase(p => p === "saving" ? p : "editing")
+      if (m.type === "failed" && typeof m.error === "string" && !m.error.startsWith("fonts:")) { setPhase("failed"); setError(`The editor reported: ${m.error.slice(0, 200)}`) }
+    }
+    const onWindow = (event: MessageEvent) => {
+      if (!frame || !snapshot) return
+      const verdict = verifyEditorHello({ source: event.source, origin: event.origin, data: event.data }, frame.contentWindow, { namespace: applicationId, bundle: snapshot.editorBundle, waiting: !port, loads })
+      if (verdict === null) return
+      if (verdict !== "accept") { stop("The editor could not be verified. Reload the page."); return }
+      const channel = new MessageChannel()
+      port = channel.port1
+      port.onmessage = onPort
+      port.start()
+      frame.contentWindow!.postMessage({ type: `${applicationId}:connect`, protocol: 1 }, "*", [channel.port2])
+    }
+    window.addEventListener("message", onWindow)
+
+    void (async () => {
+      try {
+        const admission = await client.open(signal)
+        if (admission.applicationId !== applicationId) throw Error("application_mismatch")
+        sessionId = admission.sessionId
+        snapshot = await client.read(signal)
+        let view = leaseView(await client.lease(signal))
+        if (view.canEdit && !view.holder) view = leaseView(await client.leaseAction("acquire", {}, signal).catch(() => client.lease(signal)))
+        lease = view
+        setHolder(view.holder); setCanTake(view.canEdit && !view.mine)
+        void client.events(signal, (event) => {
+          if (dead) return
+          if (event === "lease") void client.lease(signal).then(raw => showLease(leaseView(raw))).catch(() => {})
+          if (event === "session_retired") stop("The editing session ended. Reload the page to continue.")
+        }).catch(() => { if (!dead) stop("The connection was closed. Reload the page to continue.") })
+        reauthorize = setInterval(() => { void client.reauthorize(signal).catch(() => stop("Editor access was not confirmed.")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
+        const src = nativeCraftFrameURL(snapshot, window.location.origin)
+        if (!src || !host.current) throw Error("editor_url")
+        frame = createEditorFrame(document, src, () => { loads++ })
+        if (!frame) throw Error("editor_frame")
+        frame.title = `${app.label} editor`
+        host.current.replaceChildren(frame)
+      } catch {
+        stop(`The ${app.label} document could not be opened.`)
+      }
+    })()
+
+    control.current = {
+      take: () => { void client.leaseAction("acquire", {}, signal).then(async raw => { const view = leaseView(raw); snapshot = await client.read(signal); lease = view; sendOpen(); showLease(view) }).catch(() => setError("Taking over editing did not finish.")) },
+      release: () => { if (lease?.generation && lease.mine) void client.leaseAction("release", { generation: lease.generation }, signal).then(raw => showLease(leaseView(raw))).catch(() => {}) },
+      download: () => {
+        if (!snapshot) return
+        const kind = craftFileKind(app, snapshot.bytes)
+        const url = URL.createObjectURL(new Blob([snapshot.bytes.slice()], { type: kind?.mediaType ?? "application/octet-stream" }))
+        const a = document.createElement("a"); a.href = url; a.download = `document.${snapshot.fileFormat ?? kind?.extension ?? "bin"}`; a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      },
+    }
+    return () => {
+      const held = lease?.mine && lease.generation
+      if (held) void client.leaseAction("release", { generation: lease!.generation! }, new AbortController().signal).catch(() => {}).finally(() => client.close())
+      dead = true
+      if (reauthorize) clearInterval(reauthorize)
+      window.removeEventListener("message", onWindow)
+      port?.close()
+      lifetime.abort()
+      if (!held) client.close()
+      control.current = null
+    }
+  }, [workspaceId, pageId, applicationId]) // eslint-disable-line react-hooks/exhaustive-deps -- app derives from applicationId
+
+  if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
+  return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor">
+    <div className="flex items-center gap-2 border-b px-3 py-1.5 text-sm">
+      <span role="status" className="flex-1 truncate text-muted-foreground">{statusText(phase, holder, error)}</span>
+      {canTake && <Button type="button" size="sm" variant="outline" onClick={() => control.current?.take()}>{holder ? "Take over editing" : "Edit"}</Button>}
+      {phase !== "viewing" && phase !== "connecting" && <Button type="button" size="sm" variant="ghost" onClick={() => control.current?.release()}>Stop editing</Button>}
+      <Button type="button" size="sm" variant="ghost" aria-label="Download the saved file" onClick={() => control.current?.download()}><Download className="size-4" /></Button>
+    </div>
+    <div ref={host} className="relative flex-1" />
+  </div>
+}

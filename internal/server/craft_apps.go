@@ -242,8 +242,8 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 	// cap; the process RSS is higher, see the artifacts configuration). The run limit is the
 	// ceiling of every caller's own deadline (a validation may take up to 5 minutes).
 	limits := craftengine.Limits{MemoryMiB: 1024, Timeout: mooring.MaxValidationTime}
-	if c.Application == "gridcraft" {
-		limits.MemoryMiB = 2048
+	if app, ok := craftapps.Lookup(c.Application); ok && app.MemoryMiB > 0 {
+		limits.MemoryMiB = app.MemoryMiB
 	}
 	wasm, err := craftengine.NewLazyWASM(c.Application, c.Engine.SHA256, inst.EngineLoader(), limits)
 	if err != nil {
@@ -302,7 +302,7 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 	}
 	return goapi.CraftNativeDocumentProfile{Application: c.Application, EngineRevision: c.EngineRevision, EngineBuild: build, Engine: engine,
 		CLISHA256: c.Engine.SHA256, EditorBundle: c.Editor.Digest, EditorURL: editor.IndexURL(c.Editor.Digest), EngineModule: &goapi.EngineModuleSource{Load: inst.EngineLoader()}, CompatEditors: craftCompatEditors[c.Application], Bundled: true,
-		Workbook: workbook, ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
+		Workbook: workbook, File: c.DocumentFormat == craftassets.DocumentFormatFile, ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
 }
 
 const hostedGridCraftEngineSHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb67683fe8eaf1f2697ba7d4"
