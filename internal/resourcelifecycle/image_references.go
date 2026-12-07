@@ -64,8 +64,19 @@ func SelectedImageReferences(ctx context.Context, q ImageSelectionQuery, crewIDs
 	return SelectedImageReferencesAt(ctx, q, time.Now(), crewIDs...)
 }
 
+// DeletedCrewImageRetention keeps a soft-deleted crew's selections protected
+// for this long after the deletion, so reviving it does not silently rebuild
+// its environment (#5398). Storage pressure shortens it (image reclaim).
+const DeletedCrewImageRetention = 7 * 24 * time.Hour
+
 // SelectedImageReferencesAt evaluates tombstones at the collection pass time.
 func SelectedImageReferencesAt(ctx context.Context, q ImageSelectionQuery, now time.Time, crewIDs ...string) ([]ImageReference, error) {
+	return SelectedImageReferencesRetaining(ctx, q, now, DeletedCrewImageRetention, crewIDs...)
+}
+
+// SelectedImageReferencesRetaining is SelectedImageReferencesAt with the
+// deleted-crew retention given explicitly. Zero drops every deleted crew.
+func SelectedImageReferencesRetaining(ctx context.Context, q ImageSelectionQuery, now time.Time, deletedRetention time.Duration, crewIDs ...string) ([]ImageReference, error) {
 	query := `SELECT COALESCE(cached_image,''),COALESCE(last_selected_image,''),COALESCE(previous_image,''),COALESCE(runtime_image,''),COALESCE(devcontainer_config,''),COALESCE(deleted_at,''),COALESCE(services_json,'') FROM crews`
 	var args []any
 	if len(crewIDs) > 0 {
@@ -97,7 +108,7 @@ func SelectedImageReferencesAt(ctx context.Context, q ImageSelectionQuery, now t
 		}
 		if deleted != "" {
 			at, err := time.Parse(time.RFC3339Nano, deleted) // tsformat:allow: parse persisted deletion timestamp, never emit one
-			if err == nil && now.Sub(at) > 7*24*time.Hour {
+			if err == nil && (deletedRetention <= 0 || now.Sub(at) > deletedRetention) {
 				continue
 			}
 		}

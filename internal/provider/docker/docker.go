@@ -1816,7 +1816,9 @@ func (s DaemonStorageInfo) ClassicImageStore() bool {
 		}
 	}
 	switch s.Driver {
-	case "overlay2", "aufs", "vfs", "fuse-overlayfs", "windowsfilter":
+	// Podman's containers/storage reports its file-backed overlay driver as
+	// "overlay", with DockerRootDir set to the store's graph root.
+	case "overlay2", "overlay", "aufs", "vfs", "fuse-overlayfs", "windowsfilter":
 		return true
 	default:
 		return false

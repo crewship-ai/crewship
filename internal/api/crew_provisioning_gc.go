@@ -55,6 +55,12 @@ const (
 // runStartupAndPeriodicGC performs one sweep at process startup and then
 
 func (h *ProvisioningHandler) reconcileImageReferences(ctx context.Context) {
+	h.reconcileImageReferencesRetaining(ctx, deletedCrewImageRetention)
+}
+
+// reconcileImageReferencesRetaining releases pins whose image no selection
+// needs, keeping a deleted crew's selections for deletedRetention.
+func (h *ProvisioningHandler) reconcileImageReferencesRetaining(ctx context.Context, deletedRetention time.Duration) {
 	h.mu.RLock()
 	references := h.imageReferences
 	h.mu.RUnlock()
@@ -69,7 +75,7 @@ func (h *ProvisioningHandler) reconcileImageReferences(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(writer.Context(), 30*time.Second)
 	defer cancel()
 	err := references.Reconcile(ctx, resourcelifecycle.Images(h.db), func(ctx context.Context) ([]resourcelifecycle.ImageReference, error) {
-		return resourcelifecycle.SelectedImageReferencesAt(ctx, h.db, h.gcNow())
+		return resourcelifecycle.SelectedImageReferencesRetaining(ctx, h.db, h.gcNow(), deletedRetention)
 	})
 	h.mu.Lock()
 	if err == nil {
@@ -98,6 +104,7 @@ func (h *ProvisioningHandler) runStartupAndPeriodicGC(ctx context.Context) {
 	h.reconcileImageReferences(ctx)
 	h.sweepOrphanTempContainers(ctx)
 	h.sweepOrphanCacheImages(ctx)
+	h.reclaimImageStorage(ctx)
 
 	ticker := time.NewTicker(orphanGCInterval)
 	defer ticker.Stop()
@@ -108,10 +115,12 @@ func (h *ProvisioningHandler) runStartupAndPeriodicGC(ctx context.Context) {
 		case <-h.gcWake:
 			h.reconcileImageReferences(ctx)
 			h.sweepOrphanCacheImages(ctx)
+			h.reclaimImageStorage(ctx)
 		case <-ticker.C:
 			h.reconcileImageReferences(ctx)
 			h.sweepOrphanTempContainers(ctx)
 			h.sweepOrphanCacheImages(ctx)
+			h.reclaimImageStorage(ctx)
 		}
 	}
 }

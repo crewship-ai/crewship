@@ -22,8 +22,9 @@ import (
 // with a message an operator can act on. On the commit path that is before
 // anything is pulled or written; on the build-only path the feature archives
 // are already in the feature cache by then (they are needed to tell a cache
-// hit), and the check precedes the image build. It never deletes anything to make
-// room, and where a volume cannot be measured the answer is "unknown" and the
+// hit), and the check precedes the image build. Before refusing it lets image
+// reclaim (crew_image_reclaim.go) free what no crew needs, then measures
+// again. Where a volume cannot be measured the answer is "unknown" and the
 // build proceeds — a guessed number would refuse builds for no reason.
 
 const (
@@ -59,9 +60,24 @@ type buildStorageCheck struct {
 	// dockerMinFree is the floor on Docker's storage; 0 disables that check.
 	dockerMinFree int64
 	unknown       func(volume string, err error)
+	// reclaim frees images and build cache Crewship no longer needs. A build
+	// short of space tries it once before it is refused. Nil skips it.
+	reclaim func(ctx context.Context) imageReclaimResult
 }
 
 func (c buildStorageCheck) check(ctx context.Context) error {
+	err := c.measure(ctx)
+	if err == nil || c.reclaim == nil || !errors.Is(err, ErrBuildStorage) {
+		return err
+	}
+	freed := c.reclaim(ctx)
+	if again := c.measure(ctx); again != nil {
+		return fmt.Errorf("%w (Crewship freed %s of images and build cache it no longer needed; %s)", again, gib(freed.FreedBytes), freed.retained())
+	}
+	return nil
+}
+
+func (c buildStorageCheck) measure(ctx context.Context) error {
 	report := func(volume string, err error) {
 		if c.unknown != nil {
 			c.unknown(volume, err)
@@ -163,6 +179,19 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 	return info.RootDir, nil
 }
 
+// imageStorageRoot returns the directory that holds the runtime's images when
+// this process can measure it (Docker's overlay2 root, Podman's graph root).
+func (h *ProvisioningHandler) imageStorageRoot(ctx context.Context) (string, error) {
+	if h.docker == nil {
+		return "", errors.New("no Docker client; image storage measurement unsupported")
+	}
+	return measurableDockerRoot(ctx, h.docker.DaemonHost(),
+		func(ctx context.Context) (dockerprovider.DaemonStorageInfo, error) {
+			return dockerprovider.DaemonStorage(ctx, h.docker)
+		},
+		func(p string) error { _, err := os.Stat(p); return err })
+}
+
 // EnableBuildStoragePreflight makes the provisioner check free disk space
 // before every build. Called once while routes are wired. Safe with no
 // provisioner.
@@ -190,16 +219,8 @@ func (h *ProvisioningHandler) EnableBuildStoragePreflight() {
 			}
 			return filepath.Dir(file)
 		},
-		dockerRoot: func(ctx context.Context) (string, error) {
-			if h.docker == nil {
-				return "", errors.New("no Docker client; image storage measurement unsupported")
-			}
-			return measurableDockerRoot(ctx, h.docker.DaemonHost(),
-				func(ctx context.Context) (dockerprovider.DaemonStorageInfo, error) {
-					return dockerprovider.DaemonStorage(ctx, h.docker)
-				},
-				func(p string) error { _, err := os.Stat(p); return err })
-		},
+		dockerRoot:    h.imageStorageRoot,
+		reclaim:       h.reclaimImageStorage,
 		usage:         diskusage.Usage,
 		dockerMinFree: floor,
 		unknown: func(volume string, err error) {
