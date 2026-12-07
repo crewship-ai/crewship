@@ -864,6 +864,31 @@ jobs:
       - name: Default devcontainer boots and runs the adapter
         run: go test -tags conformance -run TestOnboardingDefaultBoots -v -count=1 ./internal/provider/docker/
 
+      - name: Pending network policy survives a Crewship restart on Docker runc
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d "$RUNNER_TEMP/fence-restart.XXXXXXXX")
+          image="crewship-fence-restart:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            if docker image inspect "$image" >/dev/null 2>&1; then
+              docker image rm "$image"
+            fi
+            rm -rf "$fixture"
+          }
+          trap cleanup EXIT
+          mkdir -m 700 "$fixture/home"
+          docker build --tag "$image" -f - "$fixture/home" <<'DOCKERFILE'
+          FROM node:24-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e
+          RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          make build:go
+          HOME="$fixture/home" CREWSHIP_THROWAWAY_STATE="$fixture/state" \
+            scripts/throwaway-server.sh run fence-restart --binary "$PWD/crewship" \
+              --fence-pilot-crew fence-restart --env CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=1 -- \
+              python3 scripts/acceptance-fence-restart.py "$PWD/scripts/throwaway-server.sh" \
+                "$image" fence-restart
+
   # Synthetic real-Docker checks are required on Go/runtime changes. No keys
   # or live providers; the runner verifies named test execution, not only exit 0.
   managed-environments:

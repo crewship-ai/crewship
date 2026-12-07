@@ -743,7 +743,7 @@ func (h *InternalHandler) loadAgentData(r *http.Request, agentID string) (*agent
 		SELECT a.slug, a.name, a.status, a.role_title, a.agent_role, a.cli_adapter, a.system_prompt_legacy,
 			a.tool_profile, a.timeout_seconds, a.memory_enabled, a.ask_forms,
 			c2.id, c2.slug, c2.name, a.workspace_id, a.llm_model, a.llm_provider,
-			c2.network_mode, c2.allowed_domains, COALESCE(c2.allow_private_endpoints, 0),
+			c2.network_mode, COALESCE(c2.network_runtime_domains,c2.allowed_domains), COALESCE(c2.allow_private_endpoints, 0),
 			c2.container_memory_mb, c2.container_cpus, c2.container_ttl_hours,
 			c2.runtime_image, c2.cached_image, c2.cached_requirements,
 			c2.devcontainer_config, c2.mise_config, c2.services_json,

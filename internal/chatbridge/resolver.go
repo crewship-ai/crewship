@@ -18,6 +18,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -383,6 +384,12 @@ func (r *IPCResolver) CreateRun(ctx context.Context, runID, agentID, chatID, wor
 	if requestedWork {
 		payload["host_chat_work"] = true
 	}
+	if queueID, _ := ctx.Value(networkContinuationAdmissionKey{}).(string); queueID != "" {
+		if !requestedWork {
+			return chatqueue.ErrNetworkContinuationUnavailable
+		}
+		payload["network_continuation_queue_id"] = queueID
+	}
 	if originID := runauthority.OriginIDFromContext(ctx); originID != "" {
 		payload["chat_origin_id"] = originID
 	} else if receipt := chataudience.ReceiptFromContext(ctx); receipt != nil {
@@ -431,12 +438,17 @@ func (r *IPCResolver) CreateRun(ctx context.Context, runID, agentID, chatID, wor
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusConflict {
 			var refusal struct {
 				Code string `json:"code"`
 			}
-			if json.Unmarshal(respBody, &refusal) == nil && refusal.Code == ChatCapacityUnavailableCode {
-				return fmt.Errorf("create run: %w", ErrChatCapacityUnavailable)
+			if json.Unmarshal(respBody, &refusal) == nil {
+				if resp.StatusCode == http.StatusTooManyRequests && refusal.Code == ChatCapacityUnavailableCode {
+					return fmt.Errorf("create run: %w", ErrChatCapacityUnavailable)
+				}
+				if resp.StatusCode == http.StatusConflict && refusal.Code == chatqueue.NetworkContinuationUnavailableCode {
+					return fmt.Errorf("create run: %w", chatqueue.ErrNetworkContinuationUnavailable)
+				}
 			}
 		}
 		return fmt.Errorf("create run: server returned %d: %s", resp.StatusCode, respBody)

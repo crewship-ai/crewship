@@ -21,6 +21,7 @@ import (
 const hostChatCancelPollInterval = 2 * time.Second
 
 type hostChatAdmissionKey struct{}
+type networkContinuationAdmissionKey struct{}
 
 // WithHostChatWorkAdmission marks a host-validated ordinary human turn. It is
 // never populated from WebSocket/model metadata or a container credential.

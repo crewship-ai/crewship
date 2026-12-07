@@ -844,6 +844,7 @@ func TestRepackTar_StripsWrapperAndExcludes(t *testing.T) {
 	src := buildDockerStyleTar(t, "agent",
 		map[string]string{
 			"notes.txt":                    "hello",
+			".local/state/example/session": "login-state",
 			".cache/mise/tool":             "cached",
 			"project/node_modules/pkg/i.j": "dep",
 		},
@@ -863,12 +864,15 @@ func TestRepackTar_StripsWrapperAndExcludes(t *testing.T) {
 	if err := dst.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if res.Bytes != int64(len("hello")) {
-		t.Errorf("total bytes = %d, want %d (only the non-excluded regular file)", res.Bytes, len("hello"))
+	if res.Bytes != int64(len("hellologin-state")) {
+		t.Errorf("total bytes = %d, want %d (the non-excluded regular files)", res.Bytes, len("hellologin-state"))
 	}
 	entries := readTarZst(t, sink.Bytes())
 	if got := entries["volumes/alpha/home/notes.txt"][1]; got != "hello" {
 		t.Errorf("notes.txt body = %q", got)
+	}
+	if got := entries["volumes/alpha/home/.local/state/example/session"][1]; got != "login-state" {
+		t.Errorf("local state body = %q", got)
 	}
 	if _, ok := entries["volumes/alpha/home/.cache/mise/tool"]; ok {
 		t.Errorf(".cache content must be excluded by volumeExclusions")

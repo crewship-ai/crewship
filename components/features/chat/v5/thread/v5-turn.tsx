@@ -22,6 +22,7 @@ import { InlineRunImages } from "../../artifact/inline-run-images"
 import { MessageSheets } from "../../messages/message-sheets"
 import { askProvenanceForTurn } from "../../asks/ask-provenance"
 import { turnContentKey } from "../../turn-renderer"
+import { isNetworkContinuationTurn, NetworkContinuationNotice } from "../../network-continuation-notice"
 import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
 import { V5TurnActions } from "./v5-turn-actions"
@@ -374,6 +375,7 @@ function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceI
 }
 
 function TurnBody(props: V5TurnProps) {
+  if (isNetworkContinuationTurn(props.turn)) return <NetworkContinuationNotice turnId={props.turn.id} agentName={props.agentName} />
   if (props.turn.role === "user") return <UserTurn {...props} />
   if (props.turn.role === "system") return <SystemTurn turn={props.turn} sendAgain={props.sendAgain} onAnswerAgain={props.isLast ? props.onAnswerAgain : undefined} onCopy={props.onCopy} chatId={props.chatId} workspaceId={props.workspaceId} />
   return <AssistantTurn {...props} />

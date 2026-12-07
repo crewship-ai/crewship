@@ -417,11 +417,17 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 // appendMirror inserts the searchable row. Triggers (migration v111) keep
 // conversation_messages_fts in sync, so this is a single INSERT.
 func (s *Store) appendMirror(ctx context.Context, sessionID string, msg Message) error {
+	return appendMirror(ctx, s.db, sessionID, msg)
+}
+
+func appendMirror(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, sessionID string, msg Message) error {
 	var authorUserID any
 	if msg.AuthorUserID != "" {
 		authorUserID = msg.AuthorUserID
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO conversation_messages (id, session_id, agent_id, role, content, tool_summary, ts, author_user_id, run_id, native_craft_instruction)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ID, sessionID, msg.AgentID, string(msg.Role), msg.Content, msg.ToolSummary,

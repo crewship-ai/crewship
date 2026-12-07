@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, type Ref } from "react"
 import Link from "next/link"
 
 import {
-  AlertCircle, AlertTriangle, Bell, Brain, Check, CircleSlash, Clock3, History,
+  AlertCircle, AlertTriangle, Bell, Brain, Check, CircleSlash, Clock3, Globe, History,
   Inbox, LayoutDashboard, ListChecks, MessageSquare, ShieldCheck, Workflow, type LucideIcon,
 } from "lucide-react"
 
@@ -62,6 +62,7 @@ const TYPE_ICON: Record<InboxV2TypeKey, LucideIcon> = {
   webhook_fire_failed: AlertTriangle,
   automation_enqueue_failed: AlertTriangle,
   approval: ShieldCheck,
+  network: Globe,
   mission: Workflow,
 }
 

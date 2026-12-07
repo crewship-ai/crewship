@@ -32,12 +32,14 @@ var privilegedExecDirs = strings.Split(PrivilegedExecPath, ":")
 
 // privilegedExecCommands maps the bare names privileged callers have used to
 // the absolute path that exists on Debian, Ubuntu, Fedora and Alpine alike.
+// base64 is /bin/base64: Alpine's busybox has no /usr/bin/base64, and the
+// merged /usr of Debian, Ubuntu and Fedora serves /bin/base64 too.
 // Callers should pass absolute paths; this is the fixed fallback, and a name
 // not listed here is refused rather than looked up.
 var privilegedExecCommands = map[string]string{
 	"sh":     "/bin/sh",
 	"cat":    "/bin/cat",
-	"base64": "/usr/bin/base64",
+	"base64": "/bin/base64",
 	"tar":    "/bin/tar",
 	"pkill":  "/usr/bin/pkill",
 	"sync":   "/bin/sync",
@@ -298,26 +300,15 @@ func CheckUnoverriddenExecContainerEnv(containerEnv []string) error {
 	return fmt.Errorf("%w: remove %s from the crew's containerEnv or the image, or upgrade the container runtime", ErrUnoverriddenLoaderEnv, strings.Join(set, ", "))
 }
 
-// privilegedExecCodeLoaderVars are the loader variables that load code into
-// a dynamically linked program, and where a duplicate entry is not safe: glibc
-// adds every LD_AUDIT occurrence, takes the first GCONV_PATH and parses every
-// GLIBC_TUNABLES, and musl takes the first LD_PRELOAD and LD_LIBRARY_PATH.
-// PrivilegedExecWrapperEnv neutralises them only on a runtime whose exec Env
-// replaces a same-named container variable.
-var privilegedExecCodeLoaderVars = []string{
-	"LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "GCONV_PATH", "GLIBC_TUNABLES",
-}
-
 // ErrAppendedLoaderEnv refuses a privileged exec on a runtime not proven to
 // replace a container variable with the exec's value into a container whose
-// own environment sets a code-loading loader variable.
-var ErrAppendedLoaderEnv = errors.New("privileged exec refused: the container environment sets a code-loading loader variable this container runtime is not proven to override")
+// own environment sets a loader variable.
+var ErrAppendedLoaderEnv = errors.New("privileged exec refused: the container environment sets a loader variable this container runtime is not proven to override")
 
 // CheckAppendedExecContainerEnv is CheckConfinedExecContainerEnv for a runtime
 // that applies PrivilegedExecWrapperEnv but may append it to the container's
-// environment instead of replacing the same-named variables (the Apple
-// container CLI 1.x). Besides the presence-only variables it refuses LD_PRELOAD,
-// LD_AUDIT, LD_LIBRARY_PATH, GCONV_PATH and GLIBC_TUNABLES, naming them.
+// environment instead of replacing same-named variables. Refuse all loader
+// variables that could reach env(1) before it clears its environment.
 func CheckAppendedExecContainerEnv(containerEnv []string) error {
 	if err := CheckConfinedExecContainerEnv(containerEnv); err != nil {
 		return err
@@ -325,7 +316,7 @@ func CheckAppendedExecContainerEnv(containerEnv []string) error {
 	var set []string
 	for _, kv := range containerEnv {
 		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(privilegedExecCodeLoaderVars, name) && !slices.Contains(set, name) {
+		if IsLoaderEnvName(name) && !slices.Contains(set, name) {
 			set = append(set, name)
 		}
 	}
@@ -335,10 +326,13 @@ func CheckAppendedExecContainerEnv(containerEnv []string) error {
 	return fmt.Errorf("%w: remove %s from the crew's containerEnv or the image", ErrAppendedLoaderEnv, strings.Join(set, ", "))
 }
 
-// PrivilegedHelperShell is the shell a root helper container runs its script
-// with: absolute, so the image's PATH (which may put agent-writable
-// directories first) never resolves it.
-const PrivilegedHelperShell = "/bin/sh"
+// PrivilegedHelperCommand isolates the helper payload from inherited image ENV.
+// Config.Env also protects the loader of env(1) before this command starts.
+func PrivilegedHelperCommand(program string, args ...string) []string {
+	cmd := append([]string{privilegedExecEnvPath, "-i"}, privilegedExecFixedEnv...)
+	cmd = append(cmd, program)
+	return append(cmd, args...)
+}
 
 // PrivilegedHelperEnv returns the Config.Env of a short-lived root helper
 // container started from a crew image (bind-mount ownership, legacy home copy,

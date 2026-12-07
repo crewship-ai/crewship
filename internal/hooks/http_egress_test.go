@@ -26,6 +26,7 @@ CREATE TABLE crews (
 	id             TEXT PRIMARY KEY,
 	network_mode   TEXT NOT NULL DEFAULT 'free',
 	allowed_domains TEXT,
+	network_runtime_domains TEXT,
 	deleted_at     TEXT
 );
 INSERT INTO crews (id, network_mode, allowed_domains) VALUES ('crew_free', 'free', NULL);

@@ -22,9 +22,10 @@ import { cn } from "@/lib/utils"
 
 import { CrCard, CrKv, CrLine, CrNote, CrSegment } from "./cr-card"
 import { changedCrewFields, crewToWizardState, saveCrew } from "./create-crew-dialog"
-import { NetworkSection, SizeDisclosure } from "./create-crew/step-container"
+import { NetworkSection, SizeDisclosure, type NetworkAuthority } from "./create-crew/step-container"
 import { BaseImagePanel, effectiveBaseImage, patchImage } from "./create-crew/base-image"
 import { CrewImageFreshness } from "./crew-image-freshness"
+import { CrewHomeFolders } from "./crew-home-folders"
 import { CrewServiceQuotas } from "./crew-service-quotas"
 import { CrewServiceLifecycle } from "./crew-service-lifecycle"
 import { CrewMCPConfig } from "./crew-mcp-config"
@@ -44,7 +45,7 @@ const RuntimeConfig = dynamic(() => import("./runtime-config").then((m) => m.Run
   loading: () => <p className="py-6 text-center text-label text-muted-foreground" role="status">Loading the catalogue…</p>,
 })
 
-export type EnvSegment = "all" | "container" | "tools" | "network" | "services" | "advanced"
+export type EnvSegment = "all" | "container" | "tools" | "network" | "services" | "advanced" | "home"
 
 export const ENV_SEGMENTS: Array<{ id: EnvSegment; label: string }> = [
   { id: "all", label: "All" },
@@ -52,11 +53,12 @@ export const ENV_SEGMENTS: Array<{ id: EnvSegment; label: string }> = [
   { id: "tools", label: "Tools" },
   { id: "network", label: "Network" },
   { id: "services", label: "Services" },
+  { id: "home", label: "Home folder" },
   { id: "advanced", label: "Advanced" },
 ]
 
 /** Saving any of these stops the crew container so the next run starts with them. */
-const RESTARTING_FIELDS = new Set(["network_mode", "allowed_domains", "container_memory_mb", "container_cpus", "mise_config", "devcontainer_config", "runtime_image"])
+const RESTARTING_FIELDS = new Set(["network_mode", "container_memory_mb", "container_cpus", "mise_config", "devcontainer_config", "runtime_image"])
 
 export function restartsContainer(changed: Record<string, unknown>): boolean {
   return Object.keys(changed).some((k) => RESTARTING_FIELDS.has(k))
@@ -87,6 +89,8 @@ export function CrewEnvironment({
   onSaved,
   canEdit = true,
   isAdmin = false,
+  canRevokePrivate = canEdit,
+  networkAuthority = isAdmin ? "open" : "narrow",
   containers = null,
   runningAgents = 0,
   onRestartAgents,
@@ -102,6 +106,9 @@ export function CrewEnvironment({
   canEdit?: boolean
   /** OWNER/ADMIN: privileged mode, private network, service quotas. */
   isAdmin?: boolean
+  canRevokePrivate?: boolean
+  /** Owners and admins open the network, a manager of this crew adds sites, others narrow it. */
+  networkAuthority?: NetworkAuthority
   containers?: ContainerStatus[] | null
   runningAgents?: number
   onRestartAgents?: () => void
@@ -183,7 +190,7 @@ export function CrewEnvironment({
     if (!patch) return
     try {
       await patch({ allow_private_endpoints: next })
-      toast.success(next ? "Private network allowed" : "Private network blocked", { description: "The container picks it up on the next run." })
+      toast.success("Private network setting saved")
     } catch (err) {
       toastSwitchError("Private network", err instanceof Error ? err.message : String(err), () => void flipPrivateNetwork(next))
     }
@@ -197,12 +204,13 @@ export function CrewEnvironment({
         </div>
         <span className="flex min-w-0 flex-1 items-start gap-1.5 text-label text-muted-foreground">
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          Saving network, resources or tools restarts the container; running work is interrupted.
+          New allowed domains take effect after current work finishes. Revoking network access can interrupt running work.
         </span>
       </div>
       {!canEdit && <p className="text-label text-muted-foreground">A manager or an admin changes the environment.</p>}
 
       <div className="grid gap-4 xl:grid-cols-2">
+        {segment === "home" && <CrewHomeFolders key={crew.id} crewId={crew.id} workspaceId={workspaceId} onOpenTerminal={onOpenTerminal} />}
         {show("container") && (
           <CrCard title="Container" concept="crews" data-testid="env-container">
             <CrKv rows={[
@@ -300,12 +308,21 @@ export function CrewEnvironment({
         {show("network") && (
           <CrCard title="Network" concept="crews" data-testid="env-network">
             <fieldset disabled={!canEdit} className="min-w-0 border-t border-border p-3 [&>section]:border-0 [&>section]:p-0">
-              <NetworkSection state={state} setState={setState} />
+              <NetworkSection state={state} setState={setState} authority={networkAuthority} />
             </fieldset>
+            {crew.network_apply_state && (
+              <CrLine title="Network policy" sub={crew.network_apply_error ?? ({
+                saved: "Saved",
+                pending_idle: "Waiting for running work to finish",
+                applied_on_next_start: "Applies on the next start",
+                active: "Active",
+                apply_failed: "Could not apply the network policy",
+              })[crew.network_apply_state]} />
+            )}
             <CrLine
               title="Private network"
-              sub="10.x, 192.168.x and localhost services; cloud metadata stays blocked · admins only"
-              right={<Switch aria-label="Private network" checked={crew.allow_private_endpoints ?? false} disabled={!isAdmin || !patch} onCheckedChange={(v) => void flipPrivateNetwork(v)} />}
+              sub="10.x, 192.168.x and localhost services; cloud metadata stays blocked"
+              right={<Switch aria-label="Private network" checked={crew.allow_private_endpoints ?? false} disabled={!patch || !(isAdmin || (crew.allow_private_endpoints && canRevokePrivate))} onCheckedChange={(v) => void flipPrivateNetwork(v)} />}
             />
             <CrLine
               title="Enforced"

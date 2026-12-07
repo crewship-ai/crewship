@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -20,6 +22,8 @@ const DomainHostChatTurn = "host_chat_turn"
 type HostChatRequest struct {
 	RunID, WorkspaceID, AgentID, CrewID, ChatID, UserID, TriggerMessageID string
 	CaptureInboxSource                                                    bool
+	NetworkContinuationQueueID                                            string
+	NetworkContinuationAuthority                                          *chataudience.Receipt
 }
 
 type HostChatAttempt struct {
@@ -62,6 +66,11 @@ func (s *Store) BeginHostChat(ctx context.Context, r HostChatRequest) (*Claimed,
 		return nil, false, err
 	}
 	defer tx.Rollback()
+	if r.NetworkContinuationQueueID != "" {
+		if err := chatqueue.VerifySavedNetworkContinuation(ctx, tx, r.NetworkContinuationQueueID, r.CrewID, r.TriggerMessageID, r.NetworkContinuationAuthority); err != nil {
+			return nil, false, err
+		}
+	}
 	var id string
 	var generation int64
 	var ended sql.NullString

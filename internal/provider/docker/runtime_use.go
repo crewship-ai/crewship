@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -36,6 +37,36 @@ func (p *Provider) SetRuntimeIdleVerifier(fn func(context.Context, string, strin
 	p.runtimeIdleMu.Unlock()
 }
 
+// SetRuntimeNetworkResolver installs the control plane's effective network
+// policy reader. It is called only after admission to the runtime gate.
+func (p *Provider) SetRuntimeNetworkResolver(fn func(context.Context, string) (provider.CrewRuntimeNetwork, error)) {
+	p.runtimeIdleMu.Lock()
+	p.runtimeNetwork = fn
+	p.runtimeIdleMu.Unlock()
+}
+
+func (p *Provider) resolveRuntimeNetwork(ctx context.Context, crewID string) (*provider.CrewRuntimeNetwork, error) {
+	p.runtimeIdleMu.RLock()
+	resolve := p.runtimeNetwork
+	p.runtimeIdleMu.RUnlock()
+	if resolve == nil {
+		return nil, nil
+	}
+	network, err := resolve(ctx, crewID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve admitted runtime network: %w", err)
+	}
+	return &network, nil
+}
+
+func (p *Provider) refreshRuntimeNetwork(ctx context.Context, cfg *provider.CrewConfig) (*provider.CrewRuntimeNetwork, error) {
+	network, err := p.resolveRuntimeNetwork(ctx, cfg.ID)
+	if network != nil {
+		network.ApplyTo(cfg)
+	}
+	return network, err
+}
+
 func (p *Provider) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewConfig) (*provider.RuntimeUse, error) {
 	if cfg.ID == "" {
 		return nil, errors.New("runtime use requires a crew id")
@@ -57,9 +88,9 @@ func (p *Provider) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewC
 		if err != nil {
 			return nil, err
 		}
-		id, err := p.EnsureCrewRuntime(ctx, cfg)
+		id, network, err := p.ensureCrewRuntime(ctx, cfg)
 		if err == nil {
-			return provider.NewRuntimeUse(cfg.ID, id, release), nil
+			return provider.NewRuntimeUseWithNetwork(cfg.ID, id, release, network), nil
 		}
 		release()
 		var refresh *sidecarRefreshPendingError
@@ -128,13 +159,16 @@ func (p *Provider) removeForReconcile(ctx context.Context, containerID, crewID s
 }
 
 func (p *Provider) activateUnusedCrewRuntime(ctx context.Context, cfg provider.CrewConfig) error {
-	_, err := p.EnsureCrewRuntime(ctx, cfg)
+	_, network, err := p.ensureCrewRuntime(ctx, cfg)
 	if err == nil {
 		return nil
 	}
 	var pending *provider.RuntimeImageUpdatePendingError
 	if !errors.As(err, &pending) {
 		return err
+	}
+	if network != nil {
+		network.ApplyTo(&cfg)
 	}
 	// Re-observe occupancy under the writer reservation. Only this request
 	// proceeds to execution, regardless of how many observations it needed.
@@ -143,7 +177,7 @@ func (p *Provider) activateUnusedCrewRuntime(ctx context.Context, cfg provider.C
 	unknown := 0
 	waiting := false
 	for {
-		err := p.verifyUnusedCrewRuntime(wait, cfg.ID, pending.ContainerID, &cfg)
+		err := p.verifyUnusedCrewRuntime(wait, cfg.ID, pending.ContainerID, &cfg, true)
 		if err == nil {
 			break
 		}
@@ -172,7 +206,7 @@ func (p *Provider) activateUnusedCrewRuntime(ctx context.Context, cfg provider.C
 	return p.stopIdleCrewRuntime(ctx, pending.ContainerID)
 }
 
-func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containerID string, cfg *provider.CrewConfig) error {
+func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containerID string, cfg *provider.CrewConfig, replacing bool) error {
 	p.runtimeIdleMu.RLock()
 	verify := p.runtimeIdleVerifier
 	p.runtimeIdleMu.RUnlock()
@@ -192,14 +226,22 @@ func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containe
 			return err
 		}
 	}
-	// After server restart the start-specific fence cache is empty. Reconciliation
-	// can request replacement before reaching its normal reuse/fence step.
-	// Confirm the fence with the resolved configuration before the census exec.
+	slug := crewSlugFromInspect(c.Config)
 	if cfg != nil {
-		if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, cfg.Slug); err != nil {
+		slug = cfg.Slug
+	}
+	if err := p.verifyManagedRuntimeMounts(c.Mounts, crewID, slug); err != nil {
+		return err
+	}
+	if replacing {
+		if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, slug); err != nil {
 			return err
 		}
-		if err := p.ensureEgressFence(ctx, *cfg, containerID, c.Image); err != nil {
+	}
+	// After server restart the start-specific fence cache is empty. Confirm
+	// the fence with the resolved configuration before the census exec.
+	if cfg != nil {
+		if err := p.ensureEgressFence(ctx, *cfg, containerID); err != nil {
 			return fmt.Errorf("%w: prepare fence for occupancy probe: %w", provider.ErrRuntimeImageUpdatePending, err)
 		}
 	}
@@ -252,7 +294,16 @@ func (p *Provider) RetainCrewRuntimeUse(ctx context.Context, crewID, containerID
 		release()
 		return nil, err
 	}
-	return provider.NewRuntimeUse(crewID, c.ID, release), nil
+	network, err := p.resolveRuntimeNetwork(ctx, crewID)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if err := p.runtimeUseGate(crewID).CheckInvalidatedUses(); err != nil {
+		release()
+		return nil, err
+	}
+	return provider.NewRuntimeUseWithNetwork(crewID, c.ID, release, network), nil
 }
 
 func (p *Provider) StopUnusedCrewRuntime(ctx context.Context, crewID, containerID string) (bool, error) {
@@ -264,7 +315,7 @@ func (p *Provider) StopUnusedCrewRuntime(ctx context.Context, crewID, containerI
 		return false, nil
 	}
 	defer unlock()
-	if err := p.verifyUnusedCrewRuntime(ctx, crewID, containerID, nil); err != nil {
+	if err := p.verifyUnusedCrewRuntime(ctx, crewID, containerID, nil, false); err != nil {
 		return false, err
 	}
 	if err := p.stopIdleCrewRuntime(ctx, containerID); err != nil {
@@ -364,4 +415,88 @@ func (p *Provider) verifiedPodmanDataBind(host *container.HostConfig, m containe
 		}
 	}
 	return matches == 1
+}
+
+// WithIdleNetworkRuntime keeps new managed executions out until the
+// sidecar and the database agree. An empty id means no running runtime.
+func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug string, loadConfig func() (provider.CrewConfig, error), apply func(string) error) error {
+	release, ok := p.runtimeUseGate(crewID).TryExclusive()
+	if !ok {
+		return provider.ErrRuntimeOccupied
+	}
+	defer release()
+	id, err := p.networkRuntimeID(ctx, crewID, slug)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return apply("")
+	}
+	inspection, err := p.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return err
+	}
+	if inspection.Container.ID != id || inspection.Container.Config == nil {
+		return provider.ErrRuntimeObservation
+	}
+	runtimeSlug := crewSlugFromInspect(inspection.Container.Config)
+	var fenceConfig *provider.CrewConfig
+	if p.egressFenceWanted(provider.CrewConfig{ID: crewID, Slug: slug}) ||
+		p.egressFenceWanted(provider.CrewConfig{ID: crewID, Slug: runtimeSlug}) {
+		// Service targets and fence eligibility can depend on the slug. Wait
+		// for replacement if the live topology differs from the configuration.
+		if runtimeSlug != slug {
+			return provider.ErrRuntimeOccupied
+		}
+		cfg, err := loadConfig()
+		if err != nil {
+			return fmt.Errorf("load runtime configuration for idle network fence: %w", err)
+		}
+		if cfg.ID != crewID || cfg.Slug != slug {
+			return fmt.Errorf("%w: crew identity changed before restoring the fence", provider.ErrRuntimeObservation)
+		}
+		fenceConfig = &cfg
+	}
+	if err := p.verifyUnusedCrewRuntime(ctx, crewID, id, fenceConfig, false); err != nil {
+		return err
+	}
+	return apply(id)
+}
+
+// networkRuntimeID runs under the crew's exclusive gate. Check the current
+// name for legacy containers and immutable labels for runtimes predating a rename.
+func (p *Provider) networkRuntimeID(ctx context.Context, crewID, slug string) (string, error) {
+	if p.cfg.InstanceID == "" || crewID == "" {
+		return "", provider.ErrRuntimeObservation
+	}
+	name := p.CrewContainerName(crewID, slug)
+	current, err := p.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	var id string
+	if err == nil {
+		c := current.Container
+		if c.State == nil || c.ID == "" {
+			return "", provider.ErrRuntimeObservation
+		}
+		if c.State.Running || c.State.Restarting || c.State.Dead || c.State.OOMKilled {
+			id = c.ID
+		}
+	} else if !errdefs.IsNotFound(err) {
+		return "", err
+	}
+	filters := make(client.Filters).Add("label", crewCrewIDLabel+"="+crewID)
+	active, err := p.client.ContainerList(ctx, client.ContainerListOptions{Filters: filters})
+	if err != nil {
+		return "", fmt.Errorf("list crew runtimes for network apply: %w", err)
+	}
+	for _, c := range active.Items {
+		if c.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID ||
+			c.Labels[crewCrewIDLabel] != crewID || c.Labels[crewKindLabel] != crewRuntimeKind {
+			continue
+		}
+		if c.ID == "" || (id != "" && id != c.ID) {
+			return "", provider.ErrRuntimeObservation
+		}
+		id = c.ID
+	}
+	return id, nil
 }

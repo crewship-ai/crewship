@@ -165,7 +165,9 @@ var restrictedRoutes = map[string]restrictedRule{
 	"GET /api/v1/chats/{chatId}/restricted-attempts":     restrictedPass,
 
 	// ChatMessages applies the common current audience before proxying.
-	"GET /api/v1/chats/{chatId}/messages": restrictedPass,
+	"GET /api/v1/chats/{chatId}/messages":                             restrictedPass,
+	"GET /api/v1/chats/{chatId}/network-requests":                     restrictedPass,
+	"POST /api/v1/chats/{chatId}/network-requests/{request}/feedback": restrictedPass,
 }
 
 // restrictedRequest applies restrictedRoutes, evaluated AFTER authentication

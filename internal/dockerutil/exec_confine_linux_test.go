@@ -10,7 +10,9 @@ package dockerutil
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -121,26 +123,33 @@ func TestPrivilegedHelperEnv_NeutralisesBashShellOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bash is required for this probe on Linux: %v", err)
 	}
-	crewEnv := []string{"PATH=/usr/bin:/bin", "SHELLOPTS=noexec", "BASHOPTS=nullglob"}
-	script := []string{bash, "-c", "echo helper-script-ran"}
-
-	stdout, stderr, err := runMerged(t, script, crewEnv, nil)
-	if err != nil {
-		t.Fatalf("control run: %v (%s)", err, stderr)
-	}
-	if strings.Contains(stdout, "helper-script-ran") {
-		t.Fatalf("control: bash ran the script despite SHELLOPTS=noexec (%q); the probe does not work here", stdout)
-	}
-
-	helperEnv, err := PrivilegedHelperEnv(crewEnv)
-	if err != nil {
+	sh := filepath.Join(t.TempDir(), "sh")
+	if err := os.Symlink(bash, sh); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, err = runMerged(t, script, crewEnv, helperEnv)
-	if err != nil {
-		t.Fatalf("helper run: %v (%s)", err, stderr)
-	}
-	if strings.TrimSpace(stdout) != "helper-script-ran" {
-		t.Fatalf("helper script output = %q (stderr %q): the crew's SHELLOPTS reached the root helper's shell", stdout, stderr)
+	script := `if shopt -q nullglob; then echo nullglob-on; fi
+printf "ran:%s\n" "${CREW_HELPER_MARKER-unset}"`
+	containerEnv := []string{"PATH=/usr/bin:/bin", "CREW_HELPER_MARKER=inherited"}
+	for _, tc := range []struct {
+		option, control string
+	}{
+		{"SHELLOPTS=noexec", ""},
+		{"BASHOPTS=nullglob", "nullglob-on\nran:inherited\n"},
+	} {
+		t.Run(tc.option, func(t *testing.T) {
+			imageEnv := append(append([]string{}, containerEnv...), tc.option)
+			stdout, stderr, err := runMerged(t, []string{sh, "-c", script}, imageEnv, nil)
+			if err != nil || stdout != tc.control {
+				t.Fatalf("control: stdout=%q stderr=%q err=%v", stdout, stderr, err)
+			}
+			helperEnv, err := PrivilegedHelperEnv(imageEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, err = runMerged(t, PrivilegedHelperCommand(sh, "-c", script), imageEnv, helperEnv)
+			if err != nil || stdout != "ran:unset\n" || stderr != "" {
+				t.Fatalf("helper: stdout=%q stderr=%q err=%v", stdout, stderr, err)
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -196,12 +197,54 @@ func buildEnv(parent []string, host string) []string {
 
 // Build runs `docker build` with DOCKER_BUILDKIT=1 against contextDir.
 func (b *DockerBuildKitBuilder) Build(ctx context.Context, contextDir, tag string, onLog func(string)) error {
-	return b.build(ctx, contextDir, tag, onLog, false)
+	return b.buildRetryingNetwork(ctx, contextDir, tag, onLog, false)
 }
 
 // BuildWithoutCache re-runs installation layers for an explicit rebuild.
 func (b *DockerBuildKitBuilder) BuildWithoutCache(ctx context.Context, contextDir, tag string, onLog func(string)) error {
-	return b.build(ctx, contextDir, tag, onLog, true)
+	return b.buildRetryingNetwork(ctx, contextDir, tag, onLog, true)
+}
+
+// buildNetworkAttempts bounds the builds of one image when a feature's
+// download breaks off. A retry reuses the layers that finished (also after a
+// no-cache build, whose finished layers are now cached), so it repeats only
+// the step that failed.
+const buildNetworkAttempts = 3
+
+// buildRetryBackoff is the pause before the first retry, doubled after.
+var buildRetryBackoff = 5 * time.Second
+
+// transientBuildFailure matches download failures a retry can fix: a
+// connection reset, a broken HTTP/2 stream, a DNS or TLS hiccup, a timeout.
+// It never matches a failure the build itself caused.
+var transientBuildFailure = regexp.MustCompile(`curl: \((6|7|18|28|35|52|56|92)\)|Temporary failure resolving|Could not resolve host|Connection reset by peer|TLS handshake timeout|i/o timeout|unexpected EOF|Hash Sum mismatch`)
+
+func (b *DockerBuildKitBuilder) buildRetryingNetwork(ctx context.Context, contextDir, tag string, onLog func(string), noCache bool) error {
+	var err error
+	for attempt := 1; attempt <= buildNetworkAttempts; attempt++ {
+		err = b.build(ctx, contextDir, tag, onLog, noCache && attempt == 1)
+		if err == nil || ctx.Err() != nil || !transientBuildFailure.MatchString(err.Error()) || attempt == buildNetworkAttempts {
+			return err
+		}
+		b.logger.Warn("image build hit a network failure; retrying", "tag", tag, "attempt", attempt, "error_tail", lastLine(err.Error()))
+		if onLog != nil {
+			onLog(fmt.Sprintf("[crewship: a download broke off; retrying the build (attempt %d of %d)]", attempt+1, buildNetworkAttempts))
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(attempt) * buildRetryBackoff):
+		}
+	}
+	return err
+}
+
+func lastLine(s string) string {
+	s = strings.TrimRight(s, "\n")
+	if i := strings.LastIndex(s, "\n"); i >= 0 {
+		return s[i+1:]
+	}
+	return s
 }
 
 func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag string, onLog func(string), noCache bool) error {
