@@ -1396,6 +1396,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		b.logger.Info("rejecting send: agent already running (cross-surface)",
 			"chat_id", chatID, "agent_id", info.AgentID, "user_id", userID)
+		if msgOpt.NetworkContinuation {
+			// Nobody resends a continuation by hand: leave it unsaved and
+			// queued, and the network wake sweep starts it once the agent
+			// is free.
+			return fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy)
+		}
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
 		return refusal
 	}

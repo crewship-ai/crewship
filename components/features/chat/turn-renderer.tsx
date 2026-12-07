@@ -11,7 +11,6 @@ import {
   AlertCircle,
   AlertTriangle,
   ClipboardList,
-  Globe,
   RefreshCw,
 } from "lucide-react"
 import {
@@ -33,7 +32,7 @@ import { pageProvenanceForTurn } from "./page-provenance"
 import { AssistantTurn } from "./assistant-turn"
 import { EditableUserMessage } from "./messages/editable-user-message"
 import { isNativeCraftInstruction } from "@/lib/native-craft-instruction"
-import { isNetworkContinuation } from "@/lib/network-continuation"
+import { isNetworkContinuationTurn, NetworkContinuationNotice } from "./network-continuation-notice"
 import { RunInDocument } from "./run-in-document"
 import { CrewProvisioningCard } from "./crew-provisioning-card"
 import { useChatAgent } from "./chat-agent-context"
@@ -191,18 +190,10 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
   const chatAgent = useChatAgent()
   if (turn.role === "user") {
     const textContent = turn.parts.find((p) => p.type === "text")?.content ?? ""
-    if (isNetworkContinuation(textContent, [turn.id, turn.originalMessageId])) {
+    if (isNetworkContinuationTurn(turn)) {
       return (
-        <motion.div
-          initial={initialAnim}
-          animate={arrival.animate}
-          transition={transition}
-          data-turn-id={turn.id}
-          data-testid="network-continuation"
-          className="flex items-center justify-center gap-1.5 px-4 py-2 text-label text-muted-foreground"
-        >
-          <Globe className="size-3.5 shrink-0" aria-hidden />
-          <span>The approved site is available. {chatAgent?.name ?? "The agent"} continues the work that waited for it.</span>
+        <motion.div initial={initialAnim} animate={arrival.animate} transition={transition}>
+          <NetworkContinuationNotice turnId={turn.id} />
         </motion.div>
       )
     }

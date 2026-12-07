@@ -165,3 +165,28 @@ func TestSubmitThroughHub_BusyAgentAnswersNotRun(t *testing.T) {
 		t.Fatalf("submit to a busy agent: res=%+v err=%v, want the saved id answered as not run", res, err)
 	}
 }
+
+// A network continuation finds the agent working elsewhere: nobody would press
+// "Send again", so it leaves no turn and no not-run note, and the busy answer
+// sends it back to the queue for the network wake sweep.
+func TestCrossSurfaceBusyKeepsNetworkContinuationQueued(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.Default()
+	convStore := conversation.NewStore(dir, logger)
+	resolver := &countingResolver{mockResolver: mockResolver{info: exclusivityChatInfo()}}
+	ctr := &failContainer{}
+	b := New(orchestrator.New(ctr, &memState{data: make(map[string]map[string][]byte)}, logger), ctr, convStore, logcollector.NewWriter(dir, logger), resolver, BridgeConfig{}, logger)
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
+	const chat = "chat-busy-continuation"
+	err := b.HandleChatMessage(context.Background(), "user-1", chat, "The requested network access is active. Continue the work that was waiting for it.", func(ws.ChatEvent) {},
+		ws.ChatMessageOption{NetworkContinuation: true, QueuedItemID: "cq_1"})
+	var saved *ws.MessageNotRun
+	if !errors.Is(err, ws.ErrAgentBusy) || !errors.Is(err, ErrAgentBusyElsewhere) || errors.As(err, &saved) {
+		t.Fatalf("continuation while the agent is busy elsewhere: %v, want an unsaved busy answer", err)
+	}
+	if msgs, _ := convStore.Read(context.Background(), chat, 0, 100); len(msgs) != 0 {
+		t.Fatalf("busy continuation stored %d messages: %+v", len(msgs), msgs)
+	}
+}
