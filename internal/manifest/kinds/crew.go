@@ -455,7 +455,7 @@ func (d *CrewDocument) Validate(_ internalapi.WorkspaceContext) error {
 	// operator can't reason about what's in the container. Fail
 	// loudly rather than ship a surprise default.
 	if strings.TrimSpace(d.Spec.RuntimeImage) == "" {
-		return fmt.Errorf("crew %q: spec.runtime_image is required (no sane default; pick e.g. mcr.microsoft.com/devcontainers/javascript-node:22-bookworm)",
+		return fmt.Errorf("crew %q: spec.runtime_image is required (no sane default; pick e.g. mcr.microsoft.com/devcontainers/javascript-node:26-trixie)",
 			d.Metadata.Slug)
 	}
 

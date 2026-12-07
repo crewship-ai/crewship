@@ -73,11 +73,18 @@ const DefaultCrewDevcontainerConfig = `{
   }
 }`
 
+// DefaultCrewBaseImage is the base image implicit stock crews run on: the
+// recommended entry of config/base-images.json.
+const DefaultCrewBaseImage = "mcr.microsoft.com/devcontainers/javascript-node:26-trixie"
+
 // Keep the legacy literal intact. Only implicit stock crews adopt the pinned
-// feature; copying that literal into an explicit config remains an override.
-var effectiveDefaultCrewDevcontainerConfig = strings.Replace(DefaultCrewDevcontainerConfig,
+// feature and the current base image; copying that literal into an explicit
+// config remains an override.
+var effectiveDefaultCrewDevcontainerConfig = strings.Replace(strings.Replace(DefaultCrewDevcontainerConfig,
 	`"ghcr.io/devcontainers-extra/features/claude-code:2": {}`,
-	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.325"}`, 1)
+	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.337"}`, 1),
+	`"mcr.microsoft.com/devcontainers/javascript-node:22-bookworm"`,
+	`"`+DefaultCrewBaseImage+`"`, 1)
 
 // EffectiveCrewDevcontainerConfig returns the devcontainer config a crew should
 // actually be provisioned with: its own if it has one, otherwise the default.

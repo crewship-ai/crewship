@@ -191,7 +191,7 @@ func TestDefaultClaudePinMigrationPreservesExplicitConfigsAndCachedImage(t *test
 		t.Fatal(err)
 	}
 	opts, ok := stock["features"].(map[string]any)["ghcr.io/devcontainers-extra/features/claude-code:2"].(map[string]any)
-	if !ok || opts["version"] != "2.1.325" {
+	if !ok || opts["version"] != "2.1.337" {
 		t.Fatalf("new stock crew does not select the expected Claude release: %v", opts)
 	}
 }
