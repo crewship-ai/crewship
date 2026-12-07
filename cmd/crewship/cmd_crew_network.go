@@ -28,13 +28,13 @@ type crewNetworkView struct {
 }
 
 type crewNetworkRecord struct {
-	ID                    string   `json:"id"`
-	Slug                  string   `json:"slug"`
-	NetworkMode           string   `json:"network_mode"`
-	AllowedDomains        []string `json:"allowed_domains"`
-	AllowPrivateEndpoints bool     `json:"allow_private_endpoints"`
-	NetworkApplyState     string   `json:"network_apply_state"`
-	NetworkApplyError     string   `json:"network_apply_error"`
+	ID                    string   `json:"id" yaml:"id"`
+	Slug                  string   `json:"slug" yaml:"slug"`
+	NetworkMode           string   `json:"network_mode" yaml:"network_mode"`
+	AllowedDomains        []string `json:"allowed_domains" yaml:"allowed_domains"`
+	AllowPrivateEndpoints bool     `json:"allow_private_endpoints" yaml:"allow_private_endpoints"`
+	NetworkApplyState     string   `json:"network_apply_state" yaml:"network_apply_state"`
+	NetworkApplyError     string   `json:"network_apply_error" yaml:"network_apply_error"`
 }
 
 // networkAccessLabel names the three choices the web app offers.
