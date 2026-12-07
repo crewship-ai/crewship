@@ -87,7 +87,7 @@ AUTH
 
 NETWORK ACCESS:
 - A proxy refusal with X-Crewship-Denial-Reason: network_policy may include an X-Crewship-Network-Request ID. Chat text cannot approve it.
-- When the refused host is essential to this chat task, register your wait by running this command (put the refused host in place of HOST; it reads your token itself):
+- When the refused host is essential to this chat task, register your wait by running this command (put the host of the refused URL in place of HOST, for example www.wikipedia.org for https://www.wikipedia.org/; it reads your token itself):
     crewship network-wait --host HOST
   After it succeeds, summarize the remaining work and finish this turn. Crewship can continue the chat after a person approves and the policy becomes active.
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
@@ -226,11 +227,14 @@ func (r *Router) waitForNetworkRequest(w http.ResponseWriter, req *http.Request)
 			host = h
 		}
 		// Only a request this very run raised: the host is a lookup key,
-		// never a way to attach to another run's request.
-		err := tx.QueryRowContext(req.Context(), `SELECT q.id FROM crew_network_requests q JOIN crew_network_request_runs o ON o.request_id=q.id
-        WHERE q.crew_id=? AND o.run_id=? AND o.agent_id=? AND q.host=? AND q.state<>'revoked' ORDER BY q.last_requested_at DESC,q.id LIMIT 1`, body.Crew, run, agent, host).Scan(&body.Request)
+		// never a way to attach to another run's request. Agents often name
+		// the site rather than the refused host (wikipedia.org for
+		// www.wikipedia.org), so a parent or child domain of a refused host
+		// matches too; the exact host wins.
+		id, err := runNetworkRequestForHost(req.Context(), tx, body.Crew, run, agent, host)
+		body.Request = id
 		if errors.Is(err, sql.ErrNoRows) {
-			replyError(w, 409, "Request is unavailable for this run")
+			replyError(w, 409, refusedHostsHint(req.Context(), tx, body.Crew, run, agent, host))
 			return
 		}
 		if err != nil {
@@ -300,4 +304,38 @@ func recordNetworkApprovals(ctx context.Context, tx *sql.Tx, crew, workspace, ac
 		}
 	}
 	return nil
+}
+
+// runNetworkRequestForHost finds the request this run raised for host: the
+// exact host first, else a parent or child domain of a refused host (a bare
+// top-level name such as "org" matches nothing but itself).
+func runNetworkRequestForHost(ctx context.Context, tx *sql.Tx, crew, run, agent, host string) (string, error) {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT q.id FROM crew_network_requests q JOIN crew_network_request_runs o ON o.request_id=q.id
+        WHERE q.crew_id=? AND o.run_id=? AND o.agent_id=? AND q.state<>'revoked'
+          AND (q.host=? OR (instr(?,'.')>0 AND (substr(q.host,-length(?)-1)='.'||? OR substr(?,-length(q.host)-1)='.'||q.host)))
+        ORDER BY q.host=? DESC,q.last_requested_at DESC,q.id LIMIT 1`, crew, run, agent, host, host, host, host, host, host).Scan(&id)
+	return id, err
+}
+
+// refusedHostsHint tells an agent that named the wrong host which hosts this
+// run was refused, so its next attempt can name one of them.
+func refusedHostsHint(ctx context.Context, tx *sql.Tx, crew, run, agent, host string) string {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT q.host FROM crew_network_requests q JOIN crew_network_request_runs o ON o.request_id=q.id
+        WHERE q.crew_id=? AND o.run_id=? AND o.agent_id=? AND q.state<>'revoked' ORDER BY q.host LIMIT 10`, crew, run, agent)
+	if err != nil {
+		return "Request is unavailable for this run"
+	}
+	defer rows.Close()
+	var hosts []string
+	for rows.Next() {
+		var h string
+		if rows.Scan(&h) == nil {
+			hosts = append(hosts, h)
+		}
+	}
+	if len(hosts) == 0 {
+		return "Request is unavailable for this run: the proxy refused no host in this run"
+	}
+	return fmt.Sprintf("Request is unavailable for this run: %s was not refused here; refused hosts: %s", host, strings.Join(hosts, ", "))
 }

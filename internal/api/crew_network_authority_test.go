@@ -432,3 +432,45 @@ func TestCLITelemetryHostsRaiseNoRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestRunNetworkRequestForHostMatchesTheSiteOfARefusedHost(t *testing.T) {
+	f := newCrewManageHTTPFixture(t)
+	now := tsformat.Format(time.Now())
+	for _, r := range []struct{ id, host, run string }{
+		{"www", "www.wikipedia.org", "run-1"},
+		{"api", "api.example.com", "run-1"},
+		{"exact", "example.com", "run-1"},
+		{"other", "docs.python.org", "run-2"},
+	} {
+		execOrFatal(t, f.db, `INSERT INTO crew_network_requests(id,crew_id,host,port,created_at,last_requested_at) VALUES(?,?,?,443,?,?)`, r.id, f.crew, r.host, now, now)
+		execOrFatal(t, f.db, `INSERT INTO crew_network_request_runs(request_id,run_id,chat_id,agent_id) VALUES(?,?,'chat','agent')`, r.id, r.run)
+	}
+	find := func(host string) string {
+		tx, err := f.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		id, err := runNetworkRequestForHost(t.Context(), tx, f.crew, "run-1", "agent", host)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	for host, want := range map[string]string{
+		"www.wikipedia.org": "www",   // exact
+		"wikipedia.org":     "www",   // the site of the refused host
+		"example.com":       "exact", // exact wins over its subdomain api.example.com
+		"api.example.com":   "api",
+		"python.org":        "", // refused only in another run
+		"ikipedia.org":      "", // a suffix, not a domain
+		"org":               "", // a bare top-level name is not a site
+	} {
+		if got := find(host); got != want {
+			t.Errorf("%s: %q, want %q", host, got, want)
+		}
+	}
+}
