@@ -28601,7 +28601,7 @@
             "type": "boolean"
           },
           "scoped_default": {
-            "description": "True while no policy was ever saved and artifact_agent_access_modes is on: chat runs of every live crew may use their artifact scope.",
+            "description": "True while no policy was ever saved and artifact_agent_access_modes is on (while the instance administrator has agents in Word and Sheet on, the flag counts as on unless the workspace overrides it off): chat runs of every live crew may use their artifact scope.",
             "type": "boolean"
           },
           "version": {

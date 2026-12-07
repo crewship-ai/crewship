@@ -879,6 +879,14 @@ cannot be changed here.
 `{"desired":"enabled"|"disabled","drain_seconds":900}`; `{app}` is `wordcraft`,
 `gridcraft` or `agents` (the CLI also takes `word` and `sheet`).
 
+Turning on `agents` is the one switch an agent needs to change a Sheet that a
+person attached to a message in their own private chat with it, in every
+workspace. With it on, the workspace flag `artifact_agent_access_modes` counts
+as on unless a workspace overrides it off, a workspace that never saved an
+artifact policy allows its live crews, and a missing GridCraft MCP pilot
+setting allows every agent. Each of these still narrows when set. See
+[Set up Sheets with an agent in chat](/guides/artifacts/sheet-agent-setup).
+
 Turning an application off **never deletes or changes a document**. People can
 still open, read, export and restore every document. Nobody can create one or
 start editing. Editors that are already open may keep saving for the drain

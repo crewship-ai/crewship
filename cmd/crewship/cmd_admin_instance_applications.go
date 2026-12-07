@@ -116,6 +116,12 @@ var adminInstanceApplicationsCmd = &cobra.Command{
 administrator turns each one on or off for every workspace, and separately
 allows agents to work in them. Both applications and agents start off.
 
+Allowing agents is the one switch an agent needs to change a Sheet that a
+person attached to a message in their own private chat with it, in every
+workspace. Workspaces can still narrow it: a workspace override turning
+artifact_agent_access_modes off, or a saved artifact policy
+("crewship workspace artifact-policy") that leaves the crew out.
+
 Turning an application off never deletes or changes a document. People can
 still open, read and export every document; nobody can create one or start
 editing. By default editors that are already open get 15 minutes to finish
