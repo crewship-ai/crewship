@@ -11,7 +11,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/artifacts"
-	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -57,26 +56,17 @@ func loadArtifactRunLimits(ctx context.Context, q pageAuthQueryer, workspace str
 	return l, err
 }
 
-// artifactAgentAccessModesOn resolves artifact_agent_access_modes for one
-// workspace through q, so a check inside a writer transaction sees the same
-// snapshot. With the instance administrator's agents in Word and Sheet on
-// (craftapps.AgentsOpen) the flag is on unless this workspace has an explicit
-// override turning it off (owner decision, 7 Dec 2026). With agents off it is
-// the stored flag, exactly as before.
-func artifactAgentAccessModesOn(ctx context.Context, q featureflags.RowQuerier, agents *craftapps.Policy, workspace string) (bool, error) {
-	if craftapps.AgentsOpen(ctx, agents, q) {
-		return featureflags.IsEnabledDefaultOnWith(ctx, q, workspace, ArtifactAgentAccessModesFlag)
-	}
-	return featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag)
-}
-
 // artifactRunModesOn reports the workspace flag through the caller's reader,
 // so a check inside a writer transaction sees the same snapshot.
 func (h *PageHandler) artifactRunModesOn(ctx context.Context, workspace string) bool {
 	if workspace == "" {
 		return false
 	}
-	on, err := artifactAgentAccessModesOn(ctx, h.pageAuthReader(ctx), h.instanceAgents, workspace)
+	// Only inside the craft chat-run path, for its one checked Sheet.
+	if chatSheetRunFor(ctx, workspace) {
+		return true
+	}
+	on, err := featureflags.IsEnabledWith(ctx, h.pageAuthReader(ctx), workspace, ArtifactAgentAccessModesFlag)
 	return err == nil && on
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -100,11 +101,13 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 		}
 	}
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	enabled, err := artifactAgentAccessModesOn(ctx, tx, h.instanceAgents, receipt.WorkspaceID)
+	enabled, err := featureflags.IsEnabledWith(ctx, tx, receipt.WorkspaceID, ArtifactAgentAccessModesFlag)
 	if err != nil {
 		return err
 	}
-	if !enabled {
+	// With the stored flag off, only references that are all Sheets the
+	// instance switch opens are admitted (craft_chat_sheet_switch.go).
+	if !enabled && !chatSheetRefsOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID, pageIDs) {
 		return errArtifactRefUnavailable
 	}
 	current, err := chataudience.RevalidateOriginalUserQuery(ctx, tx, receipt)
@@ -305,7 +308,7 @@ ON CONFLICT(run_id,page_id) DO NOTHING`, run, message, workspace, human)
 // on. With it off the chat bridge ignores `artifact_refs` metadata entirely,
 // exactly as before the flag existed.
 func (h *PageHandler) ArtifactRefsEnabled(ctx context.Context, workspace string) (bool, error) {
-	return artifactAgentAccessModesOn(ctx, h.db, h.instanceAgents, workspace)
+	return featureflags.IsEnabledWith(ctx, h.db, workspace, ArtifactAgentAccessModesFlag)
 }
 
 // errArtifactRefsDisabled means the workspace flag is off: the run is started
@@ -323,7 +326,10 @@ func messageHasArtifactRefs(ctx context.Context, q pageAuthQueryer, agents *craf
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_message_refs WHERE message_id=? AND workspace_id=?`, message, workspace).Scan(&n); err != nil || n == 0 {
 		return false, err
 	}
-	return artifactAgentAccessModesOn(ctx, q, agents, workspace)
+	if on, err := featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag); err != nil || on {
+		return on, err
+	}
+	return messageSheetRefsOpen(ctx, q, agents, workspace, message)
 }
 
 // MessageHasArtifactRefs reports whether a chat message holds recorded
@@ -385,7 +391,7 @@ func (h *InternalHandler) plainChatRunRecordsHuman(ctx context.Context, triggerT
 		InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
 		return false, nil
 	}
-	on, err := artifactAgentAccessModesOn(ctx, h.db, h.instanceAgents, workspace)
+	on, err := featureflags.IsEnabledWith(ctx, h.db, workspace, ArtifactAgentAccessModesFlag)
 	if err != nil || !on {
 		return false, err
 	}
@@ -414,9 +420,16 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 	if _, err := tx.ExecContext(ctx, `UPDATE workspace_members SET role=role WHERE workspace_id=? AND user_id=?`, receipt.WorkspaceID, receipt.UserID); err != nil {
 		return http.StatusInternalServerError, err
 	}
-	enabled, err := artifactAgentAccessModesOn(ctx, tx, h.instanceAgents, receipt.WorkspaceID)
+	enabled, err := featureflags.IsEnabledWith(ctx, tx, receipt.WorkspaceID, ArtifactAgentAccessModesFlag)
 	if err != nil {
 		return http.StatusInternalServerError, err
+	}
+	// With the stored flag off, only a referenced message whose references
+	// are all Sheets the instance switch opens; a plain run stays as before.
+	if !enabled && requireRefs {
+		if enabled, err = messageSheetRefsOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID, message); err != nil {
+			return http.StatusInternalServerError, err
+		}
 	}
 	if !enabled {
 		return 0, errArtifactRefsDisabled
@@ -454,7 +467,7 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 	if requireRefs && len(refs) == 0 || !requireRefs && len(refs) != 0 {
 		return http.StatusForbidden, errArtifactRefUnavailable
 	}
-	pages := NewPageHandler(h.db, nil, h.logger).SetInstanceAgents(h.instanceAgents)
+	pages := NewPageHandler(h.db, nil, h.logger)
 	viewer, err := pages.delegableViewer(ctx, receipt.WorkspaceID, receipt.UserID)
 	if err != nil {
 		return http.StatusInternalServerError, err

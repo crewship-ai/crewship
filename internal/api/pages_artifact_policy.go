@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -80,9 +79,12 @@ func (h *PageHandler) artifactScopedPolicyAllows(ctx context.Context, workspace,
 	if h.artifactAgentPolicyAllows(ctx, workspace, crew) {
 		return true
 	}
-	if !h.artifactRunModesOn(ctx, workspace) {
-		return false
-	}
+	return h.artifactRunModesOn(ctx, workspace) && h.artifactPolicyNeverSavedLiveCrew(ctx, workspace, crew)
+}
+
+// artifactPolicyNeverSavedLiveCrew: the workspace never saved an artifact
+// creation policy and crew is one of its live crews.
+func (h *PageHandler) artifactPolicyNeverSavedLiveCrew(ctx context.Context, workspace, crew string) bool {
 	var rows, live int
 	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM workspace_artifact_creation_policy WHERE workspace_id=?),
  (SELECT COUNT(*) FROM crews c JOIN workspaces w ON w.id=c.workspace_id AND w.deleted_at IS NULL WHERE c.id=? AND c.workspace_id=? AND c.deleted_at IS NULL)`, workspace, crew, workspace).Scan(&rows, &live)
@@ -93,15 +95,15 @@ func (h *PageHandler) artifactScopedPolicyAllows(ctx context.Context, workspace,
 // to a message in a person's own private chat with an agent (binding, every
 // recheck and the readiness answer). A saved policy decides exactly as
 // artifactAgentPolicyAllows. With the instance administrator's agents in Word
-// and Sheet on, a workspace that never saved a policy allows its live crews
-// (artifactScopedPolicyAllows), so that one switch is enough (owner decision,
-// 7 Dec 2026). Native Craft tasks and every other surface keep
+// and Sheet on (and no workspace override turning the flag off), a workspace
+// that never saved a policy allows its live crews, so that one switch is
+// enough (owner decision, 7 Dec 2026). Native Craft tasks and every other surface keep
 // artifactAgentPolicyAllows.
 func (h *PageHandler) artifactChatSheetPolicyAllows(ctx context.Context, workspace, crew string) bool {
 	if h.artifactAgentPolicyAllows(ctx, workspace, crew) {
 		return true
 	}
-	return craftapps.AgentsOpen(ctx, h.instanceAgents, h.pageAuthReader(ctx)) && h.artifactScopedPolicyAllows(ctx, workspace, crew)
+	return chatSheetSwitchOpen(ctx, h.pageAuthReader(ctx), h.instanceAgents, workspace) && h.artifactPolicyNeverSavedLiveCrew(ctx, workspace, crew)
 }
 func (h *PageHandler) artifactPolicyAdmin(w http.ResponseWriter, r *http.Request) bool {
 	user := UserFromContext(r.Context())

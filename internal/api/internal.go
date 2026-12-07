@@ -337,8 +337,8 @@ type InternalHandler struct {
 	// deliveryAuditDedup keeps repeated delivery-decision audit rows to one
 	// per hour per (agent, credential, part, consumer, outcome).
 	deliveryAuditDedup *credDeliveryAuditDedup
-	// instanceAgents is the Craft policy whose agents switch turns the
-	// workspace agent access modes on by default; nil keeps the stored flag.
+	// instanceAgents is the Craft policy whose agents switch opens the chat
+	// Sheet path at run start; nil keeps the stored flag.
 	instanceAgents *craftapps.Policy
 }
 

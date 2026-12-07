@@ -308,7 +308,7 @@ func (m *craftNativeAgentManager) replyChatRunGate(w http.ResponseWriter, r *htt
 	}
 	if gate.status == http.StatusForbidden && json.Unmarshal(gate.body.Bytes(), &answer) == nil && answer.Error == "no_human_principal" {
 		reason := CraftSheetReasonNotAttached
-		if !m.human.pages.artifactRunModesOn(r.Context(), InternalTokenWorkspaceFromContext(r.Context())) {
+		if ws := InternalTokenWorkspaceFromContext(r.Context()); !m.human.pages.artifactRunModesOn(r.Context(), ws) && !chatSheetSwitchOpen(r.Context(), m.human.pages.db, m.human.pages.instanceAgents, ws) {
 			reason = CraftSheetReasonFeatureOff
 		}
 		replyChatSheetRefusal(w, http.StatusForbidden, reason)
@@ -598,8 +598,11 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	defer tx.Rollback()
 	pages := m.human.pages
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	// With the workspace flag off nothing here exists: the run has no Sheet.
-	if !pages.artifactRunModesOn(ctx, a.WorkspaceID) {
+	// With the workspace flag off nothing here exists: the run has no Sheet,
+	// unless the instance switch opens the one Sheet attached to the message
+	// (checked below, once that Sheet is known).
+	flagOn := pages.artifactRunModesOn(ctx, a.WorkspaceID)
+	if !flagOn && !chatSheetSwitchOpen(ctx, tx, pages.instanceAgents, a.WorkspaceID) {
 		return nil, craftNativeChatRefusal{CraftSheetReasonFeatureOff}
 	}
 	origin, err := runauthority.Resolve(ctx, tx, a.RunID, a.AgentID, a.WorkspaceID)
@@ -656,7 +659,9 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	// Nothing attached: the one Sheet the agent was given, read only, when the person still may and
 	// this is their own private chat with the agent (agent_files grants nothing by itself).
 	viaFiles := false
-	if rec == nil && len(attached) == 0 {
+	// The switch covers only a Sheet attached to this message, not the one
+	// the agent was given earlier.
+	if rec == nil && len(attached) == 0 && flagOn {
 		if id, ok := chatRunAgentFile(ctx, tx, a); ok {
 			if candidate, loadErr := pages.loadPageForRead(ctx, a.WorkspaceID, "@"+id); loadErr == nil {
 				s := mooring.EditLeaseScope{WorkspaceID: a.WorkspaceID, ArtifactID: candidate.ID}
@@ -665,6 +670,12 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 				}
 			}
 		}
+	}
+	if !flagOn && rec != nil {
+		if !chatSheetAgentsOpen(ctx, tx, pages.instanceAgents, a.WorkspaceID, rec.ID) {
+			return nil, craftNativeChatRefusal{CraftSheetReasonFeatureOff}
+		}
+		ctx = withChatSheetRun(ctx, a.WorkspaceID)
 	}
 	if !pages.artifactChatSheetPolicyAllows(ctx, a.WorkspaceID, a.CrewID) {
 		return nil, craftNativeChatRefusal{CraftSheetReasonAgentPolicy}
@@ -761,9 +772,13 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 	}
 	pages := m.human.pages
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	// Turning the flag off ends every chat run's access at its next call.
+	// Turning the flag off ends every chat run's access at its next call; so
+	// does turning the instance switch off when it alone opened this Sheet.
 	if !pages.artifactRunModesOn(ctx, g.Scope.WorkspaceID) {
-		return errCraftNativeAgentDenied
+		if e.chat.viaAgentFiles || !chatSheetAgentsOpen(ctx, tx, pages.instanceAgents, g.Scope.WorkspaceID, g.Scope.ArtifactID) {
+			return errCraftNativeAgentDenied
+		}
+		ctx = withChatSheetRun(ctx, g.Scope.WorkspaceID)
 	}
 	rec, err := pages.loadPageForRead(ctx, g.Scope.WorkspaceID, "@"+g.Scope.ArtifactID)
 	if err != nil || rec.OwnerUserID != g.Source.UserID || rec.OwnerCrewID != "" {

@@ -109,14 +109,14 @@ type PageHandler struct {
 	// human already passed the page.create role/capability check.
 	policyResolver *policy.Resolver
 	// instanceAgents is the instance administrator's Craft policy; with
-	// agents in Word and Sheet on, artifact_agent_access_modes defaults to
-	// on (see artifactAgentAccessModesOn). Nil (package tests, helper
-	// handlers) keeps the flag exactly as stored.
+	// agents in Word and Sheet on, it opens the chat Sheet path only (see
+	// craft_chat_sheet_switch.go). Nil (package tests, helper handlers)
+	// leaves that path to the stored flag.
 	instanceAgents *craftapps.Policy
 }
 
-// SetInstanceAgents wires the Craft policy whose agents switch turns the
-// workspace agent access modes on by default. Returns the handler.
+// SetInstanceAgents wires the Craft policy whose agents switch opens the chat
+// Sheet path. Returns the handler.
 func (h *PageHandler) SetInstanceAgents(p *craftapps.Policy) *PageHandler {
 	h.instanceAgents = p
 	return h

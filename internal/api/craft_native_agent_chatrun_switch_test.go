@@ -1,8 +1,12 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
@@ -90,5 +94,125 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 				t.Fatalf("acquire: error=%v %s, want reason %q", isError, text, tc.reason)
 			}
 		})
+	}
+}
+
+// enableInstanceAgents turns on agents in Word and Sheet in db and wires the
+// policy into h, as the router does.
+func enableInstanceAgents(t *testing.T, db *sql.DB, h *PageHandler) *craftapps.Policy {
+	t.Helper()
+	policy := &craftapps.Policy{}
+	if _, _, err := policy.Set(t.Context(), db, craftapps.Agents, craftapps.Enabled, "admin", 0); err != nil {
+		t.Fatal(err)
+	}
+	h.SetInstanceAgents(policy)
+	return policy
+}
+
+// With the switch on and the stored flag off, a chat message whose
+// references are not all Sheets is ignored as before: nothing is recorded,
+// the run starts the ordinary way and its agent reaches no Sheet.
+func TestChatRunSheetScenarioSwitchIgnoresOtherArtifacts(t *testing.T) {
+	for name, refs := range map[string][]string{
+		"a Word document":             {"doc-own"},
+		"a Sheet and a Word document": {"sheet-own", "doc-own"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newChatRunScenario(t, false)
+			db, workspace := s.f.rig.db, s.f.a.WorkspaceID
+			mustExec(t, db, `DELETE FROM workspace_artifact_creation_crews WHERE workspace_id=?`, workspace)
+			mustExec(t, db, `DELETE FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace)
+			mustExec(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('doc-own',?,'doc-own','doc-own',?,'{}',1)`, workspace, s.f.a.HumanUserID)
+			mustExec(t, db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES('doc-own',?,'wordcraft',?,?,?)`, workspace, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
+			policy := enableInstanceAgents(t, db, s.f.pages)
+			s.resolver.internal.instanceAgents = policy
+			if err := s.trySend("Change the number in Data A1 to 25", refs...); !errors.Is(err, errScenarioModel) {
+				t.Fatalf("the message did not reach a run: %v", err)
+			}
+			var recorded, scoped int
+			if err := db.QueryRow(`SELECT (SELECT count(*) FROM artifact_message_refs),(SELECT count(*) FROM artifact_run_scope)`).Scan(&recorded, &scoped); err != nil || recorded != 0 || scoped != 0 {
+				t.Fatalf("references recorded %d, run scope %d: %v", recorded, scoped, err)
+			}
+			text, isError, _ := s.agent()("tools/call", map[string]any{"name": "craft_sheet_acquire", "arguments": map[string]any{}})
+			if !isError || !strings.Contains(text, CraftSheetReasonNotAttached) {
+				t.Fatalf("acquire: error=%v %s, want %q", isError, text, CraftSheetReasonNotAttached)
+			}
+		})
+	}
+}
+
+// The switch opens nothing outside the chat Sheet path: with the stored flag
+// off, every other reader of artifact_agent_access_modes answers as before.
+func TestChatSheetSwitchKeepsOtherSurfacesOnTheStoredFlag(t *testing.T) {
+	f := artifactRefsFixture(t, false)
+	db, ws := f.rig.db, f.a.WorkspaceID
+	seedScenarioSheet(t, f, "switch-sheet", f.a.HumanUserID)
+	mustExec(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('switch-doc',?,'switch-doc','switch-doc',?,'{}',1)`, ws, f.a.HumanUserID)
+	mustExec(t, db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES('switch-doc',?,'wordcraft',?,?,?)`, ws, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
+	mustExec(t, db, `DELETE FROM workspace_artifact_creation_crews WHERE workspace_id=?`, ws)
+	mustExec(t, db, `DELETE FROM workspace_artifact_creation_policy WHERE workspace_id=?`, ws)
+	enableInstanceAgents(t, db, f.pages)
+	ctx := t.Context()
+
+	if f.pages.artifactRunModesOn(ctx, ws) {
+		t.Fatal("the switch turned the workspace flag on")
+	}
+	if on, err := f.pages.ArtifactRefsEnabled(ctx, ws); err != nil || on {
+		t.Fatalf("chat references enabled for every artifact: %v %v", on, err)
+	}
+	for name, tc := range map[string]struct {
+		pages []string
+		want  bool
+	}{
+		"a Sheet":                  {[]string{"switch-sheet"}, true},
+		"a Word document":          {[]string{"switch-doc"}, false},
+		"a Project artifact":       {[]string{"ref-own"}, false},
+		"a Sheet and another kind": {[]string{"switch-sheet", "ref-own"}, false},
+		"no reference":             {nil, false},
+	} {
+		if got, err := f.pages.ArtifactSheetRefsEnabled(ctx, ws, tc.pages); err != nil || got != tc.want {
+			t.Errorf("%s: references open = %v (%v), want %v", name, got, err, tc.want)
+		}
+	}
+	// A reference to anything but a Sheet is refused at the message, as with the flag off.
+	for _, refs := range [][]string{{"ref-own"}, {"switch-doc"}, {"switch-sheet", "ref-own"}} {
+		if err := f.pages.CheckArtifactRefs(ctx, f.receipt, refs); err == nil {
+			t.Errorf("references %v admitted with the stored flag off", refs)
+		}
+	}
+	// The agent-access answer: a Sheet passes the flag gate, any other page does not.
+	if !f.pages.chatSheetModesOn(ctx, ws, "switch-sheet") || f.pages.chatSheetModesOn(ctx, ws, "switch-doc") || f.pages.chatSheetModesOn(ctx, ws, "ref-own") {
+		t.Fatal("the chat Sheet gate does not follow the page's application")
+	}
+	// The policy API keeps the stored flag: no scoped default.
+	if w := artifactPolicyCall(t, f.pages, ws, f.rig.adminID, "OWNER", "GET", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"scoped_default":false`) {
+		t.Fatalf("policy read: %d %s", w.Code, w.Body)
+	}
+	// The general policy ceiling stays closed; only the chat Sheet path has the default.
+	if f.pages.artifactAgentPolicyAllows(ctx, ws, f.a.CrewID) || f.pages.artifactScopedPolicyAllows(ctx, ws, f.a.CrewID) || !f.pages.artifactChatSheetPolicyAllows(ctx, ws, f.a.CrewID) {
+		t.Fatal("policy ceilings do not match the narrow switch")
+	}
+	// A workspace override turning the flag off closes the Sheet too.
+	mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('switch-off','ff_artifact_agent_access_modes',?,0)`, ws)
+	if on, _ := f.pages.ArtifactSheetRefsEnabled(ctx, ws, []string{"switch-sheet"}); on || f.pages.chatSheetModesOn(ctx, ws, "switch-sheet") || f.pages.artifactChatSheetPolicyAllows(ctx, ws, f.a.CrewID) {
+		t.Fatal("a workspace override off did not close the chat Sheet")
+	}
+}
+
+// Folders keep the stored flag: with the switch on and the flag off, levels
+// other than none are refused (409) and the agents row is not offered.
+func TestChatSheetSwitchFolderAgentAccessKeepsTheStoredFlag(t *testing.T) {
+	f := newFoldersFixture(t)
+	enableInstanceAgents(t, f.h.db, f.h)
+	f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
+	_, v := folderAgentAccessOf(t, f, "engine-ops")
+	for _, level := range []string{"read", "propose"} {
+		rr := f.call(t, "PUT", "/api/v1/page-folders/engine-ops/agent-access", "erin", "ADMIN", fmt.Sprintf(`{"level":%q,"acl_version":%d}`, level, v))
+		expectStatus(t, rr, http.StatusConflict, "artifact_agent_access_modes")
+	}
+	rr := f.call(t, "GET", "/api/v1/page-folders/engine-ops/acl", "erin", "ADMIN", "")
+	expectStatus(t, rr, http.StatusOK)
+	if doc := decodeFoldersJSON(t, rr); doc["agent_access_available"] != false {
+		t.Fatalf("the switch made folder agent access available: %v", doc)
 	}
 }
