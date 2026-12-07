@@ -167,7 +167,7 @@ export function NetworkSection({ state, setState, authority = "open" }: Props & 
             onChange={(v) => setState({ allowedDomains: authority === "narrow" ? v.filter((d) => state.allowedDomains.includes(d)) : v })}
           />
           {authority === "narrow" && (
-            <p className="text-[11px] text-muted-foreground">You can remove hosts. Adding one needs a manager of this crew or an admin; when an agent is refused a site, they get the request in their Inbox.</p>
+            <p className="text-micro text-muted-foreground">You can remove hosts. Adding one needs a manager of this crew or an admin; when an agent is refused a site, they get the request in their Inbox.</p>
           )}
           {state.allowedDomains.length === 0 && (
             <CreateSurfaceNotice tone="warn" icon={TriangleAlert}>
