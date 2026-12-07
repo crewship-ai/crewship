@@ -173,7 +173,7 @@ var crewNetworkAllowCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		crewID, err := resolveCrewID(client, args[0])
+		crew, err := fetchCrewNetwork(client, args[0])
 		if err != nil {
 			return err
 		}
@@ -182,11 +182,21 @@ var crewNetworkAllowCmd = &cobra.Command{
 			if host == "" {
 				continue
 			}
-			if err := patchCrewNetwork(client, crewID, map[string]any{"add_allowed_domain": host}); err != nil {
+			body := map[string]any{"add_allowed_domain": host}
+			// The add path takes one exact host. A wildcard goes in with
+			// the whole list, as the Selected hosts editor sends it.
+			if strings.Contains(host, "*") {
+				current, err := fetchCrewNetwork(client, crew.ID)
+				if err != nil {
+					return err
+				}
+				body = map[string]any{"allowed_domains": mergeDomains(current.AllowedDomains, []string{host})}
+			}
+			if err := patchCrewNetwork(client, crew.ID, body); err != nil {
 				return fmt.Errorf("allow %s: %w", host, err)
 			}
 		}
-		return printCrewNetwork(cmd, client, crewID)
+		return printCrewNetwork(cmd, client, crew.ID)
 	},
 }
 

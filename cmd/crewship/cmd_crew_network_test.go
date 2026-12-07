@@ -90,6 +90,13 @@ func TestAcceptance_CrewNetwork(t *testing.T) {
 		if len(*writes) != 2 || !strings.Contains((*writes)[0], `"add_allowed_domain":"httpbin.org"`) {
 			t.Fatalf("writes %v", *writes)
 		}
+		out, err = runNetCLI(t, bin, srv.URL, "allow", "ops", "*.github.com")
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if len(*writes) != 3 || !strings.Contains((*writes)[2], `"allowed_domains":["httpbin.org","pypi.org","*.github.com"]`) {
+			t.Fatalf("wildcard writes %v", *writes)
+		}
 	})
 
 	t.Run("remove keeps the other hosts", func(t *testing.T) {
