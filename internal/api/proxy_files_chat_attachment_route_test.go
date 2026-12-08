@@ -37,6 +37,8 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 
 	attachment := crew + "/alex/attachments/chat-alice/att-1/offer.xlsx"
 	report := crew + "/alex/report.md"
+	// Bytes left behind by a chat that no longer exists.
+	orphan := crew + "/alex/attachments/chat-gone/att-9/old.xlsx"
 	var mu sync.Mutex
 	var reached []string
 	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +53,7 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 				{"path": crew + "/alex/attachments", "name": "attachments", "is_dir": true},
 				{"path": crew + "/alex/attachments/chat-alice", "name": "chat-alice", "is_dir": true},
 				{"path": attachment, "name": "offer.xlsx"},
+				{"path": orphan, "name": "old.xlsx"},
 				{"path": report, "name": "report.md"},
 			}})
 		default:
@@ -118,6 +121,25 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 			t.Fatalf("bob %s %s: %d after %d crewshipd calls, want 404 and none; body=%s", c.method, c.path, rr.Code, n, rr.Body.String())
 		}
 	}
+	// A deleted chat's leftover attachment is not anybody's to read.
+	if rr, n := call("u-bob", http.MethodGet, "/api/v1/crews/"+crew+"/files/download"+q+url.QueryEscape(orphan)); rr.Code != http.StatusNotFound || n != 0 {
+		t.Fatalf("bob downloads an orphaned attachment: %d (%d calls)", rr.Code, n)
+	}
+	for _, l := range listings {
+		if rr, _ := call("u-bob", http.MethodGet, l); strings.Contains(rr.Body.String(), "chat-gone") {
+			t.Fatalf("bob sees an orphaned attachment in %s: %s", l, rr.Body.String())
+		}
+	}
+	// crewshipd deletes folders recursively: no folder that holds attachments.
+	for _, folder := range []string{crew + "/alex/attachments", crew + "/alex", crew, "alex/attachments"} {
+		rr, n := call("u-bob", http.MethodDelete, "/api/v1/crews/"+crew+"/files/delete"+q+url.QueryEscape(folder))
+		if rr.Code != http.StatusForbidden || n != 0 {
+			t.Fatalf("bob deletes %s: %d after %d crewshipd calls, want 403 and none; body=%s", folder, rr.Code, n, rr.Body.String())
+		}
+	}
+	if rr, n := call("u-bob", http.MethodDelete, "/api/v1/crews/"+crew+"/files/delete"+q+url.QueryEscape(report)); n != 1 {
+		t.Fatalf("bob deletes an ordinary crew file: %d (%d calls)", rr.Code, n)
+	}
 	if rr, n := call("u-bob", http.MethodGet, "/api/v1/crews/"+crew+"/files/download"+q+url.QueryEscape(report)); rr.Code != http.StatusOK || n != 1 {
 		t.Fatalf("bob downloads the crew's own file: %d (%d calls)", rr.Code, n)
 	}
@@ -132,6 +154,14 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 		if rr, n := call("u-alice", http.MethodGet, p); rr.Code != http.StatusOK || n != 1 {
 			t.Fatalf("alice downloads %s: %d (%d calls)", p, rr.Code, n)
 		}
+	}
+
+	// The workspace OWNER reads every chat, so nothing is withheld from them.
+	if rr, n := call(owner, http.MethodGet, "/api/v1/crews/"+crew+"/files/download"+q+url.QueryEscape(orphan)); rr.Code != http.StatusOK || n != 1 {
+		t.Fatalf("owner downloads an orphaned attachment: %d (%d calls)", rr.Code, n)
+	}
+	if rr, n := call(owner, http.MethodDelete, "/api/v1/crews/"+crew+"/files/delete"+q+url.QueryEscape(crew+"/alex/attachments")); n != 1 {
+		t.Fatalf("owner deletes the attachments folder: %d (%d calls)", rr.Code, n)
 	}
 
 	// Someone outside the crew gets nothing at all.

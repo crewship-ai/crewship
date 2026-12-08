@@ -50,9 +50,9 @@ func newAttachmentGate(r *http.Request, db *sql.DB) *attachmentGate {
 }
 
 // allows reports whether the caller may use path. A path outside any chat's
-// attachment folder is not this gate's concern. A folder named after no chat
-// of this workspace is an ordinary folder; one named after a chat follows that
-// chat's audience.
+// attachment folder is not this gate's concern. A folder named after a chat
+// follows that chat's audience; one named after no chat of this workspace is
+// reserved to workspace OWNERs and ADMINs.
 func (g *attachmentGate) allows(crewID, path string) (bool, error) {
 	chatID, ok := chatAttachmentFolderChat(crewID, path)
 	if !ok {
@@ -66,7 +66,10 @@ func (g *attachmentGate) allows(crewID, path string) (bool, error) {
 	var allowed bool
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		allowed = true
+		// No such chat (a deleted chat's leftover bytes, or a folder the agent
+		// named "attachments"): nobody's audience is provable, so only those
+		// who may read every chat (workspace OWNER/ADMIN) reach it.
+		allowed = g.readsEveryChat()
 	case err != nil:
 		return false, err
 	case g.userID == "":
@@ -121,4 +124,47 @@ func visibleFiles(r *http.Request, db *sql.DB, crewID string, files any) (any, e
 		}
 	}
 	return out, nil
+}
+
+// readsEveryChat: workspace OWNERs and ADMINs are in every chat's audience
+// (chataudience trusts them), so no attachment is withheld from them.
+func (g *attachmentGate) readsEveryChat() bool {
+	role := strings.ToUpper(RoleFromContext(g.r.Context()))
+	return role == "OWNER" || role == "ADMIN"
+}
+
+// requireAttachmentSafeDelete refuses deleting a folder that holds chat
+// attachments, unless the caller may read every chat. crewshipd removes
+// folders recursively, so deleting the crew root, an agent's folder or its
+// attachments folder would take other people's attachments with it.
+func requireAttachmentSafeDelete(w http.ResponseWriter, r *http.Request, db *sql.DB, crewID, path string) bool {
+	p := strings.Trim(strings.TrimPrefix(path, crewID+"/"), "/")
+	if p == crewID {
+		p = ""
+	}
+	seg := []string{}
+	if p != "" {
+		seg = strings.Split(p, "/")
+	}
+	holds := false
+	switch {
+	case len(seg) == 0:
+		holds = true
+	case len(seg) == 2 && seg[1] == "attachments":
+		holds = true
+	case len(seg) == 1:
+		var one int
+		err := db.QueryRowContext(r.Context(), `SELECT 1 FROM agents WHERE crew_id = ? AND slug = ? AND workspace_id = ? LIMIT 1`,
+			crewID, seg[0], WorkspaceIDFromContext(r.Context())).Scan(&one)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			replyError(w, http.StatusInternalServerError, "Failed to check file access")
+			return false
+		}
+		holds = err == nil
+	}
+	if holds && !newAttachmentGate(r, db).readsEveryChat() {
+		replyError(w, http.StatusForbidden, "This folder holds chat attachments; only a workspace owner or admin can delete it.")
+		return false
+	}
+	return true
 }

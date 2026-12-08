@@ -573,7 +573,7 @@ func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid file path")
 		return
 	}
-	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) {
+	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) || !requireAttachmentSafeDelete(w, r, h.db, crewID, cleanPath) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/delete?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
