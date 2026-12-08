@@ -126,7 +126,8 @@ func requireAttachmentAccess(w http.ResponseWriter, r *http.Request, db *sql.DB,
 func visibleFiles(r *http.Request, db *sql.DB, crewID string, files any) (any, error) {
 	list, ok := files.([]any)
 	if !ok {
-		return files, nil
+		// An answer of an unexpected shape shows nothing rather than everything.
+		return []any{}, nil
 	}
 	g := newAttachmentGate(r, db)
 	out := make([]any, 0, len(list))
