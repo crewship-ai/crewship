@@ -58,6 +58,13 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	}
 	scope.ArtifactID = rec.ID
 	proof, err := h.pageAuthorityForView(ctx, tx, source, scope, false, true)
+	// A crew's shared document has no published version: the crew works on
+	// one document, so a reader without edit (a crew VIEWER, or anyone while
+	// someone else holds the lock) previews its latest saved version.
+	crewDocument := false
+	if err == nil {
+		crewDocument, err = pageIsCrewShared(ctx, tx, scope.WorkspaceID, rec.ID)
+	}
 	_ = tx.Rollback()
 	if err != nil {
 		craftNativeHTTPError(w, err)
@@ -75,7 +82,7 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	var readRecord *pageRecord
 	cfg.Authorize = func(ctx context.Context, tx *sql.Tx, k mooring.EditLeaseScope, intent string) (mooring.EditLeasePrincipal, error) {
 		readRecord = nil
-		if k != scope || intent != "preview" {
+		if k != scope || !(intent == "preview" || crewDocument && intent == "read") {
 			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
 		}
 		current, err := h.pageAuthorityForView(ctx, tx, source, k, false, true)
@@ -90,7 +97,12 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 		return mooring.EditLeasePrincipal{ActorID: "user:" + source.UserID}, nil
 	}
 	store := mooring.NewNativeStore(h.pages.db, cfg)
-	state, err := store.ReadShared(r.Context(), scope)
+	var state artifacts.VersionState
+	if crewDocument {
+		state, err = store.Read(r.Context(), scope)
+	} else {
+		state, err = store.ReadShared(r.Context(), scope)
+	}
 	if errors.Is(err, artifacts.ErrVersionNotFound) {
 		replyError(w, 404, "shared native preview unavailable")
 		return

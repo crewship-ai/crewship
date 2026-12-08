@@ -131,6 +131,19 @@ func TestCrewSharedDocumentIsMadeFromTheStoredFile(t *testing.T) {
 		t.Fatalf("pages: %d", n)
 	}
 
+	// A reader without edit previews the crew's latest version; nobody has to
+	// publish one first, as they would on an ordinary page.
+	{
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@"+got.PageID+"/craft/preview", nil).WithContext(context.WithValue(g.colleague, ctxRole, "VIEWER"))
+		req.SetPathValue("slug", "@"+got.PageID)
+		w := httptest.NewRecorder()
+		g.d.preview(w, req)
+		var pv craftNativePreviewResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &pv) != nil || pv.Version != "1" || !bytes.Equal(pv.Bytes, g.file) {
+			t.Fatalf("crew preview: %d %s", w.Code, w.Body.String()[:min(200, w.Body.Len())])
+		}
+	}
+
 	// The colleague opens the page itself (the editor loads it first), but
 	// only to read it: no authored spec, and renaming or deleting it stays
 	// with its owner. Someone outside the crew does not see it at all.
