@@ -58,14 +58,13 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	}
 	scope.ArtifactID = rec.ID
 	proof, err := h.pageAuthorityForView(ctx, tx, source, scope, false, true)
-	// A crew's shared document has no published version: the crew works on
-	// one document, so a reader without edit (a crew VIEWER, or anyone while
-	// someone else holds the lock) previews its latest saved version.
-	crewDocument := false
-	if err == nil {
-		crewDocument, err = pageIsCrewShared(ctx, tx, scope.WorkspaceID, rec.ID)
-	}
 	_ = tx.Rollback()
+	// The crew works on one document, so a reader who reaches it through the
+	// crew (a crew VIEWER, or a member while someone else holds the lock)
+	// previews its latest saved version. Anyone else, including a person the
+	// owner granted read or comment, keeps getting the published version. The
+	// choice is this reader's, and is held again in the read's transaction.
+	latest := proof.crewRead
 	if err != nil {
 		craftNativeHTTPError(w, err)
 		return
@@ -82,12 +81,15 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	var readRecord *pageRecord
 	cfg.Authorize = func(ctx context.Context, tx *sql.Tx, k mooring.EditLeaseScope, intent string) (mooring.EditLeasePrincipal, error) {
 		readRecord = nil
-		if k != scope || !(intent == "preview" || crewDocument && intent == "read") {
+		if k != scope || !(intent == "preview" && !latest || intent == "read" && latest) {
 			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
 		}
 		current, err := h.pageAuthorityForView(ctx, tx, source, k, false, true)
 		if err != nil {
 			return mooring.EditLeasePrincipal{}, err
+		}
+		if current.crewRead != latest {
+			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
 		}
 		if current.application != proof.application || (proof.application == "wordcraft" && current.pin != proof.pin) || current.workspaceEpoch != proof.workspaceEpoch || current.memberID != proof.memberID || current.memberRevision != proof.memberRevision || current.record == nil || current.record.ID != rec.ID {
 			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
@@ -98,7 +100,7 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	}
 	store := mooring.NewNativeStore(h.pages.db, cfg)
 	var state artifacts.VersionState
-	if crewDocument {
+	if latest {
 		state, err = store.Read(r.Context(), scope)
 	} else {
 		state, err = store.ReadShared(r.Context(), scope)

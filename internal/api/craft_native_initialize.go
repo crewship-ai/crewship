@@ -387,10 +387,15 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if chatNamed {
 		record = craftChatRefRecord(record, chat, scope, entry.source.UserID)
 	}
+	if held != nil && held.crew != nil {
+		record = crewSharedRecord(record, held.crew)
+	}
 	lease, receipt, err := mooring.NewNativeStore(m.pages.db, cfg).InitializeRecorded(nativeCtx, scope, craftNativePrincipal(entry), body.Bytes, record)
 	if err != nil {
 		if errors.Is(err, errCraftPrivateRequired) {
 			replyCode(w, 409, "private_required", "This Sheet could not be made private, so nothing was saved. Try again.")
+		} else if errors.Is(err, errCrewSharedSourceGone) {
+			replyCode(w, 409, "source_changed", "The shared file changed or is no longer shared, so no document was made.")
 		} else if errors.Is(err, errWordDocumentProfileUnavailable) {
 			craftNativeDocumentError(w, err)
 		} else if storeRefused || errors.Is(err, sql.ErrNoRows) {
@@ -406,13 +411,6 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	m.mu.Unlock()
 	if held != nil && held.job != nil {
 		d.importer().discard(held.job.id) // consumed: the document is published
-	}
-	if held != nil && held.crew != nil {
-		// Published: the crew gains access now. A failure here is finished by
-		// the next request for the document, which finds version 1.
-		if e := markCrewSharedReady(context.WithoutCancel(r.Context()), m.pages.db, held.crew); e != nil {
-			craftNativeInitializeLog("crew_shared_ready", e)
-		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	response := craftNativeInitializeResponse{Token: token, SessionID: id, ApplicationID: entry.application, PageID: scope.ArtifactID, Generation: strconv.FormatInt(lease.Generation, 10), Version: strconv.FormatInt(receipt.Version, 10)}

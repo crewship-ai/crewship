@@ -37,6 +37,9 @@ type craftNativeProof struct {
 	// privateRead is current authority over everything but the shared pin:
 	// latest bytes, history and proposals. Read and Comment never carry it.
 	privateRead bool
+	// crewRead: this reader reaches the page as a crew's shared document
+	// (crew_shared_documents.go), so its preview is the latest saved version.
+	crewRead bool
 }
 
 // Canonical Page policy, evaluated in the caller's protected SQL transaction.
@@ -111,6 +114,7 @@ func (m *craftNativeHTTP) pageAuthorityForView(ctx context.Context, tx *sql.Tx, 
 	}
 	result.record = rec
 	result.expiry = expiry
+	result.crewRead = crewRead
 	result.privateRead = write || crewRead || m.pages.mayReadNativePrivate(ctx, scope.WorkspaceID, source.UserID, role, rec)
 	return result, nil
 }

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,7 @@ type crewDocRig struct {
 	crew      string
 	file      []byte
 	serve     []byte // what the fake storage answers; file unless a test changes it
+	onServe   func() // runs as the file is read, after the bytes are chosen
 	mu        sync.Mutex
 	upload    context.Context
 	colleague context.Context
@@ -52,8 +54,12 @@ func newCrewDocRig(t *testing.T) *crewDocRig {
 		f.wsID, len(g.file), hex.EncodeToString(sum[:]), g.crew+"/alex/attachments/chat-doc/att-doc/Plán Q1.xlsx", f.userID, g.crew)
 	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
-		defer g.mu.Unlock()
-		_, _ = w.Write(g.serve)
+		serve, hook := g.serve, g.onServe
+		g.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		_, _ = w.Write(serve)
 	}))
 	d.sharedFiles = NewProxyHandler(f.db, newTestLogger(), sock)
 	return g
@@ -129,19 +135,6 @@ func TestCrewSharedDocumentIsMadeFromTheStoredFile(t *testing.T) {
 	}
 	if n := g.count(t, `SELECT count(*) FROM pages WHERE workspace_id=?`, g.f.wsID); n != 2 { // native-page + this one
 		t.Fatalf("pages: %d", n)
-	}
-
-	// A reader without edit previews the crew's latest version; nobody has to
-	// publish one first, as they would on an ordinary page.
-	{
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@"+got.PageID+"/craft/preview", nil).WithContext(context.WithValue(g.colleague, ctxRole, "VIEWER"))
-		req.SetPathValue("slug", "@"+got.PageID)
-		w := httptest.NewRecorder()
-		g.d.preview(w, req)
-		var pv craftNativePreviewResponse
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &pv) != nil || pv.Version != "1" || !bytes.Equal(pv.Bytes, g.file) {
-			t.Fatalf("crew preview: %d %s", w.Code, w.Body.String()[:min(200, w.Body.Len())])
-		}
 	}
 
 	// The colleague opens the page itself (the editor loads it first), but
@@ -254,5 +247,124 @@ func TestCrewSharedDocumentStartsOnlyFromTheVerifiedFile(t *testing.T) {
 	g.d.initialize(w, req)
 	if w.Code == http.StatusCreated || g.count(t, `SELECT count(*) FROM artifact_versions WHERE page_id='doc-vacant'`) != 0 {
 		t.Fatalf("client initialize of a crew document: %d %s", w.Code, w.Body)
+	}
+}
+
+// Which version a reader previews is that reader's own: the crew (a real
+// VIEWER and a MEMBER in the database) previews the latest saved version,
+// while someone outside the crew whom the owner granted read or comment
+// keeps getting only the published one, here an older version with other
+// bytes. The VIEWER cannot take the lock or write.
+func TestCrewSharedDocumentPreviewFollowsTheReader(t *testing.T) {
+	g := newCrewDocRig(t)
+	w := g.open(g.upload)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("open: %d %s", w.Code, w.Body)
+	}
+	var made craftNativeInitializeResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil {
+		t.Fatal(err)
+	}
+	page := made.PageID
+	ws := g.f.wsID
+	// v2 with other bytes; v1 is the published version.
+	later := craftTestWorkbook(t, "xlsx", "later plan")
+	versions := artifacts.NewVersionStore(g.f.db, artifacts.VersionOptions{Enabled: true, ContentType: "gridcraft"})
+	owner := func(context.Context, *sql.Tx) (string, error) { return "user:" + g.f.userID, nil }
+	key := artifacts.VersionKey{WorkspaceID: ws, PageID: page}
+	if _, err := versions.Apply(t.Context(), key, artifacts.VersionRequest{BaseVersion: 1, EntryPoint: "workbook.xlsx",
+		Files: map[string]artifacts.VersionFile{"workbook.xlsx": {Content: later, MediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}}}, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := versions.Share(t.Context(), key, 2, 1, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, u := range []struct{ id, role string }{{"doc-viewer", "VIEWER"}, {"doc-granted", "MEMBER"}} {
+		mustExec(t, g.f.db, `INSERT INTO users (id, email) VALUES (?, ?)`, u.id, u.id+"@x")
+		mustExec(t, g.f.db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, ?)`, "m-"+u.id, ws, u.id, u.role)
+	}
+	g.f.seedCrewMember(t, g.crew, "doc-viewer")
+	// Outside the crew, granted read by the owner.
+	mustExec(t, g.f.db, `INSERT INTO page_grants (page_id, subject_type, subject_id, level, granted_by_user_id) VALUES (?, 'user', 'doc-granted', 'read', ?)`, page, g.f.userID)
+
+	preview := func(ctx context.Context) (int, craftNativePreviewResponse) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@"+page+"/craft/preview", nil).WithContext(ctx)
+		req.SetPathValue("slug", "@"+page)
+		rec := httptest.NewRecorder()
+		g.d.preview(rec, req)
+		var pv craftNativePreviewResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &pv)
+		return rec.Code, pv
+	}
+	viewer, granted := crewDocHuman(t, g.f, "doc-viewer"), crewDocHuman(t, g.f, "doc-granted")
+	for name, c := range map[string]struct {
+		ctx     context.Context
+		version string
+		bytes   []byte
+	}{
+		"crew viewer":          {viewer, "2", later},
+		"crew member":          {g.colleague, "2", later},
+		"granted outside crew": {granted, "1", g.file},
+	} {
+		code, pv := preview(c.ctx)
+		if code != http.StatusOK || pv.Version != c.version || !bytes.Equal(pv.Bytes, c.bytes) {
+			t.Errorf("%s previews version %q (%d), want %s", name, pv.Version, code, c.version)
+		}
+	}
+
+	// The VIEWER reads, but can neither take the lock nor write.
+	src := auth.OriginalCredentialFromContext(viewer)
+	tx, err := g.f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	scope := mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: page}
+	if _, err := g.d.human.pageAuthority(t.Context(), tx, *src, scope, true); !errors.Is(err, errCraftNativeAccess) {
+		t.Fatalf("crew viewer has write authority: %v", err)
+	}
+	if _, err := g.d.human.pageAuthority(t.Context(), tx, *src, scope, false); err != nil {
+		t.Fatalf("crew viewer cannot read: %v", err)
+	}
+}
+
+// The shared file is held to the document in the transaction that stores
+// version 1: unshared, deleted or moved to another crew while it is being
+// read, it makes no document, leaves no empty page and grants nothing.
+func TestCrewSharedDocumentSourceIsHeldAtPublication(t *testing.T) {
+	for name, change := range map[string]string{
+		"unshared":       `UPDATE attachments SET shared_crew_id=NULL WHERE id='att-doc'`,
+		"deleted":        `UPDATE attachments SET state='pending' WHERE id='att-doc'`,
+		"other contents": `UPDATE attachments SET sha256='` + strings.Repeat("0", 64) + `' WHERE id='att-doc'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newCrewDocRig(t)
+			g.onServe = func() { mustExec(t, g.f.db, change) }
+			w := g.open(g.upload)
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "source_changed") {
+				t.Fatalf("open while the source changes: %d %s", w.Code, w.Body)
+			}
+			if n := g.count(t, `SELECT count(*) FROM crew_shared_documents`); n != 0 {
+				t.Fatalf("crew document rows left: %d", n)
+			}
+			if n := g.count(t, `SELECT count(*) FROM pages WHERE slug LIKE 'shared-%'`); n != 0 {
+				t.Fatalf("empty pages left: %d", n)
+			}
+		})
+	}
+}
+
+// The uploader leaving before anyone opened the file: colleagues are told it
+// has not been opened (they can still download it), and nothing is made.
+func TestCrewSharedDocumentUploaderLeftBeforeOpening(t *testing.T) {
+	g := newCrewDocRig(t)
+	mustExec(t, g.f.db, `DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?`, g.f.wsID, g.f.userID)
+	if w := g.open(g.colleague); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "not_opened") {
+		t.Fatalf("colleague after the uploader left: %d %s", w.Code, w.Body)
+	}
+	if n := g.count(t, `SELECT count(*) FROM crew_shared_documents`); n != 0 {
+		t.Fatalf("a document was made: %d", n)
 	}
 }

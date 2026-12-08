@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"io"
 	"net/http"
 	"net/url"
@@ -108,28 +109,19 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 
 	// An existing document, ready or still being made.
 	var existing crewSharedDocumentResponse
-	var stale, hasVersion bool
+	// Ready is recorded with version 1 (crewSharedRecord), never after it.
+	var stale bool
 	err = db.QueryRowContext(r.Context(), `SELECT d.page_id, p.slug, d.application, d.state,
-		julianday(d.created_at) < julianday('now', ?),
-		EXISTS(SELECT 1 FROM artifact_versions v WHERE v.page_id = d.page_id AND v.workspace_id = d.workspace_id)
+		julianday(d.created_at) < julianday('now', ?)
 		FROM crew_shared_documents d JOIN pages p ON p.id = d.page_id AND p.workspace_id = d.workspace_id
 		WHERE d.attachment_id = ? AND d.workspace_id = ? AND d.crew_id = ?`, fmt.Sprintf("-%d seconds", int(crewSharedDocumentStale/time.Second)), attachmentID, ws, crewID).
-		Scan(&existing.PageID, &existing.Slug, &existing.Application, &existing.State, &stale, &hasVersion)
+		Scan(&existing.PageID, &existing.Slug, &existing.Application, &existing.State, &stale)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		replyInternalError(w, d.sharedFiles.logger, "load crew shared document", err)
 		return
 	case existing.State == "ready":
-		writeJSON(w, http.StatusOK, existing)
-		return
-	case hasVersion:
-		// Published, but the request that made it ended before recording it.
-		if _, err = db.ExecContext(r.Context(), `UPDATE crew_shared_documents SET state = 'ready', ready_at = ? WHERE page_id = ? AND state = 'preparing'`, tsformat.Format(time.Now()), existing.PageID); err != nil {
-			replyInternalError(w, d.sharedFiles.logger, "finish crew shared document", err)
-			return
-		}
-		existing.State = "ready"
 		writeJSON(w, http.StatusOK, existing)
 		return
 	case uploader != source.UserID:
@@ -263,9 +255,36 @@ func crewSharedInitializeAllowed(ctx context.Context, db *sql.DB, workspaceID, p
 	return held != nil && held.crew != nil && held.crew.pageID == pageID && held.crew.workspaceID == workspaceID, nil
 }
 
-// markCrewSharedReady records the publication: the crew gains access now.
-func markCrewSharedReady(ctx context.Context, db *sql.DB, p *crewSharedPublication) error {
-	_, err := db.ExecContext(ctx, `UPDATE crew_shared_documents SET state = 'ready', ready_at = ? WHERE page_id = ? AND workspace_id = ? AND state = 'preparing'`,
-		tsformat.Format(time.Now()), p.pageID, p.workspaceID)
-	return err
+// errCrewSharedSourceGone: when version 1 was about to be stored, the shared
+// file was gone, changed, or no longer shared with the crew.
+var errCrewSharedSourceGone = errors.New("the crew's shared file is gone or changed")
+
+// crewSharedRecord holds the shared file to what the document is made from,
+// in the transaction that stores version 1, and records the crew's access
+// there: the attachment is still stored, in the same workspace, shared with
+// the same crew and with the same bytes. No version without its source, no
+// ready document without version 1.
+func crewSharedRecord(inner mooring.NativeRecord, p *crewSharedPublication) mooring.NativeRecord {
+	return func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, native []byte) error {
+		if err := inner(ctx, tx, r, native); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE crew_shared_documents SET state = 'ready', ready_at = ?
+			WHERE page_id = ? AND workspace_id = ? AND state = 'preparing' AND EXISTS (
+				SELECT 1 FROM attachments a JOIN crews c ON c.id = a.shared_crew_id AND c.workspace_id = a.workspace_id AND c.deleted_at IS NULL
+				 WHERE a.id = crew_shared_documents.attachment_id AND a.workspace_id = crew_shared_documents.workspace_id
+				   AND a.shared_crew_id = crew_shared_documents.crew_id AND a.owner_type = ? AND a.state = ?
+				   AND a.sha256 = crew_shared_documents.source_sha256)`,
+			tsformat.Format(time.Now()), p.pageID, p.workspaceID, string(attachmentOwnerChat), attachmentStateStored)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			if err == nil {
+				err = errCrewSharedSourceGone
+			}
+			return err
+		}
+		return nil
+	}
 }
