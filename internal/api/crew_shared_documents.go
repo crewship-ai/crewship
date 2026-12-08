@@ -50,7 +50,8 @@ func crewSharedContentAccess(ctx context.Context, q crewContentQuerier, workspac
 		JOIN crews c ON c.id = d.crew_id AND c.workspace_id = d.workspace_id AND c.deleted_at IS NULL
 		JOIN crew_members cm ON cm.crew_id = d.crew_id AND cm.user_id = ?
 		JOIN workspace_members wm ON wm.workspace_id = d.workspace_id AND wm.user_id = cm.user_id AND wm.access_mode = 'trusted'
-		WHERE d.page_id = ? AND d.workspace_id = ? AND d.state = 'ready'`, userID, pageID, workspaceID).Scan(&one)
+		WHERE d.page_id = ? AND d.workspace_id = ? AND d.state = 'ready'
+		  AND NOT EXISTS (SELECT 1 FROM workspace_members g WHERE g.user_id = cm.user_id AND g.access_mode = 'restricted')`, userID, pageID, workspaceID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}

@@ -338,6 +338,8 @@ func TestCrewSharedDocumentSourceIsHeldAtPublication(t *testing.T) {
 		"unshared":       `UPDATE attachments SET shared_crew_id=NULL WHERE id='att-doc'`,
 		"deleted":        `UPDATE attachments SET state='pending' WHERE id='att-doc'`,
 		"other contents": `UPDATE attachments SET sha256='` + strings.Repeat("0", 64) + `' WHERE id='att-doc'`,
+		"another crew":   `INSERT INTO crews (id, workspace_id, name, slug) SELECT 'crew-other', workspace_id, 'Other', 'other' FROM crews WHERE id=(SELECT shared_crew_id FROM attachments WHERE id='att-doc'); UPDATE attachments SET shared_crew_id='crew-other' WHERE id='att-doc'`,
+		"crew deleted":   `UPDATE crews SET deleted_at='2026-12-08T00:00:00Z' WHERE id=(SELECT shared_crew_id FROM attachments WHERE id='att-doc')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newCrewDocRig(t)
@@ -366,5 +368,41 @@ func TestCrewSharedDocumentUploaderLeftBeforeOpening(t *testing.T) {
 	}
 	if n := g.count(t, `SELECT count(*) FROM crew_shared_documents`); n != 0 {
 		t.Fatalf("a document was made: %d", n)
+	}
+	// Nor can the person who left make it with a session they still hold.
+	if w := g.open(g.upload); w.Code == http.StatusCreated || w.Code == http.StatusOK {
+		t.Fatalf("the departed uploader opened it: %d %s", w.Code, w.Body)
+	}
+	if n := g.count(t, `SELECT count(*) FROM crew_shared_documents`); n != 0 {
+		t.Fatalf("a document was made by the departed uploader: %d", n)
+	}
+}
+
+// A reader who leaves the crew between the proof and the read, but keeps a
+// read grant, gets nothing rather than the latest bytes. Two checks hold this
+// (the crew recheck in the read's transaction and the read's own private
+// access); the test holds the outcome, not either one.
+func TestCrewSharedDocumentPreviewRechecksTheCrewAtRead(t *testing.T) {
+	g := newCrewDocRig(t)
+	w := g.open(g.upload)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("open: %d %s", w.Code, w.Body)
+	}
+	var made craftNativeInitializeResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil {
+		t.Fatal(err)
+	}
+	page := made.PageID
+	mustExec(t, g.f.db, `INSERT INTO page_grants (page_id, subject_type, subject_id, level, granted_by_user_id) VALUES (?, 'user', 'doc-colleague', 'read', ?)`, page, g.f.userID)
+	craftNativePreviewAfterProof = func() {
+		mustExec(t, g.f.db, `DELETE FROM crew_members WHERE user_id='doc-colleague'`)
+	}
+	t.Cleanup(func() { craftNativePreviewAfterProof = nil })
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@"+page+"/craft/preview", nil).WithContext(g.colleague)
+	req.SetPathValue("slug", "@"+page)
+	rec := httptest.NewRecorder()
+	g.d.preview(rec, req)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("latest bytes after leaving the crew: %s", rec.Body)
 	}
 }

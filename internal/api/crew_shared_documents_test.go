@@ -149,6 +149,20 @@ func TestCrewSharedDocumentContentAccess(t *testing.T) {
 	mustExec(t, db, `DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?`, ws, f.a.HumanUserID)
 	check("uploader left", map[string]want{"cs-member": {read: true, write: true}, "cs-viewer": {read: true}})
 
+	// A guest in any other workspace is a guest here too, as for the
+	// content itself (liveContentHumanRole) and the draft key.
+	mustExec(t, db, `INSERT INTO users (id, email) VALUES ('cs-guest-elsewhere', 'cs-guest-elsewhere@x')`)
+	mustExec(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m-cs-ge', ?, 'cs-guest-elsewhere', 'VIEWER')`, ws)
+	f.rig.seedCrewMember(t, f.a.CrewID, "cs-guest-elsewhere")
+	if read, _, err := crewSharedContentAccess(t.Context(), db, ws, page, "cs-guest-elsewhere", "VIEWER"); err != nil || !read {
+		t.Fatalf("precondition: a trusted crew viewer reads the document: %v %v", read, err)
+	}
+	mustExec(t, db, `INSERT INTO workspaces (id, name, slug) VALUES ('ws-elsewhere', 'Elsewhere', 'elsewhere')`)
+	mustExec(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role, access_mode) VALUES ('m-elsewhere', 'ws-elsewhere', 'cs-guest-elsewhere', 'MEMBER', 'restricted')`)
+	if read, _, err := crewSharedContentAccess(t.Context(), db, ws, page, "cs-guest-elsewhere", "VIEWER"); err != nil || read {
+		t.Fatalf("a guest elsewhere reaches the crew document: %v %v", read, err)
+	}
+
 	// A row naming another workspace's crew grants nothing here.
 	mustExec(t, db, `INSERT INTO workspaces (id, name, slug) VALUES ('cs-other-ws','Other','cs-other')`)
 	mustExec(t, db, `INSERT INTO crews (id, workspace_id, name, slug, network_mode, allowed_domains) VALUES ('cs-other-crew','cs-other-ws','Other','other','free','[]')`)

@@ -21,6 +21,10 @@ const journalCraftNativePreviewShared journal.EntryType = "craft.native_preview_
 
 var errCraftNativeShareAudit = errors.New("native preview audit unavailable")
 
+// craftNativePreviewAfterProof runs between the reader's proof and the read in
+// tests, which change the reader's access there.
+var craftNativePreviewAfterProof func()
+
 type craftNativePreviewResponse struct {
 	Version       string `json:"version"`
 	Format        string `json:"format,omitempty"`
@@ -71,6 +75,9 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		craftNativeHTTPError(w, err)
 		return
+	}
+	if craftNativePreviewAfterProof != nil {
+		craftNativePreviewAfterProof()
 	}
 	qualified, ok := d.resolveDocument(proof.application, proof.pin)
 	if !ok {
