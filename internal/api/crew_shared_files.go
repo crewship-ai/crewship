@@ -1,13 +1,16 @@
 package api
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -148,7 +151,7 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	filename, contentType, storageKey, _, err := loadCrewSharedFile(r, h.db, crewID, workspaceID, r.PathValue("attachmentId"))
+	filename, contentType, storageKey, digest, err := loadCrewSharedFile(r, h.db, crewID, workspaceID, r.PathValue("attachmentId"))
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, http.StatusNotFound, "File not found")
 		return
@@ -167,6 +170,18 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 		forwardFileDownloadError(w, resp.StatusCode)
 		return
 	}
+	// The file sits in the agent's folder, which the agent can write: serve
+	// it only while it is still what its uploader shared. Chat attachments
+	// are at most 25 MB, so it is checked whole before anything is sent.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, crewSharedDocumentMaxBytes+1))
+	if err != nil {
+		replyError(w, http.StatusBadGateway, "The file could not be read")
+		return
+	}
+	if sum := sha256.Sum256(data); len(data) > crewSharedDocumentMaxBytes || hex.EncodeToString(sum[:]) != digest {
+		replyCode(w, http.StatusConflict, "source_changed", "The stored file no longer matches what was shared.")
+		return
+	}
 	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
 	disposition := "attachment"
 	if chatAttachmentInlineTypes[ct] {
@@ -179,10 +194,8 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("Cache-Control", "private, no-store")
-	if cl := resp.Header.Get("Content-Length"); cl != "" {
-		w.Header().Set("Content-Length", cl)
-	}
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if _, err := w.Write(data); err != nil {
 		h.logger.Debug("crew shared file download stream error", "error", err, "crew_id", crewID)
 	}
 }

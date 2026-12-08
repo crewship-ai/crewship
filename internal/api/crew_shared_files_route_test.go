@@ -29,11 +29,12 @@ func TestCrewSharedFilesThroughTheRouter(t *testing.T) {
 	agent := seedAgentRow(t, db, "agent-sf", ws, crew, "Alex", "alex", "AGENT")
 	for _, u := range []struct{ id, role string }{
 		{"u-alice", "MANAGER"}, {"u-bob", "MEMBER"}, {"u-vera", "VIEWER"}, {"u-out", "MEMBER"},
+		{"u-mia", "MANAGER"}, {"u-max", "MANAGER"},
 	} {
 		execOrFatal(t, db, `INSERT INTO users (id, email, full_name) VALUES (?, ?, ?)`, u.id, u.id+"@x", u.id)
 		execOrFatal(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, ?)`, "m-"+u.id, ws, u.id, u.role)
 	}
-	execOrFatal(t, db, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm-a', ?, 'u-alice'), ('cm-b', ?, 'u-bob'), ('cm-v', ?, 'u-vera')`, crew, crew, crew)
+	execOrFatal(t, db, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm-a', ?, 'u-alice'), ('cm-b', ?, 'u-bob'), ('cm-v', ?, 'u-vera'), ('cm-m', ?, 'u-mia')`, crew, crew, crew, crew)
 	execOrFatal(t, db, `INSERT INTO chats (id, workspace_id, agent_id, created_by, visibility, title) VALUES ('chat-secret-x', ?, ?, 'u-alice', 'private', 'Salary talk')`, ws, agent)
 
 	var mu sync.Mutex
@@ -159,6 +160,40 @@ func TestCrewSharedFilesThroughTheRouter(t *testing.T) {
 	if rr := get(owner, "/api/v1/crews/"+crew+"/shared-files?workspace_id="+other); rr.Code != http.StatusNotFound {
 		t.Fatalf("cross-workspace listing: %d", rr.Code)
 	}
+	// A file whose stored bytes changed (the agent can write its folder) is not served.
+	mu.Lock()
+	for k := range stored {
+		if strings.HasSuffix(k, "/plan.xlsx") {
+			stored[k] = []byte("tampered")
+		}
+	}
+	mu.Unlock()
+	if rr := get("u-bob", file(shared["id"])); rr.Code != http.StatusConflict || strings.Contains(rr.Body.String(), "tampered") {
+		t.Fatalf("tampered shared file served: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// In a group chat: another participant cannot widen the uploader's
+	// choice by re-uploading the same file, and someone outside the crew
+	// cannot share into it.
+	execOrFatal(t, db, `UPDATE chats SET visibility='group' WHERE id='chat-secret-x'`)
+	execOrFatal(t, db, `INSERT INTO chat_participants (chat_id, user_id, role) VALUES ('chat-secret-x', 'u-alice', 'owner'), ('chat-secret-x', 'u-mia', 'member'), ('chat-secret-x', 'u-max', 'member')`)
+	if again := upload("u-mia", "notes.txt", "private-bytes", "crew"); again["id"] != private["id"] || again["audience"].(map[string]any)["kind"] != "chat" {
+		t.Fatalf("a participant widened someone else's file: %v", again)
+	}
+	{
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		fw, _ := mw.CreateFormFile("file", "max.txt")
+		_, _ = fw.Write([]byte("max"))
+		_ = mw.WriteField("share", "crew")
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent+"/chats/chat-secret-x/attachments?workspace_id="+ws, &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		if rr := do("u-max", req); rr.Code != http.StatusForbidden {
+			t.Fatalf("share=crew from outside the crew: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+
 	// A bad share value is refused before anything is stored.
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)

@@ -144,6 +144,10 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 			replyError(w, http.StatusBadRequest, "this chat's agent has no crew to share the file with")
 			return
 		}
+		// Only someone who can use the crew's files shares into them.
+		if !requireCrewReach(w, r, h.db, scope.crewID) {
+			return
+		}
 		sharedCrew = scope.crewID
 	default:
 		replyError(w, http.StatusBadRequest, `share must be "chat" or "crew"`)
@@ -596,7 +600,7 @@ type chatAttachmentRef struct {
 	relPath    string
 	storageKey string
 	// sharedCrewID, when set, shares the attachment with that crew as it is
-	// published. A re-upload never narrows an earlier share.
+	// published. Only its uploader widens it; a re-upload never narrows it.
 	sharedCrewID string
 }
 
@@ -699,8 +703,10 @@ func (h *ProxyHandler) reserveChatAttachment(r *http.Request, workspaceID, chatI
 // re-publishes over them, and a chat delete takes the whole tree).
 func (h *ProxyHandler) publishChatAttachment(r *http.Request, ref chatAttachmentRef) error {
 	res, err := h.db.ExecContext(r.Context(),
-		`UPDATE attachments SET state = ?, storage_key = ?, shared_crew_id = COALESCE(shared_crew_id, ?) WHERE id = ?`,
-		attachmentStateStored, ref.storageKey, nullIfEmpty(ref.sharedCrewID), ref.id)
+		`UPDATE attachments SET state = ?, storage_key = ?,
+		        shared_crew_id = CASE WHEN shared_crew_id IS NULL AND uploaded_by_user_id = ? THEN ? ELSE shared_crew_id END
+		  WHERE id = ?`,
+		attachmentStateStored, ref.storageKey, requestUserID(r), nullIfEmpty(ref.sharedCrewID), ref.id)
 	if err != nil {
 		return err
 	}
@@ -824,4 +830,12 @@ func attachmentIPCErrorMessage(verb string, body []byte) string {
 		return "failed to " + verb + " attachment"
 	}
 	return "failed to " + verb + " attachment: " + msg
+}
+
+// requestUserID is the signed-in caller's id, or "".
+func requestUserID(r *http.Request) string {
+	if u := UserFromContext(r.Context()); u != nil {
+		return u.ID
+	}
+	return ""
 }

@@ -1,0 +1,130 @@
+"use client"
+
+import { useCallback, useEffect, useState } from "react"
+import { Download, ExternalLink, Users } from "lucide-react"
+import { apiFetch } from "@/lib/api-fetch"
+import { Spinner } from "@/components/ui/spinner"
+import { formatFileSize } from "./format"
+
+/**
+ * Files people shared with the crew from their chats (owner decision
+ * 2026-12-08). Named by attachment id only: nothing here says which chat a
+ * file came from. An Excel file opens as the crew's Sheet: the person who
+ * shared it opens it first, after which every crew member opens the same
+ * document (workspace viewers read it).
+ */
+export interface CrewSharedFile {
+  id: string
+  filename: string
+  content_type: string
+  size_bytes: number
+  created_at: string
+  uploaded_by?: string
+  document?: { page_id: string; slug: string; application: string; state: "preparing" | "ready" }
+}
+
+const OPEN_REFUSAL: Record<string, string> = {
+  not_opened: "The person who shared this file has not opened it yet. You can download it meanwhile.",
+  preparing: "This document is still being prepared. Try again in a moment.",
+  source_changed: "The stored file no longer matches what was shared.",
+  unsupported: "This file can't be opened here yet. You can download it.",
+}
+
+export const opensAsDocument = (name: string) => /\.(xlsx|xlsm)$/i.test(name)
+
+export function pageHref(workspaceId: string, pageId: string): string {
+  return `/pages/${encodeURIComponent("@" + pageId)}?${new URLSearchParams({ workspace_id: workspaceId })}`
+}
+
+/** Opens (making it first when needed) the crew's document for a shared file. */
+export async function openCrewSharedDocument(workspaceId: string, crewId: string, fileId: string): Promise<{ pageId: string } | { error: string }> {
+  const res = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/shared-files/${encodeURIComponent(fileId)}/document?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "POST" })
+  const body: { page_id?: string; code?: string; error?: string; detail?: string } = await res.json().catch(() => ({}))
+  if (res.ok && body.page_id) return { pageId: body.page_id }
+  return { error: (body.code && OPEN_REFUSAL[body.code]) || (res.status === 403 ? "Only members of this crew can open its files." : "The document could not be opened.") }
+}
+
+async function downloadSharedFile(workspaceId: string, crewId: string, file: CrewSharedFile): Promise<void> {
+  const res = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/shared-files/${encodeURIComponent(file.id)}?workspace_id=${encodeURIComponent(workspaceId)}`)
+  if (!res.ok) throw new Error("The file could not be downloaded.")
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement("a")
+  a.href = url
+  a.download = file.filename
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate }: {
+  workspaceId: string
+  crewId: string
+  crewName?: string | null
+  /** Where an opened document goes; the page by default. */
+  navigate?: (href: string) => void
+}) {
+  const [files, setFiles] = useState<CrewSharedFile[] | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const res = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/shared-files?workspace_id=${encodeURIComponent(workspaceId)}`, { signal })
+    if (!res.ok) { setFiles([]); return }
+    const body: { files?: CrewSharedFile[] } = await res.json()
+    setFiles(body.files ?? [])
+  }, [crewId, workspaceId])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    load(controller.signal).catch(() => { if (!controller.signal.aborted) setFiles([]) })
+    return () => controller.abort()
+  }, [load])
+
+  if (!files || files.length === 0) return null
+
+  const open = async (file: CrewSharedFile) => {
+    setBusy(file.id)
+    setMessage(null)
+    try {
+      const result = file.document?.state === "ready" ? { pageId: file.document.page_id } : await openCrewSharedDocument(workspaceId, crewId, file.id)
+      if ("error" in result) { setMessage(result.error); return }
+      const href = pageHref(workspaceId, result.pageId)
+      if (navigate) navigate(href)
+      else window.location.assign(href)
+    } finally {
+      setBusy(null)
+    }
+  }
+  const download = async (file: CrewSharedFile) => {
+    setMessage(null)
+    try { await downloadSharedFile(workspaceId, crewId, file) } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }
+  }
+
+  return (
+    <section aria-label="Shared with the crew" data-testid="crew-shared-files" className="mx-1 mb-3">
+      <h3 className="mb-1 flex items-center gap-1.5 text-label font-medium text-muted-foreground">
+        <Users className="size-3.5" aria-hidden />Shared with {crewName || "the crew"}
+      </h3>
+      <ul className="space-y-0.5">
+        {files.map((file) => (
+          <li key={file.id} className="flex items-center gap-1 rounded-md py-1 pl-1.5 text-body hover:bg-accent">
+            <span className="min-w-0 flex-1 truncate" title={file.uploaded_by ? `${file.filename} · ${file.uploaded_by}` : file.filename}>{file.filename}</span>
+            <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(file.size_bytes)}</small>
+            {opensAsDocument(file.filename) && (
+              <button type="button" onClick={() => void open(file)} disabled={busy === file.id} data-testid="crew-shared-open"
+                aria-label={`Open ${file.filename}`} title="Open in Sheet"
+                className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
+                {busy === file.id ? <Spinner className="size-3" /> : <ExternalLink className="size-3.5" aria-hidden />}
+              </button>
+            )}
+            <button type="button" onClick={() => void download(file)} data-testid="crew-shared-download"
+              aria-label={`Download ${file.filename}`} title="Download"
+              className="mr-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
+              <Download className="size-3.5" aria-hidden />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {message && <p role="alert" className="mt-1 text-xs text-muted-foreground">{message}</p>}
+    </section>
+  )
+}
