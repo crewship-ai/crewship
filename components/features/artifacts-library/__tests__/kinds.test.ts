@@ -64,7 +64,7 @@ describe("kindOf", () => {
 
   it("groups the registry into Artifact and Craft families", () => {
     expect(KIND_ORDER.filter(kind => KINDS[kind].family === "Artifact")).toEqual(["docs", "dashboard", "slides", "design", "app"])
-    expect(KIND_ORDER.filter(kind => KINDS[kind].family === "Craft")).toEqual(["word", "sheet", "file"])
+    expect(KIND_ORDER.filter(kind => KINDS[kind].family === "Craft")).toEqual(["word", "sheet", "pdf", "cad", "fig", "file"])
   })
 
   it("maps the catalog the server sends (dev seed shapes)", () => {

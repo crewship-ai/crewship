@@ -1,4 +1,4 @@
-import { AppWindow, File, FileText, Frame, LayoutDashboard, NotebookText, PanelsTopLeft, Presentation, Sheet, type LucideIcon } from "lucide-react"
+import { AppWindow, DraftingCompass, FileText, FileType, Frame, LayoutDashboard, NotebookText, PanelsTopLeft, Presentation, Shapes, Sheet, type LucideIcon } from "lucide-react"
 import type { PageView } from "@/hooks/use-pages"
 import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
 
@@ -7,7 +7,7 @@ import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
  * the chat "+" menu all read it, so a new kind is one entry here and no UI
  * change. Keys match the library's kinds and the server's `artifact_kind`.
  */
-export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design" | "file"
+export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design" | "pdf" | "cad" | "fig"
 
 /** Web kinds render as screens or panels; document kinds are files with an editor. */
 export type ArtifactFamily = "web" | "document"
@@ -71,6 +71,10 @@ export interface ArtifactKindEntry {
   drafted: boolean
   /** Starters for the chat "+" menu; the person edits them before sending. */
   starterPrompts: string[]
+  /** The Craft application that opens a file kind (pdfcraft, cadcraft, figcraft); the Page is stored as a file. */
+  craftApp?: string
+  /** A small example file the person can start from instead of uploading one. */
+  sample?: { path: string; name: string }
   /** Creatable now. False for a planned kind whatever the capabilities say. */
   live: (caps: ArtifactCapabilities) => boolean
 }
@@ -108,7 +112,7 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     live: caps => caps.pages && caps.docs === true,
   },
   {
-    key: "word", drafted: true, family: "document", accent: "blue", label: "Word", newLabel: "Word document", plural: "Word", icon: FileText,
+    key: "word", drafted: true, family: "document", accent: "sky", label: "Word", newLabel: "Word document", plural: "Word", icon: FileText,
     description: "A document, one editor at a time", viewer: "Read-only preview · Edit in WordCraft", make: "edit",
     placeholder: "Partner brief", templates: ["Proposal", "Contract summary", "Meeting minutes", "Playbook"], uploadExtensions: [".docx"],
     starterPrompts: ["A partner brief from this chat", "Turn the weekly report into a two-page memo"],
@@ -137,12 +141,26 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     starterPrompts: ["Add a Cart screen and unify the colors on this Design"],
     live: caps => caps.pages && caps.designs === true,
   },
+  // PDF, CAD and FigCraft files run on the same native Craft service as Sheet; each is its own kind.
   {
-    key: "file", drafted: false, family: "document", accent: "slate", label: "File", newLabel: "PDF, CAD or FigCraft file", plural: "Files", icon: File,
-    description: "Open a PDF, DXF drawing or FigCraft file in its Craft editor", viewer: "PdfCraft · CADCraft · FigCraft", make: "upload",
-    placeholder: "Site plan", templates: [], uploadExtensions: [".pdf", ".dxf", ".figcraft"],
-    starterPrompts: [],
-    // The file applications run on the same native Craft service as Sheet.
+    key: "pdf", drafted: false, family: "document", accent: "red", label: "PDF", newLabel: "PDF document", plural: "PDFs", icon: FileType,
+    description: "Fill, annotate and sign a PDF in PdfCraft", viewer: "PdfCraft", make: "upload", craftApp: "pdfcraft",
+    placeholder: "Signed contract", templates: [], uploadExtensions: [".pdf"], starterPrompts: [],
+    sample: { path: "/craft-samples/form.pdf", name: "form.pdf" },
+    live: caps => caps.pages && caps.sheets,
+  },
+  {
+    key: "cad", drafted: false, family: "document", accent: "amber", label: "CAD", newLabel: "CAD drawing", plural: "CAD drawings", icon: DraftingCompass,
+    description: "Draw and edit a DXF drawing in CADCraft", viewer: "CADCraft", make: "upload", craftApp: "cadcraft",
+    placeholder: "Site plan", templates: [], uploadExtensions: [".dxf"], starterPrompts: [],
+    sample: { path: "/craft-samples/apartment.dxf", name: "apartment.dxf" },
+    live: caps => caps.pages && caps.sheets,
+  },
+  {
+    key: "fig", drafted: false, family: "document", accent: "purple", label: "FigCraft", newLabel: "FigCraft design", plural: "FigCraft designs", icon: Shapes,
+    description: "Vector design and layouts in FigCraft", viewer: "FigCraft", make: "upload", craftApp: "figcraft",
+    placeholder: "Onboarding screens", templates: [], uploadExtensions: [".figcraft"], starterPrompts: [],
+    sample: { path: "/craft-samples/glass-and-vectors.figcraft", name: "glass-and-vectors.figcraft" },
     live: caps => caps.pages && caps.sheets,
   },
 ]
@@ -168,6 +186,7 @@ export function comingKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] {
 
 /** The kind of an existing Page: the version head first, then the storage it reports; a plain Page is a Page. */
 export function artifactKindOfPage(page: PageView): ArtifactKindKey {
+  if (page.artifactKind === "file") return page.nativeCraftApplication === "cadcraft" ? "cad" : page.nativeCraftApplication === "figcraft" ? "fig" : "pdf"
   if (page.artifactKind) return page.artifactKind
   if (page.hasWorkbook) return "sheet"
   if (page.hasSlides) return "slides"

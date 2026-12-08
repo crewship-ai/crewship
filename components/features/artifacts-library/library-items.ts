@@ -40,6 +40,8 @@ export interface LibraryItem {
   sharedVersion: number | null
   /** A Word or Sheet with a version head is a native Craft and carries an edit lease. */
   native: boolean
+  /** The Craft application of a file (pdfcraft, cadcraft, figcraft), which names its kind. */
+  craftApp?: string
   /** An explicit server kind backed by the artifact VersionStore, never legacy panels. */
   projectBacked: boolean
   /** Nothing in it yet: no kind, no document, no panels. Hidden unless asked for. */
@@ -103,6 +105,7 @@ export function libraryItems(pages: PageView[], options: { keepOrder?: boolean }
       ...(page.immutablePageId ? { pageId: page.immutablePageId } : {}),
       sharedVersion: page.artifactSharedVersion ?? null,
       native: typedKind === "word" || typedKind === "sheet" || typedKind === "file",
+      ...(page.nativeCraftApplication ? { craftApp: page.nativeCraftApplication } : {}),
       projectBacked: typedKind === "project" || typedKind === "dashboard" || typedKind === "slides" || typedKind === "design",
       empty: isEmpty(page),
       // Only the server's explicit classification; ownership or a missing folder is not privacy.

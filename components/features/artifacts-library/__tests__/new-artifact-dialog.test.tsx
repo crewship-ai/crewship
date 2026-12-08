@@ -56,9 +56,9 @@ const kinds = () => within(screen.getByRole("group", { name: "Kind" })).getAllBy
 const name = (value: string) => fireEvent.change(screen.getByLabelText(/^Name/), { target: { value } })
 const create = () => screen.getByRole("button", { name: /^Create/ })
 
-it("shows a thumbnail for every creatable kind, a Coming line for the rest, and no search under nine kinds", () => {
+it("shows a thumbnail for every creatable kind, a Coming line for the rest, and no search under twelve kinds", () => {
   mount()
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "word", "sheet", "slides", "file"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "word", "sheet", "slides", "pdf", "cad", "fig"])
   expect(screen.queryByText(/Coming:/)).toBeNull()
   expect(screen.queryByRole("searchbox")).toBeNull()
   expect(kinds()[0]).toHaveAttribute("aria-pressed", "true")
@@ -321,7 +321,7 @@ it("creates Docs in the Doc format and opens the confirmed Page identity", async
   m.caps = { ...ALL, docs: true, words: false }
   m.wordCreate.mockResolvedValue({ slug: "team-notes", pageId: "confirmed-doc-id", pagesVersion: 0 })
   const { onCreated } = mount({ defaultKind: "docs" })
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "docs", "sheet", "slides", "file"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "docs", "sheet", "slides", "pdf", "cad", "fig"])
   expect(screen.getByRole("button", { name: /^Docs/ })).toHaveAttribute("aria-pressed", "true")
   name("Team notes")
   fireEvent.click(create())
