@@ -11,11 +11,13 @@ const sheets = vi.hoisted(() => ({ ids: [] as string[] }))
 vi.mock("../../artifact-context/sheet/use-conversation-sheets", () => ({ useConversationSheets: () => sheets.ids }))
 vi.mock("../../artifact-context/sheet/conversation-sheets", () => ({ conversationSheets: () => [] }))
 vi.mock("../../right-panel-tabs/chat-document-access", () => ({ ChatDocumentAccess: () => null }))
+const workspace = vi.hoisted(() => ({ role: "OWNER" as string | null }))
+vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ role: workspace.role }) }))
 vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ id: "a1", name: "Scout", crewId: "c1", slug: "scout" }) }))
 
 import { useArtifactStore } from "@/stores/artifact-store"
 import { V5ArtifactsTab, ARTIFACTS_EMPTY_MADE, ARTIFACTS_NEUTRAL_FOOTER, artifactsEmptyShared } from "../panel/tabs/artifacts-tab"
-import { V5FilesTab, dropStatus, fileKindIcon } from "../panel/tabs/files-tab"
+import { V5FilesTab, dropStatus, fileKindIcon, uploadStatus } from "../panel/tabs/files-tab"
 import { formatFileSize } from "../panel/tabs/format"
 import { v5OpenInPanel, v5PanelAvailable, V5_RESTRICTED_OPEN_REASON } from "../panel/restricted"
 
@@ -24,6 +26,7 @@ const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.
 beforeEach(() => {
   api.fetch.mockReset()
   sheets.ids = []
+  workspace.role = "OWNER"
 })
 
 describe("Artifacts (P6)", () => {
@@ -148,6 +151,7 @@ describe("Files (P9)", () => {
       if (init?.method === "PUT") return Promise.resolve(new Response("{}", { status: 200 }))
       if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew" })
       if (url.includes("subdir=inputs")) return json([{ path: "c1/inputs/Loan book.xlsx", name: "Loan book.xlsx", size: 2516582, is_dir: false, mod_time: "" }])
+      if (url.includes("subdir=shared")) return json([{ path: "crews/c1/shared/team.csv", name: "team.csv", size: 10, is_dir: false, mod_time: "" }])
       return json([{ path: "c1/inputs", name: "inputs", size: 0, is_dir: true, mod_time: "" }, { path: "c1/notes.md", name: "notes.md", size: 6144, is_dir: false, mod_time: "" }])
     })
   }
@@ -179,7 +183,8 @@ describe("Files (P9)", () => {
     const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
     const file = new File(["a,b"], "rates.csv", { type: "text/csv" })
     fireEvent.drop(folder, { dataTransfer: { files: [file], types: ["Files"] } })
-    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=inputs%2Frates.csv", expect.objectContaining({ method: "PUT", body: file })))
+    // The content route takes the storage key with the crew id exactly once (`<crewId>/…`); `inputs/rates.csv` is 400.
+    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=c1%2Finputs%2Frates.csv", expect.objectContaining({ method: "PUT", body: file })))
   })
 
   it("says what the drop did in the tab, once, and shows the breadcrumb", async () => {
@@ -204,15 +209,117 @@ describe("Files (P9)", () => {
     expect(screen.getByRole("navigation", { name: "Folder" }).textContent).toBe("Sam/home")
     expect(screen.getByRole("radio", { name: "Sam" }).getAttribute("aria-checked")).toBe("true")
     expect(screen.queryByText(".claude")).toBeNull()
-    expect(screen.getByTestId("v5-files-status").textContent).toBe("Drop files here to put them in Sam’s folder.")
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("Drop files here to put them in Sam’s home.")
     fireEvent.click(screen.getByRole("checkbox", { name: /Show hidden files/ }))
     expect(screen.getByText(".claude")).toBeTruthy()
     fireEvent.drop(screen.getByTestId("v5-files-status").parentElement!, { dataTransfer: { files: [new File(["a"], "x.csv")], types: ["Files"] } })
-    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=sam%2Fx.csv", expect.objectContaining({ method: "PUT" })))
+    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=c1%2Fsam%2Fx.csv", expect.objectContaining({ method: "PUT" })))
     fireEvent.click(screen.getByRole("radio", { name: "Crew" }))
     expect(await screen.findByText("notes.md")).toBeTruthy()
     expect(screen.getByRole("navigation", { name: "Folder" }).textContent).toBe("Research crew/workspace")
-    expect(screen.getByTestId("v5-files-status").textContent).toBe("Drop files here to put them in the crew folder.")
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("Drop files here to put them in Crew shared.")
+  })
+
+  it("puts a drop on the empty crew view into Crew shared and lists shared/ afterwards", async () => {
+    crew()
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    expect(await screen.findByRole("button", { name: /Crew shared/ })).toBeTruthy()
+    const surface = screen.getByTestId("v5-files-surface")
+    fireEvent.dragOver(surface, { dataTransfer: { files: [], types: ["Files"] } })
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("Drop to upload to Crew shared · Shared · Research crew")
+    fireEvent.drop(surface, { dataTransfer: { files: [new File(["a"], "plan.md")], types: ["Files"] } })
+    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files/save?workspace_id=ws&path=shared%2Fplan.md", expect.objectContaining({ method: "PUT" })))
+    await waitFor(() => expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/files?workspace_id=ws&subdir=shared", expect.anything()))
+    expect(await screen.findByText("team.csv")).toBeTruthy()
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("plan.md is in Crew shared.")
+  })
+
+  it("hands out the content path of a shared file, so preview and + can download it", async () => {
+    crew()
+    const add = vi.fn()
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={add} />)
+    fireEvent.click(await screen.findByRole("button", { name: /Crew shared/ }))
+    fireEvent.click(await screen.findByRole("button", { name: "Add team.csv to your message" }))
+    expect(add).toHaveBeenCalledWith({ path: "shared/team.csv", name: "team.csv", size: 10, crewId: "c1" })
+  })
+
+  it("takes no drop over attachments/ or runs/, and says why", async () => {
+    api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return Promise.resolve(new Response("{}", { status: 200 }))
+      if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew", slug: "sam", name: "Sam" })
+      return json([{ path: "c1/sam/attachments", name: "attachments", size: 0, is_dir: true, mod_time: "" }, { path: "c1/sam/runs", name: "runs", size: 0, is_dir: true, mod_time: "" }])
+    })
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    const attachments = (await screen.findByRole("button", { name: /attachments/ })).closest("li")!
+    fireEvent.dragOver(attachments, { dataTransfer: { files: [], types: ["Files"] } })
+    expect(screen.getByTestId("v5-files-status").textContent).toMatch(/^Chat attachments belong to their chat/)
+    fireEvent.drop(attachments, { dataTransfer: { files: [new File(["a"], "x.csv")], types: ["Files"] } })
+    const runs = screen.getByRole("button", { name: /runs/ }).closest("li")!
+    fireEvent.dragOver(runs, { dataTransfer: { files: [], types: ["Files"] } })
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("Run records are written by the runtime only.")
+    fireEvent.drop(runs, { dataTransfer: { files: [new File(["a"], "x.csv")], types: ["Files"] } })
+    await act(async () => {})
+    expect(api.fetch.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "PUT")).toBe(false)
+  })
+
+  it("is read-only for a role that cannot write: no Upload, no drop, and it says so", async () => {
+    workspace.role = "MEMBER"
+    crew()
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
+    expect(screen.getByTestId("v5-files-readonly").textContent).toBe("Read-only")
+    expect(screen.queryByRole("button", { name: /Upload/ })).toBeNull()
+    fireEvent.drop(folder, { dataTransfer: { files: [new File(["a"], "x.csv")], types: ["Files"] } })
+    await act(async () => {})
+    expect(api.fetch.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "PUT")).toBe(false)
+    expect(screen.getByTestId("v5-files-status").textContent).toBe("Read-only: you can open and download files here, not upload.")
+  })
+
+  it("turns read-only when the server refuses a write, and says why with the next step", async () => {
+    api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return json({ error: "Forbidden" }, 403)
+      if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew" })
+      return json([{ path: "c1/inputs", name: "inputs", size: 0, is_dir: true, mod_time: "" }])
+    })
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
+    fireEvent.drop(folder, { dataTransfer: { files: [new File(["a"], "x.csv")], types: ["Files"] } })
+    await waitFor(() => expect(screen.getByTestId("v5-files-status").textContent).toBe("x.csv wasn’t uploaded. Forbidden. Ask a crew manager or a workspace admin for write access."))
+    expect(screen.getByTestId("v5-files-readonly")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull()
+  })
+
+  it("says which files landed and retries only the ones that failed", async () => {
+    let fail = true
+    api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return url.includes("b.csv") && fail ? json({ detail: "Request body too large" }, 413) : Promise.resolve(new Response("{}", { status: 200 }))
+      if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew" })
+      return json([{ path: "c1/inputs", name: "inputs", size: 0, is_dir: true, mod_time: "" }])
+    })
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
+    fireEvent.drop(folder, { dataTransfer: { files: [new File(["a"], "a.csv"), new File(["b"], "b.csv")], types: ["Files"] } })
+    await waitFor(() => expect(screen.getByTestId("v5-files-status").textContent).toContain("1 of 2 files weren’t uploaded. The file is too large. One upload can be at most 16 MiB."))
+    expect(screen.getByTestId("v5-files-status").textContent).toContain("In the inputs folder: a.csv.")
+    fail = false
+    const puts = () => api.fetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "PUT").map(([url]) => String(url))
+    expect(puts()).toHaveLength(2)
+    fireEvent.click(screen.getByRole("button", { name: "Retry b.csv" }))
+    await waitFor(() => expect(screen.getByTestId("v5-files-status").textContent).toBe("b.csv is in the inputs folder."))
+    expect(puts()).toHaveLength(3)
+    expect(puts()[2]).toContain("path=c1%2Finputs%2Fb.csv")
+  })
+
+  it("a lost connection is a usable sentence, not a status code", async () => {
+    api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return Promise.reject(new TypeError("Failed to fetch"))
+      if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew" })
+      return json([{ path: "c1/inputs", name: "inputs", size: 0, is_dir: true, mod_time: "" }])
+    })
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    const folder = (await screen.findByRole("button", { name: /inputs/ })).closest("li")!
+    fireEvent.drop(folder, { dataTransfer: { files: [new File(["a"], "x.csv")], types: ["Files"] } })
+    await waitFor(() => expect(screen.getByTestId("v5-files-status").textContent).toBe("x.csv wasn’t uploaded. Couldn’t reach the server (Failed to fetch). Check your connection and try again.Retry x.csv"))
   })
 
   it("drop status and type icons", () => {
@@ -221,6 +328,9 @@ describe("Files (P9)", () => {
     expect(dropStatus(["a", "b", "c"], 2)?.text).toBe("2 of 3 files weren’t uploaded.")
     expect(fileKindIcon("Loan book.xlsx")).not.toBe(fileKindIcon("overdue.py"))
     expect(fileKindIcon("report.pdf")).toBe(fileKindIcon("notes.md"))
+    const a = new File(["a"], "a.csv"), b = new File(["b"], "b.csv"), c = new File(["c"], "c.csv")
+    expect(uploadStatus({ succeeded: [a], failed: [{ file: b, message: "Too large.", status: 413 }, { file: c, message: "Forbidden.", status: 403 }] }, "Crew shared"))
+      .toEqual({ kind: "failed", text: "2 of 3 files weren’t uploaded. In Crew shared: a.csv.", failures: [{ name: "b.csv", message: "Too large." }, { name: "c.csv", message: "Forbidden." }] })
   })
 })
 

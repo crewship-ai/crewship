@@ -56,10 +56,10 @@ export interface PeerMessage {
 
 export interface FileEntry {
   name: string
-  /** Full storage-rooted path returned by the list endpoint —
-   *  `<crewID>/<slug>/<rest>`. Use this verbatim when issuing
-   *  download / save / subdir queries; the IPC layer expects the
-   *  full path (prefix-checks against crewID). */
+  /** Storage key returned by the list endpoint — `<crewID>/<slug>/<rest>`
+   *  or `crews/<crewID>/shared/<rest>`. It is the entry's identity. Turn it
+   *  into a request path with lib/crew-files/paths: the content routes and
+   *  the listing's `subdir` take different shapes. */
   path?: string
   size?: number
   is_dir?: boolean

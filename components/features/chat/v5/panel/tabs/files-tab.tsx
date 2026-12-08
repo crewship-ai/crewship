@@ -1,43 +1,47 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react"
-import { AlertCircle, Bot, Check, ChevronDown, ChevronRight, Code2, File, FileImage, FileText, Folder, Grid2x2, Plus, Upload, Users, type LucideIcon } from "lucide-react"
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react"
+import { AlertCircle, Bot, Check, ChevronDown, ChevronRight, Code2, File, FileImage, FileText, Folder, Grid2x2, Lock, Plus, RotateCcw, Upload, Users, type LucideIcon } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
+import { useWorkspace } from "@/hooks/use-workspace"
 import { apiFetch } from "@/lib/api-fetch"
+import { fileErrorMessage, fileRequestError, networkFileError } from "@/lib/crew-files/errors"
+import { crewContentPath, crewListSubdir, crewSharedKey, dropTarget, DROP_REFUSAL_TEXT } from "@/lib/crew-files/paths"
+import { uploadCrewFiles, type UploadOutcome } from "@/lib/crew-files/upload"
+import { isManagerTier } from "@/lib/permissions/tiers"
 import { cn } from "@/lib/utils"
 
 import { buildTopLevelTree, findTreeNode, insertTreeChildren, type FileEntry, type TreeNode } from "../../../chat-tree-row"
-import { httpError, scopeErrorMessage, useRetry } from "../../../scope-fetch"
+import { useRetry } from "../../../scope-fetch"
 import type { V5PanelFile } from "../types"
 import { formatFileSize } from "./format"
 
 type Ready = Extract<Listing, { status: "ready" }>
 
-/** The folder a drop on the empty area goes to: the agent's home, or the workspace root. */
+/** The folder (storage key) a drop on the empty area goes to: the agent's home, or Crew shared. */
 function rootFolder(listing: Ready): string {
-  return listing.root === "agent" && listing.crewId && listing.agentSlug ? `${listing.crewId}/${listing.agentSlug}` : ""
+  if (!listing.crewId) return ""
+  return listing.root === "agent" && listing.agentSlug ? `${listing.crewId}/${listing.agentSlug}` : crewSharedKey(listing.crewId)
 }
 
-/** How the drop line names the current root. */
-function placeName(listing: Ready): string {
-  return listing.root === "agent" ? `${listing.agentName || listing.agentSlug}’s folder` : "the crew folder"
+/** How the status line names a drop target. */
+function placeName(listing: Ready, folder: string): string {
+  if (!listing.crewId) return "the crew folder"
+  if (folder === crewSharedKey(listing.crewId)) return "Crew shared"
+  if (folder === `${listing.crewId}/${listing.agentSlug}`) return `${listing.agentName || listing.agentSlug}’s home`
+  return `the ${folder.split("/").pop() ?? folder} folder`
+}
+
+/** Who sees what lands in a target, said before the drop. */
+function audienceOf(listing: Ready, folder: string): string {
+  if (listing.crewId && folder.startsWith(crewSharedKey(listing.crewId))) return `Shared · ${listing.crewName || "this crew"}`
+  return `${listing.agentName || listing.agentSlug || "Agent"} · home · ${listing.crewName || "crew"} members`
 }
 
 function FileIcon({ name }: { name: string }) {
   const Icon = fileKindIcon(name)
   return <Icon className={cn("size-3.5 shrink-0 text-muted-foreground", Icon === Grid2x2 && "text-sheet")} aria-hidden />
-}
-
-const crewRelative = (crewId: string, path: string) => path.startsWith(`${crewId}/`) ? path.slice(crewId.length + 1) : path
-
-/** Upload one file into a crew folder through the crew file route (`create` role, checked by the server). */
-export async function uploadToCrewFolder({ workspaceId, crewId, folder, file }: { workspaceId: string; crewId: string; folder: string; file: File }): Promise<void> {
-  const relative = [crewRelative(crewId, folder).replace(/\/+$/, ""), file.name].filter(Boolean).join("/")
-  const response = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/files/save?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(relative)}`, {
-    method: "PUT", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file,
-  })
-  if (!response.ok) throw httpError(response.status)
 }
 
 /** The icon of a file by its extension (ref 03): sheets, documents, code, images, anything else. */
@@ -51,7 +55,12 @@ export function fileKindIcon(name: string): LucideIcon {
 }
 
 /** What the last drop or folder read did, said once in the tab (no toasts). */
-export type FilesStatus = { kind: "uploading"; text: string } | { kind: "done"; text: string } | { kind: "failed"; text: string } | null
+export type FilesStatus =
+  | { kind: "uploading"; text: string }
+  | { kind: "done"; text: string }
+  | { kind: "failed"; text: string; failures?: { name: string; message: string }[] }
+  | { kind: "hint"; text: string }
+  | null
 
 /** The one line a finished drop leaves: every file in, some refused, or none. */
 export function dropStatus(names: string[], failed: number, cause?: string, place = "the crew folder"): FilesStatus {
@@ -61,6 +70,21 @@ export function dropStatus(names: string[], failed: number, cause?: string, plac
   if (failed === total) return { kind: "failed", text: (total === 1 ? `${names[0]} wasn’t uploaded.` : `None of the ${total} files were uploaded.`) + why }
   return { kind: "failed", text: `${failed} of ${total} files weren’t uploaded.` + why }
 }
+
+/**
+ * The status after an upload, per file: which landed and which did not, with
+ * each refusal's reason when they differ, so a retry resends only the failures.
+ */
+export function uploadStatus(outcome: UploadOutcome, place: string): FilesStatus {
+  const names = [...outcome.succeeded, ...outcome.failed.map(f => f.file)].map(f => f.name)
+  const causes = [...new Set(outcome.failed.map(f => f.message))]
+  const base = dropStatus(names, outcome.failed.length, causes.length === 1 ? causes[0] : undefined, place)
+  if (base?.kind !== "failed") return base
+  const landed = outcome.succeeded.length ? ` In ${place}: ${outcome.succeeded.map(f => f.name).join(", ")}.` : ""
+  return { kind: "failed", text: base.text + landed, failures: causes.length > 1 ? outcome.failed.map(f => ({ name: f.file.name, message: f.message })) : undefined }
+}
+
+const READ_ONLY_LINE = "Read-only: you can open and download files here, not upload."
 
 type Listing = { status: "loading" } | { status: "error"; message: string }
   | { status: "ready"; crewId: string | null; crewName?: string | null; agentSlug?: string | null; agentName?: string | null; root: V5FilesRoot; tree: TreeNode[] }
@@ -73,6 +97,24 @@ export function hiddenFileName(name: string): boolean {
   return name.startsWith(".")
 }
 
+/** The Crew shared folder at the top of the crew view: always there, listed on demand. */
+function sharedNode(crewId: string): TreeNode {
+  return { path: crewSharedKey(crewId), name: "Crew shared", size: 0, is_dir: true, children: [], childrenLoaded: false }
+}
+
+async function listCrewFolder(crewId: string, workspaceId: string, subdir: string, signal?: AbortSignal): Promise<FileEntry[]> {
+  const query = subdir ? `&subdir=${encodeURIComponent(subdir)}` : ""
+  let response: Response
+  try {
+    response = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/files?workspace_id=${encodeURIComponent(workspaceId)}${query}`, { signal })
+  } catch (error) {
+    if (signal?.aborted) throw error
+    throw networkFileError(error)
+  }
+  if (!response.ok) throw await fileRequestError(response, "read")
+  return ((await response.json()) as FileEntry[] | null) ?? []
+}
+
 /** P9: the crew folder as a tree with collapse and sizes; "+" adds a file to the message; a drop uploads into the folder. */
 export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreviewFile }: {
   agentId: string
@@ -80,17 +122,24 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
   onAddFileToMessage: (file: V5PanelFile) => void
   onPreviewFile?: (file: V5PanelFile, opener: HTMLButtonElement) => void
 }) {
+  const { role } = useWorkspace()
   const { nonce, retry } = useRetry()
   const [listing, setListing] = useState<Listing>({ status: "loading" })
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set())
-  const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const [dropFolder, setDropFolder] = useState<string | null>(null)
   const [uploading, setUploading] = useState(0)
   const [status, setStatus] = useState<FilesStatus>(null)
+  const [failedFiles, setFailedFiles] = useState<{ folder: string; files: File[] } | null>(null)
+  // A 403 on a write while the panel is open: the role changed under us. The
+  // server decided; the panel follows until the next listing.
+  const [writeRefused, setWriteRefused] = useState(false)
   // Chatting with an agent opens its own folder; the switch widens to the crew's whole workspace.
   const [root, setRoot] = useState<V5FilesRoot>("agent")
   const [showHidden, setShowHidden] = useState(false)
   const generation = useRef(0)
+  const picker = useRef<HTMLInputElement>(null)
+  const canWrite = isManagerTier(role) && !writeRefused
 
   useEffect(() => {
     if (!workspaceId) return
@@ -98,29 +147,34 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     const gen = ++generation.current
     setListing({ status: "loading" })
     setOpen(new Set())
+    setWriteRefused(false)
     const ws = encodeURIComponent(workspaceId)
     ;(async () => {
-      const agentResponse = await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}?workspace_id=${ws}`, { signal: controller.signal })
-      if (!agentResponse.ok) throw httpError(agentResponse.status)
+      let agentResponse: Response
+      try {
+        agentResponse = await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}?workspace_id=${ws}`, { signal: controller.signal })
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+        throw networkFileError(error)
+      }
+      if (!agentResponse.ok) throw await fileRequestError(agentResponse, "read")
       const agent: { crew_id?: string | null; crew_name?: string | null; slug?: string | null; name?: string | null } = await agentResponse.json()
       const crewId = agent?.crew_id ?? null
       if (!crewId) { if (gen === generation.current) setListing({ status: "ready", crewId: null, root: "crew", tree: [] }); return }
       const slug = agent?.slug || null
       const actual: V5FilesRoot = root === "agent" && slug ? "agent" : "crew"
-      const subdir = actual === "agent" ? `&subdir=${encodeURIComponent(slug!)}` : ""
-      const filesResponse = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/files?workspace_id=${ws}${subdir}`, { signal: controller.signal })
-      // An agent that has not written anything yet has no folder: that is an empty home, not an error.
-      let rows: FileEntry[] | null = []
-      if (!(actual === "agent" && filesResponse.status === 404)) {
-        // The crew's files are for its members (and workspace owners and admins).
-        if (filesResponse.status === 403) throw new Error("Only members of this crew can open its files.")
-        if (!filesResponse.ok) throw httpError(filesResponse.status)
-        rows = await filesResponse.json()
+      let rows: FileEntry[] = []
+      try {
+        rows = await listCrewFolder(crewId, workspaceId, actual === "agent" ? slug! : "", controller.signal)
+      } catch (error) {
+        // An agent that has not written anything yet has no folder: that is an empty home, not an error.
+        if (!(actual === "agent" && (error as { status?: number })?.status === 404)) throw error
       }
-      if (gen === generation.current) setListing({ status: "ready", crewId, crewName: agent?.crew_name, agentSlug: slug, agentName: agent?.name, root: actual, tree: buildTopLevelTree(rows ?? []) })
+      const tree = buildTopLevelTree(rows)
+      if (gen === generation.current) setListing({ status: "ready", crewId, crewName: agent?.crew_name, agentSlug: slug, agentName: agent?.name, root: actual, tree: actual === "crew" ? [sharedNode(crewId), ...tree] : tree })
     })().catch((error: unknown) => {
       if (controller.signal.aborted || gen !== generation.current) return
-      setListing({ status: "error", message: scopeErrorMessage(error) })
+      setListing({ status: "error", message: fileErrorMessage(error) })
     })
     return () => controller.abort()
   }, [agentId, workspaceId, nonce, root])
@@ -128,15 +182,16 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
   const loadDir = useCallback((crewId: string, path: string) => {
     if (!workspaceId) return
     const gen = generation.current
+    const subdir = crewListSubdir(crewId, path)
+    if (subdir === null) return
     setLoadingDirs(previous => new Set(previous).add(path))
-    apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/files?workspace_id=${encodeURIComponent(workspaceId)}&subdir=${encodeURIComponent(crewRelative(crewId, path))}`)
-      .then(r => { if (!r.ok) throw httpError(r.status); return r.json() as Promise<FileEntry[] | null> })
-      .then(rows => { if (gen === generation.current) setListing(l => l.status === "ready" ? { ...l, tree: insertTreeChildren(l.tree, path, rows ?? []) } : l) })
+    listCrewFolder(crewId, workspaceId, subdir)
+      .then(rows => { if (gen === generation.current) setListing(l => l.status === "ready" ? { ...l, tree: insertTreeChildren(l.tree, path, rows) } : l) })
       .catch((error: unknown) => {
         if (gen !== generation.current) return
         // Never leave a failed folder open: open-and-empty would say it has nothing in it.
         setOpen(previous => { const next = new Set(previous); next.delete(path); return next })
-        setStatus({ kind: "failed", text: `This folder couldn’t be loaded: ${scopeErrorMessage(error)}` })
+        setStatus({ kind: "failed", text: `This folder couldn’t be loaded: ${fileErrorMessage(error)}` })
       })
       .finally(() => setLoadingDirs(previous => { const next = new Set(previous); next.delete(path); return next }))
   }, [workspaceId])
@@ -147,31 +202,64 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     if (opening && !node.childrenLoaded) loadDir(crewId, node.path)
   }
 
-  const drop = async (event: DragEvent, folder: string) => {
+  const upload = async (files: File[], folderKey: string) => {
+    if (listing.status !== "ready" || !listing.crewId || !workspaceId || !files.length) return
+    const crewId = listing.crewId
+    const place = placeName(listing, folderKey)
+    setFailedFiles(null)
+    setUploading(n => n + files.length)
+    setStatus({ kind: "uploading", text: files.length === 1 ? `Uploading ${files[0].name} to ${place}…` : `Uploading ${files.length} files to ${place}…` })
+    const outcome = await uploadCrewFiles({ workspaceId, crewId, folderKey, files })
+    setUploading(n => n - files.length)
+    if (outcome.failed.some(f => f.status === 403)) setWriteRefused(true)
+    setFailedFiles(outcome.failed.length && !outcome.failed.every(f => f.status === 403) ? { folder: folderKey, files: outcome.failed.map(f => f.file) } : null)
+    setStatus(uploadStatus(outcome, place))
+    if (!outcome.succeeded.length) return
+    // Show what landed: open the target and list it again.
+    const known = listing.tree.some(n => findTreeNode(n, folderKey))
+    if (known) {
+      setOpen(previous => new Set(previous).add(folderKey))
+      loadDir(crewId, folderKey)
+    } else retry()
+  }
+
+  const drop = (event: DragEvent, folder: string) => {
     event.preventDefault()
     event.stopPropagation()
-    setDropTarget(null)
-    if (listing.status !== "ready" || !listing.crewId || !workspaceId) return
-    const files = [...(event.dataTransfer?.files ?? [])]
-    if (!files.length) return
-    const crewId = listing.crewId
-    setUploading(n => n + files.length)
-    setStatus({ kind: "uploading", text: files.length === 1 ? `Uploading ${files[0].name}…` : `Uploading ${files.length} files…` })
+    setDropFolder(null)
+    if (listing.status !== "ready" || !listing.crewId || !canWrite) return
     const target = folder || rootFolder(listing)
-    const results = await Promise.allSettled(files.map(file => uploadToCrewFolder({ workspaceId, crewId, folder: target, file })))
-    setUploading(n => n - files.length)
-    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
-    // One cause, one message: when every refusal has the same reason, say it once.
-    const causes = [...new Set(rejected.map(r => scopeErrorMessage(r.reason)))]
-    setStatus(dropStatus(files.map(f => f.name), rejected.length, causes.length === 1 ? causes[0] : undefined, folder ? `the ${folder.split("/").pop() ?? folder} folder` : placeName(listing)))
-    if (folder && listing.tree.some(n => findTreeNode(n, folder))) loadDir(crewId, folder)
-    else retry()
+    if (!dropTarget(listing.crewId, target).ok) return
+    void upload([...(event.dataTransfer?.files ?? [])], target)
   }
   const dragOver = (event: DragEvent, folder: string) => {
     if (![...(event.dataTransfer?.types ?? [])].includes("Files")) return
-    event.preventDefault()
     event.stopPropagation()
-    if (dropTarget !== folder) setDropTarget(folder)
+    if (listing.status !== "ready" || !listing.crewId) return
+    const target = folder || rootFolder(listing)
+    const verdict = dropTarget(listing.crewId, target)
+    if (!canWrite || !verdict.ok) {
+      // No preventDefault: the browser shows "no drop" and the line says why.
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "none"
+      setDropFolder(null)
+      const text = !canWrite ? READ_ONLY_LINE : DROP_REFUSAL_TEXT[verdict.ok ? "outside" : verdict.reason]
+      setStatus(s => s?.kind === "hint" && s.text === text ? s : { kind: "hint", text })
+      return
+    }
+    event.preventDefault()
+    if (dropFolder !== target) {
+      setDropFolder(target)
+      setStatus({ kind: "hint", text: `Drop to upload to ${placeName(listing, target)} · ${audienceOf(listing, target)}` })
+    }
+  }
+  const dragLeave = (folder: string) => {
+    setDropFolder(t => t === folder ? null : t)
+    setStatus(s => s?.kind === "hint" ? null : s)
+  }
+  const picked = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = [...(event.target.files ?? [])]
+    event.target.value = ""
+    if (listing.status === "ready") void upload(files, rootFolder(listing))
   }
 
   if (!workspaceId) return <p className="p-3 text-sm text-muted-foreground">Select a workspace to see the crew’s files.</p>
@@ -180,24 +268,29 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     <button type="button" onClick={retry} className="rounded-md border px-2.5 py-1 text-foreground hover:bg-accent coarse:min-h-[44px]">Try again</button></div>
   if (!listing.crewId) return <p className="p-3 text-sm text-muted-foreground">This agent is in no crew, so there is no crew folder.</p>
   const crewId = listing.crewId
+  const home = rootFolder(listing)
 
   const visible = (nodes: TreeNode[]) => showHidden ? nodes : nodes.filter(node => !hiddenFileName(node.name))
   const hiddenCount = listing.tree.filter(node => hiddenFileName(node.name)).length
   const rows = (nodes: TreeNode[], depth: number): React.ReactNode => visible(nodes).map(node => {
     if (node.is_dir) {
       const expanded = open.has(node.path)
-      return <li key={node.path} role="treeitem" aria-expanded={expanded} aria-selected={false}
-        onDragOver={event => dragOver(event, node.path)} onDragLeave={() => setDropTarget(t => t === node.path ? null : t)} onDrop={event => void drop(event, node.path)}>
+      const shared = node.path === crewSharedKey(crewId)
+      return <li key={node.path} role="treeitem" aria-expanded={expanded} aria-selected={false} data-path={node.path}
+        onDragOver={event => dragOver(event, node.path)} onDragLeave={() => dragLeave(node.path)} onDrop={event => drop(event, node.path)}>
         <button type="button" onClick={() => toggle(crewId, node)} style={{ paddingLeft: 6 + depth * 14 }}
-          className={cn("flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-body font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]", dropTarget === node.path && "bg-primary/10 ring-1 ring-primary/40")}>
+          className={cn("flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-body font-medium text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]", dropFolder === node.path && "bg-primary/10 ring-1 ring-primary/40")}>
           {expanded ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
-          <Folder className="size-3.5" aria-hidden /><span className="min-w-0 flex-1 truncate">{node.name}</span>
+          {shared ? <Users className="size-3.5" aria-hidden /> : <Folder className="size-3.5" aria-hidden />}<span className="min-w-0 flex-1 truncate">{node.name}</span>
           {loadingDirs.has(node.path) && <Spinner className="size-3" />}
         </button>
+        {expanded && node.childrenLoaded && node.children.length === 0 && !loadingDirs.has(node.path) &&
+          <p style={{ paddingLeft: 26 + (depth + 1) * 14 }} className="py-1 text-micro text-muted-foreground">Empty folder</p>}
         {expanded && node.children.length > 0 && <ul role="group">{rows(node.children, depth + 1)}</ul>}
       </li>
     }
-    const file = { path: node.path, name: node.name, size: node.size, crewId }
+    // The path handed out is the one the content routes take, so preview and "+" can download it.
+    const file = { path: crewContentPath(crewId, node.path) ?? node.path, name: node.name, size: node.size, crewId }
     const label = <>
       <FileIcon name={file.name} />
       <span className="min-w-0 flex-1 truncate">{file.name}</span>
@@ -217,33 +310,56 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     </li>
   })
 
-  return <div className={cn("min-h-full p-3", dropTarget === "" && "bg-primary/5")}
-    onDragOver={event => dragOver(event, "")} onDragLeave={() => setDropTarget(t => t === "" ? null : t)} onDrop={event => void drop(event, "")}>
+  const idleLine = canWrite ? `Drop files here to put them in ${placeName(listing, home)}.` : READ_ONLY_LINE
+  return <div className={cn("min-h-full p-3", dropFolder === home && "bg-primary/5")} data-testid="v5-files-surface"
+    onDragOver={event => dragOver(event, "")} onDragLeave={() => dragLeave(home)} onDrop={event => drop(event, "")}>
     {listing.agentSlug && <div role="radiogroup" aria-label="Show files of" className="mx-1 mb-2.5 inline-flex rounded-lg bg-muted p-0.5 text-xs">
       {(["agent", "crew"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={listing.root === value} data-testid={`v5-files-root-${value}`}
-        onClick={() => { if (root !== value) { setStatus(null); setRoot(value) } }}
+        onClick={() => { if (root !== value) { setStatus(null); setFailedFiles(null); setRoot(value) } }}
         className={cn("min-h-7 rounded-md px-3 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]",
           listing.root === value ? "bg-background text-foreground shadow-[0_0_0_0.5px_var(--border)]" : "text-muted-foreground hover:text-foreground")}>
         {value === "agent" ? listing.agentName || listing.agentSlug : "Crew"}
       </button>)}
     </div>}
-    <nav aria-label="Folder" className="mx-1 mb-2.5"><p className="flex items-center gap-1.5 text-label text-muted-foreground">
-      {listing.root === "agent"
-        ? <><Bot className="size-3.5" aria-hidden /><span className="text-foreground">{listing.agentName || listing.agentSlug}</span><span aria-hidden className="opacity-60">/</span><span>home</span></>
-        : <><Users className="size-3.5" aria-hidden />{listing.crewName || "Crew"}<span aria-hidden className="opacity-60">/</span><span className="text-foreground">workspace</span></>}
-    </p></nav>
+    <div className="mx-1 mb-2.5 flex items-center gap-2">
+      <nav aria-label="Folder" className="min-w-0 flex-1"><p className="flex items-center gap-1.5 text-label text-muted-foreground">
+        {listing.root === "agent"
+          ? <><Bot className="size-3.5" aria-hidden /><span className="text-foreground">{listing.agentName || listing.agentSlug}</span><span aria-hidden className="opacity-60">/</span><span>home</span></>
+          : <><Users className="size-3.5" aria-hidden />{listing.crewName || "Crew"}<span aria-hidden className="opacity-60">/</span><span className="text-foreground">workspace</span></>}
+      </p></nav>
+      {canWrite
+        ? <>
+          <input ref={picker} type="file" multiple hidden onChange={picked} data-testid="v5-files-picker" />
+          <button type="button" onClick={() => picker.current?.click()} title={`Upload to ${placeName(listing, home)}`}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-micro text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
+            <Upload className="size-3" aria-hidden />Upload
+          </button>
+        </>
+        : <span data-testid="v5-files-readonly" title="You can open and download files here, not change them."
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-micro text-muted-foreground"><Lock className="size-3" aria-hidden />Read-only</span>}
+    </div>
     {visible(listing.tree).length === 0 ? <p className="mx-1 text-xs text-muted-foreground">{listing.root === "agent" ? `${listing.agentName || "This agent"}’s folder is empty.` : "The crew folder is empty."}</p>
       : <ul role="tree" aria-label={listing.root === "agent" ? `${listing.agentName || "Agent"} files` : "Crew files"}>{rows(listing.tree, 0)}</ul>}
     {(hiddenCount > 0 || showHidden) && <label className="mx-1 mt-2 flex w-fit cursor-pointer items-center gap-1.5 text-micro text-muted-foreground coarse:min-h-[44px]">
       <input type="checkbox" checked={showHidden} onChange={event => setShowHidden(event.target.checked)} className="size-3 accent-primary" />
       Show hidden files{hiddenCount > 0 && !showHidden ? ` (${hiddenCount})` : ""}
     </label>}
-    <p data-testid="v5-files-status" data-state={status?.kind ?? "idle"} className={cn("mx-1 mt-3 flex items-start gap-1.5 text-xs", status?.kind === "failed" ? "text-destructive" : "text-muted-foreground")}
+    <div data-testid="v5-files-status" data-state={status?.kind ?? "idle"} className={cn("mx-1 mt-3 text-xs", status?.kind === "failed" ? "text-destructive" : "text-muted-foreground")}
       role={status?.kind === "failed" ? "alert" : "status"}>
-      {uploading > 0 || status?.kind === "uploading" ? <><Spinner className="mt-px size-3 shrink-0" />{status?.text ?? "Uploading…"}</>
-        : status?.kind === "done" ? <><Check className="mt-px size-3 shrink-0 text-success" aria-hidden />{status.text}</>
-        : status?.kind === "failed" ? <><AlertCircle className="mt-px size-3 shrink-0" aria-hidden />{status.text}</>
-        : <><Upload className="mt-px size-3 shrink-0" aria-hidden />Drop files here to put them in {placeName(listing)}.</>}
-    </p>
+      <p className="flex items-start gap-1.5">
+        {uploading > 0 || status?.kind === "uploading" ? <><Spinner className="mt-px size-3 shrink-0" />{status?.text ?? "Uploading…"}</>
+          : status?.kind === "done" ? <><Check className="mt-px size-3 shrink-0 text-success" aria-hidden />{status.text}</>
+          : status?.kind === "failed" ? <><AlertCircle className="mt-px size-3 shrink-0" aria-hidden />{status.text}</>
+          : status?.kind === "hint" ? <><Upload className="mt-px size-3 shrink-0" aria-hidden />{status.text}</>
+          : <><Upload className="mt-px size-3 shrink-0" aria-hidden />{idleLine}</>}
+      </p>
+      {status?.kind === "failed" && status.failures && <ul className="ml-4.5 mt-1 list-disc space-y-0.5 pl-3">
+        {status.failures.map(f => <li key={f.name}><span className="font-medium">{f.name}</span>: {f.message}</li>)}
+      </ul>}
+      {failedFiles && uploading === 0 && <button type="button" onClick={() => void upload(failedFiles.files, failedFiles.folder)}
+        className="mt-1.5 inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-foreground hover:bg-accent coarse:min-h-[44px]">
+        <RotateCcw className="size-3" aria-hidden />Retry {failedFiles.files.length === 1 ? failedFiles.files[0].name : `the ${failedFiles.files.length} that failed`}
+      </button>}
+    </div>
   </div>
 }

@@ -1,0 +1,53 @@
+import { apiFetch } from "@/lib/api-fetch"
+
+import { fileRequestError, FileRequestError, MAX_SINGLE_UPLOAD_BYTES, networkFileError, tooLargeFileError, fileErrorMessage } from "./errors"
+import { crewContentPath, DROP_REFUSAL_TEXT, fileDropRefusal, joinContentPath } from "./paths"
+
+/**
+ * Uploads one file into a crew folder through `PUT /api/v1/crews/{id}/files/save`.
+ *
+ * `folderKey` is the folder's STORAGE KEY as a listing returned it
+ * (`<crewId>/<slug>/…` or `crews/<crewId>/shared/…`); it is turned into the
+ * content-route path here, so the request carries the crew id exactly once.
+ * The server decides on every request; nothing here grants anything.
+ */
+export async function uploadCrewFile({ workspaceId, crewId, folderKey, file }: {
+  workspaceId: string
+  crewId: string
+  folderKey: string
+  file: File
+}): Promise<void> {
+  const folder = crewContentPath(crewId, folderKey)
+  if (folder === null) throw new FileRequestError(400, DROP_REFUSAL_TEXT.outside, null)
+  const refusal = fileDropRefusal(crewId, folderKey, file.name)
+  if (refusal) throw new FileRequestError(400, DROP_REFUSAL_TEXT[refusal], null)
+  if (file.size > MAX_SINGLE_UPLOAD_BYTES) throw tooLargeFileError(file.name, file.size)
+  const path = joinContentPath(folder, file.name)
+  let response: Response
+  try {
+    response = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/files/save?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(path)}`, {
+      method: "PUT", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file,
+    })
+  } catch (error) {
+    throw networkFileError(error)
+  }
+  if (!response.ok) throw await fileRequestError(response)
+}
+
+/** What a multi-file upload did, per file, so a retry sends only what failed. */
+export interface UploadOutcome {
+  succeeded: File[]
+  failed: { file: File; message: string; status: number }[]
+}
+
+/** Uploads every file, never stopping at the first refusal. */
+export async function uploadCrewFiles(args: { workspaceId: string; crewId: string; folderKey: string; files: File[] }): Promise<UploadOutcome> {
+  const results = await Promise.allSettled(args.files.map(file => uploadCrewFile({ ...args, file })))
+  const outcome: UploadOutcome = { succeeded: [], failed: [] }
+  results.forEach((result, index) => {
+    const file = args.files[index]
+    if (result.status === "fulfilled") outcome.succeeded.push(file)
+    else outcome.failed.push({ file, message: fileErrorMessage(result.reason), status: result.reason instanceof FileRequestError ? result.reason.status : 0 })
+  })
+  return outcome
+}

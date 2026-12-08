@@ -10,9 +10,28 @@ import { cn } from "@/lib/utils"
 import { getEditorLanguage } from "@/components/features/chat/chat-tree-row"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { apiFetch } from "@/lib/api-fetch"
+import { fileErrorMessage, fileRequestError } from "@/lib/crew-files/errors"
+import { agentListSubdir, crewContentPath, crewListSubdir, crewSharedKey } from "@/lib/crew-files/paths"
 
 import type { BottomPanelContext, FileEntry } from "./types"
 import { PanelEmptyText, formatBytes } from "./shared"
+
+/** The storage key a request path is built from: the dock lists both trees, the routes take two shapes. */
+function contentPath(context: NonNullable<FilesContext>, key: string): string {
+  if (context.kind === "crew") return crewContentPath(context.crewId, key) ?? key
+  return key
+}
+
+/** The `subdir` of a folder for this dock's listing route, or null when the key is not under it. */
+function listSubdir(context: NonNullable<FilesContext>, key: string): string | null {
+  if (context.kind === "crew") return crewListSubdir(context.crewId, key)
+  return context.crewId ? agentListSubdir(context.crewId, context.agentSlug, key) : null
+}
+
+/** The Crew shared tree, always offered at the top of the crew view and listed on demand. */
+function sharedEntry(crewId: string): FileEntry {
+  return { name: "shared", path: crewSharedKey(crewId), is_dir: true }
+}
 
 // Files only operate on a container-backed entity — an agent's home dir or
 // a crew's shared tree. The dock router guarantees this narrower context;
@@ -103,7 +122,7 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
       ? `/api/v1/agents/${context.agentId}/files?workspace_id=${workspaceId}`
       : `/api/v1/crews/${context.crewId}/files?workspace_id=${workspaceId}`
     apiFetch(url)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then(async (r) => (r.ok ? r.json() : Promise.reject(await fileRequestError(r, "read"))))
       .then((data) => {
         if (cancelled) return
         // Crew endpoint wraps in {crew_id, files}; agent endpoint
@@ -115,21 +134,29 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
             : Array.isArray(data)
               ? data
               : []
-        setTree(entries)
+        setTree(context.kind === "crew" ? [sharedEntry(context.crewId), ...entries] : entries)
       })
-      .catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)) })
+      .catch((err) => { if (!cancelled) setError(fileErrorMessage(err)) })
     return () => { cancelled = true }
   }, [context, workspaceId])
 
-  const fetchDir = useCallback(async (subdir: string) => {
+  // Keyed by the folder's storage key (its identity in place), not by the
+  // request's subdir: two folders of the same name under different parents
+  // are two entries.
+  const fetchDir = useCallback(async (key: string) => {
     if (!context) return
-    setExpanded((p) => ({ ...p, [subdir]: "loading" }))
+    const subdir = listSubdir(context, key)
+    if (subdir === null) {
+      setExpanded((p) => ({ ...p, [key]: "error" }))
+      return
+    }
+    setExpanded((p) => ({ ...p, [key]: "loading" }))
     try {
       const url = context.kind === "agent"
         ? `/api/v1/agents/${context.agentId}/files?workspace_id=${workspaceId}&subdir=${encodeURIComponent(subdir)}`
         : `/api/v1/crews/${context.crewId}/files?workspace_id=${workspaceId}&subdir=${encodeURIComponent(subdir)}`
       const r = await apiFetch(url)
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      if (!r.ok) throw await fileRequestError(r, "read")
       const data = await r.json()
       // Crew endpoint wraps in {crew_id, files}; agent endpoint already
       // unwraps to a bare array. Handle both.
@@ -140,9 +167,9 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
           : Array.isArray(data)
             ? data
             : []
-      setExpanded((p) => ({ ...p, [subdir]: entries as FileEntry[] }))
+      setExpanded((p) => ({ ...p, [key]: entries as FileEntry[] }))
     } catch {
-      setExpanded((p) => ({ ...p, [subdir]: "error" }))
+      setExpanded((p) => ({ ...p, [key]: "error" }))
     }
   }, [context, workspaceId])
 
@@ -170,15 +197,15 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
     try {
       const url = context.kind === "agent"
         ? `/api/v1/agents/${context.agentId}/files/download?workspace_id=${workspaceId}&path=${encodeURIComponent(filePath)}`
-        : `/api/v1/crews/${context.crewId}/files/download?workspace_id=${workspaceId}&path=${encodeURIComponent(filePath)}`
+        : `/api/v1/crews/${context.crewId}/files/download?workspace_id=${workspaceId}&path=${encodeURIComponent(contentPath(context, filePath))}`
       const r = await apiFetch(url)
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      if (!r.ok) throw await fileRequestError(r, "read")
       const text = await r.text()
       // Cap at 256 KB to avoid hammering the panel with pathological files.
       const MAX = 256 * 1024
       setPreviewContent(text.length > MAX ? text.slice(0, MAX) + `\n\n... [truncated · file is ${text.length.toLocaleString()} bytes total]` : text)
     } catch (err) {
-      setPreviewError(err instanceof Error ? err.message : String(err))
+      setPreviewError(fileErrorMessage(err))
     }
   }, [context, workspaceId])
 
@@ -227,15 +254,14 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
     try {
       const url = context.kind === "agent"
         ? `/api/v1/agents/${context.agentId}/files/save?workspace_id=${workspaceId}&path=${encodeURIComponent(previewPath)}`
-        : `/api/v1/crews/${context.crewId}/files/save?workspace_id=${workspaceId}&path=${encodeURIComponent(previewPath)}`
+        : `/api/v1/crews/${context.crewId}/files/save?workspace_id=${workspaceId}&path=${encodeURIComponent(contentPath(context, previewPath))}`
       const r = await apiFetch(url, {
         method: "PUT",
         headers: { "Content-Type": "text/plain" },
         body: next,
       })
       if (!r.ok) {
-        const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }))
-        toast.error(typeof data.error === "string" ? data.error : "Save failed")
+        toast.error(fileErrorMessage(await fileRequestError(r)))
         return
       }
       // Persist the new content as the new baseline so re-opening the
@@ -269,9 +295,11 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
   // mount root that holds every member's workspace — so the label
   // names the crew rather than calling it "shared" (which incorrectly
   // suggests there's only one merged folder).
+  // The agent's home in its container is /output/<slug>/ — the tree this
+  // listing reads — not /crew/agents/<slug>/.
   const rootPath = context.kind === "agent"
-    ? `/crew/agents/${context.agentSlug}/`
-    : `${context.crewSlug} · all agents`
+    ? `/output/${context.agentSlug}/`
+    : `${context.crewSlug} · /output (all agents) and /crew/shared`
 
   return (
     <div className="h-full grid grid-cols-1 md:grid-cols-[minmax(220px,40%)_1fr] gap-0">
@@ -281,7 +309,7 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
         <ul className="font-mono space-y-0.5">
           {tree.map((f) => (
             <FileRow
-              key={f.name}
+              key={f.path ?? f.name}
               entry={f}
               parentPath=""
               depth={0}
@@ -445,12 +473,15 @@ function FileRow({ entry, parentPath, depth, expanded, onToggleFolder, onOpenFil
             <span className="text-[10px] text-muted-foreground">{formatBytes(entry.size)}</span>
           )}
           {state === "loading" && <span className="text-[10px] text-muted-foreground italic">…</span>}
-          {state === "error" && <span className="text-[10px] text-destructive">!</span>}
+          {state === "error" && <span className="text-[10px] text-destructive" title="This folder couldn’t be loaded. Click to try again.">!</span>}
         </button>
       </li>
+      {isOpen && children.length === 0 && (
+        <li className="text-[10px] italic text-muted-foreground" style={{ paddingLeft: `${(depth + 1) * 12 + 28}px` }}>Empty folder</li>
+      )}
       {isOpen && children.map((child) => (
         <FileRow
-          key={child.name}
+          key={child.path ?? `${path}/${child.name}`}
           entry={child}
           parentPath={path}
           depth={depth + 1}
