@@ -47,6 +47,9 @@ var agentCreateCmd = &cobra.Command{
 		if v, _ := flags.GetString("cli-adapter"); v != "" {
 			body["cli_adapter"] = v
 		}
+		if v, _ := flags.GetBool("assign-credentials"); v {
+			body["assign_credentials"] = true
+		}
 		if v, _ := flags.GetString("tool-profile"); v != "" {
 			body["tool_profile"] = v
 		}

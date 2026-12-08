@@ -98,3 +98,40 @@ func TestCreateAgentFollowsCrewStyle(t *testing.T) {
 		t.Errorf("effective style after crew change = %q, want thumbs", got)
 	}
 }
+
+// The New crew dialog asks for matching credentials when it creates the
+// suggested agents; a plain create leaves the agent without any.
+func TestCreateAgentAssignsCredentialsOnlyWhenAsked(t *testing.T) {
+	r := newCovACRig(t)
+	if _, err := r.db.Exec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, status, created_by, created_at, updated_at)
+		VALUES ('cred-ant', ?, 'anthropic', 'x', 'API_KEY', 'ANTHROPIC', 'WORKSPACE', 'ACTIVE', ?, datetime('now'), datetime('now'))`, r.wsID, r.userID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		role string
+		body string
+		want int
+	}{
+		{"ADMIN", `{"name":"Plain","slug":"plain","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE"}`, 0},
+		{"ADMIN", `{"name":"Wizard","slug":"wizard","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE","assign_credentials":true}`, 1},
+		// Assigning by hand needs OWNER or ADMIN, so a MANAGER's flag is ignored.
+		{"MANAGER", `{"name":"Manager","slug":"manager","crew_id":"crew-ac","llm_provider":"ANTHROPIC","cli_adapter":"CLAUDE_CODE","assign_credentials":true}`, 0},
+	} {
+		rec := httptest.NewRecorder()
+		r.h.Create(rec, r.req(t, tc.role, tc.body))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+		}
+		var resp agentResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := r.db.QueryRow(`SELECT COUNT(*) FROM agent_credentials WHERE agent_id = ? AND credential_id = 'cred-ant'`, resp.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != tc.want {
+			t.Errorf("%s: %d credentials assigned, want %d", resp.Slug, n, tc.want)
+		}
+	}
+}

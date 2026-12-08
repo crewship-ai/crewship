@@ -56,6 +56,8 @@ async function submitSuggested(workspaceId: string, state: WizardState): Promise
           llm_provider: provider,
           cli_adapter: DEFAULT_RUNNER[provider],
           llm_model: defaultModelForProvider(provider),
+          // The review step promises matching credentials; ask for them.
+          assign_credentials: true,
         }),
       })
       if (!res.ok) failed += 1
