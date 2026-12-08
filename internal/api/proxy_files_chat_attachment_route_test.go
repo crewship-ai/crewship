@@ -137,6 +137,23 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 			t.Fatalf("bob deletes %s: %d after %d crewshipd calls, want 403 and none; body=%s", folder, rr.Code, n, rr.Body.String())
 		}
 	}
+	// Hosts that ignore letter case (macOS, Windows) resolve these to the same folders.
+	for _, p := range []string{crew + "/alex/ATTACHMENTS/chat-alice/att-1/offer.xlsx", crew + "/alex/Attachments/chat-alice/att-1/offer.xlsx"} {
+		if rr, n := call("u-bob", http.MethodGet, "/api/v1/crews/"+crew+"/files/download"+q+url.QueryEscape(p)); rr.Code != http.StatusNotFound || n != 0 {
+			t.Fatalf("bob downloads %s: %d (%d calls)", p, rr.Code, n)
+		}
+	}
+	// Any top-level folder may hold attachments (an agent's, or one a renamed,
+	// deleted or moved agent left behind): only OWNER/ADMIN delete it.
+	for _, folder := range []string{crew + "/old-agent", crew + "/ALEX/Attachments"} {
+		if rr, n := call("u-bob", http.MethodDelete, "/api/v1/crews/"+crew+"/files/delete"+q+url.QueryEscape(folder)); rr.Code != http.StatusForbidden || n != 0 {
+			t.Fatalf("bob deletes %s: %d (%d calls)", folder, rr.Code, n)
+		}
+	}
+	// The crew's git diff carries file contents: an outsider gets nothing.
+	if rr, n := call("u-out", http.MethodGet, "/api/v1/crews/"+crew+"/git-diff?workspace_id="+ws); rr.Code != http.StatusForbidden || n != 0 {
+		t.Fatalf("outsider reads the crew diff: %d (%d calls)", rr.Code, n)
+	}
 	if rr, n := call("u-bob", http.MethodDelete, "/api/v1/crews/"+crew+"/files/delete"+q+url.QueryEscape(report)); n != 1 {
 		t.Fatalf("bob deletes an ordinary crew file: %d (%d calls)", rr.Code, n)
 	}
