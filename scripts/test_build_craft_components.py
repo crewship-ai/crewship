@@ -121,7 +121,9 @@ class LicensePolicy(unittest.TestCase):
         entry = next(e for e in build.LICENSE_EXCEPTIONS if e[0] == 'figcraft' and e[1] == imbl)
         with tempfile.TemporaryDirectory() as d:
             lock = Path(d) / 'Cargo.lock'
-            lock.write_text('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in entry[2].items()))
+            # A real lock entry lists its dependencies too.
+            lock.write_text('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in entry[2].items())
+                            + 'dependencies = ["archery", "imbl-sized-chunks"]\n')
             notices = build.check_licenses([imbl], 'figcraft', lock)
             self.assertIn(b'Mozilla Public License Version 2.0', notices['imbl-7.0.2/LICENCE.md'])
             self.assertIn(b'crates.io/crates/imbl/7.0.2', notices['imbl-7.0.2/SOURCE.md'])

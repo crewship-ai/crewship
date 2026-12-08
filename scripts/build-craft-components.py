@@ -487,7 +487,9 @@ def check_licenses(crates, application=None, lock_path=None):
             _, _, lock_pin, folder, files = exception
             if packages is None:
                 packages = tomllib.loads(lock_path.read_text())['package']
-            matches = [p for p in packages if p['name'] == crate['name'] and p['version'] == crate['version']]
+            # The lock entry's identity; its dependency list is not part of the pin.
+            matches = [{k: p.get(k) for k in lock_pin} for p in packages
+                       if p['name'] == crate['name'] and p['version'] == crate['version']]
             if matches == [lock_pin]:
                 directory = RECIPE / 'notices' / folder
                 notices.update({f'{folder}/{name}': (directory / name).read_bytes() for name in files})
