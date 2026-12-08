@@ -564,7 +564,7 @@ var startCmd = &cobra.Command{
 		// is there (its run ends the wait, so a finished one never returns).
 		if deps.DB != nil {
 			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
-			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB))
+			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB).WithBlobRoot(cfg.Storage.BasePath))
 			if deps.Storage != nil && deps.Container != nil {
 				bridge.SetStagedUploadDeliverer(&stagedupload.Deliverer{Storage: deps.Storage, Container: deps.Container, Logger: logger})
 			}

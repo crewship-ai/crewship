@@ -73,6 +73,10 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	internalAuth := func(next http.Handler) http.Handler { return internal.requireInternal(withHostChatOrigin(next)) }
 	r.registerMooringAgentTaskRoutes(internalAuth)
 	r.mux.Handle("POST /api/v1/internal/agent-inbox/read", internalAuth(http.HandlerFunc(internal.AgentInboxRead)))
+	// A run reads one chat attachment from the blob store, authorized for that
+	// run and that attachment (chat_attachments_internal.go).
+	chatAttach := NewInternalChatAttachmentHandler(r.db, r.logger, r.internalToken, r.storagePath)
+	r.mux.Handle("GET /api/v1/internal/agent-attachments/{attachmentId}", internalAuth(http.HandlerFunc(chatAttach.Read)))
 	if r.craftNativeHTTP != nil && r.craftNativeHTTP.agents != nil {
 		r.mux.Handle("POST /api/v1/internal/craft-native/task", internalAuth(http.HandlerFunc(r.craftNativeHTTP.agents.toolCall)))
 		r.mux.Handle("POST /api/v1/internal/craft-native/chat-run", internalAuth(http.HandlerFunc(r.craftNativeHTTP.agents.chatRunTool)))

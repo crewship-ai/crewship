@@ -6,15 +6,40 @@ import (
 )
 
 // RunAttachment is one file the person attached to the current turn (B8).
-// AgentPath is the absolute path inside the agent's container
+//
+// An attachment stored in the agent's output tree has an AgentPath, the
+// absolute path inside the agent's container
 // (/output/<slug>/attachments/<chat>/<id>/<file>): the run's working directory
 // is a per-run subdirectory, so a relative path would not resolve for a CLI
-// argument. ContentType and Size come from the stored attachment row; Size 0
-// means unknown.
+// argument.
+//
+// An attachment stored in the blob store has no AgentPath: its bytes are
+// outside every container mount, and the agent reads it by ID through
+// `crewship agent attachment read`. Data then carries the bytes the host read
+// for a native block (Claude Code images and PDFs), when the caller loaded
+// them; it is never written into the container. Codex `--image` and OpenCode
+// `--file` take only container paths, so a blob attachment is not passed to
+// them natively — writing a working copy into the shared container is what
+// the blob store exists to avoid — and stays on the CLI tool path.
+//
+// ContentType and Size come from the stored attachment row; Size 0 means
+// unknown.
 type RunAttachment struct {
 	AgentPath   string
+	ID          string
+	Filename    string
 	ContentType string
 	Size        int64
+	Data        []byte `json:"-"`
+}
+
+// name is what the attachment's type is guessed from when the stored type is
+// generic: the container path, or the filename of a blob attachment.
+func (a RunAttachment) name() string {
+	if a.AgentPath != "" {
+		return a.AgentPath
+	}
+	return a.Filename
 }
 
 // opencodeMaxFileBytes and opencodeMaxFiles mirror `opencode run -f`'s own
@@ -52,7 +77,7 @@ func attachmentImageType(a RunAttachment) string {
 		return ct
 	}
 	if ct == "" || ct == "application/octet-stream" {
-		return imageExtensions[strings.ToLower(path.Ext(a.AgentPath))]
+		return imageExtensions[strings.ToLower(path.Ext(a.name()))]
 	}
 	return ""
 }

@@ -1744,10 +1744,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// text + compact summary used for search and prompt-context recall.
 	partAcc := conversation.NewPartAccumulator()
 
+	// The files this turn names, resolved against the chat's stored uploads:
+	// the agent text needs it to tell blob attachments by id, and B8 to pass
+	// them natively.
+	turnStored := b.storedTurnAttachments(ctx, info, chatID, originalContent)
 	req := info.ToAgentRunRequest(AgentRunOverrides{
 		ChatID:      chatID,
 		ContainerID: containerID,
-		UserMessage: agentTurnContent(content, originalContent, info.AgentSlug),
+		UserMessage: agentTurnContentWith(content, originalContent, info.AgentSlug, turnStored),
 		LLMModel:    info.LLMModel,
 		TimeoutSecs: info.TimeoutSecs,
 		MemoryMB:    memoryMB,
@@ -1757,7 +1761,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// B8: the files this turn names, verified against the chat's stored
 	// uploads, for adapters that take them as native arguments.
 	if msgOpt.NativeAttachments {
-		req.Attachments = b.turnAttachments(ctx, info, chatID, originalContent)
+		req.Attachments = b.turnAttachments(info, turnStored)
 	}
 	req.StreamReasoning = msgOpt.StreamReasoning
 	// This path's caller (ws.Client.handleSendMessage) already records the

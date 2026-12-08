@@ -49,6 +49,7 @@ var reservedSegments = []string{
 	"agent",
 	"api",
 	"assign",
+	"attachment",
 	"chat",
 	"connections",
 	"credentials",
