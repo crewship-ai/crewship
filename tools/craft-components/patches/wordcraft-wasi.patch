@@ -1,9 +1,9 @@
 diff --git a/apps/wordcraft-cli/src/main.rs b/apps/wordcraft-cli/src/main.rs
-index fe14ef4a09809ba48dbb2bee617d29b5d5af4c98..49a73b7567b6c95d301e98396d4e09349ae549ab 100644
+index cf934afc7..45cb33e9f 100644
 --- a/apps/wordcraft-cli/src/main.rs
 +++ b/apps/wordcraft-cli/src/main.rs
-@@ -204,7 +204,13 @@ fn session(doc: wordcraft_doc::Document) -> Session {
-
+@@ -215,7 +215,13 @@ fn session(doc: wordcraft_doc::Document) -> Session {
+ 
  /// The system region, read as the app reads it (locale variables, else the platform's locale).
  fn system_region() -> wordcraft_engine::Region {
 -    wordcraft_engine::Region::from_locale_vars(|name| std::env::var(name).ok(), sys_locale::get_locale)
@@ -15,9 +15,51 @@ index fe14ef4a09809ba48dbb2bee617d29b5d5af4c98..49a73b7567b6c95d301e98396d4e0934
 +    let platform_locale = sys_locale::get_locale;
 +    wordcraft_engine::Region::from_locale_vars(|name| std::env::var(name).ok(), platform_locale)
  }
-
+ 
  /// The body text for `text`: the plain-text export, so list items keep their bullet or number label.
-@@ -1055,6 +1061,7 @@ fn main() -> ExitCode {
+@@ -434,12 +440,18 @@ fn take_connect(args: &mut Vec<String>) -> bool {
+ }
+ 
+ /// The suite's AI-MCP flag and whether the ArtCraft Launcher's switch lets agents use WordCraft.
+-#[cfg(not(test))]
++#[cfg(all(not(test), not(target_arch = "wasm32")))]
+ fn agents_state() -> (bool, bool) {
+     let flag = wordcraft_mcp::live::mcp_flag();
+     (flag, flag && wordcraft_mcp::live::agents_allowed_now())
+ }
+ 
++/// A WASI engine has no desktop window or launcher switch: agents always get a headless session.
++#[cfg(all(not(test), target_arch = "wasm32"))]
++fn agents_state() -> (bool, bool) {
++    (false, false)
++}
++
+ /// Unit tests run `mcp` as without the suite's flag, whatever this machine's flags say; the plan
+ /// itself is tested for every combination (`mcp_plan`), and the binary's tests set the flag.
+ #[cfg(test)]
+@@ -926,6 +938,11 @@ fn run_mcp(rest: &[String]) -> Result<(), Failure> {
+         eprintln!("{MCP_CONNECT_DEPRECATED}");
+     }
+     validate_options("mcp", &rest, MCP_OPTIONS)?;
++    #[cfg(target_arch = "wasm32")]
++    if rest.iter().any(|a| a == "--when-closed") {
++        return Err(wordcraft_mcp::NEEDS_APP.into());
++    }
++    #[cfg(not(target_arch = "wasm32"))]
+     let when_closed = match (rest.iter().any(|a| a == "--when-closed"), arg_value(&rest, "--when-closed")) {
+         (false, _) => None,
+         (true, value) => {
+@@ -943,6 +960,9 @@ fn run_mcp(rest: &[String]) -> Result<(), Failure> {
+             eprintln!("wordcraft-cli: files confined: read root {}, write root {}", show(roots.read_root()), show(roots.write_root()));
+             Box::new(headless_mcp(roots, author.as_deref())?)
+         }
++        #[cfg(target_arch = "wasm32")]
++        McpPlan::Live(_) => return Err(wordcraft_mcp::NEEDS_APP.into()),
++        #[cfg(not(target_arch = "wasm32"))]
+         McpPlan::Live(roots) => {
+             let mut config = wordcraft_mcp::LiveConfig::installed()
+                 .ok_or("mcp: can't find WordCraft's settings folder (no home folder; set WORDCRAFT_PROFILE_DIR)")?;
+@@ -1224,6 +1244,7 @@ fn main() -> ExitCode {
      }
      // Language packs installed in the suite's font store are used; `proof.installPack` installs
      // only while the person has turned downloading on in the app.
@@ -26,7 +68,7 @@ index fe14ef4a09809ba48dbb2bee617d29b5d5af4c98..49a73b7567b6c95d301e98396d4e0934
      if let Some(source) = wordcraft_engine::packs::index_override() {
          eprintln!("wordcraft-cli: Language packs come from a test source: {source}");
 diff --git a/apps/wordcraft-web/Cargo.toml b/apps/wordcraft-web/Cargo.toml
-index 78cbf5aa4ed96a71bf7c8a5b587290d039c46ebf..41532f3a6eddcbeee33f6f754427e2d8ba58fce9 100644
+index 78cbf5aa4..41532f3a6 100644
 --- a/apps/wordcraft-web/Cargo.toml
 +++ b/apps/wordcraft-web/Cargo.toml
 @@ -32,7 +32,7 @@ web-time = "1.1"
@@ -35,12 +77,12 @@ index 78cbf5aa4ed96a71bf7c8a5b587290d039c46ebf..41532f3a6eddcbeee33f6f754427e2d8
  js-sys = "0.3"
 -web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
 +web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "MessagePort", "Url", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
-
+ 
  [dev-dependencies]
  # The in-memory settings files the host-author trial runs over.
 diff --git a/apps/wordcraft-web/src/capability.rs b/apps/wordcraft-web/src/capability.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8063023842a1df9c8b76dcb2adfb3c4b61427411
+index 000000000..806302384
 --- /dev/null
 +++ b/apps/wordcraft-web/src/capability.rs
 @@ -0,0 +1,146 @@
@@ -191,13 +233,13 @@ index 0000000000000000000000000000000000000000..8063023842a1df9c8b76dcb2adfb3c4b
 +    }
 +}
 diff --git a/apps/wordcraft-web/src/main.rs b/apps/wordcraft-web/src/main.rs
-index 11720849b7325da0a4d86ae1dc4277ccb58e3526..b52fc6cefea0fc0e9f93be83877619181e392f17 100644
+index 7a5cc7365..ab3d633b6 100644
 --- a/apps/wordcraft-web/src/main.rs
 +++ b/apps/wordcraft-web/src/main.rs
 @@ -16,6 +16,15 @@
  //! either host mode.
  #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-
+ 
 +// The private Crewship protocol has native unit tests as well as browser coverage.
 +#[cfg(any(target_arch = "wasm32", test))]
 +mod capability;
@@ -209,10 +251,10 @@ index 11720849b7325da0a4d86ae1dc4277ccb58e3526..b52fc6cefea0fc0e9f93be8387761918
 +mod private_host;
  #[cfg(any(target_arch = "wasm32", test))]
  mod prefs;
-
+ 
 diff --git a/apps/wordcraft-web/src/managed.rs b/apps/wordcraft-web/src/managed.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ca33f4b2e78290ed0269f1abf87fa096b24539ec
+index 000000000..ca33f4b2e
 --- /dev/null
 +++ b/apps/wordcraft-web/src/managed.rs
 @@ -0,0 +1,227 @@
@@ -445,7 +487,7 @@ index 0000000000000000000000000000000000000000..ca33f4b2e78290ed0269f1abf87fa096
 +}
 diff --git a/apps/wordcraft-web/src/private_host.rs b/apps/wordcraft-web/src/private_host.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..51bed730735790c4f58a0f26de55a05545a2286b
+index 000000000..51bed7307
 --- /dev/null
 +++ b/apps/wordcraft-web/src/private_host.rs
 @@ -0,0 +1,476 @@
@@ -927,7 +969,7 @@ index 0000000000000000000000000000000000000000..51bed730735790c4f58a0f26de55a055
 +}
 diff --git a/apps/wordcraft-web/src/snapshot.rs b/apps/wordcraft-web/src/snapshot.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bb2f85e01dbe73bf3a0762d6c3bf144fe7c38a84
+index 000000000..bb2f85e01
 --- /dev/null
 +++ b/apps/wordcraft-web/src/snapshot.rs
 @@ -0,0 +1,122 @@
@@ -1054,7 +1096,7 @@ index 0000000000000000000000000000000000000000..bb2f85e01dbe73bf3a0762d6c3bf144f
 +    }
 +}
 diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
-index c1ee1ababb52197f1bf193fc565790eaccf770c5..2e90952a094b3e43093df0178d563e38fa21208a 100644
+index c1ee1abab..2e90952a0 100644
 --- a/apps/wordcraft-web/src/web.rs
 +++ b/apps/wordcraft-web/src/web.rs
 @@ -41,8 +41,18 @@ pub fn start() {
@@ -1078,7 +1120,7 @@ index c1ee1ababb52197f1bf193fc565790eaccf770c5..2e90952a094b3e43093df0178d563e38
          let mut options = eframe::WebOptions::default();
          if query().contains("webgl")
 @@ -94,7 +104,7 @@ pub fn start() {
-
+ 
                      // Files: the browser's pickers and downloads; a host page stores what is saved instead.
                      let browser = Arc::new(BrowserFiles::new(waker(&ctx)));
 -                    if app_bridge.is_none()
@@ -1088,7 +1130,7 @@ index c1ee1ababb52197f1bf193fc565790eaccf770c5..2e90952a094b3e43093df0178d563e38
                          log::error!("no unsaved-changes guard: {e}");
 @@ -114,45 +124,57 @@ pub fn start() {
                      let (intake, sender) = FileIntake::new(Wake::new(waker(&ctx)));
-
+ 
                      // In host mode the parent sends the document to edit; no sample meanwhile.
 -                    let sample = app_bridge.is_none() && query().contains("sample");
 +                    let sample = app_bridge.is_none() && app_private.is_none() && query().contains("sample");
@@ -1159,7 +1201,7 @@ index c1ee1ababb52197f1bf193fc565790eaccf770c5..2e90952a094b3e43093df0178d563e38
      author: Option<crate::prefs::HostAuthor>,
 +    private: Option<crate::private_host::Bridge>,
  }
-
+ 
  impl eframe::App for WebShell {
 @@ -209,7 +232,13 @@ impl eframe::App for WebShell {
          for msg in msgs {
@@ -1176,10 +1218,10 @@ index c1ee1ababb52197f1bf193fc565790eaccf770c5..2e90952a094b3e43093df0178d563e38
              author.keep_own_author(&self.settings);
          }
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
-index 35d5ceb18041ff72430383957694f9b4363342ce..b4d15ba668d5e32f81c77370d11aac1eed2d8fbb 100644
+index c6c309d76..06be75538 100644
 --- a/crates/engine/src/cmd/file.rs
 +++ b/crates/engine/src/cmd/file.rs
-@@ -92,6 +92,10 @@ pub fn specs() -> Vec<CommandSpec> {
+@@ -94,6 +94,10 @@ pub fn specs() -> Vec<CommandSpec> {
              .key("Mod+O / Mod+F12 / Mod+Alt+F2")
              .params(r#"{"path": string, "data"?: base64 (the file's bytes; `path` then only names it), "password"?: string (for a password-protected Word or OpenDocument text file)}"#)
              .pure(),
@@ -1189,11 +1231,11 @@ index 35d5ceb18041ff72430383957694f9b4363342ce..b4d15ba668d5e32f81c77370d11aac1e
 +            .pure(),
          CommandSpec::new("file.save", "Save", "File", save)
              .key("Mod+S / Shift+F12 / Alt+Shift+F2")
-             .params(r#"{"path"?: string, "password"?: string (encrypt this and later saves with it, as file.encrypt does), "markup"?: bool (Print Markup for a PDF, PNG, HTML, Markdown or text copy: comments shown; default file.printMarkup), "format"?: "wordml2003" (an .xml file as a Word 2003 XML Document) | "flatopc" (as a Word XML Document, the default; saving over a Word 2003 XML file keeps that format), "strict"?: bool (a .pdf or .png only: refuse, writing nothing, if a character can't be drawn or a picture is missing; see file.strictReport)}"#)
-@@ -351,6 +355,40 @@ pub(crate) fn new_from_template(s: &mut Session, v: &Value) -> CmdResult {
+             .params(r#"{"path"?: string (required with `copy`), "password"?: string (encrypt this and later saves with it, as file.encrypt does), "markup"?: bool (Print Markup for a PDF, PNG, HTML, Markdown or text copy: comments shown; default file.printMarkup), "format"?: "wordml2003" (an .xml file as a Word 2003 XML Document) | "flatopc" (as a Word XML Document, the default; saving over a Word 2003 XML file keeps that format), "strict"?: bool (a .pdf or .png only: refuse, writing nothing, if a character can't be drawn or a picture is missing; see file.strictReport), "copy"?: bool (write a copy at `path`, as File › Export does: the document keeps its own file, unsaved changes and save stamps; not with `password`), "ifUnchanged"?: bool (AutoSave: refuse, writing nothing, if the document's own file was changed or removed by another program since it was opened or saved here)}"#)
+@@ -359,6 +363,40 @@ pub(crate) fn new_from_template(s: &mut Session, v: &Value) -> CmdResult {
      sel_result(s)
  }
-
+ 
 +/// Import an entire file into the current host-owned document. Parsing completes before any
 +/// edit, and the same whole-document protection rule as version restore applies. Opening a
 +/// separate document remains `file.open`; imports keep identity, path, host access and history.
@@ -1232,17 +1274,17 @@ index 35d5ceb18041ff72430383957694f9b4363342ce..b4d15ba668d5e32f81c77370d11aac1e
  fn close_document(s: &mut Session, v: &Value) -> CmdResult {
      let id = match v.get("id").filter(|x| !x.is_null()) {
 diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
-index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a2905d39c 100644
+index ef1b2b67f..c039723c2 100644
 --- a/crates/engine/src/io.rs
 +++ b/crates/engine/src/io.rs
 @@ -2,7 +2,7 @@
-
+ 
  use wordcraft_doc::Document;
-
+ 
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  mod safe_save;
-
+ 
  /// Formats WordCraft opens.
 @@ -114,27 +114,27 @@ pub fn wrong_password(err: &str) -> bool {
  /// Is the file at `path` empty, zero bytes long? File Explorer's New › Microsoft Word Document
@@ -1253,14 +1295,14 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn is_empty_file(path: &std::path::Path) -> bool {
      crate::file_access::check_read(&path.to_string_lossy()).is_ok() && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
  }
-
+ 
  /// [`is_empty_file`]: on the web files come through the browser, never by path.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn is_empty_file(_path: &std::path::Path) -> bool {
      false
  }
-
+ 
  /// The canonical form of `path` (symbolic links and `.`/`..` resolved), for telling whether two
  /// spellings name one file; `None` when it can't be resolved or is outside the readable roots.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -1269,37 +1311,37 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
      crate::file_access::check_read(&path.to_string_lossy()).ok()?;
      std::fs::canonicalize(path).ok()
  }
-
+ 
  /// [`canonical`]: on the web files come through the browser, never by path.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub(crate) fn canonical(_path: &std::path::Path) -> Option<std::path::PathBuf> {
      None
  }
-@@ -482,13 +482,13 @@ pub fn open_path(path: &std::path::Path) -> Result<Document, String> {
+@@ -485,13 +485,13 @@ pub fn open_path(path: &std::path::Path) -> Result<Document, String> {
  }
-
+ 
  /// [`open_path`] for a file that may be password-protected (see [`open_bytes_with`]).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn open_path_with(path: &std::path::Path, password: Option<&str>) -> Result<(Document, bool), String> {
      open_path_in(path, password, &wordcraft_geom::Region::default())
  }
-
+ 
  /// [`open_path_with`] in `region` (see [`open_bytes_in`]).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wordcraft_geom::Region) -> Result<(Document, bool), String> {
      let bytes = read_document(path)?;
      let name = path.to_string_lossy();
-@@ -505,14 +505,14 @@ pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wor
+@@ -508,14 +508,14 @@ pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wor
  }
-
+ 
  /// Largest document file opened by path.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
- const MAX_DOCUMENT: u64 = 2 << 30;
-
+ const MAX_DOCUMENT: u64 = 2u64 << 30;
+ 
  /// The bytes of the document at `path`, read as `file.open` reads a path: inside the automation
  /// read root, and only a regular file of at most 2 GB. A named pipe would block the open and a
  /// device such as `/dev/zero` would never end ([`read_regular_file`]). Public for the app, which
@@ -1309,7 +1351,7 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn read_document(path: &std::path::Path) -> Result<Vec<u8>, String> {
      crate::file_access::check_read(&path.to_string_lossy())?;
      let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-@@ -537,7 +537,7 @@ pub fn read_document(path: &std::path::Path) -> Result<Vec<u8>, String> {
+@@ -540,7 +540,7 @@ pub fn read_document(path: &std::path::Path) -> Result<Vec<u8>, String> {
  /// (`http:`, `file:`…) and absolute paths are not followed. Each file is read at most once and
  /// at most `max_file` bytes of it; every reference, cached or not, counts against a budget for
  /// the whole document, so one large picture can't be multiplied by referencing it many times.
@@ -1318,16 +1360,16 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub(crate) struct LocalImages {
      /// The folder, canonical; `None` when it can't be resolved (nothing loads then).
      dir: Option<std::path::PathBuf>,
-@@ -547,7 +547,7 @@ pub(crate) struct LocalImages {
+@@ -550,7 +550,7 @@ pub(crate) struct LocalImages {
      cache: std::cell::RefCell<Vec<(std::path::PathBuf, std::sync::Arc<Vec<u8>>)>>,
  }
-
+ 
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  impl LocalImages {
      /// Largest picture file read.
      const MAX_FILE: u64 = 256 << 20;
-@@ -622,13 +622,13 @@ impl LocalImages {
+@@ -625,13 +625,13 @@ impl LocalImages {
  /// and may never end, so the path is checked before opening, the opened handle is checked again,
  /// and the read is bounded whatever length the file reports. Public for the app (a copied picture
  /// file, Paste Special).
@@ -1337,13 +1379,13 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
      let (file, meta) = open_regular_file(path).ok()?;
      read_bounded(file, &meta, limit).ok()
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_regular_file(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>> {
      None
  }
-@@ -637,7 +637,7 @@ pub fn read_regular_file(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>
+@@ -640,7 +640,7 @@ pub fn read_regular_file(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>
  /// anything else. A file whose opened handle reports more than `limit` bytes is refused before
  /// anything is read; the read stays bounded for a file that grows after the check. Public for the
  /// app (a copied picture file, Paste Special).
@@ -1352,16 +1394,16 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn read_regular_file_within(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
      let (file, meta) = open_regular_file(path).ok()?;
      if meta.len() > limit {
-@@ -646,7 +646,7 @@ pub fn read_regular_file_within(path: &std::path::Path, limit: u64) -> Option<Ve
+@@ -649,7 +649,7 @@ pub fn read_regular_file_within(path: &std::path::Path, limit: u64) -> Option<Ve
      read_bounded(file, &meta, limit).ok().filter(|b| b.len() as u64 <= limit)
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_regular_file_within(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>> {
      None
  }
-@@ -654,7 +654,7 @@ pub fn read_regular_file_within(_path: &std::path::Path, _limit: u64) -> Option<
+@@ -657,7 +657,7 @@ pub fn read_regular_file_within(_path: &std::path::Path, _limit: u64) -> Option<
  /// The regular file at `path`, opened once, with the opened handle's metadata. The path is
  /// checked before opening (a named pipe blocks in `open` until a writer appears) and the handle
  /// after (the path may have been swapped in between); anything but a regular file is "not a file".
@@ -1370,16 +1412,16 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  fn open_regular_file(path: &std::path::Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
      let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
      if !meta.is_file() {
-@@ -675,7 +675,7 @@ fn open_regular_file(path: &std::path::Path) -> Result<(std::fs::File, std::fs::
+@@ -678,7 +678,7 @@ fn open_regular_file(path: &std::path::Path) -> Result<(std::fs::File, std::fs::
  }
-
+ 
  /// Up to `limit + 1` bytes of `file` (more than `limit` means too large), however long it says it is.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  fn read_bounded(file: std::fs::File, meta: &std::fs::Metadata, limit: u64) -> std::io::Result<Vec<u8>> {
      use std::io::Read;
      let mut out = Vec::with_capacity(usize::try_from(meta.len().min(limit)).unwrap_or(0));
-@@ -691,12 +691,12 @@ pub const MAX_READ_FILE: u64 = 2 << 30;
+@@ -694,12 +694,12 @@ pub const MAX_READ_FILE: u64 = 2 << 30;
  /// Every such read goes through here so the automation read root applies ([`crate::file_access`]).
  /// Only a regular file is read, and at most [`MAX_READ_FILE`] bytes of it: a named pipe blocks
  /// when opened and a device like `/dev/zero` never reaches end of file.
@@ -1388,13 +1430,13 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
      read_file_capped(path, MAX_READ_FILE, "file")
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
      Err(format!("{path}: files are opened through the browser on the web"))
  }
-@@ -704,7 +704,7 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+@@ -707,7 +707,7 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
  /// [`read_file`] for a file that must be a regular file of at most `max` bytes, checked before
  /// anything is read (a font named by the user, which could be any size). The file is opened once
  /// and the read stops past `max`, so a file swapped or grown after the check is refused too (#3666).
@@ -1403,7 +1445,7 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn read_file_capped(path: &str, max: u64, what: &str) -> Result<Vec<u8>, String> {
      crate::file_access::check_read(path)?;
      let too_large = || format!("{path}: the {what} is larger than {} MB", max >> 20);
-@@ -722,7 +722,7 @@ pub fn read_file_capped(path: &str, max: u64, what: &str) -> Result<Vec<u8>, Str
+@@ -725,7 +725,7 @@ pub fn read_file_capped(path: &str, max: u64, what: &str) -> Result<Vec<u8>, Str
  /// The first `max` bytes of the file at `path` (fewer when it is shorter), inside the automation
  /// read root when there is one: enough to tell a file's format by its start. Only a regular file
  /// is opened: a named pipe would block the open until a writer appeared (#3666).
@@ -1412,23 +1454,23 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn read_file_head(path: &str, max: u64) -> Result<Vec<u8>, String> {
      use std::io::Read;
      crate::file_access::check_read(path)?;
-@@ -739,13 +739,13 @@ pub fn wasm_read_file_fallback(path: &str) -> Result<Vec<u8>, String> {
+@@ -742,13 +742,13 @@ pub fn wasm_read_file_fallback(path: &str) -> Result<Vec<u8>, String> {
  }
-
+ 
  /// Web fallback for [`read_file_capped`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file_capped(path: &str, _max: u64, _what: &str) -> Result<Vec<u8>, String> {
      wasm_read_file_fallback(path)
  }
-
+ 
  /// Web fallback for [`read_file_head`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file_head(path: &str, _max: u64) -> Result<Vec<u8>, String> {
      wasm_read_file_fallback(path)
  }
-@@ -778,7 +778,7 @@ impl std::fmt::Display for FileCheckError {
+@@ -781,7 +781,7 @@ impl std::fmt::Display for FileCheckError {
  ///
  /// Ensures the path is within automation read and write roots, exists, is not a symbolic link,
  /// is not a directory, is a regular writable file, and does not exceed `max` bytes.
@@ -1437,23 +1479,23 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn check_regular_file_setting(path: &std::path::Path, max: u64, key: &str) -> Result<(), FileCheckError> {
      crate::file_access::check_read(&path.to_string_lossy()).map_err(FileCheckError::Access)?;
      crate::file_access::check_write(&path.to_string_lossy()).map_err(FileCheckError::Access)?;
-@@ -815,13 +815,13 @@ pub fn check_regular_file_setting(path: &std::path::Path, max: u64, key: &str) -
+@@ -818,13 +818,13 @@ pub fn check_regular_file_setting(path: &std::path::Path, max: u64, key: &str) -
  }
-
+ 
  /// Web fallback for [`check_regular_file_setting`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn check_regular_file_setting(path: &std::path::Path, _max: u64, _key: &str) -> Result<(), FileCheckError> {
      Err(FileCheckError::Access(format!("{}: files are opened through the browser on the web", path.display())))
  }
-
+ 
  /// An entry of [`list_dir`]: a file or folder (links followed).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  #[derive(Clone, Debug)]
  pub struct DirEntry {
      pub name: String,
-@@ -836,7 +836,7 @@ pub struct DirEntry {
+@@ -839,7 +839,7 @@ pub struct DirEntry {
  /// The files and folders in the folder at `path`, inside the automation read root (entries
  /// leading outside it, and ones that can't be read, are left out); at most `max` entries are
  /// looked at, and `true` says the listing was cut short there.
@@ -1462,8 +1504,8 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn list_dir(path: &std::path::Path, max: usize) -> Result<(Vec<DirEntry>, bool), String> {
      crate::file_access::check_read(&path.to_string_lossy())?;
      let read = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
-@@ -863,7 +863,7 @@ pub fn list_dir(path: &std::path::Path, max: usize) -> Result<(Vec<DirEntry>, bo
-
+@@ -866,7 +866,7 @@ pub fn list_dir(path: &std::path::Path, max: usize) -> Result<(Vec<DirEntry>, bo
+ 
  /// The title in the core properties of the Word package at `path` (a file of at most `max_file`
  /// bytes; at most `max_part` bytes of the part are read), inside the automation read root.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -1471,17 +1513,17 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  pub fn package_title(path: &std::path::Path, max_file: u64, max_part: u64) -> Option<String> {
      crate::file_access::check_read(&path.to_string_lossy()).ok()?;
      let (file, meta) = open_regular_file(path).ok()?;
-@@ -874,7 +874,7 @@ pub fn package_title(path: &std::path::Path, max_file: u64, max_part: u64) -> Op
+@@ -935,7 +935,7 @@ pub fn file_stamp(_path: &std::path::Path) -> Option<FileStamp> {
  }
-
+ 
  /// Rename without replacing another file, respecting both automation access roots.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn rename_file(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
      crate::file_access::check_read(&source.to_string_lossy())?;
      crate::file_access::check_write(&source.to_string_lossy())?;
-@@ -895,7 +895,7 @@ pub fn rename_file(source: &std::path::Path, destination: &std::path::Path) -> R
-
+@@ -956,7 +956,7 @@ pub fn rename_file(source: &std::path::Path, destination: &std::path::Path) -> R
+ 
  /// Whether `destination` names `source` in the same directory spelled with different case, and
  /// the directory holds no entry spelled exactly as `destination`.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -1489,9 +1531,9 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
  fn only_case_differs(source: &std::path::Path, destination: &std::path::Path) -> bool {
      let (Some(dir), Some(from), Some(to)) = (source.parent(), source.file_name(), destination.file_name()) else {
          return false;
-@@ -908,24 +908,24 @@ fn only_case_differs(source: &std::path::Path, destination: &std::path::Path) ->
+@@ -969,24 +969,24 @@ fn only_case_differs(source: &std::path::Path, destination: &std::path::Path) ->
  }
-
+ 
  /// Write `bytes` to the file at `path`, inside the automation write root when there is one.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1500,51 +1542,52 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
      // Like a document save: the old file is replaced only once the new bytes are fully written.
      safe_save::write(std::path::Path::new(path), bytes).map_err(|e| format!("{path}: {e}"))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn write_file(path: &str, _bytes: &[u8]) -> Result<(), String> {
      Err(format!("{path}: files are saved through the browser on the web"))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn open_path_with(path: &std::path::Path, _password: Option<&str>) -> Result<(Document, bool), String> {
      Err(format!("{}: files are opened through the browser on the web", path.display()))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn open_path_in(path: &std::path::Path, password: Option<&str>, _region: &wordcraft_geom::Region) -> Result<(Document, bool), String> {
      open_path_with(path, password)
  }
-@@ -935,7 +935,7 @@ pub fn save_path(path: &std::path::Path, doc: &Document) -> Result<(), String> {
+@@ -996,7 +996,7 @@ pub fn save_path(path: &std::path::Path, doc: &Document) -> Result<(), String> {
  }
-
+ 
  /// [`save_path`], encrypted with `password` as [`save_bytes_with`] does.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn save_path_with(path: &std::path::Path, doc: &Document, password: Option<&str>, opts: &ExportOptions) -> Result<(), String> {
-     crate::file_access::check_write(&path.to_string_lossy())?;
-     let bytes = save_bytes_with(&path.to_string_lossy(), doc, password, opts)?;
-@@ -943,20 +943,20 @@ pub fn save_path_with(path: &std::path::Path, doc: &Document, password: Option<&
+     save_path_checked(path, doc, password, opts, None).map(|_| ())
  }
-
+@@ -1017,13 +1017,13 @@ pub fn save_path_checked(
+ }
+ 
  /// Saves a document to `path` with optional password and export options on web targets.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn save_path_with(path: &std::path::Path, _doc: &Document, _password: Option<&str>, _opts: &ExportOptions) -> Result<(), String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
-
+ 
  /// Write `text` to `path` as it is (a Markdown file's own text), as safely as [`save_path_with`].
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn save_text_path(path: &std::path::Path, text: &str) -> Result<(), String> {
-     crate::file_access::check_write(&path.to_string_lossy())?;
-     safe_save::write(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+     save_text_path_checked(path, text, None).map(|_| ())
  }
-
+@@ -1037,7 +1037,7 @@ pub fn save_text_path_checked(path: &std::path::Path, text: &str, unchanged: Opt
+ }
+ 
  /// Write `text` to `path` as it is (a Markdown file's own text), as safely as [`save_path_with`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -1552,13 +1595,13 @@ index d142c9f00894fad854b91d1e1a8569c2f3619da7..bee386d03e80106113222cc47acd774a
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
 diff --git a/crates/engine/src/io/safe_save.rs b/crates/engine/src/io/safe_save.rs
-index e5c3b161b3157ed5ab1bc3a380dd076c15392b65..a10c32a317894e9e168342e70f371b280ca2fc19 100644
+index 735ac211e..ba9a0cd4e 100644
 --- a/crates/engine/src/io/safe_save.rs
 +++ b/crates/engine/src/io/safe_save.rs
 @@ -11,6 +11,18 @@ use std::io::{self, Write};
  use std::path::{Path, PathBuf};
  use std::sync::atomic::{AtomicU64, Ordering};
-
+ 
 +/// WASI instances have their own directory and no process ID.
 +fn process_tag() -> u32 {
 +    #[cfg(target_os = "wasi")]
@@ -1574,7 +1617,7 @@ index e5c3b161b3157ed5ab1bc3a380dd076c15392b65..a10c32a317894e9e168342e70f371b28
  /// Writes `bytes` safely to `path`, replacing an existing destination atomically via a
  /// temporary file. If the destination's folder refuses the temporary file, a new file
  /// is created directly and removed on failure; an existing file is left untouched.
-@@ -188,7 +200,7 @@ impl Temporary {
+@@ -209,7 +221,7 @@ impl Temporary {
          // A short name also works beside a destination already at the filename-length limit.
          for _ in 0..128 {
              let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -1583,7 +1626,7 @@ index e5c3b161b3157ed5ab1bc3a380dd076c15392b65..a10c32a317894e9e168342e70f371b28
              let mut options = OpenOptions::new();
              options.write(true).create_new(true);
              #[cfg(unix)]
-@@ -240,7 +252,7 @@ mod tests {
+@@ -264,7 +276,7 @@ mod tests {
          fn new() -> Self {
              static NEXT: AtomicU64 = AtomicU64::new(0);
              let path =
@@ -1593,7 +1636,7 @@ index e5c3b161b3157ed5ab1bc3a380dd076c15392b65..a10c32a317894e9e168342e70f371b28
              Self(path)
          }
 diff --git a/crates/engine/src/session.rs b/crates/engine/src/session.rs
-index e448d962fcded093906883af3a548827e9027f99..d20bf731fe0337819c0b8a1ab53de5f34705807a 100644
+index 1616e9fe2..99eced2af 100644
 --- a/crates/engine/src/session.rs
 +++ b/crates/engine/src/session.rs
 @@ -16,6 +16,7 @@ pub use documents::{DocInfo, DocState};
@@ -1614,20 +1657,20 @@ index e448d962fcded093906883af3a548827e9027f99..d20bf731fe0337819c0b8a1ab53de5f3
      pub sel: Selection,
      pub view: ViewState,
 diff --git a/crates/engine/src/session/documents.rs b/crates/engine/src/session/documents.rs
-index 40fdc8fdb85a6aaf57f62d46a74491e6bd5cc5c6..48c6cc5b74c3867196c73c016782db248510b8f8 100644
+index 68c608a53..298c15cc4 100644
 --- a/crates/engine/src/session/documents.rs
 +++ b/crates/engine/src/session/documents.rs
-@@ -252,6 +252,7 @@ impl Session {
+@@ -258,6 +258,7 @@ impl Session {
              // Shared by every open document.
              // Names the document it belongs to, so it never applies to another one.
-             review_style: _,
+             review_target: _,
 +            host_read_only: _,
              user_dict_path: _,
              default_user_dict_path: _,
              clipboard: _,
 diff --git a/crates/engine/src/session/host_access.rs b/crates/engine/src/session/host_access.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..dcb7ffd8a1ac025e4e1a43d7761d75537a1dc1c2
+index 000000000..dcb7ffd8a
 --- /dev/null
 +++ b/crates/engine/src/session/host_access.rs
 @@ -0,0 +1,180 @@
@@ -1812,10 +1855,10 @@ index 0000000000000000000000000000000000000000..dcb7ffd8a1ac025e4e1a43d7761d7553
 +    }
 +}
 diff --git a/crates/engine/src/session/layout.rs b/crates/engine/src/session/layout.rs
-index 9e17c9f191e8b3812b2955277842ddb098ec1c1b..3a3f439d23303192110ffa4a7ac4b5c3ed05379b 100644
+index 96dde3660..b92f4043d 100644
 --- a/crates/engine/src/session/layout.rs
 +++ b/crates/engine/src/session/layout.rs
-@@ -129,6 +129,9 @@ impl Session {
+@@ -158,6 +158,9 @@ impl Session {
      /// which is where the caret would be. The document, the selection, the undo history and Repeat
      /// are untouched. `None` when the command fails or isn't allowed here.
      pub fn preview_layout(&mut self, id: &str, params: &Value) -> Option<(Document, Selection, Arc<DocLayout>)> {
@@ -1826,10 +1869,10 @@ index 9e17c9f191e8b3812b2955277842ddb098ec1c1b..3a3f439d23303192110ffa4a7ac4b5c3
          // the copy's caret off it and may split its paragraph, so it is found again by its place.
          let typing = self.typing_word();
 diff --git a/crates/engine/src/session/lifecycle.rs b/crates/engine/src/session/lifecycle.rs
-index d7eefdbc626c7f60a870b79de6628299d670ad09..0ab9b9a9c86059215a2a7e1c57a58c3f70310112 100644
+index eb68c9c78..83be7f6e1 100644
 --- a/crates/engine/src/session/lifecycle.rs
 +++ b/crates/engine/src/session/lifecycle.rs
-@@ -88,6 +88,7 @@ impl Session {
+@@ -90,6 +90,7 @@ impl Session {
              go_back_step,
          } = DocState::new(doc, 1, ViewState::default());
          Session {
@@ -1838,10 +1881,10 @@ index d7eefdbc626c7f60a870b79de6628299d670ad09..0ab9b9a9c86059215a2a7e1c57a58c3f
              sel,
              view,
 diff --git a/crates/engine/src/session/run.rs b/crates/engine/src/session/run.rs
-index 3f5ed3fe6b1f6474036e8bc1bd2841d17a47c7a6..9b8eb29de03f3a7aa28bde1779a7565d3c04adb6 100644
+index 8c7dcd190..a64b0d665 100644
 --- a/crates/engine/src/session/run.rs
 +++ b/crates/engine/src/session/run.rs
-@@ -65,6 +65,20 @@ impl Session {
+@@ -75,6 +75,20 @@ impl Session {
      /// control channel). Mutating commands are undoable; a failed command leaves the document as
      /// it was; a panic inside a command becomes an error.
      pub fn run(&mut self, id: &str, params: &Value) -> Result<Value, CmdError> {
@@ -1863,10 +1906,10 @@ index 3f5ed3fe6b1f6474036e8bc1bd2841d17a47c7a6..9b8eb29de03f3a7aa28bde1779a7565d
              && let Some(mutates) = self.registry.get(id).map(|spec| spec.mutates)
          {
 diff --git a/crates/engine/src/session/snapshot.rs b/crates/engine/src/session/snapshot.rs
-index fb584c137a9944ac6a028545df6944b6beedea24..18c3eb609b0fd2bd397df1e75da9d08855fc48bf 100644
+index c56b1d6de..2985d5f0e 100644
 --- a/crates/engine/src/session/snapshot.rs
 +++ b/crates/engine/src/session/snapshot.rs
-@@ -69,6 +69,8 @@ impl Session {
+@@ -72,6 +72,8 @@ impl Session {
      /// whether a snapshot must cover it.
      pub fn edit_snapshot(&self) -> EditSnapshot {
          let Session {
@@ -1875,7 +1918,7 @@ index fb584c137a9944ac6a028545df6944b6beedea24..18c3eb609b0fd2bd397df1e75da9d088
              doc,
              sel,
              view: _,
-@@ -270,6 +272,9 @@ impl Session {
+@@ -278,6 +280,9 @@ impl Session {
      /// Why command `id` can't run now, for greying it out: its own `enabled` check, then what
      /// Restrict Editing refuses outright. `None` when it can run (or doesn't exist).
      pub fn why_disabled(&self, id: &str) -> Option<&'static str> {
@@ -1886,10 +1929,10 @@ index fb584c137a9944ac6a028545df6944b6beedea24..18c3eb609b0fd2bd397df1e75da9d088
          (spec.enabled)(self)
              .or_else(|| crate::cmd::md_source::refusal(self, id, spec.mutates))
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 8f65c5c680042c98b749d9aea164864d354829f8..2630df118c937206b77a92bcd90709db17fc0d51 100644
+index 4fabf14ab..7f7c71f0e 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
-@@ -14,9 +14,11 @@ use crate::{Session, cmd};
+@@ -14,10 +14,12 @@ use crate::{Session, cmd};
  mod bidi;
  mod documents;
  mod find_apostrophes;
@@ -1897,13 +1940,14 @@ index 8f65c5c680042c98b749d9aea164864d354829f8..2630df118c937206b77a92bcd90709db
  mod fit_one_page;
  mod font_sizes;
  mod fonts;
+ mod home_borders_cells;
 +mod host_readonly;
  mod ime_noop;
  mod page_number_formats_in_lists;
  mod para_tools;
 diff --git a/crates/engine/src/tests/file_import.rs b/crates/engine/src/tests/file_import.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..120249a7223f5393ddfa9fa01fe09cae8fbd51da
+index 000000000..120249a72
 --- /dev/null
 +++ b/crates/engine/src/tests/file_import.rs
 @@ -0,0 +1,58 @@
@@ -1967,7 +2011,7 @@ index 0000000000000000000000000000000000000000..120249a7223f5393ddfa9fa01fe09cae
 +}
 diff --git a/crates/engine/src/tests/host_readonly.rs b/crates/engine/src/tests/host_readonly.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0cb20d1ccdbe04de873c403f836993dd560a88c9
+index 000000000..0cb20d1cc
 --- /dev/null
 +++ b/crates/engine/src/tests/host_readonly.rs
 @@ -0,0 +1,133 @@
@@ -2105,7 +2149,7 @@ index 0000000000000000000000000000000000000000..0cb20d1ccdbe04de873c403f836993dd
 +    assert_eq!(native(&s), before);
 +}
 diff --git a/crates/fonts/build.rs b/crates/fonts/build.rs
-index 8efb2ce3cebee39c974baf9aa337363c01b1952a..1a948267d51c1faf51b80bd9c5c332f064d0a655 100644
+index 8efb2ce3c..1a948267d 100644
 --- a/crates/fonts/build.rs
 +++ b/crates/fonts/build.rs
 @@ -19,7 +19,7 @@ fn main() {
@@ -2119,7 +2163,7 @@ index 8efb2ce3cebee39c974baf9aa337363c01b1952a..1a948267d51c1faf51b80bd9c5c332f0
                          println!("cargo::error=CRAFT_FONTS_DIR={}: no {s} font in fonts/manifest.txt (craft-fonts too old?)", dir.display());
 @@ -44,11 +44,16 @@ fn main() {
  const REQUIRED_SCRIPTS: &[&str] = &["Jpan", "Hans"];
-
+ 
  /// One `CraftFont { .. }` initialiser per manifest line, and the scripts the embedded fonts cover.
 +fn is_browser_target() -> bool {
 +    std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32")
@@ -2136,32 +2180,48 @@ index 8efb2ce3cebee39c974baf9aa337363c01b1952a..1a948267d51c1faf51b80bd9c5c332f0
      let mut covered = Vec::new();
      for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index 2c7b33632bfecba37d2cc1ec2bfce569da01f66c..bba608a96471dd23b16f3e7ab520243c9ad576f0 100644
+index d9b65304f..01d75e6a1 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
-@@ -34,6 +34,7 @@ impl WordApp {
+@@ -39,6 +39,7 @@ impl WordApp {
      /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
      /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
      pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
 +        self.check_host_access(id)?;
-         // Undo and Redo act on whole steps: a SmartArt typing run still open is folded into its one step first,
-         // or Undo would take back only the last keystroke of it.
-         if matches!(id, "edit.undo" | "edit.undoTo" | "edit.redo") {
-@@ -112,6 +113,13 @@ impl WordApp {
+         if id == "file.close"
+             && let Some(result) = self.raise_closing()
+         {
+@@ -84,7 +85,7 @@ impl WordApp {
+         };
+         let applied = applied_font(id, &params);
+         let previous = std::mem::replace(&mut self.user_origin, true);
+-        let r = if bitmap_if_empty { self.execute_command(id, params, true) } else { self.execute_user(id, params) };
++        let r = if bitmap_if_empty { self.execute_command(id, params, true, false) } else { self.execute_user(id, params) };
+         self.user_origin = previous;
+         // A save error already on the status line is the reason to see; the refusal shows otherwise.
+         if let (Some(e), true) = (refused, r.is_ok()) {
+@@ -154,7 +155,7 @@ impl WordApp {
      /// Run a command for a script or an agent (control channel, MCP bridge): never asks first.
      /// UI-level commands (`ui.*`) are handled here, the rest by the engine.
      pub fn execute(&mut self, id: &str, params: Value) -> Result<Value, String> {
-+        self.execute_inner(id, params, false)
-+    }
-+
-+    fn execute_inner(&mut self, id: &str, params: Value, host_import: bool) -> Result<Value, String> {
+-        self.execute_command(id, params, false)
++        self.execute_command(id, params, false, false)
+     }
+ 
+     /// Resolving a comment saves the text typed in an open edit of its thread first and flushes
+@@ -193,7 +194,10 @@ impl WordApp {
+         }
+     }
+ 
+-    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
++    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool, host_import: bool) -> Result<Value, String> {
 +        if !host_import {
 +            self.check_host_access(id)?;
 +        }
          self.clear_command_targets(id);
          if let Some(error) = self.document_required_error(id) {
              return Err(error);
-@@ -142,12 +150,26 @@ impl WordApp {
+@@ -231,12 +235,26 @@ impl WordApp {
              }
              return r;
          }
@@ -2185,15 +2245,14 @@ index 2c7b33632bfecba37d2cc1ec2bfce569da01f66c..bba608a96471dd23b16f3e7ab520243c
 +                export(&name, &bytes)?;
 +                return Ok(json!({"downloaded":name, "bytes":bytes.len()}));
 +            }
-             // A save with a password encrypts this and later saves (`file.save`'s `password`).
-             if matches!(id, "file.save" | "file.saveAs")
-                 && let Some(pw) = params.get("password").filter(|v| !v.is_null())
-@@ -230,10 +252,20 @@ impl WordApp {
+             // `copy` (File › Export, #6131) writes a copy: the document keeps its unsaved changes,
+             // its name and its save stamps, as for a PDF.
+             let as_copy = self.copy_save(id, &name, &params)?;
+@@ -326,7 +344,21 @@ impl WordApp {
          let math_session = self.session.math.as_ref().map(|m| m.session);
          let composing_before = !self.canvas.ime_preedit.is_empty();
          let old_path = self.session.path.clone();
--        let r = if self.ime_origin {
--            self.session.run_ime(id, &params).map_err(|e| e.to_string())
+-        let r = if self.ime_origin { self.session.run_ime(id, &params) } else { self.session.run(id, &params) };
 +        if self.services.host_document_fixed && id == "file.open" && !host_import && params.get("data").is_some() && self.document_unsaved() {
 +            return Err("Save the current document before importing another file.".into());
 +        }
@@ -2203,19 +2262,19 @@ index 2c7b33632bfecba37d2cc1ec2bfce569da01f66c..bba608a96471dd23b16f3e7ab520243c
 +            id
 +        };
 +        let r = if host_import {
-+            self.session.open_from_host(&params).map_err(|e| e.to_string())
++            self.session.open_from_host(&params)
 +        } else if self.ime_origin {
-+            self.session.run_ime(command, &params).map_err(|e| e.to_string())
-         } else {
--            self.session.run(id, &params).map_err(|e| e.to_string())
-+            self.session.run(command, &params).map_err(|e| e.to_string())
-         };
-         if self.session.ime_body_epoch() != body_epoch {
-             self.canvas.ime_interrupted_preedit |= composing_before;
-@@ -309,6 +341,110 @@ impl WordApp {
++            self.session.run_ime(command, &params)
++        } else {
++            self.session.run(command, &params)
++        };
+         // Only the engine's no-content result can fall back. Protection and insertion failures
+         // still report their own error, and the empty paste did not create an undo step.
+         if bitmap_if_empty
+@@ -391,6 +423,110 @@ impl WordApp {
          r
      }
-
+ 
 +    pub(crate) fn host_command_visible(&self, id: &str) -> bool {
 +        if !self.services.host_document_fixed || id.is_empty() {
 +            return true;
@@ -2304,7 +2363,7 @@ index 2c7b33632bfecba37d2cc1ec2bfce569da01f66c..bba608a96471dd23b16f3e7ab520243c
 +    /// The private port may bootstrap a read-only visit without enabling editor commands.
 +    pub fn open_host_document(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
 +        let data = wordcraft_engine::cmd::insert::base64_encode(bytes);
-+        self.execute_inner("file.open", json!({"path": name, "data": data}), true)
++        self.execute_command("file.open", json!({"path": name, "data": data}), false, true)
 +            .map(|_| ())
 +    }
 +
@@ -2324,10 +2383,10 @@ index 2c7b33632bfecba37d2cc1ec2bfce569da01f66c..bba608a96471dd23b16f3e7ab520243c
      fn keep_web_font(&self, id: &str, params: &Value, result: &Value) {
          match id {
 diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
-index 6e98ba438de7e0650d817efebd5b97bd7f5c232a..91f746639eaa6d503a1d71f10baacb7a32d268a6 100644
+index 0751d3e2b..7d9790fad 100644
 --- a/crates/ui-egui/src/app/files.rs
 +++ b/crates/ui-egui/src/app/files.rs
-@@ -276,6 +276,9 @@ impl WordApp {
+@@ -369,6 +369,9 @@ impl WordApp {
      /// Web: a save of this document is still in the browser's picker (#1315). The document
      /// looks saved, but nothing is written yet, so New/Open ask first.
      pub(crate) fn save_unconfirmed(&self) -> bool {
@@ -2338,26 +2397,26 @@ index 6e98ba438de7e0650d817efebd5b97bd7f5c232a..91f746639eaa6d503a1d71f10baacb7a
          self.saves_in_flight.iter().any(|s| s.marked_saved && s.document == document)
      }
 diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
-index a873e521bf39fa6675f3a12c39af6cac4d6c85f5..cd50badcb2cae195870a0533fe4fbee0c0a7fbbc 100644
+index d259b4fff..949dd5a26 100644
 --- a/crates/ui-egui/src/panes.rs
 +++ b/crates/ui-egui/src/panes.rs
-@@ -20,7 +20,7 @@ mod side;
- mod state;
-
- use comments::comments;
--pub(crate) use comments::{commit_comment, commit_reply, flush_comment_drafts, has_comment_drafts, state_has_drafts};
-+pub(crate) use comments::{commit_comment, commit_reply, flush_comment_drafts, has_comment_drafts, native_draft_revision, state_has_drafts};
+@@ -23,7 +23,7 @@ use comments::comments;
+ pub(crate) use comments::{
+     after_comment_command, bind_balloon_comment_draft, commit_comment, commit_open_comment_edit, commit_reply, flush_comment_drafts,
+     flush_parked_comment_drafts, flush_resolved_reply_draft, has_comment_drafts, reconcile_active_comment_draft, reconcile_comment_draft,
+-    resolved_comment_draft, set_comment_draft, state_has_drafts,
++    native_draft_revision, resolved_comment_draft, set_comment_draft, state_has_drafts,
+ };
  use host::Content;
  #[cfg(test)]
- pub(crate) use host::apply;
 diff --git a/crates/ui-egui/src/panes/comments.rs b/crates/ui-egui/src/panes/comments.rs
-index af654db70b19170400d0916a79ab6d66c27d53a1..c87fab440d2629a7b3daf9357e5f622d6ccca197 100644
+index 1b05ecd0d..ab4a3c381 100644
 --- a/crates/ui-egui/src/panes/comments.rs
 +++ b/crates/ui-egui/src/panes/comments.rs
-@@ -113,6 +113,19 @@ fn draft_of(app: &WordApp, id: u32) -> Option<String> {
-     app.canvas.comments.editing.as_ref().filter(|(t, i, _)| (t.0, *i) == key).map(|(_, _, text)| text.clone())
+@@ -176,6 +176,19 @@ pub(crate) fn resolved_comment_draft(app: &WordApp) -> Option<u32> {
+     app.canvas.comment_draft_id.filter(|id| app.canvas.comments.editing.is_some() && app.session.doc.comments.get(id).is_some_and(|c| c.resolved))
  }
-
+ 
 +pub(crate) fn native_draft_revision(app: &WordApp) -> u64 {
 +    use std::hash::{Hash, Hasher};
 +    let state = &app.canvas.comments;
@@ -2375,7 +2434,7 @@ index af654db70b19170400d0916a79ab6d66c27d53a1..c87fab440d2629a7b3daf9357e5f622d
  /// kept after the document refused it): closing the page would lose it.
  pub(crate) fn has_comment_drafts(app: &WordApp) -> bool {
 diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
-index ff3090a89842d283f3c68d539b22c3dfca908fd6..2b5bf817df55c8e79a486279b53941e92f02159b 100644
+index ff3090a89..2b5bf817d 100644
 --- a/crates/ui-egui/src/services.rs
 +++ b/crates/ui-egui/src/services.rs
 @@ -1,7 +1,15 @@
