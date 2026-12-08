@@ -99,6 +99,10 @@ export async function fileRequestError(response: Response, kind: FileRequestKind
     server = null
   }
   // The body cap answers "Request body too large", which says less than the fallback.
+  // A 409 has several causes (a name in the way, a file only the running
+  // crew runtime may overwrite); the server's own sentence already says which
+  // and what to do, so a generic "rename it" would send the person wrong.
+  if (response.status === 409 && server) return new FileRequestError(409, sentence(server), server)
   const reason = response.status === 413 || !server ? fallbackReason(response.status, kind) : server
   return new FileRequestError(response.status, `${sentence(reason)} ${nextStep(response.status, kind)}`, server)
 }

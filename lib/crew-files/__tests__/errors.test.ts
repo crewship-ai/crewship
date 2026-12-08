@@ -33,6 +33,13 @@ describe("fileRequestError — a reason and a next step for each refusal", () =>
     expect(error.message).toBe("The file is too large. One upload can be at most 16 MiB. Split the file or compress it.")
   })
 
+  it("409 keeps the server's own reason without a generic next step", async () => {
+    const owned = await fileRequestError(response(JSON.stringify({ error: "file is owned by the crew runtime; it can only be overwritten while the crew container is running" }), 409))
+    expect(owned.message).toBe("File is owned by the crew runtime; it can only be overwritten while the crew container is running.")
+    const bare = await fileRequestError(response("", 409))
+    expect(bare.message).toBe("That name is already taken. Something with that name is in the way. Rename the file and try again.")
+  })
+
   it("an answer without JSON still gives a usable sentence", async () => {
     const error = await fileRequestError(response("<html>Bad gateway</html>", 502, "text/html"))
     expect(error.message).toBe("The server answered HTTP 502. The server had a problem. Try again in a moment.")
