@@ -13,10 +13,10 @@ import (
 // Chat v5 P6: may the Artifacts panel say "Only people in this chat and
 // <crew> can open these."? Only when it is true for what the panel lists:
 //
-//   - Shared with <agent>: the agent's output files. Every trusted workspace
-//     member can read them (GET /agents/{id}/files is a read-role route), so
-//     each such member must be in this chat's audience or a member of the
-//     agent's crew.
+//   - Shared with <agent>: the agent's output files. Crew members and
+//     workspace OWNERs/ADMINs can read them (callerReachesCrew on GET
+//     /agents/{id}/files), so each such reader outside the crew must be in
+//     this chat's audience.
 //   - Made in this chat: the pages the client names (page_id, at most 10).
 //     Each must be a private page (private_audience, no folder, no crew
 //     owner) whose owner is in this chat's audience. Any other page keeps its
@@ -103,9 +103,9 @@ func (h *ChatArtifactsAudienceHandler) Audience(w http.ResponseWriter, r *http.R
 		return v, err
 	}
 
-	// Agent files: trusted members outside the chat and the crew.
+	// Agent files: readers outside the crew (OWNERs and ADMINs) who are not in the chat.
 	rows, err := h.db.QueryContext(ctx, `SELECT wm.user_id FROM workspace_members wm
-		WHERE wm.workspace_id = ? AND wm.access_mode = 'trusted'
+		WHERE wm.workspace_id = ? AND wm.access_mode = 'trusted' AND UPPER(wm.role) IN ('OWNER', 'ADMIN')
 		  AND NOT EXISTS (SELECT 1 FROM crew_members cm WHERE cm.crew_id = ? AND cm.user_id = wm.user_id)
 		ORDER BY wm.user_id LIMIT ?`, workspaceID, crewID.String, artifactsAudienceMaxMembers+1)
 	if err != nil {

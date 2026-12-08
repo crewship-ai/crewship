@@ -40,6 +40,9 @@ func (h *ProxyHandler) AgentFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []interface{}{})
 		return
 	}
+	if !requireCrewReach(w, r, h.db, crewID.String) {
+		return
+	}
 
 	ipcPath := fmt.Sprintf("/crews/%s/files?agent_slug=%s", url.PathEscape(crewID.String), url.QueryEscape(slug.String))
 	if r.URL.Query().Get("recursive") == "true" {
@@ -244,6 +247,9 @@ func (h *ProxyHandler) AgentFileDownload(w http.ResponseWriter, r *http.Request)
 		replyError(w, http.StatusNotFound, "Agent not found")
 		return
 	}
+	if !requireCrewReach(w, r, h.db, crewID.String) {
+		return
+	}
 
 	cleanPath, ok := normalizeRequestPath(filePath)
 	if !ok {
@@ -317,6 +323,9 @@ func (h *ProxyHandler) AgentFileSave(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Agent not found")
 		return
 	}
+	if !requireCrewReach(w, r, h.db, crewID.String) {
+		return
+	}
 
 	cleanPath, ok := normalizeRequestPath(filePath)
 	if !ok {
@@ -359,6 +368,9 @@ func (h *ProxyHandler) CrewFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		replyError(w, http.StatusNotFound, "Crew not found")
+		return
+	}
+	if !requireCrewReach(w, r, h.db, crewID) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files", url.PathEscape(crewID))
@@ -416,6 +428,9 @@ func (h *ProxyHandler) CrewFileDownload(w http.ResponseWriter, r *http.Request) 
 	}
 	if !found {
 		replyError(w, http.StatusNotFound, "Crew not found")
+		return
+	}
+	if !requireCrewReach(w, r, h.db, crewID) {
 		return
 	}
 	cleanPath, ok := normalizeRequestPath(filePath)
@@ -486,6 +501,9 @@ func (h *ProxyHandler) CrewFileSave(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Crew not found")
 		return
 	}
+	if !requireCrewReach(w, r, h.db, crewID) {
+		return
+	}
 	cleanPath, ok := normalizeRequestPath(filePath)
 	if !ok {
 		replyError(w, http.StatusBadRequest, "Invalid file path")
@@ -525,6 +543,9 @@ func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Crew not found")
 		return
 	}
+	if !requireCrewReach(w, r, h.db, crewID) {
+		return
+	}
 	cleanPath, ok := normalizeRequestPath(filePath)
 	if !ok {
 		replyError(w, http.StatusBadRequest, "Invalid file path")
@@ -556,6 +577,9 @@ func (h *ProxyHandler) AgentContainerFiles(w http.ResponseWriter, r *http.Reques
 		agentID, workspaceID).Scan(&crewID)
 	if err != nil || !crewID.Valid {
 		replyError(w, http.StatusNotFound, "Agent not found or not assigned to a crew")
+		return
+	}
+	if !requireCrewReach(w, r, h.db, crewID.String) {
 		return
 	}
 

@@ -90,6 +90,12 @@ func (h *ProxyHandler) RunFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, runFilesResponse{CrewID: "", Files: []runProducedFile{}})
 		return
 	}
+	// The run's files sit beside the crew's chat attachments; only people who
+	// reach the crew may list them.
+	if reach, rerr := callerReachesCrew(r, h.db, crewID.String); rerr != nil || !reach {
+		writeJSON(w, http.StatusOK, runFilesResponse{CrewID: "", Files: []runProducedFile{}})
+		return
+	}
 
 	// Run window. If the run is still running (ended_at empty) use "now" as
 	// the upper bound so in-flight artefacts still surface.

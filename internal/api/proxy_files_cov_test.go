@@ -212,6 +212,11 @@ func TestAgentFileDownload_SidecarNon200Maps404(t *testing.T) {
 
 func TestAgentFileDownload_ProtectedConfigNeverReachesIPC(t *testing.T) {
 	h, userID, wsID, crewID, agentID, calls := covPFRig(t)
+	// The VIEWER is enrolled in the crew, so the protected-path rule (not the
+	// crew boundary) is what refuses them.
+	if _, err := h.db.Exec(`INSERT INTO crew_members (id, crew_id, user_id) VALUES ('pf-cm', ?, ?)`, crewID, userID); err != nil {
+		t.Fatal(err)
+	}
 	paths := []string{
 		".mcp.json",
 		crewID + "/pf-agent/.codex/config.toml",
