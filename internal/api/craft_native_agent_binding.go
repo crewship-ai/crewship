@@ -180,6 +180,11 @@ func (m *craftNativeAgentManager) checkDirectMandate(ctx context.Context, tx *sq
 	if g.Mode != craftNativeAgentModeApply {
 		return errCraftNativeAgentProposalRequired
 	}
+	// A crew's shared document is never written by an agent directly, even
+	// on the owner's explicit choice: the agent proposes, a person applies.
+	if shared, err := pageIsCrewShared(ctx, tx, g.Scope.WorkspaceID, g.Scope.ArtifactID); err != nil || shared {
+		return errCraftNativeAgentProposalRequired
+	}
 	if g.ModeExplicit {
 		return nil
 	}

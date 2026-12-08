@@ -89,10 +89,15 @@ func (m *craftNativeHTTP) pageAuthorityForView(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return result, err
 	}
-	if !write && !sharedPreview && !m.pages.mayReadNativeWithoutComment(ctx, scope.WorkspaceID, rec, viewer) {
+	// A crew's shared document: content access by crew membership (crew_shared_documents.go).
+	crewRead, crewWrite, err := crewSharedContentAccess(ctx, tx, scope.WorkspaceID, rec.ID, source.UserID, role)
+	if err != nil {
+		return result, err
+	}
+	if !write && !sharedPreview && !crewRead && !m.pages.mayReadNativeWithoutComment(ctx, scope.WorkspaceID, rec, viewer) {
 		return result, errCraftNativeAccess
 	}
-	if !visible || write && !m.pages.mayEditSpec(ctx, scope.WorkspaceID, source.UserID, role, rec) {
+	if !visible && !crewRead || write && !crewWrite && !m.pages.mayEditSpec(ctx, scope.WorkspaceID, source.UserID, role, rec) {
 		return result, errCraftNativeAccess
 	}
 	if err = tx.QueryRowContext(ctx, `SELECT d.application_id,d.engine_revision,d.engine_sha256,d.editor_bundle,CAST(w.authority_revision AS TEXT),wm.id,wm.access_revision FROM craft_native_documents d JOIN workspaces w ON w.id=d.workspace_id JOIN workspace_members wm ON wm.workspace_id=w.id WHERE d.page_id=? AND d.workspace_id=? AND wm.user_id=? AND w.deleted_at IS NULL`, scope.ArtifactID, scope.WorkspaceID, source.UserID).Scan(&result.application, &result.pin.revision, &result.pin.sha256, &result.pin.bundle, &result.workspaceEpoch, &result.memberID, &result.memberRevision); err != nil {
@@ -106,7 +111,7 @@ func (m *craftNativeHTTP) pageAuthorityForView(ctx context.Context, tx *sql.Tx, 
 	}
 	result.record = rec
 	result.expiry = expiry
-	result.privateRead = write || m.pages.mayReadNativePrivate(ctx, scope.WorkspaceID, source.UserID, role, rec)
+	result.privateRead = write || crewRead || m.pages.mayReadNativePrivate(ctx, scope.WorkspaceID, source.UserID, role, rec)
 	return result, nil
 }
 
