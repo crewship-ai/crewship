@@ -270,6 +270,12 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// the per-Server atomic instead of a local.
 	var serverPtr *Server
 	fileWatcher := fileserver.NewWatcher(cfg.Storage.BasePath, logger, func(crewID string, event fileserver.FileEvent) {
+		// A chat attachment belongs to its chat's audience. The crew channel
+		// and the journal reach every workspace member, so its name, size and
+		// chat id never travel there.
+		if isAttachmentEventPath(event.Path) {
+			return
+		}
 		wsHub.BroadcastChannel("crew", crewID, "file.event", event)
 		if serverPtr == nil {
 			return
