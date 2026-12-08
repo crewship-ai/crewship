@@ -1274,7 +1274,7 @@ index c6c309d76..06be75538 100644
  fn close_document(s: &mut Session, v: &Value) -> CmdResult {
      let id = match v.get("id").filter(|x| !x.is_null()) {
 diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
-index ef1b2b67f..c039723c2 100644
+index ef1b2b67f..f907378f3 100644
 --- a/crates/engine/src/io.rs
 +++ b/crates/engine/src/io.rs
 @@ -2,7 +2,7 @@
@@ -1585,7 +1585,7 @@ index ef1b2b67f..c039723c2 100644
  pub fn save_text_path(path: &std::path::Path, text: &str) -> Result<(), String> {
      save_text_path_checked(path, text, None).map(|_| ())
  }
-@@ -1037,7 +1037,7 @@ pub fn save_text_path_checked(path: &std::path::Path, text: &str, unchanged: Opt
+@@ -1037,17 +1037,45 @@ pub fn save_text_path_checked(path: &std::path::Path, text: &str, unchanged: Opt
  }
  
  /// Write `text` to `path` as it is (a Markdown file's own text), as safely as [`save_path_with`].
@@ -1594,6 +1594,46 @@ index ef1b2b67f..c039723c2 100644
  pub fn save_text_path(path: &std::path::Path, _text: &str) -> Result<(), String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
+ 
+-#[cfg(target_arch = "wasm32")]
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ pub fn save_text_path_checked(path: &std::path::Path, _text: &str, _unchanged: Option<FileStamp>) -> Result<FileStamp, String> {
+     Err(format!("{}: files are saved through the browser on the web", path.display()))
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
++/// A WASI engine writes into the host's private scratch directory, which nothing else changes
++/// while it runs, so it writes the file whole and skips AutoSave's unchanged-on-disk check.
++#[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
++fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<FileStamp, String> {
++    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
++    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
++    Ok(FileStamp { len: meta.len(), modified: meta.modified().ok() })
++}
++
++#[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
++pub fn save_text_path_checked(path: &std::path::Path, text: &str, _unchanged: Option<FileStamp>) -> Result<FileStamp, String> {
++    crate::file_access::check_write(&path.to_string_lossy())?;
++    write_whole(path, text.as_bytes())
++}
++
++#[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
++pub fn save_path_checked(
++    path: &std::path::Path,
++    doc: &Document,
++    password: Option<&str>,
++    opts: &ExportOptions,
++    _unchanged: Option<FileStamp>,
++) -> Result<FileStamp, String> {
++    crate::file_access::check_write(&path.to_string_lossy())?;
++    let bytes = save_bytes_with(&path.to_string_lossy(), doc, password, opts)?;
++    write_whole(path, &bytes)
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ pub fn save_path_checked(
+     path: &std::path::Path,
+     _doc: &Document,
 diff --git a/crates/engine/src/io/safe_save.rs b/crates/engine/src/io/safe_save.rs
 index 735ac211e..ba9a0cd4e 100644
 --- a/crates/engine/src/io/safe_save.rs
