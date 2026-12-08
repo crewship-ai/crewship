@@ -103,7 +103,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     ;(async () => {
       const agentResponse = await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}?workspace_id=${ws}`, { signal: controller.signal })
       if (!agentResponse.ok) throw httpError(agentResponse.status)
-      const agent: { crew_id?: string | null; crew_name?: string | null; slug?: string | null; name?: string | null } = await agentResponse.json()
+      const agent: { crew_id?: string | null; crew_name?: string | null; crew?: { name?: string | null } | null; slug?: string | null; name?: string | null } = await agentResponse.json()
       const crewId = agent?.crew_id ?? null
       if (!crewId) { if (gen === generation.current) setListing({ status: "ready", crewId: null, root: "crew", tree: [] }); return }
       const slug = agent?.slug || null
@@ -118,7 +118,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
         if (!filesResponse.ok) throw httpError(filesResponse.status)
         rows = await filesResponse.json()
       }
-      if (gen === generation.current) setListing({ status: "ready", crewId, crewName: agent?.crew_name, agentSlug: slug, agentName: agent?.name, root: actual, tree: buildTopLevelTree(rows ?? []) })
+      if (gen === generation.current) setListing({ status: "ready", crewId, crewName: agent?.crew?.name ?? agent?.crew_name, agentSlug: slug, agentName: agent?.name, root: actual, tree: buildTopLevelTree(rows ?? []) })
     })().catch((error: unknown) => {
       if (controller.signal.aborted || gen !== generation.current) return
       setListing({ status: "error", message: scopeErrorMessage(error) })
