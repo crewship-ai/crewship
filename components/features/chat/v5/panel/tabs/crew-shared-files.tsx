@@ -21,6 +21,8 @@ export interface CrewSharedFile {
   created_at: string
   uploaded_by?: string
   document?: { page_id: string; slug: string; application: string; state: "preparing" | "ready" }
+  /** False until the person who shared the file opens it: the others can only download it. */
+  can_open?: boolean
 }
 
 const OPEN_REFUSAL: Record<string, string> = {
@@ -109,7 +111,13 @@ export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate }: {
           <li key={file.id} className="flex items-center gap-1 rounded-md py-1 pl-1.5 text-body hover:bg-accent">
             <span className="min-w-0 flex-1 truncate" title={file.uploaded_by ? `${file.filename} · ${file.uploaded_by}` : file.filename}>{file.filename}</span>
             <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(file.size_bytes)}</small>
-            {opensAsDocument(file.filename) && (
+            {opensAsDocument(file.filename) && file.can_open === false && (
+              <small className="shrink-0 text-micro text-muted-foreground" data-testid="crew-shared-not-opened"
+                title={`${file.uploaded_by || "The person who shared it"} has not opened it as a Sheet yet. You can download it meanwhile.`}>
+                Download only
+              </small>
+            )}
+            {opensAsDocument(file.filename) && file.can_open !== false && (
               <button type="button" onClick={() => void open(file)} disabled={busy === file.id} data-testid="crew-shared-open"
                 aria-label={`Open ${file.filename}`} title="Open in Sheet"
                 className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">

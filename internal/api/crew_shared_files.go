@@ -44,6 +44,10 @@ type crewSharedFile struct {
 	// Document names the native document made from the file, once it is
 	// ready; the uploader also sees one still being made.
 	Document *crewSharedFileDocument `json:"document,omitempty"`
+	// CanOpen: this caller may open the file as a document now. Until the
+	// person who shared it opens it first, the others can only download it,
+	// and the panel says so before they try.
+	CanOpen bool `json:"can_open"`
 }
 
 type crewSharedFileDocument struct {
@@ -118,6 +122,7 @@ func (h *ProxyHandler) ListCrewSharedFiles(w http.ResponseWriter, r *http.Reques
 		if doc.PageID != "" && (doc.State == "ready" || uploader == userID && userID != "") {
 			f.Document = &doc
 		}
+		f.CanOpen = crewSharedApplication(f.Filename) == "gridcraft" && (doc.State == "ready" || uploader == userID && userID != "")
 		out = append(out, f)
 	}
 	if err := rows.Err(); err != nil {

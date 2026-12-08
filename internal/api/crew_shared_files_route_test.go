@@ -124,11 +124,18 @@ func TestCrewSharedFilesThroughTheRouter(t *testing.T) {
 	file := func(id any) string {
 		return "/api/v1/crews/" + crew + "/shared-files/" + url.PathEscape(id.(string)) + "?workspace_id=" + ws
 	}
+	if rr := get("u-alice", list); !strings.Contains(rr.Body.String(), `"can_open":true`) {
+		t.Fatalf("the sharer cannot open the file: %s", rr.Body)
+	}
 	for _, user := range []string{"u-bob", "u-vera"} {
 		rr := get(user, list)
 		body := rr.Body.String()
 		if rr.Code != http.StatusOK || !strings.Contains(body, "plan.xlsx") || strings.Contains(body, "notes.txt") {
 			t.Fatalf("%s lists shared files: %d %s", user, rr.Code, body)
+		}
+		// Nobody opened it yet: a colleague is told up front it only downloads.
+		if !strings.Contains(body, `"can_open":false`) {
+			t.Fatalf("%s may open a file its sharer has not opened: %s", user, body)
 		}
 		for _, private := range []string{"chat-secret-x", "Salary talk", "attachments/"} {
 			if strings.Contains(body, private) {

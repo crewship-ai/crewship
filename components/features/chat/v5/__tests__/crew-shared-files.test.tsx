@@ -73,6 +73,19 @@ describe("files shared with the crew", () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
+  it("says up front that a file not yet opened by its sharer only downloads", async () => {
+    apiFetch.mockImplementation((raw: unknown) => {
+      const url = String(raw ?? "")
+      if (url.startsWith("/api/v1/crews/c1/shared-files?")) return json({ files: [{ ...files[0], can_open: false, uploaded_by: "Alice" }] })
+      return json({}, 404)
+    })
+    render(<CrewSharedFiles workspaceId="ws" crewId="c1" navigate={vi.fn()} />)
+    expect(await screen.findByTestId("crew-shared-not-opened")).toHaveTextContent("Download only")
+    expect(screen.getByTestId("crew-shared-not-opened")).toHaveAttribute("title", expect.stringContaining("Alice has not opened it"))
+    expect(screen.queryByRole("button", { name: "Open Plan.xlsx" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Download Plan.xlsx" })).toBeInTheDocument()
+  })
+
   it("renders nothing when nothing is shared or the crew is out of reach", async () => {
     apiFetch.mockImplementation(() => json({ error: "Only members" }, 403))
     const { container } = render(<CrewSharedFiles workspaceId="ws" crewId="c1" />)
