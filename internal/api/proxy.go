@@ -27,7 +27,15 @@ type ProxyHandler struct {
 	// restrictedRuns is the router's restricted run registry; the restricted
 	// history reads its run state from it. Nil in handler-only tests.
 	restrictedRuns *restrictedRunRegistry
+	// storagePath is the storage root chat attachment blobs live under
+	// (<root>/attachments/<workspace>/…). Empty means no storage provider was
+	// wired: chat uploads then fail with a 503 rather than falling back to
+	// the agent's output tree.
+	storagePath string
 }
+
+// SetStoragePath points the chat attachment surface at the storage root.
+func (h *ProxyHandler) SetStoragePath(p string) { h.storagePath = p }
 
 // NewProxyHandler creates a ProxyHandler that communicates with the sidecar via the given Unix socket path.
 func NewProxyHandler(db *sql.DB, logger *slog.Logger, socketPath string) *ProxyHandler {

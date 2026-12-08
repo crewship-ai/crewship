@@ -274,15 +274,19 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	// it answers {filename,size,path,agent_path}, and that shape is a contract
 	// the composer decodes, so the spec is corrected to it here.
 	//
-	// `path` is agent-relative (attachments/<chatId>/<attachmentId>/<filename>)
-	// and `agent_path` is the same location inside the container. The list adds
-	// the row's own identity and checksum, which is what the delete takes.
-	add("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentV1", object(map[string]any{"filename": str(), "size": integer(), "path": str(), "agent_path": str()}))
+	// `path` is the reference the message names
+	// (attachments/<chatId>/<attachmentId>/<filename>). `storage` says where
+	// the bytes are: "blob" (outside every container; `agent_path` is empty and
+	// the agent reads it by id) or "output" (uploaded before the blob store;
+	// `agent_path` is the file inside the container). The list adds the row's
+	// own identity and checksum, which is what the delete takes.
+	attachmentStorage := map[string]any{"type": "string", "enum": []string{"output", "blob"}}
+	add("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentV1", object(map[string]any{"id": str(), "filename": str(), "size": integer(), "path": str(), "agent_path": str(), "storage": attachmentStorage}))
 	add("GET", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentListV1", array(object(map[string]any{
 		"id": str(), "workspace_id": str(), "owner_type": str(), "owner_id": str(),
 		"filename": str(), "content_type": str(), "size_bytes": integer(), "sha256": str(),
 		"uploaded_by_user_id": str(), "uploaded_by_agent_id": str(), "uploaded_by_name": str(),
-		"created_at": str(), "path": str(), "agent_path": str(),
+		"created_at": str(), "path": str(), "agent_path": str(), "storage": attachmentStorage,
 	})))
 	addNoContent("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}")
 	add("PUT", "/api/v1/agents/{agentId}/files/save", "RemainingAgentFileSavedV1", object(map[string]any{"path": str(), "saved": boolean(), "message": str()}))

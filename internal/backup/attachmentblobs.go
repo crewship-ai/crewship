@@ -32,6 +32,7 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -76,8 +77,9 @@ func attachmentRefs(dump *DBDump) (order []string, byWorkspace map[string][]stri
 	seenPair := map[string]bool{}
 	for _, row := range dump.Tables["attachments"] {
 		if isChatAttachmentRow(row) {
-			// Not content-addressed: the bytes ride in the crew's /output
-			// section at storage_key (#5588).
+			// An output chat attachment is not content-addressed: the bytes
+			// ride in the crew's /output section at storage_key (#5588). A
+			// blob-stored chat attachment rides here like any other owner.
 			continue
 		}
 		sha, _ := row["sha256"].(string)
@@ -102,16 +104,48 @@ func attachmentRefs(dump *DBDump) (order []string, byWorkspace map[string][]stri
 }
 
 // attachmentOwnerChat is attachments.owner_type for a chat upload. A chat
-// attachment is the one owner that is NOT content-addressed: the chat upload
-// path writes its bytes into the agent's output tree at storage_key
+// attachment uploaded before the blob store took over (attachments.storage =
+// 'output') is the one kind that is NOT content-addressed: its bytes are in the
+// agent's output tree at storage_key
 // (<crew>/<agent>/attachments/<chat>/<id>/<file>), and they travel with the
-// crew's /output section, never under attachments/<workspace>/<sha>. The
-// readers in internal/api/attachments.go make the same split.
+// crew's /output section, never under attachments/<workspace>/<sha>. A chat
+// attachment with storage = 'blob' is content-addressed like every other
+// owner and travels in the attachment-blobs section. The readers in
+// internal/api/attachments.go make the same split.
 const attachmentOwnerChat = "chat"
 
+// attachmentStorageBlob is attachments.storage for a chat attachment in the
+// content-addressed tree.
+const attachmentStorageBlob = "blob"
+
+// isChatAttachmentRow reports whether a dumped row is a chat attachment whose
+// bytes are in the output tree. A row without a storage value (a bundle
+// written before the column existed) is one: that is what every chat row was.
 func isChatAttachmentRow(row map[string]any) bool {
 	owner, _ := row["owner_type"].(string)
-	return owner == attachmentOwnerChat
+	storage, _ := row["storage"].(string)
+	return owner == attachmentOwnerChat && storage != attachmentStorageBlob
+}
+
+// outputChatAttachmentSQL is the SQL twin of isChatAttachmentRow, for the
+// instance checks that read a database directly. hasStorage says whether the
+// attachments table has the storage column; a database from before it has
+// only output chat rows.
+func outputChatAttachmentSQL(hasStorage bool) string {
+	if !hasStorage {
+		return "owner_type = '" + attachmentOwnerChat + "'"
+	}
+	return "(owner_type = '" + attachmentOwnerChat + "' AND storage <> '" + attachmentStorageBlob + "')"
+}
+
+// attachmentsHaveStorageColumn reports whether db's attachments table has the
+// storage column (migration 20261208160057).
+func attachmentsHaveStorageColumn(ctx context.Context, db *sql.DB) (bool, error) {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('attachments') WHERE name = 'storage'`).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // validChatAttachmentKey reports whether a chat attachment's storage_key is

@@ -1,11 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,62 +10,66 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
-// Chat attachments — the upload, the list and the delete.
+// Chat attachments — the upload, the list, the download and the delete.
 //
-// ── The location contract ──────────────────────────────────────────────────
+// ── Where the bytes live ───────────────────────────────────────────────────
 //
-// A chat attachment is the one attachment kind whose PATH is a product
-// contract rather than an implementation detail. The file surfaces inside the
-// agent container at
+// A chat attachment is stored in the content-addressed blob tree every other
+// owner uses (<root>/attachments/<workspace>/<sha[:2]>/<sha>), with
+// attachments.storage = 'blob'. No container mounts that tree. It used to be
+// written into the agent's output tree at
 //
 //	/output/<agentSlug>/attachments/<chatId>/<attachmentId>/<filename>
 //
-// and prompts, lib/attachment-message.ts and the ask-form renderer all put
-// that string in front of the agent. It is therefore never content-addressed:
-// a digest-named path would be unreadable to the reader it exists for.
+// but that tree is the crew container's /output mount, and every agent of a
+// crew runs in that one container as one uid: a run started from any chat,
+// by any member, could open any other chat's files. Rows written that way keep
+// storage = 'output' and keep working exactly as before — listed with their
+// agent path, downloaded and deleted through the crewshipd file routes.
 //
-// ── What the attachment id segment is doing there ──────────────────────────
+// A run reads a blob attachment only through the server
+// (chat_attachments_internal.go), which admits a run for the attachments of
+// its own chat. The agent is told the attachment id and the command, not a
+// path (chatbridge agentTurnContent).
 //
-// It used to be attachments/<chatId>/<filename>, and the filename was the
-// storage identity. Uploading different bytes under one name overwrote the
-// blob, while the metadata was de-duplicated by (chat, sha256, filename) — so
-// two rows could name one storage_key, each claiming a different checksum,
-// with only the last bytes surviving. A message's path did not identify the
-// version the agent read, and neither provenance nor deletion could be built
-// on top of it (chat surface audit 2026-08-13, P0.2).
+// ── The reference a message names ──────────────────────────────────────────
 //
-// The identity is the ROW ID, not the digest, and it is the id that makes the
-// location unique. That choice is made against the reclaim story: content
-// addressing is what forces the refcount ("may these bytes go? only if no
-// other row names them"), and a refcount is exactly what this arc must not
-// have, because its blob path has to stay readable and per-chat. One upload,
-// one id, one directory, one file — so deleting an attachment is unlinking its
-// own bytes, with nothing to arbitrate. The digest stays on the row as the
-// integrity witness for what the agent read; the id is the identity.
+// The upload still answers `path` = attachments/<chatId>/<attachmentId>/<filename>
+// for a blob row. The composer writes that string into the message
+// (lib/attachment-message.ts) and the chat queue resolves it back to this row
+// by chat, id and filename (chatqueue.StoredChatAttachments), so the message
+// format and its chips are the same for both storages. For a blob row it is a
+// reference, not a file.
 //
-// The filename stays the last segment, so everything that made the old path
-// legible still holds.
+// ── Identity ───────────────────────────────────────────────────────────────
+//
+// The identity is the ROW ID. A blob row's bytes are content-addressed and
+// may be shared by every row in the workspace with the same digest, so
+// deleting one is "remove the row, then the blob if nothing names it" — the
+// refcount every content-addressed owner uses (attachments.go). An output
+// row's directory is its own, so deleting it unlinks that directory.
 //
 // ── The publication order ──────────────────────────────────────────────────
 //
-// Metadata first, bytes second, promotion third. See reserveChatAttachment and
+// Metadata first, bytes second, promotion third. See storeChatAttachment and
 // the migration 20260813212500_chat_attachment_publication_state.sql. The rule
 // the whole surface rests on:
 //
-//	a 201 means there is a `stored` row AND bytes at its storage_key.
+//	a 201 means there is a `stored` row AND bytes behind it.
 //
-// Every failure leaves a `pending` row — invisible to the list, never returned
-// to a caller, reclaimable with its bytes by the collector in
-// attachments_gc.go. The direction that used to be possible, bytes with no
-// row, is gone: nothing is written to storage before a row names it.
+// Every failure leaves at most a `pending` row — invisible to the list, never
+// returned to a caller, reclaimable with its bytes by the collector in
+// attachments_gc.go.
 
 // Attachment publication states. The domain is enforced here rather than by a
 // CHECK constraint (SQLite cannot ALTER one on), and both readers fail safe on
@@ -84,9 +85,8 @@ const (
 // POST /api/v1/agents/{agentId}/chats/{chatId}/attachments
 //
 // Body: multipart/form-data with one "file" field (25 MB cap).
-// Returns: {filename, size, path, agent_path}. That shape is consumed by the
-// composer and is deliberately unchanged by the identity work above — only the
-// VALUE of `path` gained a segment.
+// Returns: {filename, size, path, agent_path, id, storage}. agent_path is empty
+// for a blob-stored attachment: there is no file in the container.
 func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
 	chatID := r.PathValue("chatId")
@@ -152,57 +152,17 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		replyError(w, http.StatusBadRequest, "read upload body")
 		return
 	}
-	sum := sha256.Sum256(body)
-	digest := hex.EncodeToString(sum[:])
 
-	// (1) Reserve the identity. Nothing reaches storage until this row exists.
-	ref, err := h.reserveChatAttachment(r, workspaceID, chatID, filename, digest, len(body), scope)
-	if err != nil {
-		replyInternalError(w, h.logger, "reserve chat attachment", err)
-		return
-	}
-
-	// (2) Publish the bytes at the location the row records. localfs.Write
-	// handles MkdirAll + permissions on the host side.
-	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s",
-		url.PathEscape(scope.crewID), url.QueryEscape(ref.storageKey))
-	resp, err := h.ipcPut(r.Context(), ipcPath, bytes.NewReader(body))
-	if err != nil {
-		h.abandonChatAttachment(r, ref)
-		replyError(w, http.StatusBadGateway, "Failed to save attachment")
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		h.abandonChatAttachment(r, ref)
-		// Forward the IPC diagnostic — but as a sentence, not as a nested
-		// document. Bound the read: a runaway IPC error body shouldn't be
-		// able to OOM us.
-		buf, _ := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
-		writeJSON(w, resp.StatusCode, map[string]string{"error": attachmentSaveErrorMessage(buf)})
-		return
-	}
-
-	// (3) Publish the row. Until this commits the attachment does not exist as
-	// far as any reader is concerned, and a failure here is a failure of the
-	// request — answering 201 for a row we could not promote would put the
-	// "success means recorded" rule back where it was.
-	if err := h.publishChatAttachment(r, ref); err != nil {
-		replyInternalError(w, h.logger, "publish chat attachment", err)
+	ref, status, msg := h.storeChatAttachment(r, workspaceID, chatID, filename, body, scope)
+	if status != 0 {
+		replyError(w, status, msg)
 		return
 	}
 
 	if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"filename": filename,
-		"size":     len(body),
-		"path":     ref.relPath,
-		// Agent-side absolute path — handy for the LLM prompt so the
-		// agent can read the attachment without guessing.
-		"agent_path": chatAttachmentAgentPath(scope.slug, ref.relPath),
-	})
+	writeJSON(w, http.StatusCreated, ref.uploadResponse(filename, len(body), scope))
 }
 
 // ListAgentChatAttachments returns every published attachment on one chat.
@@ -292,11 +252,11 @@ func (h *ProxyHandler) DeleteAgentChatAttachment(w http.ResponseWriter, r *http.
 		return
 	}
 
-	var storageKey string
+	var storageKey, storage, digest string
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT storage_key FROM attachments
+		`SELECT storage_key, storage, sha256 FROM attachments
 		  WHERE id = ? AND chat_id = ? AND workspace_id = ? AND owner_type = ?`,
-		attachmentID, chatID, workspaceID, string(attachmentOwnerChat)).Scan(&storageKey)
+		attachmentID, chatID, workspaceID, string(attachmentOwnerChat)).Scan(&storageKey, &storage, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Already gone (or never existed under this chat). Idempotent.
 		w.WriteHeader(http.StatusNoContent)
@@ -304,6 +264,21 @@ func (h *ProxyHandler) DeleteAgentChatAttachment(w http.ResponseWriter, r *http.
 	}
 	if err != nil {
 		replyInternalError(w, h.logger, "load chat attachment for delete", err)
+		return
+	}
+	if storage == attachmentStorageBlob {
+		// A blob may be shared by every row in the workspace with the same
+		// bytes, so the ROW goes first and the blob only when nothing names it
+		// any more — the issue delete's order. A failed unlink leaves an
+		// unreferenced blob, which the hourly sweep collects.
+		if _, err := h.db.ExecContext(r.Context(),
+			`DELETE FROM attachments WHERE id = ? AND chat_id = ? AND workspace_id = ?`,
+			attachmentID, chatID, workspaceID); err != nil {
+			replyInternalError(w, h.logger, "delete chat attachment", err)
+			return
+		}
+		unlinkAttachmentBlobIfUnreferenced(context.WithoutCancel(r.Context()), h.db, h.logger, h.storagePath, workspaceID, digest)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -422,17 +397,36 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	var filename, storageKey string
+	var filename, storageKey, storage, digest string
 	var contentType sql.NullString
-	err := h.db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage_key FROM attachments
+	err := h.db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage_key, storage, sha256 FROM attachments
 		WHERE id = ? AND chat_id = ? AND workspace_id = ? AND owner_type = ? AND state = ?`,
-		attachmentID, chatID, workspaceID, string(attachmentOwnerChat), attachmentStateStored).Scan(&filename, &contentType, &storageKey)
+		attachmentID, chatID, workspaceID, string(attachmentOwnerChat), attachmentStateStored).Scan(&filename, &contentType, &storageKey, &storage, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, http.StatusNotFound, "Attachment not found")
 		return
 	}
 	if err != nil {
 		replyInternalError(w, h.logger, "load chat attachment", err)
+		return
+	}
+	if storage == attachmentStorageBlob {
+		f, size, ok := h.openChatAttachmentBlob(w, chatID, workspaceID, digest)
+		if !ok {
+			return
+		}
+		defer f.Close()
+		if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
+			return
+		}
+		ct, disposition := chatAttachmentDownloadFraming(contentType.String)
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
+		setChatAttachmentDownloadHeaders(w)
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		if _, err := io.Copy(w, f); err != nil {
+			h.logger.Debug("chat attachment download stream error", "error", err, "chat_id", chatID)
+		}
 		return
 	}
 	// The crewshipd funnel refuses the protected agent config files itself;
@@ -455,24 +449,67 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 	if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
 		return
 	}
-	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType.String, ";", 2)[0]))
-	disposition := "attachment"
-	if chatAttachmentInlineTypes[ct] {
-		disposition = "inline"
-	} else {
-		ct = "application/octet-stream"
-	}
+	ct, disposition := chatAttachmentDownloadFraming(contentType.String)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	w.Header().Set("Cache-Control", "private, no-store")
+	setChatAttachmentDownloadHeaders(w)
 	if cl := resp.Header.Get("Content-Length"); cl != "" {
 		w.Header().Set("Content-Length", cl)
 	}
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		h.logger.Debug("chat attachment download stream error", "error", err, "chat_id", chatID)
 	}
+}
+
+// openChatAttachmentBlob opens a blob-stored chat attachment for the
+// download. The path is derived from (workspace, digest) — never from
+// storage_key — exactly as the issue download does, so a drifted key cannot
+// name another tenant's tree. Anything but a regular file is a 404.
+func (h *ProxyHandler) openChatAttachmentBlob(w http.ResponseWriter, chatID, workspaceID, digest string) (*os.File, int64, bool) {
+	notFound := func() (*os.File, int64, bool) {
+		replyError(w, http.StatusNotFound, "Attachment not found")
+		return nil, 0, false
+	}
+	if h.storagePath == "" {
+		return notFound()
+	}
+	abs, err := attachmentBlobPath(h.storagePath, workspaceID, digest)
+	if err != nil {
+		return notFound()
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			h.logger.Warn("open chat attachment blob", "error", err, "chat_id", chatID)
+		}
+		return notFound()
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return notFound()
+	}
+	return f, info.Size(), true
+}
+
+// chatAttachmentDownloadFraming is the Content-Type and disposition of a chat
+// attachment download, the same for both storages: a small set of types
+// renders inline, anything else downloads as octet-stream.
+func chatAttachmentDownloadFraming(contentType string) (ct, disposition string) {
+	ct = strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	if chatAttachmentInlineTypes[ct] {
+		return ct, "inline"
+	}
+	return "application/octet-stream", "attachment"
+}
+
+// setChatAttachmentDownloadHeaders sets the hardening headers both storages
+// share. Content-Type and Content-Disposition are set by the handler itself,
+// where the file-bytes route invariant looks for them.
+func setChatAttachmentDownloadHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Cache-Control", "private, no-store")
 }
 
 // ── paths ──────────────────────────────────────────────────────────────────
@@ -559,38 +596,131 @@ func chatAttachmentRelFromStorageKey(key string, scope chatAttachmentScope) stri
 
 // ── the two-phase write ────────────────────────────────────────────────────
 
+// Where a chat attachment's bytes live (attachments.storage, migration
+// 20261208160057_attachment_storage.sql). The column is consulted for chat rows
+// only; every other owner is content-addressed and always was.
+const (
+	// attachmentStorageOutput: the bytes are at storage_key in the agent's
+	// output tree, which the crew container mounts. Every chat attachment
+	// uploaded before the blob store took over.
+	attachmentStorageOutput = "output"
+	// attachmentStorageBlob: the bytes are the content-addressed blob for
+	// (workspace_id, sha256), outside every container mount. A run reads one
+	// only through the server (chat_attachments_internal.go).
+	attachmentStorageBlob = "blob"
+)
+
 // chatAttachmentRef is one reserved identity: the row that exists, and the
 // place its bytes belong.
 type chatAttachmentRef struct {
-	id         string
-	relPath    string
-	storageKey string
+	id          string
+	relPath     string
+	storageKey  string
+	storage     string
+	workspaceID string
+	sha256      string
+	// published is true when the reservation resolved to a row that is
+	// already stored and needs no write (an identical re-upload).
+	published bool
+}
+
+// uploadResponse is the wire answer of both upload doors.
+//
+// `path` stays attachments/<chatId>/<attachmentId>/<filename> for a blob row
+// too: it is the reference the composer writes into the message, and what the
+// chat queue resolves back to this row (chatqueue.StoredChatAttachments). It is
+// no longer a file in the container, so `agent_path` is empty; the agent is
+// told the id and the command that reads it instead (chatbridge
+// agentTurnContent).
+func (ref chatAttachmentRef) uploadResponse(filename string, size int, scope chatAttachmentScope) chatStartAttachment {
+	out := chatStartAttachment{Filename: filename, Size: size, Path: ref.relPath, ID: ref.id, Storage: ref.storage}
+	if ref.storage == attachmentStorageOutput {
+		out.AgentPath = chatAttachmentAgentPath(scope.slug, ref.relPath)
+	}
+	return out
+}
+
+// storeChatAttachment is the one write path for a chat upload, shared by
+// AgentChatAttachment and the first-send endpoint: reserve the row, write the
+// blob, publish the row. On failure it returns the status and the sentence to
+// answer with, and leaves no published row behind.
+//
+// The bytes go to the content-addressed blob store under the storage root —
+// never into the agent's output tree. That tree is the crew container's
+// /output mount, which every run of every agent of the crew can read, so a
+// file put there is readable from any chat. Nothing here calls the crewshipd
+// IPC file routes.
+//
+// The blob write and the publish run under the (workspace, digest) lock, so
+// the refcounted unlink of a concurrent delete cannot remove the blob between
+// the write and the row naming it as stored. The pending row already names
+// the blob before the write, so the hourly sweep cannot collect it either.
+func (h *ProxyHandler) storeChatAttachment(r *http.Request, workspaceID, chatID, filename string, body []byte, scope chatAttachmentScope) (chatAttachmentRef, int, string) {
+	if h.storagePath == "" {
+		return chatAttachmentRef{}, http.StatusServiceUnavailable, "Attachment storage is not configured on this instance"
+	}
+	digest := attachmentDigest(body)
+
+	// (1) Reserve the identity. Nothing reaches storage until this row exists.
+	ref, err := h.reserveChatAttachment(r, workspaceID, chatID, filename, digest, len(body), scope)
+	if err != nil {
+		h.logger.Error("reserve chat attachment", "error", err)
+		return chatAttachmentRef{}, http.StatusInternalServerError, "The attachment could not be saved."
+	}
+	if ref.published {
+		return ref, 0, ""
+	}
+
+	// (2) Write the blob and (3) publish the row, as one critical section.
+	unlock := lockAttachmentBlob(workspaceID, digest)
+	if _, _, err := storeAttachmentBlob(h.storagePath, workspaceID, body); err != nil {
+		unlock()
+		h.abandonChatAttachment(r, ref)
+		h.logger.Error("write chat attachment blob", "error", err)
+		return chatAttachmentRef{}, http.StatusInternalServerError, "Failed to save attachment"
+	}
+	err = h.publishChatAttachment(r, ref)
+	unlock()
+	if err != nil {
+		// Until this commits the attachment does not exist as far as any
+		// reader is concerned, and answering 201 for a row we could not
+		// promote would break "success means recorded". The reservation (if
+		// it is still there) and the blob go with it, unless another row
+		// names the same bytes.
+		h.abandonChatAttachment(r, ref)
+		h.logger.Error("publish chat attachment", "error", err)
+		return chatAttachmentRef{}, http.StatusInternalServerError, "The attachment could not be saved."
+	}
+	return ref, 0, ""
 }
 
 // reserveChatAttachment writes the metadata row BEFORE anything is stored, in
-// state `pending`.
+// state `pending`, with storage = 'blob' and the content-addressed key.
 //
 // It mirrors the issue path's rules where they are about the DATA — the
 // filename is already a sanitised basename by the time it gets here, the
 // content type is resolved from the extension against the shared allowlist,
-// and the digest is computed over the bytes that are about to be stored — and
-// departs from it only on the blob location, which is this file's subject.
+// and the digest is computed over the bytes that are about to be stored.
 //
 // An extension outside the allowlist does NOT refuse the upload. The endpoint
 // has shipped for releases with no type restriction at all, and turning an
-// established chat feature into a 415 as a side effect of a lifecycle change
+// established chat feature into a 415 as a side effect of a storage change
 // would be a breaking change smuggled into a bookkeeping one. The row records
 // what the file actually is (application/octet-stream for an unrecognised
 // extension) rather than pretending it was refused.
 //
 // A UNIQUE violation is the de-duplication index doing its job: the same FILE
-// — same bytes, same name, same chat — is already an attachment. That is not
-// an error and must not become a second identity, because "one upload, one
-// blob" is what lets delete unlink without a refcount. The reservation
-// RESOLVES to the row that already exists and the bytes are re-published at
-// its recorded location, which is byte-identical to what is there and also
-// repairs the case where a previous attempt recorded the row and never landed
-// the file.
+// — same bytes, same name, same chat — is already an attachment, and the
+// reservation RESOLVES to that row instead of making a second identity:
+//
+//   - a blob row: the blob is written again (a no-op when present, a repair
+//     when a crash lost it) and the row re-published at the canonical key;
+//   - a stored output row (uploaded before the blob store): returned as it is,
+//     with nothing written. Its file is in the agent's tree and its messages
+//     name that path; moving it is the separate migration's job, and writing
+//     into the tree is exactly what this path no longer does;
+//   - an unpublished output row (a crash before its write landed; never shown
+//     to anybody): adopted into the blob store.
 func (h *ProxyHandler) reserveChatAttachment(r *http.Request, workspaceID, chatID, filename, digest string, size int, scope chatAttachmentScope) (chatAttachmentRef, error) {
 	contentType, err := resolveAttachmentType(filename)
 	if err != nil {
@@ -602,20 +732,22 @@ func (h *ProxyHandler) reserveChatAttachment(r *http.Request, workspaceID, chatI
 	}
 
 	id := generateCUID()
-	relPath := chatAttachmentRelPath(chatID, id, filename)
 	ref := chatAttachmentRef{
-		id:         id,
-		relPath:    relPath,
-		storageKey: scope.crewID + "/" + scope.slug + "/" + relPath,
+		id:          id,
+		relPath:     chatAttachmentRelPath(chatID, id, filename),
+		storageKey:  attachmentStorageKey(workspaceID, digest),
+		storage:     attachmentStorageBlob,
+		workspaceID: workspaceID,
+		sha256:      digest,
 	}
 
 	_, err = h.db.ExecContext(r.Context(), `
 		INSERT INTO attachments
 			(id, workspace_id, owner_type, chat_id, filename, content_type, size_bytes,
-			 sha256, storage_key, uploaded_by_user_id, state, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 sha256, storage_key, storage, uploaded_by_user_id, state, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ref.id, workspaceID, string(attachmentOwnerChat), chatID, filename, contentType,
-		size, digest, ref.storageKey, nullIfEmpty(userID), attachmentStatePending,
+		size, digest, ref.storageKey, ref.storage, nullIfEmpty(userID), attachmentStatePending,
 		time.Now().UTC().Format(time.RFC3339))
 	if err == nil {
 		return ref, nil
@@ -624,35 +756,32 @@ func (h *ProxyHandler) reserveChatAttachment(r *http.Request, workspaceID, chatI
 		return chatAttachmentRef{}, err
 	}
 
-	var existingID, existingKey string
+	var existingID, existingKey, existingStorage, existingState string
 	if err := h.db.QueryRowContext(r.Context(), `
-		SELECT id, storage_key FROM attachments
+		SELECT id, storage_key, storage, state FROM attachments
 		 WHERE chat_id = ? AND sha256 = ? AND filename = ?`,
-		chatID, digest, filename).Scan(&existingID, &existingKey); err != nil {
+		chatID, digest, filename).Scan(&existingID, &existingKey, &existingStorage, &existingState); err != nil {
 		return chatAttachmentRef{}, err
 	}
-	// A key outside this agent's namespace cannot be written through this crew's
-	// file endpoint (the agent's crew or slug changed since the upload), so the
-	// attachment adopts a location in the namespace it now lives in. Its
-	// identity is the id and storage_key is by design the mutable half — which
-	// is why the adopted key is built from the EXISTING id and not from the one
-	// generated above for the insert that lost. "The directory is the
-	// attachment's id" has to keep holding; the delete relies on it.
-	if !strings.HasPrefix(existingKey, scope.crewID+"/"+scope.slug+"/") {
-		existingKey = scope.crewID + "/" + scope.slug + "/" +
-			chatAttachmentRelPath(chatID, existingID, filename)
+	if existingStorage == attachmentStorageOutput && existingState == attachmentStateStored {
+		return chatAttachmentRef{
+			id:          existingID,
+			relPath:     chatAttachmentRelFromStorageKey(existingKey, scope),
+			storageKey:  existingKey,
+			storage:     attachmentStorageOutput,
+			workspaceID: workspaceID,
+			sha256:      digest,
+			published:   true,
+		}, nil
 	}
-	return chatAttachmentRef{
-		id:         existingID,
-		relPath:    chatAttachmentRelFromStorageKey(existingKey, scope),
-		storageKey: existingKey,
-	}, nil
+	ref.id = existingID
+	ref.relPath = chatAttachmentRelPath(chatID, existingID, filename)
+	return ref, nil
 }
 
 // publishChatAttachment promotes a reserved row to `stored` once its bytes are
-// in place. storage_key is written again in the same statement so the row and
-// the blob cannot disagree even in the adoption case above; for every ordinary
-// upload it is the value that is already there.
+// in place. storage and storage_key are written again in the same statement so
+// the row and the blob cannot disagree even in the adoption cases above.
 //
 // An UPDATE that matches NOTHING is a failure, not a no-op. It is not an error
 // to the driver — zero rows changed is a perfectly ordinary result — so the
@@ -660,14 +789,12 @@ func (h *ProxyHandler) reserveChatAttachment(r *http.Request, workspaceID, chatI
 // ("a 201 means there is a `stored` row") would hold only when nothing went
 // wrong. The way it matches nothing is the reservation disappearing underneath
 // the request: a concurrent DELETE of the same attachment, or an operator
-// clearing the table. The caller turns this into a 500, which is the truthful
-// answer — the bytes are published but no row records them, and this arc has no
-// refcount to arbitrate a compensating unlink (the next upload of the same file
-// re-publishes over them, and a chat delete takes the whole tree).
+// clearing the table. The caller turns this into a 500 and abandons the
+// reservation, which removes the blob it wrote unless another row names it.
 func (h *ProxyHandler) publishChatAttachment(r *http.Request, ref chatAttachmentRef) error {
 	res, err := h.db.ExecContext(r.Context(),
-		`UPDATE attachments SET state = ?, storage_key = ? WHERE id = ?`,
-		attachmentStateStored, ref.storageKey, ref.id)
+		`UPDATE attachments SET state = ?, storage = ?, storage_key = ? WHERE id = ?`,
+		attachmentStateStored, ref.storage, ref.storageKey, ref.id)
 	if err != nil {
 		return err
 	}
@@ -681,7 +808,8 @@ func (h *ProxyHandler) publishChatAttachment(r *http.Request, ref chatAttachment
 	return nil
 }
 
-// abandonChatAttachment removes a reservation whose bytes never landed.
+// abandonChatAttachment removes a reservation whose bytes never landed, and
+// then the blob if nothing else names it.
 //
 // Guarded on `state <> 'stored'` so a failed RE-upload against an attachment
 // that already exists cannot delete the good row underneath it. If this delete
@@ -695,10 +823,17 @@ func (h *ProxyHandler) publishChatAttachment(r *http.Request, ref chatAttachment
 // cleanest failure — a cancelled upload — would be the one that always left a
 // row for the collector.
 func (h *ProxyHandler) abandonChatAttachment(r *http.Request, ref chatAttachmentRef) {
-	if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()),
-		`DELETE FROM attachments WHERE id = ? AND state <> ?`, ref.id, attachmentStateStored); err != nil && h.logger != nil {
-		h.logger.Warn("abandon chat attachment reservation",
-			"attachment_id", ref.id, "error", err)
+	ctx := context.WithoutCancel(r.Context())
+	if _, err := h.db.ExecContext(ctx,
+		`DELETE FROM attachments WHERE id = ? AND state <> ?`, ref.id, attachmentStateStored); err != nil {
+		if h.logger != nil {
+			h.logger.Warn("abandon chat attachment reservation",
+				"attachment_id", ref.id, "error", err)
+		}
+		return
+	}
+	if ref.storage == attachmentStorageBlob {
+		unlinkAttachmentBlobIfUnreferenced(ctx, h.db, h.logger, h.storagePath, ref.workspaceID, ref.sha256)
 	}
 }
 
@@ -716,6 +851,10 @@ type chatAttachmentResponse struct {
 	attachmentResponse
 	Path      string `json:"path"`
 	AgentPath string `json:"agent_path"`
+	// Storage is "output" (a file in the agent's tree at agent_path) or "blob"
+	// (outside every container; agent_path is empty and an agent reads it by
+	// id through `crewship agent attachment read`).
+	Storage string `json:"storage"`
 }
 
 // chatAttachmentSelect is attachmentSelect plus storage_key. It is spelled out
@@ -731,7 +870,7 @@ const chatAttachmentSelect = `
 	         WHEN a.uploaded_by_user_id  IS NOT NULL THEN (SELECT full_name FROM users  WHERE id = a.uploaded_by_user_id)
 	         WHEN a.uploaded_by_agent_id IS NOT NULL THEN (SELECT name      FROM agents WHERE id = a.uploaded_by_agent_id)
 	       END,
-	       a.created_at, a.storage_key
+	       a.created_at, a.storage_key, a.storage
 	FROM attachments a`
 
 func scanChatAttachment(s interface{ Scan(...interface{}) error }, scope chatAttachmentScope) (chatAttachmentResponse, error) {
@@ -740,9 +879,15 @@ func scanChatAttachment(s interface{ Scan(...interface{}) error }, scope chatAtt
 	err := s.Scan(&out.ID, &out.WorkspaceID, &out.OwnerType, &out.OwnerID,
 		&out.Filename, &out.ContentType, &out.SizeBytes, &out.SHA256,
 		&out.UploadedByUserID, &out.UploadedByAgentID, &out.UploadedByName,
-		&out.CreatedAt, &storageKey)
+		&out.CreatedAt, &storageKey, &out.Storage)
 	if err != nil {
 		return chatAttachmentResponse{}, err
+	}
+	if out.Storage == attachmentStorageBlob {
+		// The reference the message names; there is no file behind it in
+		// the container.
+		out.Path = chatAttachmentRelPath(out.OwnerID, out.ID, out.Filename)
+		return out, nil
 	}
 	out.Path = chatAttachmentRelFromStorageKey(storageKey, scope)
 	out.AgentPath = chatAttachmentAgentPath(scope.slug, out.Path)
@@ -751,25 +896,13 @@ func scanChatAttachment(s interface{ Scan(...interface{}) error }, scope chatAtt
 
 // ── error text ─────────────────────────────────────────────────────────────
 
-// attachmentSaveErrorMessage turns the IPC save endpoint's error body into one
-// sentence the composer can put in a toast.
+// attachmentDeleteErrorMessage turns the IPC delete endpoint's error body into
+// one sentence the client can show, for an output-stored attachment.
 //
-// Two things were wrong with forwarding it verbatim. The IPC layer answers in
-// JSON, so `{"error": string(buf)}` nested a whole document inside a string
-// field — the user's toast read `{"error":"failed to save file"}`, braces and
-// all. And nothing in that text said which operation failed: the IPC route
-// serves the file editor and `crewship agent file-write` as well, so it can
-// only describe the DESTINATION ("the agent's output directory is owned by the
-// crew runtime… start the crew and retry"). Naming the attachment is this
-// layer's job, because this is the only layer that knows that is what the
-// caller was doing.
-func attachmentSaveErrorMessage(body []byte) string {
-	return attachmentIPCErrorMessage("save", body)
-}
-
-// attachmentDeleteErrorMessage is the same sentence for the unlink half. The
-// remedies the IPC layer describes are the same ones — a stopped crew owns the
-// tree, so it can refuse a removal for exactly the reason it refuses a write.
+// The IPC layer answers in JSON, so forwarding its body as the value of our own
+// error field would nest a document inside a string; and the IPC route serves
+// other callers, so only this layer knows the operation was an attachment
+// delete and can say so.
 func attachmentDeleteErrorMessage(body []byte) string {
 	return attachmentIPCErrorMessage("delete", body)
 }

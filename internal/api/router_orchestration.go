@@ -852,6 +852,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 		socketPath = config.DefaultSocketPath()
 	}
 	proxy := NewProxyHandler(r.db, r.logger, socketPath)
+	proxy.SetStoragePath(r.storagePath)
 	proxy.restrictedRuns = &r.restrictedRuns
 	chatShares := NewChatSharesHandler(r.db, proxy, r.logger)
 	// The first send of a new agent chat: create the chat, store its files
