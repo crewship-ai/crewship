@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { toPageView, type WirePage } from "@/hooks/use-pages"
 import { ARTIFACT_KINDS, artifactKind, artifactKindOfPage, comingKinds, creatableKinds, NO_CAPABILITIES, type ArtifactCapabilities } from "../artifact-kinds"
 
-const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true }
+const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true, figcraft: true } }
 
 describe("artifact kind registry", () => {
   it("is one ordered list with the library's keys and families", () => {

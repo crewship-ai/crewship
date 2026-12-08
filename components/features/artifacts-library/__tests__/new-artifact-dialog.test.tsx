@@ -26,7 +26,7 @@ vi.mock("@/lib/mooring/native-document-client", async () => ({ ...await vi.impor
 
 import { NewArtifactDialog } from "../new-artifact-dialog"
 
-const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true }
+const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true, figcraft: true } }
 const folder = (slug: string, name: string, over: Partial<PageFolderView> = {}): PageFolderView => ({
   id: slug, slug, name, icon: null, color: null, ownerRef: "crew/sales", ownerLabel: "Sales", pageCount: 0, aclVersion: 3, shared: "crews", createdAt: null, updatedAt: null, ...over,
 })
@@ -65,9 +65,9 @@ it("shows a thumbnail for every creatable kind, a Coming line for the rest, and 
 })
 
 it("leaves out kinds the workspace cannot create", () => {
-  m.caps = { ...ALL, projects: false, sheets: false, slides: false }
+  m.caps = { ...ALL, projects: false, sheets: false, slides: false, craftFiles: { pdfcraft: true } }
   mount()
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["page", "word"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["page", "word", "pdf"])
   expect(screen.getByText(/Coming:/)).toHaveTextContent("Coming: Project, Dashboard, Sheet, Slides")
 })
 

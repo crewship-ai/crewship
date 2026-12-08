@@ -42,6 +42,8 @@ export interface ArtifactCapabilities {
   sheets: boolean
   /** The instance administrator's mode for Word and Sheet ("open", "draining", "closed"), when the server reports it. */
   craftModes?: Partial<Record<"wordcraft" | "gridcraft", "open" | "draining" | "closed">>
+  /** File applications a new file can be created in (`craft_files`): PDF, CAD and FigCraft each need their own package. */
+  craftFiles?: Partial<Record<"pdfcraft" | "cadcraft" | "figcraft", boolean>>
   /** The caller may create Pages at all (role or page.create). Every kind needs it, agent-made ones too. */
   pages: boolean
 }
@@ -141,27 +143,27 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     starterPrompts: ["Add a Cart screen and unify the colors on this Design"],
     live: caps => caps.pages && caps.designs === true,
   },
-  // PDF, CAD and FigCraft files run on the same native Craft service as Sheet; each is its own kind.
+  // PDF, CAD and FigCraft are each their own kind, offered only where their package is installed and allowed.
   {
     key: "pdf", drafted: false, family: "document", accent: "red", label: "PDF", newLabel: "PDF document", plural: "PDFs", icon: FileType,
     description: "Fill, annotate and sign a PDF in PdfCraft", viewer: "PdfCraft", make: "upload", craftApp: "pdfcraft",
     placeholder: "Signed contract", templates: [], uploadExtensions: [".pdf"], starterPrompts: [],
     sample: { path: "/craft-samples/form.pdf", name: "form.pdf" },
-    live: caps => caps.pages && caps.sheets,
+    live: caps => caps.pages && caps.craftFiles?.pdfcraft === true,
   },
   {
     key: "cad", drafted: false, family: "document", accent: "amber", label: "CAD", newLabel: "CAD drawing", plural: "CAD drawings", icon: DraftingCompass,
     description: "Draw and edit a DXF drawing in CADCraft", viewer: "CADCraft", make: "upload", craftApp: "cadcraft",
     placeholder: "Site plan", templates: [], uploadExtensions: [".dxf"], starterPrompts: [],
     sample: { path: "/craft-samples/apartment.dxf", name: "apartment.dxf" },
-    live: caps => caps.pages && caps.sheets,
+    live: caps => caps.pages && caps.craftFiles?.cadcraft === true,
   },
   {
     key: "fig", drafted: false, family: "document", accent: "purple", label: "FigCraft", newLabel: "FigCraft design", plural: "FigCraft designs", icon: Shapes,
     description: "Vector design and layouts in FigCraft", viewer: "FigCraft", make: "upload", craftApp: "figcraft",
     placeholder: "Onboarding screens", templates: [], uploadExtensions: [".figcraft"], starterPrompts: [],
     sample: { path: "/craft-samples/glass-and-vectors.figcraft", name: "glass-and-vectors.figcraft" },
-    live: caps => caps.pages && caps.sheets,
+    live: caps => caps.pages && caps.craftFiles?.figcraft === true,
   },
 ]
 
@@ -181,7 +183,8 @@ export function creatableKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] 
 
 /** Listed in a "Coming" line rather than offered. */
 export function comingKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] {
-  return ARTIFACT_KINDS.filter(k => !k.live(caps) && (k.key !== "design" || caps.designs === true) && (k.key !== "docs" || caps.docs === true))
+  // A file application that is not installed is not "coming": the administrator installs it.
+  return ARTIFACT_KINDS.filter(k => !k.live(caps) && !k.craftApp && (k.key !== "design" || caps.designs === true) && (k.key !== "docs" || caps.docs === true))
 }
 
 /** The kind of an existing Page: the version head first, then the storage it reports; a plain Page is a Page. */
