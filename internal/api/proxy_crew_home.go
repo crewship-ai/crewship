@@ -44,6 +44,9 @@ func (h *ProxyHandler) CrewHomeFolders(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Crew not found")
 		return
 	}
+	if !requireCrewReach(w, r, h.db, crewID) {
+		return
+	}
 
 	data := crewHomeFoldersResponse{Folders: []json.RawMessage{}, BackupStatus: "none"}
 	if folders, partial, err := h.scanCrewHomeFolders(ctx, crewID); err != nil {

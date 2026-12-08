@@ -20,16 +20,37 @@ import (
 // It accepts the forms the routes see: a storage key with or without the crew
 // prefix, and the container view under /output.
 func chatAttachmentFolderChat(crewID, p string) (string, bool) {
-	p = strings.TrimPrefix(p, "/")
-	p = strings.TrimPrefix(p, "output/")
-	p = strings.TrimPrefix(p, crewID+"/")
-	seg := strings.Split(p, "/")
+	seg := attachmentPathSegments(crewID, p)
 	// <agent>/attachments/<chat>[/...]
-	if len(seg) >= 3 && seg[0] != "" && seg[1] == "attachments" && seg[2] != "" {
+	if len(seg) >= 3 && seg[0] != "" && isAttachmentsDir(seg[1]) && seg[2] != "" {
 		return seg[2], true
 	}
 	return "", false
 }
+
+// attachmentPathSegments splits a path the way the file system the host
+// runs on will resolve it: both separators, and the crew and output
+// prefixes in any letter case, since macOS and Windows hosts ignore case.
+func attachmentPathSegments(crewID, p string) []string {
+	p = strings.ReplaceAll(p, "\\", "/")
+	p = strings.TrimPrefix(p, "/")
+	if len(p) >= len("output/") && strings.EqualFold(p[:len("output/")], "output/") {
+		p = p[len("output/"):]
+	}
+	if crewID != "" && len(p) > len(crewID) && strings.EqualFold(p[:len(crewID)], crewID) && p[len(crewID)] == '/' {
+		p = p[len(crewID)+1:]
+	} else if strings.EqualFold(p, crewID) {
+		p = ""
+	}
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return nil
+	}
+	return strings.Split(p, "/")
+}
+
+// isAttachmentsDir: the folder that holds chat attachments, in any case.
+func isAttachmentsDir(name string) bool { return strings.EqualFold(name, "attachments") }
 
 // attachmentGate answers, per chat and once per request, whether the caller
 // may see what a chat's attachment folder holds.
@@ -133,35 +154,14 @@ func (g *attachmentGate) readsEveryChat() bool {
 	return role == "OWNER" || role == "ADMIN"
 }
 
-// requireAttachmentSafeDelete refuses deleting a folder that holds chat
+// requireAttachmentSafeDelete refuses deleting a folder that may hold chat
 // attachments, unless the caller may read every chat. crewshipd removes
-// folders recursively, so deleting the crew root, an agent's folder or its
-// attachments folder would take other people's attachments with it.
+// folders recursively, so deleting the crew root, any top-level folder (an
+// agent's, including one left behind by a deleted, renamed or moved agent)
+// or an attachments folder would take other people's attachments with it.
 func requireAttachmentSafeDelete(w http.ResponseWriter, r *http.Request, db *sql.DB, crewID, path string) bool {
-	p := strings.Trim(strings.TrimPrefix(path, crewID+"/"), "/")
-	if p == crewID {
-		p = ""
-	}
-	seg := []string{}
-	if p != "" {
-		seg = strings.Split(p, "/")
-	}
-	holds := false
-	switch {
-	case len(seg) == 0:
-		holds = true
-	case len(seg) == 2 && seg[1] == "attachments":
-		holds = true
-	case len(seg) == 1:
-		var one int
-		err := db.QueryRowContext(r.Context(), `SELECT 1 FROM agents WHERE crew_id = ? AND slug = ? AND workspace_id = ? LIMIT 1`,
-			crewID, seg[0], WorkspaceIDFromContext(r.Context())).Scan(&one)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			replyError(w, http.StatusInternalServerError, "Failed to check file access")
-			return false
-		}
-		holds = err == nil
-	}
+	seg := attachmentPathSegments(crewID, path)
+	holds := len(seg) <= 1 || len(seg) == 2 && isAttachmentsDir(seg[1])
 	if holds && !newAttachmentGate(r, db).readsEveryChat() {
 		replyError(w, http.StatusForbidden, "This folder holds chat attachments; only a workspace owner or admin can delete it.")
 		return false
