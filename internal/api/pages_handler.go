@@ -828,6 +828,13 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
 		return nil, err
 	}
 
+	// Documents shared with a crew the caller is in, one statement for the
+	// scope; each candidate is then held to the same rule the page read uses.
+	crewShared, err := crewSharedPagesFor(ctx, h.pageAuthReader(ctx), wsID, viewer)
+	if err != nil {
+		return nil, err
+	}
+
 	out := &pageIndex{folders: folders, acl: acl, rows: make([]pageIndexRow, 0, len(records))}
 	for i := range records {
 		rec := records[i]
@@ -851,6 +858,15 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
 		reach := h.pageReach(&rec, ownerCrewSlug, panels, rowViewer,
 			folderReachSlug(&rec, folders, acl, rowViewer),
 			anyGrantReachesPage(liveGrantsIn(grantsByPage[rec.ID], mine)))
+		if len(reach) == 0 && crewShared[rec.ID] && !rec.PrivateAudience {
+			read, _, err := crewSharedContentAccess(ctx, h.pageAuthReader(ctx), wsID, rec.ID, viewer.UserID, viewer.Role)
+			if err != nil {
+				return nil, err
+			}
+			if read {
+				reach = []string{pageReachCrewShared}
+			}
+		}
 		if len(reach) == 0 {
 			if !scope.keepUnreached {
 				continue
@@ -1015,7 +1031,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// as well, should a later rule let such a caller edit specs.
 	crewReadOnly := false
 	if !reachable {
-		crewRead, _, err := crewSharedContentAccess(r.Context(), h.db, wsID, rec.ID, user.ID, RoleFromContext(r.Context()))
+		crewRead, _, err := crewSharedContentAccess(r.Context(), h.pageAuthReader(r.Context()), wsID, rec.ID, user.ID, RoleFromContext(r.Context()))
 		if err != nil {
 			replyInternalError(w, h.logger, "resolve crew document reach", err)
 			return

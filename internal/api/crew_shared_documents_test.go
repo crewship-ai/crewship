@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -79,6 +80,39 @@ func TestCrewSharedDocumentContentAccess(t *testing.T) {
 		"cs-outsider": {},
 		"cs-guest":    {},
 	})
+
+	// The page index lists it for the crew, to read; a guest in the crew, the
+	// outsider and anyone once it turns private do not see it there.
+	listed := func(user string) []string {
+		t.Helper()
+		role := map[string]string{"cs-member": "MEMBER", "cs-viewer": "VIEWER", "cs-outsider": "MEMBER", "cs-guest": "MEMBER"}[user]
+		ctx := context.WithValue(t.Context(), ctxRole, role)
+		viewer, err := m.human.pages.loadViewer(ctx, ws, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index, err := m.human.pages.loadPageIndex(ctx, ws, viewer, pageOnly(page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(index.rows) == 0 {
+			return nil
+		}
+		if index.rows[0].canMove || index.rows[0].canRemoveFromFolder {
+			t.Fatalf("%s may manage the crew document from the listing", user)
+		}
+		return index.rows[0].reach
+	}
+	for user, want := range map[string]bool{"cs-member": true, "cs-viewer": true, "cs-outsider": false, "cs-guest": false} {
+		reach := listed(user)
+		if got := len(reach) == 1 && reach[0] == pageReachCrewShared; got != want {
+			t.Errorf("listing for %s: reach %v", user, reach)
+		}
+	}
+	// A guest gets nothing through the crew, whatever the caller checks first.
+	if read, _, err := crewSharedContentAccess(t.Context(), db, ws, page, "cs-guest", "MEMBER"); err != nil || read {
+		t.Fatalf("guest reaches the crew document: %v %v", read, err)
+	}
 
 	// A private Page is never crew content.
 	mustExec(t, db, `UPDATE pages SET private_audience=1 WHERE id=?`, page)
