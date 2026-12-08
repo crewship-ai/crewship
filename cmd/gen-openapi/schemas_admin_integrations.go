@@ -211,7 +211,7 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 			}, "created_at", "home_captured")),
 			"backup_status": map[string]any{"type": "string", "enum": []string{"available", "none", "unavailable"}},
 		}, "folders", "folders_available", "folders_partial", "latest_backup", "backup_status")},
-		"GET /api/v1/crews/{crewId}/files/download":    {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
+		"GET /api/v1/crews/{crewId}/files/download": {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
 		// Files from chats shared with the crew: named by attachment id, no chat metadata.
 		"GET /api/v1/crews/{crewId}/shared-files": {Response: object(map[string]any{
 			"files": array(object(map[string]any{
@@ -225,10 +225,10 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 			}, "id", "filename", "content_type", "size_bytes", "sha256", "created_at")),
 		}, "files")},
 		"GET /api/v1/crews/{crewId}/shared-files/{attachmentId}": {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
-		"PUT /api/v1/crews/{crewId}/files/save":        {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
-		"GET /api/v1/agents/{agentId}/container-files": {Response: list(anyObject())},
-		"GET /api/v1/users/{id}/avatar":                {Response: binary(), ResponseMedia: []string{"image/svg+xml"}},
-		"POST /api/v1/users/me/avatar":                 {Request: binary(), Response: anyObject()},
+		"PUT /api/v1/crews/{crewId}/files/save":                  {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
+		"GET /api/v1/agents/{agentId}/container-files":           {Response: list(anyObject())},
+		"GET /api/v1/users/{id}/avatar":                          {Response: binary(), ResponseMedia: []string{"image/svg+xml"}},
+		"POST /api/v1/users/me/avatar":                           {Request: binary(), Response: anyObject()},
 	}
 	authPublic := map[string]DomainSchema{
 		"GET /api/health":                 {Response: objectSchema(map[string]any{"status": stringSchema()})},
