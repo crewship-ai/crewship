@@ -66,7 +66,12 @@ func (h *ProxyHandler) AgentFiles(w http.ResponseWriter, r *http.Request) {
 	var data map[string]interface{}
 	if json.NewDecoder(resp.Body).Decode(&data) == nil {
 		if files, ok := data["files"]; ok && files != nil {
-			writeJSON(w, http.StatusOK, files)
+			visible, err := visibleFiles(r, h.db, crewID.String, files)
+			if err != nil {
+				replyError(w, http.StatusInternalServerError, "Failed to check file access")
+				return
+			}
+			writeJSON(w, http.StatusOK, visible)
 			return
 		}
 	}
@@ -267,6 +272,9 @@ func (h *ProxyHandler) AgentFileDownload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if !requireAttachmentAccess(w, r, h.db, crewID.String, fullPath) {
+		return
+	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID.String), url.QueryEscape(fullPath))
 
 	resp, err := h.ipcGet(r.Context(), ipcPath)
@@ -341,6 +349,9 @@ func (h *ProxyHandler) AgentFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !requireAttachmentAccess(w, r, h.db, crewID.String, fullPath) {
+		return
+	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s", url.PathEscape(crewID.String), url.QueryEscape(fullPath))
 
 	resp, err := h.ipcPut(r.Context(), ipcPath, r.Body)
@@ -400,7 +411,12 @@ func (h *ProxyHandler) CrewFiles(w http.ResponseWriter, r *http.Request) {
 	var data map[string]interface{}
 	if json.NewDecoder(resp.Body).Decode(&data) == nil {
 		if files, ok := data["files"]; ok && files != nil {
-			writeJSON(w, http.StatusOK, files)
+			visible, err := visibleFiles(r, h.db, crewID, files)
+			if err != nil {
+				replyError(w, http.StatusInternalServerError, "Failed to check file access")
+				return
+			}
+			writeJSON(w, http.StatusOK, visible)
 			return
 		}
 	}
@@ -449,6 +465,9 @@ func (h *ProxyHandler) CrewFileDownload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) {
+		return
+	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
 	resp, err := h.ipcGet(r.Context(), ipcPath)
 	if err != nil {
@@ -509,6 +528,9 @@ func (h *ProxyHandler) CrewFileSave(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid file path")
 		return
 	}
+	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) {
+		return
+	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
 	resp, err := h.ipcPut(r.Context(), ipcPath, r.Body)
 	if err != nil {
@@ -549,6 +571,9 @@ func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 	cleanPath, ok := normalizeRequestPath(filePath)
 	if !ok {
 		replyError(w, http.StatusBadRequest, "Invalid file path")
+		return
+	}
+	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/delete?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
@@ -602,7 +627,12 @@ func (h *ProxyHandler) AgentContainerFiles(w http.ResponseWriter, r *http.Reques
 	var data map[string]interface{}
 	if json.NewDecoder(resp.Body).Decode(&data) == nil {
 		if files, ok := data["files"]; ok && files != nil {
-			writeJSON(w, http.StatusOK, files)
+			visible, err := visibleFiles(r, h.db, crewID.String, files)
+			if err != nil {
+				replyError(w, http.StatusInternalServerError, "Failed to check file access")
+				return
+			}
+			writeJSON(w, http.StatusOK, visible)
 			return
 		}
 	}

@@ -33,7 +33,7 @@ func covPFRigServer(t *testing.T) (sock string, calls *[]covPFCall, respond func
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"files":[{"name":"a.txt"}]}`))
+		_, _ = w.Write([]byte(`{"files":[{"path":"a.txt","name":"a.txt"}]}`))
 	}))
 	return sock, &recorded, func(w http.ResponseWriter, r *http.Request) {}
 }

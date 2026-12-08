@@ -123,9 +123,13 @@ func (h *ProxyHandler) RunFiles(w http.ResponseWriter, r *http.Request) {
 
 	seen := make(map[string]struct{})
 	produced := []runProducedFile{}
+	gate := newAttachmentGate(r, h.db)
 	for _, p := range ipcPaths {
 		for _, f := range h.listCrewFiles(r, p) {
 			if f.IsDir {
+				continue
+			}
+			if ok, gerr := gate.allows(crewID.String, f.Path); gerr != nil || !ok {
 				continue
 			}
 			if f.ModTime.Before(start) || f.ModTime.After(end) {
