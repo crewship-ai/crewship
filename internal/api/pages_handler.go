@@ -1009,6 +1009,19 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "resolve page reach", err)
 		return
 	}
+	// A crew member reaches a document shared with their crew to read it;
+	// managing the page (spec, name, deletion) stays with its owner. The
+	// edit routes keep using canSeePage alone, and authored is withheld here
+	// as well, should a later rule let such a caller edit specs.
+	crewReadOnly := false
+	if !reachable {
+		crewRead, _, err := crewSharedContentAccess(r.Context(), h.db, wsID, rec.ID, user.ID, RoleFromContext(r.Context()))
+		if err != nil {
+			replyInternalError(w, h.logger, "resolve crew document reach", err)
+			return
+		}
+		reachable, crewReadOnly = crewRead, crewRead
+	}
 	if !reachable {
 		replyError(w, http.StatusNotFound, fmt.Sprintf("page %q not found", slug))
 		return
@@ -1021,7 +1034,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// A caller who may edit the spec gets the authored half back, so the
 	// document the editor renders is the whole page rather than a copy that
 	// loses its gates on save.
-	authored := h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
+	authored := !crewReadOnly && h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
 	out := h.pageDocumentFor(producerAuthorizationContext(r), rec, panels, viewer, authored)
 	if !h.finishMetadataRead(w, r, read) {
 		return

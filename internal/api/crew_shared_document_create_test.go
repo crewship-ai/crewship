@@ -130,6 +130,42 @@ func TestCrewSharedDocumentIsMadeFromTheStoredFile(t *testing.T) {
 	if n := g.count(t, `SELECT count(*) FROM pages WHERE workspace_id=?`, g.f.wsID); n != 2 { // native-page + this one
 		t.Fatalf("pages: %d", n)
 	}
+
+	// The colleague opens the page itself (the editor loads it first), but
+	// only to read it: no authored spec, and renaming or deleting it stays
+	// with its owner. Someone outside the crew does not see it at all.
+	slug := "shared-" + got.PageID
+	page := func(ctx context.Context, method, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/pages/"+slug, strings.NewReader(body)).WithContext(context.WithValue(ctx, ctxRole, "MEMBER"))
+		req.SetPathValue("slug", slug)
+		w := httptest.NewRecorder()
+		switch method {
+		case http.MethodGet:
+			g.d.human.pages.Get(w, req)
+		case http.MethodPatch:
+			req.Header.Set("Content-Type", "application/json")
+			g.d.human.pages.Update(w, req)
+		default:
+			g.d.human.pages.Delete(w, req)
+		}
+		return w
+	}
+	if w := page(g.colleague, http.MethodGet, ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"authored"`) {
+		t.Fatalf("colleague reads the page: %d %s", w.Code, w.Body)
+	}
+	if w := page(g.colleague, http.MethodPatch, `{"name":"Renamed"}`); w.Code < 400 {
+		t.Fatalf("colleague renamed the page: %d %s", w.Code, w.Body)
+	}
+	if w := page(g.colleague, http.MethodDelete, ""); w.Code < 400 {
+		t.Fatalf("colleague deleted the page: %d %s", w.Code, w.Body)
+	}
+	if n := g.count(t, `SELECT count(*) FROM pages WHERE id=? AND name='Plán Q1'`, got.PageID); n != 1 {
+		t.Fatalf("page changed by a colleague")
+	}
+	mustExec(t, g.f.db, `DELETE FROM crew_members WHERE user_id='doc-colleague'`)
+	if w := page(g.colleague, http.MethodGet, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("former crew member reads the page: %d", w.Code)
+	}
 }
 
 // Two opens at once make one document; the other request is told to retry.
