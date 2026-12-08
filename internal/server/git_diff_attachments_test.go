@@ -12,8 +12,9 @@ import (
 // at any depth and in any letter case, is left out of the whole repository's
 // diff, and the rest of the work still shows, also from a subfolder.
 func TestGitDiffScriptLeavesOutAttachments(t *testing.T) {
+	// Every build and CI image has git; its absence is a failure, not a skip.
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
+		t.Fatal("git not installed:", err)
 	}
 	repo := t.TempDir()
 	git := func(dir string, args ...string) {
