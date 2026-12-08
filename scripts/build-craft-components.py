@@ -45,7 +45,7 @@ _spec.loader.exec_module(mooring)
 
 HEX40 = re.compile(r'[0-9a-f]{40}')
 HEX64 = re.compile(r'[0-9a-f]{64}')
-MAX_EDITOR_BYTES = 64 * 1024 * 1024  # editororigin's bundle limit
+MAX_EDITOR_BYTES = 128 * 1024 * 1024  # editororigin's bundle limit (maxBundleBytes)
 
 
 def sha256_bytes(raw):
