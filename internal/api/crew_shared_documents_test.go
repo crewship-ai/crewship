@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/auth"
@@ -109,6 +110,24 @@ func TestCrewSharedDocumentContentAccess(t *testing.T) {
 			t.Errorf("listing for %s: reach %v", user, reach)
 		}
 	}
+	// Editing keeps an unsaved draft in the browser, sealed with a per-page
+	// key: the crew gets one, the outsider and the guest do not.
+	draft := func(user string) error {
+		t.Helper()
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		ctx := context.WithValue(t.Context(), ctxUser, &AuthUser{ID: user})
+		return m.human.pages.localDraftRead(ctx, artifacts.VersionKey{WorkspaceID: ws, PageID: page}, tx)
+	}
+	for user, want := range map[string]bool{"cs-member": true, "cs-viewer": true, "cs-outsider": false, "cs-guest": false} {
+		if err := draft(user); (err == nil) != want || err != nil && !errors.Is(err, errLocalDraftReadDenied) {
+			t.Errorf("draft key for %s: %v", user, err)
+		}
+	}
+
 	// A guest gets nothing through the crew, whatever the caller checks first.
 	if read, _, err := crewSharedContentAccess(t.Context(), db, ws, page, "cs-guest", "MEMBER"); err != nil || read {
 		t.Fatalf("guest reaches the crew document: %v %v", read, err)
