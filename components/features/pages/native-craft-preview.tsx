@@ -54,7 +54,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
    setLegacy(format==='native')
    if(format==='native'){
     current=snapshot
-    (setVersion(snapshot.version),setLatest(!source&&snapshot.latest===true))
+    setVersion(snapshot.version);setLatest(!source&&snapshot.latest===true)
     return
    }
    const src=nativeCraftFrameURL({...documentSnapshot,...(format?{format}:{}),quota:{usedBytes:'0',limitBytes:'0',warning:false,retention:'shared-version-only'}},window.location.origin)
@@ -80,7 +80,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
      if(dead||port!==ownPort)return
      if(await ownPort.setReadOnly(true,abort.signal)!==true)throw Error('readonly_unconfirmed')
      if(dead||port!==ownPort)return
-     ready=true;clearTimeout(deadline);(setVersion(snapshot.version),setLatest(!source&&snapshot.latest===true))
+     ready=true;clearTimeout(deadline);setVersion(snapshot.version);setLatest(!source&&snapshot.latest===true)
     }).catch(cause=>{if(frame===mountedFrame)fail(cause)})},
    })
    port=ownPort;current=snapshot
