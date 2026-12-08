@@ -29,6 +29,9 @@ type craftNativePreviewResponse struct {
 	EnginePin     string `json:"enginePin"`
 	EditorBundle  string `json:"editorBundle"`
 	EditorURL     string `json:"editorURL"`
+	// Latest: this is the document's latest saved version (a crew reader of
+	// the crew's document), not the version its owner published.
+	Latest bool `json:"latest,omitempty"`
 }
 
 func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +131,7 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	if !h.pages.auditPrivateOwnerAccess(w, r, readRecord) {
 		return
 	}
-	writeJSON(w, 200, craftNativePreviewResponse{Version: strconv.FormatInt(state.Manifest.Version, 10), Bytes: file.Content, Format: format, ApplicationID: proof.application, EnginePin: store.EnginePin(), EditorBundle: cfg.EditorBundle, EditorURL: profile.EditorURL})
+	writeJSON(w, 200, craftNativePreviewResponse{Version: strconv.FormatInt(state.Manifest.Version, 10), Bytes: file.Content, Format: format, ApplicationID: proof.application, EnginePin: store.EnginePin(), EditorBundle: cfg.EditorBundle, EditorURL: profile.EditorURL, Latest: latest})
 }
 
 type craftNativeShareBody struct {

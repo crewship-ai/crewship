@@ -18,7 +18,7 @@ describe("who sees an attached file", () => {
     expect(attachmentShare("a1", { crewName: "Finance" })).toBe("crew")
     fireEvent.click(screen.getByRole("button", { name: "Keep in this chat" }))
     expect(screen.getByTestId("attachment-audience")).toHaveAttribute("data-audience", "chat")
-    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach stay in this chat.")
+    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach aren't shared with Finance. The agent keeps them in its workspace")
     expect(attachmentShare("a1", { crewName: "Finance" })).toBe("chat")
     // The choice is per agent.
     expect(attachmentShare("a2", { crewName: "Finance" })).toBe("crew")

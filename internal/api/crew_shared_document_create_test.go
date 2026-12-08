@@ -309,7 +309,7 @@ func TestCrewSharedDocumentPreviewFollowsTheReader(t *testing.T) {
 		"granted outside crew": {granted, "1", g.file},
 	} {
 		code, pv := preview(c.ctx)
-		if code != http.StatusOK || pv.Version != c.version || !bytes.Equal(pv.Bytes, c.bytes) {
+		if code != http.StatusOK || pv.Version != c.version || !bytes.Equal(pv.Bytes, c.bytes) || pv.Latest != (c.version == "2") {
 			t.Errorf("%s previews version %q (%d), want %s", name, pv.Version, code, c.version)
 		}
 	}
