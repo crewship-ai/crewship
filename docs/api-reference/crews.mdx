@@ -1434,6 +1434,32 @@ failure.
 or file not found, or the file is not shared with this crew; `502` the file
 could not be read from storage.
 
+### Open a Shared File as the Crew's Document
+
+`POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document`
+
+Makes, or returns, the crew's document for a shared Excel file. The person
+who shared the file opens it first: the server creates a Page owned by them,
+reads the stored file, checks it against the digest recorded at upload and
+publishes it as version 1. Crew members then edit it in the Sheet editor
+(workspace VIEWERs read it); an agent only proposes changes to it. Word files
+are not yet opened this way and stay downloadable.
+
+**Auth:** Authenticated workspace OWNER or ADMIN, or a member enrolled in the
+crew, with an interactive session or CLI token (not an agent).
+
+**Request:** No body.
+
+**Response:** `201 Created` with the editor session (`token`, `session_id`,
+`page_id`, `version`) when this request made the document; `200 OK` with
+`page_id`, `slug`, `application` and `state` when it exists.
+
+**Statuses:** `403` not a member of the crew; `404` crew or file not found;
+`409` `not_opened` (the uploader has not opened it yet), `preparing` (being
+made; retry) or `source_changed` (the stored file no longer matches);
+`413` larger than 32 MiB; `422` `unsupported` file type; `502` the file could
+not be read; `503` documents unavailable.
+
 ## Crew Git Diff
 
 ### Crew Git Diff

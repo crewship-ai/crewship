@@ -134,10 +134,12 @@ func (d *craftNativeDocumentsHTTP) importInitialize(w http.ResponseWriter, r *ht
 	d.initializeFrom(w, r, &craftNativeImportSource{job: job, native: native})
 }
 
-// craftNativeImportSource is the server-held document initialize publishes.
+// craftNativeImportSource is the server-held document initialize publishes:
+// a finished import job, or a crew's shared file (crew_shared_document_create.go).
 type craftNativeImportSource struct {
 	job    *craftNativeImportJob
 	native []byte
+	crew   *crewSharedPublication
 }
 
 func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http.Request, held *craftNativeImportSource) {
@@ -162,6 +164,14 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	recForUpload, e := m.pages.loadPageForRead(r.Context(), WorkspaceIDFromContext(r.Context()), r.PathValue("slug"))
 	if e != nil {
 		craftNativeInitializeRefused(w, "page", e)
+		return
+	}
+	// A crew's document starts only from its shared file, published by the server.
+	if allowed, e := crewSharedInitializeAllowed(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), recForUpload.ID, held); e != nil || !allowed {
+		if e == nil {
+			e = errCraftNativeAccess
+		}
+		craftNativeInitializeRefused(w, "crew_shared", e)
 		return
 	}
 	// X-Craft-Chat: the Sheet is opened from a file in this chat and belongs to it from version 1.
@@ -394,8 +404,15 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	m.sessionsByHash[entry.tokenHash] = entry
 	published = true
 	m.mu.Unlock()
-	if held != nil {
+	if held != nil && held.job != nil {
 		d.importer().discard(held.job.id) // consumed: the document is published
+	}
+	if held != nil && held.crew != nil {
+		// Published: the crew gains access now. A failure here is finished by
+		// the next request for the document, which finds version 1.
+		if e := markCrewSharedReady(context.WithoutCancel(r.Context()), m.pages.db, held.crew); e != nil {
+			craftNativeInitializeLog("crew_shared_ready", e)
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	response := craftNativeInitializeResponse{Token: token, SessionID: id, ApplicationID: entry.application, PageID: scope.ArtifactID, Generation: strconv.FormatInt(lease.Generation, 10), Version: strconv.FormatInt(receipt.Version, 10)}
