@@ -433,27 +433,60 @@ CAD_JPEG_LOCK_PIN = {
     'source': 'registry+https://github.com/rust-lang/crates.io-index',
     'checksum': 'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f',
 }
-# The IJG notice obliges an acknowledgement, which the package carries next to
-# its other notices. Each exception names the application, the exact crate and
-# its Cargo.lock entry, so another version or another source still stops.
-IJG_EXCEPTIONS = {
-    'wordcraft': (WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
-                  ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
-    'cadcraft': (CAD_JPEG_LICENSE, CAD_JPEG_LOCK_PIN, 'jpeg-encoder-0.6.1',
-                 ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
-}
+REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index'
+
+
+def _exception(application, name, version, license, checksum, folder, files):
+    return (application, {'name': name, 'version': version, 'license': license},
+            {'name': name, 'version': version, 'source': REGISTRY, 'checksum': checksum}, folder, files)
+
+
+# Crates outside ALLOWED_LICENSES that a package may still carry, each named by
+# application, exact crate and Cargo.lock entry, so another version, source or
+# application still stops. The package carries the crate's notices.
+#  - jpeg-encoder (IJG): the IJG notice obliges an acknowledgement.
+#  - imbl (MPL-2.0+, FigCraft's document model): unmodified, file-level
+#    copyleft; the package carries the license and where its source is.
+#    PENDING OWNER APPROVAL (8 Dec 2026): without it FigCraft leaves the recipe.
+LICENSE_EXCEPTIONS = [
+    ('wordcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
+     ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
+    ('cadcraft', CAD_JPEG_LICENSE, CAD_JPEG_LOCK_PIN, 'jpeg-encoder-0.6.1',
+     ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
+    _exception('pdfcraft', 'jpeg-encoder', '0.6.1', '(MIT OR Apache-2.0) AND IJG',
+               'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f', 'pdfcraft-jpeg-encoder-0.6.1',
+               ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
+    # The Mozilla root certificate data PdfCraft's signature check trusts (permissive data license).
+    _exception('pdfcraft', 'webpki-root-certs', '1.0.10', 'CDLA-Permissive-2.0',
+               '58ec80e73fd8baf57bf0d9615554c75348bda990d6d5bbeab964dd068319fecb',
+               'pdfcraft-webpki-root-certs-1.0.10', ('LICENSE', 'SOURCE.md')),
+    _exception('pdfcraft', 'webpki-roots', '1.0.11', 'CDLA-Permissive-2.0',
+               'f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171',
+               'pdfcraft-webpki-roots-1.0.11', ('LICENSE', 'SOURCE.md')),
+    _exception('figcraft', 'jpeg-encoder', '0.7.1', '(MIT OR Apache-2.0) AND IJG',
+               'a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6',
+               'figcraft-jpeg-encoder-0.7.1', ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
+    _exception('figcraft', 'imbl', '7.0.2', 'MPL-2.0+',
+               '46bad832b9b463ed9398b8506488cc2e3b897a9d44f13af115f382aac71f4fec',
+               'imbl-7.0.2', ('LICENCE.md', 'SOURCE.md')),
+    _exception('figcraft', 'imbl-sized-chunks', '0.2.0', 'MPL-2.0+',
+               '2a0813be332553f857953298749fa19549e8b61b80589757c29b4e2a804fa9c6',
+               'imbl-sized-chunks-0.2.0', ('LICENCE.md', 'SOURCE.md')),
+]
 
 
 def check_licenses(crates, application=None, lock_path=None):
     notices = {}
     refused = []
+    packages = None
     for crate in crates:
         if license_allowed(crate['license']):
             continue
-        exception = IJG_EXCEPTIONS.get(application)
-        if exception and crate == exception[0] and lock_path is not None:
-            _, lock_pin, folder, files = exception
-            packages = tomllib.loads(lock_path.read_text())['package']
+        exception = next((e for e in LICENSE_EXCEPTIONS if e[0] == application and e[1] == crate), None)
+        if exception and lock_path is not None:
+            _, _, lock_pin, folder, files = exception
+            if packages is None:
+                packages = tomllib.loads(lock_path.read_text())['package']
             matches = [p for p in packages if p['name'] == crate['name'] and p['version'] == crate['version']]
             if matches == [lock_pin]:
                 directory = RECIPE / 'notices' / folder

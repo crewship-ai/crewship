@@ -111,10 +111,30 @@ class LicensePolicy(unittest.TestCase):
             notices = build.check_licenses([crate], 'cadcraft', lock)
             self.assertIn(b'Independent JPEG Group', notices['jpeg-encoder-0.6.1/ATTRIBUTION.md'])
             self.assertIn('jpeg-encoder-0.6.1/IJG-NOTICE.txt', notices)
-            # Word's exception does not admit CAD's version, nor CAD's another application's.
-            for app in ('wordcraft', 'pdfcraft', 'figcraft'):
+            # Word's exception does not admit 0.6.1, and applications without the pin are refused.
+            for app in ('wordcraft', 'gridcraft', 'figcraft'):
                 with self.subTest(app=app), self.assertRaises(ValueError):
                     build.check_licenses([crate], app, lock)
+
+    def test_figcraft_mpl_exception_is_pinned_and_carries_the_license(self):
+        imbl = {'name': 'imbl', 'version': '7.0.2', 'license': 'MPL-2.0+'}
+        entry = next(e for e in build.LICENSE_EXCEPTIONS if e[0] == 'figcraft' and e[1] == imbl)
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            lock.write_text('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in entry[2].items()))
+            notices = build.check_licenses([imbl], 'figcraft', lock)
+            self.assertIn(b'Mozilla Public License Version 2.0', notices['imbl-7.0.2/LICENCE.md'])
+            self.assertIn(b'crates.io/crates/imbl/7.0.2', notices['imbl-7.0.2/SOURCE.md'])
+            for app, crate in [('wordcraft', imbl), ('figcraft', {**imbl, 'version': '7.0.3'})]:
+                with self.subTest(app=app, crate=crate), self.assertRaises(ValueError):
+                    build.check_licenses([crate], app, lock)
+            # MPL alone is still not an allowed license.
+            self.assertFalse(build.license_allowed('MPL-2.0'))
+
+    def test_every_exception_names_existing_notices(self):
+        for app, _, _, folder, files in build.LICENSE_EXCEPTIONS:
+            for name in files:
+                self.assertTrue((build.RECIPE / 'notices' / folder / name).is_file(), f'{app}: {folder}/{name}')
 
 class ComponentFonts(unittest.TestCase):
     def test_a_component_may_pin_its_own_fonts(self):
