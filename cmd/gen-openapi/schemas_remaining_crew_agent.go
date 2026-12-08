@@ -277,7 +277,9 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	// `path` is agent-relative (attachments/<chatId>/<attachmentId>/<filename>)
 	// and `agent_path` is the same location inside the container. The list adds
 	// the row's own identity and checksum, which is what the delete takes.
-	add("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentV1", object(map[string]any{"filename": str(), "size": integer(), "path": str(), "agent_path": str()}))
+	// id and audience were added for crew sharing: audience.kind is "chat"
+	// (the chat's audience) or "crew" (with crew_id), as stored.
+	add("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentV1", object(map[string]any{"filename": str(), "size": integer(), "path": str(), "agent_path": str(), "id": str(), "audience": object(map[string]any{"kind": str(), "crew_id": str()})}))
 	add("GET", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentListV1", array(object(map[string]any{
 		"id": str(), "workspace_id": str(), "owner_type": str(), "owner_id": str(),
 		"filename": str(), "content_type": str(), "size_bytes": integer(), "sha256": str(),

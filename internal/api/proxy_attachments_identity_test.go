@@ -306,7 +306,8 @@ func TestChatAttachment_ResponseShapeUnchanged(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("decode response: %v (body=%s)", err, rr.Body.String())
 	}
-	want := []string{"agent_path", "filename", "path", "size"}
+	// id and audience (who may use the file) were added for crew sharing.
+	want := []string{"agent_path", "audience", "filename", "id", "path", "size"}
 	got := make([]string, 0, len(raw))
 	for k := range raw {
 		got = append(got, k)
