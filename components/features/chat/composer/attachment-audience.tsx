@@ -54,8 +54,8 @@ export function AttachmentAudienceNotice({ agentId, crew }: { agentId: string; c
     <p data-testid="attachment-audience" data-audience={keep ? "chat" : "crew"}
       className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 text-micro text-muted-foreground">
       {keep
-        ? <><Lock className="size-3 shrink-0" aria-hidden />Files you attach aren't shared with {crew.crewName}. The agent keeps them in its workspace, which the crew's agents can open.</>
-        : <><Users className="size-3 shrink-0" aria-hidden />Files you attach are shared with crew {crew.crewName}. The message text stays private.</>}
+        ? <><Lock className="size-3 shrink-0" aria-hidden />Files you attach here aren't shared with {crew.crewName}. The agent keeps them in its workspace, which the crew's agents can open.</>
+        : <><Users className="size-3 shrink-0" aria-hidden />Files you attach here are shared with crew {crew.crewName}. The message text stays private.</>}
       <button type="button" onClick={() => setKeep(agentId, !keep)}
         className="rounded font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
         {keep ? `Share with ${crew.crewName}` : "Keep in this chat"}

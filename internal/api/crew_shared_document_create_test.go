@@ -43,6 +43,8 @@ func newCrewDocRig(t *testing.T) *crewDocRig {
 	seedAgentRow(t, f.db, "agent-doc", f.wsID, g.crew, "Alex", "alex", "AGENT")
 	mustExec(t, f.db, `INSERT INTO chats (id, workspace_id, agent_id, created_by, visibility) VALUES ('chat-doc', ?, 'agent-doc', ?, 'private')`, f.wsID, f.userID)
 	f.seedCrewMember(t, g.crew, f.userID)
+	// Uploading a chat attachment takes MANAGER or above, as in production.
+	mustExec(t, f.db, `UPDATE workspace_members SET role='MANAGER' WHERE workspace_id=? AND user_id=?`, f.wsID, f.userID)
 	// A colleague in the crew, not in the chat.
 	mustExec(t, f.db, `INSERT INTO users (id, email) VALUES ('doc-colleague', 'c@x')`)
 	mustExec(t, f.db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m-doc-colleague', ?, 'doc-colleague', 'MEMBER')`, f.wsID)
@@ -404,5 +406,18 @@ func TestCrewSharedDocumentPreviewRechecksTheCrewAtRead(t *testing.T) {
 	g.d.preview(rec, req)
 	if rec.Code == http.StatusOK {
 		t.Fatalf("latest bytes after leaving the crew: %s", rec.Body)
+	}
+}
+
+// Making the document makes a Page, so the uploader needs page creation now:
+// someone who shared a workbook as MANAGER and is now a VIEWER makes nothing.
+func TestCrewSharedDocumentNeedsPageCreationNow(t *testing.T) {
+	g := newCrewDocRig(t)
+	mustExec(t, g.f.db, `UPDATE workspace_members SET role='VIEWER', capabilities=NULL WHERE workspace_id=? AND user_id=?`, g.f.wsID, g.f.userID)
+	if w := g.open(g.upload); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "cannot_create") {
+		t.Fatalf("a viewer made the document: %d %s", w.Code, w.Body)
+	}
+	if n := g.count(t, `SELECT count(*) FROM pages WHERE slug LIKE 'shared-%'`); n != 0 {
+		t.Fatalf("pages made: %d", n)
 	}
 }

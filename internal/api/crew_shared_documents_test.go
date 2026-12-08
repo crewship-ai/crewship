@@ -163,6 +163,11 @@ func TestCrewSharedDocumentContentAccess(t *testing.T) {
 		t.Fatalf("a guest elsewhere reaches the crew document: %v %v", read, err)
 	}
 
+	// A deleted crew keeps its member rows; its documents grant nothing.
+	mustExec(t, db, `UPDATE crews SET deleted_at='2026-12-08T00:00:00Z' WHERE id=?`, f.a.CrewID)
+	check("crew deleted", none)
+	mustExec(t, db, `UPDATE crews SET deleted_at=NULL WHERE id=?`, f.a.CrewID)
+
 	// A row naming another workspace's crew grants nothing here.
 	mustExec(t, db, `INSERT INTO workspaces (id, name, slug) VALUES ('cs-other-ws','Other','cs-other')`)
 	mustExec(t, db, `INSERT INTO crews (id, workspace_id, name, slug, network_mode, allowed_domains) VALUES ('cs-other-crew','cs-other-ws','Other','other','free','[]')`)

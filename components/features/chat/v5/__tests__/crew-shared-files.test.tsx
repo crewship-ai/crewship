@@ -14,11 +14,11 @@ describe("who sees an attached file", () => {
 
   it("says the crew sees files, the text stays private, and the switch keeps them in the chat", () => {
     render(<AttachmentAudienceNotice agentId="a1" crew={{ crewName: "Finance" }} />)
-    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach are shared with crew Finance. The message text stays private.")
+    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach here are shared with crew Finance. The message text stays private.")
     expect(attachmentShare("a1", { crewName: "Finance" })).toBe("crew")
     fireEvent.click(screen.getByRole("button", { name: "Keep in this chat" }))
     expect(screen.getByTestId("attachment-audience")).toHaveAttribute("data-audience", "chat")
-    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach aren't shared with Finance. The agent keeps them in its workspace")
+    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach here aren't shared with Finance. The agent keeps them in its workspace")
     expect(attachmentShare("a1", { crewName: "Finance" })).toBe("chat")
     // The choice is per agent.
     expect(attachmentShare("a2", { crewName: "Finance" })).toBe("crew")

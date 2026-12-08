@@ -173,6 +173,10 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	}
 
 	pageID, err := d.createCrewSharedPage(r.Context(), ws, crewID, attachmentID, digest, application, filename, source.UserID)
+	if errors.Is(err, errCrewSharedCannotCreate) {
+		replyCode(w, http.StatusForbidden, "cannot_create", "Your role no longer allows creating documents. You can download the file.")
+		return
+	}
 	if errors.Is(err, errCrewSharedBusy) {
 		w.Header().Set("Retry-After", "5")
 		replyCode(w, http.StatusConflict, "preparing", "This document is still being prepared. Try again in a moment.")
@@ -230,6 +234,19 @@ func (d *craftNativeDocumentsHTTP) createCrewSharedPage(ctx context.Context, ws,
 	if err = pages.CheckCap(ctx, tx, ws); err != nil {
 		return "", err
 	}
+	// Making the document makes a Page: the uploader must still be allowed to
+	// create Pages now, whatever role they had when they shared the file.
+	var caps sql.NullString
+	var role string
+	if err = tx.QueryRowContext(ctx, `SELECT capabilities, role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND access_mode = 'trusted'`, ws, owner).Scan(&caps, &role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", errCrewSharedCannotCreate
+		}
+		return "", err
+	}
+	if !canRole(role, "create") && !HasCapability(resolveCapabilitiesFromRow(caps, role), CapabilityPageCreate) {
+		return "", errCrewSharedCannotCreate
+	}
 	stamp := tsformat.Format(time.Now())
 	if _, err = tx.ExecContext(ctx, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,created_at,updated_at,private_audience) VALUES(?,?,?,?,?,?,?,?,0)`,
 		pageID, ws, slug, name, owner, string(raw), stamp, stamp); err != nil {
@@ -254,6 +271,9 @@ func crewSharedInitializeAllowed(ctx context.Context, db *sql.DB, workspaceID, p
 	}
 	return held != nil && held.crew != nil && held.crew.pageID == pageID && held.crew.workspaceID == workspaceID, nil
 }
+
+// errCrewSharedCannotCreate: the uploader may no longer create Pages.
+var errCrewSharedCannotCreate = errors.New("the uploader may not create pages")
 
 // errCrewSharedSourceGone: when version 1 was about to be stored, the shared
 // file was gone, changed, or no longer shared with the crew.
