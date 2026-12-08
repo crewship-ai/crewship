@@ -84,7 +84,11 @@ that needs the container while it is stopped is staged instead of refused:
    first, and removes the staged copy. A file that fails stays staged for
    the next start.
 5. A later direct write of the same path removes the older staged copy, so
-   the next start cannot put the previous version back.
+   the next start cannot put the previous version back. A write and the
+   delivery of the same path exclude each other (`stagedupload.LockPath`,
+   which covers a path and everything beneath it); a delivery skips a path
+   that is being written instead of waiting, so a slow upload never holds up
+   a crew's start or a write of another path.
 
 ## The runtime boundary
 

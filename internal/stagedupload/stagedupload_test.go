@@ -182,3 +182,32 @@ func TestDeliver_WritesEachTreeInsideItsOwnMount(t *testing.T) {
 		}
 	}
 }
+
+func TestLockPath_CoversItsSubtreeOnly(t *testing.T) {
+	unlock := LockPath("c1", "c1/alex/inputs")
+	for _, c := range []struct {
+		crew, key string
+		free      bool
+	}{
+		{"c1", "c1/alex/inputs/a.csv", false},
+		{"c1", "c1/alex", false},
+		{"c1", "c1/alex/inputs", false},
+		{"c1", "c1/alex/inputs-2/a.csv", true},
+		{"c1", "c1/sam/inputs/a.csv", true},
+		{"c2", "c1/alex/inputs/a.csv", true},
+	} {
+		u, ok := tryLockPath(c.crew, c.key)
+		if ok != c.free {
+			t.Errorf("tryLockPath(%s, %s) = %v, want %v", c.crew, c.key, ok, c.free)
+		}
+		if ok {
+			u()
+		}
+	}
+	unlock()
+	if u, ok := tryLockPath("c1", "c1/alex/inputs/a.csv"); !ok {
+		t.Error("still busy after unlock")
+	} else {
+		u()
+	}
+}

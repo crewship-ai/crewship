@@ -1067,3 +1067,75 @@ func TestStagedDelivery_DirectSaveDuringDeliveryWins(t *testing.T) {
 		t.Fatalf("staged copy left behind: %v", err)
 	}
 }
+
+// TestStagedDelivery_SlowUploadHoldsOnlyItsPath: an upload still receiving its
+// body holds its own path, nothing else. A delivery at crew start finishes
+// without waiting for it (it skips that path, whose staged copy the upload
+// supersedes), and a save of another path of the same crew goes through.
+func TestStagedDelivery_SlowUploadHoldsOnlyItsPath(t *testing.T) {
+	root := t.TempDir()
+	fsys, err := localfs.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &agentTreeRefusingStorage{StorageProvider: fsys, prefix: "crewX/alex/"}
+	for key, body := range map[string]string{
+		".staged-uploads/crewX/alex/big.bin":  "old big",
+		".staged-uploads/crewX/alex/notes.md": "notes",
+	} {
+		if err := fsys.Write(context.Background(), key, strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctr := &orderedContainer{mockContainer: &mockContainer{}}
+	s := newContainerFallbackServer(t, base, ctr)
+
+	body, feed := io.Pipe()
+	slow := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fbig.bin", body))
+		slow <- rec.Code
+	}()
+	if _, err := feed.Write([]byte("new ")); err != nil { // the upload has begun
+		t.Fatal(err)
+	}
+
+	within := func(what string, f func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { f(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s waited for an unrelated upload", what)
+		}
+	}
+	within("delivery at crew start", func() {
+		n, err := (&stagedupload.Deliverer{Storage: base, Container: ctr}).Deliver(context.Background(), "crewX", "c")
+		if err != nil || n != 1 {
+			t.Errorf("deliver = %d, %v; want only notes.md", n, err)
+		}
+	})
+	within("save of another path", func() {
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fother.md", strings.NewReader("x")))
+		if rec.Code != http.StatusOK {
+			t.Errorf("other save: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	_, _ = feed.Write([]byte("big"))
+	feed.Close()
+	if code := <-slow; code != http.StatusOK {
+		t.Fatalf("slow upload: %d", code)
+	}
+	ctr.mu.Lock()
+	defer ctr.mu.Unlock()
+	if got := strings.Join(ctr.writes, "|"); got != "notes|x|new big" {
+		t.Errorf("container writes = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".staged-uploads/crewX/alex/big.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the superseded staged copy is still there: %v", err)
+	}
+}

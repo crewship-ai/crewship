@@ -449,9 +449,11 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 
 	defer r.Body.Close()
 
-	// A delivery of staged uploads must not run between this write and the
-	// removal of an older staged copy of the same path (stagedupload.LockCrew).
-	defer stagedupload.LockCrew(crewID)()
+	// A delivery of a staged copy of this path must not run between this
+	// write and the removal of that copy (stagedupload.LockPath). The lock
+	// covers this path only, so other paths and the crew's start never wait
+	// for this upload.
+	defer stagedupload.LockPath(crewID, storageKey)()
 
 	// Both crew trees are chowned to the agent UID 1001 when the crew is
 	// provisioned (#922) — the shared tree by the container entrypoint, the
@@ -738,7 +740,7 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	defer stagedupload.LockCrew(crewID)()
+	defer stagedupload.LockPath(crewID, storageKey)()
 	// DirKey covers a file and a folder (an agent's home too), so a delete
 	// leaves nothing staged beneath it for the next start to put back.
 	if stagedKey, ok := stagedupload.DirKey(crewID, storageKey); ok && stagedKey != stagedupload.Root+"/"+crewID {

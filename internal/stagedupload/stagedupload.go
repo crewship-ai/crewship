@@ -213,27 +213,80 @@ type Deliverer struct {
 	Logger    *slog.Logger
 }
 
-var (
-	crewLocksMu sync.Mutex
-	crewLocks   = map[string]*sync.Mutex{}
-)
+// pathLocks serialises writes of one path of a crew: a direct save or delete
+// by the file routes and the delivery of a staged copy. Without it a delivery
+// that read an older staged copy could write it after a direct save of the
+// same path and put the previous content back.
+//
+// A lock covers its path and everything under it, so a folder delete and a
+// write inside that folder exclude each other, while unrelated paths of the
+// same crew never wait for each other: a slow upload holds its own path only.
+type pathLocks struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	held map[string]int // "<crew>\x00<storage key>" → holders
+}
 
-// LockCrew serialises everything that writes a crew's working files or its
-// staged copies: a delivery (the chat bridge and the runtime-ready hook can
-// both fire for one start) and a direct save or delete by the file routes.
-// Without it a delivery that read an older staged copy could write it after a
-// direct save of the same path and put the previous content back. It returns
-// the unlock function.
-func LockCrew(crewID string) (unlock func()) {
-	crewLocksMu.Lock()
-	m, ok := crewLocks[crewID]
-	if !ok {
-		m = &sync.Mutex{}
-		crewLocks[crewID] = m
+var locks = func() *pathLocks {
+	l := &pathLocks{held: map[string]int{}}
+	l.cond = sync.NewCond(&l.mu)
+	return l
+}()
+
+func lockKey(crewID, storageKey string) string {
+	return crewID + "\x00" + strings.Trim(path.Clean("/"+storageKey), "/")
+}
+
+func related(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func (l *pathLocks) busy(k string) bool {
+	for h := range l.held {
+		if related(h, k) {
+			return true
+		}
 	}
-	crewLocksMu.Unlock()
-	m.Lock()
-	return m.Unlock
+	return false
+}
+
+func (l *pathLocks) release(k string) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			if l.held[k]--; l.held[k] <= 0 {
+				delete(l.held, k)
+			}
+			l.mu.Unlock()
+			l.cond.Broadcast()
+		})
+	}
+}
+
+// LockPath waits until no write of storageKey, of a folder above it or of a
+// path beneath it is in progress in crewID, and returns the unlock function.
+func LockPath(crewID, storageKey string) (unlock func()) {
+	k := lockKey(crewID, storageKey)
+	locks.mu.Lock()
+	for locks.busy(k) {
+		locks.cond.Wait()
+	}
+	locks.held[k]++
+	locks.mu.Unlock()
+	return locks.release(k)
+}
+
+// tryLockPath is LockPath without waiting: ok is false while the path is busy.
+func tryLockPath(crewID, storageKey string) (unlock func(), ok bool) {
+	k := lockKey(crewID, storageKey)
+	locks.mu.Lock()
+	defer locks.mu.Unlock()
+	if locks.busy(k) {
+		return nil, false
+	}
+	locks.held[k]++
+	return locks.release(k), true
 }
 
 // Deliver writes every staged upload of crewID into containerID and removes
@@ -243,7 +296,6 @@ func (d *Deliverer) Deliver(ctx context.Context, crewID, containerID string) (in
 	if d == nil || d.Storage == nil || d.Container == nil || crewID == "" || containerID == "" {
 		return 0, nil
 	}
-	defer LockCrew(crewID)()
 	dir := Root + "/" + crewID
 	files, err := d.Storage.ListRecursive(ctx, dir)
 	if err != nil {
@@ -262,7 +314,21 @@ func (d *Deliverer) Deliver(ctx context.Context, crewID, containerID string) (in
 		if !ok {
 			continue
 		}
-		if err := d.deliverOne(ctx, containerID, key, dest, fence); err != nil {
+		storageKey, _ := StorageKey(crewID, key)
+		// A path someone is writing right now is skipped, never waited for:
+		// that write supersedes this staged copy and removes it, and a slow
+		// upload must not hold up the crew's start.
+		unlock, free := tryLockPath(crewID, storageKey)
+		if !free {
+			continue
+		}
+		err := d.deliverOne(ctx, containerID, key, dest, fence)
+		unlock()
+		if errors.Is(err, fs.ErrNotExist) {
+			// Removed since the listing (a direct save or a delete won).
+			continue
+		}
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
