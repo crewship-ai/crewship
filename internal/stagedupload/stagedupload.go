@@ -211,25 +211,29 @@ type Deliverer struct {
 	Storage   provider.StorageProvider
 	Container provider.ContainerProvider
 	Logger    *slog.Logger
-
-	// One delivery per crew at a time: the chat bridge and the runtime-ready
-	// hook can both fire for one start.
-	mu    sync.Mutex
-	crews map[string]*sync.Mutex
 }
 
-func (d *Deliverer) crewLock(crewID string) *sync.Mutex {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.crews == nil {
-		d.crews = map[string]*sync.Mutex{}
-	}
-	m, ok := d.crews[crewID]
+var (
+	crewLocksMu sync.Mutex
+	crewLocks   = map[string]*sync.Mutex{}
+)
+
+// LockCrew serialises everything that writes a crew's working files or its
+// staged copies: a delivery (the chat bridge and the runtime-ready hook can
+// both fire for one start) and a direct save or delete by the file routes.
+// Without it a delivery that read an older staged copy could write it after a
+// direct save of the same path and put the previous content back. It returns
+// the unlock function.
+func LockCrew(crewID string) (unlock func()) {
+	crewLocksMu.Lock()
+	m, ok := crewLocks[crewID]
 	if !ok {
 		m = &sync.Mutex{}
-		d.crews[crewID] = m
+		crewLocks[crewID] = m
 	}
-	return m
+	crewLocksMu.Unlock()
+	m.Lock()
+	return m.Unlock
 }
 
 // Deliver writes every staged upload of crewID into containerID and removes
@@ -239,9 +243,7 @@ func (d *Deliverer) Deliver(ctx context.Context, crewID, containerID string) (in
 	if d == nil || d.Storage == nil || d.Container == nil || crewID == "" || containerID == "" {
 		return 0, nil
 	}
-	lock := d.crewLock(crewID)
-	lock.Lock()
-	defer lock.Unlock()
+	defer LockCrew(crewID)()
 	dir := Root + "/" + crewID
 	files, err := d.Storage.ListRecursive(ctx, dir)
 	if err != nil {

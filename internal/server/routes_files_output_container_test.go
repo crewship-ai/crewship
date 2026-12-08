@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/localfs"
@@ -984,4 +986,84 @@ func (p *agentTreeRefusingStorage) EnsureDir(ctx context.Context, path string) e
 		return &fs.PathError{Op: "mkdirat", Path: path, Err: fs.ErrPermission}
 	}
 	return p.StorageProvider.EnsureDir(ctx, path)
+}
+
+// orderedContainer records every container write in order, and can hold the
+// first one open until released, as a slow delivery would.
+type orderedContainer struct {
+	*mockContainer
+	mu      sync.Mutex
+	writes  []string
+	hold    chan struct{}
+	started chan struct{}
+	once    sync.Once
+}
+
+func (c *orderedContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	body, _ := io.ReadAll(cfg.Stdin)
+	first := false
+	c.once.Do(func() { first = true })
+	if first && c.hold != nil {
+		close(c.started)
+		<-c.hold
+	}
+	c.mu.Lock()
+	c.writes = append(c.writes, string(body))
+	c.mu.Unlock()
+	return &provider.ExecResult{ExecID: "e", Reader: io.NopCloser(strings.NewReader(""))}, nil
+}
+
+func (c *orderedContainer) ExecInspect(context.Context, string) (bool, int, error) {
+	return false, 0, nil
+}
+
+// TestStagedDelivery_DirectSaveDuringDeliveryWins: a delivery that already
+// read an older staged copy must not write it after a direct save of the same
+// path. The direct save waits for the delivery (one lock per crew), lands
+// last, and nothing stays staged to put the old content back.
+func TestStagedDelivery_DirectSaveDuringDeliveryWins(t *testing.T) {
+	root := t.TempDir()
+	fsys, err := localfs.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &agentTreeRefusingStorage{StorageProvider: fsys, prefix: "crewX/alex/"}
+	const staged = ".staged-uploads/crewX/alex/notes.md"
+	if err := fsys.Write(context.Background(), staged, strings.NewReader("old")); err != nil {
+		t.Fatal(err)
+	}
+	ctr := &orderedContainer{mockContainer: &mockContainer{}, hold: make(chan struct{}), started: make(chan struct{})}
+	s := newContainerFallbackServer(t, base, ctr)
+	d := &stagedupload.Deliverer{Storage: base, Container: ctr}
+
+	delivered := make(chan error, 1)
+	go func() { _, err := d.Deliver(context.Background(), "crewX", "c"); delivered <- err }()
+	<-ctr.started // the delivery holds the old bytes and is writing them
+
+	saved := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fnotes.md", strings.NewReader("new")))
+		saved <- rec.Code
+	}()
+	select {
+	case code := <-saved:
+		t.Fatalf("direct save finished (%d) while a delivery of the same crew was writing", code)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(ctr.hold)
+	if err := <-delivered; err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	if code := <-saved; code != http.StatusOK {
+		t.Fatalf("direct save: %d", code)
+	}
+	ctr.mu.Lock()
+	defer ctr.mu.Unlock()
+	if len(ctr.writes) != 2 || ctr.writes[0] != "old" || ctr.writes[1] != "new" {
+		t.Fatalf("container writes = %q, want the staged copy first and the direct save last", ctr.writes)
+	}
+	if _, err := os.Stat(filepath.Join(root, staged)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("staged copy left behind: %v", err)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/journal"
 )
 
 // A chat attachment is stored in the agent's folder, at
@@ -103,31 +104,27 @@ func (g *attachmentGate) allows(crewID, path string) (bool, error) {
 	return g.allowsChat(chatID)
 }
 
-// allowsRun decides a run's records by the chat the run belonged to.
+// allowsRun decides a run's records by the chat the run belonged to, as the
+// run journal (run.started's chat_id) records it.
 func (g *attachmentGate) allowsRun(runID string) (bool, error) {
 	key := "run:" + runID
 	if v, done := g.seen[key]; done {
 		return v, nil
 	}
-	var chatID sql.NullString
-	err := g.db.QueryRowContext(g.r.Context(), `SELECT chat_id FROM agent_runs WHERE id = ? AND workspace_id = ?`, runID, g.workspaceID).Scan(&chatID)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Retention moves old runs to the archive table; they keep their rule.
-		err = g.db.QueryRowContext(g.r.Context(), `SELECT chat_id FROM agent_runs_archive WHERE id = ? AND workspace_id = ?`, runID, g.workspaceID).Scan(&chatID)
-		if err != nil && strings.Contains(err.Error(), "no such table") {
-			err = sql.ErrNoRows
-		}
+	run, err := journal.GetRunByID(g.r.Context(), g.db, g.workspaceID, runID)
+	if err != nil {
+		return false, err
 	}
 	var allowed bool
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case run == nil:
+		// No run of this workspace explains the folder.
 		allowed = g.readsEveryChat()
-	case err != nil:
-		return false, err
-	case !chatID.Valid || chatID.String == "":
+	case run.ChatID == "":
+		// A schedule, pipeline or trigger run is the crew's.
 		allowed = true
 	default:
-		allowed, err = g.allowsChat(chatID.String)
+		allowed, err = g.allowsChat(run.ChatID)
 		if err != nil {
 			return false, err
 		}

@@ -55,8 +55,8 @@ file-write`) and chat attachments.
 
 ### Reading run records
 
-A run's records have the audience of the run's chat (`agent_runs.chat_id`,
-or `agent_runs_archive` after retention). A run without a chat — schedule,
+A run's records have the audience of the run's chat, as the run journal
+records it (`chat_id` of the run's `run.started` entry). A run without a chat — schedule,
 pipeline, trigger — is the crew's. A run folder that no run of the workspace
 explains is reserved to workspace OWNERs and ADMINs, like an orphaned
 attachment folder. Listings drop the folders a caller may not read; a single

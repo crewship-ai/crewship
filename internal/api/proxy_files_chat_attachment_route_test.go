@@ -54,7 +54,9 @@ func testPrivateChatFilesStayInTheChat(t *testing.T, runs bool) {
 	if runs {
 		// A run of Alice's private chat, a scheduled run without a chat, and a
 		// run folder no run of the workspace explains.
-		execOrFatal(t, db, `INSERT INTO agent_runs (id, agent_id, chat_id, workspace_id) VALUES ('msg_1_alice', ?, 'chat-alice', ?), ('sched-1', ?, NULL, ?)`, agent, ws, agent, ws)
+		seedRunFixture(t, db, "msg_1_alice", agent, ws, "COMPLETED", "USER", "")
+		execOrFatal(t, db, `UPDATE journal_entries SET payload = '{"trigger_type":"USER","chat_id":"chat-alice"}' WHERE trace_id = 'msg_1_alice' AND entry_type = 'run.started'`)
+		seedRunFixture(t, db, "sched-1", agent, ws, "COMPLETED", "SCHEDULE", "")
 		attachment = crew + "/alex/runs/msg_1_alice/offer.xlsx"
 		orphan = crew + "/alex/runs/msg_9_gone/old.xlsx"
 		folder, hidden, orphanName = "runs", "msg_1_alice", "msg_9_gone"
