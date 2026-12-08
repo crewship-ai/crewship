@@ -566,7 +566,11 @@ var startCmd = &cobra.Command{
 			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
 			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB))
 			if deps.Storage != nil && deps.Container != nil {
-				bridge.SetStagedUploadDeliverer(&stagedupload.Deliverer{Storage: deps.Storage, Container: deps.Container, Logger: logger})
+				staged := &stagedupload.Deliverer{Storage: deps.Storage, Container: deps.Container, Logger: logger}
+				bridge.SetStagedUploadDeliverer(staged)
+				// Every start path, not only chat: an upload into an idle crew
+				// reaches the agent whichever run wakes the crew next.
+				crewstart.SetRuntimeReadyHook(staged.RuntimeReady)
 			}
 			if err := bridge.RecoverQueueAfterRestart(ctx); err != nil {
 				logger.Warn("chat queue recovery after restart failed", "error", err)

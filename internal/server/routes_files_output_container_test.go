@@ -913,13 +913,49 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 		}
 	})
 
-	t.Run("not a chat attachment: still 409", func(t *testing.T) {
-		_, base := setup(t)
+	t.Run("any working file in the agent's home: staged too", func(t *testing.T) {
+		root, base := setup(t)
 		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
 		rec := httptest.NewRecorder()
 		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fnotes.md", strings.NewReader("x")))
-		if rec.Code != http.StatusConflict {
-			t.Fatalf("non-attachment write while down: %d %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"staged"`) {
+			t.Fatalf("working file while down: %d %s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(root, ".staged-uploads/crewX/alex/notes.md")); err != nil {
+			t.Fatalf("staged copy: %v", err)
+		}
+		rec = httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("GET", "/crews/crewX/files?subdir=alex", nil))
+		if !strings.Contains(rec.Body.String(), `"path":"crewX/alex/notes.md"`) || !strings.Contains(rec.Body.String(), `"pending":true`) {
+			t.Fatalf("listing does not show the pending file: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("run records: refused whether or not the crew runs", func(t *testing.T) {
+		root, base := setup(t)
+		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fruns%2Fr1%2Fout.txt", strings.NewReader("x")))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("write into runs/: %d %s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(root, ".staged-uploads")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("a run record was staged: %v", err)
+		}
+	})
+
+	t.Run("a direct write supersedes an older staged copy", func(t *testing.T) {
+		root, base := setup(t)
+		down := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
+		down.ipcMux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fnotes.md", strings.NewReader("old")))
+		up := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}})
+		rec := httptest.NewRecorder()
+		up.ipcMux.ServeHTTP(rec, httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fnotes.md", strings.NewReader("new")))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"saved"`) {
+			t.Fatalf("direct save: %d %s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(root, ".staged-uploads/crewX/alex/notes.md")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the older staged copy would overwrite the new file at the next start: %v", err)
 		}
 	})
 }

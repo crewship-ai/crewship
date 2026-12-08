@@ -65,6 +65,8 @@ export interface FileEntry {
   is_dir?: boolean
   modified?: string
   mod_time?: string
+  /** Accepted while the crew was idle; the agent sees it when the crew next starts. */
+  pending?: boolean
 }
 
 export interface LogEntry {

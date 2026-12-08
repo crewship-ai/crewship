@@ -16,7 +16,7 @@ export async function uploadCrewFile({ workspaceId, crewId, folderKey, file }: {
   crewId: string
   folderKey: string
   file: File
-}): Promise<void> {
+}): Promise<UploadResult> {
   const folder = crewContentPath(crewId, folderKey)
   if (folder === null) throw new FileRequestError(400, DROP_REFUSAL_TEXT.outside, null)
   const refusal = fileDropRefusal(crewId, folderKey, file.name)
@@ -32,21 +32,32 @@ export async function uploadCrewFile({ workspaceId, crewId, folderKey, file }: {
     throw networkFileError(error)
   }
   if (!response.ok) throw await fileRequestError(response)
+  // "staged": accepted while the crew is idle; the agent sees it when the crew runtime next starts.
+  const body: unknown = await response.json().catch(() => null)
+  return body && typeof body === "object" && (body as { status?: unknown }).status === "staged" ? "staged" : "saved"
 }
+
+/** What the server did with an accepted file: stored it, or holds it until the idle crew next starts. */
+export type UploadResult = "saved" | "staged"
 
 /** What a multi-file upload did, per file, so a retry sends only what failed. */
 export interface UploadOutcome {
   succeeded: File[]
+  /** Of `succeeded`, the files that wait for the crew runtime (the crew was idle). */
+  staged: File[]
   failed: { file: File; message: string; status: number }[]
 }
 
 /** Uploads every file, never stopping at the first refusal. */
 export async function uploadCrewFiles(args: { workspaceId: string; crewId: string; folderKey: string; files: File[] }): Promise<UploadOutcome> {
   const results = await Promise.allSettled(args.files.map(file => uploadCrewFile({ ...args, file })))
-  const outcome: UploadOutcome = { succeeded: [], failed: [] }
+  const outcome: UploadOutcome = { succeeded: [], staged: [], failed: [] }
   results.forEach((result, index) => {
     const file = args.files[index]
-    if (result.status === "fulfilled") outcome.succeeded.push(file)
+    if (result.status === "fulfilled") {
+      outcome.succeeded.push(file)
+      if (result.value === "staged") outcome.staged.push(file)
+    }
     else outcome.failed.push({ file, message: fileErrorMessage(result.reason), status: result.reason instanceof FileRequestError ? result.reason.status : 0 })
   })
   return outcome

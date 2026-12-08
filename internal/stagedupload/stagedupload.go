@@ -1,25 +1,34 @@
-// Package stagedupload holds chat attachments whose crew container was not
-// running when they were uploaded, and delivers them into the container when
-// the next chat run starts there.
+// Package stagedupload holds files uploaded into a crew's working folders
+// while its container was not running, and delivers them into the container
+// the next time the crew runtime comes up.
 //
-// A provisioned crew's /output tree is owned by the agent UID 1001, so the
-// server can only write an attachment there through the running container.
-// On the first message of a fresh chat the container is usually not up yet,
-// which used to fail the upload with 409. The bytes now wait in server-owned
-// storage under Root, keyed by the same crew-relative path, and are written to
-// the exact path the agent is told about (/output/<slug>/attachments/...) as
-// UID 1001 with the same fenced script the direct save uses, before the run
-// reads them.
+// A provisioned crew's /output and /crew trees are owned by the agent UID
+// 1001, so the server can only write there through the running container. A
+// crew is idle most of the time — its container stops and starts again on
+// the next run — so an upload into an idle crew used to fail with 409. The
+// bytes now wait in server-owned storage under Root, keyed by the same
+// crew-relative path, and are written to the exact path the agent sees
+// (/output/<slug>/… or /crew/shared/…) as UID 1001 with the same fenced script
+// the direct save uses, before the run reads them.
+//
+// What may be staged is the working targets only: an agent's home (chat
+// attachments included) and the crew's shared tree. Run records
+// (/output/<slug>/runs/…) are written by the runtime alone and are never
+// staged; the server refuses them before this package is reached.
 package stagedupload
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"path"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -32,6 +41,18 @@ const Root = ".staged-uploads"
 // OutputRoot is where a crew's agent output tree is mounted in its container.
 const OutputRoot = "/output"
 
+// SharedRoot is where a crew's shared tree is mounted in its container.
+const SharedRoot = "/crew/shared"
+
+// sharedSegment is the staging subdirectory of the shared tree. A leading dot
+// cannot be an agent slug, so it never collides with an /output namespace
+// (staged output keeps the layout it has always had: <Root>/<crew>/<slug>/…).
+const sharedSegment = ".crew-shared"
+
+// RunsSegment is the reserved directory of run records under an agent's
+// output tree (orchestrator.ContainerRunOutputSegment).
+const RunsSegment = "runs"
+
 // WriteScript writes stdin to $DEST atomically as the exec user, refusing a
 // destination whose real directory leaves $FENCE. Shared with the server's
 // direct container save.
@@ -43,21 +64,146 @@ const WriteScript = `set -eu; d=$(dirname "$DEST"); mkdir -p "$d"; ` +
 
 const execTimeout = 30 * time.Second
 
-// Key returns the staging key for an output-tree storage key, or false when
-// the key is not a chat attachment of this crew (<crew>/<slug>/attachments/...).
+func validCrewID(crewID string) bool {
+	return crewID != "" && crewID != "." && crewID != ".." && !strings.ContainsAny(crewID, `/\`)
+}
+
+func cleanRel(rel string) bool {
+	return rel != "" && path.Clean(rel) == rel && !strings.HasPrefix(rel, "../") && rel != ".." && !path.IsAbs(rel)
+}
+
+// IsRunRecord reports whether an output-tree storage key is, or is inside, an
+// agent's run records: <crew>/<slug>/runs[/…]. Case-insensitive, like the
+// attachment folder, because a case-insensitive host file system would put
+// "Runs" in the same place.
+func IsRunRecord(crewID, storageKey string) bool {
+	rel, ok := strings.CutPrefix(path.Clean(storageKey), crewID+"/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rel, "/")
+	return len(parts) >= 2 && strings.EqualFold(parts[1], RunsSegment)
+}
+
+// Key returns the staging key for a storage key, or false when the key is no
+// working target of this crew:
+//
+//	<crew>/<slug>/<rest>            → <Root>/<crew>/<slug>/<rest>
+//	crews/<crew>/shared/<rest>      → <Root>/<crew>/.crew-shared/<rest>
+//
+// Run records, the crew root's own files and anything outside the crew are
+// refused.
 func Key(crewID, storageKey string) (string, bool) {
-	rel, ok := strings.CutPrefix(storageKey, crewID+"/")
-	if !ok || crewID == "" || strings.ContainsAny(crewID, `/\`) || crewID == "." || crewID == ".." {
+	if !validCrewID(crewID) {
 		return "", false
 	}
-	if path.Clean(rel) != rel || strings.HasPrefix(rel, "../") {
+	if rest, ok := strings.CutPrefix(storageKey, "crews/"+crewID+"/shared/"); ok {
+		if !cleanRel(rest) {
+			return "", false
+		}
+		return Root + "/" + crewID + "/" + sharedSegment + "/" + rest, true
+	}
+	rel, ok := strings.CutPrefix(storageKey, crewID+"/")
+	if !ok || !cleanRel(rel) {
 		return "", false
 	}
 	parts := strings.Split(rel, "/")
-	if len(parts) < 4 || parts[1] != "attachments" {
+	if len(parts) < 2 || strings.HasPrefix(parts[0], ".") || strings.EqualFold(parts[1], RunsSegment) {
 		return "", false
 	}
 	return Root + "/" + crewID + "/" + rel, true
+}
+
+// StorageKey is the inverse of Key: the storage key a staged key stands for.
+func StorageKey(crewID, stagedKey string) (string, bool) {
+	rel, ok := strings.CutPrefix(stagedKey, Root+"/"+crewID+"/")
+	if !ok || !validCrewID(crewID) {
+		return "", false
+	}
+	if rest, ok := strings.CutPrefix(rel, sharedSegment+"/"); ok {
+		key := "crews/" + crewID + "/shared/" + rest
+		_, valid := Key(crewID, key)
+		return key, valid
+	}
+	key := crewID + "/" + rel
+	_, valid := Key(crewID, key)
+	return key, valid
+}
+
+// DirKey is Key for a directory being listed, including the crew's output
+// root, its shared root and an agent's home itself, which Key (a file key)
+// does not accept as a target. Run records have no staging directory.
+func DirKey(crewID, dirKey string) (string, bool) {
+	dirKey = strings.TrimSuffix(path.Clean(dirKey), "/")
+	if dirKey == crewID {
+		return Root + "/" + crewID, validCrewID(crewID)
+	}
+	if dirKey == "crews/"+crewID+"/shared" {
+		return Root + "/" + crewID + "/" + sharedSegment, validCrewID(crewID)
+	}
+	if rel, ok := strings.CutPrefix(dirKey, crewID+"/"); ok && cleanRel(rel) && !strings.Contains(rel, "/") && !strings.HasPrefix(rel, ".") {
+		return Root + "/" + crewID + "/" + rel, validCrewID(crewID)
+	}
+	return Key(crewID, dirKey)
+}
+
+// containerPath maps a staged key to where it is delivered in the container
+// and the fence the write must stay under.
+func containerPath(crewID, stagedKey string) (dest, fence string, ok bool) {
+	key, ok := StorageKey(crewID, stagedKey)
+	if !ok {
+		return "", "", false
+	}
+	if rest, shared := strings.CutPrefix(key, "crews/"+crewID+"/shared/"); shared {
+		return SharedRoot + "/" + rest, SharedRoot, true
+	}
+	return OutputRoot + "/" + strings.TrimPrefix(key, crewID+"/"), OutputRoot, true
+}
+
+// Pending lists what waits in staging directly under the directory dirKey
+// (one level, like provider.StorageProvider.List), with each path rewritten
+// to the storage key it will have once delivered. A missing staging
+// directory is an empty answer.
+func Pending(ctx context.Context, storage provider.StorageProvider, crewID, dirKey string, recursive bool) ([]provider.FileInfo, error) {
+	stagedDir, ok := DirKey(crewID, dirKey)
+	if !ok || storage == nil {
+		return nil, nil
+	}
+	var (
+		files []provider.FileInfo
+		err   error
+	)
+	if recursive {
+		files, err = storage.ListRecursive(ctx, stagedDir)
+	} else {
+		files, err = storage.List(ctx, stagedDir)
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make([]provider.FileInfo, 0, len(files))
+	for _, f := range files {
+		staged := strings.TrimPrefix(path.Clean(f.Path), "./")
+		key, ok := StorageKey(crewID, staged)
+		if !ok {
+			// A staged directory that is itself no file target (an agent's
+			// home) is still a folder to show.
+			if !f.IsDir {
+				continue
+			}
+			rel, cut := strings.CutPrefix(staged, Root+"/"+crewID+"/")
+			if !cut || strings.Contains(rel, "/") || strings.HasPrefix(rel, ".") {
+				continue
+			}
+			key = crewID + "/" + rel
+		}
+		f.Path = key
+		out = append(out, f)
+	}
+	return out, nil
 }
 
 // Deliverer moves a crew's staged uploads into its running container.
@@ -65,6 +211,25 @@ type Deliverer struct {
 	Storage   provider.StorageProvider
 	Container provider.ContainerProvider
 	Logger    *slog.Logger
+
+	// One delivery per crew at a time: the chat bridge and the runtime-ready
+	// hook can both fire for one start.
+	mu    sync.Mutex
+	crews map[string]*sync.Mutex
+}
+
+func (d *Deliverer) crewLock(crewID string) *sync.Mutex {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.crews == nil {
+		d.crews = map[string]*sync.Mutex{}
+	}
+	m, ok := d.crews[crewID]
+	if !ok {
+		m = &sync.Mutex{}
+		d.crews[crewID] = m
+	}
+	return m
 }
 
 // Deliver writes every staged upload of crewID into containerID and removes
@@ -74,11 +239,16 @@ func (d *Deliverer) Deliver(ctx context.Context, crewID, containerID string) (in
 	if d == nil || d.Storage == nil || d.Container == nil || crewID == "" || containerID == "" {
 		return 0, nil
 	}
+	lock := d.crewLock(crewID)
+	lock.Lock()
+	defer lock.Unlock()
 	dir := Root + "/" + crewID
 	files, err := d.Storage.ListRecursive(ctx, dir)
 	if err != nil {
 		return 0, fmt.Errorf("list staged uploads: %w", err)
 	}
+	// Oldest first, so of two uploads to one path the newer one lands last.
+	sort.SliceStable(files, func(i, j int) bool { return files[i].ModTime.Before(files[j].ModTime) })
 	delivered := 0
 	var firstErr error
 	for _, f := range files {
@@ -86,19 +256,16 @@ func (d *Deliverer) Deliver(ctx context.Context, crewID, containerID string) (in
 			continue
 		}
 		key := strings.TrimPrefix(path.Clean(f.Path), "./")
-		rel, ok := strings.CutPrefix(key, dir+"/")
+		dest, fence, ok := containerPath(crewID, key)
 		if !ok {
 			continue
 		}
-		if _, ok := Key(crewID, crewID+"/"+rel); !ok {
-			continue
-		}
-		if err := d.deliverOne(ctx, containerID, key, OutputRoot+"/"+rel); err != nil {
+		if err := d.deliverOne(ctx, containerID, key, dest, fence); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			if d.Logger != nil {
-				d.Logger.Warn("staged upload not delivered; it stays staged", "crew_id", crewID, "path", rel, "error", err)
+				d.Logger.Warn("staged upload not delivered; it stays staged", "crew_id", crewID, "path", strings.TrimPrefix(key, dir+"/"), "error", err)
 			}
 			continue
 		}
@@ -107,7 +274,23 @@ func (d *Deliverer) Deliver(ctx context.Context, crewID, containerID string) (in
 	return delivered, firstErr
 }
 
-func (d *Deliverer) deliverOne(ctx context.Context, containerID, key, dest string) error {
+// RuntimeReady is the crewstart hook: it delivers what waited for the crew
+// and logs the outcome. A failure never fails the start; the file stays
+// staged and is tried again on the next one.
+func (d *Deliverer) RuntimeReady(ctx context.Context, crewID, containerID string) {
+	n, err := d.Deliver(ctx, crewID, containerID)
+	if d == nil || d.Logger == nil {
+		return
+	}
+	if n > 0 {
+		d.Logger.Info("delivered staged uploads", "crew_id", crewID, "count", n)
+	}
+	if err != nil {
+		d.Logger.Warn("staged uploads not delivered", "crew_id", crewID, "error", err)
+	}
+}
+
+func (d *Deliverer) deliverOne(ctx context.Context, containerID, key, dest, fence string) error {
 	rc, err := d.Storage.Read(ctx, key)
 	if err != nil {
 		return fmt.Errorf("read staged upload: %w", err)
@@ -122,7 +305,7 @@ func (d *Deliverer) deliverOne(ctx context.Context, containerID, key, dest strin
 	res, err := d.Container.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerID,
 		Cmd:         []string{"sh", "-c", WriteScript},
-		Env:         []string{"DEST=" + dest, "FENCE=" + OutputRoot},
+		Env:         []string{"DEST=" + dest, "FENCE=" + fence},
 		User:        "1001:1001",
 		Stdin:       bytes.NewReader(body),
 	})

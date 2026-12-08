@@ -52,6 +52,19 @@ func attachmentPathSegments(crewID, p string) []string {
 // isAttachmentsDir: the folder that holds chat attachments, in any case.
 func isAttachmentsDir(name string) bool { return strings.EqualFold(name, "attachments") }
 
+// isRunsDir: the folder that holds an agent's run records, in any case.
+func isRunsDir(name string) bool { return strings.EqualFold(name, "runs") }
+
+// runRecordFolderRun returns the run id a run-record path belongs to:
+// <agent>/runs/<run>[/...].
+func runRecordFolderRun(crewID, p string) (string, bool) {
+	seg := attachmentPathSegments(crewID, p)
+	if len(seg) >= 3 && seg[0] != "" && isRunsDir(seg[1]) && seg[2] != "" {
+		return seg[2], true
+	}
+	return "", false
+}
+
 // attachmentGate answers, per chat and once per request, whether the caller
 // may see what a chat's attachment folder holds.
 type attachmentGate struct {
@@ -74,11 +87,57 @@ func newAttachmentGate(r *http.Request, db *sql.DB) *attachmentGate {
 // attachment folder is not this gate's concern. A folder named after a chat
 // follows that chat's audience; one named after no chat of this workspace is
 // reserved to workspace OWNERs and ADMINs.
+//
+// Run records follow the same rule through their run: a chat run's records
+// (<agent>/runs/<run>/…) have that chat's audience, a run without a chat
+// (schedule, pipeline, trigger) is the crew's, and a run folder no run of this
+// workspace explains is reserved to workspace OWNERs and ADMINs.
 func (g *attachmentGate) allows(crewID, path string) (bool, error) {
+	if runID, ok := runRecordFolderRun(crewID, path); ok {
+		return g.allowsRun(runID)
+	}
 	chatID, ok := chatAttachmentFolderChat(crewID, path)
 	if !ok {
 		return true, nil
 	}
+	return g.allowsChat(chatID)
+}
+
+// allowsRun decides a run's records by the chat the run belonged to.
+func (g *attachmentGate) allowsRun(runID string) (bool, error) {
+	key := "run:" + runID
+	if v, done := g.seen[key]; done {
+		return v, nil
+	}
+	var chatID sql.NullString
+	err := g.db.QueryRowContext(g.r.Context(), `SELECT chat_id FROM agent_runs WHERE id = ? AND workspace_id = ?`, runID, g.workspaceID).Scan(&chatID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Retention moves old runs to the archive table; they keep their rule.
+		err = g.db.QueryRowContext(g.r.Context(), `SELECT chat_id FROM agent_runs_archive WHERE id = ? AND workspace_id = ?`, runID, g.workspaceID).Scan(&chatID)
+		if err != nil && strings.Contains(err.Error(), "no such table") {
+			err = sql.ErrNoRows
+		}
+	}
+	var allowed bool
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		allowed = g.readsEveryChat()
+	case err != nil:
+		return false, err
+	case !chatID.Valid || chatID.String == "":
+		allowed = true
+	default:
+		allowed, err = g.allowsChat(chatID.String)
+		if err != nil {
+			return false, err
+		}
+	}
+	g.seen[key] = allowed
+	return allowed, nil
+}
+
+// allowsChat decides by one chat's audience.
+func (g *attachmentGate) allowsChat(chatID string) (bool, error) {
 	if v, done := g.seen[chatID]; done {
 		return v, nil
 	}

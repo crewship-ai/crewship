@@ -75,13 +75,17 @@ export function dropStatus(names: string[], failed: number, cause?: string, plac
  * The status after an upload, per file: which landed and which did not, with
  * each refusal's reason when they differ, so a retry resends only the failures.
  */
-export function uploadStatus(outcome: UploadOutcome, place: string): FilesStatus {
+export function uploadStatus(outcome: UploadOutcome, place: string, agent = "the agent"): FilesStatus {
   const names = [...outcome.succeeded, ...outcome.failed.map(f => f.file)].map(f => f.name)
   const causes = [...new Set(outcome.failed.map(f => f.message))]
   const base = dropStatus(names, outcome.failed.length, causes.length === 1 ? causes[0] : undefined, place)
+  const waiting = outcome.staged.length
+    ? ` The crew is idle, so ${agent} sees ${outcome.staged.length === 1 && outcome.succeeded.length === 1 ? "it" : outcome.staged.length === outcome.succeeded.length ? "them" : outcome.staged.map(f => f.name).join(", ")} when the crew next starts.`
+    : ""
+  if (base?.kind === "done") return { kind: "done", text: base.text + waiting }
   if (base?.kind !== "failed") return base
   const landed = outcome.succeeded.length ? ` In ${place}: ${outcome.succeeded.map(f => f.name).join(", ")}.` : ""
-  return { kind: "failed", text: base.text + landed, failures: causes.length > 1 ? outcome.failed.map(f => ({ name: f.file.name, message: f.message })) : undefined }
+  return { kind: "failed", text: base.text + landed + waiting, failures: causes.length > 1 ? outcome.failed.map(f => ({ name: f.file.name, message: f.message })) : undefined }
 }
 
 const READ_ONLY_LINE = "Read-only: you can open and download files here, not upload."
@@ -213,7 +217,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     setUploading(n => n - files.length)
     if (outcome.failed.some(f => f.status === 403)) setWriteRefused(true)
     setFailedFiles(outcome.failed.length && !outcome.failed.every(f => f.status === 403) ? { folder: folderKey, files: outcome.failed.map(f => f.file) } : null)
-    setStatus(uploadStatus(outcome, place))
+    setStatus(uploadStatus(outcome, place, listing.agentName || undefined))
     if (!outcome.succeeded.length) return
     // Show what landed: open the target and list it again.
     const known = listing.tree.some(n => findTreeNode(n, folderKey))
@@ -294,6 +298,8 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     const label = <>
       <FileIcon name={file.name} />
       <span className="min-w-0 flex-1 truncate">{file.name}</span>
+      {node.pending && <small data-testid="v5-file-pending" title="Saved. The crew is idle, so the agent sees this file when the crew next starts."
+        className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">Waiting for agent</small>}
       <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(file.size)}</small>
     </>
     return <li key={node.path} role="treeitem" aria-selected={false} className="group/file flex items-center gap-1 rounded-md hover:bg-accent">

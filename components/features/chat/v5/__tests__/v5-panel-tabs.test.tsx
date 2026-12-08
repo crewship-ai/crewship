@@ -329,8 +329,13 @@ describe("Files (P9)", () => {
     expect(fileKindIcon("Loan book.xlsx")).not.toBe(fileKindIcon("overdue.py"))
     expect(fileKindIcon("report.pdf")).toBe(fileKindIcon("notes.md"))
     const a = new File(["a"], "a.csv"), b = new File(["b"], "b.csv"), c = new File(["c"], "c.csv")
-    expect(uploadStatus({ succeeded: [a], failed: [{ file: b, message: "Too large.", status: 413 }, { file: c, message: "Forbidden.", status: 403 }] }, "Crew shared"))
+    expect(uploadStatus({ succeeded: [a], staged: [], failed: [{ file: b, message: "Too large.", status: 413 }, { file: c, message: "Forbidden.", status: 403 }] }, "Crew shared"))
       .toEqual({ kind: "failed", text: "2 of 3 files weren’t uploaded. In Crew shared: a.csv.", failures: [{ name: "b.csv", message: "Too large." }, { name: "c.csv", message: "Forbidden." }] })
+    // An idle crew accepts the file and says when the agent sees it.
+    expect(uploadStatus({ succeeded: [a], staged: [a], failed: [] }, "Alex’s home", "Alex"))
+      .toEqual({ kind: "done", text: "a.csv is in Alex’s home. The crew is idle, so Alex sees it when the crew next starts." })
+    expect(uploadStatus({ succeeded: [a, b], staged: [b], failed: [] }, "Crew shared", "Alex")?.text)
+      .toMatch(/The crew is idle, so Alex sees b\.csv when the crew next starts\.$/)
   })
 })
 

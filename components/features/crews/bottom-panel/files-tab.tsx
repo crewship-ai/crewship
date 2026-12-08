@@ -469,6 +469,9 @@ function FileRow({ entry, parentPath, depth, expanded, onToggleFolder, onOpenFil
             ? <Folder className="h-3 w-3 shrink-0 text-blue-300" />
             : <File className="h-3 w-3 shrink-0 text-muted-foreground" />}
           <span className="flex-1 truncate">{entry.name}</span>
+          {entry.pending && (
+            <span className="text-[10px] text-muted-foreground" title="Saved. The crew is idle, so the agent sees this file when the crew next starts.">waiting for agent</span>
+          )}
           {entry.size !== undefined && !entry.is_dir && (
             <span className="text-[10px] text-muted-foreground">{formatBytes(entry.size)}</span>
           )}

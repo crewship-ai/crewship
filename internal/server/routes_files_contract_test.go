@@ -86,3 +86,59 @@ func TestCrewFileRoutes_WriteAndListContracts(t *testing.T) {
 		t.Errorf("a storage key as subdir joins the crew id twice and must list nothing, got %v", got)
 	}
 }
+
+// TestCrewFileRoutes_RunRecordsAreTheRuntimes pins that run records
+// (<crew>/<agent>/runs/…) are written and removed by the runtime alone:
+// the file routes refuse a write or delete inside them, a delete of a folder
+// that holds them (an agent's home with runs/, the crew root), and a write
+// over the agent's generated configuration.
+func TestCrewFileRoutes_RunRecordsAreTheRuntimes(t *testing.T) {
+	s, _ := newFileServer(t)
+	do := func(method, path string) int {
+		t.Helper()
+		target := "/crews/crewX/files/save?path="
+		if method == "DELETE" {
+			target = "/crews/crewX/files/delete?path="
+		}
+		req := httptest.NewRequest(method, target+url.QueryEscape(path), strings.NewReader("x"))
+		req.SetPathValue("id", "crewX")
+		rec := httptest.NewRecorder()
+		s.ipcMux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// Seed what the runtime would have written.
+	if err := s.storage.Write(t.Context(), "crewX/alex/runs/r1/out.txt", strings.NewReader("run")); err != nil {
+		t.Fatal(err)
+	}
+	if code := do("PUT", "crewX/sam/notes.md"); code != http.StatusOK {
+		t.Fatalf("seed sam: %d", code)
+	}
+
+	for _, c := range []struct {
+		method, path string
+		want         int
+	}{
+		{"PUT", "crewX/alex/runs/r1/out.txt", http.StatusForbidden},
+		{"PUT", "crewX/alex/runs/r2/new.txt", http.StatusForbidden},
+		{"PUT", "crewX/alex/RUNS/r1/out.txt", http.StatusForbidden},
+		{"PUT", "crewX/alex/.mcp.json", http.StatusForbidden},
+		{"PUT", "crewX/alex/.codex/auth.json", http.StatusForbidden},
+		{"DELETE", "crewX/alex/runs/r1/out.txt", http.StatusForbidden},
+		{"DELETE", "crewX/alex/runs", http.StatusForbidden},
+		{"DELETE", "crewX/alex", http.StatusForbidden},
+		{"DELETE", "crewX", http.StatusForbidden},
+		// An agent home without run records, and ordinary files, still go.
+		{"PUT", "crewX/alex/inputs/runs.csv", http.StatusOK},
+		{"DELETE", "crewX/alex/inputs/runs.csv", http.StatusOK},
+		{"DELETE", "crewX/sam", http.StatusOK},
+	} {
+		if got := do(c.method, c.path); got != c.want {
+			t.Errorf("%s %s = %d, want %d", c.method, c.path, got, c.want)
+		}
+	}
+	if r, err := s.storage.Read(t.Context(), "crewX/alex/runs/r1/out.txt"); err != nil {
+		t.Errorf("run record gone: %v", err)
+	} else {
+		r.Close()
+	}
+}
