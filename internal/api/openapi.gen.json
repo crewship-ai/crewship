@@ -18163,6 +18163,10 @@
             ],
             "type": "string"
           },
+          "latest": {
+            "description": "Set only for a crew reader of the crew's document: the bytes are the latest saved version, not a published one.",
+            "type": "boolean"
+          },
           "version": {
             "description": "Canonical decimal int64 in1..9223372036854775807. Never convert to a JavaScript number.",
             "maxLength": 19,
@@ -114724,6 +114728,9 @@
                     "files": {
                       "items": {
                         "properties": {
+                          "can_open": {
+                            "type": "boolean"
+                          },
                           "content_type": {
                             "type": "string"
                           },
@@ -114779,7 +114786,8 @@
                           "content_type",
                           "size_bytes",
                           "sha256",
-                          "created_at"
+                          "created_at",
+                          "can_open"
                         ],
                         "type": "object"
                       },

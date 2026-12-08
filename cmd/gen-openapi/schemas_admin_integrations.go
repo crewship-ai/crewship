@@ -218,11 +218,14 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 				"id": stringSchema(), "filename": stringSchema(), "content_type": stringSchema(),
 				"size_bytes": intSchema(), "sha256": stringSchema(), "created_at": stringSchema(),
 				"uploaded_by": stringSchema(),
+				// can_open: the caller may open the file as a document now; false
+				// until the person who shared it opened it first.
+				"can_open": map[string]any{"type": "boolean"},
 				"document": object(map[string]any{
 					"page_id": stringSchema(), "slug": stringSchema(), "application": stringSchema(),
 					"state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}},
 				}, "page_id", "slug", "application", "state"),
-			}, "id", "filename", "content_type", "size_bytes", "sha256", "created_at")),
+			}, "id", "filename", "content_type", "size_bytes", "sha256", "created_at", "can_open")),
 		}, "files")},
 		"GET /api/v1/crews/{crewId}/shared-files/{attachmentId}": {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
 		"PUT /api/v1/crews/{crewId}/files/save":                  {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
