@@ -247,7 +247,12 @@ class ExpectedCatalog(unittest.TestCase):
 
     def test_the_committed_catalog_is_well_formed(self):
         catalog = (build.EXPECTED).read_text()
-        self.assertRegex(catalog, r'^gridcraft=[A-Za-z0-9.+_-]+=[0-9a-f]{64},wordcraft=[A-Za-z0-9.+_-]+=[0-9a-f]{64}\n$')
+        pin = r'[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64}'
+        self.assertRegex(catalog, rf'^{pin}(,{pin})*\n$')
+        apps = [p.split('=')[0] for p in catalog.strip().split(',')]
+        self.assertEqual(apps, sorted(apps))
+        recipe = [c['application'] for c in build.load_recipe()['components']]
+        self.assertEqual(sorted(apps), sorted(recipe))
 
 
 class PackageGate(unittest.TestCase):

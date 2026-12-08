@@ -1,0 +1,1 @@
+- **PDF, CAD and FigCraft files open in their Craft editors.** An operator can install PdfCraft, CADCraft and FigCraft next to Word and Sheet. An uploaded PDF, DXF or FigCraft file then opens in its editor through Mooring, and every save becomes a new version of the file with the same editing lease, history and restore as Word and Sheet documents.

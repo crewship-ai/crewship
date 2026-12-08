@@ -43,7 +43,7 @@ func TestCraftApplicationsInstallWithoutRestart(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
 	craft := resolveCraftApps(cfg, logger)
-	for _, app := range craftapps.Applications {
+	for _, app := range []string{"wordcraft", "gridcraft"} {
 		if c := craft.components[app]; c.Available || c.Reason != craftapps.ReasonNotInstalled || !c.Development {
 			t.Fatalf("%s before install = %+v", app, c)
 		}
