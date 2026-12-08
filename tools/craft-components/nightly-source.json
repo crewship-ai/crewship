@@ -1,10 +1,10 @@
 {
   "repository": "crewship-ai/crewship",
-  "tag": "v0.1.0-rc.3",
-  "commit": "45d3513e6b45a1ec0871eceebc8568c31be9b42b",
+  "tag": "v0.1.0-rc.4",
+  "commit": "8dba6dcdd6ee404b9bc7f288033f3c18459b490c",
   "workflow": ".github/workflows/release.yml",
   "archives": {
-    "crewship-craft-gridcraft.craftpkg": "98eada3a129256e53b064e5bdc8f91e164f78f94eec739828dcc098e4d5c7b1d",
+    "crewship-craft-gridcraft.craftpkg": "06cef6168e516c648ac0cf6fdec8bae2fe7754546cb21ad4c068d351a45efb7f",
     "crewship-craft-wordcraft.craftpkg": "0992152f51d9ad1c8be5e58b4a1fc0b24eee18d7e0d0678f373edfea958cf499"
   }
 }
