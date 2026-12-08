@@ -44,6 +44,7 @@
     },
     {
       "application": "figcraft",
+      "fonts_commit": "16bbfc3d451fad51971ca3f2a28c1e69e279b67c",
       "repository": "https://github.com/storytold/figcraft.git",
       "commit": "7caa0f2a188a0ce83e7d50562dfff50d81705d20",
       "patch": "patches/figcraft-wasi.patch",

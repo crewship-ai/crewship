@@ -66,6 +66,8 @@ def load_recipe():
         raise ValueError('unsupported components.json')
     if not HEX40.fullmatch(recipe['fonts']['commit']):
         raise ValueError('fonts must be pinned to a commit')
+    if any('fonts_commit' in c and not HEX40.fullmatch(str(c['fonts_commit'])) for c in recipe['components']):
+        raise ValueError('a component fonts_commit must be a full commit id')
     seen = set()
     for c in recipe['components']:
         if c['application'] not in APPLICATIONS or c['application'] in seen:
@@ -151,9 +153,19 @@ def fetch_source(c, temp):
     return source
 
 
-def fetch_fonts(recipe, temp):
-    fonts = temp / 'craft-fonts'
-    mooring.pinned_git(recipe['fonts']['repository'], recipe['fonts']['commit'], fonts)
+def component_fonts_commit(recipe, c):
+    """The craft-fonts commit a component builds with: its own pin when its
+    release needs newer faces (FigCraft's web build requires Inter), else the
+    recipe's."""
+    return c.get('fonts_commit') or recipe['fonts']['commit']
+
+
+def fetch_fonts(recipe, temp, commit=None):
+    commit = commit or recipe['fonts']['commit']
+    fonts = temp / ('craft-fonts' if commit == recipe['fonts']['commit'] else 'craft-fonts-' + commit[:12])
+    if (fonts / 'fonts/manifest.txt').is_file():
+        return fonts
+    mooring.pinned_git(recipe['fonts']['repository'], commit, fonts)
     run(['git', '-C', fonts, 'checkout', '--quiet', 'FETCH_HEAD'], env=mooring.git_environment())
     if not (fonts / 'fonts/manifest.txt').is_file():
         raise ValueError('craft-fonts checkout has no fonts/manifest.txt')
@@ -529,6 +541,7 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
         components = []
         for c in recipe['components']:
             app = c['application']
+            fonts = fetch_fonts(recipe, temp, component_fonts_commit(recipe, c))
             component_env = gridcraft_cargo_env(env) if app == 'gridcraft' else env
             source = fetch_source(c, temp)
             target_dir = build_root / ('target-' + app)

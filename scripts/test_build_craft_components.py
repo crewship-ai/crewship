@@ -116,6 +116,19 @@ class LicensePolicy(unittest.TestCase):
                 with self.subTest(app=app), self.assertRaises(ValueError):
                     build.check_licenses([crate], app, lock)
 
+class ComponentFonts(unittest.TestCase):
+    def test_a_component_may_pin_its_own_fonts(self):
+        recipe = {'fonts': {'commit': 'a' * 40}}
+        self.assertEqual(build.component_fonts_commit(recipe, {'application': 'wordcraft'}), 'a' * 40)
+        self.assertEqual(build.component_fonts_commit(recipe, {'application': 'figcraft', 'fonts_commit': 'b' * 40}), 'b' * 40)
+
+    def test_the_recipe_pins_figcraft_fonts_and_keeps_word_and_sheet_on_the_shared_pin(self):
+        recipe = build.load_recipe()
+        pins = {c['application']: build.component_fonts_commit(recipe, c) for c in recipe['components']}
+        self.assertEqual(pins['wordcraft'], recipe['fonts']['commit'])
+        self.assertEqual(pins['gridcraft'], recipe['fonts']['commit'])
+        self.assertNotEqual(pins['figcraft'], recipe['fonts']['commit'])
+
 class WordArtifactInventory(unittest.TestCase):
     def test_records_only_artifacts_for_the_requested_wasm_target(self):
         target = 'wasm32-unknown-unknown'
