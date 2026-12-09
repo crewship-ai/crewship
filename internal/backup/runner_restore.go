@@ -926,6 +926,17 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			if containerID == "" {
 				continue
 			}
+			if opts.FilesOnly && origin != nil {
+				// The fork gave this crew's chats and attachments new ids;
+				// its /output section lands under them (see
+				// remap_chat_attachment_paths.go).
+				if paths := origin.CrewsByBundleSlug[c.Slug].AttachmentPaths; !paths.empty() {
+					if extracted.outputPathsBySlug == nil {
+						extracted.outputPathsBySlug = map[string]*ChatAttachmentPaths{}
+					}
+					extracted.outputPathsBySlug[c.Slug] = paths
+				}
+			}
 			// c.Slug (the BUNDLE's slug) selects the section inside the
 			// payload; targetSlug names the crew being written to. On a
 			// --as-crew resume the two differ, and swapping them silently
@@ -1697,7 +1708,7 @@ func recordForkOrigin(ctx context.Context, tx *sql.Tx, opts RestoreOptions, mani
 			if id == "" {
 				continue
 			}
-			crews[bundleSlug] = RestoreOriginCrew{ID: id, Slug: slug}
+			crews[bundleSlug] = RestoreOriginCrew{ID: id, Slug: slug, AttachmentPaths: dump.chatAttachmentPaths[id]}
 		}
 	} else {
 		slog.Warn("backup restore: crew row count changed during rewrite; recording origin without a crew map",

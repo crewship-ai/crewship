@@ -404,6 +404,9 @@ type DBDump struct {
 	// Full structured JSONL lives in the encrypted agent-chats section.
 	AgentChatTranscripts map[string]string `json:"agent_chat_transcripts,omitempty"`
 	chatTranscriptRemap  map[string]map[string]string
+	// chatAttachmentPaths holds, per restored crew id, the /output renames a
+	// forked restore owes its output-stored chat attachments.
+	chatAttachmentPaths map[string]*ChatAttachmentPaths
 
 	// WorkspaceID is the scope anchor. All rows in Tables either belong
 	// to this workspace directly (workspace_id column) or transitively

@@ -80,6 +80,9 @@ type ExtractedPayload struct {
 	// silently orphan the sections in every existing bundle.
 	crewPathBySlug   map[string]string
 	memoryPathBySlug map[string]string
+	// outputPathsBySlug are the chat attachment renames a --files-only
+	// resume applies to a bundle crew's /output section.
+	outputPathsBySlug map[string]*ChatAttachmentPaths
 	// systemPathsBySlug holds /var/lib (and any future rootfs sections
 	// added under "system/") keyed by sub-section name. Separate from
 	// volumePathsBySlug so a future migration that drops a real named
@@ -793,7 +796,13 @@ func crewRestoreSections(ctx context.Context, crewSlug string, payload *Extracte
 			spec: ExtractSpec{Dest: ContainerCrewPath, User: agentUser, PreserveModes: true, PreserveTimes: true},
 		},
 		{
-			open: func() (io.ReadCloser, bool, error) { return payload.OpenMemory(ctx, crewSlug) },
+			open: func() (io.ReadCloser, bool, error) {
+				r, ok, err := payload.OpenMemory(ctx, crewSlug)
+				if !ok || err != nil {
+					return r, ok, err
+				}
+				return renameOutputAttachments(r, payload.outputPathsBySlug[crewSlug], ctx), true, nil
+			},
 			name: "output",
 			spec: ExtractSpec{Dest: ContainerOutputPath, User: agentUser, PreserveTimes: true},
 		},
