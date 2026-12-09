@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
@@ -1735,7 +1736,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		}
 	}
 	if len(restoredImageCrews) > 0 && imageUse.ReferenceProtectionEnabled() {
-		refs, err := resourcelifecycle.SelectedImageReferences(ctx, tx, restoredImageCrews...)
+		refs, err := resourcelifecycle.RestoredImageReferences(ctx, tx, time.Now(), restoredImageCrews...)
 		if err != nil {
 			return stats, fmt.Errorf("backup: read restored image references: %w", err)
 		}
