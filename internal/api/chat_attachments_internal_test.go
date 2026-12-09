@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -223,8 +224,90 @@ func TestChatAttachmentRunAudience_EmptyAdmitsNothing(t *testing.T) {
 	if cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat"}); cond != "0" || args != nil {
 		t.Errorf("no agent: %q %v", cond, args)
 	}
+	if cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent", ChatOriginID: "origin"}); cond != "0" || args != nil {
+		t.Errorf("a run started from the chat: %q %v", cond, args)
+	}
 	cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent"})
 	if cond != "(a.chat_id = ? AND c.agent_id = ?)" || len(args) != 2 || args[0] != "chat" || args[1] != "agent" {
 		t.Errorf("chat run: %q %v", cond, args)
+	}
+}
+
+// A run started FROM a chat — an assignment, a mission or a pipeline — carries
+// the chat as its origin, with the person's live authority, but it is not a
+// turn of the chat. It reads none of the chat's attachments: neither another
+// agent's run (whose agent the chat is not with) nor the chat's own agent's
+// derived run.
+func TestInternalChatAttachmentRead_RunsStartedFromTheChat(t *testing.T) {
+	issues, ws, crew, lead, user := newInternalIssueHandler(t)
+	db := issues.db
+	execOrFatal(t, db, `UPDATE workspace_members SET role='MANAGER' WHERE user_id=?`, user)
+	door := NewInternalChatAttachmentHandler(db, newTestLogger(), inboxTestMaster, t.TempDir())
+	own := seedInboxPrivateRun(t, db, ws, crew, lead, user, "origin-chat", "origin-run", "read my file")
+	seedBlobChatAttachment(t, door, ws, own.chat, "att-origin", "o.txt", "ORIGIN CONTENT", attachmentStateStored)
+	if rr := newChatAttachmentDoor(own, door).read(t, "att-origin"); rr.Code != http.StatusOK {
+		t.Fatalf("the chat's own turn: %d %s", rr.Code, rr.Body.String())
+	}
+
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, err := runauthority.CaptureOrigin(t.Context(), tx, own.run, lead, ws)
+	if err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	host := NewInternalHandler(db, inboxTestMaster, newTestLogger())
+	wireTestJournalForHandler(t, db, host)
+	for _, tc := range []struct{ name, agent, run string }{
+		{"another agent's assignment", "agent-worker", "origin-child-worker"},
+		{"the chat agent's own assignment", lead, "origin-child-lead"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			host.CreateRun(rr, httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]any{"id": tc.run, "workspace_id": ws, "agent_id": tc.agent, "trigger_type": "ASSIGNMENT", "chat_origin_id": origin.ID})))
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("admit %s: %d %s", tc.run, rr.Code, rr.Body.String())
+			}
+			a, err := runauthority.Resolve(t.Context(), db, tc.run, tc.agent, ws)
+			if err != nil || a.ChatID != own.chat || a.HumanAuthority == nil {
+				t.Fatalf("the derived run must carry the chat and live authority for this to test anything: %+v %v", a, err)
+			}
+			d := newChatAttachmentDoor(humanInboxFixture{h: own.h, ws: ws, crew: crew, agent: tc.agent, run: tc.run}, door)
+			if rr := d.read(t, "att-origin"); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "CONTENT") {
+				t.Fatalf("served to a run started from the chat: %d %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+// A run that names another agent's chat as its own is either refused by the
+// host or, if admitted, reads nothing of that chat: the chat must be the
+// run's own agent's.
+func TestInternalChatAttachmentRead_AnotherAgentNamingTheChat(t *testing.T) {
+	issues, ws, crew, lead, user := newInternalIssueHandler(t)
+	db := issues.db
+	execOrFatal(t, db, `UPDATE workspace_members SET role='MANAGER' WHERE user_id=?`, user)
+	door := NewInternalChatAttachmentHandler(db, newTestLogger(), inboxTestMaster, t.TempDir())
+	own := seedInboxPrivateRun(t, db, ws, crew, lead, user, "named-chat", "named-run", "read my file")
+	seedBlobChatAttachment(t, door, ws, own.chat, "att-named", "n.txt", "NAMED CONTENT", attachmentStateStored)
+	receipt, err := chataudience.CaptureTrusted(t.Context(), db, own.chat, user, nil)
+	if err != nil || receipt == nil {
+		t.Fatalf("capture: %+v %v", receipt, err)
+	}
+	host := NewInternalHandler(db, inboxTestMaster, newTestLogger())
+	wireTestJournalForHandler(t, db, host)
+	rr := httptest.NewRecorder()
+	host.CreateRun(rr, httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]any{"id": "named-worker-run", "workspace_id": ws, "agent_id": "agent-worker", "chat_id": own.chat, "human_authority": receipt, "trigger_message_id": "trigger-named-run", "trigger_type": "USER"})))
+	if rr.Code != http.StatusCreated {
+		return // the host refuses it; the door's own check is a second layer
+	}
+	d := newChatAttachmentDoor(humanInboxFixture{h: own.h, ws: ws, crew: crew, agent: "agent-worker", run: "named-worker-run"}, door)
+	if rr := d.read(t, "att-named"); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "CONTENT") {
+		t.Fatalf("another agent's run read the chat's attachment: %d %s", rr.Code, rr.Body.String())
 	}
 }
