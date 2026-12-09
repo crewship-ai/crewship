@@ -4,7 +4,17 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ role: "VIEWER" }) }))
-vi.mock("@/components/features/chat/files/file-workspace", () => ({ FileWorkspace: () => null }))
+// The real editor says "no changes" when it opens; the stand-in does the same.
+vi.mock("@/components/features/chat/files/file-workspace", async () => {
+  const React = await import("react")
+  type Props = { subtitle?: React.ReactNode; actions?: React.ReactNode; closeLabel?: string; onClose: () => void; onDirtyChange?: (dirty: boolean) => void }
+  return {
+    FileWorkspace: (props: Props) => {
+      React.useEffect(() => { props.onDirtyChange?.(false) })
+      return React.createElement("div", null, props.subtitle, React.createElement("button", { type: "button", "aria-label": props.closeLabel, onClick: props.onClose }), props.actions)
+    },
+  }
+})
 
 import { CrewFiles } from "../crew-files"
 import { buildPlaces, crumbs, placeOf } from "../places"
@@ -36,6 +46,21 @@ function explorer() {
 }
 
 describe("CrewFiles, wide", () => {
+  it("opens a file beside the list as the file itself, saying where it is, and lists the folder once", async () => {
+    explorer()
+    fireEvent.click(await screen.findByRole("gridcell", { name: /a\.md/ }))
+    const pane = await screen.findByTestId("crew-files-detail")
+    expect(pane.textContent).toContain("Sam’s files · visible to Research members")
+    expect(pane.textContent).not.toContain("Command line")
+    expect(within(pane).getByRole("button", { name: "Close file" })).toBeTruthy()
+    // Opening the editor must not reload the list again and again.
+    await new Promise(r => setTimeout(r, 300))
+    const listings = api.fetch.mock.calls.filter(([url]) => String(url).includes("subdir=sam") && !String(url).includes("runs")).length
+    await new Promise(r => setTimeout(r, 300))
+    expect(api.fetch.mock.calls.filter(([url]) => String(url).includes("subdir=sam") && !String(url).includes("runs")).length).toBe(listings)
+    expect(listings).toBeLessThanOrEqual(2)
+  })
+
   it("shows Name, Modified, By and Size, with the agent who wrote a file and a New mark", async () => {
     explorer()
     const cell = await screen.findByRole("gridcell", { name: /a\.md/ })

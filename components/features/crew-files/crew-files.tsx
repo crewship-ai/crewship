@@ -890,6 +890,9 @@ function FilePane({ item, props, place, lastChange, onClose, say, fail, onShare,
 }) {
   const { workspaceId, crewId } = props
   const [opening, setOpening] = useState(false)
+  // The editor reports "no changes" when it opens; only a change that was
+  // there and is gone (saved) refreshes the list.
+  const wasDirty = useRef(false)
   const content = crewContentPath(crewId, item.path) ?? item.path
   const download = `/api/v1/crews/${encodeURIComponent(crewId)}/files/download?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(content)}`
   const openInGridCraft = async () => {
@@ -906,7 +909,7 @@ function FilePane({ item, props, place, lastChange, onClose, say, fail, onShare,
   const subtitle = [place.label, `visible to ${place.who}`, formatSize(item.size), lastChange ?? (item.mod_time ? `changed ${formatWhen(item.mod_time)}` : null)].filter(Boolean).join(" · ")
   return <FileWorkspace key={`${item.path}:${item.etag ?? item.mod_time ?? ""}`} file={{ path: content, name: item.name, scope: { kind: "crew", crewId } }}
     agentId={props.agentId ?? ""} workspaceId={workspaceId} canEdit={has(item, "write")} readOnly={!has(item, "write")}
-    closeLabel="Close file" onClose={onClose} subtitle={subtitle} onDirtyChange={dirty => { if (!dirty) onSaved() }}
+    closeLabel="Close file" onClose={onClose} subtitle={subtitle} onDirtyChange={dirty => { if (wasDirty.current && !dirty) onSaved(); wasDirty.current = dirty }}
     actions={<>
       {WORKBOOK.test(item.name) && <button type="button" onClick={() => void openInGridCraft()} disabled={opening} className={button}>
         {opening ? <Spinner className="size-3" /> : <Folder className="size-3" aria-hidden />}Open in GridCraft</button>}
