@@ -332,7 +332,9 @@ export function CrewsLayout({
           onOpenChange={isMobile ? onPhoneDockChange : undefined}
           workspaceId={workspaceId}
           context={bottomContext}
-          tabs={selectedAgent ? ["terminal", "files", "exec"] : ["terminal", "files"]}
+          // Terminal and Files for an agent and for a crew alike; a run's log
+          // is read on its record in Activity.
+          tabs={["terminal", "files"]}
           initialTab="terminal"
           request={dockRequest}
         />

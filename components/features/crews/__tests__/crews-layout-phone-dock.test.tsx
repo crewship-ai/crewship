@@ -24,8 +24,8 @@ vi.mock("@/components/features/crews/crew-canvas", () => ({
 }))
 vi.mock("@/components/features/crews/agent-canvas", () => ({ AgentCanvas: () => <p>agent</p> }))
 vi.mock("@/components/features/crews/bottom-panel", () => ({
-  BottomPanel: ({ request, initialOpen, onOpenChange }: { request: { tab: string } | null; initialOpen?: boolean; onOpenChange?: (open: boolean) => void }) => (
-    <div data-testid="dock" data-tab={request?.tab ?? ""} data-initial-open={String(!!initialOpen)}>
+  BottomPanel: ({ request, initialOpen, onOpenChange, tabs }: { request: { tab: string } | null; initialOpen?: boolean; onOpenChange?: (open: boolean) => void; tabs?: string[] }) => (
+    <div data-testid="dock" data-tab={request?.tab ?? ""} data-initial-open={String(!!initialOpen)} data-tabs={(tabs ?? []).join(",")}>
       <button type="button" onClick={() => onOpenChange?.(false)}>close-dock</button>
     </div>
   ),
@@ -60,6 +60,8 @@ describe("crew Terminal and Files dock", () => {
     openCrew()
     await waitFor(() => expect(screen.getByTestId("crew-canvas")).toBeTruthy())
     expect(screen.getByTestId("dock")).toBeTruthy()
+    // Terminal and Files only; the agent log tab is gone.
+    expect(screen.getByTestId("dock").getAttribute("data-tabs")).toBe("terminal,files")
   })
 
   it("is absent on a phone until Terminal is asked for, then opens on that tab", async () => {
