@@ -410,3 +410,73 @@ func TestCrewFileActivity_HidesEventsAcrossABoundary(t *testing.T) {
 		t.Errorf("owner sees a removed generated file: %q", got)
 	}
 }
+
+// A folder that encloses another audience or generated configuration never
+// travels as a whole: a copy, move or trash decided on the folder alone would
+// carry out every chat's attachments, every run record or the agent's logins.
+// Nothing lands in a configuration folder either. A plain folder still copies.
+func TestCrewFileRoutes_FoldersEnclosingOtherAudiencesStay(t *testing.T) {
+	h := newFileRouteHarness(t)
+	base := "/api/v1/crews/" + h.crew + "/files/"
+	refused := func(user, op, body string) {
+		t.Helper()
+		rr, n := h.call(user, http.MethodPost, base+op, body)
+		if rr.Code != http.StatusForbidden || n != 0 || !strings.Contains(rr.Body.String(), "encloses_guarded") {
+			t.Errorf("%s %s %s: %d (%d reached) %s", user, op, body, rr.Code, n, rr.Body.String())
+		}
+	}
+	for _, from := range []string{
+		h.crew + "/alex/attachments",
+		h.crew + "/alex/ATTACHMENTS",
+		h.crew + "/alex/runs",
+		h.crew + "/alex/.codex",
+		h.crew + "/alex/.Gemini",
+		h.crew + "/alex",
+		h.crew,
+	} {
+		refused("u-member", "move", `{"from":"`+from+`","to":"shared/loot","copy":true}`)
+		refused(h.owner, "move", `{"from":"`+from+`","to":"shared/loot","copy":true}`)
+		refused("u-member", "move", `{"from":"`+from+`","to":"`+h.crew+`/alex/loot"}`)
+		refused(h.owner, "trash", `{"path":"`+from+`"}`)
+	}
+	refused("u-member", "move", `{"from":"`+h.crew+`/alex/reports","to":"`+h.crew+`/alex/.codex"}`)
+	refused("u-member", "move", `{"from":"`+h.crew+`/alex/reports/q1.md","to":"`+h.crew+`/alex/.codex/q1.md","copy":true}`)
+
+	if rr, n := h.call("u-member", http.MethodPost, base+"move", `{"from":"`+h.crew+`/alex/reports","to":"shared/reports","copy":true}`); rr.Code != http.StatusOK || n != 1 {
+		t.Errorf("plain folder copy: %d (%d) %s", rr.Code, n, rr.Body.String())
+	}
+}
+
+// Restore needs today's right to write where the item lands, and a trashed
+// attachment of a chat the caller can't see is not theirs to list or restore.
+func TestCrewFileRoutes_RestoreChecksWhereItLandsAndWhoSaw(t *testing.T) {
+	h := newFileRouteHarness(t)
+	base := "/api/v1/crews/" + h.crew + "/files/"
+	rr, _ := h.call("u-member", http.MethodPost, base+"trash", `{"path":"`+h.crew+`/alex/reports/q1.md"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("member trashes: %d %s", rr.Code, rr.Body.String())
+	}
+	var trashed struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &trashed)
+	for _, to := range []string{
+		h.crew + "/alex/attachments/chat-private/q1.md", // a chat the member is not in
+		h.crew + "/alex/runs/r1/q1.md",
+	} {
+		if rr, n := h.call("u-member", http.MethodPost, base+"trash/"+trashed.ID+"/restore", `{"to":"`+to+`"}`); rr.Code == http.StatusOK || n != 0 {
+			t.Errorf("restore to %s: %d (%d reached)", to, rr.Code, n)
+		}
+	}
+
+	// Someone else's private chat attachment in the trash.
+	execOrFatal(t, h.db, `INSERT INTO crew_file_trash (id, workspace_id, crew_id, original_path, trash_path, name, deleted_by)
+		VALUES ('t-private', ?, ?, ?, ?, 'secret.pdf', ?)`, h.ws, h.crew,
+		h.crew+"/alex/attachments/chat-private/a1/secret.pdf", h.crew+"/.trash/t-private/secret.pdf", h.owner)
+	if rr, _ := h.call("u-member", http.MethodGet, base+"trash", ""); strings.Contains(rr.Body.String(), "secret.pdf") || strings.Contains(rr.Body.String(), "chat-private") {
+		t.Errorf("member lists another chat's trashed attachment: %s", rr.Body.String())
+	}
+	if rr, n := h.call("u-member", http.MethodPost, base+"trash/t-private/restore", `{"to":"shared/secret.pdf"}`); rr.Code == http.StatusOK || n != 0 {
+		t.Errorf("member restores another chat's attachment: %d (%d reached)", rr.Code, n)
+	}
+}

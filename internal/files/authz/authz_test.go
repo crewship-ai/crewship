@@ -226,3 +226,46 @@ func TestClassify(t *testing.T) {
 		t.Errorf("unsafe crew id classified as %+v", got)
 	}
 }
+
+func TestEnclosesGuardedAndLandsInGuarded(t *testing.T) {
+	const c = "crew1"
+	for key, want := range map[string]bool{
+		c:                                      true, // the crew root
+		c + "/alex":                            true, // an agent's whole home
+		c + "/alex/attachments":                true,
+		c + "/alex/Attachments":                true,
+		c + "/alex/runs":                       true,
+		c + "/alex/.codex":                     true,
+		c + "/alex/.CODEX":                     true,
+		c + "/alex/.gemini":                    true,
+		c + "/alex/.cursor":                    true,
+		c + "/alex/.factory":                   true,
+		c + "/alex/.codex/auth.json":           true, // protected itself
+		c + "/alex/.mcp.json":                  true,
+		c + "/../x":                            true,  // outside
+		c + "/alex/attachments/chat1":          false, // one chat's audience
+		c + "/alex/attachments/chat1/a1/f.pdf": false,
+		c + "/alex/runs/r1":                    false, // one run's audience
+		c + "/alex/reports":                    false,
+		c + "/alex/.codex-notes":               false,
+		"crews/" + c + "/shared/brief":         false,
+		"crews/" + c + "/shared":               false,
+	} {
+		if got := EnclosesGuarded(c, key); got != want {
+			t.Errorf("EnclosesGuarded(%q) = %v, want %v", key, got, want)
+		}
+	}
+	for key, want := range map[string]bool{
+		c + "/alex/.codex":                true,
+		c + "/alex/.codex/x.txt":          true,
+		c + "/alex/.Gemini/sub/x":         true,
+		c + "/alex/.cursor/y":             true,
+		c + "/alex/reports/x":             false,
+		c + "/alex/.codex-notes/x":        false,
+		"crews/" + c + "/shared/.codex/x": false,
+	} {
+		if got := LandsInGuarded(c, key); got != want {
+			t.Errorf("LandsInGuarded(%q) = %v, want %v", key, got, want)
+		}
+	}
+}

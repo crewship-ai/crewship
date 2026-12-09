@@ -174,6 +174,7 @@ const (
 	CodeTokenScope  = "token_scope"
 	CodeAgentScope  = "agent_scope"
 	CodeChatOwned   = "chat_owned"
+	CodeEncloses    = "encloses_guarded"
 )
 
 var reasons = map[string]string{
@@ -188,6 +189,7 @@ var reasons = map[string]string{
 	CodeTokenScope:  "This token can't do that. Use a token with write access.",
 	CodeAgentScope:  "An agent can only read another agent's working outputs.",
 	CodeChatOwned:   "Attachments follow their chat's audience. Copy the file to Crew shared to share it.",
+	CodeEncloses:    "This folder holds chat attachments, run records or the agent's generated configuration, so it can't be copied, moved or trashed as a whole. Pick the files inside instead.",
 }
 
 func allow() Decision { return Decision{Allow: true} }
@@ -500,3 +502,79 @@ func Classify(crewID, storageKey string) Place {
 // CrewRootFile is Classify for a loose file directly under the crew root,
 // which the caller tells from an agent's home by the listing's is_dir.
 func CrewRootFile() Place { return Place{Kind: CrewRoot} }
+
+// guardedDirs are the folders of an agent's home that hold generated
+// configuration (".codex" for ".codex/auth.json"), lower-cased.
+var guardedDirs = func() map[string]bool {
+	out := map[string]bool{}
+	for p := range protectedConfig {
+		if dir := path.Dir(p); dir != "." {
+			out[strings.ToLower(dir)] = true
+		}
+	}
+	return out
+}()
+
+// homeRel splits a key inside an agent's home into its slug and the path
+// relative to the home; ok is false for any other key.
+func homeRel(crewID, key string) (rel string, ok bool) {
+	key = strings.Trim(strings.ReplaceAll(key, "\\", "/"), "/")
+	rest, found := strings.CutPrefix(key, crewID+"/")
+	if !found {
+		return "", false
+	}
+	slug, rel, found := strings.Cut(rest, "/")
+	if !found || slug == "" {
+		return "", false
+	}
+	return rel, true
+}
+
+// EnclosesGuarded reports whether key, taken as a folder, is or contains a
+// place that one decision on the folder does not cover: the crew root, an
+// agent's home, an attachments or runs folder (each chat and run has its own
+// audience), or a folder holding generated configuration. Copying, moving or
+// trashing such a folder would carry out items its own decision never saw, so
+// a caller refuses it whatever the folder's own decision says.
+func EnclosesGuarded(crewID, key string) bool {
+	pl := Classify(crewID, key)
+	switch {
+	case pl.Kind == Outside:
+		return true
+	case pl.Kind == CrewRoot, pl.Kind == AgentHome && pl.Root:
+		return true
+	case (pl.Kind == ChatAttachments || pl.Kind == Runs) && pl.Root:
+		return true
+	case pl.Kind == Protected:
+		return true
+	}
+	if rel, ok := homeRel(crewID, key); ok {
+		lower := strings.ToLower(rel)
+		for dir := range guardedDirs {
+			if lower == dir || strings.HasPrefix(dir, lower+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// LandsInGuarded reports whether key, as the place an item is moved, copied
+// or restored to, is or lies inside a folder that holds generated
+// configuration: an item put there could stand in for a generated file.
+func LandsInGuarded(crewID, key string) bool {
+	rel, ok := homeRel(crewID, key)
+	if !ok {
+		return false
+	}
+	lower := strings.ToLower(rel)
+	for dir := range guardedDirs {
+		if lower == dir || strings.HasPrefix(lower, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ReasonFor is the sentence for a denial code.
+func ReasonFor(code string) string { return reasons[code] }

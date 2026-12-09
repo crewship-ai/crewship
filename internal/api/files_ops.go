@@ -207,6 +207,9 @@ func (h *ProxyHandler) CrewFileMove(w http.ResponseWriter, r *http.Request) {
 	} else if path.Dir(from) == path.Dir(to) {
 		action = "rename"
 	}
+	if !refuseGuardedFolder(w, crewID, from, to) {
+		return
+	}
 	if !fa.require(w, srcAction, from, true) || !fa.require(w, authz.Write, to, true) {
 		return
 	}
@@ -246,7 +249,7 @@ func (h *ProxyHandler) CrewFileTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, ok := contentPathParam(w, crewID, body.Path)
-	if !ok || !fa.require(w, authz.Organize, key, true) {
+	if !ok || !refuseGuardedFolder(w, crewID, key, "") || !fa.require(w, authz.Organize, key, true) {
 		return
 	}
 	if strings.EqualFold(path.Base(key), ".trash") {
@@ -439,7 +442,7 @@ func (h *ProxyHandler) CrewFileRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Restoring needs the right to write where it lands, today.
-	if !fa.require(w, authz.Write, dest, it.IsDir) {
+	if !refuseGuardedFolder(w, crewID, "", dest) || !fa.require(w, authz.Write, dest, it.IsDir) {
 		return
 	}
 	q := fmt.Sprintf("/crews/%s/files/move?from=%s&to=%s", url.PathEscape(crewID), url.QueryEscape(ipcPath(crewID, it.trashPath)), url.QueryEscape(ipcPath(crewID, dest)))
@@ -639,4 +642,17 @@ func (h *ProxyHandler) saveWithEvent(w http.ResponseWriter, r *http.Request, cre
 		return
 	}
 	h.relay(w, r, resp, crewID, "save", key, "")
+}
+
+// refuseGuardedFolder refuses a copy, move or trash whose source folder
+// encloses places with their own audience or generated configuration, and a
+// destination inside a generated-configuration folder (authz.EnclosesGuarded,
+// authz.LandsInGuarded). A decision on the folder alone would let its contents
+// out unseen. Either key may be empty.
+func refuseGuardedFolder(w http.ResponseWriter, crewID, from, to string) bool {
+	if (from != "" && authz.EnclosesGuarded(crewID, from)) || (to != "" && (authz.LandsInGuarded(crewID, to) || authz.EnclosesGuarded(crewID, to))) {
+		replyCode(w, http.StatusForbidden, authz.CodeEncloses, authz.ReasonFor(authz.CodeEncloses))
+		return false
+	}
+	return true
 }

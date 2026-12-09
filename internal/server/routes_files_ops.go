@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/files/authz"
 	"io"
 	"io/fs"
 	"net/http"
@@ -215,6 +216,15 @@ func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
 	}
 	if from == to || strings.HasPrefix(to, from+"/") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A folder can't be moved or copied into itself."})
+		return
+	}
+	// A folder that encloses another audience (attachments, runs, the whole
+	// home or crew) or generated configuration never travels as a whole, and
+	// nothing lands in a configuration folder: the API decides on the folder
+	// alone, so its contents would leave unseen (authz.EnclosesGuarded). The
+	// trash is exempt as a source: restore moves out of it.
+	if (!isTrashKey(crewID, from) && authz.EnclosesGuarded(crewID, from)) || authz.LandsInGuarded(crewID, to) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": authz.ReasonFor(authz.CodeEncloses)})
 		return
 	}
 	// A copy reads its source: run records may be copied out of a run (to an

@@ -291,3 +291,44 @@ func TestCrewFileOpScript(t *testing.T) {
 		t.Error("the moved file is still at its source")
 	}
 }
+
+// crewshipd refuses on its own to carry a folder that encloses another
+// audience or generated configuration, and to land anything in a
+// configuration folder, whatever the caller decided.
+func TestCrewFileOps_FoldersEnclosingOtherAudiencesStay(t *testing.T) {
+	s, _ := newFileServer(t)
+	c := opsClient{t, s}
+	for key, body := range map[string]string{
+		"crewX/alex/attachments/chatPriv/a1/secret.pdf": "PRIVATE-ATT",
+		"crewX/alex/runs/run1/out.txt":                  "RUNREC",
+		"crewX/alex/.codex/auth.json":                   "TOKEN",
+		"crewX/alex/notes/a.md":                         "note",
+	} {
+		if err := s.storage.Write(t.Context(), key, strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		from, to string
+		copy     bool
+	}{
+		{"crewX/alex/attachments", "shared/loot", true},
+		{"crewX/alex/runs", "shared/loot", true},
+		{"crewX/alex/.codex", "shared/loot", true},
+		{"crewX/alex/.codex", "crewX/alex/codex2", false},
+		{"crewX/alex/notes", "crewX/alex/.codex/notes", false},
+		{"crewX/alex/notes/a.md", "crewX/alex/.gemini/a.md", true},
+	} {
+		if rr := c.move(tc.from, tc.to, tc.copy); rr.Code != http.StatusForbidden {
+			t.Errorf("move %s -> %s (copy=%v): %d %s", tc.from, tc.to, tc.copy, rr.Code, rr.Body.String())
+		}
+	}
+	for _, leaked := range []string{"crews/crewX/shared/loot/chatPriv/a1/secret.pdf", "crews/crewX/shared/loot/run1/out.txt", "crews/crewX/shared/loot/auth.json", "crewX/alex/codex2/auth.json"} {
+		if got := c.read(leaked); got != "<missing>" {
+			t.Errorf("%s = %q, want nothing", leaked, got)
+		}
+	}
+	if rr := c.move("crewX/alex/notes", "shared/notes", true); rr.Code != http.StatusOK || c.read("crews/crewX/shared/notes/a.md") != "note" {
+		t.Errorf("plain folder copy: %d %s", rr.Code, rr.Body.String())
+	}
+}
