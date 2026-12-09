@@ -246,3 +246,32 @@ func TestWorkspaceDelete_WithHub_BroadcastsAndSucceeds(t *testing.T) {
 		t.Fatalf("workspace not soft-deleted")
 	}
 }
+
+// A grant written without an id (a template deploy before the fix, or a
+// restore of a backup taken then) used to make the revoke in the delete
+// cascade fail, so the workspace answered 500 and could not be deleted. The
+// id is now filled on insert and the delete revokes the grant.
+func TestWorkspaceDelete_RevokesAGrantWrittenWithoutAnID(t *testing.T) {
+	h, userID, wsID := deleteRig(t)
+	seedOtherWorkspace(t, h, "ws-other", "other", userID)
+	seedCrew(t, h.db, "c1", wsID, "Crew 1", "c1")
+	seedAgent(t, h.db, "a1", wsID, "c1", "Agent 1", "a1")
+	if _, err := h.db.Exec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, created_by)
+		VALUES ('k1', ?, 'K1', 'enc', ?)`, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(`INSERT INTO agent_credentials (agent_id, credential_id, env_var_name)
+		VALUES ('a1', 'k1', 'K1')`); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := httptest.NewRecorder()
+	h.Delete(rr, deleteReq(t, userID, wsID, "OWNER", "test"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	var left int
+	if err := h.db.QueryRow(`SELECT count(*) FROM agent_credentials WHERE agent_id = 'a1'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("grants left = %d, %v", left, err)
+	}
+}
