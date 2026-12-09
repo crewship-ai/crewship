@@ -102,8 +102,10 @@ describe("CrewFiles, wide", () => {
 describe("places and helpers", () => {
   const places = buildPlaces({ crewId: "c1", crewName: "Research", agentSlug: "sam", agentName: "Sam", chatId: "ch1", agents: ["sam", "alex"] })
 
-  it("names each place and who sees it", () => {
-    expect(places.map(p => p.id)).toEqual(["chat", "home", "shared", "runs", "agent:alex", "trash"])
+  it("names each place and who sees it; other agents' homes only on the crew's own view", () => {
+    expect(places.map(p => p.id)).toEqual(["chat", "home", "shared", "runs", "trash"])
+    expect(buildPlaces({ crewId: "c1", crewName: "Research", agents: ["sam", "alex"] }).map(p => p.id)).toEqual(["shared", "agent:sam", "agent:alex", "trash"])
+    expect(places[1].who).toBe("Research members")
     expect(placeOf(places, "c1/sam/attachments/ch1/x/a.pdf")?.id).toBe("chat")
     expect(placeOf(places, "c1/sam/runs/r1/out.txt")?.id).toBe("runs")
     expect(placeOf(places, "c1/sam/notes.md")?.id).toBe("home")

@@ -10,6 +10,10 @@ export type PlaceId = "chat" | "home" | "shared" | "runs" | "trash" | `agent:${s
 export interface Place {
   id: PlaceId
   label: string
+  /** The name on a narrow tab ("Home", "Shared"). */
+  short: string
+  /** Who sees what is in it, after "Visible to". */
+  who: string
   /** Storage key of the place's root folder ("" for none: the trash). */
   root: string
   /** Who sees what is in it, said in one sentence. */
@@ -26,7 +30,7 @@ export interface PlaceContext {
   agentSlug?: string | null
   agentName?: string | null
   chatId?: string | null
-  /** The crew's agents (folders at the crew root), for Other agents. */
+  /** The crew's agents (folders at the crew root): their homes are places when no agent is in view. */
   agents: string[]
 }
 
@@ -36,20 +40,21 @@ export function buildPlaces(ctx: PlaceContext): Place[] {
   const agent = ctx.agentSlug
   const agentLabel = ctx.agentName || agent || "Agent"
   if (agent && ctx.chatId) {
-    places.push({ id: "chat", label: "This chat", root: `${ctx.crewId}/${agent}/attachments/${ctx.chatId}`, audience: "This chat · chat participants" })
+    places.push({ id: "chat", label: "This chat", short: "Chat", who: "chat participants", root: `${ctx.crewId}/${agent}/attachments/${ctx.chatId}`, audience: "This chat · chat participants" })
   }
   if (agent) {
-    places.push({ id: "home", label: `${agentLabel} · home`, root: `${ctx.crewId}/${agent}`, audience: `${agentLabel} · home · ${crew} members`, hidden: ["attachments", "runs"] })
+    places.push({ id: "home", label: `${agentLabel} · home`, short: "Home", who: `${crew} members`, root: `${ctx.crewId}/${agent}`, audience: `${agentLabel} · home · ${crew} members`, hidden: ["attachments", "runs"] })
   }
-  places.push({ id: "shared", label: "Crew · shared", root: crewSharedKey(ctx.crewId), audience: `Shared · ${crew}` })
+  places.push({ id: "shared", label: "Crew · shared", short: "Shared", who: `everyone in ${crew}`, root: crewSharedKey(ctx.crewId), audience: `Shared · ${crew}` })
   if (agent) {
-    places.push({ id: "runs", label: "Runs", root: `${ctx.crewId}/${agent}/runs`, audience: "Runs · each run’s records follow its chat", runtimeOnly: true })
+    places.push({ id: "runs", label: "Runs", short: "Runs", who: "the run’s chat participants · read-only", root: `${ctx.crewId}/${agent}/runs`, audience: "Runs · each run’s records follow its chat", runtimeOnly: true })
+  } else {
+    // Without an agent in view (the crew's own page), each agent's home is a place.
+    for (const other of ctx.agents) {
+      places.push({ id: `agent:${other}`, label: `${other} · home`, short: other, who: `${crew} members`, root: `${ctx.crewId}/${other}`, audience: `${other} · home · ${crew} members` })
+    }
   }
-  for (const other of ctx.agents) {
-    if (other === agent) continue
-    places.push({ id: `agent:${other}`, label: `${other} · home`, root: `${ctx.crewId}/${other}`, audience: `${other} · home · ${crew} members` })
-  }
-  places.push({ id: "trash", label: "Trash", root: "", audience: "Trash · what was removed, for those who could see it" })
+  places.push({ id: "trash", label: "Trash", short: "Trash", who: "those who could see what was removed", root: "", audience: "Trash · what was removed, for those who could see it" })
   return places
 }
 

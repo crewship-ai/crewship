@@ -1,9 +1,10 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react"
-import { AlertCircle, ArrowLeft, Bot, Check, ChevronRight, Download, Expand, File, Folder, FolderPlus, Lock, MoreHorizontal, RotateCcw, Search, Share2, Trash2, Upload, Users, X } from "lucide-react"
+import { AlertCircle, ArrowLeft, Bot, Check, ChevronRight, Download, Expand, File, Folder, FolderPlus, Lock, MessageSquare, MoreHorizontal, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, X } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
+import { Segmented } from "@/components/ui/segmented"
 import { cn } from "@/lib/utils"
 import { fileErrorMessage, FileRequestError } from "@/lib/crew-files/errors"
 import { crewContentPath } from "@/lib/crew-files/paths"
@@ -109,6 +110,7 @@ export function CrewFiles(props: CrewFilesProps) {
   const [uploading, setUploading] = useState(0)
   const [dropOn, setDropOn] = useState<string | null>(null)
   const [conflicts, setConflicts] = useState<Conflict[]>([])
+  const [viewMenu, setViewMenu] = useState(false)
   const [applyAll, setApplyAll] = useState(false)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [menu, setMenu] = useState<MenuState>(null)
@@ -122,14 +124,15 @@ export function CrewFiles(props: CrewFilesProps) {
   const generation = useRef(0)
   const refresh = useCallback(() => setNonce(n => n + 1), [])
 
-  // The crew's agents, for Other agents: the folders at the crew root.
+  // The crew's agents: their homes are places only when no agent is in view.
   useEffect(() => {
+    if (props.agentSlug) { setAgents([]); return }
     const controller = new AbortController()
     listFolder({ workspaceId, crewId, folderKey: "", signal: controller.signal })
       .then(listing => setAgents(listing.items.filter(i => i.is_dir && !i.name.startsWith(".") && i.place === "agent_home").map(i => i.name).sort()))
       .catch(() => setAgents([]))
     return () => controller.abort()
-  }, [workspaceId, crewId])
+  }, [workspaceId, crewId, props.agentSlug])
 
   const goPlace = useCallback((id: PlaceId) => {
     const next = places.find(p => p.id === id)
@@ -431,17 +434,14 @@ export function CrewFiles(props: CrewFilesProps) {
   const placeList = (
     <nav aria-label="Places" className={cn(narrow ? "" : "w-48 shrink-0 border-r p-2")}>
       {narrow
-        ? <label className="flex items-center gap-2 text-xs text-muted-foreground"><span className="sr-only">Place</span>
-          <select value={place.id} onChange={e => goPlace(e.target.value as PlaceId)} data-testid="crew-files-place-select"
-            className="min-h-8 flex-1 rounded-md border bg-background px-2 text-sm text-foreground">
-            {places.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-          </select></label>
+        ? <Segmented<PlaceId> ariaLabel="Place" size="xs" fill value={place.id} onChange={goPlace}
+          options={places.map(p => ({ value: p.id, label: p.short, icon: placeIcon(p), title: `${p.label} · visible to ${p.who}` }))} />
         : <ul className="space-y-0.5">
           {places.map(p => <li key={p.id}>
             <button type="button" onClick={() => goPlace(p.id)} aria-current={p.id === place.id ? "page" : undefined} data-testid={`crew-files-place-${p.id}`}
               className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
                 p.id === place.id && "bg-accent font-medium")}>
-              {p.id === "trash" ? <Trash2 className="size-3.5" aria-hidden /> : p.id === "shared" ? <Users className="size-3.5" aria-hidden /> : p.runtimeOnly ? <Lock className="size-3.5" aria-hidden /> : <Bot className="size-3.5" aria-hidden />}
+              {(() => { const Icon = placeIcon(p); return <Icon className="size-3.5" aria-hidden /> })()}
               <span className="min-w-0 flex-1 truncate">{p.label}</span>
             </button>
           </li>)}
@@ -449,36 +449,45 @@ export function CrewFiles(props: CrewFilesProps) {
     </nav>
   )
 
+  const iconButton = "grid size-8 shrink-0 place-items-center rounded-md border text-muted-foreground hover:bg-accent hover:text-foreground"
   const toolbar = (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex items-center gap-1.5">
       <label className="relative flex min-w-0 flex-1 items-center">
-        <Search className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" aria-hidden />
-        <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={searchAll ? "Search all places" : `Search ${place.label}`}
-          aria-label="Search files" className="min-h-8 w-full rounded-md border bg-background py-1 pl-7 pr-2 text-sm" />
-      </label>
-      <label className="flex items-center gap-1 text-xs text-muted-foreground">
-        <input type="checkbox" checked={searchAll} onChange={e => setSearchAll(e.target.checked)} className="size-3" />All places
-      </label>
-      <label className="flex items-center gap-1 text-xs text-muted-foreground">
-        <input type="checkbox" checked={showHidden} onChange={e => setShowHidden(e.target.checked)} className="size-3" />Show hidden files
+        <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" aria-hidden />
+        <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={searchAll ? "Search all places" : `Search ${narrow ? place.short : place.label}`}
+          aria-label="Search files" className="h-8 w-full min-w-0 rounded-md border bg-background py-1 pl-8 pr-2 text-sm" />
       </label>
       {place.id !== "trash" && (canWriteHere
         ? <>
           <input ref={picker} type="file" multiple hidden onChange={picked} data-testid="crew-files-picker" />
-          <button type="button" onClick={() => picker.current?.click()} className="inline-flex min-h-8 items-center gap-1 rounded-md border px-2 text-xs hover:bg-accent">
-            <Upload className="size-3.5" aria-hidden />Upload</button>
-          <button type="button" onClick={() => setDialog({ kind: "new-folder" })} className="inline-flex min-h-8 items-center gap-1 rounded-md border px-2 text-xs hover:bg-accent">
-            <FolderPlus className="size-3.5" aria-hidden />New folder</button>
+          <button type="button" onClick={() => picker.current?.click()} aria-label="Upload" title="Upload files"
+            className={narrow ? iconButton : "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs hover:bg-accent"}>
+            <Upload className="size-3.5" aria-hidden />{!narrow && "Upload"}</button>
+          <button type="button" onClick={() => setDialog({ kind: "new-folder" })} aria-label="New folder" title="New folder"
+            className={narrow ? iconButton : "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs hover:bg-accent"}>
+            <FolderPlus className="size-3.5" aria-hidden />{!narrow && "New folder"}</button>
         </>
-        : <span data-testid="crew-files-readonly" className="inline-flex min-h-8 items-center gap-1 rounded-md bg-muted px-2 text-xs text-muted-foreground">
+        : <span data-testid="crew-files-readonly" title="You can open and download files here, not change them."
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-muted px-2 text-xs text-muted-foreground">
           <Lock className="size-3" aria-hidden />Read-only</span>)}
-      {narrow && props.onExpand && <button type="button" onClick={props.onExpand} aria-label="Open the full file explorer" title="Expand"
-        className="grid size-8 place-items-center rounded-md border hover:bg-accent"><Expand className="size-3.5" aria-hidden /></button>}
+      <div className="relative">
+        <button type="button" onClick={e => { e.stopPropagation(); setViewMenu(v => !v) }} aria-label="View options" aria-expanded={viewMenu} aria-haspopup="true" title="View options"
+          className={cn(iconButton, (searchAll || showHidden) && "text-foreground")}><SlidersHorizontal className="size-3.5" aria-hidden /></button>
+        {viewMenu && <div role="group" aria-label="View options" onClick={e => e.stopPropagation()}
+          className="absolute right-0 top-9 z-20 w-56 space-y-1 rounded-md border bg-popover p-2 text-xs shadow-md">
+          <label className="flex items-center gap-2 rounded px-1 py-1 hover:bg-accent">
+            <input type="checkbox" checked={searchAll} onChange={e => setSearchAll(e.target.checked)} className="size-3.5" />Search all places</label>
+          <label className="flex items-center gap-2 rounded px-1 py-1 hover:bg-accent">
+            <input type="checkbox" checked={showHidden} onChange={e => setShowHidden(e.target.checked)} className="size-3.5" />Show hidden files</label>
+        </div>}
+      </div>
+      {narrow && props.onExpand && <button type="button" onClick={props.onExpand} aria-label="Open the full file explorer" title="Expand" className={iconButton}>
+        <Expand className="size-3.5" aria-hidden /></button>}
     </div>
   )
 
   const breadcrumb = place.id === "trash" ? null : (
-    <nav aria-label="Folder" className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+    <nav aria-label="Folder" className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-xs text-muted-foreground">
       {crumbs(place, folder).map((c, i, all) => <span key={c.key} className="flex items-center gap-1">
         {i > 0 && <ChevronRight className="size-3" aria-hidden />}
         {i === all.length - 1 ? <span className="text-foreground" aria-current="location">{c.label}</span>
@@ -514,6 +523,7 @@ export function CrewFiles(props: CrewFilesProps) {
               {item.pending && <small data-testid="crew-files-pending" title="Saved. The crew is idle, so the agent sees this file when the crew next starts." className="rounded bg-muted px-1 text-micro text-muted-foreground">Waiting for agent</small>}
               {searchHits && <small className="truncate text-micro text-muted-foreground">{placeOf(places, item.path)?.label}</small>}
             </span>
+            {narrow && !item.is_dir && <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{formatSize(item.size)}</span>}
             {!narrow && <><span className="text-xs text-muted-foreground">{formatWhen(item.mod_time)}</span>
               <span className="truncate text-xs text-muted-foreground">{by(item)}</span>
               <span className="text-right text-xs text-muted-foreground">{item.is_dir ? "" : formatSize(item.size)}</span></>}
@@ -559,12 +569,16 @@ export function CrewFiles(props: CrewFilesProps) {
   return <div className={cn("relative flex h-full min-h-0 text-sm", narrow ? "flex-col gap-2 p-2" : "flex-row")}
     data-testid="crew-files" data-layout={layout}
     onDragOver={e => onDragOver(e, null)} onDragLeave={() => setDropOn(null)} onDrop={e => onDrop(e, null)}
-    onClick={() => menu && setMenu(null)}>
+    onClick={() => { if (menu) setMenu(null); if (viewMenu) setViewMenu(false) }}>
     {placeList}
     <section className={cn("flex min-h-0 min-w-0 flex-1 flex-col gap-2", !narrow && "p-2")}>
       {toolbar}
-      {breadcrumb}
-      <p className="text-xs text-muted-foreground" data-testid="crew-files-audience">{place.audience}</p>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-b pb-1.5">
+        {breadcrumb ?? <span className="text-xs font-medium">{place.label}</span>}
+        <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" data-testid="crew-files-audience">
+          {place.runtimeOnly ? <Lock className="size-3 shrink-0" aria-hidden /> : <Users className="size-3 shrink-0" aria-hidden />}
+          <span className="truncate">Visible to {place.who}</span></p>
+      </div>
       {conflictDialog}
       {dialog && <OpDialog dialog={dialog} close={() => setDialog(null)} workspaceId={workspaceId} crewId={crewId} folder={folder} places={places}
         names={new Set(rows.map(r => r.name))} done={(text) => { say(text); setDialog(null); refresh() }} fail={fail} />}
@@ -868,3 +882,11 @@ function ShareDialog({ item, workspaceId, crewId, close, fail }: {
   </div>
 }
 
+
+function placeIcon(p: Place) {
+  if (p.id === "trash") return Trash2
+  if (p.id === "shared") return Users
+  if (p.id === "chat") return MessageSquare
+  if (p.runtimeOnly) return Lock
+  return Bot
+}

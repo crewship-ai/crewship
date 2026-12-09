@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
@@ -172,10 +172,11 @@ describe("Files (P9, D4)", () => {
     const preview = vi.fn()
     render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={add} onPreviewFile={preview} />)
     expect(await screen.findByText("notes.md")).toBeTruthy()
-    expect(screen.getByTestId("crew-files-audience").textContent).toBe("Sam · home · Research crew members")
+    expect(screen.getByTestId("crew-files-audience").textContent).toBe("Visible to Research crew members")
     expect(screen.queryByText("attachments")).toBeNull()
     expect(screen.queryByText("runs")).toBeNull()
     expect(screen.queryByText(".claude")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "View options" }))
     fireEvent.click(screen.getByRole("checkbox", { name: /Show hidden files/ }))
     expect(screen.getByText(".claude")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Add notes.md to chat" }))
@@ -193,9 +194,9 @@ describe("Files (P9, D4)", () => {
     fireEvent.click(await screen.findByRole("gridcell", { name: /inputs/ }))
     expect(await screen.findByText("Loan book.xlsx")).toBeTruthy()
     expect(screen.getByRole("navigation", { name: "Folder" }).textContent).toContain("inputs")
-    fireEvent.change(screen.getByTestId("crew-files-place-select"), { target: { value: "shared" } })
+    fireEvent.click(screen.getByRole("radio", { name: "Shared" }))
     expect(await screen.findByText("team.csv")).toBeTruthy()
-    expect(screen.getByTestId("crew-files-audience").textContent).toBe("Shared · Research crew")
+    expect(screen.getByTestId("crew-files-audience").textContent).toBe("Visible to everyone in Research crew")
   })
 
   it("uploads a drop on a folder into that folder, never over a file that is there", async () => {
@@ -291,12 +292,12 @@ describe("Files (P9, D4)", () => {
     expect(String(puts()[2][0])).toContain("path=c1%2Fsam%2Fb.csv")
   })
 
-  it("offers This chat and a read-only Runs place in a chat", async () => {
+  it("offers This chat and a read-only Runs place in a chat, and no other agent's home", async () => {
     server()
     render(<V5FilesTab agentId="a1" workspaceId="ws" chatId="chat1" onAddFileToMessage={vi.fn()} />)
     await screen.findByText("notes.md")
-    const options = [...(screen.getByTestId("crew-files-place-select") as HTMLSelectElement).options].map(o => o.textContent)
-    expect(options).toEqual(["This chat", "Sam · home", "Crew · shared", "Runs", "alex · home", "Trash"])
+    const tabs = within(screen.getByRole("radiogroup", { name: "Place" })).getAllByRole("radio").map(o => o.textContent)
+    expect(tabs).toEqual(["Chat", "Home", "Shared", "Runs", "Trash"])
   })
 
   it("drop status and type icons", () => {
