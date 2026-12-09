@@ -112,6 +112,8 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
       // An agent that has not written anything yet has no folder: that is an empty home, not an error.
       let rows: FileEntry[] | null = []
       if (!(actual === "agent" && filesResponse.status === 404)) {
+        // The crew's files are for its members (and workspace owners and admins).
+        if (filesResponse.status === 403) throw new Error("Only members of this crew can open its files.")
         if (!filesResponse.ok) throw httpError(filesResponse.status)
         rows = await filesResponse.json()
       }

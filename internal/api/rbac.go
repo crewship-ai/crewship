@@ -303,3 +303,47 @@ func requireRoleOrForbid(w http.ResponseWriter, logger interface {
 	replyForbidden(w, logger, callerUserID, callerRole, action, resource)
 	return false
 }
+
+// callerReachesCrew answers whether the signed-in caller may use a crew's
+// files: a workspace OWNER or ADMIN, or a person enrolled in that crew
+// (crew_members). The crew's files hold every chat attachment its agents were
+// given, private chats included, so workspace membership alone is not enough.
+// Restricted (guest) callers never reach these routes; their grants are
+// checked by the restricted file routes.
+func callerReachesCrew(r *http.Request, db rowQuerier, crewID string) (bool, error) {
+	role := strings.ToUpper(RoleFromContext(r.Context()))
+	if role == "OWNER" || role == "ADMIN" {
+		return true, nil
+	}
+	user := UserFromContext(r.Context())
+	if user == nil || user.ID == "" || crewID == "" {
+		return false, nil
+	}
+	var one int
+	err := db.QueryRowContext(r.Context(),
+		"SELECT 1 FROM crew_members WHERE crew_id = ? AND user_id = ? LIMIT 1", crewID, user.ID).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// crewMembersOnlyMessage is the refusal people outside a crew see. The crew
+// itself is no secret (every member of the workspace can list crews), so the
+// answer says why instead of pretending it is missing.
+const crewMembersOnlyMessage = "Only members of this crew can open its files."
+
+// requireCrewReach writes the refusal and returns false when the caller may
+// not use the crew's files.
+func requireCrewReach(w http.ResponseWriter, r *http.Request, db rowQuerier, crewID string) bool {
+	ok, err := callerReachesCrew(r, db, crewID)
+	if err != nil {
+		replyError(w, http.StatusInternalServerError, "Failed to check crew access")
+		return false
+	}
+	if !ok {
+		replyCode(w, http.StatusForbidden, "crew_members_only", crewMembersOnlyMessage)
+		return false
+	}
+	return true
+}
