@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/stagedupload"
 )
 
 type opsClient struct {
@@ -173,6 +175,36 @@ func TestCrewFileOps_MkdirMoveCopyAndVersions(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), `"etag":"`) {
 		t.Errorf("listing has no version tags: %s", rr.Body.String())
+	}
+}
+
+// A file accepted while the crew was idle waits in staging. Deleting it
+// before the crew starts moves its bytes into the trash, so it can be
+// restored, and the agent never receives it.
+func TestCrewFileOps_TrashPendingUpload(t *testing.T) {
+	s, _ := newFileServer(t)
+	c := opsClient{t, s}
+	for _, tc := range []struct{ key, from, trash string }{
+		{"crewX/alex/draft.md", "crewX/alex/draft.md", "crewX/.trash/t1/draft.md"},
+		{"crews/crewX/shared/plan.md", "shared/plan.md", "crews/crewX/shared/.trash/t2/plan.md"},
+	} {
+		staged, ok := stagedupload.Key("crewX", tc.key)
+		if !ok {
+			t.Fatalf("%s is not stageable", tc.key)
+		}
+		if err := s.storage.Write(t.Context(), staged, strings.NewReader("pending")); err != nil {
+			t.Fatal(err)
+		}
+		to := strings.TrimPrefix(tc.trash, "crews/crewX/")
+		if rr := c.move(tc.from, to, false); rr.Code != http.StatusOK {
+			t.Fatalf("trash a pending %s: %d %s", tc.key, rr.Code, rr.Body.String())
+		}
+		if got := c.read(tc.trash); got != "pending" {
+			t.Errorf("trash holds %q for %s, want the pending bytes", got, tc.key)
+		}
+		if got := c.read(staged); got != "<missing>" {
+			t.Errorf("%s still waits for the agent: %q", tc.key, got)
+		}
 	}
 }
 

@@ -266,7 +266,16 @@ func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
 	// the staged copy, so it is delivered under its new name.
 	if sFrom, ok := stagedupload.Key(crewID, from); ok {
 		if f, has, _ := s.statRaw(r.Context(), sFrom); has && !f.IsDir {
-			if err := s.moveStaged(r.Context(), crewID, sFrom, to, op == "copy"); err != nil {
+			err := error(nil)
+			if op == "move" && isTrashKey(crewID, to) {
+				// The trash is no working target, so nothing is staged for
+				// it: a pending file's bytes go into the trash as they are,
+				// and the agent never sees the file.
+				err = s.trashStaged(r.Context(), sFrom, to)
+			} else {
+				err = s.moveStaged(r.Context(), crewID, sFrom, to, op == "copy")
+			}
+			if err != nil {
 				s.replyFileOpError(w, op, from, err)
 				return
 			}
@@ -306,6 +315,21 @@ func (s *Server) moveStaged(ctx context.Context, crewID, stagedFrom, to string, 
 	err = s.storage.Write(ctx, stagedTo, rc)
 	rc.Close()
 	if err != nil || keep {
+		return err
+	}
+	return s.storage.Delete(ctx, stagedFrom)
+}
+
+// trashStaged moves a staged copy into the trash, where a restore finds it
+// like any other trashed file.
+func (s *Server) trashStaged(ctx context.Context, stagedFrom, to string) error {
+	rc, err := s.storage.Read(ctx, stagedFrom)
+	if err != nil {
+		return err
+	}
+	err = s.storage.Write(ctx, to, rc)
+	rc.Close()
+	if err != nil {
 		return err
 	}
 	return s.storage.Delete(ctx, stagedFrom)
