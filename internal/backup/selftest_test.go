@@ -31,6 +31,9 @@ type fakeDockerOps struct {
 	// because since #1713 those flags report what was actually captured
 	// rather than what the crew's metadata implied.
 	otherPaths map[string]map[string][]byte
+	// rawPaths answers a container path with a prebuilt Docker-style tar,
+	// for trees that hold more than regular files (symlinks, directories).
+	rawPaths map[string][]byte
 
 	copyToErr    error
 	copyFromErr  error
@@ -102,6 +105,9 @@ func (f *fakeDockerOps) CopyFrom(_ context.Context, _ string, srcPath string) (i
 		_, _ = tw.Write(content)
 		_ = tw.Close()
 		return io.NopCloser(&buf), nil
+	}
+	if raw, ok := f.rawPaths[srcPath]; ok {
+		return io.NopCloser(bytes.NewReader(raw)), nil
 	}
 	if files, ok := f.otherPaths[srcPath]; ok {
 		return io.NopCloser(bytes.NewReader(tarOfFiles(files))), nil
