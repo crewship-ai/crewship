@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import dynamic from "next/dynamic"
 import { ArrowLeft, Download, Pencil, Save, X } from "lucide-react"
 import { AuthenticatedDownload } from "./authenticated-download"
@@ -37,6 +37,12 @@ export interface FileWorkspaceProps {
   /** What the server allows on this file (its listing's actions), when the caller knows it. */
   canEdit?: boolean
   onClose: () => void
+  /** Under the name instead of the storage path: where the file is and who sees it. */
+  subtitle?: ReactNode
+  /** More buttons in the header, before Download (Share, Open in GridCraft…). */
+  actions?: ReactNode
+  /** The close button's name; "Back to chat" when the workspace replaces the thread. */
+  closeLabel?: string
 }
 
 const TEXT_LIMIT = 2 * 1024 * 1024
@@ -119,13 +125,16 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
 
   return <section aria-label={`File workspace ${file.name}`} className="flex h-full min-h-0 min-w-0 flex-col bg-background">
     <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
-      <Button variant="ghost" size="icon-sm" aria-label="Back to chat" disabled={saving} onClick={onClose}><ArrowLeft className="size-4" /></Button>
+      <Button variant="ghost" size="icon-sm" aria-label={props.closeLabel ?? "Back to chat"} title={props.closeLabel} disabled={saving} onClick={onClose}>{props.closeLabel ? <X className="size-4" /> : <ArrowLeft className="size-4" />}</Button>
       <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40">{getChatFileIcon(file.name, false)}</span>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-semibold text-foreground" title={file.name}>{file.name}</div>
-        <div className="truncate text-[11px] text-muted-foreground" title={file.path}>{file.path}</div>
+        {props.subtitle !== undefined
+          ? <div className="truncate text-[11px] text-muted-foreground">{props.subtitle}</div>
+          : <div className="truncate text-[11px] text-muted-foreground" title={file.path}>{file.path}</div>}
       </div>
       {dirty && <span className="text-xs text-warn">Unsaved changes</span>}
+      {props.actions}
       <Button variant="outline" size="sm" asChild><AuthenticatedDownload href={route} download={file.name} aria-label="Download file"><Download className="size-3.5" /> Download</AuthenticatedDownload></Button>
       {canEdit && content !== null && !editing && <Button variant="outline" size="sm" onClick={() => setEditing(true)}><Pencil className="size-3.5" /> Edit</Button>}
       {editing && <>

@@ -22,6 +22,18 @@ export interface Place {
   runtimeOnly?: boolean
   /** Folders of the root that are other places (an agent home's attachments and runs). */
   hidden?: string[]
+  /** What stands for the place: the agent's avatar, the crew's icon. */
+  face?: PlaceFace
+}
+
+export type PlaceFace =
+  | { kind: "agent"; seed: string; style?: string | null; url?: string | null }
+  | { kind: "crew"; icon?: string | null; color?: string | null }
+
+/** The crew and its agents as the rest of the app shows them. */
+export interface CrewFilesPeople {
+  crew?: { icon?: string | null; color?: string | null } | null
+  agents?: { slug: string; name: string; seed?: string | null; style?: string | null; url?: string | null }[]
 }
 
 export interface PlaceContext {
@@ -32,7 +44,10 @@ export interface PlaceContext {
   chatId?: string | null
   /** The crew's agents (folders at the crew root): their homes are places when no agent is in view. */
   agents: string[]
+  people?: CrewFilesPeople | null
 }
+
+const AGENT_HIDDEN = ["attachments", "runs"]
 
 export function buildPlaces(ctx: PlaceContext): Place[] {
   const crew = ctx.crewName || "this crew"
@@ -40,20 +55,27 @@ export function buildPlaces(ctx: PlaceContext): Place[] {
   const members = ctx.crewName ? `${ctx.crewName} members` : "crew members"
   const places: Place[] = []
   const agent = ctx.agentSlug
-  const agentLabel = ctx.agentName || agent || "Agent"
+  const person = (slug: string) => ctx.people?.agents?.find(a => a.slug === slug)
+  const agentLabel = ctx.agentName || (agent && person(agent)?.name) || agent || "Agent"
+  const faceOf = (slug: string): PlaceFace => {
+    const p = person(slug)
+    return { kind: "agent", seed: p?.seed || slug, style: p?.style, url: p?.url }
+  }
+  const crewFace: PlaceFace = { kind: "crew", icon: ctx.people?.crew?.icon, color: ctx.people?.crew?.color }
   if (agent && ctx.chatId) {
     places.push({ id: "chat", label: "This chat", short: "Chat", who: "chat participants", root: `${ctx.crewId}/${agent}/attachments/${ctx.chatId}`, audience: "This chat · chat participants" })
   }
   if (agent) {
-    places.push({ id: "home", label: `${agentLabel} · home`, short: "Home", who: members, root: `${ctx.crewId}/${agent}`, audience: `${agentLabel} · home · ${crew} members`, hidden: ["attachments", "runs"] })
+    places.push({ id: "home", label: `${agentLabel}’s files`, short: "Home", who: members, root: `${ctx.crewId}/${agent}`, audience: `${agentLabel}’s files · ${crew} members`, hidden: AGENT_HIDDEN, face: faceOf(agent) })
   }
-  places.push({ id: "shared", label: "Crew · shared", short: "Shared", who: ctx.crewName ? `everyone in ${ctx.crewName}` : "everyone in the crew", root: crewSharedKey(ctx.crewId), audience: `Shared · ${crew}` })
+  places.push({ id: "shared", label: "Crew shared", short: "Shared", who: ctx.crewName ? `everyone in ${ctx.crewName}` : "everyone in the crew", root: crewSharedKey(ctx.crewId), audience: `Crew shared · everyone in ${crew}`, face: crewFace })
   if (agent) {
-    places.push({ id: "runs", label: "Runs", short: "Runs", who: "the run’s chat participants · read-only", root: `${ctx.crewId}/${agent}/runs`, audience: "Runs · each run’s records follow its chat", runtimeOnly: true })
+    places.push({ id: "runs", label: "Run records", short: "Runs", who: "the run’s chat participants · read-only", root: `${ctx.crewId}/${agent}/runs`, audience: "Runs · each run’s records follow its chat", runtimeOnly: true })
   } else {
     // Without an agent in view (the crew's own page), each agent's home is a place.
     for (const other of ctx.agents) {
-      places.push({ id: `agent:${other}`, label: `${other} · home`, short: other, who: members, root: `${ctx.crewId}/${other}`, audience: `${other} · home · ${crew} members` })
+      const name = person(other)?.name || other
+      places.push({ id: `agent:${other}`, label: `${name}’s files`, short: name, who: members, root: `${ctx.crewId}/${other}`, audience: `${name}’s files · ${crew} members`, hidden: AGENT_HIDDEN, face: faceOf(other) })
     }
   }
   places.push({ id: "trash", label: "Trash", short: "Trash", who: "those who could see what was removed", root: "", audience: "Trash · what was removed, for those who could see it" })

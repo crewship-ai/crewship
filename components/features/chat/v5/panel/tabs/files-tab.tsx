@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 
 import { CrewFilesPanel } from "@/components/features/crew-files/crew-files-panel"
+import type { CrewFilesPeople } from "@/components/features/crew-files/places"
 import { apiFetch } from "@/lib/api-fetch"
 import { fileErrorMessage, fileRequestError, networkFileError } from "@/lib/crew-files/errors"
 
@@ -17,7 +18,13 @@ export function hiddenFileName(name: string): boolean {
 }
 
 type AgentCrew = { status: "loading" } | { status: "error"; message: string } | { status: "none" }
-  | { status: "ready"; crewId: string; crewName?: string | null; slug?: string | null; name?: string | null }
+  | { status: "ready"; crewId: string; crewName?: string | null; slug?: string | null; name?: string | null; people: CrewFilesPeople }
+
+type AgentBody = {
+  crew_id?: string | null; crew_name?: string | null; slug?: string | null; name?: string | null
+  avatar_seed?: string | null; avatar_style?: string | null; avatar_url?: string | null
+  crew?: { name?: string | null; icon?: string | null; color?: string | null; avatar_style?: string | null } | null
+}
 
 /**
  * P9, D4: the chat's Files tab is the crew file explorer as one list: this
@@ -46,9 +53,14 @@ export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, o
         throw networkFileError(error)
       }
       if (!response.ok) throw await fileRequestError(response, "read")
-      const body: { crew_id?: string | null; crew_name?: string | null; crew?: { name?: string | null } | null; slug?: string | null; name?: string | null } = await response.json()
+      const body: AgentBody = await response.json()
       if (controller.signal.aborted) return
-      setAgent(body?.crew_id ? { status: "ready", crewId: body.crew_id, crewName: body.crew?.name ?? body.crew_name, slug: body.slug, name: body.name } : { status: "none" })
+      // The agent's own avatar and the crew's icon, the faces the rest of the app shows.
+      const people: CrewFilesPeople = {
+        crew: body?.crew ? { icon: body.crew.icon, color: body.crew.color } : null,
+        agents: body?.slug ? [{ slug: body.slug, name: body.name || body.slug, seed: body.avatar_seed || body.slug, style: body.avatar_style || body.crew?.avatar_style, url: body.avatar_url }] : [],
+      }
+      setAgent(body?.crew_id ? { status: "ready", crewId: body.crew_id, crewName: body.crew?.name ?? body.crew_name, slug: body.slug, name: body.name, people } : { status: "none" })
     })().catch((error: unknown) => { if (!controller.signal.aborted) setAgent({ status: "error", message: fileErrorMessage(error) }) })
     return () => controller.abort()
   }, [agentId, workspaceId, nonce])
@@ -56,7 +68,7 @@ export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, o
   if (agent.status === "error") return <div role="alert" className="space-y-2 p-3 text-sm"><p className="text-destructive">Files couldn’t be loaded: {agent.message}</p>
     <button type="button" onClick={() => setNonce(n => n + 1)} className="rounded-md border px-2 py-1 text-xs hover:bg-accent">Try again</button></div>
   if (agent.status === "none") return <p className="p-3 text-sm text-muted-foreground">This agent is not in a crew, so it has no crew files.</p>
-  return <CrewFilesPanel workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} agentSlug={agent.slug} agentName={agent.name}
+  return <CrewFilesPanel workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} agentSlug={agent.slug} agentName={agent.name} people={agent.people}
     agentId={agentId} chatId={chatId} onAddToChat={onAddFileToMessage} onPreviewFile={onPreviewFile}
     onExpand={agent.slug ? () => window.open(`/crews?agent=${encodeURIComponent(agent.slug!)}&tab=files`, "_blank", "noopener") : undefined} />
 }

@@ -2,6 +2,8 @@
 // Kept in a .ts (no JSX) so they can be imported anywhere — including
 // hooks and helpers — without dragging React in.
 
+import type { CrewFilesPeople } from "@/components/features/crew-files/places"
+
 // Crew/agent tabs (the original set) + the context-aware tabs added for
 // the Issues / Routines / Activity docks. A page passes only the subset
 // that makes sense for its entity via BottomPanelProps.tabs.
@@ -82,8 +84,8 @@ export interface LogEntry {
 }
 
 export type BottomPanelContext =
-  | { kind: "agent"; agentId: string; agentSlug: string; agentName: string; crewId: string | null; crewSlug: string | null; crewName?: string | null }
-  | { kind: "crew"; crewId: string; crewSlug: string; crewName?: string | null }
+  | { kind: "agent"; agentId: string; agentSlug: string; agentName: string; crewId: string | null; crewSlug: string | null; crewName?: string | null; people?: CrewFilesPeople | null }
+  | { kind: "crew"; crewId: string; crewSlug: string; crewName?: string | null; people?: CrewFilesPeople | null }
   // An issue/mission in focus on the Issues page. crewId/crewSlug are the
   // owning crew (needed because issue routes are nested under the crew).
   | { kind: "mission"; missionId: string; identifier: string; title?: string; crewId: string; crewSlug: string }

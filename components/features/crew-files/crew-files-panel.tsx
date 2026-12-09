@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react"
-import { AlertCircle, ArrowLeft, Bot, Check, ChevronDown, ChevronRight, Download, Expand, File as FileIcon, Folder, FolderOpen, FolderPlus, Lock, MessageSquare, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, Users, X } from "lucide-react"
+import { AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Download, Expand, File as FileIcon, Folder, FolderOpen, FolderPlus, Lock, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
@@ -19,6 +19,7 @@ import {
   type CrewFileRef, type CrewFilesProps, type Dialog, type MenuState,
 } from "./crew-files"
 import { fileKindIcon } from "./file-kind"
+import { PlaceFace } from "./place-face"
 import { buildPlaces, placeOf, type Place } from "./places"
 import { uploadStatus } from "./status"
 
@@ -43,9 +44,6 @@ function sectionLabel(place: Place, agentName?: string | null): string {
   return agentName ? `${agentName}’s files` : "Agent’s files"
 }
 
-function sectionIcon(place: Place) {
-  return place.id === "chat" ? MessageSquare : place.id === "shared" ? Users : Bot
-}
 
 /**
  * The crew file explorer in the chat side panel: what this chat made, the
@@ -56,9 +54,11 @@ function sectionIcon(place: Place) {
  */
 export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPlace" | "lockPlace">) {
   const { workspaceId, crewId } = props
-  const places = useMemo(() => buildPlaces({ crewId, crewName: props.crewName, agentSlug: props.agentSlug, agentName: props.agentName, chatId: props.chatId, agents: [] }),
-    [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId])
-  const sections = useMemo(() => places.filter(p => p.id === "chat" || p.id === "home" || p.id === "shared"), [places])
+  const places = useMemo(() => buildPlaces({ crewId, crewName: props.crewName, agentSlug: props.agentSlug, agentName: props.agentName, chatId: props.chatId, agents: [], people: props.people }),
+    [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId, props.people])
+  // The agent's files first, then the crew's; This chat last, and only when
+  // something is attached to it (see the walk below).
+  const sections = useMemo(() => (["home", "shared", "chat"] as const).map(id => places.find(p => p.id === id)).filter((p): p is Place => !!p), [places])
   const label = useCallback((place: Place) => sectionLabel(place, props.agentName), [props.agentName])
 
   const [view, setView] = useState<"list" | "runs" | "trash">("list")
@@ -189,6 +189,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     for (const place of sections) {
       if (hits) {
         const found = sorted(hits[place.id] ?? [])
+        if (place.id === "chat" && !found.length) continue
         out.push({ type: "section", place, count: found.length })
         for (const item of found) {
           const inner = parentKey(item.path).slice(place.root.length + 1)
@@ -197,6 +198,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
         continue
       }
       const state = folders[place.root]
+      if (place.id === "chat" && !state?.items?.length) continue
       out.push({ type: "section", place, count: state?.items ? state.items.filter(visible).length : null })
       if (!closed.has(place.id)) walk(place.root, 0, place)
     }
@@ -233,7 +235,14 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     return section && key === section.root ? label(section) : `the ${key.split("/").pop()} folder`
   }, [sections, label])
 
-  const fileRef = (item: CrewFileItem): CrewFileRef => ({ path: crewContentPath(crewId, item.path) ?? item.path, name: item.name, size: item.size, crewId })
+  // Where the file is, in words: "Alex’s files › Test › Test", not the storage key.
+  const whereOf = (item: CrewFileItem) => {
+    const place = placeOf(sections, item.path)
+    if (!place) return undefined
+    const inner = parentKey(item.path).slice(place.root.length + 1)
+    return [label(place), ...(inner ? inner.split("/") : [])].join(" › ") + ` · visible to ${place.who}`
+  }
+  const fileRef = (item: CrewFileItem): CrewFileRef => ({ path: crewContentPath(crewId, item.path) ?? item.path, name: item.name, size: item.size, crewId, canEdit: has(item, "write"), where: whereOf(item) })
   const downloadHref = (item: CrewFileItem) => `/api/v1/crews/${encodeURIComponent(crewId)}/files/download?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(crewContentPath(crewId, item.path) ?? item.path)}`
 
   // ── Operations ───────────────────────────────────────────────────────────
@@ -500,7 +509,6 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     {entries.map(entry => {
       if (entry.type === "section") {
         const { place } = entry
-        const Icon = sectionIcon(place)
         const isClosed = closed.has(place.id) && !hits
         return <div key={`s:${place.id}`} data-section={place.id}
           onDragOver={e => onDragOver(e, place.root)} onDrop={e => onDrop(e, place.root)}
@@ -508,7 +516,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
           <button type="button" aria-expanded={!isClosed} onClick={() => setClosed(set => { const next = new Set(set); if (next.has(place.id)) next.delete(place.id); else next.add(place.id); return next })}
             className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-1 py-0.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
             {isClosed ? <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronDown className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
-            <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <PlaceFace place={place} size={16} className="mt-px" />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5"><span className="text-xs font-semibold">{label(place)}</span>
                 {entry.count !== null && <span className="text-micro tabular-nums text-muted-foreground">{entry.count}</span>}</span>

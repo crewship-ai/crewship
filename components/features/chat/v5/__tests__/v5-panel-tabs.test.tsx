@@ -153,13 +153,13 @@ describe("Files (P9, D4)", () => {
   const dir = (path: string, extra: Record<string, unknown> = {}) => row(path, { is_dir: true, size: 0, ...extra })
   const listing = (rows: unknown[], folder = "read,write,organize,share") => Promise.resolve(new Response(JSON.stringify(rows), { status: 200, headers: { "Content-Type": "application/json", "X-Crewship-Folder-Actions": folder } }))
 
-  function server(opts: { put?: (url: string, init: RequestInit) => Promise<Response>; folder?: string; home?: unknown[] } = {}) {
+  function server(opts: { put?: (url: string, init: RequestInit) => Promise<Response>; folder?: string; home?: unknown[]; attachments?: unknown[] } = {}) {
     api.fetch.mockImplementation((url: string, init?: RequestInit) => {
       if (init?.method === "PUT") return opts.put ? opts.put(url, init) : json({})
       if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew", slug: "sam", name: "Sam" })
       if (init?.method === "POST") return json({})
       if (url.includes("/files/activity")) return json([])
-      if (url.includes("subdir=sam%2Fattachments")) return listing([dir("c1/sam/attachments/chat1/att9", { place: "chat", actions: ["read"] }), row("c1/sam/attachments/chat1/att9/brief.pdf", { place: "chat", actions: ["read"] })], "read")
+      if (url.includes("subdir=sam%2Fattachments")) return listing(opts.attachments ?? [dir("c1/sam/attachments/chat1/att9", { place: "chat", actions: ["read"] }), row("c1/sam/attachments/chat1/att9/brief.pdf", { place: "chat", actions: ["read"] })], "read")
       if (url.includes("subdir=sam%2Fruns")) return listing([row("c1/sam/runs/r1.log", { place: "runs", actions: ["read"] })], "read")
       if (url.includes("subdir=sam%2Finputs")) return listing([row("c1/sam/inputs/Loan book.xlsx", { size: 2516582 })], opts.folder)
       if (url.includes("subdir=sam")) return listing(opts.home ?? [dir("c1/sam/inputs"), row("c1/sam/notes.md", { size: 6144 }), dir("c1/sam/attachments"), dir("c1/sam/runs"), dir("c1/sam/.claude")], opts.folder)
@@ -185,13 +185,21 @@ describe("Files (P9, D4)", () => {
     // An attachment's id folder is storage layout, not something to read.
     expect(screen.queryByText("att9")).toBeNull()
     expect(api.fetch.mock.calls.map(([url]) => String(url)).some(url => url.includes("subdir=sam%2Fattachments%2Fchat1") && url.includes("recursive=true"))).toBe(true)
-    expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["chat", "home", "shared"])
+    expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["home", "shared", "chat"])
     expect(screen.getByTestId("crew-files-audience-chat").textContent).toBe("Visible to chat participants")
     expect(screen.getByTestId("crew-files-audience-home").textContent).toBe("Visible to Research crew members")
     expect(screen.getByTestId("crew-files-audience-shared").textContent).toBe("Visible to everyone in Research crew")
     expect(screen.queryByRole("radiogroup", { name: "Place" })).toBeNull()
     // New folder is one step away, not on the toolbar.
     expect(screen.queryByRole("button", { name: "New folder" })).toBeNull()
+  })
+
+  it("leaves This chat out while nothing is attached to the chat", async () => {
+    server({ attachments: [] })
+    render(<V5FilesTab agentId="a1" workspaceId="ws" chatId="chat1" onAddFileToMessage={vi.fn()} />)
+    expect(await screen.findByText("notes.md")).toBeTruthy()
+    expect(await screen.findByText("team.csv")).toBeTruthy()
+    expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["home", "shared"])
   })
 
   it("keeps attachments, runs and dot-folders out of the agent's files; a click selects, and the card below adds or opens the file", async () => {
@@ -208,14 +216,14 @@ describe("Files (P9, D4)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Show hidden files" }))
     expect(screen.getByText(".claude")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Add notes.md to chat" }))
-    expect(add).toHaveBeenCalledWith({ path: "c1/sam/notes.md", name: "notes.md", size: 6144, crewId: "c1" })
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ path: "c1/sam/notes.md", name: "notes.md", size: 6144, crewId: "c1" }))
     const opener = screen.getByRole("treeitem", { name: /notes\.md/ })
     fireEvent.click(opener)
     expect(preview).not.toHaveBeenCalled()
     const peek = within(screen.getByTestId("crew-files-peek"))
     expect(peek.getByText(/Sam’s files · visible to Research crew members/)).toBeTruthy()
     fireEvent.click(peek.getByRole("button", { name: "Open" }))
-    expect(preview).toHaveBeenCalledWith({ path: "c1/sam/notes.md", name: "notes.md", size: 6144, crewId: "c1" }, opener)
+    expect(preview).toHaveBeenCalledWith({ path: "c1/sam/notes.md", name: "notes.md", size: 6144, crewId: "c1", canEdit: true, where: "Sam’s files · visible to Research crew members" }, opener)
     // A listing never carries `path`: the route reads `subdir`.
     expect(api.fetch.mock.calls.map(([url]) => String(url)).filter(url => /\/files\?/.test(url)).every(url => !/[?&]path=/.test(url))).toBe(true)
   })

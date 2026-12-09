@@ -42,7 +42,8 @@ describe("CrewFiles, wide", () => {
     expect(screen.getAllByRole("columnheader").map(h => h.textContent)).toEqual(["Name", "Modified", "By", "Size"])
     expect(cell.textContent).toContain("sam")
     expect(cell.textContent).toContain("New")
-    expect(within(screen.getByRole("gridcell", { name: /b\.md/ })).getByText("unknown")).toBeTruthy()
+    // No recorded change: the By cell stays empty rather than saying "unknown".
+    expect(screen.getByRole("gridcell", { name: /b\.md/ }).textContent).not.toContain("unknown")
   })
 
   it("Delete moves the focused item to the trash; an item without organize stays", async () => {
@@ -181,8 +182,20 @@ describe("places and helpers", () => {
     expect(placeOf(places, "c1/sam/attachments/ch1/x/a.pdf")?.id).toBe("chat")
     expect(placeOf(places, "c1/sam/runs/r1/out.txt")?.id).toBe("runs")
     expect(placeOf(places, "c1/sam/notes.md")?.id).toBe("home")
-    expect(placeOf(places, "crews/c1/shared/a")?.audience).toBe("Shared · Research")
-    expect(crumbs(places[2], "crews/c1/shared/q1/x").map(c => c.label)).toEqual(["Crew · shared", "q1", "x"])
+    expect(placeOf(places, "crews/c1/shared/a")?.audience).toBe("Crew shared · everyone in Research")
+    expect(crumbs(places[2], "crews/c1/shared/q1/x").map(c => c.label)).toEqual(["Crew shared", "q1", "x"])
+    expect(places.map(p => p.label)).toEqual(["This chat", "Sam’s files", "Crew shared", "Run records", "Trash"])
+  })
+
+  it("shows each agent's own name and avatar and the crew's icon, and hides attachments and runs in every agent's files", () => {
+    const people = { crew: { icon: "ship", color: "#336699" }, agents: [{ slug: "alex", name: "Alex", seed: "alex-seed", style: "bottts", url: "/a.png" }] }
+    const crewView = buildPlaces({ crewId: "c1", crewName: "Research", agents: ["sam", "alex"], people })
+    const alex = crewView.find(p => p.id === "agent:alex")!
+    expect(alex.label).toBe("Alex’s files")
+    expect(alex.face).toEqual({ kind: "agent", seed: "alex-seed", style: "bottts", url: "/a.png" })
+    expect(alex.hidden).toEqual(["attachments", "runs"])
+    expect(crewView.find(p => p.id === "agent:sam")!.face).toEqual({ kind: "agent", seed: "sam", style: undefined, url: undefined })
+    expect(crewView.find(p => p.id === "shared")!.face).toEqual({ kind: "crew", icon: "ship", color: "#336699" })
   })
 
   it("keeps both under a free name and writes the CLI address", () => {

@@ -62,7 +62,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     title: file.name,
     opener: filePreview?.opener,
     content: <FileWorkspace file={{ path: file.path, name: file.name, scope: { kind: "crew", crewId: file.crewId } }}
-      agentId={agentId} workspaceId={workspaceId} readOnly onClose={closeFile} />,
+      agentId={agentId} workspaceId={workspaceId} readOnly={!file.canEdit} canEdit={file.canEdit} subtitle={file.where} onClose={closeFile} />,
   } : openDocument ?? null
   const docShown = Boolean(doc && doc.visible !== false && DOCUMENT_TABS.includes(activeTab))
   const docOnScreen = open && docShown

@@ -190,6 +190,15 @@ export function CrewsLayout({
   }, [tab, openFiles, setTab])
 
   const bottomContext = useMemo(() => {
+    // The crew's icon and its agents' faces, so the explorer shows the same ones as the sidebar.
+    const peopleOf = (crewId: string | null) => {
+      if (!crewId) return null
+      const crew = crews.find((c) => c.id === crewId)
+      return {
+        crew: crew ? { icon: crew.icon, color: crew.color } : null,
+        agents: agents.filter((a) => a.crew_id === crewId).map((a) => ({ slug: a.slug, name: a.name, seed: a.avatar_seed || a.slug, style: a.avatar_style || a.crew?.avatar_style, url: a.avatar_url })),
+      }
+    }
     if (selectedAgent) {
       const parentCrew = selectedAgent.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id) : null
       return {
@@ -200,11 +209,12 @@ export function CrewsLayout({
         crewId: selectedAgent.crew_id,
         crewSlug: parentCrew?.slug ?? selectedAgent.crew?.slug ?? null,
         crewName: parentCrew?.name ?? selectedAgent.crew?.name ?? null,
+        people: peopleOf(selectedAgent.crew_id),
       }
     }
-    if (selectedCrew) return { kind: "crew" as const, crewId: selectedCrew.id, crewSlug: selectedCrew.slug, crewName: selectedCrew.name }
+    if (selectedCrew) return { kind: "crew" as const, crewId: selectedCrew.id, crewSlug: selectedCrew.slug, crewName: selectedCrew.name, people: peopleOf(selectedCrew.id) }
     return null
-  }, [selectedAgent, selectedCrew, crews])
+  }, [selectedAgent, selectedCrew, crews, agents])
 
   const nothingOpen = !selectedAgentSlug && !selectedCrewSlug
   const emptyWorkspace = loaded && crews.length === 0 && agents.length === 0

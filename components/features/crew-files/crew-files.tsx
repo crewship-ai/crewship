@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react"
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Bot, Check, ChevronRight, Copy, Download, Expand, File, Folder, FolderInput, FolderOpen, FolderPlus, Link2, Lock, MessageSquare, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, X, type LucideIcon } from "lucide-react"
+import { AlertCircle, ArrowDown, ArrowUp, Bot, Check, ChevronRight, Copy, Download, Expand, File, Folder, FolderInput, FolderOpen, FolderPlus, Link2, Lock, MessageSquare, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, type LucideIcon } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { Segmented } from "@/components/ui/segmented"
@@ -10,7 +10,7 @@ import { fileErrorMessage, FileRequestError } from "@/lib/crew-files/errors"
 import { crewContentPath } from "@/lib/crew-files/paths"
 import { uploadCrewFile, UploadConflict, type UploadOutcome } from "@/lib/crew-files/upload"
 import {
-  cliAddress, createGrant, fileActivity, keepBothName, listFolder, listGrants, listTrash, makeFolder, moveItem,
+  createGrant, fileActivity, keepBothName, listFolder, listGrants, listTrash, makeFolder, moveItem,
   parentKey, purgeItem, restoreItem, revokeGrant, trashItem,
   type CrewFileItem, type FileAction, type FileEvent, type FileGrant, type TrashEntry,
 } from "@/lib/crew-files/api"
@@ -20,14 +20,26 @@ import { FileWorkspace } from "@/components/features/chat/files/file-workspace"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 
 import { fileKindIcon } from "./file-kind"
-import { buildPlaces, crumbs, placeOf, type Place, type PlaceId } from "./places"
+import { PlaceFace } from "./place-face"
+import { buildPlaces, crumbs, placeOf, type CrewFilesPeople, type Place, type PlaceId } from "./places"
 import { uploadStatus } from "./status"
 
 /** A file handed to the chat composer or the chat's preview pane. */
-export interface CrewFileRef { path: string; name: string; size: number; crewId: string }
+export interface CrewFileRef {
+  path: string
+  name: string
+  size: number
+  crewId: string
+  /** The server lets this person change the file. */
+  canEdit?: boolean
+  /** Where it is, in words, for the header of the opened file. */
+  where?: string
+}
 
 export interface CrewFilesProps {
   workspaceId: string
+  /** The crew's icon and its agents' avatars and names, as the rest of the app shows them. */
+  people?: CrewFilesPeople | null
   crewId: string
   crewName?: string | null
   crewSlug?: string | null
@@ -113,8 +125,8 @@ export function CrewFiles(props: CrewFilesProps) {
   const { workspaceId, crewId, layout } = props
   const narrow = layout === "narrow"
   const [agents, setAgents] = useState<string[]>([])
-  const places = useMemo(() => buildPlaces({ crewId, crewName: props.crewName, agentSlug: props.agentSlug, agentName: props.agentName, chatId: props.chatId, agents }),
-    [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId, agents])
+  const places = useMemo(() => buildPlaces({ crewId, crewName: props.crewName, agentSlug: props.agentSlug, agentName: props.agentName, chatId: props.chatId, agents, people: props.people }),
+    [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId, agents, props.people])
   const [placeId, setPlaceId] = useState<PlaceId>(props.lockPlace ?? props.initialPlace ?? (props.agentSlug ? "home" : "shared"))
   const place = places.find(p => p.id === placeId) ?? places[0]
   const [folder, setFolder] = useState(place.root)
@@ -502,10 +514,16 @@ export function CrewFiles(props: CrewFilesProps) {
   }
 
   // ── Render ───────────────────────────────────────────────────────────────
+  // Nothing when no change is recorded (a file the agent made inside its
+  // container): an empty cell reads better than "unknown" on every row.
   const by = (item: CrewFileItem) => {
     const ev = lastBy.get(item.path)
-    if (!ev) return "unknown"
+    if (!ev) return ""
     return ev.actor_kind === "agent" ? ev.actor || "agent" : ev.actor_name || "a person"
+  }
+  const lastChange = (item: CrewFileItem) => {
+    const ev = lastBy.get(item.path)
+    return ev ? `${by(item)} · ${formatWhen(ev.at)}` : null
   }
   const isNew = (item: CrewFileItem) => {
     const ev = lastBy.get(item.path)
@@ -532,7 +550,7 @@ export function CrewFiles(props: CrewFilesProps) {
             <button type="button" onClick={() => goPlace(p.id)} aria-current={p.id === place.id ? "page" : undefined} data-testid={`crew-files-place-${p.id}`}
               className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
                 p.id === place.id && "bg-accent font-medium")}>
-              {(() => { const Icon = placeIcon(p); return <Icon className="size-3.5" aria-hidden /> })()}
+              <PlaceFace place={p} />
               <span className="min-w-0 flex-1 truncate">{p.label}</span>
             </button>
           </li>)}
@@ -640,7 +658,7 @@ export function CrewFiles(props: CrewFilesProps) {
     {(uploading > 0 || status?.kind === "busy") ? <p className="flex items-center gap-1.5"><Spinner className="size-3" />{status?.text ?? "Working…"}</p>
       : status ? <p className="flex items-start gap-1.5">{status.kind === "done" ? <Check className="mt-0.5 size-3 text-success" aria-hidden /> : status.kind === "failed" ? <AlertCircle className="mt-0.5 size-3" aria-hidden /> : <Upload className="mt-0.5 size-3" aria-hidden />}<span>{status.text}</span>
         {status.action && <button type="button" onClick={status.action.run} data-testid="crew-files-status-action" className="ml-1 rounded border px-1.5 text-foreground hover:bg-accent">{status.action.label}</button>}</p>
-      : place.id !== "trash" && <p>{readOnly ? (place.runtimeOnly ? "Run records are written by the runtime only. Copy a file to an agent’s home to work on it." : "Read-only: you can open and download files here, not change them.") : `Drop files to upload to ${place.label}.`}</p>}
+      : place.id !== "trash" && readOnly && <p>{place.runtimeOnly ? "Run records are written by the runtime only. Copy a file to an agent’s files to work on it." : "Read-only: you can open and download files here, not change them."}</p>}
   </div>
 
   const retry = failedFiles && uploading === 0 && <button type="button" onClick={() => void upload(failedFiles.files, failedFiles.folder)}
@@ -659,11 +677,12 @@ export function CrewFiles(props: CrewFilesProps) {
     </div>
   </div>
 
-  const detail = selectedItem && !selectedItem.is_dir && (!narrow || !props.onPreviewFile) && <aside aria-label={`${selectedItem.name} details`} data-testid="crew-files-detail"
-    className={cn("flex min-h-0 flex-col", narrow ? "absolute inset-0 z-10 bg-background" : "w-[22rem] shrink-0 border-l")}
+  const detail = selectedItem && !selectedItem.is_dir && (!narrow || !props.onPreviewFile) && <aside aria-label={selectedItem.name} data-testid="crew-files-detail"
+    className={cn("flex min-h-0 flex-col", narrow ? "absolute inset-0 z-10 bg-background" : "w-1/2 min-w-[22rem] max-w-[60rem] shrink-0 border-l")}
     onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); closeDetail() } }}>
-    <Detail item={selectedItem} props={props} place={placeOf(places, selectedItem.path) ?? place} onClose={closeDetail} say={say} fail={fail}
-      onShare={() => setDialog({ kind: "share", item: selectedItem })} />
+    <FilePane item={selectedItem} props={props} place={placeOf(places, selectedItem.path) ?? place} lastChange={lastChange(selectedItem)} onClose={closeDetail} say={say} fail={fail}
+      onShare={() => setDialog({ kind: "share", item: selectedItem })} onSaved={refresh}
+      onMore={opener => { const r = opener.getBoundingClientRect(); setMenu({ item: selectedItem, x: r.left, y: r.bottom, opener }) }} />
   </aside>
 
   return <div className={cn("relative flex h-full min-h-0 text-sm", narrow ? "flex-col gap-2 p-2" : "flex-row")}
@@ -852,27 +871,25 @@ export function ContextMenu({ menu, place, props, close, actions }: {
   </MenuShell>
 }
 
-function Detail({ item, props, place, onClose, say, fail, onShare }: {
+/**
+ * The opened file, beside the list: the file itself (preview, or the editor
+ * for text the person may change) under one line that says where it is, who
+ * sees it and who changed it last. Everything else is in the row's menu.
+ */
+function FilePane({ item, props, place, lastChange, onClose, say, fail, onShare, onMore, onSaved }: {
   item: CrewFileItem
   props: CrewFilesProps
   place: Place
+  lastChange: string | null
   onClose: () => void
   say: (text: string) => void
   fail: (error: unknown, prefix?: string) => void
   onShare: () => void
+  onMore: (opener: HTMLElement) => void
+  onSaved: () => void
 }) {
   const { workspaceId, crewId } = props
-  const [events, setEvents] = useState<FileEvent[] | null>(null)
-  const [grants, setGrants] = useState<FileGrant[] | null>(null)
   const [opening, setOpening] = useState(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    setEvents(null)
-    fileActivity({ workspaceId, crewId, key: item.path, signal: controller.signal }).then(setEvents).catch(() => setEvents([]))
-    if (has(item, "share")) listGrants({ workspaceId, crewId, key: item.path, signal: controller.signal }).then(setGrants).catch(() => setGrants(null))
-    else setGrants(null)
-    return () => controller.abort()
-  }, [workspaceId, crewId, item])
   const content = crewContentPath(crewId, item.path) ?? item.path
   const download = `/api/v1/crews/${encodeURIComponent(crewId)}/files/download?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(content)}`
   const openInGridCraft = async () => {
@@ -885,43 +902,20 @@ function Detail({ item, props, place, onClose, say, fail, onShare }: {
       window.location.assign(`/pages/craft/editor?page_id=${encodeURIComponent(pageId)}&workspace_id=${encodeURIComponent(workspaceId)}`)
     } catch (error) { fail(error, "It couldn’t be opened in GridCraft: ") } finally { setOpening(false) }
   }
-  return <div className="flex min-h-0 flex-1 flex-col">
-    <header className="flex items-center gap-2 border-b p-2">
-      <button type="button" onClick={onClose} aria-label="Close details" className="grid size-7 place-items-center rounded-md hover:bg-accent">{props.layout === "narrow" ? <ArrowLeft className="size-3.5" aria-hidden /> : <X className="size-3.5" aria-hidden />}</button>
-      <File className="size-3.5 text-muted-foreground" aria-hidden />
-      <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{item.name}</h3>
-    </header>
-    <div className="min-h-0 flex-1 space-y-3 overflow-auto p-2 text-xs">
-      <div className="flex flex-wrap gap-1.5">
-        {WORKBOOK.test(item.name) && <button type="button" onClick={() => void openInGridCraft()} disabled={opening} className="inline-flex items-center gap-1 rounded-md border px-2 py-1 hover:bg-accent">
-          {opening ? <Spinner className="size-3" /> : <Folder className="size-3" aria-hidden />}Open in GridCraft</button>}
-        {props.onAddToChat && <button type="button" onClick={() => { props.onAddToChat?.({ path: content, name: item.name, size: item.size, crewId }); say(`${item.name} is added to your message.`) }}
-          className="inline-flex items-center gap-1 rounded-md border px-2 py-1 hover:bg-accent">+ Add to chat</button>}
-        <AuthenticatedDownload href={download} download={item.name} className="inline-flex items-center gap-1 rounded-md border px-2 py-1 hover:bg-accent"><Download className="size-3" aria-hidden />Download</AuthenticatedDownload>
-        {has(item, "share") && <button type="button" onClick={onShare} className="inline-flex items-center gap-1 rounded-md border px-2 py-1 hover:bg-accent"><Share2 className="size-3" aria-hidden />Share</button>}
-      </div>
-      <dl className="grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1">
-        <dt className="text-muted-foreground">Place</dt><dd>{place.label}</dd>
-        <dt className="text-muted-foreground">Who sees it</dt><dd>{place.audience}{grants && grants.length ? `, and ${grants.length} ${grants.length === 1 ? "person" : "people"} it was shared with` : ""}</dd>
-        <dt className="text-muted-foreground">Size</dt><dd>{formatSize(item.size)}</dd>
-        {item.mod_time && <><dt className="text-muted-foreground">Modified</dt><dd>{new Date(item.mod_time).toLocaleString()}</dd></>}
-      </dl>
-      <div className="h-64 overflow-hidden rounded-md border">
-        <FileWorkspace file={{ path: content, name: item.name, scope: { kind: "crew", crewId } }} agentId={props.agentId ?? ""} workspaceId={workspaceId}
-          canEdit={has(item, "write")} readOnly={!has(item, "write")} onClose={onClose} />
-      </div>
-      <section aria-label="Activity">
-        <h4 className="mb-1 font-medium">Activity</h4>
-        {events === null ? <Spinner className="size-3" /> : events.length === 0 ? <p className="text-muted-foreground">Nothing recorded yet.</p>
-          : <ul className="space-y-0.5">{events.slice(0, 20).map(ev => <li key={ev.id} className="text-muted-foreground">
-            <span className="text-foreground">{ev.actor_kind === "agent" ? ev.actor || "agent" : ev.actor_name || "someone"}</span> {ev.action}{ev.to ? ` → ${ev.to.split("/").pop()}` : ""} · {ev.source} · {formatWhen(ev.at)}</li>)}</ul>}
-      </section>
-      <section aria-label="Command line">
-        <h4 className="mb-1 font-medium">Command line</h4>
-        <code className="block select-all rounded bg-muted px-2 py-1">crewship files get {cliAddress(crewId, item.path, props.crewSlug)} .</code>
-      </section>
-    </div>
-  </div>
+  const button = "inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs hover:bg-accent"
+  const subtitle = [place.label, `visible to ${place.who}`, formatSize(item.size), lastChange ?? (item.mod_time ? `changed ${formatWhen(item.mod_time)}` : null)].filter(Boolean).join(" · ")
+  return <FileWorkspace key={`${item.path}:${item.etag ?? item.mod_time ?? ""}`} file={{ path: content, name: item.name, scope: { kind: "crew", crewId } }}
+    agentId={props.agentId ?? ""} workspaceId={workspaceId} canEdit={has(item, "write")} readOnly={!has(item, "write")}
+    closeLabel="Close file" onClose={onClose} subtitle={subtitle} onDirtyChange={dirty => { if (!dirty) onSaved() }}
+    actions={<>
+      {WORKBOOK.test(item.name) && <button type="button" onClick={() => void openInGridCraft()} disabled={opening} className={button}>
+        {opening ? <Spinner className="size-3" /> : <Folder className="size-3" aria-hidden />}Open in GridCraft</button>}
+      {props.onAddToChat && <button type="button" onClick={() => { props.onAddToChat?.({ path: content, name: item.name, size: item.size, crewId }); say(`${item.name} is added to your message.`) }}
+        className={button}>+ Add to chat</button>}
+      {has(item, "share") && <button type="button" onClick={onShare} className={button}><Share2 className="size-3" aria-hidden />Share</button>}
+      <button type="button" aria-label={`More actions for ${item.name}`} aria-haspopup="menu" onClick={e => onMore(e.currentTarget)}
+        className="grid size-8 place-items-center rounded-md border text-muted-foreground hover:bg-accent"><MoreHorizontal className="size-3.5" aria-hidden /></button>
+    </>} />
 }
 
 function TrashList({ entries, error, workspaceId, crewId, onChanged, say, fail }: {
