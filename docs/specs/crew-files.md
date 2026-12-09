@@ -180,10 +180,14 @@ its item; a removed item is shown to those who could read where it was.
 
 ## Clients
 
-- Web: `components/features/crew-files/crew-files.tsx`, narrow in the chat
-  side panel, wide in the Crews dock. Crew and agent pages have no Files tab: `?tab=files` opens the dock.
-  Places: This chat, the agent's home, Crew shared, Runs (read only), other
-  agents' homes, Trash.
+- Web, Crews dock: `components/features/crew-files/crew-files.tsx`, places
+  on the left (the agent's home, Crew shared, Runs read only, other agents'
+  homes, Trash) and a sortable list. Crew and agent pages have no Files tab:
+  `?tab=files` opens the dock.
+- Web, chat side panel: `components/features/crew-files/crew-files-panel.tsx`,
+  one list with three parts (This chat, the agent's files, Crew shared), each
+  saying who sees it. Run records and Trash open from its footer. An upload
+  shows the target, its audience and a check of each file before it is sent.
 - CLI: `crewship files` with `agent:`, `crew:`, `chat:` and `run:`
   addresses (`docs/cli/files.mdx`). `crew files` and `agent files` stay.
 

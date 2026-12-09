@@ -44,6 +44,8 @@ export interface CrewFilesProps {
   onPreviewFile?: (file: CrewFileRef, opener: HTMLButtonElement) => void
   /** Narrow only: open the wide explorer. */
   onExpand?: () => void
+  /** Show this one place and no place picker (the chat panel's Run records and Trash). */
+  lockPlace?: PlaceId
 }
 
 type Status = { kind: "busy" | "done" | "failed" | "hint"; text: string; action?: { label: string; run: () => void } } | null
@@ -55,23 +57,23 @@ type SortKey = "name" | "modified" | "size"
 
 type Conflict = { file: File; folder: string; etag?: string }
 
-type Dialog =
+export type Dialog =
   | { kind: "move"; item: CrewFileItem }
   | { kind: "share"; item: CrewFileItem }
   | null
 
-type MenuState = { item: CrewFileItem; x: number; y: number; opener: HTMLElement | null } | null
+export type MenuState = { item: CrewFileItem; x: number; y: number; opener: HTMLElement | null } | null
 
-const has = (item: { actions: FileAction[] } | null | undefined, a: FileAction) => !!item?.actions.includes(a)
+export const has = (item: { actions: FileAction[] } | null | undefined, a: FileAction) => !!item?.actions.includes(a)
 
-function formatSize(bytes: number): string {
+export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
 }
 
-function formatWhen(iso?: string): string {
+export function formatWhen(iso?: string): string {
   if (!iso) return ""
   const t = Date.parse(iso)
   if (Number.isNaN(t)) return ""
@@ -85,7 +87,7 @@ function formatWhen(iso?: string): string {
 const WORKBOOK = /\.(xlsx|xlsm)$/i
 
 /** "untitled folder", or "untitled folder 2" when that name is taken. */
-function freeFolderName(taken: ReadonlySet<string>): string {
+export function freeFolderName(taken: ReadonlySet<string>): string {
   const base = "untitled folder"
   if (!taken.has(base)) return base
   for (let n = 2; n < 1000; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`
@@ -113,7 +115,7 @@ export function CrewFiles(props: CrewFilesProps) {
   const [agents, setAgents] = useState<string[]>([])
   const places = useMemo(() => buildPlaces({ crewId, crewName: props.crewName, agentSlug: props.agentSlug, agentName: props.agentName, chatId: props.chatId, agents }),
     [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId, agents])
-  const [placeId, setPlaceId] = useState<PlaceId>(props.initialPlace ?? (props.agentSlug ? "home" : "shared"))
+  const [placeId, setPlaceId] = useState<PlaceId>(props.lockPlace ?? props.initialPlace ?? (props.agentSlug ? "home" : "shared"))
   const place = places.find(p => p.id === placeId) ?? places[0]
   const [folder, setFolder] = useState(place.root)
   const [items, setItems] = useState<CrewFileItem[] | null>(null)
@@ -668,7 +670,7 @@ export function CrewFiles(props: CrewFilesProps) {
     data-testid="crew-files" data-layout={layout}
     onDragOver={e => onDragOver(e, null)} onDragLeave={() => setDropOn(null)} onDrop={e => onDrop(e, null)}
     onClick={() => { if (menu) setMenu(null); if (areaMenu) setAreaMenu(null); if (viewMenu) setViewMenu(false) }}>
-    {placeList}
+    {!props.lockPlace && placeList}
     <section className={cn("flex min-h-0 min-w-0 flex-1 flex-col gap-2", !narrow && "p-2")}>
       {toolbar}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-b pb-1.5">
@@ -722,7 +724,7 @@ export function CrewFiles(props: CrewFilesProps) {
 const menuItemClass = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:bg-accent"
 
 /** A menu at a point on the screen: arrows move, Escape closes, focus starts on the first entry. */
-function MenuShell({ label, x, y, close, testId, children }: { label: string; x: number; y: number; close: () => void; testId: string; children: ReactNode }) {
+export function MenuShell({ label, x, y, close, testId, children }: { label: string; x: number; y: number; close: () => void; testId: string; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => { ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus() }, [])
   const onKey = (e: ReactKeyboardEvent) => {
@@ -739,7 +741,7 @@ function MenuShell({ label, x, y, close, testId, children }: { label: string; x:
     className="z-50 min-w-[12rem] rounded-md border bg-popover p-1 text-sm shadow-md">{children}</div>
 }
 
-function MenuButton({ icon: Icon, label, run, separated, danger }: { icon: LucideIcon; label: string; run: () => void; separated?: boolean; danger?: boolean }) {
+export function MenuButton({ icon: Icon, label, run, separated, danger }: { icon: LucideIcon; label: string; run: () => void; separated?: boolean; danger?: boolean }) {
   return <>
     {separated && <div role="separator" className="my-1 border-t" />}
     <button type="button" role="menuitem" onClick={run} className={cn(menuItemClass, danger && "text-destructive")}>
@@ -752,7 +754,7 @@ function MenuButton({ icon: Icon, label, run, separated, danger }: { icon: Lucid
  * away saves a usable name, as in a desktop file manager. A name that can't
  * be used says why under the field and keeps the field open.
  */
-function NameEditor({ mode, label, initial, taken, onCommit, onCancel }: {
+export function NameEditor({ mode, label, initial, taken, onCommit, onCancel }: {
   mode: "create" | "rename"
   label: string
   initial: string
@@ -813,12 +815,12 @@ function NameEditor({ mode, label, initial, taken, onCommit, onCancel }: {
   </span>
 }
 
-function ContextMenu({ menu, place, props, close, actions }: {
+export function ContextMenu({ menu, place, props, close, actions }: {
   menu: NonNullable<MenuState>
   place: Place
   props: CrewFilesProps
   close: () => void
-  actions: Record<"open" | "rename" | "move" | "duplicate" | "copyPath" | "share" | "trash" | "copyShared", () => void> & { addToChat?: () => void; copyHome?: () => void }
+  actions: Record<"open" | "rename" | "move" | "duplicate" | "copyPath" | "share" | "trash" | "copyShared", () => void> & { addToChat?: () => void; copyHome?: () => void; newFolder?: () => void; uploadHere?: () => void }
 }) {
   const item = menu.item
   // Three groups: use it, organise it, remove it.
@@ -828,6 +830,8 @@ function ContextMenu({ menu, place, props, close, actions }: {
     { label: "Download", icon: Download, show: !item.is_dir && has(item, "read"), group: 0 },
     { label: place.id === "runs" ? `Copy to ${props.agentName || props.agentSlug}’s home` : "", icon: Copy, run: actions.copyHome, show: place.id === "runs" && !!actions.copyHome && has(item, "read"), group: 1 },
     { label: "Copy to Crew shared", icon: Copy, run: actions.copyShared, show: place.id === "chat" && has(item, "read"), group: 1 },
+    { label: "New folder inside", icon: FolderPlus, run: actions.newFolder, show: item.is_dir && has(item, "write") && !!actions.newFolder, group: 1 },
+    { label: "Upload here…", icon: Upload, run: actions.uploadHere, show: item.is_dir && has(item, "write") && !!actions.uploadHere, group: 1 },
     { label: "Rename", icon: Pencil, run: actions.rename, show: has(item, "organize"), group: 1 },
     { label: "Move to…", icon: FolderInput, run: actions.move, show: has(item, "organize"), group: 1 },
     { label: "Duplicate", icon: Copy, run: actions.duplicate, show: has(item, "read") && place.id !== "runs" && place.id !== "chat", group: 1 },
@@ -961,7 +965,7 @@ function TrashList({ entries, error, workspaceId, crewId, onChanged, say, fail }
   </ul>
 }
 
-function OpDialog({ dialog, close, workspaceId, crewId, folder, places, done, fail }: {
+export function OpDialog({ dialog, close, workspaceId, crewId, folder, places, done, fail }: {
   dialog: NonNullable<Dialog>
   close: () => void
   workspaceId: string
