@@ -49,6 +49,18 @@ func TestCrewFilesReachOnlyCrewMembersAndAdmins(t *testing.T) {
 			h.AgentContainerFiles(rr, r)
 			return rr
 		}, "/x"},
+		{"git log", func(r *http.Request) *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			r.SetPathValue("agentId", agentID)
+			h.AgentGitLog(rr, r)
+			return rr
+		}, "/x"},
+		{"home folders", func(r *http.Request) *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			r.SetPathValue("crewId", crewID)
+			h.CrewHomeFolders(rr, r)
+			return rr
+		}, "/x"},
 	}
 	for _, role := range []string{"MEMBER", "MANAGER", "VIEWER"} {
 		for _, d := range doors {

@@ -209,3 +209,65 @@ func TestRunFiles_CrossWorkspaceCrew_Empty(t *testing.T) {
 		t.Fatalf("expected no files for cross-workspace crew, got %d", len(resp.Files))
 	}
 }
+
+// A run's produced files sit beside the crew's chat attachments: someone
+// outside the crew gets an empty list without crewshipd being asked, and a
+// crew member gets the run's files but not an attachment of a chat they are
+// not in.
+func TestRunFiles_OnlyForPeopleWhoReachTheCrew(t *testing.T) {
+	start := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	in := start.Add(30 * time.Minute)
+	output := []ipcFileInfo{
+		fi("crew-rf/writer/report.pdf", "report.pdf", in, false),
+		fi("crew-rf/writer/attachments/chat-elsewhere/att-1/salaries.xlsx", "salaries.xlsx", in, false),
+	}
+	asked := 0
+	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		files := output
+		if r.URL.Query().Get("subdir") == "shared" {
+			files = nil
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"crew_id": "crew-rf", "files": files})
+	}))
+	h := newProxyHandlerForTest(t, sock)
+	userID := seedTestUser(t, h.db)
+	wsID := seedTestWorkspace(t, h.db, userID)
+	seedCrewRow(t, h.db, "crew-rf", wsID, "RF", "rf")
+	seedRunForFiles(t, h, wsID, "crew-rf", "run-rf", start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+
+	list := func() runFilesResponse {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/workspaces/"+wsID+"/pipeline-runs/run-rf/files", nil)
+		req.SetPathValue("workspaceId", wsID)
+		req.SetPathValue("runId", "run-rf")
+		req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+		rr := httptest.NewRecorder()
+		h.RunFiles(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp runFilesResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	if resp := list(); resp.CrewID != "" || len(resp.Files) != 0 || asked != 0 {
+		t.Fatalf("outside the crew: crew_id %q, files %+v, crewshipd asked %d times", resp.CrewID, resp.Files, asked)
+	}
+
+	if _, err := h.db.Exec(`INSERT INTO crew_members (id, crew_id, user_id) VALUES ('rf-cm', 'crew-rf', ?)`, userID); err != nil {
+		t.Fatal(err)
+	}
+	resp := list()
+	names := map[string]bool{}
+	for _, f := range resp.Files {
+		names[f.Name] = true
+	}
+	if resp.CrewID != "crew-rf" || !names["report.pdf"] || names["salaries.xlsx"] {
+		t.Fatalf("crew member: crew_id %q, files %v — want report.pdf and no attachment of another chat", resp.CrewID, names)
+	}
+}
