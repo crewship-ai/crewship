@@ -132,6 +132,9 @@ func TestExtractPayload_RunHomeMemoryLinkIsTheOnlyException(t *testing.T) {
 		{"inside the run's .memory", "crew/ops/runs/morgan/msg_1/.memory/x", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
 		{"other name in the run home", "crew/ops/runs/morgan/msg_1/memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
 		{"other section", "memory/ops/runs/morgan/msg_1/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
+		{"same depth outside runs", "crew/ops/agents/morgan/x/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
+		{"dot as the agent", "crew/ops/runs/./r/.memory", tar.TypeSymlink, "/crew/agents/./.memory"},
+		{"dot as the run", "crew/ops/runs/morgan/./.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
 		{"system section", "system/ops/runs/morgan/msg_1/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
 	}
 	for _, tc := range cases {
@@ -221,6 +224,13 @@ func TestCrewSectionPutsRunHomesWithTheAgent(t *testing.T) {
 		t.Fatal("agent-state half must carry the run home's files")
 	}
 
+	// Only a run home at the top of the crew tree is the agent's; a folder
+	// named runs elsewhere does not take a memory tree out of the memory half.
+	for _, in := range []string{"agents/runs/.memory/x", "agents/riley/runs/.memory/AGENT.md", "shared/runs/.memory/CREW.md"} {
+		if !isMemoryEntry(in) {
+			t.Errorf("isMemoryEntry(%q) = false; it is a memory tree", in)
+		}
+	}
 	for _, in := range []string{run + "/.memory", "./" + run + "/.memory", run + "/.claude.json", "runs/riley/"} {
 		if isMemoryEntry(in) {
 			t.Errorf("isMemoryEntry(%q) = true; a run home is the agent's state", in)
