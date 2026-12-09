@@ -587,26 +587,30 @@ func (h *ProxyHandler) CrewFileActivity(w http.ResponseWriter, r *http.Request) 
 	} else {
 		h.logger.Debug("agent file activity unavailable", "crew_id", crewID, "error", err)
 	}
+	// An event is shown only to someone who may read every item it names: a
+	// move or copy names both ends, so one across a grant or into a private
+	// place stays hidden from whoever sees only one side. Read is decided by
+	// path, so a removed item is judged by where it was.
+	readable := func(key string) (bool, error) {
+		d, err := fa.decide(authz.Read, key, false)
+		return d.Allow, err
+	}
 	visible := []fileEventView{}
 	for _, ev := range out {
 		if !under(ev.Path) && (ev.To == nil || !under(*ev.To)) {
 			continue
 		}
-		d, err := fa.decide(authz.Read, ev.Path, false)
+		ok, err := readable(ev.Path)
+		if err == nil && ok && ev.To != nil {
+			ok, err = readable(*ev.To)
+		}
 		if err != nil {
 			replyInternalError(w, h.logger, "decide crew file activity", err)
 			return
 		}
-		if !d.Allow && ev.Action != "trash" && ev.Action != "purge" && ev.Action != "delete" {
-			continue
+		if ok {
+			visible = append(visible, ev)
 		}
-		if !d.Allow {
-			// A removed item: shown to those who could read where it was.
-			if d.NotFound() || d.Code == authz.CodeNotInCrew {
-				continue
-			}
-		}
-		visible = append(visible, ev)
 	}
 	sortEventsNewestFirst(visible)
 	if len(visible) > 200 {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -28,6 +29,7 @@ type fileRouteHarness struct {
 	crew    string
 	agent   string
 	owner   string
+	db      *sql.DB
 }
 
 func newFileRouteHarness(t *testing.T) *fileRouteHarness {
@@ -44,7 +46,7 @@ func newFileRouteHarness(t *testing.T) *fileRouteHarness {
 		execOrFatal(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, ?)`, "m-"+u.id, ws, u.id, u.role)
 	}
 	execOrFatal(t, db, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm-m', ?, 'u-member'), ('cm-v', ?, 'u-viewer')`, crew, crew)
-	h := &fileRouteHarness{t: t, ws: ws, crew: crew, agent: agent}
+	h := &fileRouteHarness{t: t, ws: ws, crew: crew, agent: agent, db: db}
 	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.reached = append(h.reached, r.Method+" "+r.URL.Path+" "+r.URL.Query().Get("path"))
@@ -352,5 +354,59 @@ func TestCrewFileRoutes_TrashActivityAndRetries(t *testing.T) {
 	}
 	if rr, _ := h.call("u-out", http.MethodGet, base+"activity", ""); rr.Code != http.StatusForbidden {
 		t.Errorf("outsider reads activity: %d", rr.Code)
+	}
+}
+
+// Activity names an event only to someone who may read every item in it: a
+// move across a grant's edge is hidden from the grantee on either side, and a
+// removed generated file or chat attachment stays hidden after it is gone.
+func TestCrewFileActivity_HidesEventsAcrossABoundary(t *testing.T) {
+	h := newFileRouteHarness(t)
+	rr, _ := h.call(h.owner, http.MethodPost, "/api/v1/crews/"+h.crew+"/files/grants", `{"path":"`+h.crew+`/alex/reports","user_id":"u-guest","level":"editor"}`)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("grant: %d %s", rr.Code, rr.Body.String())
+	}
+	c := h.crew
+	for _, e := range []struct{ id, action, path, to string }{
+		{"ev-in", "move", c + "/alex/private/plan.md", c + "/alex/reports/plan.md"},
+		{"ev-out", "move", c + "/alex/reports/q1.md", c + "/alex/private/q1.md"},
+		{"ev-copy-out", "copy", c + "/alex/reports/q2.md", "crews/" + c + "/shared/q2.md"},
+		{"ev-protected", "trash", c + "/alex/.codex/auth.json", ""},
+		{"ev-chat", "delete", c + "/alex/attachments/someone-elses-chat/a1/pay.csv", ""},
+		{"ev-inside", "delete", c + "/alex/reports/old.md", ""},
+	} {
+		var to any
+		if e.to != "" {
+			to = e.to
+		}
+		execOrFatal(t, h.db, `INSERT INTO crew_file_events (id, workspace_id, crew_id, action, path, to_path, actor_user_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, 'web')`,
+			e.id, h.ws, c, e.action, e.path, to, h.owner)
+	}
+	ids := func(user string) []string {
+		rr, _ := h.call(user, http.MethodGet, "/api/v1/crews/"+h.crew+"/files/activity", "")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s activity: %d %s", user, rr.Code, rr.Body.String())
+		}
+		var evs []struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &evs)
+		var out []string
+		for _, e := range evs {
+			if strings.HasPrefix(e.ID, "ev-") {
+				out = append(out, e.ID)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	if got := strings.Join(ids("u-guest"), " "); got != "ev-inside" {
+		t.Errorf("grantee sees %q, want only ev-inside", got)
+	}
+	if got := strings.Join(ids("u-member"), " "); got != "ev-copy-out ev-in ev-inside ev-out" {
+		t.Errorf("crew member sees %q", got)
+	}
+	if got := strings.Join(ids(h.owner), " "); strings.Contains(got, "ev-protected") {
+		t.Errorf("owner sees a removed generated file: %q", got)
 	}
 }
