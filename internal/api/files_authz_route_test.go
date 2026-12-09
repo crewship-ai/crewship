@@ -271,3 +271,86 @@ func TestCrewFileRoutes_GrantOpensOneItemOnly(t *testing.T) {
 		t.Errorf("after revoke the guest lists: %d", rr.Code)
 	}
 }
+
+func TestCrewFileRoutes_TrashActivityAndRetries(t *testing.T) {
+	h := newFileRouteHarness(t)
+	post := func(user, p, body string, headers ...string) (*httptest.ResponseRecorder, int) {
+		h.mu.Lock()
+		before := len(h.reached)
+		h.mu.Unlock()
+		req := httptest.NewRequest(http.MethodPost, p+"?workspace_id="+h.ws, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+h.tokenOf(user))
+		req.Header.Set("Content-Type", "application/json")
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		rr := httptest.NewRecorder()
+		h.router.ServeHTTP(rr, req)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return rr, len(h.reached) - before
+	}
+	base := "/api/v1/crews/" + h.crew + "/files/"
+	file := h.crew + "/alex/reports/q1.md"
+
+	// A viewer neither moves nor trashes.
+	if rr, n := post("u-viewer", base+"trash", `{"path":"`+file+`"}`); rr.Code != http.StatusForbidden || n != 0 {
+		t.Errorf("viewer trashes: %d (%d)", rr.Code, n)
+	}
+	if rr, n := post("u-viewer", base+"move", `{"from":"`+file+`","to":"`+h.crew+`/alex/q1.md"}`); rr.Code != http.StatusForbidden || n != 0 {
+		t.Errorf("viewer moves: %d (%d)", rr.Code, n)
+	}
+	// Run records do not move, and nothing moves into them.
+	if rr, n := post(h.owner, base+"move", `{"from":"`+file+`","to":"`+h.crew+`/alex/runs/r1/q1.md"}`); rr.Code != http.StatusForbidden || n != 0 {
+		t.Errorf("move into runs: %d (%d)", rr.Code, n)
+	}
+	// The member trashes; a retry with the same key does it once.
+	rr, n := post("u-member", base+"trash", `{"path":"`+file+`"}`, "Idempotency-Key", "k-1")
+	if rr.Code != http.StatusOK || n != 2 { // stat + move
+		t.Fatalf("member trashes: %d (%d) %s", rr.Code, n, rr.Body.String())
+	}
+	first := rr.Body.String()
+	rr, n = post("u-member", base+"trash", `{"path":"`+file+`"}`, "Idempotency-Key", "k-1")
+	if rr.Code != http.StatusOK || n != 0 || rr.Body.String() != first || rr.Header().Get("Idempotent-Replayed") != "true" {
+		t.Errorf("retry: %d (%d) %s", rr.Code, n, rr.Body.String())
+	}
+	var trashed struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(first), &trashed)
+
+	list := func(user string) string {
+		rr, _ := h.call(user, http.MethodGet, base+"trash", "")
+		return rr.Body.String()
+	}
+	if got := list("u-member"); !strings.Contains(got, `"actions":["read","restore"]`) {
+		t.Errorf("member's trash: %s", got)
+	}
+	if got := list("u-out"); strings.Contains(got, "q1.md") {
+		t.Errorf("outsider sees the trash: %s", got)
+	}
+	// Purging is a manager's.
+	rr, _ = h.call("u-member", http.MethodDelete, base+"trash/"+trashed.ID, "")
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("member purges: %d", rr.Code)
+	}
+	// Restore needs today's right to write where it lands.
+	if rr, _ := post("u-viewer", base+"trash/"+trashed.ID+"/restore", ""); rr.Code != http.StatusForbidden {
+		t.Errorf("viewer restores: %d", rr.Code)
+	}
+	if rr, n := post("u-member", base+"trash/"+trashed.ID+"/restore", ""); rr.Code != http.StatusOK || n != 1 {
+		t.Errorf("member restores: %d (%d) %s", rr.Code, n, rr.Body.String())
+	}
+	if got := list("u-member"); strings.Contains(got, trashed.ID) {
+		t.Errorf("restored item still in the trash: %s", got)
+	}
+
+	// Activity: the member's trash and restore, shown to crew readers only.
+	rr, _ = h.call("u-viewer", http.MethodGet, base+"activity", "")
+	if rr.Code != http.StatusOK || strings.Count(rr.Body.String(), `"action":"trash"`) != 1 || !strings.Contains(rr.Body.String(), `"action":"restore"`) || !strings.Contains(rr.Body.String(), `"source":"web"`) {
+		t.Errorf("activity: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr, _ := h.call("u-out", http.MethodGet, base+"activity", ""); rr.Code != http.StatusForbidden {
+		t.Errorf("outsider reads activity: %d", rr.Code)
+	}
+}

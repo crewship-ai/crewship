@@ -1,0 +1,478 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/stagedupload"
+)
+
+// Folder operations on a crew's files: stat, mkdir, move (rename) and copy.
+// Paths take the content-route shape ("<crewId>/…" or "shared/…"). Who may do
+// what is the public API's decision (internal/files/authz); this side keeps
+// the layout invariants every door shares: run records and generated agent
+// configuration are never a source or a destination, a place's own folder is
+// never moved, a move never lands on an existing name (409) and never into
+// itself.
+//
+// A provisioned crew's trees belong to the agent UID 1001, so an operation
+// the server UID may not do host-side runs inside the crew container as 1001,
+// fenced like a save. When the crew is idle the container is started for it:
+// unlike a new file, a rename cannot wait for the next start, because the
+// agent would meet the old name.
+
+// etagOf is the version tag of a stored file: its size and modification time.
+// A Replace carries the tag the person saw; a mismatch is 412.
+func etagOf(f provider.FileInfo) string {
+	if f.IsDir {
+		return ""
+	}
+	return `"` + strconv.FormatInt(f.Size, 36) + "-" + strconv.FormatInt(f.ModTime.UnixNano(), 36) + `"`
+}
+
+// statKey finds storageKey's entry, the pending (staged) version first, as a
+// listing shows it.
+func (s *Server) statKey(ctx context.Context, crewID, storageKey string) (provider.FileInfo, bool, error) {
+	if staged, ok := stagedupload.Key(crewID, storageKey); ok {
+		if f, found, err := s.statRaw(ctx, staged); err == nil && found && !f.IsDir {
+			f.Path = storageKey
+			return f, true, nil
+		}
+	}
+	return s.statRaw(ctx, storageKey)
+}
+
+func (s *Server) statRaw(ctx context.Context, key string) (provider.FileInfo, bool, error) {
+	parent, name := path.Split(strings.TrimSuffix(key, "/"))
+	parent = strings.TrimSuffix(parent, "/")
+	if name == "" || parent == "" {
+		return provider.FileInfo{}, false, nil
+	}
+	entries, err := s.storage.List(ctx, parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return provider.FileInfo{}, false, nil
+	}
+	if err != nil {
+		return provider.FileInfo{}, false, err
+	}
+	for _, e := range entries {
+		if e.Name == name {
+			return e, true, nil
+		}
+	}
+	return provider.FileInfo{}, false, nil
+}
+
+// checkSavePrecondition answers If-Match (the version the person saw, or a
+// mismatch: 412) and If-None-Match: * (a new file only, or the name is taken:
+// 409). It returns 0 when the save may go ahead.
+func (s *Server) checkSavePrecondition(ctx context.Context, crewID, storageKey string, h http.Header) (int, map[string]string) {
+	ifMatch, ifNone := strings.TrimSpace(h.Get("If-Match")), strings.TrimSpace(h.Get("If-None-Match"))
+	if ifMatch == "" && ifNone == "" {
+		return 0, nil
+	}
+	f, found, err := s.statKey(ctx, crewID, storageKey)
+	if err != nil {
+		return http.StatusInternalServerError, map[string]string{"error": "failed to read the current version"}
+	}
+	if ifNone == "*" && found {
+		return http.StatusConflict, map[string]string{"error": "name_taken", "detail": "A file with this name already exists.", "etag": etagOf(f)}
+	}
+	if ifMatch != "" && ifMatch != "*" {
+		if !found {
+			return http.StatusPreconditionFailed, map[string]string{"error": "version_changed", "detail": "The file was removed since you opened it."}
+		}
+		if current := etagOf(f); current != ifMatch {
+			return http.StatusPreconditionFailed, map[string]string{"error": "version_changed", "detail": "The file changed since you opened it.", "etag": current}
+		}
+	}
+	return 0, nil
+}
+
+// handleFileStat serves GET /crews/{id}/files/stat?path=….
+func (s *Server) handleFileStat(w http.ResponseWriter, r *http.Request) {
+	crewID := r.PathValue("id")
+	key, ok := resolveCrewFileKey(crewID, r.URL.Query().Get("path"))
+	if !ok {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+	if s.storage == nil {
+		http.Error(w, "storage not configured", http.StatusServiceUnavailable)
+		return
+	}
+	f, found, err := s.statKey(r.Context(), crewID, key)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to stat file"})
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": key, "name": f.Name, "is_dir": f.IsDir, "size": f.Size, "mod_time": f.ModTime, "etag": etagOf(f),
+	})
+}
+
+// layoutRefusal is why key can be neither a source nor a destination of an
+// operation, or "".
+func layoutRefusal(crewID, key string) string {
+	if refused, msg := refusedCrewWrite(crewID, key); refused {
+		return msg
+	}
+	if isPlaceRoot(crewID, key) {
+		return "This folder belongs to the crew's layout and can't be renamed, moved or deleted."
+	}
+	return ""
+}
+
+// isPlaceRoot: the crew root, an agent's home, its attachments or runs
+// folder, the shared root, and the trash areas.
+func isPlaceRoot(crewID, key string) bool {
+	shared := "crews/" + crewID + "/shared"
+	if key == crewID || key == shared || key == shared+"/"+trashDir || key == crewID+"/"+trashDir {
+		return true
+	}
+	rest, ok := strings.CutPrefix(key, crewID+"/")
+	if !ok {
+		return false
+	}
+	seg := strings.Split(rest, "/")
+	if len(seg) == 1 {
+		return true
+	}
+	return len(seg) == 2 && (strings.EqualFold(seg[1], "attachments") || strings.EqualFold(seg[1], "runs"))
+}
+
+// trashDir is the trash folder of each tree: <crew>/.trash for the agents'
+// homes, crews/<crew>/shared/.trash for the shared tree. Listings leave it
+// out; the trash API reads it.
+const trashDir = ".trash"
+
+// handleFileMkdir serves POST /crews/{id}/files/mkdir?path=….
+func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
+	crewID := r.PathValue("id")
+	key, ok := resolveCrewFileKey(crewID, r.URL.Query().Get("path"))
+	if !ok {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+	if s.storage == nil {
+		http.Error(w, "storage not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if msg := layoutRefusal(crewID, key); msg != "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+		return
+	}
+	defer stagedupload.LockPath(crewID, key)()
+	if _, found, err := s.statKey(r.Context(), crewID, key); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to check the name"})
+		return
+	} else if found {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "name_taken", "detail": "Something with this name already exists here."})
+		return
+	}
+	err := s.storage.EnsureDir(r.Context(), key)
+	if err != nil && errors.Is(err, fs.ErrPermission) {
+		err = s.fileOpViaContainer(r.Context(), crewID, "mkdir", "", key)
+	}
+	if err != nil {
+		s.replyFileOpError(w, "mkdir", key, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "created", "path": key})
+}
+
+// handleFileMove serves POST /crews/{id}/files/move?from=…&to=…[&copy=true].
+// A rename is a move within one folder. A copy leaves the source.
+func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
+	crewID := r.PathValue("id")
+	q := r.URL.Query()
+	from, okFrom := resolveCrewFileKey(crewID, q.Get("from"))
+	to, okTo := resolveCrewFileKey(crewID, q.Get("to"))
+	if !okFrom || !okTo {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+	if s.storage == nil {
+		http.Error(w, "storage not configured", http.StatusServiceUnavailable)
+		return
+	}
+	op := "move"
+	if q.Get("copy") == "true" {
+		op = "copy"
+	}
+	if from == to || strings.HasPrefix(to, from+"/") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A folder can't be moved or copied into itself."})
+		return
+	}
+	// A copy reads its source: run records may be copied out of a run (to an
+	// agent's home), never into one.
+	if op == "move" {
+		if msg := layoutRefusal(crewID, from); msg != "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+			return
+		}
+	} else if strings.HasPrefix(from, crewID+"/") && !strings.Contains(strings.TrimPrefix(from, crewID+"/"), "/") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "An agent's whole home can't be copied."})
+		return
+	}
+	if msg := layoutRefusal(crewID, to); msg != "" && !(q.Get("trash") == "true" && isTrashKey(crewID, to)) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+		return
+	}
+	if op == "move" && s.holdsRunRecords(r.Context(), crewID, from) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This folder holds run records, which are moved by the runtime only."})
+		return
+	}
+	unlockFrom := stagedupload.LockPath(crewID, from)
+	defer unlockFrom()
+	if !strings.HasPrefix(from, to+"/") {
+		unlockTo := stagedupload.LockPath(crewID, to)
+		defer unlockTo()
+	}
+	src, found, err := s.statKey(r.Context(), crewID, from)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read the source"})
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	if code, body := s.checkSavePrecondition(r.Context(), crewID, from, http.Header{"If-Match": r.Header.Values("If-Match")}); code != 0 {
+		writeJSON(w, code, body)
+		return
+	}
+	if _, taken, err := s.statKey(r.Context(), crewID, to); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to check the name"})
+		return
+	} else if taken {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "name_taken", "detail": "Something with this name already exists there."})
+		return
+	}
+	// A pending (staged) file has no stored bytes to move yet: move or copy
+	// the staged copy, so it is delivered under its new name.
+	if sFrom, ok := stagedupload.Key(crewID, from); ok {
+		if f, has, _ := s.statRaw(r.Context(), sFrom); has && !f.IsDir {
+			if err := s.moveStaged(r.Context(), crewID, sFrom, to, op == "copy"); err != nil {
+				s.replyFileOpError(w, op, from, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": op + "d", "from": from, "path": to, "pending": true})
+			return
+		}
+	}
+	err = s.hostFileOp(r.Context(), op, from, to, src.IsDir)
+	if err != nil && errors.Is(err, fs.ErrPermission) {
+		err = s.fileOpViaContainer(r.Context(), crewID, op, from, to)
+	}
+	if err != nil {
+		s.replyFileOpError(w, op, from, err)
+		return
+	}
+	verb := "moved"
+	if op == "copy" {
+		verb = "copied"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": verb, "from": from, "path": to})
+}
+
+func isTrashKey(crewID, key string) bool {
+	return strings.HasPrefix(key, crewID+"/"+trashDir+"/") || strings.HasPrefix(key, "crews/"+crewID+"/shared/"+trashDir+"/")
+}
+
+// moveStaged moves (or copies) a staged copy to the staged location of to.
+func (s *Server) moveStaged(ctx context.Context, crewID, stagedFrom, to string, keep bool) error {
+	stagedTo, ok := stagedupload.Key(crewID, to)
+	if !ok {
+		return errors.New("not stageable")
+	}
+	rc, err := s.storage.Read(ctx, stagedFrom)
+	if err != nil {
+		return err
+	}
+	err = s.storage.Write(ctx, stagedTo, rc)
+	rc.Close()
+	if err != nil || keep {
+		return err
+	}
+	return s.storage.Delete(ctx, stagedFrom)
+}
+
+// renamer is storage that can rename within its tree (localfs).
+type renamer interface {
+	Rename(ctx context.Context, from, to string) error
+}
+
+// hostFileOp does op as the server UID. A move renames when the storage can,
+// otherwise copies and removes.
+func (s *Server) hostFileOp(ctx context.Context, op, from, to string, isDir bool) error {
+	if op == "move" {
+		if rn, ok := s.storage.(renamer); ok {
+			err := rn.Rename(ctx, from, to)
+			if err == nil || errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			// Another storage unit (an agent's home and the shared tree):
+			// copy, then remove.
+		}
+	}
+	if err := s.copyTree(ctx, from, to, isDir); err != nil {
+		return err
+	}
+	if op == "move" {
+		return s.storage.Delete(ctx, from)
+	}
+	return nil
+}
+
+func (s *Server) copyTree(ctx context.Context, from, to string, isDir bool) error {
+	if !isDir {
+		return s.copyFile(ctx, from, to)
+	}
+	if err := s.storage.EnsureDir(ctx, to); err != nil {
+		return err
+	}
+	entries, err := s.storage.ListRecursive(ctx, from)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		rel := strings.TrimPrefix(strings.TrimPrefix(e.Path, from), "/")
+		if rel == "" {
+			continue
+		}
+		dest := to + "/" + rel
+		if e.IsDir {
+			if err := s.storage.EnsureDir(ctx, dest); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.copyFile(ctx, e.Path, dest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) copyFile(ctx context.Context, from, to string) error {
+	rc, err := s.storage.Read(ctx, from)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	return s.storage.Write(ctx, to, rc)
+}
+
+// errNameTaken and errNotFoundOp are what the container script's exit codes
+// mean.
+var (
+	errNameTaken  = errors.New("name taken")
+	errNotFoundOp = errors.New("source not found")
+)
+
+// crewFileOpScript runs mkdir, move or copy as UID 1001, every path fenced to
+// its tree, never over an existing name. Both trees are mounted in the crew
+// container, so a move between an agent's home and the shared tree is one mv.
+const crewFileOpScript = `set -eu
+inside() { case "$1" in "$2"|"$2"/*) ;; *) echo "refuse: path escapes its tree" >&2; exit 3 ;; esac; }
+fence() { f=$(realpath "$2"); d=$(dirname "$1"); a="$d"; while [ ! -e "$a" ]; do a=$(dirname "$a"); done; inside "$(realpath "$a")" "$f"; mkdir -p "$d"; inside "$(realpath "$d")" "$f"; }
+fence "$DEST" "$DEST_FENCE"
+[ -e "$DEST" ] || [ -L "$DEST" ] && exit 6
+case "$OP" in
+mkdir) mkdir "$DEST" ;;
+move|copy)
+  fence "$SRC" "$SRC_FENCE"
+  [ -e "$SRC" ] || exit 5
+  [ -L "$SRC" ] && { echo "refuse: link source" >&2; exit 3; }
+  if [ "$OP" = copy ]; then cp -R -P "$SRC" "$DEST"; else mv -n "$SRC" "$DEST"; fi ;;
+*) exit 2 ;;
+esac`
+
+// fileOpViaContainer runs op inside the crew container, starting the crew
+// when it is idle.
+func (s *Server) fileOpViaContainer(ctx context.Context, crewID, op, from, to string) error {
+	if s.container == nil {
+		return fs.ErrPermission
+	}
+	dest, destFence, ok := crewContainerPath(crewID, to)
+	if !ok {
+		return fs.ErrPermission
+	}
+	env := []string{"OP=" + op, "DEST=" + dest, "DEST_FENCE=" + destFence}
+	if from != "" {
+		src, srcFence, ok := crewContainerPath(crewID, from)
+		if !ok {
+			return fs.ErrPermission
+		}
+		env = append(env, "SRC="+src, "SRC_FENCE="+srcFence)
+	}
+	containerName, _, ok := s.resolveCrewContainer(ctx, crewID, false)
+	if !ok {
+		return errCrewNotFound
+	}
+	run := func() (int, error) {
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		result, err := s.container.Exec(ctx, provider.ExecConfig{
+			ContainerID: containerName,
+			Cmd:         []string{"sh", "-c", crewFileOpScript},
+			Env:         env,
+			User:        "1001:1001",
+		})
+		if err != nil {
+			return -1, fmt.Errorf("%w: %v", errCrewContainerUnavailable, err)
+		}
+		defer result.Reader.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(result.Reader, 64*1024))
+		return provider.WaitExecExit(ctx, s.container, result.ExecID, execProbeTimeout)
+	}
+	code, err := run()
+	if errors.Is(err, errCrewContainerUnavailable) {
+		// Idle crew: start it for the operation, then run it once more.
+		if _, serr := s.startCrew(ctx, provider.CrewConfig{ID: crewID, MemoryMB: s.cfg.Container.DefaultMemoryMB, CPUs: s.cfg.Container.DefaultCPUs}); serr != nil {
+			return fmt.Errorf("%w: start: %v", errCrewContainerUnavailable, serr)
+		}
+		s.ensureFileWatcher(crewID)
+		code, err = run()
+	}
+	if err != nil {
+		return err
+	}
+	switch code {
+	case 0:
+		return nil
+	case 5:
+		return errNotFoundOp
+	case 6:
+		return errNameTaken
+	}
+	return fmt.Errorf("container %s exited %d", op, code)
+}
+
+func (s *Server) replyFileOpError(w http.ResponseWriter, op, key string, err error) {
+	switch {
+	case errors.Is(err, errNameTaken), errors.Is(err, fs.ErrExist):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "name_taken", "detail": "Something with this name already exists there."})
+	case errors.Is(err, errNotFoundOp), errors.Is(err, fs.ErrNotExist):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	case errors.Is(err, errCrewContainerUnavailable), errors.Is(err, errCrewNotFound):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "The crew's runtime could not be started to change its files. Try again in a moment."})
+	default:
+		s.logger.Error("file "+op+" failed", "path", sanitizeLogPath(key), "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to " + op})
+	}
+}

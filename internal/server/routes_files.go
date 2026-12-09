@@ -152,7 +152,25 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"crew_id": crewID, "files": listed})
+	// The trash folders are the trash API's, not part of any listing.
+	visible := listed[:0]
+	for _, f := range listed {
+		if !inTrash(crewID, f.Path) {
+			f.ETag = etagOf(f.FileInfo)
+			visible = append(visible, f)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"crew_id": crewID, "files": visible})
+}
+
+// inTrash reports a key in (or naming) one of the crew's trash folders.
+func inTrash(crewID, key string) bool {
+	for _, t := range []string{crewID + "/" + trashDir, "crews/" + crewID + "/shared/" + trashDir} {
+		if key == t || strings.HasPrefix(key, t+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // listedFile is one listing row: the stored file, or one accepted while the
@@ -160,7 +178,8 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 // replaces a stored file carries the waiting version's size and time.
 type listedFile struct {
 	provider.FileInfo
-	Pending bool `json:"pending,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
+	ETag    string `json:"etag,omitempty"`
 }
 
 func withPending(files, pending []provider.FileInfo) []listedFile {
@@ -454,6 +473,17 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	// covers this path only, so other paths and the crew's start never wait
 	// for this upload.
 	defer stagedupload.LockPath(crewID, storageKey)()
+
+	// Replace binds to the version the person saw (If-Match, else 412); a new
+	// file never lands on a taken name (If-None-Match: *, else 409).
+	if code, body := s.checkSavePrecondition(r.Context(), crewID, storageKey, r.Header); code != 0 {
+		writeJSON(w, code, body)
+		return
+	}
+	if inTrash(crewID, storageKey) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Nothing is saved into the trash."})
+		return
+	}
 
 	// Both crew trees are chowned to the agent UID 1001 when the crew is
 	// provisioned (#922) — the shared tree by the container entrypoint, the

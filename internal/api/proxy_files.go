@@ -363,13 +363,7 @@ func (h *ProxyHandler) AgentFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s", url.PathEscape(crewID.String), url.QueryEscape(fullPath))
-
-	resp, err := h.ipcPut(r.Context(), ipcPath, r.Body)
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to save file")
-		return
-	}
-	h.proxyJSON(w, resp)
+	h.saveWithEvent(w, r, crewID.String, ipcPath, fullPath)
 }
 
 // CrewFiles lists files in a crew's shared directory via the sidecar.
@@ -553,12 +547,7 @@ func (h *ProxyHandler) CrewFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
-	resp, err := h.ipcPut(r.Context(), ipcPath, r.Body)
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to save file")
-		return
-	}
-	h.proxyJSON(w, resp)
+	h.saveWithEvent(w, r, crewID, ipcPath, contentKey(crewID, cleanPath))
 }
 
 // CrewFileDelete removes a file from a crew's shared directory via the sidecar.
@@ -603,7 +592,7 @@ func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadGateway, "Failed to delete file")
 		return
 	}
-	h.proxyJSON(w, resp)
+	h.relay(w, r, resp, crewID, "purge", contentKey(crewID, cleanPath), "")
 }
 
 // AgentLogs returns collected log entries for a running agent.

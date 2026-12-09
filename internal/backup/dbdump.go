@@ -189,6 +189,8 @@ var BackupTables = []string{
 	// Depth 2: workspace via crews
 	"crew_members",
 	"crew_file_grants", // FK crews, users; one person's access to one crew file
+	"crew_file_events", // FK crews, users; what people did with crew files
+	"crew_file_trash",  // FK crews, users; where a trashed crew file came from
 	"crew_network_requests",
 	"crew_network_request_feedback",
 	"agents",
