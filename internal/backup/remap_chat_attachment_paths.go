@@ -45,7 +45,8 @@ const chatAttachmentStorageOutput = "output"
 // chat attachment row to the ids RemapIDs gave its crew, chat and row, and
 // records the directory renames per restored crew id. A key that does not
 // have one of the two supported shapes, or does not name the row's own chat
-// and attachment, is left as it was: it was not readable before the restore
+// and attachment under the crew of that chat's agent, is left as it was: it
+// was not readable before the restore
 // either, and inventing a place for it would be a guess.
 func remapChatAttachmentKeys(dump *DBDump, idMap map[string]map[string]string) {
 	rows := dump.Tables["attachments"]
@@ -54,6 +55,15 @@ func remapChatAttachmentKeys(dump *DBDump, idMap map[string]map[string]string) {
 	}
 	oldChat := invertIDs(idMap["chats"])
 	oldAttachment := invertIDs(idMap["attachments"])
+	// The crew a key may name is the crew of its own chat's agent.
+	agentCrew := map[string]string{}
+	for _, a := range dump.Tables["agents"] {
+		agentCrew[rowString(a, "id")] = rowString(a, "crew_id")
+	}
+	chatCrew := map[string]string{}
+	for _, c := range dump.Tables["chats"] {
+		chatCrew[rowString(c, "id")] = agentCrew[rowString(c, "agent_id")]
+	}
 	for _, row := range rows {
 		if !isChatAttachmentRow(row) {
 			continue
@@ -72,7 +82,7 @@ func remapChatAttachmentKeys(dump *DBDump, idMap map[string]map[string]string) {
 		newCrew := idMap["crews"][segs[0]]
 		newChat := rowString(row, "chat_id")
 		newID := rowString(row, "id")
-		if newCrew == "" || newChat == "" || newID == "" || oldChat[newChat] != segs[3] {
+		if newCrew == "" || newChat == "" || newID == "" || oldChat[newChat] != segs[3] || chatCrew[newChat] != newCrew {
 			continue
 		}
 		if len(segs) == 6 && oldAttachment[newID] != segs[4] {

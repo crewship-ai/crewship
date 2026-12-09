@@ -16,9 +16,10 @@ func chatAttachmentDump() *DBDump {
 		WorkspaceID: ws,
 		Tables: map[string][]map[string]any{
 			"workspaces": {{"id": ws, "name": "Src", "slug": "src"}},
-			"crews":      {{"id": crew, "workspace_id": ws, "name": "Ops", "slug": "ops"}},
-			"agents":     {{"id": agent, "workspace_id": ws, "crew_id": crew, "name": "Morgan", "slug": "morgan", "status": "IDLE"}},
-			"chats":      {{"id": chat, "workspace_id": ws, "agent_id": agent}},
+			"crews": {{"id": crew, "workspace_id": ws, "name": "Ops", "slug": "ops"},
+				{"id": "crew-other", "workspace_id": ws, "name": "Other", "slug": "other"}},
+			"agents": {{"id": agent, "workspace_id": ws, "crew_id": crew, "name": "Morgan", "slug": "morgan", "status": "IDLE"}},
+			"chats":  {{"id": chat, "workspace_id": ws, "agent_id": agent}},
 			"attachments": {
 				{"id": "att-current", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "output", "state": "stored", "sha256": "aa", "filename": "a.xlsx",
 					"storage_key": crew + "/morgan/attachments/" + chat + "/att-current/a.xlsx"},
@@ -32,6 +33,12 @@ func chatAttachmentDump() *DBDump {
 					"storage_key": "attachments/" + ws + "/ee/ee"},
 				{"id": "att-escape", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "output", "state": "stored", "sha256": "ff", "filename": "f.txt",
 					"storage_key": crew + "/morgan/attachments/" + chat + "/../f.txt"},
+				{"id": "att-dotdot", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "output", "state": "stored", "sha256": "11", "filename": "..",
+					"storage_key": crew + "/morgan/attachments/" + chat + "/.."},
+				{"id": "att-blob-shaped", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "blob", "state": "stored", "sha256": "22", "filename": "g.txt",
+					"storage_key": crew + "/morgan/attachments/" + chat + "/att-blob-shaped/g.txt"},
+				{"id": "att-other-crew", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "output", "state": "stored", "sha256": "33", "filename": "h.txt",
+					"storage_key": "crew-other/morgan/attachments/" + chat + "/att-other-crew/h.txt"},
 			},
 		},
 	}
@@ -60,7 +67,7 @@ func TestRemapIDs_RewritesOutputChatAttachmentKeys(t *testing.T) {
 		if rowString(r, "chat_id") != chat {
 			t.Fatalf("row %d chat_id %q, want the restored chat %q", i, rowString(r, "chat_id"), chat)
 		}
-		got[[]string{"current", "legacy", "foreign", "wrong", "blob", "escape"}[i]] = rowString(r, "storage_key")
+		got[[]string{"current", "legacy", "foreign", "wrong", "blob", "escape", "dotdot", "blobshaped", "othercrew"}[i]] = rowString(r, "storage_key")
 	}
 	current := rowString(dump.Tables["attachments"][0], "id")
 	if want := crew + "/morgan/attachments/" + chat + "/" + current + "/a.xlsx"; got["current"] != want {
@@ -69,7 +76,8 @@ func TestRemapIDs_RewritesOutputChatAttachmentKeys(t *testing.T) {
 	if want := crew + "/morgan/attachments/" + chat + "/b.txt"; got["legacy"] != want {
 		t.Errorf("legacy shape: %q, want %q", got["legacy"], want)
 	}
-	for name, src := range map[string]string{"foreign": "att-foreign-chat", "wrong": "att-wrong-id", "blob": "att-blob", "escape": "att-escape"} {
+	for name, src := range map[string]string{"foreign": "att-foreign-chat", "wrong": "att-wrong-id", "blob": "att-blob", "escape": "att-escape",
+		"dotdot": "att-dotdot", "blobshaped": "att-blob-shaped", "othercrew": "att-other-crew"} {
 		if got[name] != before[src] {
 			t.Errorf("%s key changed to %q; a key that does not name its own row stays as it was", name, got[name])
 		}
@@ -102,6 +110,8 @@ func TestRenameOutputAttachments(t *testing.T) {
 		{name: "morgan/attachments/chat-other/att-old/c.txt"},
 		{name: "morgan/notes/chat-old/att-old/d.txt"},
 		{name: "morgan/attachments/chat-old/att-old/e.txt", link: "morgan/attachments/chat-old/att-old/a.xlsx"},
+		{name: "morgan/attachments/chat-old/../x.txt"},
+		{name: "morgan//attachments/chat-old/y.txt"},
 	}
 	for _, e := range entries {
 		h := &tar.Header{Name: e.name, Mode: 0o644, Typeflag: tar.TypeReg}
@@ -155,6 +165,9 @@ func TestRenameOutputAttachments(t *testing.T) {
 		"morgan/attachments/chat-other/att-old/c.txt",
 		"morgan/notes/chat-old/att-old/d.txt",
 		"morgan/attachments/chat-new/att-new/e.txt",
+		// Unclean names are never rewritten.
+		"morgan/attachments/chat-old/../x.txt",
+		"morgan//attachments/chat-old/y.txt",
 	}
 	if len(names) != len(want) {
 		t.Fatalf("entries %v, want %v", names, want)
@@ -172,5 +185,25 @@ func TestRenameOutputAttachments(t *testing.T) {
 	}
 	if got := renameOutputAttachments(io.NopCloser(bytes.NewReader(nil)), nil); got == nil {
 		t.Fatal("nil renames must pass the section through")
+	}
+}
+
+// A provenance row written before attachment_paths existed still decodes,
+// with no renames for its crews.
+func TestLookupRestoreOrigin_WithoutAttachmentPaths(t *testing.T) {
+	db := testutil.MigratedSQLDB(t)
+	if _, err := db.Exec(`INSERT INTO workspaces(id,name,slug) VALUES('ws-old','Old','old')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO backup_restore_origins(workspace_id,bundle_sha256,bundle_path,crew_slug_map,restored_at,restored_by)
+		VALUES('ws-old','abc','/b','{"alpha":{"id":"c1","slug":"alpha"}}','2026-12-01T00:00:00.000000000Z','u')`); err != nil {
+		t.Fatal(err)
+	}
+	o, err := LookupRestoreOrigin(context.Background(), db, "ws-old")
+	if err != nil || o == nil {
+		t.Fatalf("lookup: %v %v", o, err)
+	}
+	if c := o.CrewsByBundleSlug["alpha"]; c.ID != "c1" || !c.AttachmentPaths.empty() {
+		t.Fatalf("old provenance row decoded as %+v", c)
 	}
 }

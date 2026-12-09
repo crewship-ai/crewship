@@ -121,7 +121,7 @@ func TestE2E_ForkedRestoreMovesOutputChatAttachmentsToTheirNewIDs(t *testing.T) 
 	if err := db.QueryRow(`SELECT id FROM crews WHERE workspace_id=? AND slug='alpha'`, fork.RestoredWorkspaceID).Scan(&crewID); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRow(`SELECT id FROM chats WHERE workspace_id=?`, fork.RestoredWorkspaceID).Scan(&chatID); err != nil {
+	if err := db.QueryRow(`SELECT id FROM chats WHERE workspace_id=? AND title='Files'`, fork.RestoredWorkspaceID).Scan(&chatID); err != nil {
 		t.Fatal(err)
 	}
 	keys := map[string]string{} // filename -> key
