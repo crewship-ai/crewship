@@ -49,7 +49,8 @@ func TestCraftFileApps_Idempotent(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`PRAGMA integrity_check`); err != nil {
-		t.Fatal(err)
+	var integrity string
+	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q, %v", integrity, err)
 	}
 }
