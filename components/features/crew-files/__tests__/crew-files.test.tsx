@@ -53,6 +53,8 @@ describe("CrewFiles, wide", () => {
     expect(pane.textContent).toContain("Sam’s files · visible to Research members")
     expect(pane.textContent).not.toContain("Command line")
     expect(within(pane).getByRole("button", { name: "Close file" })).toBeTruthy()
+    // The list keeps the name and the size beside it.
+    expect(screen.getAllByRole("columnheader").map(h => h.textContent)).toEqual(["Name", "Size"])
     // Opening the editor must not reload the list again and again.
     await new Promise(r => setTimeout(r, 300))
     const listings = api.fetch.mock.calls.filter(([url]) => String(url).includes("subdir=sam") && !String(url).includes("runs")).length

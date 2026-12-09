@@ -530,6 +530,9 @@ export function CrewFiles(props: CrewFilesProps) {
     return !!ev && ev.actor_kind === "agent" && Date.now() - Date.parse(ev.at) < 86_400_000
   }
 
+  // With a file open beside the list, the list keeps the name and size only.
+  const compact = !narrow && !!selectedItem && !selectedItem.is_dir
+  const columns = compact ? "grid-cols-[1fr_4.5rem]" : "grid-cols-[1fr_7rem_7rem_5rem]"
   const takenNames = useMemo(() => new Set((items ?? []).map(i => i.name)), [items])
   const sortHeader = (key: SortKey, label: string, right = false) => {
     const on = sort.key === key
@@ -612,8 +615,8 @@ export function CrewFiles(props: CrewFilesProps) {
     : items === null ? <p role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><Spinner className="size-3" />Loading…</p>
     : rows.length === 0 && editing?.kind !== "new-folder" ? <p className="p-3 text-sm text-muted-foreground">{query ? `Nothing matches “${query}”${searchAll ? " in any place" : ` in ${place.label}`}.` : "This folder is empty."}{!query && canWriteHere ? " Drop files here or use Upload." : ""}</p>
     : <div role="grid" aria-label={`${place.label} files`} aria-rowcount={rows.length} onKeyDown={onListKey} data-testid="crew-files-list">
-      {!narrow && <div role="row" className="grid grid-cols-[1fr_7rem_7rem_5rem] gap-2 border-b px-2 py-1 text-micro uppercase text-muted-foreground">
-        {sortHeader("name", "Name")}{sortHeader("modified", "Modified")}<span role="columnheader">By</span>{sortHeader("size", "Size", true)}</div>}
+      {!narrow && <div role="row" className={cn("grid gap-2 border-b px-2 py-1 text-micro uppercase text-muted-foreground", columns)}>
+        {sortHeader("name", "Name")}{!compact && <>{sortHeader("modified", "Modified")}<span role="columnheader">By</span></>}{sortHeader("size", "Size", true)}</div>}
       {editing?.kind === "new-folder" && <div role="row" data-testid="crew-files-new-folder" className="flex items-start gap-2 rounded-md bg-accent px-2 py-1">
         <Folder className="mt-1.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <NameEditor mode="create" label="Folder name" initial={editing.initial} taken={takenNames} onCommit={createFolder} onCancel={stopEditing} />
@@ -632,7 +635,7 @@ export function CrewFiles(props: CrewFilesProps) {
             ref={el => { if (el) rowRefs.current.set(item.path, el); else rowRefs.current.delete(item.path) }}
             onClick={e => { setFocusIndex(index); openItem(item, e.currentTarget) }} onFocus={() => setFocusIndex(index)}
             className={cn("min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              narrow ? "flex" : "grid grid-cols-[1fr_7rem_7rem_5rem]")}>
+              narrow ? "flex" : cn("grid", columns))}>
             <span className="flex min-w-0 items-center gap-2">
               <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               <span className="truncate">{item.name}</span>
@@ -641,8 +644,8 @@ export function CrewFiles(props: CrewFilesProps) {
               {searchHits && <small className="truncate text-micro text-muted-foreground">{placeOf(places, item.path)?.label}</small>}
             </span>
             {narrow && !item.is_dir && <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{formatSize(item.size)}</span>}
-            {!narrow && <><span className="text-xs text-muted-foreground">{formatWhen(item.mod_time)}</span>
-              <span className="truncate text-xs text-muted-foreground">{by(item)}</span>
+            {!narrow && <>{!compact && <><span className="text-xs text-muted-foreground">{formatWhen(item.mod_time)}</span>
+              <span className="truncate text-xs text-muted-foreground">{by(item)}</span></>}
               <span className="text-right text-xs text-muted-foreground">{item.is_dir ? "" : formatSize(item.size)}</span></>}
           </button>
           {!item.is_dir && props.onAddToChat && has(item, "read") && <button type="button" onClick={() => props.onAddToChat?.(fileRef(item))} aria-label={`Add ${item.name} to chat`} title="Add to chat"
