@@ -199,9 +199,10 @@ export function CrewsLayout({
         agentName: selectedAgent.name,
         crewId: selectedAgent.crew_id,
         crewSlug: parentCrew?.slug ?? selectedAgent.crew?.slug ?? null,
+        crewName: parentCrew?.name ?? selectedAgent.crew?.name ?? null,
       }
     }
-    if (selectedCrew) return { kind: "crew" as const, crewId: selectedCrew.id, crewSlug: selectedCrew.slug }
+    if (selectedCrew) return { kind: "crew" as const, crewId: selectedCrew.id, crewSlug: selectedCrew.slug, crewName: selectedCrew.name }
     return null
   }, [selectedAgent, selectedCrew, crews])
 

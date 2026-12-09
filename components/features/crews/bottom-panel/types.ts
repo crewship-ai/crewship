@@ -82,8 +82,8 @@ export interface LogEntry {
 }
 
 export type BottomPanelContext =
-  | { kind: "agent"; agentId: string; agentSlug: string; agentName: string; crewId: string | null; crewSlug: string | null }
-  | { kind: "crew"; crewId: string; crewSlug: string }
+  | { kind: "agent"; agentId: string; agentSlug: string; agentName: string; crewId: string | null; crewSlug: string | null; crewName?: string | null }
+  | { kind: "crew"; crewId: string; crewSlug: string; crewName?: string | null }
   // An issue/mission in focus on the Issues page. crewId/crewSlug are the
   // owning crew (needed because issue routes are nested under the crew).
   | { kind: "mission"; missionId: string; identifier: string; title?: string; crewId: string; crewSlug: string }

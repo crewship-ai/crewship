@@ -16,8 +16,8 @@ export function FilesTab({ workspaceId, context }: { workspaceId: string; contex
   if (!context) return <PanelEmptyText>Select an agent or a crew to see its files.</PanelEmptyText>
   if (context.kind === "agent") {
     if (!context.crewId) return <PanelEmptyText>{context.agentName} is not in a crew, so it has no crew files.</PanelEmptyText>
-    return <CrewFiles key={`agent:${context.agentId}`} layout="wide" workspaceId={workspaceId} crewId={context.crewId} crewSlug={context.crewSlug}
+    return <CrewFiles key={`agent:${context.agentId}`} layout="wide" workspaceId={workspaceId} crewId={context.crewId} crewSlug={context.crewSlug} crewName={context.crewName}
       agentId={context.agentId} agentSlug={context.agentSlug} agentName={context.agentName} />
   }
-  return <CrewFiles key={`crew:${context.crewId}`} layout="wide" workspaceId={workspaceId} crewId={context.crewId} crewSlug={context.crewSlug} initialPlace="shared" />
+  return <CrewFiles key={`crew:${context.crewId}`} layout="wide" workspaceId={workspaceId} crewId={context.crewId} crewSlug={context.crewSlug} crewName={context.crewName} initialPlace="shared" />
 }
