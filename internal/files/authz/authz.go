@@ -300,17 +300,27 @@ func decidePerson(p Principal, a Action, pl Place) Decision {
 			return deny(CodeOutside)
 		}
 	case CrewRoot:
-		if a != Read {
+		// The root holds the agents' homes; only its loose files (what an
+		// agent saved to its working directory) are worked on.
+		if pl.Root && a != Read {
 			return deny(CodePlaceRoot)
 		}
 	}
-	if pl.Root && (a == Organize || a == Purge) {
+	// A place's own folder keeps its name and position. Only those who read
+	// every chat (workspace OWNER and ADMIN) may clear one for good, since it
+	// can hold other people's attachments.
+	if pl.Root && (a == Organize || a == Purge && !readsEveryChat(p)) {
 		return deny(CodePlaceRoot)
 	}
 	if level >= need[a] {
 		return allow()
 	}
 	return deny(levelDenial(p, a, level))
+}
+
+func readsEveryChat(p Principal) bool {
+	wr := strings.ToUpper(p.WorkspaceRole)
+	return (wr == "OWNER" || wr == "ADMIN") && p.TokenCeiling == None
 }
 
 // levelDenial names why the level fell short: the token, the workspace
@@ -366,10 +376,9 @@ func decideAgent(p Principal, a Action, pl Place) Decision {
 		}
 		return deny(CodeAgentScope)
 	case CrewRoot:
-		if a == Read {
-			return allow()
+		if pl.Root && a != Read {
+			return deny(CodePlaceRoot)
 		}
-		return deny(CodePlaceRoot)
 	}
 	if pl.Root && (a == Organize || a == Purge) {
 		return deny(CodePlaceRoot)

@@ -188,6 +188,7 @@ var BackupTables = []string{
 	"credentials",
 	// Depth 2: workspace via crews
 	"crew_members",
+	"crew_file_grants", // FK crews, users; one person's access to one crew file
 	"crew_network_requests",
 	"crew_network_request_feedback",
 	"agents",

@@ -1,0 +1,273 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/auth/sessions"
+)
+
+// fileRouteHarness drives the production router against a fake crewshipd that
+// lists a fixed tree and accepts every write, counting what reached it.
+type fileRouteHarness struct {
+	t       *testing.T
+	router  http.Handler
+	tokenOf func(string) string
+	mu      sync.Mutex
+	reached []string
+	ws      string
+	crew    string
+	agent   string
+	owner   string
+}
+
+func newFileRouteHarness(t *testing.T) *fileRouteHarness {
+	t.Helper()
+	db := setupTestDB(t)
+	owner := seedTestUser(t, db)
+	ws := seedTestWorkspace(t, db, owner)
+	crew := seedCrewRow(t, db, "crew-fa", ws, "Sales", "sales")
+	agent := seedAgentRow(t, db, "agent-fa", ws, crew, "Alex", "alex", "AGENT")
+	for _, u := range []struct{ id, role string }{
+		{"u-member", "MEMBER"}, {"u-viewer", "VIEWER"}, {"u-out", "MEMBER"}, {"u-guest", "MEMBER"}, {"u-vguest", "VIEWER"},
+	} {
+		execOrFatal(t, db, `INSERT INTO users (id, email, full_name) VALUES (?, ?, ?)`, u.id, u.id+"@x", u.id)
+		execOrFatal(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, ?)`, "m-"+u.id, ws, u.id, u.role)
+	}
+	execOrFatal(t, db, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm-m', ?, 'u-member'), ('cm-v', ?, 'u-viewer')`, crew, crew)
+	h := &fileRouteHarness{t: t, ws: ws, crew: crew, agent: agent}
+	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.reached = append(h.reached, r.Method+" "+r.URL.Path+" "+r.URL.Query().Get("path"))
+		h.mu.Unlock()
+		_, _ = io.Copy(io.Discard, r.Body)
+		if strings.HasSuffix(r.URL.Path, "/files") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []map[string]any{
+				{"path": crew + "/alex", "name": "alex", "is_dir": true},
+				{"path": crew + "/alex/reports", "name": "reports", "is_dir": true},
+				{"path": crew + "/alex/reports/q1.md", "name": "q1.md"},
+				{"path": crew + "/alex/private", "name": "private", "is_dir": true},
+				{"path": crew + "/alex/private/plan.md", "name": "plan.md"},
+				{"path": crew + "/alex/runs", "name": "runs", "is_dir": true},
+				{"path": "crews/" + crew + "/shared/brief.md", "name": "brief.md"},
+			}})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	const secret = "test-secret-for-jwt-signing-32chars!!"
+	router, err := NewRouter(db, secret, newTestLogger(), WithSocketPath(sock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := auth.NewJWTValidator(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.router = router
+	h.tokenOf = func(user string) string {
+		sess, err := sessions.NewDBStore(db).Create(context.Background(), user, "test", "127.0.0.1", auth.RefreshTokenTTL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, err := v.IssueAccessToken(user, sess.ID, user, user+"@x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	h.owner = owner
+	return h
+}
+
+func (h *fileRouteHarness) call(user, method, path, body string) (*httptest.ResponseRecorder, int) {
+	h.t.Helper()
+	h.mu.Lock()
+	before := len(h.reached)
+	h.mu.Unlock()
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	req := httptest.NewRequest(method, path+sep+"workspace_id="+h.ws, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+h.tokenOf(user))
+	if body != "" && method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rr := httptest.NewRecorder()
+	h.router.ServeHTTP(rr, req)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return rr, len(h.reached) - before
+}
+
+func (h *fileRouteHarness) listing(user string) map[string][]string {
+	h.t.Helper()
+	rr, _ := h.call(user, http.MethodGet, "/api/v1/crews/"+h.crew+"/files?recursive=true", "")
+	if rr.Code != http.StatusOK {
+		h.t.Fatalf("%s lists: %d %s", user, rr.Code, rr.Body.String())
+	}
+	var items []struct {
+		Path    string   `json:"path"`
+		ID      string   `json:"id"`
+		Place   string   `json:"place"`
+		Actions []string `json:"actions"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &items); err != nil {
+		h.t.Fatal(err)
+	}
+	out := map[string][]string{}
+	for _, it := range items {
+		if it.ID == "" || it.Place == "" {
+			h.t.Errorf("%s: item %s without id or place", user, it.Path)
+		}
+		out[it.Path] = it.Actions
+	}
+	return out
+}
+
+func TestCrewFileRoutes_MemberEditsViewerReadsOutsiderNothing(t *testing.T) {
+	h := newFileRouteHarness(t)
+	save := func(user, p string) (int, int) {
+		rr, n := h.call(user, http.MethodPut, "/api/v1/crews/"+h.crew+"/files/save?path="+url.QueryEscape(p), "x")
+		return rr.Code, n
+	}
+	// A crew member is an Editor whatever the workspace MEMBER role used to allow.
+	for _, p := range []string{h.crew + "/alex/inputs/a.csv", "shared/inbox/b.csv"} {
+		if code, n := save("u-member", p); code != http.StatusOK || n != 1 {
+			t.Errorf("member saves %s: %d (%d calls)", p, code, n)
+		}
+	}
+	rr, n := h.call("u-member", http.MethodPut, "/api/v1/agents/"+h.agent+"/files/save?path=notes.md", "x")
+	if rr.Code != http.StatusOK || n != 1 {
+		t.Errorf("member saves through the agent door: %d (%d calls) %s", rr.Code, n, rr.Body.String())
+	}
+	// Run records stay the runtime's, for the owner too.
+	if code, n := save(h.owner, h.crew+"/alex/runs/r1/x.txt"); code != http.StatusForbidden || n != 0 {
+		t.Errorf("owner writes a run record: %d (%d calls)", code, n)
+	}
+	// A workspace VIEWER in the crew reads and never writes.
+	rr, n = h.call("u-viewer", http.MethodPut, "/api/v1/crews/"+h.crew+"/files/save?path="+url.QueryEscape(h.crew+"/alex/x.md"), "x")
+	if rr.Code != http.StatusForbidden || n != 0 {
+		t.Errorf("viewer saves: %d (%d calls) %s", rr.Code, n, rr.Body.String())
+	}
+	// Deleting is for good here, so it is a manager's.
+	rr, n = h.call("u-member", http.MethodDelete, "/api/v1/crews/"+h.crew+"/files/delete?path="+url.QueryEscape(h.crew+"/alex/reports/q1.md"), "")
+	if rr.Code != http.StatusForbidden || n != 0 || !strings.Contains(rr.Body.String(), "manager_only") {
+		t.Errorf("member deletes: %d (%d calls) %s", rr.Code, n, rr.Body.String())
+	}
+	if rr, n := h.call(h.owner, http.MethodDelete, "/api/v1/crews/"+h.crew+"/files/delete?path="+url.QueryEscape(h.crew+"/alex/reports/q1.md"), ""); rr.Code != http.StatusOK || n != 1 {
+		t.Errorf("owner deletes: %d (%d calls)", rr.Code, n)
+	}
+	// Outside the crew: refused, and no names.
+	rr, n = h.call("u-out", http.MethodGet, "/api/v1/crews/"+h.crew+"/files", "")
+	if rr.Code != http.StatusForbidden || n != 0 || strings.Contains(rr.Body.String(), "q1.md") {
+		t.Errorf("outsider lists: %d (%d calls) %s", rr.Code, n, rr.Body.String())
+	}
+
+	member := h.listing("u-member")
+	if got := strings.Join(member[h.crew+"/alex/reports/q1.md"], ","); got != "read,write,organize,restore" {
+		t.Errorf("member's actions on a working file = %q", got)
+	}
+	if got := strings.Join(member[h.crew+"/alex/runs"], ","); got != "read" {
+		t.Errorf("member's actions on runs = %q", got)
+	}
+	if got := strings.Join(h.listing("u-viewer")[h.crew+"/alex/reports/q1.md"], ","); got != "read" {
+		t.Errorf("viewer's actions = %q", got)
+	}
+	if got := strings.Join(h.listing(h.owner)["crews/"+h.crew+"/shared/brief.md"], ","); got != "read,write,organize,restore,share,purge" {
+		t.Errorf("owner's actions on a shared file = %q", got)
+	}
+}
+
+func TestCrewFileRoutes_GrantOpensOneItemOnly(t *testing.T) {
+	h := newFileRouteHarness(t)
+	grant := func(by, user, p, level string) *httptest.ResponseRecorder {
+		body := `{"path":"` + p + `","user_id":"` + user + `","level":"` + level + `"}`
+		rr, _ := h.call(by, http.MethodPost, "/api/v1/crews/"+h.crew+"/files/grants", body)
+		return rr
+	}
+	// Granting is a manager's: a crew Editor may not.
+	if rr := grant("u-member", "u-guest", h.crew+"/alex/reports", "editor"); rr.Code != http.StatusForbidden {
+		t.Fatalf("member grants: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := grant(h.owner, "u-guest", h.crew+"/alex/reports", "editor"); rr.Code != http.StatusCreated {
+		t.Fatalf("owner grants: %d %s", rr.Code, rr.Body.String())
+	}
+	// An Editor grant does not lift a workspace VIEWER over the ceiling.
+	rr := grant(h.owner, "u-vguest", h.crew+"/alex/reports", "editor")
+	if rr.Code != http.StatusCreated || !strings.Contains(rr.Body.String(), `"effective_level":"viewer"`) {
+		t.Fatalf("owner grants a viewer: %d %s", rr.Code, rr.Body.String())
+	}
+	// A grant on run records or someone's chat would cross a boundary: the
+	// grant row may exist, but it opens nothing the boundary closes.
+	guest := h.listing("u-guest")
+	var paths []string
+	for p := range guest {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	if strings.Join(paths, " ") != h.crew+"/alex/reports "+h.crew+"/alex/reports/q1.md" {
+		t.Errorf("guest sees %v, want only the granted folder and what is in it", paths)
+	}
+	if got := strings.Join(guest[h.crew+"/alex/reports/q1.md"], ","); got != "read,write,organize,restore" {
+		t.Errorf("guest editor's actions = %q", got)
+	}
+	if got := strings.Join(h.listing("u-vguest")[h.crew+"/alex/reports/q1.md"], ","); got != "read" {
+		t.Errorf("viewer guest's actions = %q", got)
+	}
+	dl := func(user, p string) int {
+		rr, _ := h.call(user, http.MethodGet, "/api/v1/crews/"+h.crew+"/files/download?path="+url.QueryEscape(p), "")
+		return rr.Code
+	}
+	if code := dl("u-guest", h.crew+"/alex/reports/q1.md"); code != http.StatusOK {
+		t.Errorf("guest downloads the granted file: %d", code)
+	}
+	for _, p := range []string{h.crew + "/alex/private/plan.md", "shared/brief.md"} {
+		if code := dl("u-guest", p); code != http.StatusNotFound {
+			t.Errorf("guest downloads %s outside the grant: %d, want 404", p, code)
+		}
+	}
+	if rr, n := h.call("u-guest", http.MethodPut, "/api/v1/crews/"+h.crew+"/files/save?path="+url.QueryEscape(h.crew+"/alex/reports/q2.md"), "x"); rr.Code != http.StatusOK || n != 1 {
+		t.Errorf("guest editor saves inside the grant: %d (%d)", rr.Code, n)
+	}
+	if rr, n := h.call("u-vguest", http.MethodPut, "/api/v1/crews/"+h.crew+"/files/save?path="+url.QueryEscape(h.crew+"/alex/reports/q2.md"), "x"); rr.Code != http.StatusForbidden || n != 0 {
+		t.Errorf("viewer guest saves: %d (%d)", rr.Code, n)
+	}
+	rr, _ = h.call("u-guest", http.MethodGet, "/api/v1/crews/"+h.crew+"/files/shared-with-me", "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"name":"reports"`) || strings.Contains(rr.Body.String(), "private") {
+		t.Errorf("shared-with-me: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Revoking closes it again.
+	rr, _ = h.call(h.owner, http.MethodGet, "/api/v1/crews/"+h.crew+"/files/grants?path="+url.QueryEscape(h.crew+"/alex/reports"), "")
+	var grants []struct {
+		ID     string `json:"id"`
+		UserID string `json:"user_id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &grants); err != nil || len(grants) != 2 {
+		t.Fatalf("grants list: %d %s", rr.Code, rr.Body.String())
+	}
+	for _, g := range grants {
+		if g.UserID != "u-guest" {
+			continue
+		}
+		if rr, _ := h.call(h.owner, http.MethodDelete, "/api/v1/crews/"+h.crew+"/files/grants/"+g.ID, ""); rr.Code != http.StatusNoContent {
+			t.Fatalf("revoke: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	if rr, _ := h.call("u-guest", http.MethodGet, "/api/v1/crews/"+h.crew+"/files", ""); rr.Code != http.StatusForbidden {
+		t.Errorf("after revoke the guest lists: %d", rr.Code)
+	}
+}
