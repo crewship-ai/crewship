@@ -1,6 +1,10 @@
 package server
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/fileserver"
+)
 
 // A chat attachment's name, size and chat id never reach the crew channel or
 // the journal, whatever the case or separator; other files still do.
@@ -18,5 +22,20 @@ func TestIsAttachmentEventPath(t *testing.T) {
 		if got := isAttachmentEventPath(p); got != want {
 			t.Errorf("%q: %v, want %v", p, got, want)
 		}
+	}
+}
+
+// The watcher callback itself: an attachment event reaches neither the crew
+// channel nor the journal; any other file event reaches both.
+func TestCrewFileEventHandlerHoldsBackAttachments(t *testing.T) {
+	var sent, recorded []string
+	handle := crewFileEventHandler(
+		func(_ string, e fileserver.FileEvent) { sent = append(sent, e.Path) },
+		func(_ string, e fileserver.FileEvent) { recorded = append(recorded, e.Path) })
+	handle("crew-1", fileserver.FileEvent{Path: "alex/attachments/chat-a/att-1/salary.pdf"})
+	handle("crew-1", fileserver.FileEvent{Path: "alex/attachments/chat-a"})
+	handle("crew-1", fileserver.FileEvent{Path: "alex/run-1/report.md"})
+	if len(sent) != 1 || sent[0] != "alex/run-1/report.md" || len(recorded) != 1 || recorded[0] != "alex/run-1/report.md" {
+		t.Fatalf("sent %v, recorded %v", sent, recorded)
 	}
 }

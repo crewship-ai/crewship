@@ -269,21 +269,18 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// below after the Server is constructed) so the closure dereferences
 	// the per-Server atomic instead of a local.
 	var serverPtr *Server
-	fileWatcher := fileserver.NewWatcher(cfg.Storage.BasePath, logger, func(crewID string, event fileserver.FileEvent) {
-		// A chat attachment belongs to its chat's audience. The crew channel
-		// and the journal reach every workspace member, so its name, size and
-		// chat id never travel there.
-		if isAttachmentEventPath(event.Path) {
-			return
-		}
-		wsHub.BroadcastChannel("crew", crewID, "file.event", event)
-		if serverPtr == nil {
-			return
-		}
-		if j := serverPtr.fileJournalPtr.Load(); j != nil {
-			emitFileWrittenEntry(j, crewID, event, logger)
-		}
-	})
+	fileWatcher := fileserver.NewWatcher(cfg.Storage.BasePath, logger, crewFileEventHandler(
+		func(crewID string, event fileserver.FileEvent) {
+			wsHub.BroadcastChannel("crew", crewID, "file.event", event)
+		},
+		func(crewID string, event fileserver.FileEvent) {
+			if serverPtr == nil {
+				return
+			}
+			if j := serverPtr.fileJournalPtr.Load(); j != nil {
+				emitFileWrittenEntry(j, crewID, event, logger)
+			}
+		}))
 
 	var statsCollector *StatsCollector
 	if ctr != nil {
