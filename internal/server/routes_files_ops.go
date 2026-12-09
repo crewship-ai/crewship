@@ -242,6 +242,14 @@ func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
 		unlockTo := stagedupload.LockPath(crewID, to)
 		defer unlockTo()
 	}
+	// A file trashed while it still waited for an idle crew lies in the
+	// server's own trash: restoring it makes it pending again.
+	if op == "move" && isTrashKey(crewID, from) {
+		if f, has, _ := s.statRaw(r.Context(), pendingTrashKey(from)); has && !f.IsDir {
+			s.restorePending(w, r, crewID, from, to)
+			return
+		}
+	}
 	src, found, err := s.statKey(r.Context(), crewID, from)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read the source"})
@@ -269,9 +277,9 @@ func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
 			err := error(nil)
 			if op == "move" && isTrashKey(crewID, to) {
 				// The trash is no working target, so nothing is staged for
-				// it: a pending file's bytes go into the trash as they are,
-				// and the agent never sees the file.
-				err = s.trashStaged(r.Context(), sFrom, to)
+				// it: a pending file goes to the server's own trash and the
+				// agent never sees it.
+				err = s.copyThenDelete(r.Context(), sFrom, pendingTrashKey(to))
 			} else {
 				err = s.moveStaged(r.Context(), crewID, sFrom, to, op == "copy")
 			}
@@ -320,10 +328,17 @@ func (s *Server) moveStaged(ctx context.Context, crewID, stagedFrom, to string, 
 	return s.storage.Delete(ctx, stagedFrom)
 }
 
-// trashStaged moves a staged copy into the trash, where a restore finds it
-// like any other trashed file.
-func (s *Server) trashStaged(ctx context.Context, stagedFrom, to string) error {
-	rc, err := s.storage.Read(ctx, stagedFrom)
+// pendingTrashKey is where a file lies that was trashed while it still
+// waited for an idle crew: under the staging root but outside every crew's
+// delivery tree (no crew id starts with a dot). The crew's own trash folders
+// belong to the agent user once the crew is provisioned, so the server
+// cannot write there without a running container; here it always can.
+func pendingTrashKey(trashKey string) string {
+	return stagedupload.Root + "/" + trashDir + "/" + trashKey
+}
+
+func (s *Server) copyThenDelete(ctx context.Context, from, to string) error {
+	rc, err := s.storage.Read(ctx, from)
 	if err != nil {
 		return err
 	}
@@ -332,7 +347,29 @@ func (s *Server) trashStaged(ctx context.Context, stagedFrom, to string) error {
 	if err != nil {
 		return err
 	}
-	return s.storage.Delete(ctx, stagedFrom)
+	return s.storage.Delete(ctx, from)
+}
+
+// restorePending puts a file trashed while pending back in line for the
+// crew: it waits for the agent under the name it is restored to.
+func (s *Server) restorePending(w http.ResponseWriter, r *http.Request, crewID, from, to string) {
+	if _, taken, err := s.statKey(r.Context(), crewID, to); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to check the name"})
+		return
+	} else if taken {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "name_taken", "detail": "Something with this name already exists there."})
+		return
+	}
+	stagedTo, ok := stagedupload.Key(crewID, to)
+	if !ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This file can't be restored there."})
+		return
+	}
+	if err := s.copyThenDelete(r.Context(), pendingTrashKey(from), stagedTo); err != nil {
+		s.replyFileOpError(w, "move", from, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "moved", "from": from, "path": to, "pending": true})
 }
 
 // renamer is storage that can rename within its tree (localfs).

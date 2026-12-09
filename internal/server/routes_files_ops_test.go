@@ -179,14 +179,15 @@ func TestCrewFileOps_MkdirMoveCopyAndVersions(t *testing.T) {
 }
 
 // A file accepted while the crew was idle waits in staging. Deleting it
-// before the crew starts moves its bytes into the trash, so it can be
-// restored, and the agent never receives it.
+// before the crew starts moves it to the server's own trash (the crew's
+// trash folders belong to the agent user), the agent never receives it, and
+// it can be restored as pending or deleted for good.
 func TestCrewFileOps_TrashPendingUpload(t *testing.T) {
 	s, _ := newFileServer(t)
 	c := opsClient{t, s}
-	for _, tc := range []struct{ key, from, trash string }{
-		{"crewX/alex/draft.md", "crewX/alex/draft.md", "crewX/.trash/t1/draft.md"},
-		{"crews/crewX/shared/plan.md", "shared/plan.md", "crews/crewX/shared/.trash/t2/plan.md"},
+	for _, tc := range []struct{ key, from, trash, trashDir string }{
+		{"crewX/alex/draft.md", "crewX/alex/draft.md", "crewX/.trash/t1/draft.md", "crewX/.trash/t1"},
+		{"crews/crewX/shared/plan.md", "shared/plan.md", "shared/.trash/t2/plan.md", "shared/.trash/t2"},
 	} {
 		staged, ok := stagedupload.Key("crewX", tc.key)
 		if !ok {
@@ -195,15 +196,41 @@ func TestCrewFileOps_TrashPendingUpload(t *testing.T) {
 		if err := s.storage.Write(t.Context(), staged, strings.NewReader("pending")); err != nil {
 			t.Fatal(err)
 		}
-		to := strings.TrimPrefix(tc.trash, "crews/crewX/")
-		if rr := c.move(tc.from, to, false); rr.Code != http.StatusOK {
+		trashKey, _ := resolveCrewFileKey("crewX", tc.trash)
+		if rr := c.move(tc.from, tc.trash, false); rr.Code != http.StatusOK {
 			t.Fatalf("trash a pending %s: %d %s", tc.key, rr.Code, rr.Body.String())
 		}
-		if got := c.read(tc.trash); got != "pending" {
-			t.Errorf("trash holds %q for %s, want the pending bytes", got, tc.key)
+		if got := c.read(pendingTrashKey(trashKey)); got != "pending" {
+			t.Errorf("the server's trash holds %q for %s, want the pending bytes", got, tc.key)
 		}
 		if got := c.read(staged); got != "<missing>" {
 			t.Errorf("%s still waits for the agent: %q", tc.key, got)
+		}
+		if got := c.read(trashKey); got != "<missing>" {
+			t.Errorf("%s was written into the crew's own trash: %q", tc.key, got)
+		}
+
+		// Restore: pending again, under the name it is restored to.
+		rr := c.move(tc.trash, tc.from, false)
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"pending":true`) {
+			t.Fatalf("restore a pending %s: %d %s", tc.key, rr.Code, rr.Body.String())
+		}
+		if got := c.read(staged); got != "pending" {
+			t.Errorf("restored %s waits with %q", tc.key, got)
+		}
+		if got := c.read(pendingTrashKey(trashKey)); got != "<missing>" {
+			t.Errorf("restored %s is still in the trash", tc.key)
+		}
+
+		// Trash again, then Delete forever.
+		if rr := c.move(tc.from, tc.trash, false); rr.Code != http.StatusOK {
+			t.Fatalf("trash again: %d %s", rr.Code, rr.Body.String())
+		}
+		if rr := c.do("DELETE", "/crews/crewX/files/delete?path="+url.QueryEscape(tc.trashDir), "", nil); rr.Code != http.StatusOK {
+			t.Fatalf("delete forever: %d %s", rr.Code, rr.Body.String())
+		}
+		if got := c.read(pendingTrashKey(trashKey)); got != "<missing>" {
+			t.Errorf("%s survived Delete forever: %q", tc.key, got)
 		}
 	}
 }

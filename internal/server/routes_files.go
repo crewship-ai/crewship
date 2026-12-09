@@ -778,6 +778,22 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 			s.logger.Warn("remove staged upload failed", "path", sanitizeLogPath(filePath), "error", serr)
 		}
 	}
+	// Delete forever of a file trashed while it waited for an idle crew: it
+	// lies in the server's own trash, and the crew's trash may hold nothing.
+	if isTrashKey(crewID, storageKey+"/") {
+		pending := pendingTrashKey(storageKey)
+		if entries, lerr := s.storage.List(r.Context(), pending); lerr == nil && len(entries) > 0 {
+			if derr := s.storage.Delete(r.Context(), pending); derr != nil {
+				s.logger.Error("delete pending trash failed", "path", sanitizeLogPath(filePath), "error", derr)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete"})
+				return
+			}
+			if _, found, _ := s.statRaw(r.Context(), storageKey); !found {
+				writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "path": filePath})
+				return
+			}
+		}
+	}
 	err := s.storage.Delete(r.Context(), storageKey)
 	if err == nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "path": filePath})
