@@ -415,9 +415,10 @@ var filesGetCmd = &cobra.Command{
 
 var filesPutCmd = &cobra.Command{
 	Use:   "put <local-path> <address>",
-	Short: "Upload a file; refuses a taken name unless --replace",
+	Short: "Upload a file (or a folder with -r); refuses a taken name unless --replace",
 	Long: `Upload a local file. An address ending in / is a folder: the file
-keeps its own name there. A taken name is refused unless --replace (which
+keeps its own name there. With -r a local folder is uploaded with everything
+below it, keeping its layout. A taken name is refused unless --replace (which
 overwrites whatever version is there) or --keep-both (which saves under a
 free name such as "report (2).md").`,
 	Args: cobra.ExactArgs(2),
@@ -426,45 +427,80 @@ free name such as "report (2).md").`,
 		if err != nil {
 			return err
 		}
-		target := args[1]
-		if strings.HasSuffix(target, "/") || strings.HasSuffix(target, ":") {
-			target = strings.TrimSuffix(target, "/") + "/" + filepath.Base(args[0])
-		}
-		a, err := r.resolve(target)
-		if err != nil {
-			return err
-		}
 		replace, _ := cmd.Flags().GetBool("replace")
 		keepBoth, _ := cmd.Flags().GetBool("keep-both")
+		recursive, _ := cmd.Flags().GetBool("recursive")
 		if replace && keepBoth {
 			return fmt.Errorf("--replace and --keep-both are mutually exclusive")
 		}
-		data, err := os.ReadFile(args[0])
+		st, err := os.Stat(args[0])
 		if err != nil {
 			return err
 		}
-		dest := a.content
-		for n := 2; ; n++ {
-			headers := map[string]string{"Content-Type": "application/octet-stream", "Idempotency-Key": filesIdempotencyKey()}
-			if !replace {
-				headers["If-None-Match"] = "*"
-			}
-			resp, err := filesDo(cmd.Context(), r.client, http.MethodPut, filesBase(a.crewID)+"/save?path="+url.QueryEscape(dest), bytes.NewReader(data), headers)
-			if err == nil {
-				resp.Body.Close()
-				break
-			}
-			if !keepBoth || !isConflict(err) || n > 999 {
-				if isConflict(err) {
-					return fmt.Errorf("%s already exists; pass --replace to overwrite it or --keep-both to save under a new name", dest)
-				}
+		target := args[1]
+		if strings.HasSuffix(target, "/") || strings.HasSuffix(target, ":") {
+			target = strings.TrimSuffix(target, "/") + "/" + filepath.Base(filepath.Clean(args[0]))
+		}
+		if !st.IsDir() {
+			return filesPutOne(cmd, r, args[0], target, replace, keepBoth)
+		}
+		if !recursive {
+			return fmt.Errorf("%s is a folder; pass -r to upload it with everything below it", args[0])
+		}
+		root := filepath.Clean(args[0])
+		count := 0
+		err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
 				return err
 			}
-			dest = keepBothPath(a.content, n)
+			if d.IsDir() || !d.Type().IsRegular() {
+				return nil
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			count++
+			return filesPutOne(cmd, r, p, target+"/"+filepath.ToSlash(rel), replace, keepBoth)
+		})
+		if err != nil {
+			return err
 		}
-		cli.PrintSuccess(fmt.Sprintf("Uploaded %d bytes to %s.", len(data), dest))
+		cli.PrintSuccess(fmt.Sprintf("Uploaded %d files to %s.", count, target))
 		return nil
 	},
+}
+
+func filesPutOne(cmd *cobra.Command, r *filesResolver, local, target string, replace, keepBoth bool) error {
+	a, err := r.resolve(target)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(local)
+	if err != nil {
+		return err
+	}
+	dest := a.content
+	for n := 2; ; n++ {
+		headers := map[string]string{"Content-Type": "application/octet-stream", "Idempotency-Key": filesIdempotencyKey()}
+		if !replace {
+			headers["If-None-Match"] = "*"
+		}
+		resp, err := filesDo(cmd.Context(), r.client, http.MethodPut, filesBase(a.crewID)+"/save?path="+url.QueryEscape(dest), bytes.NewReader(data), headers)
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		if !keepBoth || !isConflict(err) || n > 999 {
+			if isConflict(err) {
+				return fmt.Errorf("%s already exists; pass --replace to overwrite it or --keep-both to save under a new name", dest)
+			}
+			return err
+		}
+		dest = keepBothPath(a.content, n)
+	}
+	cli.PrintSuccess(fmt.Sprintf("Uploaded %d bytes to %s.", len(data), dest))
+	return nil
 }
 
 func isConflict(err error) bool {
@@ -854,6 +890,7 @@ func init() {
 	jqExprFlag(filesLogCmd)
 	filesPutCmd.Flags().Bool("replace", false, "Overwrite a file that is already there")
 	filesPutCmd.Flags().Bool("keep-both", false, "Save under a free name when the name is taken")
+	filesPutCmd.Flags().BoolP("recursive", "r", false, "Upload a local folder with everything below it")
 	filesRestoreCmd.Flags().String("to", "", "Restore to this address instead of where it was")
 	filesPurgeCmd.Flags().BoolP("yes", "y", false, "Skip confirmation")
 	filesShareCmd.Flags().String("expires", "", "When the share ends (RFC 3339)")

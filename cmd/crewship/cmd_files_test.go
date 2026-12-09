@@ -154,3 +154,36 @@ func TestFilesPut_RefusesATakenNameUnlessAsked(t *testing.T) {
 		t.Error("--replace still sent If-None-Match")
 	}
 }
+
+func TestFilesPut_UploadsAFolderWithR(t *testing.T) {
+	s := filesStub(t)
+	save := "/api/v1/crews/" + covCrewIDCli7 + "/files/save"
+	s.OnPut(save, clitest.JSONResponse(200, map[string]any{}))
+	dir := filepath.Join(t.TempDir(), "podklady")
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"a.md", "sub/b.csv"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	covResetFlags(t, filesPutCmd)
+	if _, err := covCaptureStdoutCli7(t, func() error { return filesPutCmd.RunE(filesPutCmd, []string{dir, "agent:alex/inputs/"}) }); err == nil || !strings.Contains(err.Error(), "-r") {
+		t.Fatalf("a folder without -r: %v", err)
+	}
+	_ = filesPutCmd.Flags().Set("recursive", "true")
+	if _, err := covCaptureStdoutCli7(t, func() error { return filesPutCmd.RunE(filesPutCmd, []string{dir, "agent:alex/inputs/"}) }); err != nil {
+		t.Fatalf("put -r: %v", err)
+	}
+	var got []string
+	for _, c := range s.CallsFor("PUT", save) {
+		got = append(got, c.Query)
+	}
+	joined := strings.Join(got, " ")
+	for _, want := range []string{"path=" + covCrewIDCli7 + "%2Falex%2Finputs%2Fpodklady%2Fa.md", "path=" + covCrewIDCli7 + "%2Falex%2Finputs%2Fpodklady%2Fsub%2Fb.csv"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %s in %s", want, joined)
+		}
+	}
+}

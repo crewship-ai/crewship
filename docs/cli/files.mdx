@@ -30,7 +30,7 @@ An address that ends in `/` is a folder. A path may not climb out of its place (
 | `files ls <address> [-r]` | List a folder, with what you may do on each item (`read`, `write`, `organize`, `share`, `purge`). |
 | `files tree <address>` | Show a folder and everything below it. |
 | `files get <address> [local]` | Download to stdout, a local file or a local folder. |
-| `files put <local> <address>` | Upload. A taken name is refused unless `--replace` (overwrite) or `--keep-both` (save as `name (2).ext`). |
+| `files put <local> <address> [-r]` | Upload a file, or a folder with `-r`. A taken name is refused unless `--replace` (overwrite) or `--keep-both` (save as `name (2).ext`). |
 | `files mv <from> <to>` | Move or rename within a crew. Run records, place roots and an agent's home as a whole do not move. |
 | `files cp <from> <to>` | Copy within a crew. A chat attachment or a run record can be copied into a home or Crew shared. |
 | `files mkdir <address>` | Create a folder. |
@@ -63,6 +63,7 @@ An address that ends in `/` is a folder. A path may not climb out of its place (
 |---|---|---|---|
 | `--replace` | bool | `false` | Overwrite a file that is already there. |
 | `--keep-both` | bool | `false` | Save under a free name (`name (2).ext`) when the name is taken. |
+| `--recursive`, `-r` | bool | `false` | Upload a local folder with everything below it, keeping its layout. |
 
 ## `crewship files trash ls`
 
