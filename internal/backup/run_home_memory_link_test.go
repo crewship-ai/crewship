@@ -160,3 +160,70 @@ func TestExtractPayload_RunHomeMemoryLinkIsTheOnlyException(t *testing.T) {
 		_ = p.Close()
 	}
 }
+
+// A run's HOME is the agent's own state. Its .memory link, like its CLI
+// files, goes to the half the agent writes; the memory half (written by the
+// sidecar, whose directories restore preflight insists sit inside a .memory
+// tree) carries only real memory. Before, the link went to the memory half
+// and preflight refused its run directory as "invalid memory directory".
+func TestCrewSectionPutsRunHomesWithTheAgent(t *testing.T) {
+	const run = "runs/riley/msg_1796599910489138177_e1a1a2574474e0a2"
+	entries := []tar.Header{
+		{Name: "agents/riley/.memory/", Typeflag: tar.TypeDir, Mode: 0o2775},
+		{Name: "agents/riley/.memory/AGENT.md", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "runs/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "runs/riley/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: run + "/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: run + "/.memory", Typeflag: tar.TypeSymlink, Linkname: "/crew/agents/riley/.memory", Mode: 0o777},
+		{Name: run + "/.claude.json", Typeflag: tar.TypeReg, Mode: 0o600},
+	}
+	bodies := map[string]string{
+		"agents/riley/.memory/AGENT.md": "knowledge\n",
+		run + "/.claude.json":           "{}",
+	}
+
+	mem, _ := readTar(t, memoryFilesTar(tarWith(t, entries, bodies)))
+	if len(mem) != 1 || mem[0] != "agents/riley/.memory/AGENT.md" {
+		t.Fatalf("memory half = %v, want only the agent's memory file", mem)
+	}
+	dirs, _, err := sectionWriteDirs(memoryFilesTar(tarWith(t, entries, bodies)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for d := range dirs {
+		if !strings.Contains("/"+d+"/", "/.memory/") {
+			t.Fatalf("memory half writes into %q, which restore preflight refuses", d)
+		}
+	}
+
+	state := tar.NewReader(agentStateTar(tarWith(t, entries, bodies)))
+	var link *tar.Header
+	home := false
+	for {
+		h, err := state.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch h.Name {
+		case run + "/.memory":
+			link = h
+		case run + "/.claude.json":
+			home = true
+		}
+	}
+	if link == nil || link.Typeflag != tar.TypeSymlink || link.Linkname != "/crew/agents/riley/.memory" {
+		t.Fatalf("agent-state half must carry the run's .memory link as written: %+v", link)
+	}
+	if !home {
+		t.Fatal("agent-state half must carry the run home's files")
+	}
+
+	for _, in := range []string{run + "/.memory", "./" + run + "/.memory", run + "/.claude.json", "runs/riley/"} {
+		if isMemoryEntry(in) {
+			t.Errorf("isMemoryEntry(%q) = true; a run home is the agent's state", in)
+		}
+	}
+}
