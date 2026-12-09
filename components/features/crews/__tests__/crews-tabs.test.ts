@@ -7,12 +7,15 @@ import { crewCommands } from "@/components/features/crews/crew-settings"
 
 describe("crew and agent tabs", () => {
   it("are the Harbor 2 sets, in order", () => {
-    expect(CREW_TABS.map((t) => t.label)).toEqual(["Overview", "Team", "Tools and access", "Environment", "Memory", "Settings"])
-    expect(AGENT_TABS.map((t) => t.label)).toEqual(["Overview", "Instructions", "Model and limits", "Tools and access", "Memory", "Settings"])
+    expect(CREW_TABS.map((t) => t.label)).toEqual(["Overview", "Team", "Files", "Tools and access", "Environment", "Memory", "Settings"])
+    expect(AGENT_TABS.map((t) => t.label)).toEqual(["Overview", "Instructions", "Model and limits", "Files", "Tools and access", "Memory", "Settings"])
   })
 
   it("?tab= opens the named tab; legacy values land where their content went", () => {
     expect(crewTabFromParam("settings")).toBe("settings")
+    expect(crewTabFromParam("files")).toBe("files")
+    expect(crewTabFromParam("shared")).toBe("files")
+    expect(agentTabFromParam("files")).toBe("files")
     expect(crewTabFromParam("work")).toBe("overview")
     expect(crewTabFromParam("roster")).toBe("team")
     expect(crewTabFromParam("skills")).toBe("tools")

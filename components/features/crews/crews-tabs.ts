@@ -5,12 +5,13 @@
  * ?tab=work, ?tab=skills, ?tab=credentials or ?tab=settings; each lands on
  * the tab that holds that content now.
  */
-export type CrewTab = "overview" | "team" | "tools" | "env" | "memory" | "settings"
-export type AgentTab = "overview" | "persona" | "model" | "tools" | "memory" | "settings"
+export type CrewTab = "overview" | "team" | "files" | "tools" | "env" | "memory" | "settings"
+export type AgentTab = "overview" | "persona" | "model" | "files" | "tools" | "memory" | "settings"
 
 export const CREW_TABS: { id: CrewTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "team", label: "Team" },
+  { id: "files", label: "Files" },
   { id: "tools", label: "Tools and access" },
   { id: "env", label: "Environment" },
   { id: "memory", label: "Memory" },
@@ -21,6 +22,7 @@ export const AGENT_TABS: { id: AgentTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "persona", label: "Instructions" },
   { id: "model", label: "Model and limits" },
+  { id: "files", label: "Files" },
   { id: "tools", label: "Tools and access" },
   { id: "memory", label: "Memory" },
   { id: "settings", label: "Settings" },
@@ -36,6 +38,7 @@ const CREW_LEGACY: Record<string, CrewTab> = {
   environment: "env",
   container: "env",
   docker: "env",
+  shared: "files",
 }
 
 const AGENT_LEGACY: Record<string, AgentTab> = {
@@ -45,6 +48,7 @@ const AGENT_LEGACY: Record<string, AgentTab> = {
   skills: "tools",
   credentials: "tools",
   access: "tools",
+  output: "files",
 }
 
 export function crewTabFromParam(raw: string | null | undefined): CrewTab {

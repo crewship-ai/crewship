@@ -38,6 +38,8 @@ export function serverErrorText(body: string): string | null {
     const data: unknown = JSON.parse(text)
     if (data && typeof data === "object") {
       const record = data as Record<string, unknown>
+      // A machine code ("name_taken") with a sentence beside it: the sentence.
+      if (typeof record.error === "string" && /^[a-z_]+$/.test(record.error) && typeof record.detail === "string" && record.detail.trim()) return record.detail.trim()
       for (const field of ["error", "detail", "title", "message"]) {
         const value = record[field]
         if (typeof value === "string" && value.trim()) return value.trim()

@@ -221,7 +221,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
           {activeTab === "artifacts" ? <V5ArtifactsTab agentId={agentId} agentName={agentName} crewName={crewName} workspaceId={workspaceId ?? null} chatId={sessionId ?? null} viewerId={viewerId ?? null} runActive={runActive} drafts={artifactDrafts} audienceConfirmed={artifactAudienceConfirmed} />
             : activeTab === "work" ? <V5WorkTab agentId={agentId} workspaceId={workspaceId ?? null} header={workHeader} takeover={workTakeover} />
             : activeTab === "memory" ? <V5MemoryTab agentId={agentId} workspaceId={workspaceId ?? null} />
-            : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} onAddFileToMessage={onAddFileToMessage}
+            : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} chatId={sessionId ?? null} onAddFileToMessage={onAddFileToMessage}
               onPreviewFile={(selected, opener) => setFilePreview({ file: selected, opener })} />}
         </div>}
         {doc && <section data-v5-document-host="" data-testid="v5-document-host" aria-label={doc.title} hidden={!docShown}

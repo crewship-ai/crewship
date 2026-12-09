@@ -11,30 +11,60 @@ import { crewContentPath, DROP_REFUSAL_TEXT, fileDropRefusal, joinContentPath } 
  * content-route path here, so the request carries the crew id exactly once.
  * The server decides on every request; nothing here grants anything.
  */
-export async function uploadCrewFile({ workspaceId, crewId, folderKey, file }: {
+export async function uploadCrewFile({ workspaceId, crewId, folderKey, file, name, onConflict = "overwrite", etag }: {
   workspaceId: string
   crewId: string
   folderKey: string
   file: File
+  /** Save under this name instead of the file's own ("Keep both"). */
+  name?: string
+  /**
+   * "overwrite" replaces whatever is there (the routes' historic answer);
+   * "ask" refuses a taken name with {@link UploadConflict}; "replace" replaces
+   * only the version `etag` names (412 otherwise).
+   */
+  onConflict?: "overwrite" | "ask" | "replace"
+  etag?: string
 }): Promise<UploadResult> {
   const folder = crewContentPath(crewId, folderKey)
   if (folder === null) throw new FileRequestError(400, DROP_REFUSAL_TEXT.outside, null)
-  const refusal = fileDropRefusal(crewId, folderKey, file.name)
+  const target = name ?? file.name
+  const refusal = fileDropRefusal(crewId, folderKey, target)
   if (refusal) throw new FileRequestError(400, DROP_REFUSAL_TEXT[refusal], null)
   if (file.size > MAX_SINGLE_UPLOAD_BYTES) throw tooLargeFileError(file.name, file.size)
-  const path = joinContentPath(folder, file.name)
+  const path = joinContentPath(folder, target)
+  const headers: Record<string, string> = { "Content-Type": file.type || "application/octet-stream" }
+  if (onConflict === "ask") headers["If-None-Match"] = "*"
+  if (onConflict === "replace" && etag) headers["If-Match"] = etag
   let response: Response
   try {
     response = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/files/save?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(path)}`, {
-      method: "PUT", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file,
+      method: "PUT", headers, body: file,
     })
   } catch (error) {
     throw networkFileError(error)
+  }
+  if (response.status === 409 && onConflict === "ask") {
+    const body: unknown = await response.clone().json().catch(() => null)
+    const record = body && typeof body === "object" ? body as Record<string, unknown> : {}
+    if (record.error === "name_taken") throw new UploadConflict(target, typeof record.etag === "string" ? record.etag : undefined)
   }
   if (!response.ok) throw await fileRequestError(response)
   // "staged": accepted while the crew is idle; the agent sees it when the crew runtime next starts.
   const body: unknown = await response.json().catch(() => null)
   return body && typeof body === "object" && (body as { status?: unknown }).status === "staged" ? "staged" : "saved"
+}
+
+/** The name is taken in the target folder: the person chooses Replace, Keep both or Skip. */
+export class UploadConflict extends Error {
+  readonly fileName: string
+  readonly etag?: string
+  constructor(fileName: string, etag?: string) {
+    super(`${fileName} already exists here.`)
+    this.name = "UploadConflict"
+    this.fileName = fileName
+    this.etag = etag
+  }
 }
 
 /** What the server did with an accepted file: stored it, or holds it until the idle crew next starts. */
