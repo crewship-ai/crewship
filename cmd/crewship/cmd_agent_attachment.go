@@ -66,14 +66,14 @@ whole crew.`,
 			return err
 		}
 		var att struct {
-			ID          string `json:"id"`
-			Filename    string `json:"filename"`
-			ContentType string `json:"content_type"`
-			SizeBytes   int64  `json:"size_bytes"`
-			SHA256      string `json:"sha256"`
-			Encoding    string `json:"encoding"`
-			Content     string `json:"content"`
-			Truncated   bool   `json:"truncated"`
+			ID          string `json:"id" yaml:"id"`
+			Filename    string `json:"filename" yaml:"filename"`
+			ContentType string `json:"content_type" yaml:"content_type"`
+			SizeBytes   int64  `json:"size_bytes" yaml:"size_bytes"`
+			SHA256      string `json:"sha256" yaml:"sha256"`
+			Encoding    string `json:"encoding" yaml:"encoding"`
+			Content     string `json:"content" yaml:"content"`
+			Truncated   bool   `json:"truncated" yaml:"truncated"`
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			var raw map[string]any
