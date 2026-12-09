@@ -84,4 +84,13 @@ describe("crew Terminal and Files dock", () => {
     fireEvent.click(screen.getByText("close-dock"))
     await waitFor(() => expect(screen.queryByTestId("dock")).toBeNull())
   })
+
+  it("?tab=files opens the dock on Files and leaves the URL without a tab: Files is not a page tab", async () => {
+    setWidth(1440)
+    h.search = "crew=ops&tab=files"
+    window.history.replaceState(null, "", "/crews?crew=ops&tab=files")
+    render(<CrewsLayout crews={crews} agents={[]} missions={[]} workspaceId="ws" loaded onRefresh={vi.fn()} />)
+    await waitFor(() => expect(screen.getByTestId("dock").getAttribute("data-tab")).toBe("files"))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("tab")).toBeNull())
+  })
 })

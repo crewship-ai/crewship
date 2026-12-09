@@ -45,7 +45,6 @@ import { CrCard, CrLine, HeadChip, LeadMark } from "./cr-card"
 import { useCrewSpend } from "./crew-spend"
 import { TOOL_ACCESS_LABEL } from "./crew-team"
 import { AGENT_TABS, type AgentTab } from "./crews-tabs"
-import { CrewFiles } from "@/components/features/crew-files/crew-files"
 import type {
   AgentRecord,
   ChatRow as ChatRowType,
@@ -450,12 +449,6 @@ export function AgentCanvas({
               onAgentChanged={onAgentChanged}
             />
           )}
-          {tab === "files" && (agent.crew_id
-            ? <div className="h-[calc(100vh-14rem)] min-h-[28rem] rounded-md border">
-              <CrewFiles key={agent.id} layout="wide" workspaceId={workspaceId} crewId={agent.crew_id} crewName={agent.crew?.name} crewSlug={agent.crew?.slug}
-                agentId={agent.id} agentSlug={agent.slug} agentName={agent.name} />
-            </div>
-            : <p className="text-sm text-muted-foreground">{agent.name} is not in a crew, so it has no crew files.</p>)}
           {tab === "memory" && (
             <AgentMemoryCards
               key={agent.id}

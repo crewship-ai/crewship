@@ -9,8 +9,8 @@ type FilesContext = Extract<BottomPanelContext, { kind: "agent" } | { kind: "cre
 
 /**
  * The dock's Files tab (D4): the crew file explorer in its wide layout, on
- * the selected agent's home or on the crew's shared folder. One explorer for
- * the chat panel, the dock and the crew's Files tab.
+ * the selected agent's home or on the crew's shared folder. It is the one
+ * place for files in Crews; the chat panel shows the same explorer, narrow.
  */
 export function FilesTab({ workspaceId, context }: { workspaceId: string; context: FilesContext }) {
   if (!context) return <PanelEmptyText>Select an agent or a crew to see its files.</PanelEmptyText>

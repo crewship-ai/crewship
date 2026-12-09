@@ -21,7 +21,7 @@ import { CrewsCreateProvider, useCrewsCreate, type CrewsCreateApi } from "./crew
 import type { CrewStart } from "./create-crew/types"
 import { CrewsRootBar } from "./crews-bar"
 import { DEFAULT_PANEL_STATE, buildPanel, firstCrewSlug } from "./crews-panel-model"
-import { agentTabFromParam, crewTabFromParam, tabParam } from "./crews-tabs"
+import { agentTabFromParam, crewTabFromParam, opensFilesDock, tabParam } from "./crews-tabs"
 
 interface CrewData {
   id: string
@@ -180,6 +180,14 @@ export function CrewsLayout({
   const openTerminal = useCallback(() => { setPhoneDock(true); setDockRequest({ tab: "terminal", at: Date.now() }) }, [])
   const openFiles = useCallback(() => { setPhoneDock(true); setDockRequest({ tab: "files", at: Date.now() }) }, [])
   const onPhoneDockChange = useCallback((open: boolean) => { if (!open) setPhoneDock(false) }, [])
+
+  // Files is the dock, not a tab: a link that says ?tab=files opens the dock
+  // on Files and the page stays on Overview.
+  useEffect(() => {
+    if (!opensFilesDock(tab)) return
+    openFiles()
+    setTab(null)
+  }, [tab, openFiles, setTab])
 
   const bottomContext = useMemo(() => {
     if (selectedAgent) {

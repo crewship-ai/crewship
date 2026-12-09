@@ -1,7 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react"
-import { AlertCircle, ArrowLeft, Bot, Check, ChevronRight, Download, Expand, File, Folder, FolderPlus, Lock, MessageSquare, MoreHorizontal, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, X } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react"
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Bot, Check, ChevronRight, Copy, Download, Expand, File, Folder, FolderInput, FolderOpen, FolderPlus, Link2, Lock, MessageSquare, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, X, type LucideIcon } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { Segmented } from "@/components/ui/segmented"
@@ -46,13 +46,16 @@ export interface CrewFilesProps {
   onExpand?: () => void
 }
 
-type Status = { kind: "busy" | "done" | "failed" | "hint"; text: string } | null
+type Status = { kind: "busy" | "done" | "failed" | "hint"; text: string; action?: { label: string; run: () => void } } | null
+
+/** A name being typed in the list itself: a new folder's, or an item's new one. */
+type Editing = { kind: "new-folder"; initial: string } | { kind: "rename"; item: CrewFileItem } | null
+
+type SortKey = "name" | "modified" | "size"
 
 type Conflict = { file: File; folder: string; etag?: string }
 
 type Dialog =
-  | { kind: "new-folder" }
-  | { kind: "rename"; item: CrewFileItem }
   | { kind: "move"; item: CrewFileItem }
   | { kind: "share"; item: CrewFileItem }
   | null
@@ -81,9 +84,26 @@ function formatWhen(iso?: string): string {
 
 const WORKBOOK = /\.(xlsx|xlsm)$/i
 
+/** "untitled folder", or "untitled folder 2" when that name is taken. */
+function freeFolderName(taken: ReadonlySet<string>): string {
+  const base = "untitled folder"
+  if (!taken.has(base)) return base
+  for (let n = 2; n < 1000; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`
+  return `${base} ${Date.now()}`
+}
+
+/** Why a name can't be used in this folder, or null when it can. */
+function nameProblem(name: string, taken: ReadonlySet<string>): string | null {
+  if (!name) return "Type a name."
+  if (name.includes("/")) return "A name can’t contain a slash."
+  if (name === "." || name === "..") return "This name is reserved."
+  if (taken.has(name)) return `“${name}” is already in this folder. Choose another name.`
+  return null
+}
+
 /**
  * The crew file explorer (D4): one component for the chat side panel
- * (narrow) and the Crews dock and Files tab (wide). Places on the left say
+ * (narrow) and the Crews dock (wide). Places on the left say
  * where a file lives and who sees it; the server's per-item actions decide
  * every button, menu entry and drop.
  */
@@ -118,6 +138,10 @@ export function CrewFiles(props: CrewFilesProps) {
   const [failedFiles, setFailedFiles] = useState<{ folder: string; files: File[] } | null>(null)
   const [writeRefused, setWriteRefused] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
+  const [editing, setEditing] = useState<Editing>(null)
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "name", desc: false })
+  const [areaMenu, setAreaMenu] = useState<{ x: number; y: number } | null>(null)
+  const focusAfterList = useRef<string | null>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const returnFocus = useRef<string | null>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -143,6 +167,7 @@ export function CrewFiles(props: CrewFilesProps) {
     setQuery("")
     setSearchHits(null)
     setMenu(null)
+    setEditing(null)
   }, [places])
 
   // The folder's listing, or the trash.
@@ -205,8 +230,13 @@ export function CrewFiles(props: CrewFilesProps) {
 
   const rows = useMemo(() => {
     const list = (searchHits ?? items ?? []).filter(i => showHidden || !i.name.startsWith("."))
-    return [...list].sort((a, b) => (a.is_dir === b.is_dir ? a.name.localeCompare(b.name) : a.is_dir ? -1 : 1))
-  }, [items, searchHits, showHidden])
+    const byName = (a: CrewFileItem, b: CrewFileItem) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
+    const when = (i: CrewFileItem) => Date.parse(i.mod_time ?? "") || 0
+    const compare = sort.key === "size" ? (a: CrewFileItem, b: CrewFileItem) => a.size - b.size
+      : sort.key === "modified" ? (a: CrewFileItem, b: CrewFileItem) => when(a) - when(b) : byName
+    // Folders stay first whatever the column, as in a desktop file manager.
+    return [...list].sort((a, b) => a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : (sort.desc ? -1 : 1) * compare(a, b) || byName(a, b))
+  }, [items, searchHits, showHidden, sort])
 
   const selectedItem = rows.find(r => r.path === selected) ?? null
   const canWriteHere = !writeRefused && !place.runtimeOnly && place.id !== "trash" && (folderActions ? folderActions.includes("write") : rows.some(r => has(r, "write")))
@@ -216,6 +246,17 @@ export function CrewFiles(props: CrewFilesProps) {
   useEffect(() => {
     if (focusIndex >= rows.length && rows.length) setFocusIndex(rows.length - 1)
   }, [rows.length, focusIndex])
+
+  // A folder just created or an item just renamed takes the keyboard focus once it is listed.
+  useEffect(() => {
+    const key = focusAfterList.current
+    if (!key) return
+    const index = rows.findIndex(r => r.path === key)
+    if (index < 0) return
+    focusAfterList.current = null
+    setFocusIndex(index)
+    requestAnimationFrame(() => rowRefs.current.get(key)?.focus())
+  }, [rows])
 
   const focusRow = (index: number) => {
     const row = rows[index]
@@ -232,6 +273,7 @@ export function CrewFiles(props: CrewFilesProps) {
       setSelected(null)
       setQuery("")
       setFocusIndex(0)
+      setEditing(null)
       return
     }
     returnFocus.current = item.path
@@ -254,11 +296,48 @@ export function CrewFiles(props: CrewFilesProps) {
   const trashOne = async (item: CrewFileItem) => {
     if (!has(item, "organize")) return
     try {
-      await trashItem({ workspaceId, crewId, key: item.path })
-      say(`${item.name} is in the trash. Restore it from Trash.`)
+      const removed = await trashItem({ workspaceId, crewId, key: item.path })
+      const undo = async () => {
+        try {
+          await restoreItem({ workspaceId, crewId, id: removed.id })
+          focusAfterList.current = item.path
+          say(`${item.name} is back where it was.`)
+          refresh()
+        } catch (error) { fail(error, `${item.name} wasn’t restored: `) }
+      }
+      setStatus({ kind: "done", text: `${item.name} is in the trash.`, action: removed?.id ? { label: "Undo", run: () => void undo() } : undefined })
       if (selected === item.path) setSelected(null)
       refresh()
     } catch (error) { fail(error, `${item.name} wasn’t moved to the trash: `) }
+  }
+
+  // ── Names typed in the list: a new folder, a rename ──────────────────────
+  const startNewFolder = () => {
+    setQuery("")
+    setMenu(null)
+    setEditing({ kind: "new-folder", initial: freeFolderName(new Set((items ?? []).map(i => i.name))) })
+  }
+  const startRename = (item: CrewFileItem) => { setMenu(null); setEditing({ kind: "rename", item }) }
+  const stopEditing = () => {
+    const back = editing?.kind === "rename" ? editing.item.path : null
+    setEditing(null)
+    if (back) requestAnimationFrame(() => rowRefs.current.get(back)?.focus())
+  }
+  const createFolder = async (name: string) => {
+    await makeFolder({ workspaceId, crewId, folderKey: `${folder}/${name}` })
+    focusAfterList.current = `${folder}/${name}`
+    setEditing(null)
+    say(`${name} is created.`)
+    refresh()
+  }
+  const renameTo = async (item: CrewFileItem, name: string) => {
+    const to = `${parentKey(item.path)}/${name}`
+    await moveItem({ workspaceId, crewId, from: item.path, to, etag: item.etag })
+    focusAfterList.current = to
+    setEditing(null)
+    if (selected === item.path) setSelected(null)
+    say(`${item.name} is renamed to ${name}.`)
+    refresh()
   }
 
   const copyTo = async (item: CrewFileItem, folderKey: string, label: string) => {
@@ -402,7 +481,7 @@ export function CrewFiles(props: CrewFilesProps) {
       case "Home": event.preventDefault(); focusRow(0); break
       case "End": event.preventDefault(); focusRow(rows.length - 1); break
       case "Enter": if (row) { event.preventDefault(); openItem(row, rowRefs.current.get(row.path)) } break
-      case "F2": if (row && has(row, "organize")) { event.preventDefault(); setDialog({ kind: "rename", item: row }) } break
+      case "F2": if (row && has(row, "organize")) { event.preventDefault(); startRename(row) } break
       case "Delete": if (row && has(row, "organize")) { event.preventDefault(); void trashOne(row) } break
       case "Escape":
         if (menu) setMenu(null)
@@ -429,6 +508,16 @@ export function CrewFiles(props: CrewFilesProps) {
   const isNew = (item: CrewFileItem) => {
     const ev = lastBy.get(item.path)
     return !!ev && ev.actor_kind === "agent" && Date.now() - Date.parse(ev.at) < 86_400_000
+  }
+
+  const takenNames = useMemo(() => new Set((items ?? []).map(i => i.name)), [items])
+  const sortHeader = (key: SortKey, label: string, right = false) => {
+    const on = sort.key === key
+    return <span role="columnheader" aria-sort={on ? (sort.desc ? "descending" : "ascending") : "none"} className={cn(right && "text-right")}>
+      <button type="button" onClick={() => setSort(s => ({ key, desc: s.key === key ? !s.desc : key !== "name" }))} title={`Sort by ${label.toLowerCase()}`}
+        className={cn("inline-flex items-center gap-0.5 uppercase hover:text-foreground", on && "text-foreground")}>
+        {label}{on && (sort.desc ? <ArrowDown className="size-2.5" aria-hidden /> : <ArrowUp className="size-2.5" aria-hidden />)}</button>
+    </span>
   }
 
   const placeList = (
@@ -463,7 +552,7 @@ export function CrewFiles(props: CrewFilesProps) {
           <button type="button" onClick={() => picker.current?.click()} aria-label="Upload" title="Upload files"
             className={narrow ? iconButton : "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs hover:bg-accent"}>
             <Upload className="size-3.5" aria-hidden />{!narrow && "Upload"}</button>
-          <button type="button" onClick={() => setDialog({ kind: "new-folder" })} aria-label="New folder" title="New folder"
+          <button type="button" onClick={startNewFolder} aria-label="New folder" title="New folder"
             className={narrow ? iconButton : "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs hover:bg-accent"}>
             <FolderPlus className="size-3.5" aria-hidden />{!narrow && "New folder"}</button>
         </>
@@ -501,12 +590,20 @@ export function CrewFiles(props: CrewFilesProps) {
     : listError ? <div role="alert" className="space-y-2 p-3 text-sm"><p className="flex items-start gap-1.5 text-destructive"><AlertCircle className="mt-0.5 size-3.5" aria-hidden />This folder couldn’t be listed: {listError}</p>
       <button type="button" onClick={refresh} className="rounded-md border px-2 py-1 text-xs hover:bg-accent">Try again</button></div>
     : items === null ? <p role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><Spinner className="size-3" />Loading…</p>
-    : rows.length === 0 ? <p className="p-3 text-sm text-muted-foreground">{query ? `Nothing matches “${query}”${searchAll ? " in any place" : ` in ${place.label}`}.` : "This folder is empty."}{!query && canWriteHere ? " Drop files here or use Upload." : ""}</p>
+    : rows.length === 0 && editing?.kind !== "new-folder" ? <p className="p-3 text-sm text-muted-foreground">{query ? `Nothing matches “${query}”${searchAll ? " in any place" : ` in ${place.label}`}.` : "This folder is empty."}{!query && canWriteHere ? " Drop files here or use Upload." : ""}</p>
     : <div role="grid" aria-label={`${place.label} files`} aria-rowcount={rows.length} onKeyDown={onListKey} data-testid="crew-files-list">
       {!narrow && <div role="row" className="grid grid-cols-[1fr_7rem_7rem_5rem] gap-2 border-b px-2 py-1 text-micro uppercase text-muted-foreground">
-        <span role="columnheader">Name</span><span role="columnheader">Modified</span><span role="columnheader">By</span><span role="columnheader" className="text-right">Size</span></div>}
+        {sortHeader("name", "Name")}{sortHeader("modified", "Modified")}<span role="columnheader">By</span>{sortHeader("size", "Size", true)}</div>}
+      {editing?.kind === "new-folder" && <div role="row" data-testid="crew-files-new-folder" className="flex items-start gap-2 rounded-md bg-accent px-2 py-1">
+        <Folder className="mt-1.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <NameEditor mode="create" label="Folder name" initial={editing.initial} taken={takenNames} onCommit={createFolder} onCancel={stopEditing} />
+      </div>}
       {rows.map((item, index) => {
         const Icon = item.is_dir ? Folder : fileKindIcon(item.name)
+        if (editing?.kind === "rename" && editing.item.path === item.path) return <div role="row" key={item.path} data-path={item.path} className="flex items-start gap-2 rounded-md bg-accent px-2 py-1">
+          <Icon className="mt-1.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <NameEditor mode="rename" label={`New name for ${item.name}`} initial={item.name} taken={takenNames} onCommit={name => renameTo(item, name)} onCancel={stopEditing} />
+        </div>
         return <div role="row" key={item.path} aria-selected={selected === item.path} data-path={item.path}
           onDragOver={e => onDragOver(e, item.is_dir ? item : null)} onDrop={e => onDrop(e, item.is_dir ? item : null)}
           onContextMenu={e => openMenu(e, item)}
@@ -539,7 +636,8 @@ export function CrewFiles(props: CrewFilesProps) {
   const statusLine = <div role={status?.kind === "failed" ? "alert" : "status"} data-testid="crew-files-status" data-state={status?.kind ?? "idle"}
     className={cn("text-xs", status?.kind === "failed" ? "text-destructive" : "text-muted-foreground")}>
     {(uploading > 0 || status?.kind === "busy") ? <p className="flex items-center gap-1.5"><Spinner className="size-3" />{status?.text ?? "Working…"}</p>
-      : status ? <p className="flex items-start gap-1.5">{status.kind === "done" ? <Check className="mt-0.5 size-3 text-success" aria-hidden /> : status.kind === "failed" ? <AlertCircle className="mt-0.5 size-3" aria-hidden /> : <Upload className="mt-0.5 size-3" aria-hidden />}{status.text}</p>
+      : status ? <p className="flex items-start gap-1.5">{status.kind === "done" ? <Check className="mt-0.5 size-3 text-success" aria-hidden /> : status.kind === "failed" ? <AlertCircle className="mt-0.5 size-3" aria-hidden /> : <Upload className="mt-0.5 size-3" aria-hidden />}<span>{status.text}</span>
+        {status.action && <button type="button" onClick={status.action.run} data-testid="crew-files-status-action" className="ml-1 rounded border px-1.5 text-foreground hover:bg-accent">{status.action.label}</button>}</p>
       : place.id !== "trash" && <p>{readOnly ? (place.runtimeOnly ? "Run records are written by the runtime only. Copy a file to an agent’s home to work on it." : "Read-only: you can open and download files here, not change them.") : `Drop files to upload to ${place.label}.`}</p>}
   </div>
 
@@ -569,7 +667,7 @@ export function CrewFiles(props: CrewFilesProps) {
   return <div className={cn("relative flex h-full min-h-0 text-sm", narrow ? "flex-col gap-2 p-2" : "flex-row")}
     data-testid="crew-files" data-layout={layout}
     onDragOver={e => onDragOver(e, null)} onDragLeave={() => setDropOn(null)} onDrop={e => onDrop(e, null)}
-    onClick={() => { if (menu) setMenu(null); if (viewMenu) setViewMenu(false) }}>
+    onClick={() => { if (menu) setMenu(null); if (areaMenu) setAreaMenu(null); if (viewMenu) setViewMenu(false) }}>
     {placeList}
     <section className={cn("flex min-h-0 min-w-0 flex-1 flex-col gap-2", !narrow && "p-2")}>
       {toolbar}
@@ -581,8 +679,15 @@ export function CrewFiles(props: CrewFilesProps) {
       </div>
       {conflictDialog}
       {dialog && <OpDialog dialog={dialog} close={() => setDialog(null)} workspaceId={workspaceId} crewId={crewId} folder={folder} places={places}
-        names={new Set(rows.map(r => r.name))} done={(text) => { say(text); setDialog(null); refresh() }} fail={fail} />}
-      <div className="relative min-h-0 flex-1 overflow-auto">
+        done={(text) => { say(text); setDialog(null); refresh() }} fail={fail} />}
+      <div className="relative min-h-0 flex-1 overflow-auto" data-testid="crew-files-area"
+        onContextMenu={e => {
+          // Right-click on the empty part of the folder: what can be done to the folder itself.
+          if (place.id === "trash" || (e.target as HTMLElement).closest("[role=row]")) return
+          e.preventDefault()
+          setMenu(null)
+          setAreaMenu({ x: e.clientX, y: e.clientY })
+        }}>
         {list}
         {dropOn && <div aria-hidden className="pointer-events-none absolute inset-0 grid place-items-center rounded-md border-2 border-dashed border-primary/50 bg-primary/5 text-sm">
           <span className="rounded-md bg-background px-2 py-1 shadow-sm">Drop to upload to {dropOn === folder ? place.label : dropOn.split("/").pop()} · {place.audience}</span>
@@ -596,7 +701,7 @@ export function CrewFiles(props: CrewFilesProps) {
       actions={{
         open: () => openItem(menu.item, menu.opener as HTMLButtonElement | null),
         addToChat: props.onAddToChat ? () => props.onAddToChat?.(fileRef(menu.item)) : undefined,
-        rename: () => setDialog({ kind: "rename", item: menu.item }),
+        rename: () => startRename(menu.item),
         move: () => setDialog({ kind: "move", item: menu.item }),
         duplicate: () => duplicate(menu.item),
         copyPath: () => { void navigator.clipboard?.writeText(crewContentPath(crewId, menu.item.path) ?? menu.item.path); say("Path copied.") },
@@ -605,7 +710,107 @@ export function CrewFiles(props: CrewFilesProps) {
         copyHome: props.agentSlug ? () => void copyTo(menu.item, `${crewId}/${props.agentSlug}`, `${props.agentName || props.agentSlug}’s home`) : undefined,
         copyShared: () => void copyTo(menu.item, `crews/${crewId}/shared`, `Crew shared · ${props.crewName || "this crew"}`),
       }} />}
+    {areaMenu && <MenuShell label={`${place.label} actions`} x={areaMenu.x} y={areaMenu.y} close={() => setAreaMenu(null)} testId="crew-files-area-menu">
+      {canWriteHere && <MenuButton icon={FolderPlus} label="New folder" run={() => { setAreaMenu(null); startNewFolder() }} />}
+      {canWriteHere && <MenuButton icon={Upload} label="Upload files" run={() => { setAreaMenu(null); picker.current?.click() }} />}
+      <MenuButton icon={RefreshCw} label="Refresh" run={() => { setAreaMenu(null); refresh() }} separated={canWriteHere} />
+      <MenuButton icon={showHidden ? Check : File} label={showHidden ? "Hide hidden files" : "Show hidden files"} run={() => { setAreaMenu(null); setShowHidden(v => !v) }} />
+    </MenuShell>}
   </div>
+}
+
+const menuItemClass = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:bg-accent"
+
+/** A menu at a point on the screen: arrows move, Escape closes, focus starts on the first entry. */
+function MenuShell({ label, x, y, close, testId, children }: { label: string; x: number; y: number; close: () => void; testId: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus() }, [])
+  const onKey = (e: ReactKeyboardEvent) => {
+    const buttons = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])]
+    const i = buttons.indexOf(document.activeElement as HTMLElement)
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close() }
+    if (e.key === "ArrowDown") { e.preventDefault(); buttons[(i + 1) % buttons.length]?.focus() }
+    if (e.key === "ArrowUp") { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length]?.focus() }
+  }
+  const width = typeof window === "undefined" ? 9999 : window.innerWidth
+  const height = typeof window === "undefined" ? 9999 : window.innerHeight
+  return <div ref={ref} role="menu" aria-label={label} onKeyDown={onKey} onClick={e => e.stopPropagation()} data-testid={testId}
+    style={{ position: "fixed", left: Math.max(4, Math.min(x, width - 220)), top: Math.max(4, Math.min(y, height - 340)) }}
+    className="z-50 min-w-[12rem] rounded-md border bg-popover p-1 text-sm shadow-md">{children}</div>
+}
+
+function MenuButton({ icon: Icon, label, run, separated, danger }: { icon: LucideIcon; label: string; run: () => void; separated?: boolean; danger?: boolean }) {
+  return <>
+    {separated && <div role="separator" className="my-1 border-t" />}
+    <button type="button" role="menuitem" onClick={run} className={cn(menuItemClass, danger && "text-destructive")}>
+      <Icon className="size-3.5 shrink-0" aria-hidden />{label}</button>
+  </>
+}
+
+/**
+ * The name field in a list row. Enter saves, Escape cancels, and clicking
+ * away saves a usable name, as in a desktop file manager. A name that can't
+ * be used says why under the field and keeps the field open.
+ */
+function NameEditor({ mode, label, initial, taken, onCommit, onCancel }: {
+  mode: "create" | "rename"
+  label: string
+  initial: string
+  taken: ReadonlySet<string>
+  onCommit: (name: string) => Promise<void>
+  onCancel: () => void
+}) {
+  const [value, setValue] = useState(initial)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const settled = useRef(false)
+  useEffect(() => {
+    const el = input.current
+    if (!el) return
+    el.focus()
+    // A file keeps its extension unless the person selects it too.
+    const dot = initial.lastIndexOf(".")
+    el.setSelectionRange(0, mode === "rename" && dot > 0 ? dot : initial.length)
+  }, [initial, mode])
+  const others = useMemo(() => { const set = new Set(taken); if (mode === "rename") set.delete(initial); return set }, [taken, initial, mode])
+  const cancel = () => { if (settled.current) return; settled.current = true; onCancel() }
+  const commit = async () => {
+    if (settled.current || busy) return
+    const name = value.trim()
+    if (mode === "rename" && name === initial) { cancel(); return }
+    const problem = nameProblem(name, others)
+    if (problem) { setError(problem); return }
+    setBusy(true)
+    try {
+      await onCommit(name)
+      settled.current = true
+    } catch (e) {
+      setBusy(false)
+      setError(fileErrorMessage(e))
+      requestAnimationFrame(() => input.current?.focus())
+    }
+  }
+  return <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <input ref={input} value={value} disabled={busy} aria-label={label} aria-invalid={!!error} data-testid="crew-files-name-input"
+      onChange={e => { setValue(e.target.value); setError(null) }}
+      onClick={e => e.stopPropagation()}
+      onKeyDown={e => {
+        // The list's own keys (Delete, arrows, F2) must not act while a name is typed.
+        e.stopPropagation()
+        if (e.key === "Enter") { e.preventDefault(); void commit() }
+        if (e.key === "Escape") { e.preventDefault(); cancel() }
+      }}
+      onBlur={() => {
+        if (settled.current || busy) return
+        const name = value.trim()
+        if (error || nameProblem(name, others) || (mode === "rename" && name === initial)) cancel()
+        else void commit()
+      }}
+      className="h-7 w-full min-w-0 rounded border border-ring bg-background px-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+    {error ? <small role="alert" className="text-micro text-destructive">{error}</small>
+      : <small className="text-micro text-muted-foreground">{busy ? "Saving…" : "Enter to save · Esc to cancel"}</small>}
+  </span>
 }
 
 function ContextMenu({ menu, place, props, close, actions }: {
@@ -615,39 +820,32 @@ function ContextMenu({ menu, place, props, close, actions }: {
   close: () => void
   actions: Record<"open" | "rename" | "move" | "duplicate" | "copyPath" | "share" | "trash" | "copyShared", () => void> & { addToChat?: () => void; copyHome?: () => void }
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => { ref.current?.querySelector<HTMLButtonElement>("button")?.focus() }, [])
   const item = menu.item
-  const entries: { label: string; run?: () => void; show: boolean }[] = [
-    { label: "Open", run: actions.open, show: has(item, "read") },
-    { label: "Add to chat", run: actions.addToChat, show: !item.is_dir && has(item, "read") && !!actions.addToChat },
-    { label: "Download", show: !item.is_dir && has(item, "read") },
-    { label: place.id === "runs" ? `Copy to ${props.agentName || props.agentSlug}’s home` : "", run: actions.copyHome, show: place.id === "runs" && !!actions.copyHome && has(item, "read") },
-    { label: "Copy to Crew shared", run: actions.copyShared, show: place.id === "chat" && has(item, "read") },
-    { label: "Rename", run: actions.rename, show: has(item, "organize") },
-    { label: "Move to…", run: actions.move, show: has(item, "organize") },
-    { label: "Duplicate", run: actions.duplicate, show: has(item, "read") && place.id !== "runs" && place.id !== "chat" },
-    { label: "Copy path", run: actions.copyPath, show: true },
-    { label: "Share…", run: actions.share, show: has(item, "share") },
-    { label: "Move to Trash", run: actions.trash, show: has(item, "organize") },
+  // Three groups: use it, organise it, remove it.
+  const entries: { label: string; icon: LucideIcon; run?: () => void; show: boolean; group: number; danger?: boolean }[] = [
+    { label: "Open", icon: FolderOpen, run: actions.open, show: has(item, "read"), group: 0 },
+    { label: "Add to chat", icon: Plus, run: actions.addToChat, show: !item.is_dir && has(item, "read") && !!actions.addToChat, group: 0 },
+    { label: "Download", icon: Download, show: !item.is_dir && has(item, "read"), group: 0 },
+    { label: place.id === "runs" ? `Copy to ${props.agentName || props.agentSlug}’s home` : "", icon: Copy, run: actions.copyHome, show: place.id === "runs" && !!actions.copyHome && has(item, "read"), group: 1 },
+    { label: "Copy to Crew shared", icon: Copy, run: actions.copyShared, show: place.id === "chat" && has(item, "read"), group: 1 },
+    { label: "Rename", icon: Pencil, run: actions.rename, show: has(item, "organize"), group: 1 },
+    { label: "Move to…", icon: FolderInput, run: actions.move, show: has(item, "organize"), group: 1 },
+    { label: "Duplicate", icon: Copy, run: actions.duplicate, show: has(item, "read") && place.id !== "runs" && place.id !== "chat", group: 1 },
+    { label: "Copy path", icon: Link2, run: actions.copyPath, show: true, group: 1 },
+    { label: "Share…", icon: Share2, run: actions.share, show: has(item, "share"), group: 1 },
+    { label: "Move to Trash", icon: Trash2, run: actions.trash, show: has(item, "organize"), group: 2, danger: true },
   ]
   const download = `/api/v1/crews/${encodeURIComponent(props.crewId)}/files/download?workspace_id=${encodeURIComponent(props.workspaceId)}&path=${encodeURIComponent(crewContentPath(props.crewId, item.path) ?? item.path)}`
-  const onKey = (e: ReactKeyboardEvent) => {
-    const buttons = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])]
-    const i = buttons.indexOf(document.activeElement as HTMLElement)
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close() }
-    if (e.key === "ArrowDown") { e.preventDefault(); buttons[(i + 1) % buttons.length]?.focus() }
-    if (e.key === "ArrowUp") { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length]?.focus() }
-  }
-  return <div ref={ref} role="menu" aria-label={`${item.name} actions`} onKeyDown={onKey} onClick={e => e.stopPropagation()} data-testid="crew-files-menu"
-    style={{ position: "fixed", left: Math.min(menu.x, (typeof window === "undefined" ? 9999 : window.innerWidth) - 220), top: menu.y }}
-    className="z-50 min-w-[12rem] rounded-md border bg-popover p-1 text-sm shadow-md">
-    {entries.filter(e => e.show).map(e => e.label === "Download"
-      ? <AuthenticatedDownload key="download" role="menuitem" href={download} download={item.name} onClick={() => close()}
-        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:bg-accent"><Download className="size-3.5" aria-hidden />Download</AuthenticatedDownload>
-      : <button key={e.label} type="button" role="menuitem" onClick={() => { close(); e.run?.() }}
-        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:bg-accent">{e.label}</button>)}
-  </div>
+  const shown = entries.filter(e => e.show)
+  return <MenuShell label={`${item.name} actions`} x={menu.x} y={menu.y} close={close} testId="crew-files-menu">
+    {shown.map((e, i) => {
+      const separated = i > 0 && shown[i - 1].group !== e.group
+      return e.label === "Download"
+        ? <AuthenticatedDownload key="download" role="menuitem" href={download} download={item.name} onClick={() => close()} className={menuItemClass}>
+          <Download className="size-3.5 shrink-0" aria-hidden />Download</AuthenticatedDownload>
+        : <MenuButton key={e.label} icon={e.icon} label={e.label} run={() => { close(); e.run?.() }} separated={separated} danger={e.danger} />
+    })}
+  </MenuShell>
 }
 
 function Detail({ item, props, place, onClose, say, fail, onShare }: {
@@ -763,60 +961,44 @@ function TrashList({ entries, error, workspaceId, crewId, onChanged, say, fail }
   </ul>
 }
 
-function OpDialog({ dialog, close, workspaceId, crewId, folder, places, names, done, fail }: {
+function OpDialog({ dialog, close, workspaceId, crewId, folder, places, done, fail }: {
   dialog: NonNullable<Dialog>
   close: () => void
   workspaceId: string
   crewId: string
   folder: string
   places: Place[]
-  names: Set<string>
   done: (text: string) => void
   fail: (error: unknown, prefix?: string) => void
 }) {
-  const [value, setValue] = useState(dialog.kind === "rename" ? dialog.item.name : "")
   const [target, setTarget] = useState(places.find(p => p.id === "shared")?.root ?? folder)
   const [sub, setSub] = useState("")
   const [busy, setBusy] = useState(false)
   const input = useRef<HTMLInputElement>(null)
-  useEffect(() => { input.current?.focus(); input.current?.select() }, [])
-  const run = async (fn: () => Promise<string>) => {
-    setBusy(true)
-    try { done(await fn()) } catch (error) { fail(error) } finally { setBusy(false) }
-  }
+  useEffect(() => { input.current?.focus() }, [])
   if (dialog.kind === "share") return <ShareDialog item={dialog.item} workspaceId={workspaceId} crewId={crewId} close={close} fail={fail} />
-  const title = dialog.kind === "new-folder" ? "New folder" : dialog.kind === "rename" ? `Rename ${dialog.item.name}` : `Move ${dialog.item.name}`
-  const submit = () => {
-    if (dialog.kind === "new-folder") {
-      const name = value.trim()
-      if (!name || name.includes("/")) return
-      if (names.has(name)) { fail(new Error("Something with this name is already here.")); return }
-      void run(async () => { await makeFolder({ workspaceId, crewId, folderKey: `${folder}/${name}` }); return `${name} is created.` })
-    } else if (dialog.kind === "rename") {
-      const name = value.trim()
-      if (!name || name.includes("/") || name === dialog.item.name) return
-      void run(async () => { await moveItem({ workspaceId, crewId, from: dialog.item.path, to: `${parentKey(dialog.item.path)}/${name}`, etag: dialog.item.etag }); return `${dialog.item.name} is renamed to ${name}.` })
-    } else {
-      const dest = [target, sub.trim().replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/")
-      void run(async () => { await moveItem({ workspaceId, crewId, from: dialog.item.path, to: `${dest}/${dialog.item.name}`, etag: dialog.item.etag }); return `${dialog.item.name} is moved to ${places.find(p => p.root === target)?.label ?? dest}${sub ? `/${sub}` : ""}.` })
-    }
+  const title = `Move ${dialog.item.name}`
+  const submit = async () => {
+    const inner = sub.trim().replace(/^\/+|\/+$/g, "")
+    const dest = [target, inner].filter(Boolean).join("/")
+    setBusy(true)
+    try {
+      await moveItem({ workspaceId, crewId, from: dialog.item.path, to: `${dest}/${dialog.item.name}`, etag: dialog.item.etag })
+      done(`${dialog.item.name} is moved to ${places.find(p => p.root === target)?.label ?? dest}${inner ? `/${inner}` : ""}.`)
+    } catch (error) { fail(error) } finally { setBusy(false) }
   }
-  return <form role="dialog" aria-label={title} onSubmit={e => { e.preventDefault(); submit() }} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); close() } }}
+  return <form role="dialog" aria-label={title} onSubmit={e => { e.preventDefault(); void submit() }} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); close() } }}
     className="space-y-2 rounded-md border bg-background p-3 shadow-sm" data-testid="crew-files-dialog">
     <p className="font-medium">{title}</p>
-    {dialog.kind === "move"
-      ? <>
-        <label className="block text-xs">Place
-          <select value={target} onChange={e => setTarget(e.target.value)} className="mt-0.5 block min-h-8 w-full rounded-md border bg-background px-2">
-            {places.filter(p => p.root && !p.runtimeOnly && p.id !== "chat").map(p => <option key={p.id} value={p.root}>{p.label}</option>)}
-          </select></label>
-        <label className="block text-xs">Folder inside it (optional)
-          <input ref={input} value={sub} onChange={e => setSub(e.target.value)} placeholder="reports/2026" className="mt-0.5 block min-h-8 w-full rounded-md border bg-background px-2" /></label>
-        <p className="text-xs text-muted-foreground">Who sees it there: {places.find(p => p.root === target)?.audience}</p>
-      </>
-      : <input ref={input} value={value} onChange={e => setValue(e.target.value)} aria-label="Name" className="block min-h-8 w-full rounded-md border bg-background px-2" />}
+    <label className="block text-xs">Place
+      <select value={target} onChange={e => setTarget(e.target.value)} className="mt-0.5 block min-h-8 w-full rounded-md border bg-background px-2">
+        {places.filter(p => p.root && !p.runtimeOnly && p.id !== "chat").map(p => <option key={p.id} value={p.root}>{p.label}</option>)}
+      </select></label>
+    <label className="block text-xs">Folder inside it (optional)
+      <input ref={input} value={sub} onChange={e => setSub(e.target.value)} placeholder="reports/2026" className="mt-0.5 block min-h-8 w-full rounded-md border bg-background px-2" /></label>
+    <p className="text-xs text-muted-foreground">Who sees it there: {places.find(p => p.root === target)?.audience}</p>
     <div className="flex gap-1.5">
-      <button type="submit" disabled={busy} className="rounded-md bg-primary px-2.5 py-1 text-xs text-primary-foreground">{busy ? "Working…" : dialog.kind === "new-folder" ? "Create" : dialog.kind === "rename" ? "Rename" : "Move"}</button>
+      <button type="submit" disabled={busy} className="rounded-md bg-primary px-2.5 py-1 text-xs text-primary-foreground">{busy ? "Working…" : "Move"}</button>
       <button type="button" onClick={close} className="rounded-md border px-2.5 py-1 text-xs">Cancel</button>
     </div>
   </form>

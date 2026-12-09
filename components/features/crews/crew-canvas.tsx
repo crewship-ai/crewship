@@ -35,7 +35,6 @@ import { MemoryWorkspace } from "./memory-workspace"
 import { CrewMemoryCards } from "./crew-memory"
 import { deriveCrewNeeds, withDevcontainerFeature, type CrewNeed, type NeedGap } from "./crew-needs"
 import type { ContainerStatus } from "./bottom-panel/types"
-import { CrewFiles } from "@/components/features/crew-files/crew-files"
 import type { AgentSummary, CrewIntegration, CrewRecord, MissionData } from "./crew-canvas-tabs/types"
 
 export interface CrewCanvasProps {
@@ -387,11 +386,6 @@ export function CrewCanvas({
               patch={patch}
               onSaved={() => { void fetchCrew(); onCrewChanged() }}
             />
-          )}
-          {tab === "files" && (
-            <div className="h-[calc(100vh-14rem)] min-h-[28rem] rounded-md border">
-              <CrewFiles key={crew.id} layout="wide" workspaceId={workspaceId} crewId={crew.id} crewName={crew.name} crewSlug={crew.slug} initialPlace="shared" />
-            </div>
           )}
           {tab === "memory" && (
             <>

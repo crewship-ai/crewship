@@ -181,7 +181,7 @@ its item; a removed item is shown to those who could read where it was.
 ## Clients
 
 - Web: `components/features/crew-files/crew-files.tsx`, narrow in the chat
-  side panel, wide in the Crews dock and the crew and agent Files tabs.
+  side panel, wide in the Crews dock. Crew and agent pages have no Files tab: `?tab=files` opens the dock.
   Places: This chat, the agent's home, Crew shared, Runs (read only), other
   agents' homes, Trash.
 - CLI: `crewship files` with `agent:`, `crew:`, `chat:` and `run:`
