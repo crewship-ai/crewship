@@ -46,9 +46,9 @@ export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, o
         throw networkFileError(error)
       }
       if (!response.ok) throw await fileRequestError(response, "read")
-      const body: { crew_id?: string | null; crew_name?: string | null; slug?: string | null; name?: string | null } = await response.json()
+      const body: { crew_id?: string | null; crew_name?: string | null; crew?: { name?: string | null } | null; slug?: string | null; name?: string | null } = await response.json()
       if (controller.signal.aborted) return
-      setAgent(body?.crew_id ? { status: "ready", crewId: body.crew_id, crewName: body.crew_name, slug: body.slug, name: body.name } : { status: "none" })
+      setAgent(body?.crew_id ? { status: "ready", crewId: body.crew_id, crewName: body.crew?.name ?? body.crew_name, slug: body.slug, name: body.name } : { status: "none" })
     })().catch((error: unknown) => { if (!controller.signal.aborted) setAgent({ status: "error", message: fileErrorMessage(error) }) })
     return () => controller.abort()
   }, [agentId, workspaceId, nonce])
