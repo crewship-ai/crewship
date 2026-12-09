@@ -220,6 +220,32 @@ describe("Files (P9, D4)", () => {
     await waitFor(() => expect(puts().map(([url]) => String(url))).toContain("/api/v1/crews/c1/files/save?workspace_id=ws&path=c1%2Fsam%2Fnotes%20(2).md"))
   })
 
+  it("Replace is bound to the version seen: with an ETag it sends If-Match, without one it is not offered", async () => {
+    server({ put: (url, init) => {
+      const h = (init?.headers ?? {}) as Record<string, string>
+      if (h["If-None-Match"] === "*" && url.includes("notes.md")) return json({ error: "name_taken", etag: "\"v7\"" }, 409)
+      if (h["If-None-Match"] === "*" && url.includes("inputs")) return json({ error: "name_taken" }, 409)
+      return json({})
+    } })
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
+    await screen.findByText("notes.md")
+    fireEvent.drop(screen.getByTestId("crew-files"), { dataTransfer: { files: [new File(["x"], "notes.md")], types: ["Files"] } })
+    await screen.findByTestId("crew-files-conflict")
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }))
+    await waitFor(() => expect(puts().some(([, init]) => ((init as RequestInit).headers as Record<string, string>)["If-Match"] === "\"v7\"")).toBe(true))
+
+    // A folder holds the name "inputs": no version to bind Replace to.
+    fireEvent.drop(screen.getByTestId("crew-files"), { dataTransfer: { files: [new File(["x"], "inputs")], types: ["Files"] } })
+    await screen.findByTestId("crew-files-conflict")
+    const before = puts().length
+    const replace = screen.getByRole("button", { name: "Replace" }) as HTMLButtonElement
+    expect(replace.disabled).toBe(true)
+    fireEvent.click(replace)
+    await act(async () => {})
+    expect(puts()).toHaveLength(before)
+    expect(screen.getByTestId("crew-files-conflict").textContent).toContain("can't be replaced")
+  })
+
   it("is read-only where the server allows no write: no Upload, no drop, and it says so", async () => {
     server({ folder: "read" })
     render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)

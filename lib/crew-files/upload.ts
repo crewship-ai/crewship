@@ -21,7 +21,7 @@ export async function uploadCrewFile({ workspaceId, crewId, folderKey, file, nam
   /**
    * "overwrite" replaces whatever is there (the routes' historic answer);
    * "ask" refuses a taken name with {@link UploadConflict}; "replace" replaces
-   * only the version `etag` names (412 otherwise).
+   * only the version `etag` names (412 otherwise) and is refused without one.
    */
   onConflict?: "overwrite" | "ask" | "replace"
   etag?: string
@@ -35,7 +35,12 @@ export async function uploadCrewFile({ workspaceId, crewId, folderKey, file, nam
   const path = joinContentPath(folder, target)
   const headers: Record<string, string> = { "Content-Type": file.type || "application/octet-stream" }
   if (onConflict === "ask") headers["If-None-Match"] = "*"
-  if (onConflict === "replace" && etag) headers["If-Match"] = etag
+  if (onConflict === "replace") {
+    // Replace is bound to the version the person saw. Without one (a folder
+    // holds the name, or the server sent none) there is nothing to bind it to.
+    if (!etag) throw new FileRequestError(409, `${target} can't be replaced here: something other than a file has this name. Keep both or skip it.`, null)
+    headers["If-Match"] = etag
+  }
   let response: Response
   try {
     response = await apiFetch(`/api/v1/crews/${encodeURIComponent(crewId)}/files/save?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(path)}`, {

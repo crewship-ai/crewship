@@ -325,7 +325,12 @@ export function CrewFiles(props: CrewFilesProps) {
     setConflicts(c => c.slice(batch.length))
     if (choice === "skip") { say(`Skipped ${batch.map(c => c.file.name).join(", ")}.`); return }
     const taken = new Set(rows.map(r => r.name))
+    const done: string[] = []
+    const notReplaced: Conflict[] = []
+    let failed = false
     for (const c of batch) {
+      // Replace needs the version that was seen; a name held by a folder has none.
+      if (choice === "replace" && !c.etag) { notReplaced.push(c); continue }
       try {
         if (choice === "replace") await uploadCrewFile({ workspaceId, crewId, folderKey: c.folder, file: c.file, onConflict: "replace", etag: c.etag })
         else {
@@ -333,14 +338,19 @@ export function CrewFiles(props: CrewFilesProps) {
           taken.add(name)
           await uploadCrewFile({ workspaceId, crewId, folderKey: c.folder, file: c.file, name, onConflict: "ask" })
         }
+        done.push(c.file.name)
       } catch (error) {
+        failed = true
         fail(error, `${c.file.name}: `)
         if (error instanceof FileRequestError && error.status === 412) setStatus({ kind: "failed", text: `${c.file.name} changed since you looked at it. Open it again before replacing it.` })
         continue
       }
     }
-    if (choice === "replace") say(`Replaced ${batch.map(c => c.file.name).join(", ")}.`)
-    else say(`Kept both: ${batch.map(c => c.file.name).join(", ")} saved under a new name.`)
+    if (notReplaced.length) {
+      // Back in the queue: the person still chooses Keep both or Skip for these.
+      setConflicts(c => [...notReplaced, ...c])
+      setStatus({ kind: "failed", text: `${notReplaced.map(c => c.file.name).join(", ")} not replaced: something other than a file has ${notReplaced.length === 1 ? "that name" : "those names"}. Keep both or skip.` })
+    } else if (done.length && !failed) say(choice === "replace" ? `Replaced ${done.join(", ")}.` : `Kept both: ${done.join(", ")} saved under a new name.`)
     setApplyAll(false)
     refresh()
   }
@@ -530,9 +540,9 @@ export function CrewFiles(props: CrewFilesProps) {
   const conflict = conflicts[0]
   const conflictDialog = conflict && <div role="dialog" aria-modal="false" aria-labelledby="crew-files-conflict" className="rounded-md border bg-background p-3 text-sm shadow-sm" data-testid="crew-files-conflict">
     <p id="crew-files-conflict" className="font-medium">{conflict.file.name} already exists in this folder.</p>
-    <p className="mt-0.5 text-xs text-muted-foreground">Replace overwrites the version that is there now. Keep both saves yours under a new name.</p>
+    <p className="mt-0.5 text-xs text-muted-foreground">{conflict.etag ? "Replace overwrites the version that is there now. Keep both saves yours under a new name." : "Something other than a file has this name, so it can't be replaced. Keep both saves yours under a new name."}</p>
     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-      <button type="button" onClick={() => void resolveConflict("replace")} className="rounded-md border px-2 py-1 text-xs hover:bg-accent">Replace</button>
+      <button type="button" onClick={() => void resolveConflict("replace")} disabled={!conflict.etag && !applyAll} title={conflict.etag ? undefined : "Something other than a file has this name"} className="rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50">Replace</button>
       <button type="button" onClick={() => void resolveConflict("keep")} className="rounded-md border px-2 py-1 text-xs hover:bg-accent">Keep both</button>
       <button type="button" onClick={() => void resolveConflict("skip")} className="rounded-md border px-2 py-1 text-xs hover:bg-accent">Skip</button>
       {conflicts.length > 1 && <label className="ml-1 flex items-center gap-1 text-xs"><input type="checkbox" checked={applyAll} onChange={e => setApplyAll(e.target.checked)} className="size-3" />Apply to all {conflicts.length}</label>}
