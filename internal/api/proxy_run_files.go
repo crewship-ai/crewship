@@ -90,6 +90,12 @@ func (h *ProxyHandler) RunFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, runFilesResponse{CrewID: "", Files: []runProducedFile{}})
 		return
 	}
+	// The run's files sit beside the crew's chat attachments; only people who
+	// reach the crew may list them.
+	if reach, rerr := callerReachesCrew(r, h.db, crewID.String); rerr != nil || !reach {
+		writeJSON(w, http.StatusOK, runFilesResponse{CrewID: "", Files: []runProducedFile{}})
+		return
+	}
 
 	// Run window. If the run is still running (ended_at empty) use "now" as
 	// the upper bound so in-flight artefacts still surface.
@@ -117,9 +123,13 @@ func (h *ProxyHandler) RunFiles(w http.ResponseWriter, r *http.Request) {
 
 	seen := make(map[string]struct{})
 	produced := []runProducedFile{}
+	gate := newAttachmentGate(r, h.db)
 	for _, p := range ipcPaths {
 		for _, f := range h.listCrewFiles(r, p) {
 			if f.IsDir {
+				continue
+			}
+			if ok, gerr := gate.allows(crewID.String, f.Path); gerr != nil || !ok {
 				continue
 			}
 			if f.ModTime.Before(start) || f.ModTime.After(end) {

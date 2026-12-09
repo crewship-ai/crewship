@@ -337,7 +337,10 @@ func (s *Server) handleContainerGitLog(w http.ResponseWriter, r *http.Request) {
 }
 
 // gitDiffScript computes "what this branch changed against its base" inside
-// a crew container. Base = merge-base with the default branch (origin/HEAD,
+// a crew container. Chat attachments are never part of it: they belong to
+// their chat's audience, not to everyone who may read the crew's diff, so
+// every attachments/ folder, at any depth and in any letter case, is left
+// out of the whole repository's diff. Base = merge-base with the default branch (origin/HEAD,
 // falling back to main/master), so it shows everything the work produced —
 // committed or not — not just the dirty working tree.
 //
@@ -354,11 +357,11 @@ def=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | se
 [ -z "$def" ] && def=main
 base=$(git merge-base "origin/$def" HEAD 2>/dev/null || git merge-base "$def" HEAD 2>/dev/null || echo "")
 echo "${N}STATUS"
-if [ -n "$base" ]; then git diff --name-status "$base" HEAD; else git diff --name-status; fi
+if [ -n "$base" ]; then git diff --name-status "$base" HEAD -- ':(top)' ':(top,exclude,icase,glob)**/attachments/**'; else git diff --name-status -- ':(top)' ':(top,exclude,icase,glob)**/attachments/**'; fi
 echo "${N}NUMSTAT"
-if [ -n "$base" ]; then git diff --numstat "$base" HEAD; else git diff --numstat; fi
+if [ -n "$base" ]; then git diff --numstat "$base" HEAD -- ':(top)' ':(top,exclude,icase,glob)**/attachments/**'; else git diff --numstat -- ':(top)' ':(top,exclude,icase,glob)**/attachments/**'; fi
 echo "${N}DIFF"
-if [ -n "$base" ]; then git diff "$base" HEAD; else git diff; fi
+if [ -n "$base" ]; then git diff "$base" HEAD -- ':(top)' ':(top,exclude,icase,glob)**/attachments/**'; else git diff -- ':(top)' ':(top,exclude,icase,glob)**/attachments/**'; fi
 `
 
 // gitDiffMaxBytes caps the patch we ship to the dashboard. A huge refactor
