@@ -285,9 +285,8 @@ func TestInternalChatAttachmentRead_RunsStartedFromTheChat(t *testing.T) {
 	}
 }
 
-// A run that names another agent's chat as its own is either refused by the
-// host or, if admitted, reads nothing of that chat: the chat must be the
-// run's own agent's.
+// A run that names another agent's chat as its own is refused by the host,
+// and so reads nothing of that chat.
 func TestInternalChatAttachmentRead_AnotherAgentNamingTheChat(t *testing.T) {
 	issues, ws, crew, lead, user := newInternalIssueHandler(t)
 	db := issues.db
@@ -303,11 +302,13 @@ func TestInternalChatAttachmentRead_AnotherAgentNamingTheChat(t *testing.T) {
 	wireTestJournalForHandler(t, db, host)
 	rr := httptest.NewRecorder()
 	host.CreateRun(rr, httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]any{"id": "named-worker-run", "workspace_id": ws, "agent_id": "agent-worker", "chat_id": own.chat, "human_authority": receipt, "trigger_message_id": "trigger-named-run", "trigger_type": "USER"})))
-	if rr.Code != http.StatusCreated {
-		return // the host refuses it; the door's own check is a second layer
+	// The host refuses a run naming a chat that is not its agent's; the read's
+	// own c.agent_id condition is a second layer behind it.
+	if rr.Code == http.StatusCreated {
+		t.Fatalf("the host admitted another agent's run of the chat: %s", rr.Body.String())
 	}
 	d := newChatAttachmentDoor(humanInboxFixture{h: own.h, ws: ws, crew: crew, agent: "agent-worker", run: "named-worker-run"}, door)
 	if rr := d.read(t, "att-named"); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "CONTENT") {
-		t.Fatalf("another agent's run read the chat's attachment: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("a refused run read the chat's attachment: %d %s", rr.Code, rr.Body.String())
 	}
 }
