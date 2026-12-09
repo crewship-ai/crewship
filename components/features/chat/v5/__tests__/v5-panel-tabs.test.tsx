@@ -159,7 +159,7 @@ describe("Files (P9, D4)", () => {
       if (url.startsWith("/api/v1/agents/")) return json({ crew_id: "c1", crew_name: "Research crew", slug: "sam", name: "Sam" })
       if (init?.method === "POST") return json({})
       if (url.includes("/files/activity")) return json([])
-      if (url.includes("subdir=sam%2Fattachments")) return listing([row("c1/sam/attachments/chat1/brief.pdf", { place: "chat", actions: ["read"] })], "read")
+      if (url.includes("subdir=sam%2Fattachments")) return listing([dir("c1/sam/attachments/chat1/att9", { place: "chat", actions: ["read"] }), row("c1/sam/attachments/chat1/att9/brief.pdf", { place: "chat", actions: ["read"] })], "read")
       if (url.includes("subdir=sam%2Fruns")) return listing([row("c1/sam/runs/r1.log", { place: "runs", actions: ["read"] })], "read")
       if (url.includes("subdir=sam%2Finputs")) return listing([row("c1/sam/inputs/Loan book.xlsx", { size: 2516582 })], opts.folder)
       if (url.includes("subdir=sam")) return listing(opts.home ?? [dir("c1/sam/inputs"), row("c1/sam/notes.md", { size: 6144 }), dir("c1/sam/attachments"), dir("c1/sam/runs"), dir("c1/sam/.claude")], opts.folder)
@@ -182,6 +182,9 @@ describe("Files (P9, D4)", () => {
     expect(await screen.findByText("notes.md")).toBeTruthy()
     expect(await screen.findByText("team.csv")).toBeTruthy()
     expect(await screen.findByText("brief.pdf")).toBeTruthy()
+    // An attachment's id folder is storage layout, not something to read.
+    expect(screen.queryByText("att9")).toBeNull()
+    expect(api.fetch.mock.calls.map(([url]) => String(url)).some(url => url.includes("subdir=sam%2Fattachments%2Fchat1") && url.includes("recursive=true"))).toBe(true)
     expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["chat", "home", "shared"])
     expect(screen.getByTestId("crew-files-audience-chat").textContent).toBe("Visible to chat participants")
     expect(screen.getByTestId("crew-files-audience-home").textContent).toBe("Visible to Research crew members")

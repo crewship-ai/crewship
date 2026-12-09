@@ -107,11 +107,15 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       if (loadedAt.current.get(key) === nonce) continue
       loadedAt.current.set(key, nonce)
       const section = sections.find(s => s.root === key)
-      listFolder({ workspaceId, crewId, folderKey: key })
+      // A chat keeps each attachment in a folder named by its id. Nobody
+      // reads those ids, so This chat lists the files themselves.
+      const flat = section?.id === "chat"
+      listFolder({ workspaceId, crewId, folderKey: key, recursive: flat })
         .then(listing => {
           if (!alive.current) return
           const hidden = new Set(section?.hidden ?? [])
-          setFolders(f => ({ ...f, [key]: { items: listing.items.filter(i => !(i.is_dir && hidden.has(i.name.toLowerCase()))), actions: listing.folderActions, error: null } }))
+          const items = flat ? listing.items.filter(i => !i.is_dir) : listing.items.filter(i => !(i.is_dir && hidden.has(i.name.toLowerCase())))
+          setFolders(f => ({ ...f, [key]: { items, actions: listing.folderActions, error: null } }))
         })
         .catch(error => {
           if (!alive.current) return
