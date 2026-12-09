@@ -99,6 +99,7 @@ crewship admin list-users --local
 | `memory-config get/set` | Read or adjust the workspace's memory retention window. **HTTP-backed — needs a running server + login.** |
 | `memory-stats` | `memory_versions` counts and byte totals for the workspace, by tier and by agent. **HTTP-backed — needs a running server + login.** |
 | `memory sync user-model/peer-cards` | Run one of the two daily memory sweeps now (the 05:00 / 04:00 UTC ones) and get its per-workspace summary; `--dry-run` reports without writing. **HTTP-backed — needs a running server + login.** |
+| `attachments migrate-chat` | Copy the workspace's older chat attachments out of the agents' output folders into the attachment store; a dry run unless `--apply`. **HTTP-backed — needs a running server + login.** |
 | `ratelimits list/set/reset` | Inspect and tune the instance's rate limiters at runtime (per-IP HTTP buckets, login lockout, notifications, provisioning, agent webhooks). **HTTP-backed — needs a running server + login.** |
 | `seed-inbox` | Fill a scratch workspace's inbox with one row of every kind so the surface can be exercised. Development data, local-only; needs `--local` when a server is named. |
 
@@ -1919,6 +1920,36 @@ figures:
 - **By agent** — one row per agent slug that has written memory. Crew- and
   workspace-tier rows have no agent slug and are collapsed under `(shared:
   crew/workspace tier)`.
+
+Requires `OWNER` or `ADMIN` (`canRole "manage"`).
+
+---
+
+## `crewship admin attachments migrate-chat`
+
+Copy the current workspace's chat attachments uploaded before the attachment
+store out of the agents' output folders. Those folders are the crew
+container's `/output`, which every agent of the crew can read; newer
+attachments are stored outside every container and an agent run reads one
+only through the server.
+
+```bash
+crewship admin attachments migrate-chat                        # dry run: read and check, write nothing
+crewship admin attachments migrate-chat --apply                # copy up to 100, oldest first
+crewship admin attachments migrate-chat --apply --limit 500 -f json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--apply` | Copy the attachments. Without it every file is read and checked exactly as a real run would, and nothing is written. |
+| `--limit` | Attachments examined in this run, 1–500 (default 100). Run again until `remaining` stops falling. |
+| `--timeout` | How long to wait for the batch (default 10m). |
+
+An attachment is copied only when its file still has the size and SHA-256
+recorded at upload and the copy reads back the same; anything else is listed
+under `LEFT AS IS` with its reason (`hash_mismatch`, `missing`, `layout`,
+`agent_gone`, …) and stays where it is. The files in the agents' folders are
+never removed by this command.
 
 Requires `OWNER` or `ADMIN` (`canRole "manage"`).
 

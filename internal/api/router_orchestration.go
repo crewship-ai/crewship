@@ -901,6 +901,10 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}", authed(wsCtx(http.HandlerFunc(proxy.DownloadAgentChatAttachment))))
 	// openapi: responses 204,400,401,403,404,500,502
 	r.authedMut("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}", roleCreate, proxy.DeleteAgentChatAttachment)
+	// Moves the workspace's chat attachments uploaded before the blob store out
+	// of the agents' output trees, copying only; dry_run defaults to true.
+	// openapi: query dry_run:boolean; query limit:integer; responses 200,400,401,403,500,503
+	r.authedMut("POST", "/api/v1/admin/attachments/chat-blob-migration", roleManage, proxy.MigrateChatAttachmentsToBlobs)
 	r.mux.Handle("GET /api/v1/crews/{crewId}/files", authed(wsCtx(http.HandlerFunc(proxy.CrewFiles))))
 	// A failed scan is represented in the 200 body. Authentication can return 503
 	// when credential state changes while the request is being checked.
