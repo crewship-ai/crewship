@@ -130,7 +130,7 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-semibold text-foreground" title={file.name}>{file.name}</div>
         {props.subtitle !== undefined
-          ? <div className="truncate text-[11px] text-muted-foreground">{props.subtitle}</div>
+          ? <div className="truncate text-micro text-muted-foreground">{props.subtitle}</div>
           : <div className="truncate text-[11px] text-muted-foreground" title={file.path}>{file.path}</div>}
       </div>
       {dirty && <span className="text-xs text-warn">Unsaved changes</span>}

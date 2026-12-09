@@ -560,10 +560,10 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
           {!item.is_dir && <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{formatSize(item.size)}</span>}
         </button>
         {!item.is_dir && props.onAddToChat && has(item, "read") && <button type="button" onClick={() => { props.onAddToChat?.(fileRef(item)); say(`${item.name} is added to your message.`) }} aria-label={`Add ${item.name} to chat`} title="Add to your message"
-          className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><Plus className="size-3.5" aria-hidden /></button>}
+          className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><Plus className="size-3.5" aria-hidden /></button>}
         <button type="button" aria-label={`More actions for ${item.name}`} aria-haspopup="menu"
           onClick={e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMore(null); setMenu({ item, x: r.left, y: r.bottom, opener: e.currentTarget }) }}
-          className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 hover:bg-background focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"><MoreHorizontal className="size-3.5" aria-hidden /></button>
+          className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 coarse:opacity-100 hover:bg-background focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"><MoreHorizontal className="size-3.5" aria-hidden /></button>
       </div>
     })}
     {hits && rows.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground">Nothing matches “{query.trim()}”.</p>}

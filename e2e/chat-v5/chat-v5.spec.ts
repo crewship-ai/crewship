@@ -276,7 +276,7 @@ test.describe("Chat v5 browser contract", () => {
   test("opens a crew file from the keyboard through the authorized Files preview", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Check the crew files", "The notes are ready")
     const crewId = "fixture-v5-file-crew"
-    const file = { path: `${crewId}/notes.txt`, name: "notes.txt", size: 15, is_dir: false, mod_time: "" }
+    const file = { path: `${crewId}/notes.txt`, name: "notes.txt", size: 15, is_dir: false, mod_time: "", id: "f-notes", place: "agent_home", actions: ["read"] }
     const downloads: string[] = []
     await page.route("**/api/v1/**", async route => {
       const url = new URL(route.request().url())
@@ -299,6 +299,8 @@ test.describe("Chat v5 browser contract", () => {
     const files = panel.getByTestId("v5-tab-files")
     if (!(await files.isVisible())) await page.getByTestId("v5-rail-files").click()
     const preview = files.getByRole("button", { name: "Preview notes.txt" })
+    // The row's own actions show on hover or focus (always on touch).
+    await preview.hover()
     await expect(files.getByRole("button", { name: "Add notes.txt to your message" })).toBeVisible()
     await preview.focus()
     await preview.press("Enter")

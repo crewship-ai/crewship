@@ -156,8 +156,8 @@ func (r *filesResolver) resolve(raw string) (fileAddr, error) {
 			return fileAddr{}, err
 		}
 		var body struct {
-			CrewID *string `json:"crew_id"`
-			Slug   string  `json:"slug"`
+			CrewID *string `json:"crew_id" yaml:"crew_id"`
+			Slug   string  `json:"slug" yaml:"slug"`
 		}
 		if err := getJSON(r.client, "/api/v1/agents/"+url.PathEscape(id), &body); err != nil {
 			return fileAddr{}, err

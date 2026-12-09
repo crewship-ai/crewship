@@ -161,21 +161,6 @@ func (g *attachmentGate) allowsChat(chatID string) (bool, error) {
 	return allowed, nil
 }
 
-// requireAttachmentAccess refuses a single-file operation on another chat's
-// attachment with the same answer as a missing file.
-func requireAttachmentAccess(w http.ResponseWriter, r *http.Request, db *sql.DB, crewID, path string) bool {
-	ok, err := newAttachmentGate(r, db).allows(crewID, path)
-	if err != nil {
-		replyError(w, http.StatusInternalServerError, "Failed to check file access")
-		return false
-	}
-	if !ok {
-		replyError(w, http.StatusNotFound, "File not found")
-		return false
-	}
-	return true
-}
-
 // visibleFiles drops listing entries inside the attachment folders of chats
 // the caller may not read. Entries are the crewshipd FileInfo objects; one
 // without a readable path is dropped rather than guessed at.
