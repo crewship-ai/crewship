@@ -442,7 +442,13 @@ func (h *ProxyHandler) CrewFileRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Restoring needs the right to write where it lands, today.
-	if !refuseGuardedFolder(w, crewID, "", dest) || !fa.require(w, authz.Write, dest, it.IsDir) {
+	// A folder trashed before folders were guarded must not come back whole
+	// to another place either.
+	guardedFrom := ""
+	if it.IsDir {
+		guardedFrom = it.OriginalPath
+	}
+	if !refuseGuardedFolder(w, crewID, guardedFrom, dest) || !fa.require(w, authz.Write, dest, it.IsDir) {
 		return
 	}
 	q := fmt.Sprintf("/crews/%s/files/move?from=%s&to=%s", url.PathEscape(crewID), url.QueryEscape(ipcPath(crewID, it.trashPath)), url.QueryEscape(ipcPath(crewID, dest)))

@@ -561,7 +561,9 @@ func EnclosesGuarded(crewID, key string) bool {
 
 // LandsInGuarded reports whether key, as the place an item is moved, copied
 // or restored to, is or lies inside a folder that holds generated
-// configuration: an item put there could stand in for a generated file.
+// configuration, so a folder can't be renamed into one. Saving a single
+// non-generated file there stays allowed: the agents' CLIs read their
+// configuration from the run home, not from the output folder.
 func LandsInGuarded(crewID, key string) bool {
 	rel, ok := homeRel(crewID, key)
 	if !ok {

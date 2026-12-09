@@ -469,6 +469,15 @@ func TestCrewFileRoutes_RestoreChecksWhereItLandsAndWhoSaw(t *testing.T) {
 		}
 	}
 
+	// A configuration folder trashed before folders were guarded does not
+	// come back whole to another place.
+	execOrFatal(t, h.db, `INSERT INTO crew_file_trash (id, workspace_id, crew_id, original_path, trash_path, name, is_dir, deleted_by)
+		VALUES ('t-codex', ?, ?, ?, ?, '.codex', 1, ?)`, h.ws, h.crew,
+		h.crew+"/alex/.codex", h.crew+"/.trash/t-codex/.codex", h.owner)
+	if rr, n := h.call(h.owner, http.MethodPost, base+"trash/t-codex/restore", `{"to":"shared/x"}`); rr.Code != http.StatusForbidden || n != 0 {
+		t.Errorf("restore of a trashed .codex folder to shared: %d (%d reached) %s", rr.Code, n, rr.Body.String())
+	}
+
 	// Someone else's private chat attachment in the trash.
 	execOrFatal(t, h.db, `INSERT INTO crew_file_trash (id, workspace_id, crew_id, original_path, trash_path, name, deleted_by)
 		VALUES ('t-private', ?, ?, ?, ?, 'secret.pdf', ?)`, h.ws, h.crew,
