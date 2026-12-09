@@ -90,6 +90,118 @@ that needs the container while it is stopped is staged instead of refused:
    that is being written instead of waiting, so a slow upload never holds up
    a crew's start or a write of another path.
 
+## Who may do what
+
+One decision answers every door that goes through the API (web, CLI):
+`authz.Decide(principal, action, place)` in `internal/files/authz`. The API
+loads the principal (`internal/api/files_authz.go`: workspace role, crew
+membership and crew role, the token's scopes, live grants) and classifies the
+item's place; every listed item carries the actions allowed on it (`actions`),
+the listed folder its own in `X-Crewship-Folder-Actions`, and the clients
+offer exactly those. The server decides again on every request.
+
+### Level
+
+| Person | Level |
+|---|---|
+| Workspace OWNER, ADMIN | Manager of every crew |
+| Crew member | by the higher of workspace role and crew role: MANAGER → Manager, MEMBER → Editor, VIEWER → Viewer |
+| Workspace member outside the crew | none, except on an item shared with them (a grant) |
+| Grant on the item or a folder above it | the grant's level, if higher |
+
+Two ceilings apply after that: a workspace VIEWER never gets more than
+Viewer, and an API token caps the level by its scopes (`*` none;
+`workspace:admin` Manager; `crews:write` or `agents:write` Editor; any other
+scope Viewer).
+
+### Actions
+
+| Action | Means | Needs |
+|---|---|---|
+| read | see, open, download, add to a chat, copy out | Viewer |
+| write | upload, create a folder, edit | Editor |
+| organize | rename, move, move to the trash | Editor |
+| restore | restore from the trash | Editor |
+| share | grant access to someone outside the crew | Manager |
+| purge | delete for good | Manager |
+
+### Places narrow it
+
+| Place | Rule |
+|---|---|
+| Generated agent configuration | never served (`protected`) |
+| Chat attachments | only the chat's audience sees them, anyone else gets 404; never shared, a copy to Crew shared is the way to give them to the crew |
+| Run records | read only, for the audience of the run's chat |
+| Crew root | read only; its loose files follow the level |
+| Trash | read, restore and purge only, for those who could read where the item was |
+| A place's own folder (a home, `attachments`, `runs`, `shared`) | keeps its name and position: no organize; purge only by OWNER or ADMIN without a token cap |
+
+A grant opens the item and what is in it, nothing else: not its siblings and
+not the names of the folders above it (a grant-only person lists the item
+through Shared with me, not by browsing down to it).
+
+## Explorer operations
+
+All under `/api/v1/crews/{crewId}/files`, documented in
+`docs/api-reference/crews.mdx`:
+
+- `mkdir`, `move` (with `copy` for a copy), `trash`, `trash` (list),
+  `trash/{id}/restore`, `trash/{id}` (purge), `activity`, `grants`,
+  `shared-with-me`.
+- A move needs organize on the source and write at the target; a copy needs
+  read on the source. Run records, a place's own folder and an agent's home
+  as a whole do not move; a run record or an attachment may be copied out.
+- crewshipd does the file work (`internal/server/routes_files_ops.go`): on
+  the host when it may, else in the crew's container as UID 1001 by a fenced
+  script that refuses a path climbing out through a link, and an idle crew is
+  started for it. A save into an idle crew still waits staged.
+- The trash is a folder per tree (`<crewId>/.trash/<id>/`,
+  `crews/<crewId>/shared/.trash/<id>/`) that listings leave out; the row in
+  `crew_file_trash` remembers where the item was. Nothing deletes from the
+  trash by itself yet.
+
+### Versions and retries
+
+- Every listed file has an `etag` (size and modification time). A save or a
+  move with `If-Match` answers 412 `version_changed` when the file changed;
+  a save with `If-None-Match: *` answers 409 `name_taken` when the name is
+  taken. The explorer asks Replace, Keep both or Skip on a 409; the CLI
+  refuses unless `--replace` or `--keep-both`.
+- Every mutation takes an `Idempotency-Key`. The first answer is kept in
+  `crew_file_events`, and a retry with the same key gets it back with
+  `Idempotent-Replayed: true` instead of doing the work twice.
+
+### Activity
+
+`crew_file_events` records what people did through the routes (actor, web or
+CLI, from, to). Agent writes come from the run journal (`file.written`). The
+activity route merges both and shows each event only to those who may read
+its item; a removed item is shown to those who could read where it was.
+
+## Clients
+
+- Web: `components/features/crew-files/crew-files.tsx`, narrow in the chat
+  side panel, wide in the Crews dock and the crew and agent Files tabs.
+  Places: This chat, the agent's home, Crew shared, Runs (read only), other
+  agents' homes, Trash.
+- CLI: `crewship files` with `agent:`, `crew:`, `chat:` and `run:`
+  addresses (`docs/cli/files.mdx`). `crew files` and `agent files` stay.
+
+## Not delivered yet
+
+- Resumable uploads above the 16 MiB body cap, file versions, and the
+  per-file (5 GiB) and per-crew (20 GiB) limits.
+- An agent principal at the API: agents do not call the file routes, so
+  "another agent reads only working outputs" holds for nothing yet (see the
+  runtime boundary below).
+- Open in WordCraft; GridCraft opens .xlsx and .xlsm as a new Sheet.
+- Who is editing a file now.
+- An item's `id` is a hash of its crew and path: stable while it stays put,
+  new after a move.
+- Chat attachments stored as blobs outside the crew tree (variant C1) are
+  not in This chat yet; it lists the attachments folder.
+- The trash is not emptied by age.
+
 ## The runtime boundary
 
 What the API enforces does not bind a process inside the container. Today:
