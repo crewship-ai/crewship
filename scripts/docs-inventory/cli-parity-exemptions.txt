@@ -14,8 +14,8 @@
 
 # --- Not a CLI surface ------------------------------------------------------
 GET /api/v1/network-requests                                      Approval inbox cards for the signed-in user's workspace.
-GET /api/v1/crews/{crewId}/shared-files                           Crew panel listing of chat files shared with the crew; agents read them in their workspace.
-GET /api/v1/crews/{crewId}/shared-files/{attachmentId}            Browser download of a shared chat file; the CLI downloads crew files with crew files download.
+GET /api/v1/crews/{crewId}/shared-files                           Crew panel listing of chat files shared with the crew. No CLI command lists them; crew files list hides attachment folders of chats the caller is not in.
+GET /api/v1/crews/{crewId}/shared-files/{attachmentId}            Browser download of a chat file shared with the crew. No CLI command fetches it; crew files get answers 404 for attachments of chats the caller is not in.
 POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document    Opens the shared file in the browser Craft editor; returns an editor session.
 GET /api/v1/crews/{crewId}/network-requests                       Crew settings approval cards use the caller's current authority.
 GET /api/v1/chats/{chatId}/network-requests                       Source-chat cards scoped to the signed-in participant's audience.
