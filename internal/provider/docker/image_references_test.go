@@ -150,6 +150,32 @@ func TestImageReferencesMissingSelectedFailsButFutureOutputDoesNot(t *testing.T)
 	}
 }
 
+func TestImageReferencesIfPresentKeepsAnExistingImageAndAcceptsAMissingOne(t *testing.T) {
+	f, id := referenceFixture(t)
+	p := NewImageReferences(f, referenceBorrower)
+	resolved, err := p.Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: id, IfPresent: true}})
+	if err != nil || resolved[id] != id {
+		t.Fatalf("present deleted-crew environment was not kept: %v %v", resolved, err)
+	}
+	missing := "sha256:" + strings.Repeat("9", 64)
+	for _, ref := range []resourcelifecycle.ImageReference{
+		{Ref: missing, IfPresent: true},
+		{Ref: missing, IfPresent: true, BuildInput: true},
+		{Ref: "crewship-cache:reclaimed", IfPresent: true},
+	} {
+		if _, err := p.Preserve(t.Context(), []resourcelifecycle.ImageReference{ref}); err != nil {
+			t.Fatalf("missing deleted-crew environment %+v refused: %v", ref, err)
+		}
+	}
+	// Required wins: a live crew's missing environment still fails.
+	if _, err := p.Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: missing, Required: true, IfPresent: true}}); !errors.Is(err, cerrdefs.ErrNotFound) {
+		t.Fatalf("required environment admitted while missing: %v", err)
+	}
+	if _, err := p.Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: missing, BuildInput: true}}); err == nil {
+		t.Fatal("missing local build input without if-present must still fail")
+	}
+}
+
 func TestImageReferencesCreationRaceAndForeignNameCollisionFailClosed(t *testing.T) {
 	f, id := referenceFixture(t)
 	f.createErr = cerrdefs.ErrNotFound // owner deleted between inspect/create
