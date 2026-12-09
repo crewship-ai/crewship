@@ -1373,6 +1373,140 @@ File operations are proxied through the crewshipd sidecar to the crew's containe
 | `GET /api/v1/crews/{crewId}/files/download?path=...` | GET | Download a file |
 | `PUT /api/v1/crews/{crewId}/files/save` | PUT | Save/upload a file |
 
+Listing rows carry `id`, `place`, `actions` and `etag`; the listing sets `X-Crewship-Folder-Actions` and `X-Crewship-Folder-Place` for the listed folder. `files/save` honours `If-Match` (412 `version_changed`) and `If-None-Match: *` (409 `name_taken`). Every mutation below accepts an `Idempotency-Key` header; a repeated key answers with the first response and `Idempotent-Replayed: true`. Paths in bodies are content paths: `<crewId>/…` or `shared/…`. The access rules are in [`docs/specs/crew-files.md`](https://github.com/crewship-ai/crewship/blob/main/docs/specs/crew-files.md).
+
+### Create a folder
+
+`POST /api/v1/crews/{crewId}/files/mkdir`
+
+**Auth:** Authenticated workspace member; the server requires `write` on the new folder (crew member with edit rights, or an editor grant on a folder above).
+
+**Request:** JSON body `{ "path": "shared/reports/q1" }`. Optional `Idempotency-Key` header.
+
+**Response:** `200 OK` with `{ "status": "created", "path": "<storage key>" }`.
+
+**Statuses:** `400` invalid path; `401` unauthenticated; `403` not allowed here (`place_root`, `runtime_only`, no write); `404` crew not found; `409` the name is taken; `502` crewshipd unavailable.
+
+### Move, rename or copy an item
+
+`POST /api/v1/crews/{crewId}/files/move`
+
+**Auth:** Authenticated workspace member; a move needs `organize` on the source, a copy needs `read` on it; both need `write` where the item lands.
+
+**Request:** JSON body `{ "from": "<crewId>/alex/draft.md", "to": "shared/final.md", "copy": false }`. Optional `If-Match` (the item's `etag`) and `Idempotency-Key` headers.
+
+**Response:** `200 OK` with `{ "status": "moved|copied", "from": "…", "path": "…" }`, plus `"pending": true` when the item was waiting for an idle crew.
+
+**Statuses:** `400` invalid path or a move into itself; `401` unauthenticated; `403` run records, place roots or a whole home do not move, or no right on either side; `404` crew or source not found; `409` the name is taken; `412` the source changed since `If-Match`; `502` crewshipd unavailable.
+
+### Move an item to the trash
+
+`POST /api/v1/crews/{crewId}/files/trash`
+
+**Auth:** Authenticated workspace member with `organize` on the item.
+
+**Request:** JSON body `{ "path": "<crewId>/alex/old.csv" }`. Optional `Idempotency-Key` header.
+
+**Response:** `200 OK` with `{ "status": "trashed", "id": "<trash id>", "path": "<storage key>" }`.
+
+**Statuses:** `400` invalid path; `401` unauthenticated; `403` not allowed; `404` crew or item not found; `502` crewshipd unavailable.
+
+### List the trash
+
+`GET /api/v1/crews/{crewId}/files/trash`
+
+**Auth:** Authenticated workspace member; only items the caller could read where they were are listed.
+
+**Request:** No body.
+
+**Response:** `200 OK` with an array of `{ id, name, original_path, is_dir, size, deleted_by, deleted_at, actions }`.
+
+**Statuses:** `401` unauthenticated; `403` no access to the crew; `404` crew not found; `500` lookup failure.
+
+### Restore from the trash
+
+`POST /api/v1/crews/{crewId}/files/trash/{trashId}/restore`
+
+**Auth:** Authenticated workspace member with `restore` on the trashed item and `write` where it goes back.
+
+**Request:** JSON body `{ "to": "shared/old.csv" }`, optional; without it the item goes back where it was. Optional `Idempotency-Key` header.
+
+**Response:** `200 OK` with `{ "status": "restored", "path": "<storage key>" }`.
+
+**Statuses:** `401` unauthenticated; `403` not allowed; `404` trash item not found; `409` the name is taken where it goes; `502` crewshipd unavailable.
+
+### Delete from the trash for good
+
+`DELETE /api/v1/crews/{crewId}/files/trash/{trashId}`
+
+**Auth:** Authenticated workspace member with `purge` on the trashed item.
+
+**Request:** No body.
+
+**Response:** `204 No Content`.
+
+**Statuses:** `401` unauthenticated; `403` not allowed; `404` trash item not found; `502` crewshipd unavailable.
+
+### File activity
+
+`GET /api/v1/crews/{crewId}/files/activity?path={path}`
+
+**Auth:** Authenticated workspace member; each event is shown only to those who may read the item it names (a removed item, to those who could read where it was).
+
+**Request:** No body. Optional `path` query parameter narrows to an item or folder.
+
+**Response:** `200 OK` with up to 200 events, newest first: `{ id, action, path, to, actor_kind, actor, actor_name, source, run_id, at }`. Agent writes come from the run journal (`actor_kind: "agent"`).
+
+**Statuses:** `400` invalid path; `401` unauthenticated; `403` no access to the crew; `404` crew not found; `500` lookup failure.
+
+### List shares of an item
+
+`GET /api/v1/crews/{crewId}/files/grants?path={path}`
+
+**Auth:** Authenticated workspace member with `share` on the item (crew manager, or a manager grant above it).
+
+**Request:** No body. `path` query parameter.
+
+**Response:** `200 OK` with an array of `{ id, path, user_id, email, name, level, created_by, created_at, expires_at }`, including shares on folders above the item.
+
+**Statuses:** `400` invalid path; `401` unauthenticated; `403` not allowed to share; `404` crew not found.
+
+### Share an item
+
+`POST /api/v1/crews/{crewId}/files/grants`
+
+**Auth:** Authenticated workspace member with `share` on the item.
+
+**Request:** JSON body `{ "path": "shared/briefs", "user_id": "…", "level": "viewer|editor|manager", "expires_at": "RFC 3339, optional" }`. The grantee must be a workspace member. A share opens the item and what is in it, never its siblings or the names of the folders above it.
+
+**Response:** `201 Created` with the grant and `effective_level` (the grantee's workspace role caps it).
+
+**Statuses:** `400` invalid body or path; `401` unauthenticated; `403` not allowed to share; `404` crew or user not found.
+
+### Remove a share
+
+`DELETE /api/v1/crews/{crewId}/files/grants/{grantId}`
+
+**Auth:** Authenticated workspace member with `share` on the shared item.
+
+**Request:** No body.
+
+**Response:** `204 No Content`.
+
+**Statuses:** `401` unauthenticated; `403` not allowed; `404` share not found.
+
+### Items shared with me
+
+`GET /api/v1/crews/{crewId}/files/shared-with-me`
+
+**Auth:** Authenticated workspace member; lists the caller's own live grants in this crew.
+
+**Request:** No body.
+
+**Response:** `200 OK` with an array of `{ id, path, name, place, level, actions }`.
+
+**Statuses:** `401` unauthenticated; `404` crew not found; `500` lookup failure.
+
 ### Delete a Crew File
 
 `DELETE /api/v1/crews/{crewId}/files/delete?path={path}`
