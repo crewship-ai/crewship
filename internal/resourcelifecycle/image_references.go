@@ -21,6 +21,12 @@ type ImageReference struct {
 	// ConfiguredBaseOnly means every occurrence is a configured runtime or devcontainer base.
 	// A service or optional rollback selection takes precedence over this provenance.
 	ConfiguredBaseOnly bool
+	// IfPresent keeps the image when it exists and accepts its absence. It
+	// marks the selections of a soft-deleted crew during a restore: image
+	// reclaim may already have removed them, and the crew does not run until
+	// it is revived and rebuilt; starting it without a rebuild still refuses a
+	// missing environment. A selection a live crew also names is never IfPresent.
+	IfPresent bool
 }
 
 type ImageReferenceProtector interface {
@@ -77,6 +83,22 @@ func SelectedImageReferencesAt(ctx context.Context, q ImageSelectionQuery, now t
 // SelectedImageReferencesRetaining is SelectedImageReferencesAt with the
 // deleted-crew retention given explicitly. Zero drops every deleted crew.
 func SelectedImageReferencesRetaining(ctx context.Context, q ImageSelectionQuery, now time.Time, deletedRetention time.Duration, crewIDs ...string) ([]ImageReference, error) {
+	return selectedImageReferences(ctx, q, now, deletedRetention, false, crewIDs...)
+}
+
+// RestoredImageReferences is what a restore must retain for the crews it
+// wrote. A live crew's selections are exact, as everywhere else: a missing
+// current environment refuses the restore. A soft-deleted crew's selections
+// are kept when present and are not required: the crew does not run, image
+// reclaim may have removed them before its retention ended, and refusing the
+// whole workspace over an environment nothing can start would lose the
+// restore. A revived crew whose environment is gone is rebuilt; starting it
+// without that rebuild still refuses the missing environment.
+func RestoredImageReferences(ctx context.Context, q ImageSelectionQuery, now time.Time, crewIDs ...string) ([]ImageReference, error) {
+	return selectedImageReferences(ctx, q, now, DeletedCrewImageRetention, true, crewIDs...)
+}
+
+func selectedImageReferences(ctx context.Context, q ImageSelectionQuery, now time.Time, deletedRetention time.Duration, deletedIfPresent bool, crewIDs ...string) ([]ImageReference, error) {
 	query := `SELECT COALESCE(cached_image,''),COALESCE(last_selected_image,''),COALESCE(previous_image,''),COALESCE(runtime_image,''),COALESCE(devcontainer_config,''),COALESCE(deleted_at,''),COALESCE(services_json,'') FROM crews`
 	var args []any
 	if len(crewIDs) > 0 {
@@ -98,6 +120,7 @@ func SelectedImageReferencesRetaining(ctx context.Context, q ImageSelectionQuery
 		if existing, ok := wanted[ref.Ref]; ok {
 			ref.Required = existing.Required || ref.Required
 			ref.ConfiguredBaseOnly = existing.ConfiguredBaseOnly && ref.ConfiguredBaseOnly
+			ref.IfPresent = existing.IfPresent && ref.IfPresent
 		}
 		wanted[ref.Ref] = ref
 	}
@@ -112,15 +135,27 @@ func SelectedImageReferencesRetaining(ctx context.Context, q ImageSelectionQuery
 				continue
 			}
 		}
-		add(ImageReference{Ref: current, Required: true})
-		add(ImageReference{Ref: last})
-		add(ImageReference{Ref: previous})
+		optional := deleted != "" && deletedIfPresent
+		crewRef := func(ref ImageReference) {
+			if optional {
+				ref.Required, ref.IfPresent = false, true
+			}
+			add(ref)
+		}
+		crewRef(ImageReference{Ref: current, Required: true})
+		crewRef(ImageReference{Ref: last})
+		crewRef(ImageReference{Ref: previous})
 		inputs, err := ConfiguredImageReferences(base, config, services)
 		if err != nil {
+			if optional {
+				// A deleted crew's unreadable configuration names nothing a
+				// restore must keep; it cannot run until it is revived.
+				continue
+			}
 			return nil, err
 		}
 		for _, input := range inputs {
-			add(input)
+			crewRef(input)
 		}
 
 	}

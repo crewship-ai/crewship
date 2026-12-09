@@ -266,6 +266,19 @@ func TestCovCTDeployWithSlugAndCredentials(t *testing.T) {
 		t.Errorf("crew rows = %d, want 1", crewCount)
 	}
 
+	// Every linked credential is a grant with its own id: a grant without one
+	// cannot be revoked, and blocked deleting the agent, crew and workspace.
+	// The migration's fill trigger writes an "ac" id; the deploy writes its own.
+	var grants, ownIDs int
+	if err := db.QueryRow(`SELECT count(*), coalesce(sum(id IS NOT NULL AND id NOT LIKE 'ac%'), 0)
+		FROM agent_credentials WHERE agent_id IN (SELECT id FROM agents WHERE crew_id = ?)`,
+		dep.CrewID).Scan(&grants, &ownIDs); err != nil {
+		t.Fatalf("query grants: %v", err)
+	}
+	if grants == 0 || ownIDs != grants {
+		t.Errorf("grants = %d, with the deploy's own id = %d", grants, ownIDs)
+	}
+
 	// A template-deployed crew must default to the fail-safe restricted egress,
 	// not the schema's legacy 'free' (this deploy path was the RBAC-exploited one
 	// and previously created unrestricted crews).

@@ -89,8 +89,8 @@ func (p *ImageReferences) preserve(ctx context.Context, ref resourcelifecycle.Im
 	}
 	img, err := p.client.ImageInspect(ctx, ref.Ref)
 	if err != nil {
-		if cerrdefs.IsNotFound(err) && !ref.Required && !(ref.BuildInput && dockerutil.IsLocalImageID(ref.Ref)) {
-			return "", nil // future output or not-yet-pulled base
+		if cerrdefs.IsNotFound(err) && !ref.Required && (ref.IfPresent || !(ref.BuildInput && dockerutil.IsLocalImageID(ref.Ref))) {
+			return "", nil // future output, not-yet-pulled base, or a deleted crew's reclaimed environment
 		}
 		return "", fmt.Errorf("selected environment %q unavailable; restore its image or explicitly rebuild: %w", ref.Ref, err)
 	}

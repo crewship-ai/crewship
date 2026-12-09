@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
@@ -407,6 +408,9 @@ type DBDump struct {
 	// Full structured JSONL lives in the encrypted agent-chats section.
 	AgentChatTranscripts map[string]string `json:"agent_chat_transcripts,omitempty"`
 	chatTranscriptRemap  map[string]map[string]string
+	// chatAttachmentPaths holds, per restored crew id, the /output renames a
+	// forked restore owes its output-stored chat attachments.
+	chatAttachmentPaths map[string]*ChatAttachmentPaths
 
 	// WorkspaceID is the scope anchor. All rows in Tables either belong
 	// to this workspace directly (workspace_id column) or transitively
@@ -1738,7 +1742,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		}
 	}
 	if len(restoredImageCrews) > 0 && imageUse.ReferenceProtectionEnabled() {
-		refs, err := resourcelifecycle.SelectedImageReferences(ctx, tx, restoredImageCrews...)
+		refs, err := resourcelifecycle.RestoredImageReferences(ctx, tx, time.Now(), restoredImageCrews...)
 		if err != nil {
 			return stats, fmt.Errorf("backup: read restored image references: %w", err)
 		}

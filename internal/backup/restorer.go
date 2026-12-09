@@ -37,6 +37,36 @@ func symlinkSectionIsStrict(name string) bool {
 	}
 }
 
+// isRunHomeMemoryLink reports whether a payload entry is the one absolute
+// symlink a crew's tree legitimately holds: the .memory link in a run's
+// HOME, /crew/runs/<agent>/<run>/.memory, which points at the same agent's
+// shared memory, /crew/agents/<agent>/.memory (see
+// internal/orchestrator/run_paths.go). Every run since per-run homes writes
+// one, so without this exception no backup of a crew that has had a run
+// restores.
+//
+// Only that exact shape passes: a symlink, never a hard link; the entry
+// exactly crew/<crew>/runs/<agent>/<run>/.memory; the target written exactly
+// as /crew/agents/<agent>/.memory with the same agent, not merely something
+// that cleans to it. /crew is the restored crew's own mount, so the link
+// cannot name another crew.
+func isRunHomeMemoryLink(hdr *tar.Header, name string) bool {
+	if hdr.Typeflag != tar.TypeSymlink {
+		return false
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) != 6 || parts[0] != "crew" || parts[2] != "runs" || parts[5] != ".memory" {
+		return false
+	}
+	for _, seg := range parts[1:5] {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	agent := parts[3]
+	return hdr.Linkname == "/crew/agents/"+agent+"/.memory"
+}
+
 // ExtractedPayload carries the section readers pulled out of a bundle
 // payload tar. The large per-crew sections (workspace, volumes,
 // memory) are written to disk as temp files rather than buffered in
@@ -80,6 +110,9 @@ type ExtractedPayload struct {
 	// silently orphan the sections in every existing bundle.
 	crewPathBySlug   map[string]string
 	memoryPathBySlug map[string]string
+	// outputPathsBySlug are the chat attachment renames a --files-only
+	// resume applies to a bundle crew's /output section.
+	outputPathsBySlug map[string]*ChatAttachmentPaths
 	// systemPathsBySlug holds /var/lib (and any future rootfs sections
 	// added under "system/") keyed by sub-section name. Separate from
 	// volumePathsBySlug so a future migration that drops a real named
@@ -401,7 +434,7 @@ func ExtractPayload(ctx context.Context, payload io.Reader, stagingParents ...st
 				return nil, fmt.Errorf("%w: payload entry %q link target contains NUL", ErrInvalidManifest, hdr.Name)
 			}
 			clean := path.Clean(hdr.Linkname)
-			if symlinkSectionIsStrict(name) {
+			if symlinkSectionIsStrict(name) && !isRunHomeMemoryLink(hdr, name) {
 				if path.IsAbs(clean) {
 					return nil, fmt.Errorf("%w: payload entry %q link target is absolute (%q)", ErrInvalidManifest, hdr.Name, clean)
 				}
@@ -793,7 +826,13 @@ func crewRestoreSections(ctx context.Context, crewSlug string, payload *Extracte
 			spec: ExtractSpec{Dest: ContainerCrewPath, User: agentUser, PreserveModes: true, PreserveTimes: true},
 		},
 		{
-			open: func() (io.ReadCloser, bool, error) { return payload.OpenMemory(ctx, crewSlug) },
+			open: func() (io.ReadCloser, bool, error) {
+				r, ok, err := payload.OpenMemory(ctx, crewSlug)
+				if !ok || err != nil {
+					return r, ok, err
+				}
+				return renameOutputAttachments(r, payload.outputPathsBySlug[crewSlug], ctx), true, nil
+			},
 			name: "output",
 			spec: ExtractSpec{Dest: ContainerOutputPath, User: agentUser, PreserveTimes: true},
 		},

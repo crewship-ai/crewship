@@ -16,8 +16,17 @@ import (
 // `.memory` is group 1002 with its files written by the sidecar as
 // 1002. No single extraction identity can write both, which is why the
 // section is split rather than given a cleverer identity (#1746).
+//
+// A run's HOME, runs/<agent>/<run>/, is the agent's own state even though
+// it holds a `.memory` entry: that entry is the link to the agent's shared
+// memory (see isRunHomeMemoryLink), owned by the agent like the rest of the
+// run home, not a memory tree the sidecar writes.
 func isMemoryEntry(name string) bool {
-	for _, seg := range strings.Split(path.Clean(name), "/") {
+	segs := strings.Split(path.Clean(name), "/")
+	if len(segs) > 0 && segs[0] == "runs" {
+		return false
+	}
+	for _, seg := range segs {
 		if seg == ".memory" {
 			return true
 		}
