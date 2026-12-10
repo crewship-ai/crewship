@@ -214,6 +214,7 @@ func restoreAndCheck(t *testing.T, path string, v int, id age.Identity) {
 	if res.RestoredWorkspaceID != "" && res.RestoredWorkspaceID != fxWorkspace {
 		t.Errorf("restored under workspace %q, want %q", res.RestoredWorkspaceID, fxWorkspace)
 	}
+	checkRestoreQuality(t, v, res)
 
 	one := func(what, query string, args ...any) string {
 		t.Helper()
@@ -299,6 +300,82 @@ func restoreAndCheck(t *testing.T, path string, v int, id age.Identity) {
 		if !cs.HasFilesystemSections(m.FormatVersion) {
 			t.Error("the crew's filesystem sections would be skipped by the docker phase")
 		}
+	}
+}
+
+// Restore quality categories checkRestoreQuality reads from the restore's
+// own report.
+const (
+	qualityNotOK              = "classification"
+	qualityShortfalls         = "rows_inserted_shortfalls"
+	qualityDroppedColumns     = "columns_dropped"
+	qualityPayloadMismatches  = "payload_row_count_mismatches"
+	qualityIncomplete         = "incomplete"
+	qualityDroppedCrewFS      = "dropped_crew_filesystems"
+	qualitySecurityClamped    = "security_level_clamped"
+	qualityAttachmentsMissing = "attachments_missing"
+)
+
+// restoreQualityAllowed lists, per fixture version, the report categories
+// a restore of that fixture may raise, each with the reason. Only the
+// pre-v3 layouts may appear here: they predate per-table row counts and
+// carried a reduced table set, so some gaps are what those bundles really
+// held. A v3+ fixture, and anything converted to the current format, must
+// restore clean: ClassifyRestore == ok, no shortfall, no dropped column,
+// no payload mismatch. A new entry needs a reason a reviewer can check.
+var restoreQualityAllowed = map[int]map[string]string{
+	1: {},
+	2: {},
+}
+
+// checkRestoreQuality holds the fixture restore to the product's own
+// quality report. The hand-written row checks in restoreAndCheck look at a
+// few rows; a regression that lands fewer rows, drops a column or records
+// a gap in a table they do not query is still reported here, the same way
+// an operator would see it (#2009, #2034).
+func checkRestoreQuality(t *testing.T, v int, res *backup.RestoreResult) {
+	t.Helper()
+	found := map[string]string{}
+	if cls := backup.ClassifyRestore(res, nil); cls != backup.RestoreResultOK {
+		found[qualityNotOK] = cls
+	}
+	if len(res.RowsInsertedShortfalls) > 0 {
+		found[qualityShortfalls] = fmt.Sprintf("%+v", res.RowsInsertedShortfalls)
+	}
+	if res.ColumnsDropped > 0 {
+		found[qualityDroppedColumns] = fmt.Sprintf("%d: %+v", res.ColumnsDropped, res.DroppedColumns)
+	}
+	if len(res.PayloadRowCountMismatches) > 0 {
+		found[qualityPayloadMismatches] = fmt.Sprintf("%+v", res.PayloadRowCountMismatches)
+	}
+	if len(res.Incomplete) > 0 {
+		found[qualityIncomplete] = fmt.Sprintf("%+v", res.Incomplete)
+	}
+	if len(res.DroppedCrewFilesystems) > 0 {
+		found[qualityDroppedCrewFS] = fmt.Sprintf("%v", res.DroppedCrewFilesystems)
+	}
+	if res.SecurityLevelClamped > 0 {
+		found[qualitySecurityClamped] = fmt.Sprintf("%d: %+v", res.SecurityLevelClamped, res.SecurityLevelClamps)
+	}
+	if res.AttachmentsMissing > 0 || res.AttachmentsConflicts > 0 {
+		found[qualityAttachmentsMissing] = fmt.Sprintf("missing %d, conflicts %d", res.AttachmentsMissing, res.AttachmentsConflicts)
+	}
+
+	allowed := restoreQualityAllowed[v]
+	if v >= backup.FormatVersionCrewMemory && len(allowed) > 0 {
+		t.Errorf("restoreQualityAllowed has entries for v%d; only pre-v%d fixtures may be allowlisted", v, backup.FormatVersionCrewMemory)
+	}
+	names := make([]string, 0, len(found))
+	for k := range found {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		if why, ok := allowed[k]; ok && v < backup.FormatVersionCrewMemory {
+			t.Logf("v%d restore reports %s (allowed: %s): %s", v, k, why, found[k])
+			continue
+		}
+		t.Errorf("v%d restore reports %s: %s", v, k, found[k])
 	}
 }
 
