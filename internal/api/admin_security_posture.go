@@ -24,6 +24,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -136,10 +137,8 @@ type postureState struct {
 	// PrivateEndpointCrews have opted into reaching RFC1918/loopback. Only
 	// meaningful when the instance ceiling is also open.
 	PrivateEndpointCrews int
-	// SeedAccountDefaultPassword is true when the demo account created by
-	// `crewship seed` still authenticates with the password printed in the
-	// docs.
-	SeedAccountDefaultPassword bool
+	// SeedAccount is what became of the demo account `crewship seed` creates.
+	SeedAccount seedAccountState
 	// BackupsRecorded counts backup actions in the audit trail. Zero means
 	// this instance has never been backed up.
 	BackupsRecorded int
@@ -151,6 +150,18 @@ type postureState struct {
 	// there under-reports rather than fabricates.
 	BackupsRecordedKnown bool
 }
+
+// seedAccountState keeps "the published password does not work here" apart
+// from "we could not find out". The zero value means no database was probed.
+type seedAccountState string
+
+const (
+	seedAccountAbsent           seedAccountState = "absent"
+	seedAccountPasswordChanged  seedAccountState = "password_changed"
+	seedAccountDefaultPassword  seedAccountState = "default_password"
+	seedAccountDefaultSuspended seedAccountState = "default_password_suspended"
+	seedAccountProbeFailed      seedAccountState = "probe_failed"
+)
 
 func buildSecurityPosture(allowSignup, oauthConfigured, emailConfigured, rateLimitOff bool, st postureState) securityPostureResponse {
 	env := os.Getenv("CREWSHIP_ENV")
@@ -293,11 +304,27 @@ func buildSecurityPosture(allowSignup, oauthConfigured, emailConfigured, rateLim
 
 	// The seed password is printed in the docs and in CLAUDE.md. An instance
 	// still accepting it is one search away from anyone.
-	if st.SeedAccountDefaultPassword {
+	switch st.SeedAccount {
+	case seedAccountDefaultPassword:
 		p.Warnings = append(p.Warnings, postureWarning{
 			Key: "seed_account_default_password", Severity: "high",
 			Message: "The demo account created by `crewship seed` still authenticates with the password " +
 				"published in the documentation. Change it or remove the account.",
+		})
+	case seedAccountDefaultSuspended:
+		// Sign-in refuses a suspended account, so this is not an open door
+		// today; lifting the suspension makes it one.
+		p.Warnings = append(p.Warnings, postureWarning{
+			Key: "seed_account_default_password_suspended", Severity: "info",
+			Message: "The demo account created by `crewship seed` is suspended but keeps the password " +
+				"published in the documentation. It cannot sign in now; change the password before " +
+				"lifting the suspension.",
+		})
+	case seedAccountProbeFailed:
+		p.Warnings = append(p.Warnings, postureWarning{
+			Key: "seed_account_check_failed", Severity: "medium",
+			Message: "Could not check whether the demo account still uses the password published in the " +
+				"documentation. Treat it as unknown, not as safe; the server log has the error.",
 		})
 	}
 
@@ -349,9 +376,10 @@ const (
 // bounded COUNT against an indexed column; the one expensive step (a bcrypt
 // compare) runs only when the seed account exists at all.
 //
-// A failed probe leaves its field at the zero value and does NOT fail the
-// request: a posture panel that refuses to render because one COUNT errored
-// is worse than one that reports five findings out of six. Errors are logged.
+// A failed probe leaves its field at the zero value (the seed account records
+// the failure itself) and does NOT fail the request: a posture panel that
+// refuses to render because one COUNT errored is worse than one that reports
+// five findings out of six. Errors are logged.
 func readPostureState(ctx context.Context, db *sql.DB, logger *slog.Logger) postureState {
 	st := postureState{EncryptionKeySource: secrets.EncryptionKeySource()}
 	if db == nil {
@@ -380,17 +408,23 @@ func readPostureState(ctx context.Context, db *sql.DB, logger *slog.Logger) post
 	// perfectly legitimate, and "the published password opens this instance",
 	// which never is.
 	var hash sql.NullString
+	var suspended bool
 	err := db.QueryRowContext(ctx,
-		`SELECT hashed_password FROM users WHERE email = ? AND deleted_at IS NULL`,
-		seedAccountEmail).Scan(&hash)
+		`SELECT hashed_password, suspended_at IS NOT NULL FROM users WHERE email = ?`,
+		seedAccountEmail).Scan(&hash, &suspended)
 	switch {
-	case err == sql.ErrNoRows:
-		// No demo account — nothing to say.
+	case errors.Is(err, sql.ErrNoRows):
+		st.SeedAccount = seedAccountAbsent
 	case err != nil:
 		logger.Warn("security posture probe failed", "probe", "seed_account", "error", err)
-	case hash.Valid && hash.String != "":
-		st.SeedAccountDefaultPassword =
-			bcrypt.CompareHashAndPassword([]byte(hash.String), []byte(seedAccountPassword)) == nil
+		st.SeedAccount = seedAccountProbeFailed
+	case bcrypt.CompareHashAndPassword([]byte(hash.String), []byte(seedAccountPassword)) != nil:
+		// Also an account with no password at all, e.g. Google sign-in only.
+		st.SeedAccount = seedAccountPasswordChanged
+	case suspended:
+		st.SeedAccount = seedAccountDefaultSuspended
+	default:
+		st.SeedAccount = seedAccountDefaultPassword
 	}
 
 	return st

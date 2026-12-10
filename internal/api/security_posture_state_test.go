@@ -3,6 +3,8 @@ package api
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // The posture panel only ever read the environment: six warnings, all derived
@@ -66,7 +68,7 @@ func TestPostureState_PrivateEgressCeilingCountsRealUsers(t *testing.T) {
 }
 
 func TestPostureState_SeedAccountStillUsesTheDocumentedPassword(t *testing.T) {
-	p := buildSecurityPosture(false, false, false, false, postureState{SeedAccountDefaultPassword: true})
+	p := buildSecurityPosture(false, false, false, false, postureState{SeedAccount: seedAccountDefaultPassword})
 	w := warningFor(p, "seed_account_default_password")
 	if w == nil {
 		t.Fatal("the documented demo credentials were not flagged")
@@ -103,10 +105,10 @@ func TestPostureState_FailedBackupProbeDoesNotInventAFinding(t *testing.T) {
 // Worst first, so the row an operator must act on is not below three notes.
 func TestPostureState_WarningsAreOrderedBySeverity(t *testing.T) {
 	p := buildSecurityPosture(true, false, false, true, postureState{
-		EncryptionKeySource:        "generated",
-		SeedAccountDefaultPassword: true,
-		BackupsRecorded:            0,
-		BackupsRecordedKnown:       true,
+		EncryptionKeySource:  "generated",
+		SeedAccount:          seedAccountDefaultPassword,
+		BackupsRecorded:      0,
+		BackupsRecordedKnown: true,
 	})
 	rank := map[string]int{"high": 0, "medium": 1, "low": 2, "info": 3}
 	for i := 1; i < len(p.Warnings); i++ {
@@ -146,8 +148,8 @@ func TestReadPostureState_ProbesRealTables(t *testing.T) {
 	}
 	// No demo account in this fixture, so nothing to flag — and crucially no
 	// false positive from a NULL hash.
-	if st.SeedAccountDefaultPassword {
-		t.Error("flagged the seed password with no demo account present")
+	if st.SeedAccount != seedAccountAbsent {
+		t.Errorf("seed account = %q, want %q", st.SeedAccount, seedAccountAbsent)
 	}
 }
 
@@ -155,5 +157,50 @@ func TestReadPostureState_NilDBStillReportsTheKeySource(t *testing.T) {
 	st := readPostureState(t.Context(), nil, newTestLogger())
 	if st.EncryptionKeySource == "" {
 		t.Error("the env-derived half was lost when the DB was absent")
+	}
+}
+
+func TestReadPostureState_SeedAccount(t *testing.T) {
+	seedKeys := []string{"seed_account_default_password", "seed_account_default_password_suspended", "seed_account_check_failed"}
+	for _, tc := range []struct {
+		name, password string
+		suspended      bool
+		closeDB        bool
+		want, severity string
+	}{
+		{name: "no account"},
+		{name: "default password", password: seedAccountPassword, want: "seed_account_default_password", severity: "high"},
+		{name: "changed password", password: "changed-since-seeding"},
+		{name: "suspended with the default password", password: seedAccountPassword, suspended: true, want: "seed_account_default_password_suspended", severity: "info"},
+		{name: "suspended with a changed password", password: "changed-since-seeding", suspended: true},
+		{name: "probe failed", closeDB: true, want: "seed_account_check_failed", severity: "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			if tc.password != "" {
+				hash, err := bcrypt.GenerateFromPassword([]byte(tc.password), bcrypt.MinCost)
+				if err != nil {
+					t.Fatal(err)
+				}
+				execOrFatal(t, db, `INSERT INTO users (id, email, full_name, hashed_password) VALUES ('seed-demo', ?, 'Demo', ?)`,
+					seedAccountEmail, string(hash))
+			}
+			if tc.suspended {
+				execOrFatal(t, db, `UPDATE users SET suspended_at = '2026-01-01T00:00:00Z' WHERE id = 'seed-demo'`)
+			}
+			if tc.closeDB {
+				db.Close()
+			}
+			p := buildSecurityPosture(false, false, false, false, readPostureState(t.Context(), db, newTestLogger()))
+			for _, key := range seedKeys {
+				w := warningFor(p, key)
+				if (w != nil) != (key == tc.want) {
+					t.Errorf("%s reported = %v, want only %q", key, w != nil, tc.want)
+				}
+				if w != nil && w.Severity != tc.severity {
+					t.Errorf("%s severity = %q, want %q", key, w.Severity, tc.severity)
+				}
+			}
+		})
 	}
 }

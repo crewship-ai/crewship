@@ -278,6 +278,7 @@ func (h *UserPeerPrivacyHandler) GetMyCards(w http.ResponseWriter, r *http.Reque
 		CreatedAt string `json:"created_at"`
 		UpdatedAt string `json:"updated_at"`
 		Content   string `json:"content,omitempty"`
+		crewID    string
 	}
 	out := []entry{}
 	for rows.Next() {
@@ -288,9 +289,21 @@ func (h *UserPeerPrivacyHandler) GetMyCards(w http.ResponseWriter, r *http.Reque
 		if err := rows.Scan(&e.ID, &e.AgentID, &e.AgentSlug, &crewID, &e.UserSlug, &e.Bytes, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			continue
 		}
+		e.crewID = crewID.String
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		h.logger.Error("peer cards list failed", "user_id", userID, "workspace_id", wsID, "error", err)
+		replyError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	// Each audit insert below needs a connection of its own.
+	rows.Close()
+	for i := range out {
+		e := &out[i]
 		if h.outputBasePath != "" {
 			paths := memory.PeerPaths{
-				AgentDir: filepath.Join(h.outputBasePath, "crews", crewID.String, "agents", e.AgentSlug, ".memory"),
+				AgentDir: filepath.Join(h.outputBasePath, "crews", e.crewID, "agents", e.AgentSlug, ".memory"),
 			}
 			body, err := memory.LoadPeerCardBySlug(paths, e.UserSlug)
 			if err != nil || (body == "" && e.Bytes > 0) {
@@ -312,7 +325,6 @@ func (h *UserPeerPrivacyHandler) GetMyCards(w http.ResponseWriter, r *http.Reque
 			TargetUserID: userID,
 			AgentID:      e.AgentID,
 		})
-		out = append(out, e)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_id": userID,

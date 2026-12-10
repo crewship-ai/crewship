@@ -94,6 +94,27 @@ func (h *MissionHandler) findUnblockableTasks(ctx context.Context, missionID, fi
 	return result
 }
 
+// unblockTask moves one task from BLOCKED to PENDING and reports whether it did.
+// The task was picked from an earlier read; since then it may have been stopped
+// or had its dependencies edited, and a dependency may have been reopened, so
+// the statement checks all three again.
+func (h *MissionHandler) unblockTask(ctx context.Context, missionID, taskID, now string) (bool, error) {
+	res, err := h.db.ExecContext(ctx, `
+		UPDATE mission_tasks SET status = 'PENDING', updated_at = ?
+		WHERE id = ? AND mission_id = ? AND status = 'BLOCKED'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM json_each(mission_tasks.depends_on) d
+		      WHERE NOT EXISTS (
+		          SELECT 1 FROM mission_tasks dep
+		          WHERE dep.id = d.value AND dep.mission_id = mission_tasks.mission_id AND dep.status = 'COMPLETED'))`,
+		now, taskID, missionID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // unblockDependentTasks finds BLOCKED tasks whose all dependencies are now completed
 // and transitions them to PENDING with WebSocket broadcast. When completedTaskID is
 // non-empty, only tasks that depend on that specific task are checked.
@@ -103,10 +124,12 @@ func (h *MissionHandler) unblockDependentTasks(r *http.Request, missionID, compl
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, bt := range tasks {
-		if _, err := h.db.ExecContext(r.Context(),
-			`UPDATE mission_tasks SET status = 'PENDING', updated_at = ? WHERE id = ?`,
-			now, bt.id); err != nil {
+		changed, err := h.unblockTask(r.Context(), missionID, bt.id, now)
+		if err != nil {
 			h.logger.Error("unblock task failed", "task_id", bt.id, "error", err)
+			continue
+		}
+		if !changed {
 			continue
 		}
 		broadcastChannelEvent(h.hub, "mission", missionID, "task.status",
@@ -124,9 +147,7 @@ func (h *MissionHandler) unblockCompletedDeps(r *http.Request, missionID string)
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, bt := range tasks {
-		if _, err := h.db.ExecContext(r.Context(),
-			`UPDATE mission_tasks SET status = 'PENDING', updated_at = ? WHERE id = ?`,
-			now, bt.id); err != nil {
+		if _, err := h.unblockTask(r.Context(), missionID, bt.id, now); err != nil {
 			h.logger.Error("unblockCompletedDeps: update failed", "task_id", bt.id, "error", err)
 		}
 	}

@@ -48,13 +48,25 @@ func (h *IntegrationHandler) ListAllCrewIntegrations(w http.ResponseWriter, r *h
 		WHERE workspace_id = ? AND mcp_config_json IS NOT NULL AND mcp_config_json != '' AND deleted_at IS NULL`,
 		workspaceID)
 	if err == nil {
-		defer blobRows.Close()
+		type crewBlob struct{ crewID, blob string }
+		var blobs []crewBlob
 		for blobRows.Next() {
-			var cid, blob string
-			if blobRows.Scan(&cid, &blob) == nil {
-				if err := MigrateJSONBlobToCrewServers(r.Context(), h.db, h.logger, cid, workspaceID, blob); err != nil {
-					h.logger.Warn("auto-migrate crew MCP config", "crew_id", cid, "error", err)
-				}
+			var b crewBlob
+			if blobRows.Scan(&b.crewID, &b.blob) == nil {
+				blobs = append(blobs, b)
+			}
+		}
+		err = blobRows.Err()
+		// Each migration opens its own write transaction, so the cursor has to
+		// give its connection back first.
+		blobRows.Close()
+		if err != nil {
+			h.logger.Warn("auto-migrate crew MCP config: list crews", "workspace_id", workspaceID, "error", err)
+			blobs = nil
+		}
+		for _, b := range blobs {
+			if err := MigrateJSONBlobToCrewServers(r.Context(), h.db, h.logger, b.crewID, workspaceID, b.blob); err != nil {
+				h.logger.Warn("auto-migrate crew MCP config", "crew_id", b.crewID, "error", err)
 			}
 		}
 	}

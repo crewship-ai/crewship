@@ -150,6 +150,8 @@ const TITLES: Record<string, string> = {
   private_endpoints_in_use: "Agents reach private endpoints",
   privileged_credentials_enabled: "Privileged crews receive credentials",
   seed_account_default_password: "Seed account keeps the default password",
+  seed_account_default_password_suspended: "Suspended seed account keeps the default password",
+  seed_account_check_failed: "Seed account could not be checked",
   no_backup_recorded: "No backup recorded",
 }
 

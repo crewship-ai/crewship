@@ -10,7 +10,7 @@ export async function escalationResolve(
   action: "approve" | "reject",
   resolution: string,
   workspaceID: string,
-): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; note?: string } | { ok: false; error: string; status: number }> {
   try {
     // workspace_id MUST be on the query string: the RequireWorkspace middleware
     // reads it from the URL (query/path), not the request body, and rejects with
@@ -31,7 +31,10 @@ export async function escalationResolve(
         status: res.status,
       }
     }
-    return { ok: true }
+    // note: what the decision did not do, e.g. a rejected credential that was
+    // already active and stays so.
+    const body = (await res.json().catch(() => null)) as { note?: string } | null
+    return body?.note ? { ok: true, note: body.note } : { ok: true }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e), status: 0 }
   }

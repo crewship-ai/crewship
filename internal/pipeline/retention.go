@@ -26,9 +26,11 @@ package pipeline
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -55,7 +57,7 @@ const DefaultKeepLastNRunsPerPipeline = 10
 const runRetentionRanked = `
 WITH ranked AS (
     SELECT id, ROW_NUMBER() OVER (
-        PARTITION BY pipeline_id ORDER BY started_at DESC
+        PARTITION BY pipeline_id ORDER BY started_at DESC, id DESC
     ) AS rn
     FROM pipeline_runs
     WHERE workspace_id = ?
@@ -71,6 +73,37 @@ const runRetentionEligible = `workspace_id = ?
   )
   AND id NOT IN (
       SELECT replay_of FROM pipeline_runs WHERE replay_of IS NOT NULL
+  )`
+
+// runRetentionBatch is how many runs one DELETE removes. Each batch is its own
+// commit, so other writers get their turn between batches.
+const runRetentionBatch = 200
+
+// runRetentionStillEligible is checked again for every listed run when its
+// batch is deleted, since a run can be resumed, gain a pending approval or be
+// replayed after it was listed. Two parts of the listing are not repeated:
+//   - Rank. New runs only push an old one further down, and nothing but this
+//     sweep deletes history, so a run past the keep floor stays past it.
+//   - Replays that existed at listing time, which the listing already excluded.
+//     replay_of has no index, so only runs started since are searched, through
+//     the (workspace_id, started_at) index.
+//
+// The unary plus keeps SQLite on the primary key; otherwise it walks every
+// finished run of the workspace through the (workspace_id, status) index for
+// each batch.
+//
+// Arguments, in order: JSON array of ids, workspace_id, workspace_id, start of
+// the search for new replays.
+const runRetentionStillEligible = `id IN (SELECT value FROM json_each(?))
+  AND +workspace_id = ?
+  AND +status IN ('completed', 'failed', 'cancelled', 'interrupted')
+  AND NOT EXISTS (
+      SELECT 1 FROM pipeline_waitpoints wp
+      WHERE wp.pipeline_run_id = pipeline_runs.id AND wp.status = 'pending'
+  )
+  AND id NOT IN (
+      SELECT replay_of FROM pipeline_runs
+      WHERE workspace_id = ? AND started_at >= ? AND replay_of IS NOT NULL
   )`
 
 // RowQuerier is what CountRunRetention reads through: a *sql.DB or a *sql.Tx.
@@ -103,6 +136,10 @@ WHERE `+runRetentionEligible, workspaceID, workspaceID, cutoff, keepLastN).Scan(
 // runs per pipeline_id and any run protected by a pending waitpoint or a
 // surviving replay child. Returns the deleted row count.
 //
+// The runs are ranked and listed once, then deleted in batches. A sweep that
+// stops midway returns and journals what it did delete along with the error;
+// the next one lists what is left.
+//
 // Idempotent: re-running with the same arguments after a successful sweep
 // deletes 0 rows.
 func SweepRunRetention(
@@ -132,28 +169,17 @@ func SweepRunRetention(
 	// fractional-second boundary and purge the wrong rows.
 	cutoff := tsformat.Format(time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour).UTC())
 
-	// ranked numbers each workspace's runs 1..N per pipeline_id, newest
-	// first, so "rn > keepLastN" identifies everything outside the
-	// always-keep floor. The DELETE's own WHERE re-applies workspace_id,
-	// terminal-status, and age so the CTE only needs to compute rank.
-	res, err := db.ExecContext(ctx, runRetentionRanked+`
-DELETE FROM pipeline_runs
-WHERE `+runRetentionEligible,
-		workspaceID, workspaceID, cutoff, keepLastN,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("sweep pipeline_runs for %s: %w", workspaceID, err)
+	deleted, sweepErr := deleteExpiredRuns(ctx, db, workspaceID, cutoff, keepLastN)
+	if sweepErr != nil {
+		sweepErr = fmt.Errorf("sweep pipeline_runs for %s: %w", workspaceID, sweepErr)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("rows affected for %s: %w", workspaceID, err)
-	}
-	deleted := int(n)
 	if deleted == 0 || emitter == nil {
-		return deleted, nil
+		return deleted, sweepErr
 	}
 
-	if _, emitErr := emitter.Emit(ctx, journal.Entry{
+	// Committed batches are gone even when ctx ended the sweep, so their record
+	// must not depend on it.
+	if _, emitErr := emitter.Emit(context.WithoutCancel(ctx), journal.Entry{
 		WorkspaceID: workspaceID,
 		Type:        journal.EntryPipelineRunsSwept,
 		Severity:    journal.SeverityInfo,
@@ -179,7 +205,62 @@ WHERE `+runRetentionEligible,
 			"err", emitErr,
 		)
 	}
+	return deleted, sweepErr
+}
+
+// deleteExpiredRuns lists the runs past retention and deletes them batch by
+// batch. The count covers the batches that committed, also on error.
+func deleteExpiredRuns(ctx context.Context, db *sql.DB, workspaceID, cutoff string, keepLastN int) (int, error) {
+	// An hour of slack: a run takes its started_at before its row is written,
+	// and that write may have to wait for the lock.
+	replaysSince := tsformat.Format(time.Now().Add(-time.Hour))
+	ids, err := listExpiredRuns(ctx, db, workspaceID, cutoff, keepLastN)
+	if err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for batch := range slices.Chunk(ids, runRetentionBatch) {
+		// An instance backup waiting for writers to drain goes first.
+		if err := quiesce.Yield(ctx); err != nil {
+			return deleted, err
+		}
+		idsJSON, err := json.Marshal(batch)
+		if err != nil {
+			return deleted, err
+		}
+		res, err := db.ExecContext(ctx, `DELETE FROM pipeline_runs WHERE `+runRetentionStillEligible,
+			string(idsJSON), workspaceID, workspaceID, replaysSince)
+		if err != nil {
+			return deleted, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return deleted, err
+		}
+		deleted += int(n)
+	}
 	return deleted, nil
+}
+
+// listExpiredRuns returns the ids CountRunRetention counts.
+func listExpiredRuns(ctx context.Context, db *sql.DB, workspaceID, cutoff string, keepLastN int) ([]string, error) {
+	rows, err := db.QueryContext(ctx, runRetentionRanked+`
+SELECT id FROM pipeline_runs
+WHERE `+runRetentionEligible+`
+ORDER BY started_at, id`, workspaceID, workspaceID, cutoff, keepLastN)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // SweepAllWorkspacesRunRetention enumerates every workspace and runs

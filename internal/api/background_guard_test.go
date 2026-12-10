@@ -94,6 +94,9 @@ var unregisteredSpawnSites = map[string]string{
 		"request. Same shape as crew_container_inventory.go:Containers above. " +
 		"TestIssue_Stop_Hard_TerminatesTargetNotSibling drives it end-to-end and would hang past " +
 		"its own assertions if a goroutine here were left unjoined.",
+	"credential_reconcile.go:removeCredentialFiles": "bounded fan-out, one exec per container, joined by the " +
+		"function's own wg.Wait(); no goroutine outlives the call. Each is limited by credRemoveTimeout, and " +
+		"TestRemoveCredentialFiles_HangingContainerDoesNotBlockTheRest covers one that hangs.",
 }
 
 // TestBackgroundWork_EverySpawnSiteIsAccountedFor walks this package's

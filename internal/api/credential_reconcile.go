@@ -22,10 +22,14 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/codexauth"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
@@ -152,17 +156,28 @@ func isCodexProviderLogin(credType, provider, mode string) bool {
 // (the file it points at is gone) and rewriting a 0400 file adds shell/portability
 // risk for no security gain. It clears on the next container boot.
 func buildCredRemoveScript(agentSlug, envVar, credType, provider, mode string, fieldKeys []string) string {
-	paths := credSecretPaths(agentSlug, envVar, credType, provider, mode, fieldKeys)
+	return credRemoveScript(credSecretPaths(agentSlug, envVar, credType, provider, mode, fieldKeys))
+}
+
+// credRemoveScript removes paths, also when another credential has taken over
+// the slot and the file may already be its own. Nothing on disk proves whose
+// value a file holds (its time does not: a run can write long after it read the
+// credentials), and a removed file comes back with the next run while a kept
+// secret stays readable.
+func credRemoveScript(paths []string) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("rm -f")
-	for _, p := range paths {
-		b.WriteString(" ")
-		b.WriteString(quoteWithGlob(p))
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = quoteWithGlob(p)
 	}
-	return b.String()
+	return "rm -f " + strings.Join(quoted, " ")
+}
+
+// joinCredRemovals runs every removal and fails if any of them did.
+func joinCredRemovals(lines []string) string {
+	return "rc=0\n" + strings.Join(lines, " || rc=1\n") + " || rc=1\nexit $rc"
 }
 
 // quoteWithGlob single-quotes a path while leaving any `*` outside the quotes,
@@ -198,19 +213,12 @@ func quoteWithGlob(p string) string {
 	return b.String()
 }
 
-// reconcileRevokedCredential removes a just-revoked credential's materialized
-// /secrets files from every running crew container that holds it, exec'd as
-// UID 1001. Best-effort — see the package doc. No-op when the container
-// provider isn't wired (tests / --no-docker).
-func (h *CredentialHandler) reconcileRevokedCredential(ctx context.Context, credentialID, workspaceID string) {
-	reconcileRevokedCredentialFiles(ctx, h.db, h.logger, h.container, credentialID, workspaceID)
-}
-
-// reconcileRevokedCredentialFiles is the handler-independent core shared by
-// the public DELETE handler (CredentialHandler) and the internal status
-// endpoint (InternalHandler — a sidecar-observed REVOKED must remove files
-// just like an operator delete). workspaceID may be empty (the internal
-// caller doesn't always send it); it is then resolved from the credential row.
+// reconcileRevokedCredentialFiles removes a revoked credential's files from
+// every running container that has them: a sidecar-observed REVOKED must remove
+// files just like an operator delete. It needs the credential's links to be in
+// place; the DELETE handler, which erases them, lists the files first instead.
+// workspaceID may be empty (the internal caller doesn't always send it); it is
+// then resolved from the credential row.
 func reconcileRevokedCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string) {
 	reconcileCredentialFiles(ctx, db, logger, ctr, credentialID, workspaceID, nil)
 }
@@ -240,6 +248,37 @@ func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logg
 			return
 		}
 	}
+	files, err := listCredentialFiles(ctx, db, credentialID, workspaceID)
+	if err != nil {
+		// An incomplete removal must be loud: it is the difference between "the
+		// secret is gone from the container" and "the operator believes it is".
+		// What was listed is still removed; a partial revoke beats none.
+		logger.Warn("revoke reconcile: list files — some may survive in running containers",
+			"credential_id", credentialID, "error", err)
+	}
+	removeCredentialFiles(ctx, logger, ctr, files, keepCrew)
+}
+
+// credentialFiles is everything needed to remove a credential's files from
+// running containers without asking the database again.
+type credentialFiles struct {
+	credentialID string
+	targets      []credentialFileTarget
+	fieldKeys    []string
+	loginMode    string
+}
+
+type credentialFileTarget struct {
+	agentSlug, crewID, crewSlug, envVar, credType, provider, adapter string
+}
+
+// listCredentialFiles reads who holds the credential and which files it has.
+// Deleting a credential removes its links and its fields, so a delete calls
+// this before it writes. On error the result holds what was read until then.
+func listCredentialFiles(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, credentialID, workspaceID string) (credentialFiles, error) {
+	files := credentialFiles{credentialID: credentialID}
 
 	// Which agents hold this credential, and where. Whether it lives on disk
 	// is decided by the credential TYPE (credSecretPaths, mirroring the boot
@@ -249,7 +288,7 @@ func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logg
 	// nothing and remove nothing. Non-file types (API_KEY/AI_CLI_TOKEN/OAUTH2)
 	// fall out below when credSecretPaths returns no paths. Only live agents
 	// in live crews have a running container to reach.
-	rows, err := db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT a.slug, cr.id, cr.slug, ac.env_var_name, c.type, c.provider, a.cli_adapter
 		FROM agent_credentials ac
 		JOIN agents a       ON a.id = ac.agent_id AND a.deleted_at IS NULL
@@ -275,24 +314,18 @@ func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logg
 		WHERE cc.credential_id = ? AND c.workspace_id = ?`,
 		credentialID, workspaceID, credentialID, workspaceID, credentialID, workspaceID)
 	if err != nil {
-		logger.Warn("revoke reconcile: query file mounts", "credential_id", credentialID, "error", err)
-		return
+		return files, fmt.Errorf("query holders: %w", err)
 	}
 	defer rows.Close()
-
-	type target struct{ agentSlug, crewID, crewSlug, envVar, credType, provider, adapter string }
-	var targets []target
 	for rows.Next() {
-		var t target
+		var t credentialFileTarget
 		if err := rows.Scan(&t.agentSlug, &t.crewID, &t.crewSlug, &t.envVar, &t.credType, &t.provider, &t.adapter); err != nil {
-			logger.Warn("revoke reconcile: scan", "error", err)
-			return
+			return files, fmt.Errorf("scan holder: %w", err)
 		}
-		targets = append(targets, t)
+		files.targets = append(files.targets, t)
 	}
 	if err := rows.Err(); err != nil {
-		logger.Warn("revoke reconcile: rows", "error", err)
-		return
+		return files, fmt.Errorf("read holders: %w", err)
 	}
 	rows.Close()
 
@@ -302,44 +335,44 @@ func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logg
 	// values are irrelevant to a delete and there is no reason to pull a
 	// secret's ciphertext into this process to build an `rm`.
 	//
-	// A read failure means an incomplete removal, which is exactly the case that
-	// must be loud: it is the difference between "the secret is gone from the
-	// container" and "the operator believes it is". The primary file is still
-	// removed below — a partial revoke beats none.
-	//
 	// The cleartext value column rides along for ONE key: a provider login's
 	// mode part decides whether the login is the Codex file on disk or an
 	// env-only key. Secret parts have NULL there by the table's CHECK, so no
 	// ciphertext is read.
-	var fieldKeys []string
-	var loginMode string
-	if fieldRows, ferr := db.QueryContext(ctx,
+	fieldRows, err := q.QueryContext(ctx,
 		`SELECT key, COALESCE(value, '') FROM credential_fields WHERE credential_id = ? ORDER BY ordinal ASC, key ASC`,
-		credentialID); ferr != nil {
-		logger.Warn("revoke reconcile: field keys — multi-part files may survive in running containers",
-			"credential_id", credentialID, "error", ferr)
-	} else {
-		for fieldRows.Next() {
-			var key, value string
-			if serr := fieldRows.Scan(&key, &value); serr != nil {
-				logger.Warn("revoke reconcile: scan field key", "credential_id", credentialID, "error", serr)
-				break
-			}
-			fieldKeys = append(fieldKeys, key)
-			if key == providerlogin.PartMode {
-				loginMode = value
-			}
-		}
-		if ierr := fieldRows.Err(); ierr != nil {
-			logger.Warn("revoke reconcile: iterate field keys", "credential_id", credentialID, "error", ierr)
-		}
-		fieldRows.Close()
+		credentialID)
+	if err != nil {
+		return files, fmt.Errorf("query field keys: %w", err)
 	}
-
-	for _, t := range targets {
-		if keepCrew != nil && keepCrew(t.crewID) {
-			continue
+	defer fieldRows.Close()
+	for fieldRows.Next() {
+		var key, value string
+		if err := fieldRows.Scan(&key, &value); err != nil {
+			return files, fmt.Errorf("scan field key: %w", err)
 		}
+		files.fieldKeys = append(files.fieldKeys, key)
+		if key == providerlogin.PartMode {
+			files.loginMode = value
+		}
+	}
+	if err := fieldRows.Err(); err != nil {
+		return files, fmt.Errorf("read field keys: %w", err)
+	}
+	return files, nil
+}
+
+// removeCredentialFiles removes the listed files from every running container
+// except those of crews keepCrew names. One exec per container, several at a
+// time, so one that hangs does not use up the time of the others.
+func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provider.ContainerProvider, files credentialFiles, keepCrew func(crewID string) bool) {
+	type crewScript struct {
+		crewID, container string
+		lines             []string
+	}
+	var scripts []*crewScript
+	byCrew := map[string]*crewScript{}
+	for _, t := range files.targets {
 		// The stored env_var_name is normalised the SAME way the delivery path
 		// normalises it (credential_slot_delivery.go), because the file on disk
 		// carries the delivered name, not the stored one. Rows written before
@@ -352,45 +385,87 @@ func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logg
 				"agent_slug", t.agentSlug, "env_var", t.envVar)
 			continue
 		}
-		t.envVar = envVar
-		script := buildCredRemoveScript(t.agentSlug, t.envVar, t.credType, t.provider, loginMode, fieldKeys)
+		paths := credSecretPaths(t.agentSlug, envVar, t.credType, t.provider, files.loginMode, files.fieldKeys)
+		var lines []string
+		if script := credRemoveScript(paths); script != "" {
+			lines = append(lines, script)
+		}
 		if t.adapter == "OPENCODE" {
 			// This file is a complete per-run projection of authorized keys.
 			// Removing it is conservative when one grant is revoked; the next
 			// run reconstructs it from the remaining grants, never stale disk.
-			if script != "" {
-				script += "\n"
-			}
-			for _, p := range agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel) {
-				script += "rm -f " + quoteWithGlob(p) + "\n"
-			}
-			script = strings.TrimSuffix(script, "\n")
+			lines = append(lines, credRemoveScript(agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel)))
 		}
-		if script == "" {
+		if len(lines) == 0 {
 			continue // type has no on-disk form
 		}
-		container := ctr.CrewContainerName(t.crewID, t.crewSlug)
-		res, execErr := ctr.Exec(ctx, provider.ExecConfig{
-			ContainerID: container,
-			Cmd:         []string{"sh", "-c", script},
-			User:        "1001:1001",
-		})
-		if execErr != nil {
-			// Overwhelmingly "container not running" — expected and benign
-			// (nothing to remove; won't re-materialize post-revoke).
-			logger.Debug("revoke reconcile: exec skipped (container likely stopped)",
-				"credential_id", credentialID, "crew_id", t.crewID, "error", execErr)
+		cs := byCrew[t.crewID]
+		if cs == nil {
+			cs = &crewScript{crewID: t.crewID, container: ctr.CrewContainerName(t.crewID, t.crewSlug)}
+			byCrew[t.crewID] = cs
+			scripts = append(scripts, cs)
+		}
+		cs.lines = append(cs.lines, lines...)
+	}
+
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, cs := range scripts {
+		if keepCrew != nil && keepCrew(cs.crewID) {
 			continue
 		}
-		if res != nil && res.Reader != nil {
-			_, _ = io.Copy(io.Discard, res.Reader)
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			cctx, cancel := context.WithTimeout(ctx, credRemoveTimeout)
+			defer cancel()
+			err := execCredRemove(cctx, ctr, cs.container, joinCredRemovals(cs.lines))
+			switch {
+			case err == nil:
+			case cctx.Err() != nil || errors.Is(err, errCredRemoveFailed):
+				logger.Warn("revoke reconcile: removal did not finish, the secret may still be readable in this container",
+					"credential_id", files.credentialID, "crew_id", cs.crewID, "error", err)
+			default:
+				// Overwhelmingly "container not running" — expected and benign
+				// (nothing to remove; won't re-materialize post-revoke).
+				logger.Debug("revoke reconcile: exec skipped (container likely stopped)",
+					"credential_id", files.credentialID, "crew_id", cs.crewID, "error", err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// credRemoveTimeout bounds the removal in one container.
+const credRemoveTimeout = 5 * time.Second
+
+var errCredRemoveFailed = errors.New("removal script failed")
+
+// execCredRemove runs script in the container as the agent UID and waits for it.
+func execCredRemove(ctx context.Context, ctr provider.ContainerProvider, container, script string) error {
+	res, err := ctr.Exec(ctx, provider.ExecConfig{
+		ContainerID: container,
+		Cmd:         []string{"sh", "-c", script},
+		User:        "1001:1001",
+	})
+	if err != nil || res == nil {
+		return err
+	}
+	if res.Reader != nil {
+		// The attached stream does not follow ctx; closing it ends the copy.
+		stop := context.AfterFunc(ctx, func() { _ = res.Reader.Close() })
+		_, _ = io.Copy(io.Discard, res.Reader)
+		if stop() {
 			_ = res.Reader.Close()
 		}
-		if res != nil {
-			if running, code, ierr := ctr.ExecInspect(ctx, res.ExecID); ierr == nil && !running && code != 0 {
-				logger.Warn("revoke reconcile: rm exited non-zero",
-					"credential_id", credentialID, "crew_id", t.crewID, "agent_slug", t.agentSlug, "exit_code", code)
-			}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
+	if running, code, err := ctr.ExecInspect(ctx, res.ExecID); err == nil && !running && code != 0 {
+		return fmt.Errorf("%w: exit code %d", errCredRemoveFailed, code)
+	}
+	return nil
 }

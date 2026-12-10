@@ -539,54 +539,20 @@ func ensureFreshOAuthToken(
 		return currentEncValue
 	}
 
-	if !oauthTokenEndpointPermitted(ctx, db, credID, tokenURL) {
-		logger.Warn("OAuth token not refreshed: token endpoint is not an approved host", "credential_id", credID)
-		return currentEncValue
-	}
-
-	// Call the token endpoint.
-	tokenResp, err := refreshOAuthToken(ctx, tokenURL, clientID, clientSecret, refreshToken, resource)
+	// A rejected refresh does not expire the credential here; that verdict is
+	// the sweep's, which also announces it.
+	newEnc, refreshed, err := refreshOAuthCredential(ctx, db, oauthRefreshRequest{
+		credentialID: credID, accessEnc: currentEncValue, refreshEnc: refreshTokenEnc,
+		clientID: clientID, clientSecret: clientSecret, tokenURL: tokenURL,
+		refreshToken: refreshToken, resource: resource,
+	})
 	if err != nil {
 		logger.Warn("refresh OAuth token before exec", "credential_id", credID, "error", err)
 		return currentEncValue
 	}
-
-	// Encrypt and persist the new access token.
-	newEnc, err := encryption.Encrypt(tokenResp.AccessToken)
-	if err != nil {
-		logger.Warn("encrypt refreshed token", "credential_id", credID, "error", err)
-		return currentEncValue
+	if refreshed {
+		logger.Info("refreshed OAuth token before agent exec", "credential_id", credID)
 	}
-
-	newExpiry := time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
-
-	// Update refresh token only if a new one was issued.
-	if tokenResp.RefreshToken != "" && tokenResp.RefreshToken != refreshToken {
-		newRefreshEnc, err := encryption.Encrypt(tokenResp.RefreshToken)
-		if err != nil {
-			logger.Warn("encrypt refreshed refresh token", "credential_id", credID, "error", err)
-			return currentEncValue
-		}
-		if _, err := db.ExecContext(ctx, `
-			UPDATE credentials SET
-				encrypted_value = ?, oauth_token_expires_at = ?,
-				oauth_refresh_token_enc = ?, status = 'ACTIVE', updated_at = datetime('now')
-			WHERE id = ?`, newEnc, newExpiry, newRefreshEnc, credID); err != nil {
-			logger.Error("persist refreshed OAuth tokens", "credential_id", credID, "error", err)
-			return currentEncValue
-		}
-	} else {
-		if _, err := db.ExecContext(ctx, `
-			UPDATE credentials SET
-				encrypted_value = ?, oauth_token_expires_at = ?,
-				status = 'ACTIVE', updated_at = datetime('now')
-			WHERE id = ?`, newEnc, newExpiry, credID); err != nil {
-			logger.Error("persist refreshed OAuth token", "credential_id", credID, "error", err)
-			return currentEncValue
-		}
-	}
-
-	logger.Info("refreshed OAuth token before agent exec", "credential_id", credID, "new_expiry", newExpiry)
 	return newEnc
 }
 
