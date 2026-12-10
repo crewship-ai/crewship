@@ -57,7 +57,8 @@ git diff | crewship -p "review" --stdin        # --stdin appends piped context, 
 | `-q`, `--quiet` | `false` | Only print the agent's text — no `[agent: …]` / `[done]` banners on stderr. |
 | `--no-stream` | `false` | Wait for `done`, print only the final text. |
 | `--wait` | `false` | Alias for `--no-stream` — same spelling as `crewship pipeline run --wait` / `crewship hire --wait` / `crewship mission start --wait`. |
-| `--timeout <secs>` | `0` | HTTP timeout in seconds; `0` = no timeout. |
+| `--timeout <secs>` | `0` | HTTP timeout in seconds; `0` = no timeout. With `--queue-if-busy` it also bounds the wait in the queue. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the message instead of failing with `agent_busy` and wait for its answer, as [`crewship run --queue-if-busy`](/cli/run#queue-when-the-agent-is-busy). Not with `--agents`. |
 | `--max-turns <n>` | `0` | Cap the agent loop at N turns for this run (`0` = adapter default, 50 interactive). |
 | `--with-git-diff` | `false` | Append `git diff` as context. |
 | `--with-git-staged` | `false` | Append `git diff --staged` as context. |

@@ -1,0 +1,364 @@
+package main
+
+// `crewship run|ask --queue-if-busy` (Chat v5 B4, the opt-in mailbox).
+//
+// Without the flag a send to a busy agent bounces with agent_busy, as it
+// always has. With it the send carries queue_if_busy; a busy agent then
+// answers with a private message_queued frame and the message waits in the
+// chat's durable queue until the agent is free. The CLI keeps the socket open
+// and prints the answer when the queued message runs.
+//
+// The session channel carries the busy run's frames too (text, done), so the
+// wait has to tell them apart from this send's own. queueWait does that
+// before the ordinary stream loop sees anything:
+//
+//   - until the server decides about the send, frames are held back;
+//   - message_queued drops them (they belonged to the busy run) and starts
+//     the queued wait, in which every frame is dropped until the saved echo
+//     of this queue item (user_message with metadata.queue_item_id);
+//   - any frame that shows the send ran or was refused at once releases the
+//     held frames to the stream loop unchanged.
+//
+// While the message is queued, Ctrl-C and --timeout end the wait but not the
+// message: it stays queued, and the error says how to remove it. Ctrl-C does
+// NOT send cancel_message then, because that would stop whatever run this
+// person has in the chat, which is not this message.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/cli"
+	wsproto "github.com/crewship-ai/crewship/internal/ws"
+)
+
+// runQueueIfBusy and runQueueTimeout are set by `run` / `ask` for the
+// duration of one command (cleared by the caller's defer), like
+// runMessageExtras.
+var (
+	runQueueIfBusy  bool
+	runQueueTimeout time.Duration
+)
+
+// setRunQueueIfBusy sets the queue mode for one command; timeoutSecs > 0
+// bounds the wait in the queue.
+func setRunQueueIfBusy(on bool, timeoutSecs int) {
+	runQueueIfBusy = on
+	runQueueTimeout = 0
+	if on && timeoutSecs > 0 {
+		runQueueTimeout = time.Duration(timeoutSecs) * time.Second
+	}
+}
+
+// queueRemovedGrace is how long a queued message may be missing from the
+// queue before the wait decides it was removed rather than started: the
+// server takes an item off the queue just before it broadcasts the item's
+// saved echo. A var so tests can shorten it.
+var queueRemovedGrace = 5 * time.Second
+
+// queuedWaitError ends a queued wait without an answer. The message itself
+// stays queued unless Reason is "removed".
+type queuedWaitError struct {
+	ChatID  string
+	ItemID  string
+	Reason  string // interrupted · timeout · removed · closed · undecided
+	Timeout time.Duration
+	Cause   error
+}
+
+func (e *queuedWaitError) Error() string {
+	stays := fmt.Sprintf("message %s stays queued in chat %s; remove it with `crewship chat queue remove %s %s`, or follow it with `crewship chat stream %s`",
+		e.ItemID, e.ChatID, e.ChatID, e.ItemID, e.ChatID)
+	switch e.Reason {
+	case "interrupted":
+		return "stopped waiting: " + stays
+	case "timeout":
+		return fmt.Sprintf("no answer within %s: %s", e.Timeout, stays)
+	case "closed":
+		return fmt.Sprintf("connection closed while waiting (%v): %s", e.Cause, stays)
+	case "removed":
+		return fmt.Sprintf("queued message %s left chat %s's queue without running (removed?)", e.ItemID, e.ChatID)
+	}
+	return fmt.Sprintf("the server did not say whether the message ran or was queued; check `crewship chat queue list %s`", e.ChatID)
+}
+
+func (e *queuedWaitError) Unwrap() error { return e.Cause }
+
+type queueRead struct {
+	msg *cli.WSMessage
+	err error
+}
+
+// queueWait reads one send's frames ahead of the stream loop. newQueueWait
+// does not read; awaitTurn starts the reader.
+type queueWait struct {
+	src     chatEventSource
+	chatID  string
+	timeout time.Duration
+	quiet   bool
+	// interrupt ends the wait; nil installs a SIGINT/SIGTERM handler for
+	// the duration of awaitTurn.
+	interrupt <-chan os.Signal
+
+	itemID   string
+	position int
+	paused   bool
+	held     string
+
+	reads   chan queueRead
+	done    chan struct{}
+	pending []queueRead
+}
+
+func newQueueWait(src chatEventSource, chatID string, timeout time.Duration, quiet bool) *queueWait {
+	return &queueWait{src: src, chatID: chatID, timeout: timeout, quiet: quiet, done: make(chan struct{})}
+}
+
+// close stops the reader goroutine (it exits after its current read).
+func (w *queueWait) close() {
+	select {
+	case <-w.done:
+	default:
+		close(w.done)
+	}
+}
+
+func (w *queueWait) start() {
+	w.reads = make(chan queueRead)
+	go func() {
+		for {
+			msg, err := w.src.ReadMessage()
+			select {
+			case w.reads <- queueRead{msg, err}:
+			case <-w.done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// awaitTurn returns once this send's own frames begin: it ran at once, was
+// refused, or its queued turn started. The returned source replays the
+// frames held back and then continues the socket.
+func (w *queueWait) awaitTurn() (chatEventSource, error) {
+	w.start()
+	interrupt := w.interrupt
+	if interrupt == nil {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(sig)
+		interrupt = sig
+	}
+	var deadline <-chan time.Time
+	if w.timeout > 0 {
+		t := time.NewTimer(w.timeout)
+		defer t.Stop()
+		deadline = t.C
+	}
+	var grace <-chan time.Time
+	var graceTimer *time.Timer
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-interrupt:
+			if w.itemID == "" {
+				return nil, &queuedWaitError{ChatID: w.chatID, Reason: "undecided"}
+			}
+			return nil, &queuedWaitError{ChatID: w.chatID, ItemID: w.itemID, Reason: "interrupted"}
+		case <-deadline:
+			if w.itemID == "" {
+				return nil, &queuedWaitError{ChatID: w.chatID, Reason: "undecided"}
+			}
+			return nil, &queuedWaitError{ChatID: w.chatID, ItemID: w.itemID, Reason: "timeout", Timeout: w.timeout}
+		case <-grace:
+			return nil, &queuedWaitError{ChatID: w.chatID, ItemID: w.itemID, Reason: "removed"}
+		case r := <-w.reads:
+			if w.itemID == "" {
+				if r.err != nil {
+					// Let the stream loop report the dropped socket as it
+					// always has.
+					w.pending = append(w.pending, r)
+					return w.replay(), nil
+				}
+				if item, pos, ok := w.messageQueued(r.msg); ok {
+					w.itemID, w.position = item, pos
+					w.pending = nil
+					w.printf("%s[queued]%s the agent is busy; your message waits in the queue%s and runs when it is free. Ctrl-C stops waiting, not the message.\n",
+						cli.Yellow, cli.Reset, positionText(pos))
+					continue
+				}
+				w.pending = append(w.pending, r)
+				if w.decidedDirect(r.msg) {
+					return w.replay(), nil
+				}
+				continue
+			}
+			if r.err != nil {
+				return nil, &queuedWaitError{ChatID: w.chatID, ItemID: w.itemID, Reason: "closed", Cause: r.err}
+			}
+			if w.isOwnTurn(r.msg) {
+				w.printf("%s[running]%s your queued message is running now\n", cli.Dim, cli.Reset)
+				w.pending = []queueRead{r}
+				return w.replay(), nil
+			}
+			if present, ok := w.observeQueue(r.msg); ok {
+				switch {
+				case present && graceTimer != nil:
+					graceTimer.Stop()
+					graceTimer, grace = nil, nil
+				case !present && graceTimer == nil:
+					graceTimer = time.NewTimer(queueRemovedGrace)
+					grace = graceTimer.C
+				}
+			}
+			// Anything else on the channel belongs to another run.
+		}
+	}
+}
+
+func (w *queueWait) printf(format string, args ...any) {
+	if !w.quiet {
+		fmt.Fprintf(os.Stderr, format, args...)
+	}
+}
+
+func positionText(pos int) string {
+	if pos > 0 {
+		return fmt.Sprintf(" (position %d)", pos)
+	}
+	return ""
+}
+
+// messageQueued parses this chat's private message_queued frame.
+func (w *queueWait) messageQueued(msg *cli.WSMessage) (string, int, bool) {
+	if msg == nil || msg.Type != wsproto.MessageQueuedFrameType {
+		return "", 0, false
+	}
+	var p struct {
+		SessionID string `json:"session_id"`
+		ItemID    string `json:"item_id"`
+		Position  int    `json:"position"`
+	}
+	if json.Unmarshal(msg.Payload, &p) != nil || p.ItemID == "" {
+		return "", 0, false
+	}
+	if p.SessionID != "" && p.SessionID != w.chatID {
+		return "", 0, false
+	}
+	return p.ItemID, p.Position, true
+}
+
+// decidedDirect reports a frame that shows the send was not queued: its own
+// saved echo, a refusal, or the start of a build it was parked behind. The
+// busy run's own frames (text, tool calls, done) do not decide anything.
+func (w *queueWait) decidedDirect(msg *cli.WSMessage) bool {
+	if _, ok := cli.CloseReason(msg); ok {
+		return true
+	}
+	event, err := cli.ParseChatEvent(msg)
+	if err != nil || event == nil {
+		return false
+	}
+	switch event.Type {
+	case "user_message":
+		// Another queued item starting carries its own queue_item_id.
+		return metaStr(eventMeta(event.Metadata), "queue_item_id") == ""
+	case wsproto.AgentBusyEventType, "ask_submission_error", wsproto.CrewProvisioningEventType:
+		return true
+	}
+	return false
+}
+
+// isOwnTurn is the saved echo of this queue item: its run starts now.
+func (w *queueWait) isOwnTurn(msg *cli.WSMessage) bool {
+	event, err := cli.ParseChatEvent(msg)
+	if err != nil || event == nil || event.Type != "user_message" {
+		return false
+	}
+	return metaStr(eventMeta(event.Metadata), "queue_item_id") == w.itemID
+}
+
+// observeQueue reads a queue_updated snapshot of this chat: whether the item
+// is still queued, with a notice when its position or pause changes.
+func (w *queueWait) observeQueue(msg *cli.WSMessage) (present, ok bool) {
+	if msg == nil || msg.Type != wsproto.QueueUpdatedEventType || (msg.Channel != "" && msg.Channel != "session:"+w.chatID) {
+		return false, false
+	}
+	var q struct {
+		chatQueueState
+		HeldReason string `json:"held_reason"`
+	}
+	if json.Unmarshal(msg.Payload, &q) != nil {
+		return false, false
+	}
+	for _, it := range q.Items {
+		if it.ID != w.itemID {
+			continue
+		}
+		if it.Position != w.position && it.Position > 0 {
+			w.position = it.Position
+			w.printf("%s[queued]%s now at position %d\n", cli.Dim, cli.Reset, it.Position)
+		}
+		paused := it.State == "paused"
+		if paused && !w.paused {
+			why := ""
+			if it.NotRunReason != "" {
+				why = " (" + sanitizeTerminal(it.NotRunReason) + ")"
+			}
+			w.printf("%s[queue paused]%s your message waits%s; run `crewship chat queue send-now %s %s` to continue\n",
+				cli.Yellow, cli.Reset, why, w.chatID, w.itemID)
+		}
+		w.paused = paused
+		if q.HeldReason != "" && q.HeldReason != w.held {
+			w.printf("%s[queue held]%s %s\n", cli.Yellow, cli.Reset, queueHeldText(q.HeldReason))
+		}
+		w.held = q.HeldReason
+		return true, true
+	}
+	return false, true
+}
+
+func queueHeldText(reason string) string {
+	if reason == "model_credential_missing" {
+		return "a message in this chat waits for a model credential; the queue runs after it"
+	}
+	return "the queue is held: " + sanitizeTerminal(reason)
+}
+
+// replay hands the held frames, then the live socket, to the stream loop.
+func (w *queueWait) replay() chatEventSource {
+	held := w.pending
+	w.pending = nil
+	return &queueReplaySource{held: held, reads: w.reads, done: w.done}
+}
+
+type queueReplaySource struct {
+	held  []queueRead
+	reads <-chan queueRead
+	done  <-chan struct{}
+}
+
+func (s *queueReplaySource) ReadMessage() (*cli.WSMessage, error) {
+	if len(s.held) > 0 {
+		r := s.held[0]
+		s.held = s.held[1:]
+		return r.msg, r.err
+	}
+	select {
+	case r := <-s.reads:
+		return r.msg, r.err
+	case <-s.done:
+		return nil, fmt.Errorf("stream closed")
+	}
+}

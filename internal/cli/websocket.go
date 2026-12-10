@@ -119,15 +119,33 @@ func (c *WSClient) SendMessage(channel, chatID, content string, maxTurns ...int)
 // SendMessageWithMetadata carries an explicit human action on the chat frame.
 // The server validates it; metadata never supplies a trusted human receipt.
 func (c *WSClient) SendMessageWithMetadata(channel, chatID, content string, maxTurns int, metadata map[string]any) error {
+	return c.SendChatMessage(channel, chatID, content, SendOptions{MaxTurns: maxTurns, Metadata: metadata})
+}
+
+// SendOptions are the optional fields of a send_message frame.
+type SendOptions struct {
+	MaxTurns int
+	Metadata map[string]any
+	// QueueIfBusy asks the server to queue the message when the agent is
+	// busy (answered by a private message_queued frame) instead of refusing
+	// it with agent_busy. Omitted from the frame when false.
+	QueueIfBusy bool
+}
+
+// SendChatMessage sends one send_message frame with the given options.
+func (c *WSClient) SendChatMessage(channel, chatID, content string, opt SendOptions) error {
 	payload := map[string]any{
 		"session_id": chatID,
 		"content":    content,
 	}
-	if maxTurns > 0 {
-		payload["max_turns"] = maxTurns
+	if opt.MaxTurns > 0 {
+		payload["max_turns"] = opt.MaxTurns
 	}
-	if metadata != nil {
-		payload["metadata"] = metadata
+	if opt.Metadata != nil {
+		payload["metadata"] = opt.Metadata
+	}
+	if opt.QueueIfBusy {
+		payload["queue_if_busy"] = true
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {

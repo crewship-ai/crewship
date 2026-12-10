@@ -294,10 +294,13 @@ func prepareRunExtras(ctx context.Context, client *cli.Client, agentID, chatID, 
 // sendRunMessageWithExtras is sendRunMessage plus runMessageExtras. With no
 // extras it IS sendRunMessage, so a plain run sends the same frame as before.
 func sendRunMessageWithExtras(ws *cli.WSClient, channel, chat, prompt string, maxTurns int, targets ...map[string]any) error {
-	if len(runMessageExtras) == 0 {
+	if len(runMessageExtras) == 0 && !runQueueIfBusy {
 		return sendRunMessage(ws, channel, chat, prompt, maxTurns, targets...)
 	}
-	metadata := map[string]any{}
+	var metadata map[string]any
+	if len(runMessageExtras) > 0 || (len(targets) > 0 && targets[0] != nil) {
+		metadata = map[string]any{}
+	}
 	for k, v := range runMessageExtras {
 		metadata[k] = v
 	}
@@ -306,7 +309,7 @@ func sendRunMessageWithExtras(ws *cli.WSClient, channel, chat, prompt string, ma
 			metadata[k] = v
 		}
 	}
-	return ws.SendMessageWithMetadata(channel, chat, prompt, maxTurns, metadata)
+	return ws.SendChatMessage(channel, chat, prompt, cli.SendOptions{MaxTurns: maxTurns, Metadata: metadata, QueueIfBusy: runQueueIfBusy})
 }
 
 // chatAttachmentUpload is the POST …/attachments response.

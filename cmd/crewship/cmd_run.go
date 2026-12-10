@@ -127,6 +127,10 @@ Examples:
 		existingChat, _ := cmd.Flags().GetString("chat")
 		timeoutSecs, _ := cmd.Flags().GetInt("timeout")
 		plan, _ := cmd.Flags().GetBool("plan")
+		queueIfBusy, _ := cmd.Flags().GetBool("queue-if-busy")
+		if queueIfBusy && interactive {
+			return fmt.Errorf("--queue-if-busy cannot be used with --interactive")
+		}
 		documentTarget, err := runTargetMetadata(cmd, existingChat, !interactive && !offline && !plan)
 		if err != nil {
 			return err
@@ -201,6 +205,9 @@ Examples:
 			return err
 		}
 		if restricted {
+			if queueIfBusy {
+				return fmt.Errorf("--queue-if-busy needs a trusted human chat; a restricted chat has no message queue")
+			}
 			if documentTarget != nil {
 				return fmt.Errorf("targeted Document and artifact edits require a trusted human chat")
 			}
@@ -263,6 +270,8 @@ Examples:
 		}
 
 		maxTurns, _ := cmd.Flags().GetInt("max-turns")
+		setRunQueueIfBusy(queueIfBusy, timeoutSecs)
+		defer setRunQueueIfBusy(false, 0)
 
 		if interactive {
 			return runInteractive(server, wsToken, agentID, agentSlug, chatID, prompt, quiet, md, saveFile, maxTurns)
@@ -330,13 +339,31 @@ func runStream(serverURL, wsToken, agentID, agentSlug, chatID, prompt string, qu
 		fmt.Fprintf(os.Stderr, "%s[agent: %s]%s Starting run...\n", cli.Dim, agentSlug, cli.Reset)
 	}
 
+	defer func() { activeRunStop = nil }()
+	if runQueueIfBusy {
+		// A queued message is not this command's run until its turn
+		// starts, so the stop handler is installed only then (run_queue.go).
+		qw := newQueueWait(ws, chatID, runQueueTimeout, quiet)
+		defer qw.close()
+		if err := sendRunMessageWithExtras(ws, "agent:"+agentID, chatID, prompt, maxTurns, targets...); err != nil {
+			return fmt.Errorf("send message: %w", err)
+		}
+		src, err := qw.awaitTurn()
+		if err != nil {
+			return err
+		}
+		stop, detach := installRunStop(ws, chatID)
+		defer detach()
+		activeRunStop = stop
+		return streamEvents(src, quiet, md, save)
+	}
+
 	// SIGINT/SIGTERM: the first asks the server to stop the run and keeps
 	// reading until the run confirms it; the second terminates the process.
 	// See cmd_chat_stop.go.
 	stop, detach := installRunStop(ws, chatID)
 	defer detach()
 	activeRunStop = stop
-	defer func() { activeRunStop = nil }()
 
 	agentChannel := "agent:" + agentID
 	if err := sendRunMessageWithExtras(ws, agentChannel, chatID, prompt, maxTurns, targets...); err != nil {
@@ -358,12 +385,32 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 		return fmt.Errorf("subscribe: %w", err)
 	}
 
-	stop, detach := installRunStop(ws, chatID)
-	defer detach()
-
-	agentChannel := "agent:" + agentID
-	if err := sendRunMessageWithExtras(ws, agentChannel, chatID, prompt, maxTurns, targets...); err != nil {
-		return fmt.Errorf("send message: %w", err)
+	var src chatEventSource = ws
+	var stop *runStop
+	if runQueueIfBusy {
+		// The stop handler waits for the queued message's own turn
+		// (run_queue.go).
+		qw := newQueueWait(ws, chatID, runQueueTimeout, quiet)
+		defer qw.close()
+		if err := sendRunMessageWithExtras(ws, "agent:"+agentID, chatID, prompt, maxTurns, targets...); err != nil {
+			return fmt.Errorf("send message: %w", err)
+		}
+		turn, err := qw.awaitTurn()
+		if err != nil {
+			return err
+		}
+		src = turn
+		s, detach := installRunStop(ws, chatID)
+		defer detach()
+		stop = s
+	} else {
+		s, detach := installRunStop(ws, chatID)
+		defer detach()
+		stop = s
+		agentChannel := "agent:" + agentID
+		if err := sendRunMessageWithExtras(ws, agentChannel, chatID, prompt, maxTurns, targets...); err != nil {
+			return fmt.Errorf("send message: %w", err)
+		}
 	}
 
 	// Collect all text, display only at the end. Terminal state is tracked
@@ -372,7 +419,7 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 	// silent success. The collect loop is shared with routine iterate
 	// (collectAgentStream, #998); timeout 0 = block until the server closes
 	// the stream, the historical interactive behaviour.
-	res := collectAgentStream(ws, 0, stop)
+	res := collectAgentStream(src, 0, stop)
 	if !res.Cancelled && (res.StopEndedUnconfirmed || stop.endedUnconfirmed()) {
 		// The run is over, but the server never confirmed that the stop
 		// ended it (an older server). Its output is printed; the outcome is
@@ -556,7 +603,7 @@ func runInteractive(serverURL, wsToken, agentID, agentSlug, chatID, initialPromp
 	}
 }
 
-func streamEvents(ws *cli.WSClient, quiet bool, md *cli.MarkdownRenderer, save *cli.AtomicFile) error {
+func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save *cli.AtomicFile) error {
 	startedAt := time.Now()
 	flush := func() {
 		if md != nil {
@@ -1299,6 +1346,7 @@ func init() {
 	runCmd.Flags().Bool("wait", false, "Wait for completion, show only result (alias for --no-stream, matches 'crewship pipeline run --wait')")
 	runCmd.Flags().BoolP("quiet", "q", false, "Only output text, no meta info")
 	runCmd.Flags().Int("timeout", 0, "Timeout in seconds (0 = no timeout)")
+	runCmd.Flags().Bool("queue-if-busy", false, "If the agent is busy, queue the message and wait for its answer instead of failing with agent_busy")
 	runCmd.Flags().Int("max-turns", 0, "Cap the agent loop at N turns for this run (0 = adapter default, 50 interactive)")
 	runCmd.Flags().Bool("with-git-diff", false, "Append `git diff` as context")
 	runCmd.Flags().Bool("with-git-staged", false, "Append `git diff --staged` as context")
