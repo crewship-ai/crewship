@@ -220,3 +220,55 @@ func TestExtractPayload_AbsoluteLinkInOutputRecordedIncomplete(t *testing.T) {
 		t.Errorf("absolute hard link: err = %v, want a refusal", err)
 	}
 }
+
+// A link whose target walks through another kept link reads as staying
+// inside its section but resolves above it. Each link alone passes the
+// lexical check, in either order, so the payload must be refused as a whole.
+func TestExtractPayload_RefusesLinkChainEscape(t *testing.T) {
+	for _, entries := range [][]payloadEntry{
+		{
+			{name: "system/web/var-lib/a/up", typeflag: tar.TypeSymlink, linkname: ".."},
+			{name: "system/web/var-lib/e", typeflag: tar.TypeSymlink, linkname: "a/up/../x"},
+		},
+		{
+			{name: "memory/web/e", typeflag: tar.TypeSymlink, linkname: "d1/d2/d3/up/../../../etc/shadow"},
+			{name: "memory/web/d1/d2/d3/up", typeflag: tar.TypeSymlink, linkname: "../../.."},
+		},
+		{
+			// An unclean entry name must still count as the link it is.
+			{name: "crew/web/a//up", typeflag: tar.TypeSymlink, linkname: ".."},
+			{name: "crew/web/a/up/l", typeflag: tar.TypeSymlink, linkname: "../../x"},
+		},
+		{
+			{name: "crew/web/a/./up", typeflag: tar.TypeSymlink, linkname: ".."},
+			{name: "crew/web/e", typeflag: tar.TypeSymlink, linkname: "a/up/../x"},
+		},
+		{
+			// Through the run home's absolute .memory link and back up.
+			{name: "crew/web/runs/morgan/r1/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+			{name: "crew/web/runs/morgan/r1/x", typeflag: tar.TypeSymlink, linkname: ".memory/../../../../etc"},
+		},
+	} {
+		_, err := ExtractPayload(context.Background(), bytes.NewReader(buildPayloadTarZst(t, entries)))
+		if !errors.Is(err, ErrInvalidManifest) {
+			t.Errorf("%+v: err = %v, want an invalid-bundle refusal", entries, err)
+		}
+	}
+
+	// Chains that stay inside, a loop that never resolves, and a link
+	// through the run home's .memory link all restore.
+	data := buildPayloadTarZst(t, []payloadEntry{
+		{name: "memory/web/pkg/a/up", typeflag: tar.TypeSymlink, linkname: ".."},
+		{name: "memory/web/pkg/e", typeflag: tar.TypeSymlink, linkname: "a/up/a/up/x"},
+		{name: "memory/web/loop1", typeflag: tar.TypeSymlink, linkname: "loop2"},
+		{name: "memory/web/loop2", typeflag: tar.TypeSymlink, linkname: "loop1"},
+		{name: "crew/web/agents/morgan/.memory/MEMORY.md", body: []byte("m")},
+		{name: "crew/web/runs/morgan/r1/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "crew/web/runs/morgan/r1/notes", typeflag: tar.TypeSymlink, linkname: ".memory/../../morgan"},
+	})
+	p, err := ExtractPayload(context.Background(), bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("in-section link chains must restore: %v", err)
+	}
+	_ = p.Close()
+}

@@ -182,13 +182,23 @@ func (s skippedLinks) items(workspace string) []IncompleteItem {
 }
 
 // sectionLinks remembers the symlinks ExtractPayload kept in the memory/,
-// crew/ and system/ sections. A relative link there may climb inside its
-// section, so a later entry written THROUGH such a link could land
-// somewhere the literal check never saw ("a/b/up -> ..", then
-// "a/b/up/l -> ../../x" really resolves above the section). A genuine
-// archive never holds an entry below a symlink, because tar does not
-// follow links, so any such entry is refused.
-type sectionLinks map[string]struct{}
+// crew/ and system/ sections, by cleaned entry name, with their targets.
+// A relative link there may climb inside its section, so two things the
+// per-link lexical check never sees could still reach outside it:
+//
+//   - an entry written THROUGH a kept link ("a/b/up -> ..", then
+//     "a/b/up/l"). A genuine archive never holds an entry below a symlink,
+//     because tar does not follow links, so checkParents refuses it.
+//   - a link whose target walks through another kept link ("a/up -> ..",
+//     then "e -> a/up/../x", which reads as "a/x" but resolves above the
+//     section). verify resolves every kept link the way the kernel would,
+//     following the other kept links, once the whole payload is read, so
+//     the order of the entries does not matter.
+type sectionLinks map[string]string
+
+// maxLinkHops matches Linux's limit on symlinks followed in one lookup
+// (ELOOP). A chain that long never resolves, so it cannot escape either.
+const maxLinkHops = 40
 
 // checkParents refuses an entry whose parent directory chain, inside its
 // section, passes through a symlink kept earlier.
@@ -200,7 +210,7 @@ func (s sectionLinks) checkParents(hdrName, name string) error {
 	if !ok {
 		return nil
 	}
-	for d := path.Dir(strings.TrimSuffix(name, "/")); len(d) > len(root); d = path.Dir(d) {
+	for d := path.Dir(path.Clean(name)); len(d) > len(root); d = path.Dir(d) {
 		if _, hit := s[d]; hit {
 			return fmt.Errorf("%w: payload entry %q lies below the symbolic link %q", ErrInvalidManifest, hdrName, d)
 		}
@@ -209,6 +219,8 @@ func (s sectionLinks) checkParents(hdrName, name string) error {
 }
 
 // remember records a kept symlink of a memory/, crew/ or system/ section.
+// The name is cleaned so "a//up" or "a/./up" match the "a/up" a later
+// entry or link target walks through.
 func (s sectionLinks) remember(hdr *tar.Header, name string) {
 	if hdr.Typeflag != tar.TypeSymlink {
 		return
@@ -216,5 +228,88 @@ func (s sectionLinks) remember(hdr *tar.Header, name string) {
 	if _, ok := linkSectionRoot(name); !ok {
 		return
 	}
-	s[strings.TrimSuffix(name, "/")] = struct{}{}
+	s[path.Clean(name)] = hdr.Linkname
+}
+
+// verify resolves every kept link against its section, following the
+// other kept links, and refuses the payload when one ends above the
+// section root.
+func (s sectionLinks) verify() error {
+	names := make([]string, 0, len(s))
+	for n := range s {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if err := s.resolve(n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s sectionLinks) resolve(name string) error {
+	root, ok := linkSectionRoot(name)
+	if !ok {
+		return nil
+	}
+	escape := func() error {
+		return fmt.Errorf("%w: payload entry %q link target %q leaves its section through another link", ErrInvalidManifest, name, s[name])
+	}
+	rel := strings.Trim(strings.TrimPrefix(name, root), "/")
+	if rel == "" {
+		return escape()
+	}
+	var stack []string
+	if d := path.Dir(rel); d != "." {
+		stack = strings.Split(d, "/")
+	}
+	// start returns the components to walk for a target, resetting the
+	// stack for an absolute one. The only absolute link kept in these
+	// sections is the run home's .memory link, which names the crew's own
+	// /crew mount.
+	start := func(target string) ([]string, bool) {
+		if !path.IsAbs(target) {
+			return strings.Split(target, "/"), true
+		}
+		if strings.HasPrefix(root, "crew/") && strings.HasPrefix(target, "/crew/") {
+			stack = stack[:0]
+			return strings.Split(strings.TrimPrefix(target, "/crew/"), "/"), true
+		}
+		return nil, false
+	}
+	queue, ok := start(s[name])
+	if !ok {
+		return escape()
+	}
+	hops := 0
+	for len(queue) > 0 {
+		c := queue[0]
+		queue = queue[1:]
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) == 0 {
+				return escape()
+			}
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		stack = append(stack, c)
+		target, isLink := s[root+"/"+strings.Join(stack, "/")]
+		if !isLink {
+			continue
+		}
+		if hops++; hops > maxLinkHops {
+			return nil
+		}
+		stack = stack[:len(stack)-1]
+		next, ok := start(target)
+		if !ok {
+			return escape()
+		}
+		queue = append(next, queue...)
+	}
+	return nil
 }

@@ -533,6 +533,12 @@ func ExtractPayload(ctx context.Context, payload io.Reader, stagingParents ...st
 		}
 	}
 
+	// Every kept link is known now; resolve each through the others so a
+	// chain of in-section links cannot point above its section.
+	if err := kept.verify(); err != nil {
+		return nil, err
+	}
+
 	// Close every inner tar writer and distribute file paths into the
 	// typed lookup maps. Keep the files themselves — the caller opens
 	// them fresh when streaming into CopyTo.
