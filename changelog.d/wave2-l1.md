@@ -1,0 +1,4 @@
+- Stopping an issue no longer cancels it if it was approved at the same moment; Stop now reports that the issue has moved on.
+- A failed mission can always be resumed again. Missions left stuck in "resuming" by an interrupted resume are returned to failed on upgrade.
+- A mission an agent creates in a crew that needs approval is always saved together with its approval request, so it can no longer start without one.
+- Deleting a crew or a cancelled mission works again after any of its issues has run.
