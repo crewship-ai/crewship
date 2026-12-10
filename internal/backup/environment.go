@@ -531,7 +531,7 @@ func SanitizeRestoredConfig(c EnvironmentConfig) (EnvironmentConfig, []UnsafeSet
 	}
 	out.SecurityOpt = nil
 	for _, o := range c.SecurityOpt {
-		if unsafeSecurityOpt(o) || customSeccompProfile(o) {
+		if !restoredSecurityOptAllowed(o) {
 			dropped = append(dropped, UnsafeSetting{Kind: UnsafeSecurityOpt, Detail: o})
 			continue
 		}
@@ -556,23 +556,58 @@ func SanitizeRestoredConfig(c EnvironmentConfig) (EnvironmentConfig, []UnsafeSet
 	return out, dropped
 }
 
-// customSeccompProfile reports a seccomp option that carries its own
-// profile (inline JSON or a path) instead of the daemon's default. The
-// daemon applies such a profile as written, so one whose default action is
-// SCMP_ACT_ALLOW is seccomp=unconfined under another spelling. A record read
-// back from a bundle cannot be told apart from that, so a recreated
-// container gets the default profile and the option is listed as dropped.
-func customSeccompProfile(o string) bool {
-	v, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(o)), "seccomp")
-	if !ok || len(v) == 0 || (v[0] != '=' && v[0] != ':') {
+// restoredSecurityOptAllowed is the allowlist for a security option read
+// back from a bundle. A denylist cannot keep up with the spellings that
+// weaken confinement (an SELinux category range or another unconfined type,
+// Podman's unmask or proc-opts, a systempaths profile), so a recreated
+// container keeps only the options that confine it the way the runtime's
+// default does, and every other one is dropped and reported:
+//
+//   - no-new-privileges, as Crewship writes it for every crew container
+//     (also in the :true and =true spellings Docker and Podman accept);
+//   - seccomp with the runtime's default profile (default, builtin);
+//   - apparmor with the runtime's default profile: docker-default, or the
+//     containers-default-<version> profile Podman reports on AppArmor hosts;
+//   - an SELinux label level with one sensitivity and at most two explicit
+//     categories, the shape the runtime itself assigns (s0:c123,c456). A
+//     range (s0-s0:...) or a category span (c0.c1023) dominates other
+//     containers' files and is dropped.
+func restoredSecurityOptAllowed(o string) bool {
+	lo := strings.ToLower(strings.TrimSpace(o))
+	switch lo {
+	case "no-new-privileges", "no-new-privileges:true", "no-new-privileges=true":
+		return true
+	}
+	key, val, ok := cutSecurityOpt(lo)
+	if !ok {
 		return false
 	}
-	switch strings.TrimSpace(v[1:]) {
-	case "builtin", "default":
-		return false
+	switch key {
+	case "seccomp":
+		return val == "default" || val == "builtin"
+	case "apparmor":
+		return val == "docker-default" || podmanDefaultAppArmor.MatchString(val)
+	case "label":
+		level, ok := strings.CutPrefix(val, "level:")
+		return ok && singleSELinuxLevel.MatchString(level)
 	}
-	return true
+	return false
 }
+
+// cutSecurityOpt splits key=value or the older key:value spelling.
+func cutSecurityOpt(o string) (key, value string, ok bool) {
+	i := strings.IndexAny(o, "=:")
+	if i <= 0 {
+		return "", "", false
+	}
+	return o[:i], o[i+1:], true
+}
+
+var (
+	podmanDefaultAppArmor = regexp.MustCompile(`^containers-default-[0-9]+(\.[0-9]+)*$`)
+	// One sensitivity, then at most two single categories.
+	singleSELinuxLevel = regexp.MustCompile(`^s[0-9]+(:c[0-9]+(,c[0-9]+)?)?$`)
+)
 
 // environmentImageRefPattern is the shape environmentImageRef produces:
 // crewship-env/<name>:<id>, a tag in Crewship's own environment repository.
