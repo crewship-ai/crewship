@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { toast } from "sonner"
 import {
   AlertTriangle,
   CheckCircle2,
@@ -168,6 +169,8 @@ export function EscalationResponseCard({
         setError(err.error || "Failed to resolve")
         return
       }
+      const body = (await res.json().catch(() => null)) as { note?: string } | null
+      if (body?.note) toast.warning(body.note)
       setResolution("")
       onResolved()
     } catch {

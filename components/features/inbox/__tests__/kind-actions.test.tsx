@@ -13,6 +13,7 @@ import type { InboxItem } from "@/hooks/use-inbox"
 const apiFetch = vi.fn()
 const waitpointDecide = vi.fn()
 const escalationResolve = vi.fn()
+const toastWarning = vi.fn()
 const toastError = vi.fn()
 const toastSuccess = vi.fn()
 
@@ -34,6 +35,7 @@ vi.mock("sonner", () => ({
   toast: {
     error: (...a: unknown[]) => toastError(...a),
     success: (...a: unknown[]) => toastSuccess(...a),
+    warning: (...a: unknown[]) => toastWarning(...a),
     info: vi.fn(),
   },
 }))
@@ -136,6 +138,13 @@ describe("credential escalations", () => {
     expect(screen.queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Reject/ })).toBeInTheDocument()
     expect(screen.getByText(/crew’s escalations panel/i)).toBeInTheDocument()
+  })
+
+  it("passes on the server's note that a rejected credential stays active", async () => {
+    escalationResolve.mockResolvedValueOnce({ ok: true, note: "It was not removed." })
+    mount(item({ kind: "escalation", source_id: "esc-1", payload: { escalation_type: "CREDENTIAL" } }))
+    fireEvent.click(screen.getByRole("button", { name: /Reject/ }))
+    await waitFor(() => expect(toastWarning).toHaveBeenCalledWith("It was not removed."))
   })
 
   it("points at the source when the row has no escalations record behind it", async () => {

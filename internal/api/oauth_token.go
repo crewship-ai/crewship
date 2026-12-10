@@ -310,28 +310,67 @@ func refreshOAuthCredential(ctx context.Context, db *sql.DB, req oauthRefreshReq
 	if resp.ExpiresIn > 0 {
 		expiresAt = time.Now().Add(time.Duration(resp.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
 	}
-	res, err := db.ExecContext(ctx, `
-		UPDATE credentials SET encrypted_value = ?, oauth_refresh_token_enc = ?, oauth_token_expires_at = ?, updated_at = datetime('now')
-		WHERE id = ? AND status = 'ACTIVE' AND deleted_at IS NULL AND oauth_refresh_token_enc = ?`,
-		newAccess, newRefresh, expiresAt, req.credentialID, req.refreshEnc)
+	return storeRefreshedOAuthTokens(ctx, db, req, newAccess, newRefresh, expiresAt)
+}
+
+// storeRefreshedOAuthTokens writes a refresh result unless the credential moved
+// on during the call. The stored ciphertext alone does not tell: re-encryption
+// under a new key changes it and keeps the token, and dropping the result then
+// would lose the only refresh token the provider still accepts.
+func storeRefreshedOAuthTokens(ctx context.Context, db *sql.DB, req oauthRefreshRequest, newAccess, newRefresh, expiresAt string) (accessEnc string, refreshed bool, err error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("store refreshed tokens: %w", err)
 	}
-	n, err := res.RowsAffected()
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	access, refresh, err := currentOAuthTokens(ctx, tx, req.credentialID)
+	if err != nil {
+		return "", false, err
+	}
+	if !sameOAuthSecret(refresh, req.refreshEnc) {
+		return access, false, nil // reconnected
+	}
+	if newRefresh == req.refreshEnc {
+		newRefresh = refresh
+	}
+	if sameOAuthSecret(access, req.accessEnc) {
+		_, err = tx.ExecContext(ctx, `
+			UPDATE credentials SET encrypted_value = ?, oauth_refresh_token_enc = ?, oauth_token_expires_at = ?, updated_at = datetime('now')
+			WHERE id = ?`, newAccess, newRefresh, expiresAt, req.credentialID)
+		access, refreshed = newAccess, true
+	} else {
+		// Somebody stored a newer access token and kept the refresh token,
+		// which this refresh may have spent: keep theirs, store the successor.
+		_, err = tx.ExecContext(ctx, `
+			UPDATE credentials SET oauth_refresh_token_enc = ?, updated_at = datetime('now') WHERE id = ?`,
+			newRefresh, req.credentialID)
+	}
 	if err != nil {
 		return "", false, fmt.Errorf("store refreshed tokens: %w", err)
 	}
-	if n == 0 {
-		access, _, err := currentOAuthTokens(ctx, db, req.credentialID)
-		return access, false, err
+	if err := tx.Commit(); err != nil {
+		return "", false, fmt.Errorf("store refreshed tokens: %w", err)
 	}
-	return newAccess, true, nil
+	return access, refreshed, nil
+}
+
+// sameOAuthSecret reports whether two stored values hold the same token.
+func sameOAuthSecret(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, errX := encryption.Decrypt(a)
+	y, errY := encryption.Decrypt(b)
+	return errX == nil && errY == nil && x == y
 }
 
 // currentOAuthTokens reads the stored ciphertexts of a credential that may
 // still be refreshed, or errOAuthCredentialChanged.
-func currentOAuthTokens(ctx context.Context, db *sql.DB, credID string) (accessEnc, refreshEnc string, err error) {
-	err = db.QueryRowContext(ctx, `
+func currentOAuthTokens(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, credID string) (accessEnc, refreshEnc string, err error) {
+	err = q.QueryRowContext(ctx, `
 		SELECT encrypted_value, COALESCE(oauth_refresh_token_enc, '') FROM credentials
 		WHERE id = ? AND status = 'ACTIVE' AND deleted_at IS NULL`, credID).Scan(&accessEnc, &refreshEnc)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -385,9 +424,13 @@ func classifyOAuthRefreshFailure(status int, body []byte) error {
 		"bad_refresh_token", "invalid_refresh_token":
 		return &oauthRefreshRejectedError{msg + ": " + answer.Error}
 	}
-	// RFC 6749 section 5.2 answers a refused grant with 400 or 401. Anything
-	// else, such as a proxy's 403, is not a verdict on the token.
-	if status == http.StatusBadRequest || status == http.StatusUnauthorized {
+	// RFC 6749 section 5.2 answers a refused grant with 400 or 401; some
+	// providers send 200 with an error code of their own. 410 says the endpoint
+	// is gone for good. Anything else, such as a proxy's 403 or a 404 during a
+	// deployment, is not a verdict on the token.
+	switch {
+	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status == http.StatusGone,
+		status == http.StatusOK && answer.Error != "":
 		return &oauthRefreshRejectedError{msg}
 	}
 	return errors.New(msg)

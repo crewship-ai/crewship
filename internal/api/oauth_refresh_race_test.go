@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,6 +120,10 @@ func TestOAuthRefresh_SweepAndPreRunRefreshOnce(t *testing.T) {
 	<-entered
 	got := make(chan string, 1)
 	go func() { got <- rig.preRun(context.Background()) }()
+	// Give the run time to call the endpoint as well, which it must not do.
+	for deadline := time.Now().Add(300 * time.Millisecond); rig.hits.Load() == 1 && time.Now().Before(deadline); {
+		runtime.Gosched()
+	}
 	close(release)
 	<-swept
 
@@ -176,6 +181,33 @@ func TestOAuthRefresh_LateAnswerDoesNotOverwriteNewerState(t *testing.T) {
 	}
 }
 
+// Re-encryption under a new key rewrites the stored values during the call. The
+// provider has already retired refresh-1, so the answer must still be stored.
+func TestOAuthRefresh_ReencryptedMeanwhileStillStoresTheAnswer(t *testing.T) {
+	rig := newOAuthRaceRig(t)
+	rig.answer = func(int32, *http.Request) (int, string) {
+		rig.exec(t, `UPDATE credentials SET encrypted_value = ?, oauth_refresh_token_enc = ? WHERE id = ?`,
+			covEnc(t, "access-1"), covEnc(t, "refresh-1"), oauthRaceCred)
+		return http.StatusOK, rotatedBody
+	}
+	rig.sweep(context.Background())
+	rig.assertStored(t, "ACTIVE", "access-2", "refresh-2")
+}
+
+// A newer access token stored during the call stays, and the rotated refresh
+// token is not lost with the rest of the answer.
+func TestOAuthRefresh_NewerAccessTokenStays(t *testing.T) {
+	rig := newOAuthRaceRig(t)
+	rig.answer = func(int32, *http.Request) (int, string) {
+		rig.exec(t, `UPDATE credentials SET encrypted_value = ? WHERE id = ?`, covEnc(t, "access-new"), oauthRaceCred)
+		return http.StatusOK, rotatedBody
+	}
+	if got := decryptOrFatal(t, rig.preRun(context.Background())); got != "access-new" {
+		t.Errorf("run was handed %q, want access-new", got)
+	}
+	rig.assertStored(t, "ACTIVE", "access-new", "refresh-2")
+}
+
 func TestOAuthRefresh_OnlyDefinitiveRejectionExpires(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -189,6 +221,9 @@ func TestOAuthRefresh_OnlyDefinitiveRejectionExpires(t *testing.T) {
 		{"temporary code on a 400", 400, `{"error":"temporarily_unavailable"}`, "ACTIVE"},
 		{"blocked by a proxy", 403, `<html>blocked</html>`, "ACTIVE"},
 		{"unreadable success", 200, `<html>login</html>`, "ACTIVE"},
+		{"endpoint missing", 404, ``, "ACTIVE"},
+		{"endpoint gone", 410, ``, "EXPIRED"},
+		{"provider's own code sent as 200", 200, `{"error":"incorrect_client_credentials"}`, "EXPIRED"},
 		{"dead grant", 400, `{"error":"invalid_grant"}`, "EXPIRED"},
 		{"refused client", 401, `{"error":"invalid_client"}`, "EXPIRED"},
 		{"dead grant on a 403", 403, `{"error":"invalid_grant"}`, "EXPIRED"},

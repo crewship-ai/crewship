@@ -22,11 +22,14 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/codexauth"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
@@ -153,17 +156,29 @@ func isCodexProviderLogin(credType, provider, mode string) bool {
 // (the file it points at is gone) and rewriting a 0400 file adds shell/portability
 // risk for no security gain. It clears on the next container boot.
 func buildCredRemoveScript(agentSlug, envVar, credType, provider, mode string, fieldKeys []string) string {
-	paths := credSecretPaths(agentSlug, envVar, credType, provider, mode, fieldKeys)
+	return credRemoveScript(credSecretPaths(agentSlug, envVar, credType, provider, mode, fieldKeys), sql.NullInt64{})
+}
+
+// credRemoveScript removes paths. A run writes its /secrets files when it
+// starts, so one written after overriddenSince holds the overriding credential
+// and stays; an older one, or one whose time cannot be read, is removed. Login
+// files in a HOME are rewritten by their CLI, so their time proves nothing and
+// they are always removed.
+func credRemoveScript(paths []string, overriddenSince sql.NullInt64) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("rm -f")
-	for _, p := range paths {
-		b.WriteString(" ")
-		b.WriteString(quoteWithGlob(p))
+	quoted := make([]string, len(paths))
+	guard := overriddenSince.Valid
+	for i, p := range paths {
+		quoted[i] = quoteWithGlob(p)
+		guard = guard && strings.HasPrefix(p, "/secrets/")
 	}
-	return b.String()
+	list := strings.Join(quoted, " ")
+	if !guard {
+		return "rm -f " + list
+	}
+	return fmt.Sprintf(`for f in %s; do [ "$(stat -c %%Y "$f" 2>/dev/null)" -gt %d ] 2>/dev/null || rm -f "$f"; done`, list, overriddenSince.Int64)
 }
 
 // quoteWithGlob single-quotes a path while leaving any `*` outside the quotes,
@@ -254,7 +269,12 @@ type credentialFiles struct {
 	loginMode    string
 }
 
-type credentialFileTarget struct{ agentSlug, crewID, crewSlug, envVar, credType, provider, adapter string }
+type credentialFileTarget struct {
+	agentSlug, crewID, crewSlug, envVar, credType, provider, adapter string
+	// overriddenSince is when another credential took over this slot for the
+	// agent through a more specific binding (Unix seconds), or NULL.
+	overriddenSince sql.NullInt64
+}
 
 // listCredentialFiles reads who holds the credential and which files it has.
 // Deleting a credential removes its links and its fields, so a delete calls
@@ -273,14 +293,18 @@ func listCredentialFiles(ctx context.Context, q interface {
 	// fall out below when credSecretPaths returns no paths. Only live agents
 	// in live crews have a running container to reach.
 	rows, err := q.QueryContext(ctx, `
-		SELECT a.slug, cr.id, cr.slug, ac.env_var_name, c.type, c.provider, a.cli_adapter
+		SELECT a.slug, cr.id, cr.slug, ac.env_var_name, c.type, c.provider, a.cli_adapter, NULL
 		FROM agent_credentials ac
 		JOIN agents a       ON a.id = ac.agent_id AND a.deleted_at IS NULL
 		JOIN credentials c  ON c.id = ac.credential_id
 		JOIN crews cr       ON cr.id = a.crew_id AND cr.deleted_at IS NULL
 		WHERE ac.credential_id = ? AND c.workspace_id = ?
 		UNION
-		SELECT a.slug, cr.id, cr.slug, b.slot, c.type, c.provider, a.cli_adapter
+		SELECT a.slug, cr.id, cr.slug, b.slot, c.type, c.provider, a.cli_adapter,
+		  (SELECT MIN(CAST(strftime('%s', x.created_at) AS INTEGER)) FROM credential_bindings x
+		    WHERE x.workspace_id = b.workspace_id AND x.slot = b.slot AND x.credential_id <> b.credential_id
+		      AND ((x.scope = 'AGENT' AND x.agent_id = a.id AND b.scope <> 'AGENT')
+		        OR (x.scope = 'CREW' AND x.crew_id = a.crew_id AND b.scope = 'WORKSPACE')))
 		FROM credential_bindings b
 		JOIN credentials c ON c.id = b.credential_id
 		JOIN agents a ON a.workspace_id = b.workspace_id AND a.deleted_at IS NULL
@@ -290,7 +314,7 @@ func listCredentialFiles(ctx context.Context, q interface {
 		JOIN crews cr ON cr.id = a.crew_id AND cr.deleted_at IS NULL
 		WHERE b.credential_id = ? AND c.workspace_id = ?
 		UNION
-		SELECT a.slug, cr.id, cr.slug, c.name, c.type, c.provider, a.cli_adapter
+		SELECT a.slug, cr.id, cr.slug, c.name, c.type, c.provider, a.cli_adapter, NULL
 		FROM credential_crews cc
 		JOIN credentials c ON c.id = cc.credential_id
 		JOIN agents a ON a.crew_id = cc.crew_id AND a.workspace_id = c.workspace_id AND a.deleted_at IS NULL
@@ -303,7 +327,7 @@ func listCredentialFiles(ctx context.Context, q interface {
 	defer rows.Close()
 	for rows.Next() {
 		var t credentialFileTarget
-		if err := rows.Scan(&t.agentSlug, &t.crewID, &t.crewSlug, &t.envVar, &t.credType, &t.provider, &t.adapter); err != nil {
+		if err := rows.Scan(&t.agentSlug, &t.crewID, &t.crewSlug, &t.envVar, &t.credType, &t.provider, &t.adapter, &t.overriddenSince); err != nil {
 			return files, fmt.Errorf("scan holder: %w", err)
 		}
 		files.targets = append(files.targets, t)
@@ -347,12 +371,16 @@ func listCredentialFiles(ctx context.Context, q interface {
 }
 
 // removeCredentialFiles removes the listed files from every running container
-// except those of crews keepCrew names.
+// except those of crews keepCrew names. One exec per container, several at a
+// time, so one that hangs does not use up the time of the others.
 func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provider.ContainerProvider, files credentialFiles, keepCrew func(crewID string) bool) {
+	type crewScript struct {
+		crewID, container string
+		lines             []string
+	}
+	var scripts []*crewScript
+	byCrew := map[string]*crewScript{}
 	for _, t := range files.targets {
-		if keepCrew != nil && keepCrew(t.crewID) {
-			continue
-		}
 		// The stored env_var_name is normalised the SAME way the delivery path
 		// normalises it (credential_slot_delivery.go), because the file on disk
 		// carries the delivered name, not the stored one. Rows written before
@@ -365,45 +393,87 @@ func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provide
 				"agent_slug", t.agentSlug, "env_var", t.envVar)
 			continue
 		}
-		t.envVar = envVar
-		script := buildCredRemoveScript(t.agentSlug, t.envVar, t.credType, t.provider, files.loginMode, files.fieldKeys)
+		paths := credSecretPaths(t.agentSlug, envVar, t.credType, t.provider, files.loginMode, files.fieldKeys)
+		var lines []string
+		if script := credRemoveScript(paths, t.overriddenSince); script != "" {
+			lines = append(lines, script)
+		}
 		if t.adapter == "OPENCODE" {
 			// This file is a complete per-run projection of authorized keys.
 			// Removing it is conservative when one grant is revoked; the next
 			// run reconstructs it from the remaining grants, never stale disk.
-			if script != "" {
-				script += "\n"
-			}
-			for _, p := range agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel) {
-				script += "rm -f " + quoteWithGlob(p) + "\n"
-			}
-			script = strings.TrimSuffix(script, "\n")
+			lines = append(lines, credRemoveScript(agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel), sql.NullInt64{}))
 		}
-		if script == "" {
+		if len(lines) == 0 {
 			continue // type has no on-disk form
 		}
-		container := ctr.CrewContainerName(t.crewID, t.crewSlug)
-		res, execErr := ctr.Exec(ctx, provider.ExecConfig{
-			ContainerID: container,
-			Cmd:         []string{"sh", "-c", script},
-			User:        "1001:1001",
-		})
-		if execErr != nil {
-			// Overwhelmingly "container not running" — expected and benign
-			// (nothing to remove; won't re-materialize post-revoke).
-			logger.Debug("revoke reconcile: exec skipped (container likely stopped)",
-				"credential_id", files.credentialID, "crew_id", t.crewID, "error", execErr)
+		cs := byCrew[t.crewID]
+		if cs == nil {
+			cs = &crewScript{crewID: t.crewID, container: ctr.CrewContainerName(t.crewID, t.crewSlug)}
+			byCrew[t.crewID] = cs
+			scripts = append(scripts, cs)
+		}
+		cs.lines = append(cs.lines, lines...)
+	}
+
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, cs := range scripts {
+		if keepCrew != nil && keepCrew(cs.crewID) {
 			continue
 		}
-		if res != nil && res.Reader != nil {
-			_, _ = io.Copy(io.Discard, res.Reader)
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			cctx, cancel := context.WithTimeout(ctx, credRemoveTimeout)
+			defer cancel()
+			err := execCredRemove(cctx, ctr, cs.container, strings.Join(cs.lines, "\n"))
+			switch {
+			case err == nil:
+			case cctx.Err() != nil || errors.Is(err, errCredRemoveFailed):
+				logger.Warn("revoke reconcile: removal did not finish, the secret may still be readable in this container",
+					"credential_id", files.credentialID, "crew_id", cs.crewID, "error", err)
+			default:
+				// Overwhelmingly "container not running" — expected and benign
+				// (nothing to remove; won't re-materialize post-revoke).
+				logger.Debug("revoke reconcile: exec skipped (container likely stopped)",
+					"credential_id", files.credentialID, "crew_id", cs.crewID, "error", err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// credRemoveTimeout bounds the removal in one container.
+const credRemoveTimeout = 5 * time.Second
+
+var errCredRemoveFailed = errors.New("removal script failed")
+
+// execCredRemove runs script in the container as the agent UID and waits for it.
+func execCredRemove(ctx context.Context, ctr provider.ContainerProvider, container, script string) error {
+	res, err := ctr.Exec(ctx, provider.ExecConfig{
+		ContainerID: container,
+		Cmd:         []string{"sh", "-c", script},
+		User:        "1001:1001",
+	})
+	if err != nil || res == nil {
+		return err
+	}
+	if res.Reader != nil {
+		// The attached stream does not follow ctx; closing it ends the copy.
+		stop := context.AfterFunc(ctx, func() { _ = res.Reader.Close() })
+		_, _ = io.Copy(io.Discard, res.Reader)
+		if stop() {
 			_ = res.Reader.Close()
 		}
-		if res != nil {
-			if running, code, ierr := ctr.ExecInspect(ctx, res.ExecID); ierr == nil && !running && code != 0 {
-				logger.Warn("revoke reconcile: rm exited non-zero",
-					"credential_id", files.credentialID, "crew_id", t.crewID, "agent_slug", t.agentSlug, "exit_code", code)
-			}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
+	if running, code, err := ctr.ExecInspect(ctx, res.ExecID); err == nil && !running && code != 0 {
+		return fmt.Errorf("%w: exit code %d", errCredRemoveFailed, code)
+	}
+	return nil
 }

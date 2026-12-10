@@ -680,6 +680,8 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	recordCredentialEventBestEffort(r.Context(), h.db, h.logger, credID, AuditEventRevoke, "", clientIP(r),
 		map[string]any{"deleted_by": deletedBy, "soft_delete": true})
 
+	auditFromRequest(r, h.db, "credential.delete", "CREDENTIAL", credID, nil)
+
 	// Reach into any running crew container and remove this credential's
 	// materialized /secrets file(s) so a revoke actually takes effect for a
 	// live agent, not just on the next boot (#814). Detached from the request
@@ -689,8 +691,6 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
 	removeCredentialFiles(rctx, h.logger, h.container, files, nil)
-
-	auditFromRequest(r, h.db, "credential.delete", "CREDENTIAL", credID, nil)
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
