@@ -50,6 +50,7 @@ type RestoreReplayFunc func(ctx context.Context, tx *sql.Tx, workspaceIDs []stri
 
 // restoreReplays maps a file migration's version to its scoped replay.
 var restoreReplays = map[int]RestoreReplayFunc{
+	20261119163553: replayRetirePageGrantsOfGoneOwnerCrews,
 	20261119175019: replayRevokeDeletedAgentCredentialGrants,
 	20261205151434: replayMCPBindingCredentialApproval,
 	20261205185757: replayRoutineHTTPCredentialApprovals,
@@ -96,6 +97,32 @@ func runScopedReplay(ctx context.Context, tx *sql.Tx, version int, workspaceIDs 
 		}
 	}
 	return nil
+}
+
+// replayRetirePageGrantsOfGoneOwnerCrews restates the one-time sweep of
+// 20261119163553_page_owner_crew_deleted: a live page grant whose issuer held
+// standing only through the page's owning crew, and that crew is deleted or
+// sits in another workspace, is retired. A bundle from before that migration
+// can carry such a grant unretired; restored as-is it would keep granting
+// access on a newer instance where an in-place upgrade retired it.
+//
+// The view page_grant_verdicts already reads ownership the new way on the
+// target, so the restated statement is the migration's own, limited to pages
+// of the restored workspaces.
+//
+// Scope: pages in a restored workspace. Idempotent: a retired grant no longer
+// matches `retired_at IS NULL`, so a second run changes nothing, and the
+// retirement trigger records each grant in page_grant_retired_issuances once.
+func replayRetirePageGrantsOfGoneOwnerCrews(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261119163553, workspaceIDs,
+		`UPDATE page_grants SET retired_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		 WHERE rowid IN (SELECT v.grant_rowid FROM page_grant_verdicts v
+		                   JOIN pages p ON p.id = v.page_id
+		                   JOIN crews oc ON oc.id = p.owner_crew_id
+		                  WHERE v.retired_at IS NULL AND v.issuer_standing = 0
+		                    AND (oc.deleted_at IS NOT NULL OR oc.workspace_id <> p.workspace_id)
+		                    AND p.workspace_id IN (SELECT value FROM json_each(?1)))`,
+	)
 }
 
 // replayRevokeDeletedAgentCredentialGrants restates

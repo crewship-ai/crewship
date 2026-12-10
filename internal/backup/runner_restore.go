@@ -123,6 +123,14 @@ type RestoreOptions struct {
 	EnvironmentStore          *EnvironmentStore
 	ServiceSnapshots          ServiceSnapshotRuntime
 	RecoverServiceMaintenance bool
+	// AllowPlaintextLegacy accepts a bundle whose manifest says its payload
+	// is not encrypted even though the caller supplied a passphrase or an
+	// identity. No release writes such a bundle (create refuses
+	// --no-encrypt), and the manifest is not protected by the key, so a
+	// plaintext manifest next to a supplied key is refused by default: it is
+	// the shape of a bundle someone stripped of its encryption (#7). Only a
+	// caller that knows it holds a legacy development bundle sets this.
+	AllowPlaintextLegacy bool
 }
 
 // RestoreResult summarises what was restored.
@@ -250,8 +258,34 @@ type RestoreResult struct {
 	AttachmentsConflicts      int
 	// Incomplete lists what this restore could not land: the gaps the
 	// bundle's manifest already recorded, plus what the restore itself
-	// found (attachment blobs absent from the bundle or in conflict).
+	// found (attachment blobs absent from the bundle or in conflict, and
+	// entries the payload extraction left out, such as absolute links in a
+	// crew's /output or /crew: kind link_skipped).
 	Incomplete []IncompleteItem
+	// UsersCreated counts the bundle users this restore created on the
+	// target; each is an identity that can sign in here. Users already on
+	// the target (by id or email) keep their own rows and are not counted.
+	// InstanceRolesDropped counts those created users whose bundle row
+	// carried an instance role: a workspace or crew bundle never grants
+	// instance authority, so the role was written empty. Zero on a dry run.
+	UsersCreated         int
+	InstanceRolesDropped int
+	// RevokedRowsKept counts, per table, bundle rows this restore did not
+	// land because the target holds a deleted (revoked) row with the same
+	// id: a webhook, credential, grant, invitation or public link revoked
+	// here after the bundle was taken stays revoked. These rows are not
+	// counted again in RowsInsertedShortfalls. Nil on a dry run.
+	RevokedRowsKept map[string]int
+	// EnvironmentRebuilds names the restored crews whose recorded
+	// environment image this restore did not land and the target does not
+	// have. They were restored and marked to rebuild their environment on
+	// their next start, which may resolve newer dependencies.
+	EnvironmentRebuilds []string
+	// MigrationReplays lists the file migrations this restore re-applied,
+	// limited to the restored workspaces, because the target had run them
+	// and the bundle was taken before them (database.RestoreReplayFor). On
+	// a dry run: the ones it would re-apply.
+	MigrationReplays []int
 }
 
 // warnSecurityLevelClamps emits the operator-facing warning for a restore
@@ -391,10 +425,16 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// never replacing, a new name that is a free slug — is one rule shared
 	// with the restore checks (restore_target.go), applied before anything
 	// is read or rewritten.
+	// A plaintext manifest next to a supplied key is refused before anything
+	// else is read: see checkPlaintextBundle.
+	if err := checkPlaintextBundle(manifest, opts); err != nil {
+		return nil, err
+	}
 	spec, err := TargetFromOptions(opts)
 	if err != nil {
 		return nil, err
 	}
+	spec.WorkspaceByID = DBWorkspaceByID(db)
 	if _, err := ValidateRestoreTarget(ctx, manifest, spec, DBSlugLookup(db)); err != nil {
 		return nil, err
 	}
@@ -466,6 +506,12 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// Refuse unqualified scope transformation or history collision before any
 	// destination admission, replacement, service import or database write.
 	if !opts.FilesOnly {
+		// The payload must be the workspace the manifest (which the caller
+		// was authorized against) names, before any rewrite touches it and
+		// on a dry run too (#15).
+		if err := checkPayloadWorkspaceAnchor(manifest, extracted.DBDump); err != nil {
+			return nil, err
+		}
 		if err := validateWaitpointIdentities(extracted.DBDump); err != nil {
 			return nil, err
 		}
@@ -1048,7 +1094,10 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			}
 			out = append(kept, restoreSide...)
 		}
-		return out
+		// What the payload extraction itself left out (absolute links in a
+		// crew's /output or /crew): never landed by any restore of this
+		// bundle, so every report of it names them.
+		return append(out, extracted.Incomplete...)
 	}
 	// #2009: compare what the decrypted payload actually carries against
 	// what the manifest recorded at create time — the same comparison
@@ -1072,6 +1121,15 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		if err := servicePlan.selectGenerations(); err != nil {
 			return nil, err
 		}
+	}
+
+	// File migrations the target ran and the bundle predates: their data
+	// transforms are re-applied, scoped to the restored workspaces, inside
+	// the restore transaction (see runRestoreReplays). An empty manifest
+	// version list (a hand-built bundle) cannot say what it predates.
+	var replayVersions []int
+	if !opts.FilesOnly && extracted.DBDump != nil && len(manifest.SchemaMigrationVersions) > 0 {
+		replayVersions = restoreReplayVersions(AppliedMigrationVersions(ctx, db), manifest.SchemaMigrationVersions)
 	}
 
 	// Dry-run short-circuit: all validation already ran (manifest
@@ -1166,6 +1224,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			DroppedColumns:            droppedColumns,
 			IssueCountersMigrated:     issueCountersMigrated,
 			PayloadRowCountMismatches: payloadMismatches,
+			MigrationReplays:          replayVersions,
 
 			// A dry run of a FORKED restore already performed the
 			// re-sign, in memory, on its way here — reporting 0 would
@@ -1231,6 +1290,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			RestoredWorkspaceID: opts.ResumeWorkspaceID,
 			CrewsCount:          len(manifest.Contents.Crews),
 			CrewsRestored:       crewsRestored,
+			// Only what this run itself left out: links the extraction
+			// dropped from the files it just landed.
+			Incomplete: extracted.Incomplete,
 		}, nil
 	}
 
@@ -1258,6 +1320,8 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	}()
 
 	var stats RestoreStats
+	// The scoped migration replays that ran inside the restore transaction.
+	var migrationReplays []int
 	// Set inside the ReconcileUsersByEmail preInsertStep below, to however
 	// many bundle users it aligned onto a matching target id by email —
 	// each of those is expected to no-op on insert, not a shortfall. Read
@@ -1345,6 +1409,11 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			// claim behind.
 			PostInsert: func(ctx context.Context, tx *sql.Tx) error {
 				var err error
+				// Before anything else reads the restored rows: a replay
+				// can retire a grant or add an approval they depend on.
+				if migrationReplays, err = runRestoreReplays(ctx, tx, replayVersions, restoredWorkspaceIDs(extracted.DBDump), opts.Logger); err != nil {
+					return err
+				}
 				if _, err := checkedTranscriptChats(ctx, tx, extracted.DBDump, true); err != nil {
 					return err
 				}
@@ -1500,7 +1569,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// excluded/discounted because their shortfall is the designed outcome
 	// of an INSERT OR IGNORE or a legitimate pre-#1797 counter merge, not
 	// a sign anything went wrong — see its doc comment.
-	rowsInsertedShortfalls := compareRowCounts(expectedInsertCounts(manifest.Contents.TableRowCounts, reconciledUsers, stats.IssueCountersRowsCollapsed), stats.RowsInsertedByTable)
+	rowsInsertedShortfalls := compareRowCounts(expectedInsertCountsKeeping(manifest.Contents.TableRowCounts, reconciledUsers, stats.IssueCountersRowsCollapsed, stats.RevokedRowsKept), stats.RowsInsertedByTable)
 	warnRowCountMismatches(opts.Logger, "rows inserted", rowsInsertedShortfalls)
 
 	// No-op restore detection: the bundle carried rows but every one
@@ -1540,6 +1609,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			AttachmentsMissing:        attachmentStats.Missing,
 			AttachmentsConflicts:      attachmentStats.Conflicts,
 			Incomplete:                restoreIncomplete(),
+			RevokedRowsKept:           stats.RevokedRowsKept,
 		}, fmt.Errorf("%w: 0 of %d rows inserted — every primary key collided with an existing row. Restore into a clean target instance, or supply --as-workspace to re-scope IDs (workspace scope only)", ErrNoOpRestore, stats.RowsSeen)
 	}
 
@@ -1571,6 +1641,11 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		AttachmentsMissing:         attachmentStats.Missing,
 		AttachmentsConflicts:       attachmentStats.Conflicts,
 		Incomplete:                 restoreIncomplete(),
+		UsersCreated:               stats.UsersCreated,
+		InstanceRolesDropped:       stats.InstanceRolesDropped,
+		RevokedRowsKept:            stats.RevokedRowsKept,
+		EnvironmentRebuilds:        stats.EnvironmentRebuilds,
+		MigrationReplays:           migrationReplays,
 	}, nil
 }
 
@@ -1817,4 +1892,112 @@ func firstWorkspaceSlug(dump *DBDump) string {
 		return s
 	}
 	return ""
+}
+
+// ErrPlaintextBundleRefused is the refusal for a bundle whose manifest says
+// its payload is plaintext while the caller supplied a key. It wraps
+// ErrInvalidManifest.
+var ErrPlaintextBundleRefused = fmt.Errorf("%w: the bundle claims to be unencrypted although a key was supplied", ErrInvalidManifest)
+
+// checkPlaintextBundle refuses the plaintext downgrade (#7). The manifest is
+// plain JSON beside the payload and is protected by neither the key nor the
+// payload checksum, so flipping encryption.enabled to false and replacing the
+// payload is all it takes to make a passphrase restore read rows nobody
+// sealed. No release writes a plaintext bundle (create refuses
+// --no-encrypt, upload refuses one), so a caller who brings a key expects
+// an encrypted payload and a plaintext one is refused unless the caller
+// explicitly allows a legacy plaintext bundle.
+//
+// A restore with no key at all keeps reading a plaintext bundle: that is the
+// only way the development bundles written before encryption became
+// mandatory restore, and the caller who supplied nothing was not relying on
+// the key to vouch for the payload. It is logged as such.
+func checkPlaintextBundle(m *Manifest, opts RestoreOptions) error {
+	if m == nil || m.Encryption.Enabled {
+		return nil
+	}
+	keySupplied := opts.Passphrase != "" || len(opts.Identities) > 0
+	if keySupplied && !opts.AllowPlaintextLegacy {
+		return fmt.Errorf("%w. A passphrase or identity was given, but this bundle's manifest says its payload is not encrypted. "+
+			"No Crewship release writes unencrypted bundles, and the manifest is not protected by the key, "+
+			"so this is either a development bundle from before encryption was required or a bundle whose encryption was stripped after it was written. "+
+			"Nothing was restored. Restore an unmodified copy of the bundle; only if you know this is a legacy unencrypted bundle, restore it without a passphrase or identity",
+			ErrPlaintextBundleRefused)
+	}
+	msg := "restoring an unencrypted legacy bundle: its contents are vouched for only by its own manifest"
+	slog.Warn("backup restore: " + msg)
+	if opts.Logger != nil {
+		opts.Logger("WARNING: " + msg)
+	}
+	return nil
+}
+
+// restoreReplayVersions returns, in ascending order, the migrations the
+// target has applied that the bundle's manifest does not list and that have
+// a scoped restore replay (database.RestoreReplayFor).
+func restoreReplayVersions(applied, bundleVersions []int) []int {
+	bundleSet := make(map[int]bool, len(bundleVersions))
+	for _, v := range bundleVersions {
+		bundleSet[v] = true
+	}
+	var out []int
+	for _, v := range applied {
+		if !bundleSet[v] && database.RestoreReplayFor(v) != nil {
+			out = append(out, v)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// restoredWorkspaceIDs names the workspaces a restore writes: every workspace
+// row of the dump, after any fork remap. A crew bundle carries its one parent
+// workspace row.
+func restoredWorkspaceIDs(dump *DBDump) []string {
+	if dump == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range dump.Tables["workspaces"] {
+		if id := rowString(r, "id"); id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// runRestoreReplays re-applies, inside the restore transaction, the data
+// transform of every file migration in versions to the restored workspaces
+// (#12). An in-place upgrade ran those transforms over the rows that existed
+// then; a bundle taken before them lands its rows in the old shape after they
+// ran here. Without the replay a restored copy differs from an upgraded one:
+// revoked grants come back, approvals are missing.
+//
+// Inside the transaction, so a failed replay rolls the whole restore back
+// instead of leaving it committed and half-migrated. Returns the versions it
+// ran.
+func runRestoreReplays(ctx context.Context, tx *sql.Tx, versions []int, workspaceIDs []string, logger func(string)) ([]int, error) {
+	if len(versions) == 0 || len(workspaceIDs) == 0 {
+		return nil, nil
+	}
+	var ran []int
+	for _, v := range versions {
+		fn := database.RestoreReplayFor(v)
+		if fn == nil {
+			continue
+		}
+		if logger != nil {
+			logger(fmt.Sprintf("restore replay: re-applying migration v%d to the restored workspace(s), because the bundle predates it", v))
+		}
+		if err := fn(ctx, tx, workspaceIDs); err != nil {
+			return ran, errors.Join(
+				ErrRestoreBackfillFailed,
+				fmt.Errorf("backup: re-apply migration v%d to the restored rows (the restore was rolled back, nothing was written): %w", v, err),
+			)
+		}
+		ran = append(ran, v)
+	}
+	return ran, nil
 }

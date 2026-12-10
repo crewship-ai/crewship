@@ -71,7 +71,7 @@ func (f *replayFixture) replay(version int, workspaceIDs ...string) {
 
 func TestRestoreReplayFor_RegistersTheFileMigrationsThatRewriteRows(t *testing.T) {
 	known := knownMigrationVersionSet()
-	for _, v := range []int{20261119175019, 20261205151434, 20261205185757} {
+	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757} {
 		if RestoreReplayFor(v) == nil {
 			t.Errorf("v%d has no restore replay", v)
 		}
@@ -235,6 +235,65 @@ func TestRestoreReplay_RoutineApprovalsScopedToRestoredRoutines(t *testing.T) {
 	}
 }
 
+// A bundle from before 20261119163553 can carry a live grant whose issuer held
+// standing only through the page's owning crew, which is deleted or sits in
+// another workspace. The replay retires it in the restored workspace only,
+// leaves grants with other standing alone, and a second run changes nothing.
+func TestRestoreReplay_RetiresPageGrantsOfGoneOwnerCrewInRestoredWorkspaceOnly(t *testing.T) {
+	f := newReplayFixture(t)
+	f.exec(`INSERT INTO users(id,email,full_name) VALUES('admin','a@x.test','A'),('dead','d@x.test','D'),('live','l@x.test','L'),('reader','r@x.test','R')`)
+	for _, ws := range []string{"ws_a", "ws_b"} {
+		f.exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, ?, ?)`, ws, ws, strings.ReplaceAll(ws, "_", "-"))
+		for _, u := range []string{"admin", "dead", "live", "reader"} {
+			role := "MEMBER"
+			if u == "admin" {
+				role = "ADMIN"
+			}
+			f.exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES(?,?,?,?)`, "m_"+u+"_"+ws, ws, u, role)
+		}
+		// The crew was deleted before the grant rows were written, the shape
+		// an rc.1 bundle lands in: no trigger ever saw the deletion.
+		f.exec(`INSERT INTO crews(id,workspace_id,name,slug,deleted_at) VALUES(?,?,'Dead','dead','2026-11-01T00:00:00Z')`, "c_dead_"+ws, ws)
+		f.exec(`INSERT INTO crews(id,workspace_id,name,slug) VALUES(?,?,'Live','live')`, "c_live_"+ws, ws)
+		f.exec(`INSERT INTO crew_members(id,crew_id,user_id,role) VALUES(?,?,'dead','MEMBER')`, "cm_dead_"+ws, "c_dead_"+ws)
+		f.exec(`INSERT INTO crew_members(id,crew_id,user_id,role) VALUES(?,?,'live','MEMBER')`, "cm_live_"+ws, "c_live_"+ws)
+		f.exec(`INSERT INTO pages(id,workspace_id,slug,name,owner_crew_id,spec_json) VALUES(?,?,'p-dead','P',?,'{}')`, "p_dead_"+ws, ws, "c_dead_"+ws)
+		f.exec(`INSERT INTO pages(id,workspace_id,slug,name,owner_crew_id,spec_json) VALUES(?,?,'p-live','P',?,'{}')`, "p_live_"+ws, ws, "c_live_"+ws)
+		f.exec(`INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES
+			(?,'user','reader','read','dead'),
+			(?,'user','live','read','admin'),
+			(?,'user','reader','read','live')`, "p_dead_"+ws, "p_dead_"+ws, "p_live_"+ws)
+	}
+	retired := func(page, issuer string) bool {
+		t.Helper()
+		return f.count(`SELECT COUNT(*) FROM page_grants WHERE page_id=? AND granted_by_user_id=? AND retired_at IS NOT NULL`, page, issuer) == 1
+	}
+	for _, page := range []string{"p_dead_ws_a", "p_dead_ws_b"} {
+		if retired(page, "dead") {
+			t.Fatalf("fixture: %s grant by the dead crew's member is already retired; the test cannot see the replay", page)
+		}
+	}
+	for pass := 0; pass < 2; pass++ {
+		f.replay(20261119163553, "ws_a")
+		for _, tc := range []struct {
+			page, issuer string
+			want         bool
+		}{
+			{"p_dead_ws_a", "dead", true},   // standing only through the deleted crew
+			{"p_dead_ws_a", "admin", false}, // standing from the ADMIN role
+			{"p_live_ws_a", "live", false},  // live owning crew
+			{"p_dead_ws_b", "dead", false},  // workspace not restored
+		} {
+			if got := retired(tc.page, tc.issuer); got != tc.want {
+				t.Errorf("pass %d: %s by %s retired = %v, want %v", pass, tc.page, tc.issuer, got, tc.want)
+			}
+		}
+		if n := f.count(`SELECT COUNT(*) FROM page_grant_retired_issuances WHERE page_id='p_dead_ws_a' AND granted_by_user_id='dead'`); n != 1 {
+			t.Errorf("pass %d: %d retired-issuance rows for the retired grant, want 1", pass, n)
+		}
+	}
+}
+
 // restoreReplayFloor is the newest migration of v0.1.0-rc.1, the oldest
 // release whose bundles a restore has to carry forward. A file migration at or
 // below it predates every released bundle, so its transform is already in
@@ -251,8 +310,6 @@ var restoreReplayExemptions = map[int]string{
 		"a restored crew with NULL is the before-first-selection state the trigger in the same migration handles",
 	20261118191400: "seeds the instance singleton run_failure_notice_state, which no workspace bundle carries (IntentExcludeRuntime)",
 	20261118191401: "seeds a global feature_flags row; global flag defaults are not part of a workspace bundle",
-	20261119163553: "KNOWN GAP, no replay yet: retires page_grants whose owner crew is deleted or moved; a bundle from " +
-		"rc.1 restores such grants unretired. Tracked as a follow-up to the restore-replay work",
 	20261204230737: "KNOWN GAP, no replay yet: drops the old Claude release-policy assertion from crews.cached_requirements " +
 		"so images requalify; a restored rc.1-rc.3 crew keeps the old assertion. Tracked as a follow-up",
 	20261206165000: "crew_network_requests and this backfill shipped in the same release (rc.4, from 20261206162126); " +

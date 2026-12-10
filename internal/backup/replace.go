@@ -168,6 +168,12 @@ func ReplaceWorkspaceContentsWithOptions(ctx context.Context, tx *sql.Tx, bundle
 // Both lookups are deduplicated. An empty slug skips the slug
 // branch (defensive — shouldn't happen for a real bundle but a
 // custom-constructed dump might lack one).
+//
+// The two rules can land on two different workspaces: the bundle's
+// workspace was renamed here and a new workspace then took its old name.
+// Wiping both would delete a workspace nobody asked to replace, so when
+// both are live the replace is refused, naming both (#16). A deleted
+// workspace on either side is what the replace brings back, and is wiped.
 func resolveTargetWorkspaceIDs(ctx context.Context, tx *sql.Tx, bundleID, bundleSlug string) ([]string, error) {
 	seen := map[string]bool{}
 	out := []string{}
@@ -183,6 +189,7 @@ func resolveTargetWorkspaceIDs(ctx context.Context, tx *sql.Tx, bundleID, bundle
 	}
 
 	// Branch 2: slug match (post-nuke DR scenario).
+	var bySlug []string
 	if bundleSlug != "" {
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM workspaces WHERE slug = ?`, bundleSlug)
 		if err != nil {
@@ -194,6 +201,7 @@ func resolveTargetWorkspaceIDs(ctx context.Context, tx *sql.Tx, bundleID, bundle
 			if err := rows.Scan(&id); err != nil {
 				return nil, err
 			}
+			bySlug = append(bySlug, id)
 			if !seen[id] {
 				seen[id] = true
 				out = append(out, id)
@@ -202,8 +210,62 @@ func resolveTargetWorkspaceIDs(ctx context.Context, tx *sql.Tx, bundleID, bundle
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
+		_ = rows.Close()
+	}
+	if direct.Valid && direct.String != "" {
+		if err := refuseReplaceIDSlugSplit(ctx, tx, direct.String, bundleSlug, bySlug); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
+}
+
+// refuseReplaceIDSlugSplit refuses a replace whose id match is a workspace
+// that no longer carries the bundle's name while that name belongs to a
+// different live workspace. With workspaces.slug UNIQUE, an id match that
+// still carries the name is the only workspace the name can match.
+func refuseReplaceIDSlugSplit(ctx context.Context, tx *sql.Tx, idMatch, bundleSlug string, slugMatches []string) error {
+	if bundleSlug == "" {
+		return nil
+	}
+	var other string
+	for _, id := range slugMatches {
+		if id != idMatch {
+			other = id
+			break
+		}
+	}
+	if other == "" {
+		return nil
+	}
+	byID, err := replaceMatchTx(ctx, tx, idMatch)
+	if err != nil {
+		return err
+	}
+	if byID.Slug == bundleSlug {
+		return nil
+	}
+	bySlug, err := replaceMatchTx(ctx, tx, other)
+	if err != nil {
+		return err
+	}
+	return refuseAmbiguousReplace(bundleSlug, &byID, &bySlug)
+}
+
+func replaceMatchTx(ctx context.Context, tx *sql.Tx, id string) (replaceMatch, error) {
+	m := replaceMatch{ID: id}
+	hasDeleted, err := tableHasColumn(ctx, tx, "workspaces", "deleted_at")
+	if err != nil {
+		return m, err
+	}
+	q := `SELECT COALESCE(slug, ''), 0 FROM workspaces WHERE id = ?`
+	if hasDeleted {
+		q = `SELECT COALESCE(slug, ''), deleted_at IS NOT NULL FROM workspaces WHERE id = ?`
+	}
+	if err := tx.QueryRowContext(ctx, q, id).Scan(&m.Slug, &m.Deleted); err != nil {
+		return m, fmt.Errorf("backup: look up workspace %s for --replace: %w", id, err)
+	}
+	return m, nil
 }
 
 // discoverScopedTablesTx is the tx-bound twin of DiscoverScopedTables.

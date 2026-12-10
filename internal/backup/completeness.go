@@ -101,11 +101,29 @@ func compareRowCounts(recorded, actual map[string]int) []TableRowCountMismatch {
 //     not excluded outright, so a genuine issue_counters shortfall (an
 //     unresolvable crew, a real PK collision) still surfaces.
 func expectedInsertCounts(recorded map[string]int, reconciledUsers, issueCountersCollapsed int) map[string]int {
+	return expectedInsertCountsKeeping(recorded, reconciledUsers, issueCountersCollapsed, nil)
+}
+
+// expectedInsertCountsKeeping is expectedInsertCounts that also discounts
+// the bundle rows a restore deliberately did not land because the target
+// holds a deleted (revoked) row with the same id (RestoreStats.
+// RevokedRowsKept). Each of those is reported on its own, as a kept
+// revocation; counting it a second time as an inserted shortfall would make
+// every plain restore over a workspace with a deleted webhook or credential
+// read as partial. Floored at 0 per table like the other discounts, so a
+// shortfall the kept revocations do not explain still surfaces.
+func expectedInsertCountsKeeping(recorded map[string]int, reconciledUsers, issueCountersCollapsed int, revokedKept map[string]int) map[string]int {
 	if len(recorded) == 0 {
 		return recorded
 	}
 	adjusted := make(map[string]int, len(recorded))
 	for table, n := range recorded {
+		if kept := revokedKept[table]; kept > 0 {
+			n -= kept
+			if n < 0 {
+				n = 0
+			}
+		}
 		switch table {
 		case "skills":
 			continue
