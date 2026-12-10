@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -328,5 +329,54 @@ func TestMemoryReadsTakeAtMostTwoExecs(t *testing.T) {
 	}
 	if strings.Contains(c.calls[0][2], "alex") {
 		t.Error("a path is part of the script")
+	}
+}
+
+// The batch must not read a file the prompt may not use, whatever the block
+// builders do with it later.
+func TestMemoryBatchReadsOnlyWhatTheRequestAllows(t *testing.T) {
+	const agent, crew = "/crew/agents/alex/.memory/", "/crew/shared/.memory/"
+	slug := memory.UserSlug("u1", "ws1")
+	peer, model := peerCardContainerPath("alex", slug), userModelContainerPath(slug)
+	for _, tc := range []struct {
+		name          string
+		change        func(*AgentRunRequest, *Orchestrator)
+		reads, spares []string
+	}{
+		{name: "lead in a private chat", reads: []string{agent + "AGENT.md", crew + "CREW.md", crew + "lessons.md", peer, model}},
+		{name: "group chat", change: func(r *AgentRunRequest, _ *Orchestrator) { r.ChatVisibility = "GROUP" },
+			reads: []string{agent + "AGENT.md", crew + "CREW.md"}, spares: []string{peer, model}},
+		{name: "no consent", change: func(_ *AgentRunRequest, o *Orchestrator) {
+			o.personalizationAllowed = func(context.Context, string, string) (bool, error) { return false, nil }
+		}, reads: []string{agent + "AGENT.md"}, spares: []string{peer, model}},
+		{name: "user model kept on the host", change: func(_ *AgentRunRequest, o *Orchestrator) {
+			o.userModelReader = func(context.Context, string, string) (string, error) { return "", nil }
+		}, reads: []string{peer}, spares: []string{model}},
+		{name: "not a lead", change: func(r *AgentRunRequest, _ *Orchestrator) { r.AgentRole = "AGENT" },
+			reads: []string{crew + "CREW.md"}, spares: []string{crew + "lessons.md"}},
+		{name: "no crew", change: func(r *AgentRunRequest, _ *Orchestrator) { r.CrewID, r.CrewSlug = "", "" },
+			reads: []string{agent + "AGENT.md"}, spares: []string{crew + "CREW.md", crew + "lessons.md", crew + "daily"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &memoryShell{covContainer: &covContainer{}, t: t, root: t.TempDir(), shell: []string{"/bin/sh"}, exits: map[string]int{}}
+			o, req := New(c, newMemState(), covQuietLogger()), memoryRequest()
+			if tc.change != nil {
+				tc.change(&req, o)
+			}
+			o.buildMemoryContext(t.Context(), req, 0)
+			if len(c.calls) != 1 {
+				t.Fatalf("%d execs, want the batch to cover every read: %v", len(c.calls), c.calls[1:])
+			}
+			for _, p := range tc.reads {
+				if !slices.Contains(c.calls[0], p) {
+					t.Errorf("does not read %s", p)
+				}
+			}
+			for _, p := range tc.spares {
+				if slices.Contains(c.calls[0], p) {
+					t.Errorf("reads %s", p)
+				}
+			}
+		})
 	}
 }

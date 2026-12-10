@@ -810,6 +810,10 @@ type Orchestrator struct {
 	// read can still be attributed to the run it follows.
 	containerRuns sync.Map
 
+	// missedInventories holds the containers (by ID) whose last inventory was
+	// dropped. The next one may find that run's packages, so it names no run.
+	missedInventories sync.Map
+
 	// Inventories that run after RunAgent returned (deferContainerSnapshot).
 	// StopAccepting cancels snapshotCtx and waits for them.
 	snapshotCtx    context.Context

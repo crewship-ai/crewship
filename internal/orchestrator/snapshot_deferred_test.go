@@ -274,3 +274,104 @@ func TestYieldCrewInventoriesReleasesTheContainer(t *testing.T) {
 		t.Fatalf("%d more probes started after the teardown asked to stop", got-execs)
 	}
 }
+
+// replyHook starts another run while a1's reply is being journaled.
+type replyHook struct {
+	*inventoryEmitter
+	once sync.Once
+	hook func()
+}
+
+func (e *replyHook) Emit(ctx context.Context, entry JournalEntry) (string, error) {
+	if entry.Type == "chat.agent_response" && entry.AgentID == "a1" {
+		e.once.Do(e.hook)
+	}
+	return e.inventoryEmitter.Emit(ctx, entry)
+}
+
+func TestInventoryDoesNotNameARunOvertakenWhileItsReplyIsJournaled(t *testing.T) {
+	r := newInventoryRig(t)
+	close(r.release)
+	inventory := r.container.route
+	agent := covNewRunContainer(covRunOpts{stream: `{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}` + "\n"}).route
+	r.container.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		if strings.Contains(covScript(cfg), "dpkg-query") {
+			return inventory(cfg)
+		}
+		return agent(cfg)
+	}
+	overtaken := false
+	r.o.SetJournal(&replyHook{inventoryEmitter: r.journal, hook: func() {
+		overtaken = true
+		r.run(t, "a2", make(chan struct{})) // its own inventory never starts
+	}})
+	r.run(t, "a1", nil)
+	r.o.StopAccepting()
+	if !overtaken || r.journal.count() != 1 {
+		t.Fatalf("overtaken %v, entries %d, want true and 1", overtaken, r.journal.count())
+	}
+	if e := r.journal.entries[0]; e.AgentID != "" || e.Payload["run_id"] != nil {
+		t.Fatalf("state after a2 is attributed to %q, run %v", e.AgentID, e.Payload["run_id"])
+	}
+}
+
+// A dropped inventory leaves its run's packages to the next one, which must not
+// credit them to its own run. Once the state is known, runs are named again.
+func TestInventoryAfterADroppedOneNamesNoRun(t *testing.T) {
+	for name, drop := range map[string]func(*testing.T, *inventoryRig){
+		"refused teardown": func(t *testing.T, r *inventoryRig) {
+			r.run(t, "a1", make(chan struct{}))
+			r.o.YieldCrewInventories(t.Context(), "crew1")
+			close(r.release)
+		},
+		"deadline": func(t *testing.T, r *inventoryRig) {
+			orig := snapshotProbeTimeout
+			snapshotProbeTimeout = 100 * time.Millisecond
+			r.run(t, "a1", nil)
+			snapshotProbeTimeout = orig
+			close(r.release)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInventoryRig(t)
+			drop(t, r)
+			r.run(t, "a2", nil)
+			if r.journal.count() != 1 {
+				t.Fatalf("entries = %d, want 1", r.journal.count())
+			}
+			if e := r.journal.entries[0]; e.AgentID != "" || e.Payload["run_id"] != nil {
+				t.Fatalf("a1's packages are attributed to %q, run %v", e.AgentID, e.Payload["run_id"])
+			}
+			r.o.snapshotHashMu.Lock()
+			clear(r.o.snapshotHashCache) // as if a3 changed the packages
+			r.o.snapshotHashMu.Unlock()
+			r.run(t, "a3", nil)
+			if r.journal.count() != 2 || r.journal.entries[1].AgentID != "a3" {
+				t.Fatalf("a3's change is not attributed to it: %+v", r.journal.entries)
+			}
+		})
+	}
+}
+
+type stoppableContainer struct {
+	*covContainer
+	stop func(context.Context, string)
+}
+
+func (c *stoppableContainer) SetOptionalRuntimeUseStopper(fn func(context.Context, string)) {
+	c.stop = fn
+}
+
+func TestNewLetsTeardownStopInventories(t *testing.T) {
+	c := &stoppableContainer{covContainer: covNewRunContainer(covRunOpts{})}
+	r := newInventoryRig(t)
+	r.o = New(c, newLockedMemState(), covQuietLogger())
+	if c.stop == nil {
+		t.Fatal("the provider cannot ask for inventories to stop")
+	}
+	r.run(t, "a1", make(chan struct{}))
+	c.stop(t.Context(), "crew1")
+	if r.holds() != 0 {
+		t.Fatalf("holds = %d after the provider asked to stop, want 0", r.holds())
+	}
+}

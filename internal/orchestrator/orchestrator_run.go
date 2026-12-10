@@ -1152,6 +1152,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	})
 	rawOutput, outputErr := o.streamOutput(execCtx, result, req, tappedHandler, secretValues)
+	// Read as soon as the output ended: a run admitted during the analysis
+	// and bookkeeping below is newer than this one.
+	runsAtEnd := o.containerRunCount(req.ContainerID).Load()
 	var streamErr *RunOutputError
 	if errors.As(outputErr, &streamErr) && streamErr.DeadlineSource == RunDeadlineAgent {
 		streamErr.Limit = timeout
@@ -1249,10 +1252,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		o.markAgentOnline(cleanCtx, req, map[string]any{"reason": "loop_detected"})
 		return fmt.Errorf("run aborted: agent repeated the same tool call %d times (stuck loop)", loopGuardThreshold)
 	}
-
-	// Read as soon as the output ended: a run admitted during the analysis
-	// and bookkeeping below is newer than this one.
-	runsAtEnd := o.containerRunCount(req.ContainerID).Load()
 
 	var running bool
 	var exitCode int

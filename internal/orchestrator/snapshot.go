@@ -123,6 +123,7 @@ func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunR
 		select {
 		case <-req.InventoryAfter:
 		case <-yieldCtx.Done():
+			o.missedInventories.Store(req.ContainerID, true)
 			return
 		}
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotProbeTimeout)
@@ -191,8 +192,9 @@ func (o *Orchestrator) stopDeferredSnapshots() {
 // An entry names the run (agent, mission, chat, trace) only when no other run
 // started in the container between that run's end and the end of the probe.
 // Otherwise the state may be the later run's work, and the entry describes the
-// container alone. A run that was already active when this one ended is not
-// told apart: both shared the container all along.
+// container alone. The same holds after an inventory that was dropped: its
+// run's packages are found only now. A run that was already active when this
+// one ended is not told apart: both shared the container all along.
 func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRunRequest, containerID string, run snapshotRun) {
 	// Decouple from the request ctx so a user cancelling chat right at
 	// run-end doesn't cancel the snapshot probe (snapshot survives the
@@ -221,6 +223,16 @@ func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req 
 	lock.Lock()
 	defer lock.Unlock()
 
+	_, missed := o.missedInventories.Load(containerID)
+	known := false // the journal has the state this inventory read
+	defer func() {
+		if known {
+			o.missedInventories.Delete(containerID)
+		} else {
+			o.missedInventories.Store(containerID, true)
+		}
+	}()
+
 	// A hard upper bound, so a hung dpkg-query / npm ls can't wedge run
 	// completion.
 	probeCtx, cancel := context.WithTimeout(ctx, snapshotProbeTimeout)
@@ -239,7 +251,7 @@ func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req 
 		return
 	}
 	capturedAt := time.Now().UTC()
-	attributed := o.containerRunCount(containerID).Load() == run.runs
+	attributed := !missed && o.containerRunCount(containerID).Load() == run.runs
 
 	hash := snap.Hash()
 	// Atomic claim under the lock: skip if (a) an identical snapshot was
@@ -253,6 +265,7 @@ func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req 
 	o.snapshotHashMu.Lock()
 	if prev, seen := o.snapshotHashCache[containerID]; seen && prev == hash {
 		o.snapshotHashMu.Unlock()
+		known = true
 		return
 	}
 	existing, hasPending := o.snapshotPending[containerID]
@@ -340,6 +353,7 @@ func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req 
 		return
 	}
 
+	known = true
 	// Emit succeeded — now safe to record the hash so subsequent runs
 	// with identical state can short-circuit.
 	o.snapshotHashMu.Lock()
