@@ -3,6 +3,7 @@
 - **A failed mission can always be resumed.** An interrupted resume could leave a mission stuck in "resuming", where it could not be resumed, restarted or cancelled. Resume now happens in one step, and stuck missions are returned to failed on upgrade.
 - **Stopping an issue no longer cancels one that was approved at the same moment.** Stop now reports that the issue has moved on.
 - **An MCP server an agent was opted out of stays out when a database read fails partway.** The request now fails instead of continuing with a partial list. The chat footer likewise reports an error instead of wrongly confirming who can read the agent's files.
+- **A credential granted to an agent under automatic leases can no longer end up without an expiry.** Approving or supplying a credential an agent asked for saved the grant and its lease separately; if the lease failed to save, the agent kept the credential with no time limit. Both are now saved together, and supplying a value reports an error instead.
 - **Approving several agent runs in a chat at once no longer freezes the server.** Each approval held a database connection while waiting for another one, so five at a time could block all of them.
 - **Document requests no longer fail for good in a chat with a very long reply** (over 1 MiB, for example one with a lot of tool output).
 - **Automatic escalations from the low-confidence gate show up in the daily standup** and sort correctly in a crew's escalation list. Existing ones are corrected on upgrade.
