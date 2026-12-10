@@ -4,6 +4,9 @@
  * Links built elsewhere (Chat, Integrations, the Inbox) still say
  * ?tab=work, ?tab=skills, ?tab=credentials or ?tab=settings; each lands on
  * the tab that holds that content now.
+ *
+ * Files is not a tab: a crew's and an agent's files live in the dock at the
+ * bottom of Crews. ?tab=files opens that dock (see opensFilesDock).
  */
 export type CrewTab = "overview" | "team" | "tools" | "env" | "memory" | "settings"
 export type AgentTab = "overview" | "persona" | "model" | "tools" | "memory" | "settings"
@@ -57,6 +60,11 @@ export function agentTabFromParam(raw: string | null | undefined): AgentTab {
   if (!raw) return "overview"
   if (AGENT_TABS.some((t) => t.id === raw)) return raw as AgentTab
   return AGENT_LEGACY[raw] ?? "overview"
+}
+
+/** ?tab=files, and the older ?tab=shared and ?tab=output, open the dock's Files. */
+export function opensFilesDock(raw: string | null | undefined): boolean {
+  return raw === "files" || raw === "shared" || raw === "output"
 }
 
 /** Overview is the default and is left out of the URL. */

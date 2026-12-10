@@ -433,6 +433,44 @@ func (p *Provider) Delete(_ context.Context, path string) error {
 	return root.RemoveAll(rel)
 }
 
+// ErrCrossUnit is Rename's answer for two paths in different storage units
+// (an agent's home and a crew's shared tree): the caller copies instead.
+var ErrCrossUnit = errors.New("rename across storage units")
+
+// Rename moves from to to inside one storage unit, never over an existing
+// name (fs.ErrExist) and never onto or through a symbolic link.
+func (p *Provider) Rename(_ context.Context, from, to string) error {
+	src, relFrom, err := p.openRoot(from, false)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	relTo, err := p.resolve(to)
+	if err != nil {
+		return err
+	}
+	if storageUnit(relTo) != src.unit {
+		return ErrCrossUnit
+	}
+	if relFrom == "." || relTo == "." {
+		return fmt.Errorf("refuse to rename the storage root")
+	}
+	if st, err := src.Lstat(relFrom); err != nil {
+		return err
+	} else if st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refuse symlink source: %s", from)
+	}
+	if _, err := src.Lstat(relTo); err == nil {
+		return fs.ErrExist
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := src.MkdirAll(filepath.Dir(relTo), 0775); err != nil {
+		return fmt.Errorf("create parent dir: %w", err)
+	}
+	return src.Rename(relFrom, relTo)
+}
+
 // Exists reports whether a file or directory exists at the given path.
 func (p *Provider) Exists(_ context.Context, path string) (bool, error) {
 	root, rel, err := p.openRoot(path, false)

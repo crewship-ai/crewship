@@ -625,6 +625,13 @@ func (h *AgentHandler) DeleteChat(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "delete chat: private artifact provenance", err)
 		return
 	}
+	// Blob-stored attachments go with the chat by cascade; their digests are
+	// read first so the blobs can be reclaimed after the commit.
+	blobDigests, err := chatAttachmentBlobDigests(r.Context(), tx, workspaceID, chatID)
+	if err != nil {
+		replyInternalError(w, h.logger, "delete chat: attachment digests", err)
+		return
+	}
 	for _, stmt := range []struct {
 		q    string
 		args []any
@@ -651,6 +658,7 @@ func (h *AgentHandler) DeleteChat(w http.ResponseWriter, r *http.Request) {
 	// fail the delete (the operator's chat is already gone, and the
 	// residual is a disk-space leak, not a correctness bug).
 	h.cleanupChatAttachments(agentCrewID, agentSlug, chatID)
+	reclaimAttachmentDigests(context.WithoutCancel(r.Context()), h.db, h.logger, h.storagePath, workspaceID, blobDigests)
 
 	h.broadcastAgentEvent("inbox.updated", workspaceID, map[string]string{
 		"source": "chat_deleted",
@@ -662,8 +670,9 @@ func (h *AgentHandler) DeleteChat(w http.ResponseWriter, r *http.Request) {
 
 // cleanupChatAttachments removes the on-disk attachment directory for a
 // deleted chat: <storagePath>/<crewID>/<slug>/attachments/<chatId>/,
-// the exact tree AgentChatAttachment writes to via the IPC files/save
-// path. Best-effort: every early-return / error is a silent no-op or a
+// the tree chat attachments were written to before they moved to the
+// blob store (attachments.storage = 'output'). Blob-stored attachments are
+// reclaimed by digest instead (reclaimAttachmentDigests). Best-effort: every early-return / error is a silent no-op or a
 // WARN — callers have already committed the DB delete and a blob
 // residual must never turn a successful delete into a 500.
 //

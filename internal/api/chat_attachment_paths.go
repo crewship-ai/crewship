@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/journal"
 )
 
 // A chat attachment is stored in the agent's folder, at
@@ -52,6 +53,19 @@ func attachmentPathSegments(crewID, p string) []string {
 // isAttachmentsDir: the folder that holds chat attachments, in any case.
 func isAttachmentsDir(name string) bool { return strings.EqualFold(name, "attachments") }
 
+// isRunsDir: the folder that holds an agent's run records, in any case.
+func isRunsDir(name string) bool { return strings.EqualFold(name, "runs") }
+
+// runRecordFolderRun returns the run id a run-record path belongs to:
+// <agent>/runs/<run>[/...].
+func runRecordFolderRun(crewID, p string) (string, bool) {
+	seg := attachmentPathSegments(crewID, p)
+	if len(seg) >= 3 && seg[0] != "" && isRunsDir(seg[1]) && seg[2] != "" {
+		return seg[2], true
+	}
+	return "", false
+}
+
 // attachmentGate answers, per chat and once per request, whether the caller
 // may see what a chat's attachment folder holds.
 type attachmentGate struct {
@@ -74,11 +88,53 @@ func newAttachmentGate(r *http.Request, db *sql.DB) *attachmentGate {
 // attachment folder is not this gate's concern. A folder named after a chat
 // follows that chat's audience; one named after no chat of this workspace is
 // reserved to workspace OWNERs and ADMINs.
+//
+// Run records follow the same rule through their run: a chat run's records
+// (<agent>/runs/<run>/…) have that chat's audience, a run without a chat
+// (schedule, pipeline, trigger) is the crew's, and a run folder no run of this
+// workspace explains is reserved to workspace OWNERs and ADMINs.
 func (g *attachmentGate) allows(crewID, path string) (bool, error) {
+	if runID, ok := runRecordFolderRun(crewID, path); ok {
+		return g.allowsRun(runID)
+	}
 	chatID, ok := chatAttachmentFolderChat(crewID, path)
 	if !ok {
 		return true, nil
 	}
+	return g.allowsChat(chatID)
+}
+
+// allowsRun decides a run's records by the chat the run belonged to, as the
+// run journal (run.started's chat_id) records it.
+func (g *attachmentGate) allowsRun(runID string) (bool, error) {
+	key := "run:" + runID
+	if v, done := g.seen[key]; done {
+		return v, nil
+	}
+	run, err := journal.GetRunByID(g.r.Context(), g.db, g.workspaceID, runID)
+	if err != nil {
+		return false, err
+	}
+	var allowed bool
+	switch {
+	case run == nil:
+		// No run of this workspace explains the folder.
+		allowed = g.readsEveryChat()
+	case run.ChatID == "":
+		// A schedule, pipeline or trigger run is the crew's.
+		allowed = true
+	default:
+		allowed, err = g.allowsChat(run.ChatID)
+		if err != nil {
+			return false, err
+		}
+	}
+	g.seen[key] = allowed
+	return allowed, nil
+}
+
+// allowsChat decides by one chat's audience.
+func (g *attachmentGate) allowsChat(chatID string) (bool, error) {
 	if v, done := g.seen[chatID]; done {
 		return v, nil
 	}
@@ -103,21 +159,6 @@ func (g *attachmentGate) allows(crewID, path string) (bool, error) {
 	}
 	g.seen[chatID] = allowed
 	return allowed, nil
-}
-
-// requireAttachmentAccess refuses a single-file operation on another chat's
-// attachment with the same answer as a missing file.
-func requireAttachmentAccess(w http.ResponseWriter, r *http.Request, db *sql.DB, crewID, path string) bool {
-	ok, err := newAttachmentGate(r, db).allows(crewID, path)
-	if err != nil {
-		replyError(w, http.StatusInternalServerError, "Failed to check file access")
-		return false
-	}
-	if !ok {
-		replyError(w, http.StatusNotFound, "File not found")
-		return false
-	}
-	return true
 }
 
 // visibleFiles drops listing entries inside the attachment folders of chats

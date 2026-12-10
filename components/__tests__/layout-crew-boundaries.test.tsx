@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
-import { Folder, Users } from "lucide-react"
+import { Users } from "lucide-react"
 import { describe, expect, it, vi } from "vitest"
 import { PageShell } from "@/components/layout/page-shell"
 import { PropertyRow } from "@/components/layout/property-row"
@@ -8,7 +8,6 @@ import { Progress } from "@/components/ui/progress"
 import { CrewDangerZone } from "@/components/features/crews/crew-danger-zone"
 import { CrewStats } from "@/components/features/crews/crew-stats"
 import { CrewNameSlugFields } from "@/components/features/crews/crew-name-slug-fields"
-import { ScopeSection } from "@/components/features/chat/files/scope-section"
 import { PresenceDot, type PresenceStatus } from "@/components/features/chat/messages/presence-dot"
 
 describe("page layout composition", () => {
@@ -102,26 +101,7 @@ describe("crew settings interactions", () => {
   })
 })
 
-describe("file scopes and presence", () => {
-  it("opens a collapsed file scope and exposes its count and badge", () => {
-    render(<ScopeSection icon={Folder} title="Project files" count={0} badge={<span>Read only</span>} defaultOpen={false}>No files uploaded</ScopeSection>)
-    const toggle = screen.getByRole("button", { name: /Project files/ })
-    expect(toggle).toHaveAttribute("aria-expanded", "false")
-    expect(screen.queryByText("No files uploaded")).not.toBeInTheDocument()
-    expect(screen.getByText("0")).toBeInTheDocument(); expect(screen.getByText("Read only")).toBeInTheDocument()
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute("aria-expanded", "true")
-    expect(screen.getByText("No files uploaded")).toBeInTheDocument()
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute("aria-expanded", "false")
-  })
-
-  it("defaults to expanded without count or badge", () => {
-    render(<ScopeSection icon={Folder} title="Files">report.txt</ScopeSection>)
-    expect(screen.getByRole("button", { name: "Files" })).toHaveAttribute("aria-expanded", "true")
-    expect(screen.getByText("report.txt")).toBeInTheDocument()
-  })
-
+describe("presence", () => {
   it.each(["online", "busy", "blocked", "offline"] as PresenceStatus[])("provides a text label for %s presence", (status) => {
     const label = status.charAt(0).toUpperCase() + status.slice(1)
     const { rerender } = render(<PresenceDot status={status} />)

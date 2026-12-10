@@ -19,3 +19,9 @@ it.each([{version:'02'},{version:'0'},{applicationId:'unknown'},{enginePin:'bad'
  const fetch=vi.fn().mockResolvedValue(new Response(JSON.stringify({...body(),...invalid})))
  await expect(readNativePreview({workspaceId:'w',pageId:'p'},new AbortController().signal,fetch)).rejects.toThrow()
 })
+it('marks a crew reader\'s latest version only when the server says so',async()=>{
+ const read=async(extra:object)=>readNativePreview({workspaceId:'w',pageId:'p'},new AbortController().signal,vi.fn().mockResolvedValue(new Response(JSON.stringify({...body(),...extra}))))
+ expect((await read({latest:true})).latest).toBe(true)
+ expect((await read({})).latest).toBeUndefined()
+ expect((await read({latest:'yes'})).latest).toBeUndefined()
+})

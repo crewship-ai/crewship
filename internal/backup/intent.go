@@ -94,6 +94,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"craft_version_signature_breaks": IntentInclude,        // signature warnings for saved versions
 	"craft_workbook_migrations":      IntentInclude,        // durable Sheet conversion and exact source references
 	"craft_native_documents":         IntentInclude,        // immutable native compatibility pins, never runtime authority
+	"crew_shared_documents":          IntentInclude,        // the crew's content access to a shared chat file's document
 	"craft_native_proposals":         IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
 	"craft_native_retired_attempts":  IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
 	"craft_realtime_attempts":        IntentExcludeRuntime, // receipts and fences expire with the originating chat editor admission
@@ -443,6 +444,9 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// Chat v5 queue (B4) and credential waits (B9): messages addressed to a
 	// live run of THIS instance. A restored copy must not start them; their
 	// authors resend in the restored workspace.
+	"crew_file_grants":              IntentInclude,        // who may open which crew file
+	"crew_file_events":              IntentInclude,        // crew file activity
+	"crew_file_trash":               IntentInclude,        // the crew file trash follows the restored bytes
 	"crew_network_requests":         IntentInclude,        // request history and human approvals
 	"crew_network_request_feedback": IntentInclude,        // reasons associated with the source chat
 	"crew_network_request_runs":     IntentExcludeRuntime, // current-run authority must be re-established after restore

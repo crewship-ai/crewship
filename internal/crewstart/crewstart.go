@@ -122,6 +122,25 @@ const (
 	NoticeServicesUnresolved = "services_unresolved"
 )
 
+// RuntimeReadyFunc runs once a crew runtime is up and reserved for a start,
+// before the caller prepares or executes anything in it.
+type RuntimeReadyFunc func(ctx context.Context, crewID, containerID string)
+
+var runtimeReady atomic.Pointer[RuntimeReadyFunc]
+
+// SetRuntimeReadyHook registers the one process-wide hook every start path
+// runs (chat, pipeline, webhook, terminal, API start, collaboration runs):
+// files uploaded while the crew was idle are written into the container here
+// (internal/stagedupload), so whatever starts the crew, the agent finds them.
+// The hook must not fail the start; nil unregisters it.
+func SetRuntimeReadyHook(f RuntimeReadyFunc) {
+	if f == nil {
+		runtimeReady.Store(nil)
+		return
+	}
+	runtimeReady.Store(&f)
+}
+
 // Starter is one component's handle on the crew-start contract. Construct it
 // once where the component is wired (it is cheap, and the one-time
 // "provider cannot do sidecars" warning is per-Starter, not per-start).
@@ -232,6 +251,9 @@ func (s *Starter) StartUse(ctx context.Context, cfg provider.CrewConfig, notify 
 	use, err := s.acquireRuntimeUse(ctx, cfg)
 	if err != nil {
 		return use, cfg, err
+	}
+	if hook := runtimeReady.Load(); hook != nil && cfg.ID != "" && use.ContainerID() != "" {
+		(*hook)(ctx, cfg.ID, use.ContainerID())
 	}
 	if network, ok := use.Network(); ok {
 		network.ApplyTo(&cfg)

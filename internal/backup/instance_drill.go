@@ -214,9 +214,15 @@ func drillKeys(kit *RecoveryKit, useEnv bool) (keys map[string][]byte, source, c
 func drillAttachments(ctx context.Context, db *sql.DB, outputDir string) DrillCheck {
 	c := DrillCheck{Name: DrillCheckAttachments}
 	// A chat attachment is read back from storage_key in the output store;
-	// every other owner from the content-addressed tree (#5588).
+	// every other owner — and a blob-stored chat attachment — from the
+	// content-addressed tree (#5588).
+	hasStorage, err := attachmentsHaveStorageColumn(ctx, db)
+	if err != nil {
+		c.Status, c.Detail = DrillStatusFailed, err.Error()
+		return c
+	}
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT workspace_id, sha256,
-		CASE WHEN owner_type = ? THEN COALESCE(storage_key, '') ELSE '' END FROM attachments`, attachmentOwnerChat)
+		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END FROM attachments`)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
 			c.Status, c.Detail = DrillStatusOK, "no attachments"

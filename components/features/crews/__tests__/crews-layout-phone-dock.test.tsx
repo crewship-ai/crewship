@@ -24,8 +24,8 @@ vi.mock("@/components/features/crews/crew-canvas", () => ({
 }))
 vi.mock("@/components/features/crews/agent-canvas", () => ({ AgentCanvas: () => <p>agent</p> }))
 vi.mock("@/components/features/crews/bottom-panel", () => ({
-  BottomPanel: ({ request, initialOpen, onOpenChange }: { request: { tab: string } | null; initialOpen?: boolean; onOpenChange?: (open: boolean) => void }) => (
-    <div data-testid="dock" data-tab={request?.tab ?? ""} data-initial-open={String(!!initialOpen)}>
+  BottomPanel: ({ request, initialOpen, onOpenChange, tabs }: { request: { tab: string } | null; initialOpen?: boolean; onOpenChange?: (open: boolean) => void; tabs?: string[] }) => (
+    <div data-testid="dock" data-tab={request?.tab ?? ""} data-initial-open={String(!!initialOpen)} data-tabs={(tabs ?? []).join(",")}>
       <button type="button" onClick={() => onOpenChange?.(false)}>close-dock</button>
     </div>
   ),
@@ -60,6 +60,8 @@ describe("crew Terminal and Files dock", () => {
     openCrew()
     await waitFor(() => expect(screen.getByTestId("crew-canvas")).toBeTruthy())
     expect(screen.getByTestId("dock")).toBeTruthy()
+    // Terminal and Files only; the agent log tab is gone.
+    expect(screen.getByTestId("dock").getAttribute("data-tabs")).toBe("terminal,files")
   })
 
   it("is absent on a phone until Terminal is asked for, then opens on that tab", async () => {
@@ -83,5 +85,14 @@ describe("crew Terminal and Files dock", () => {
     expect((await screen.findByTestId("dock")).getAttribute("data-tab")).toBe("files")
     fireEvent.click(screen.getByText("close-dock"))
     await waitFor(() => expect(screen.queryByTestId("dock")).toBeNull())
+  })
+
+  it("?tab=files opens the dock on Files and leaves the URL without a tab: Files is not a page tab", async () => {
+    setWidth(1440)
+    h.search = "crew=ops&tab=files"
+    window.history.replaceState(null, "", "/crews?crew=ops&tab=files")
+    render(<CrewsLayout crews={crews} agents={[]} missions={[]} workspaceId="ws" loaded onRefresh={vi.fn()} />)
+    await waitFor(() => expect(screen.getByTestId("dock").getAttribute("data-tab")).toBe("files"))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("tab")).toBeNull())
   })
 })

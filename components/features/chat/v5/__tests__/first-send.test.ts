@@ -58,7 +58,7 @@ describe("FirstSend (N5, N5a, N5b)", () => {
   it("stores the file, imports the workbook into a Sheet on the new chat, then sends naming the file", async () => {
     const start = vi.fn(async (req: ChatStartRequest) => req.send
       ? ok({ state: "sent", message_id: "m1" })
-      : ok({ attachments: [{ filename: req.files![0].name, size: 3, path: `attachments/chat-1/x/${req.files![0].name}`, agent_path: "" }] }))
+      : ok({ attachments: [{ id: "x", storage: "blob", filename: req.files![0].name, size: 3, path: `attachments/chat-1/x/${req.files![0].name}`, agent_path: "" }] }))
     const importWorkbook = vi.fn(async () => "sheet-page-1")
     const book = new File(["xls"], "Budget.xlsx")
     const fs = new FirstSend(start, noSleep)
@@ -74,7 +74,7 @@ describe("FirstSend (N5, N5a, N5b)", () => {
   it("after a failure resumes with the same key without storing or importing again", async () => {
     let sendCalls = 0
     const start = vi.fn(async (req: ChatStartRequest) => {
-      if (!req.send) return ok({ attachments: [{ filename: "a.xlsx", size: 1, path: "attachments/chat-1/1/a.xlsx", agent_path: "" }] })
+      if (!req.send) return ok({ attachments: [{ id: "1", storage: "blob", filename: "a.xlsx", size: 1, path: "attachments/chat-1/1/a.xlsx", agent_path: "" }] })
       sendCalls++
       if (sendCalls === 1) throw new ChatStartError("The agent is busy.", 409, "agent_busy", "chat-1")
       return ok({ state: "sent", message_id: "m1" })

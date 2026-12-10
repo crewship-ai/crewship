@@ -24,11 +24,16 @@ import { requireApiPathSegment } from "@/lib/api-path-segment"
 export type ChatStartState = "prepared" | "sent" | "not_run" | "sending"
 
 export interface ChatStartAttachment {
+  /** The attachment's id; the agent reads a blob attachment by it. */
+  id: string
   filename: string
   size: number
-  /** `attachments/<chatId>/<id>/<file>`, relative to the agent's working directory. */
+  /** `attachments/<chatId>/<id>/<file>`: the reference the message names. */
   path: string
+  /** The file inside the crew container; empty for a blob attachment. */
   agent_path: string
+  /** `blob`: stored outside every container. `output`: a file in the agent's tree (older uploads). */
+  storage: "blob" | "output"
 }
 
 export interface ChatStartResult {

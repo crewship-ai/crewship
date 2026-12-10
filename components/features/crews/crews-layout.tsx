@@ -21,7 +21,7 @@ import { CrewsCreateProvider, useCrewsCreate, type CrewsCreateApi } from "./crew
 import type { CrewStart } from "./create-crew/types"
 import { CrewsRootBar } from "./crews-bar"
 import { DEFAULT_PANEL_STATE, buildPanel, firstCrewSlug } from "./crews-panel-model"
-import { agentTabFromParam, crewTabFromParam, tabParam } from "./crews-tabs"
+import { agentTabFromParam, crewTabFromParam, opensFilesDock, tabParam } from "./crews-tabs"
 
 interface CrewData {
   id: string
@@ -181,7 +181,24 @@ export function CrewsLayout({
   const openFiles = useCallback(() => { setPhoneDock(true); setDockRequest({ tab: "files", at: Date.now() }) }, [])
   const onPhoneDockChange = useCallback((open: boolean) => { if (!open) setPhoneDock(false) }, [])
 
+  // Files is the dock, not a tab: a link that says ?tab=files opens the dock
+  // on Files and the page stays on Overview.
+  useEffect(() => {
+    if (!opensFilesDock(tab)) return
+    openFiles()
+    setTab(null)
+  }, [tab, openFiles, setTab])
+
   const bottomContext = useMemo(() => {
+    // The crew's icon and its agents' faces, so the explorer shows the same ones as the sidebar.
+    const peopleOf = (crewId: string | null) => {
+      if (!crewId) return null
+      const crew = crews.find((c) => c.id === crewId)
+      return {
+        crew: crew ? { icon: crew.icon, color: crew.color } : null,
+        agents: agents.filter((a) => a.crew_id === crewId).map((a) => ({ slug: a.slug, name: a.name, seed: a.avatar_seed || a.slug, style: a.avatar_style || a.crew?.avatar_style, url: a.avatar_url })),
+      }
+    }
     if (selectedAgent) {
       const parentCrew = selectedAgent.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id) : null
       return {
@@ -191,11 +208,13 @@ export function CrewsLayout({
         agentName: selectedAgent.name,
         crewId: selectedAgent.crew_id,
         crewSlug: parentCrew?.slug ?? selectedAgent.crew?.slug ?? null,
+        crewName: parentCrew?.name ?? selectedAgent.crew?.name ?? null,
+        people: peopleOf(selectedAgent.crew_id),
       }
     }
-    if (selectedCrew) return { kind: "crew" as const, crewId: selectedCrew.id, crewSlug: selectedCrew.slug }
+    if (selectedCrew) return { kind: "crew" as const, crewId: selectedCrew.id, crewSlug: selectedCrew.slug, crewName: selectedCrew.name, people: peopleOf(selectedCrew.id) }
     return null
-  }, [selectedAgent, selectedCrew, crews])
+  }, [selectedAgent, selectedCrew, crews, agents])
 
   const nothingOpen = !selectedAgentSlug && !selectedCrewSlug
   const emptyWorkspace = loaded && crews.length === 0 && agents.length === 0
@@ -313,7 +332,9 @@ export function CrewsLayout({
           onOpenChange={isMobile ? onPhoneDockChange : undefined}
           workspaceId={workspaceId}
           context={bottomContext}
-          tabs={selectedAgent ? ["terminal", "files", "exec"] : ["terminal", "files"]}
+          // Terminal and Files for an agent and for a crew alike; a run's log
+          // is read on its record in Activity.
+          tabs={["terminal", "files"]}
           initialTab="terminal"
           request={dockRequest}
         />

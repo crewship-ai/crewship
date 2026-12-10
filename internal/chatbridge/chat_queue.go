@@ -999,10 +999,10 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 	}
 }
 
-// turnAttachments resolves the files this turn names to stored uploads of
-// this chat (B8). A lookup failure never blocks the run: the paths remain
-// in the message for the agent to read.
-func (b *Bridge) turnAttachments(ctx context.Context, info *ChatInfo, chatID, content string) []orchestrator.RunAttachment {
+// storedTurnAttachments resolves the files a turn names to stored uploads of
+// this chat. A lookup failure never blocks the run: the paths remain in the
+// message, and the agent is told what it would have been told before.
+func (b *Bridge) storedTurnAttachments(ctx context.Context, info *ChatInfo, chatID, content string) []chatqueue.StoredAttachment {
 	if b.attachmentLookup == nil {
 		return nil
 	}
@@ -1015,8 +1015,34 @@ func (b *Bridge) turnAttachments(ctx context.Context, info *ChatInfo, chatID, co
 		b.logger.Warn("cannot look up turn attachments", "chat_id", chatID, "error", err)
 		return nil
 	}
+	return stored
+}
+
+// claudeBlobReadLimit bounds the host read of a blob attachment for a native
+// Claude Code block. It matches the adapter's per-block ceiling; anything
+// larger stays on the attachment tool path.
+const claudeBlobReadLimit = 3_700_000
+
+// turnAttachments turns the stored uploads of this turn into the run's
+// native attachments (B8). An output attachment is passed by its container
+// path. A blob attachment has no container path; for Claude Code its image or
+// PDF bytes are read here, on the host, so the adapter can send them as a
+// content block without the file ever existing in the container.
+func (b *Bridge) turnAttachments(info *ChatInfo, stored []chatqueue.StoredAttachment) []orchestrator.RunAttachment {
 	out := make([]orchestrator.RunAttachment, 0, len(stored))
 	for _, a := range stored {
+		if a.Storage == chatqueue.StorageBlob {
+			ra := orchestrator.RunAttachment{ID: a.ID, Filename: a.Filename, ContentType: a.ContentType, Size: a.Size}
+			if info.CLIAdapter == "CLAUDE_CODE" && nativeBlobCandidate(a) {
+				if data, err := b.attachmentLookup.ReadBlob(a, claudeBlobReadLimit); err == nil {
+					ra.Data = data
+				} else {
+					b.logger.Info("attachment stays on the attachment tool path", "attachment_id", a.ID, "reason", err.Error())
+				}
+			}
+			out = append(out, ra)
+			continue
+		}
 		out = append(out, orchestrator.RunAttachment{
 			AgentPath:   "/output/" + info.AgentSlug + "/" + a.RelPath,
 			ContentType: a.ContentType,
@@ -1024,6 +1050,23 @@ func (b *Bridge) turnAttachments(ctx context.Context, info *ChatInfo, chatID, co
 		})
 	}
 	return out
+}
+
+// nativeBlobCandidate reports whether a blob attachment is worth reading on the
+// host for a native block: an image or a PDF within the block ceiling.
+func nativeBlobCandidate(a chatqueue.StoredAttachment) bool {
+	if a.Size <= 0 || a.Size > claudeBlobReadLimit {
+		return false
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(a.ContentType, ";", 2)[0]))
+	if strings.HasPrefix(ct, "image/") || ct == "application/pdf" {
+		return true
+	}
+	switch strings.ToLower(path.Ext(a.Filename)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf":
+		return ct == "" || ct == "application/octet-stream"
+	}
+	return false
 }
 
 // MessageAttachment is what the saved user message records about one file it
@@ -1043,16 +1086,8 @@ type MessageAttachment struct {
 // of this chat for the saved message. Like turnAttachments, a failure only
 // leaves the record out.
 func (b *Bridge) messageAttachments(ctx context.Context, info *ChatInfo, chatID, content string) []MessageAttachment {
-	if b.attachmentLookup == nil {
-		return nil
-	}
-	_, files := splitAttachmentBlock(content)
-	if len(files) == 0 {
-		return nil
-	}
-	stored, err := b.attachmentLookup.StoredChatAttachments(ctx, info.WorkspaceID, chatID, info.CrewID, info.AgentSlug, files)
-	if err != nil {
-		b.logger.Warn("cannot record message attachments", "chat_id", chatID, "error", err)
+	stored := b.storedTurnAttachments(ctx, info, chatID, content)
+	if len(stored) == 0 {
 		return nil
 	}
 	// The download route is workspace-scoped like every agent chat route, and
@@ -1111,6 +1146,15 @@ func messageRecordedAttachments(metadata any) bool {
 // is given the absolute paths instead; the saved message is unchanged.
 // content is original plus whatever the send appended after it (a Page block).
 func agentTurnContent(content, original, agentSlug string) string {
+	return agentTurnContentWith(content, original, agentSlug, nil)
+}
+
+// agentTurnContentWith is agentTurnContent knowing which of the named files
+// are blob-stored attachments (stored, from the chat's rows). Such a file is
+// not in the container at all: the agent is told its id and the command that
+// prints it, instead of a path that would not open. With no blob attachment
+// the text is exactly agentTurnContent's.
+func agentTurnContentWith(content, original, agentSlug string, stored []chatqueue.StoredAttachment) string {
 	rest, ok := strings.CutPrefix(content, original)
 	if !ok || agentSlug == "" || strings.ContainsAny(agentSlug, "/\\") || agentSlug == "." || agentSlug == ".." {
 		return content
@@ -1119,12 +1163,28 @@ func agentTurnContent(content, original, agentSlug string) string {
 	if len(files) == 0 {
 		return content
 	}
+	blobs := map[string]chatqueue.StoredAttachment{}
+	for _, a := range stored {
+		if a.Storage == chatqueue.StorageBlob {
+			blobs[a.RelPath] = a
+		}
+	}
 	lead := "I've attached a file to this message. Its full path:"
 	if len(files) > 1 {
 		lead = fmt.Sprintf("I've attached %d files to this message. Their full paths:", len(files))
 	}
+	if len(blobs) > 0 {
+		lead = "I've attached a file to this message:"
+		if len(files) > 1 {
+			lead = fmt.Sprintf("I've attached %d files to this message:", len(files))
+		}
+	}
 	lines := make([]string, 0, len(files))
 	for _, f := range files {
+		if a, ok := blobs[f]; ok {
+			lines = append(lines, blobAttachmentLine(a))
+			continue
+		}
 		lines = append(lines, "- /output/"+agentSlug+"/"+f)
 	}
 	block := lead + "\n\n" + strings.Join(lines, "\n")
@@ -1132,6 +1192,14 @@ func agentTurnContent(content, original, agentSlug string) string {
 		block = text + "\n\n" + block
 	}
 	return block + rest
+}
+
+// blobAttachmentLine names a blob-stored attachment for the agent: the file's
+// name, its id, and the command that prints its content. The command saves
+// nothing — the file stays out of the shared working tree unless the agent
+// writes a copy itself.
+func blobAttachmentLine(a chatqueue.StoredAttachment) string {
+	return fmt.Sprintf("- %s (attachment id %s; not in your working directory, print it with: crewship agent attachment read %s)", path.Base(a.RelPath), a.ID, a.ID)
 }
 
 // Lead-ins written by lib/attachment-message.ts (composeMessageWithAttachments).

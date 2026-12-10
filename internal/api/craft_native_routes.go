@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -166,6 +167,15 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/initialize", roleSelf, d.initialize)
 	// openapi: responses 202,400,401,403,404,409,413,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/import", roleSelf, d.importStart)
+	// The crew's document made from a file shared in a chat: the uploader
+	// opens it first, the server publishes the stored file as version 1.
+	socketPath := r.socketPath
+	if socketPath == "" {
+		socketPath = config.DefaultSocketPath()
+	}
+	d.sharedFiles = r.crewSharedFilesReader(socketPath)
+	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
+	r.authedMut("POST", "/api/v1/crews/{crewId}/shared-files/{attachmentId}/document", roleSelf, d.crewSharedDocument)
 	// openapi: responses 200,401,403,404,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/import/{id}", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.importStatus)))))
 	// openapi: responses 201,401,403,404,409,413,422,503,507
@@ -265,4 +275,12 @@ func (r *Router) qualifyStartupProfiles() (map[string]craftNativeApplication, ma
 		applications[app], profiles[app] = a[app], q[app]
 	}
 	return applications, profiles, nil
+}
+
+// crewSharedFilesReader reads the bytes of files shared from chats: blob rows
+// from the storage root, older output-tree rows through crewshipd.
+func (r *Router) crewSharedFilesReader(socketPath string) *ProxyHandler {
+	p := NewProxyHandler(r.db, r.logger, socketPath)
+	p.SetStoragePath(r.storagePath)
+	return p
 }

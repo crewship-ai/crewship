@@ -304,3 +304,59 @@ func TestBackup_ChatAttachmentWithoutOutputIsReportedMissing(t *testing.T) {
 		t.Errorf("bundle without the chat attachment's bytes is not marked incomplete: %+v", c.Incomplete)
 	}
 }
+
+// A chat attachment stored in the blob tree (storage = 'blob') is
+// content-addressed like an issue attachment: it rides in attachment-blobs/,
+// needs no crew /output section, and a restore lands it where the server
+// reads it — next to an old output chat row that is still reported missing
+// without its /output section.
+func TestBackupRestore_BlobChatAttachmentRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	source := openMigratedDB(t)
+	workspaceID := seedWorkspace(t, source)
+	sourceRoot := filepath.Join(t.TempDir(), "source-storage")
+	const content = "a chat attachment in the blob store"
+	// seedAttachment writes the blob and an issue row; turn the row into a
+	// blob-stored chat row.
+	sha := seedAttachment(t, source, sourceRoot, workspaceID, "att_blobchat", content)
+	if _, err := source.ExecContext(ctx, `INSERT INTO chats(id,workspace_id,agent_id,created_by) VALUES('chat_blob',?,'a_alice','u_admin')`, workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.ExecContext(ctx, `UPDATE attachments SET owner_type='chat', mission_id=NULL, chat_id='chat_blob', storage='blob' WHERE id='att_blobchat'`); err != nil {
+		t.Fatal(err)
+	}
+	seedChatAttachment(t, source, sourceRoot, workspaceID, "att_outchat", "an output chat attachment")
+
+	const passphrase = "blob-chat-attachment-passphrase-123"
+	created, err := backup.CreateBackup(ctx, source, backup.CreateOptions{
+		Scope: backup.ScopeWorkspace, WorkspaceID: workspaceID, OutputDir: t.TempDir(),
+		Actor:      backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
+		Passphrase: passphrase, AttachmentRoot: sourceRoot,
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if c := created.Manifest.Contents; c.AttachmentsIncluded != 1 || c.AttachmentsMissing != 1 {
+		t.Errorf("included=%d missing=%d, want 1/1: the blob chat row is carried, the output chat row has no /output section",
+			c.AttachmentsIncluded, c.AttachmentsMissing)
+	}
+	if err := os.RemoveAll(sourceRoot); err != nil {
+		t.Fatal(err)
+	}
+	target := openMigratedDB(t)
+	targetRoot := filepath.Join(t.TempDir(), "target-storage")
+	if _, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+		Path: created.Path, Passphrase: passphrase, AttachmentRoot: targetRoot,
+		Actor: backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
+	}); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(targetRoot, "attachments", workspaceID, sha[:2], sha))
+	if err != nil || string(got) != content {
+		t.Fatalf("blob chat attachment not restored: %q %v", got, err)
+	}
+	var storage string
+	if err := target.QueryRowContext(ctx, `SELECT storage FROM attachments WHERE id='att_blobchat'`).Scan(&storage); err != nil || storage != "blob" {
+		t.Fatalf("restored storage = %q (%v), want blob", storage, err)
+	}
+}

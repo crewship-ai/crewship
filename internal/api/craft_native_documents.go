@@ -39,6 +39,8 @@ type craftNativeDocumentsHTTP struct {
 	computed func(CraftNativeDocumentProfile, []byte)
 	// trusted vouches for a Sheet the server computed (CraftNativeHTTPConfig.SheetTrusted).
 	trusted func(CraftNativeDocumentProfile, []byte) bool
+	// sharedFiles reads the crew's shared chat files (crew_shared_document_create.go).
+	sharedFiles *ProxyHandler
 }
 
 func newCraftNativeDocumentsHTTP(h *craftNativeHTTP, applications map[string]craftNativeApplication) *craftNativeDocumentsHTTP {

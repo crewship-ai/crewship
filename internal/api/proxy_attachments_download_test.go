@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -21,37 +22,70 @@ func downloadChatAttachment(t *testing.T, h *ProxyHandler, userID, wsID, agentID
 }
 
 // V15: the saved message's preview URL serves the bytes to a reader of the
-// chat; images inline, anything else as a download.
+// chat; images inline, anything else as a download. A blob attachment streams
+// from the blob store; an output attachment from the agent's tree, as before.
 func TestDownloadChatAttachment_ServesStoredBytes(t *testing.T) {
-	h, _, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
 	code, resp, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "screen.png", "png-bytes")
 	if code != http.StatusCreated {
 		t.Fatalf("upload: %d %s", code, body)
 	}
-	id := attachmentIDForPath(t, h, chatID, resp.Path)
-	if _, err := h.db.Exec(`UPDATE attachments SET content_type = 'image/png' WHERE id = ?`, id); err != nil {
-		t.Fatal(err)
-	}
-	rr := downloadChatAttachment(t, h, userID, wsID, agentID, chatID, id)
-	if rr.Code != http.StatusOK || rr.Body.String() != "png-bytes" {
-		t.Fatalf("download %d %q", rr.Code, rr.Body.String())
-	}
-	if rr.Header().Get("Content-Type") != "image/png" || !strings.HasPrefix(rr.Header().Get("Content-Disposition"), "inline") ||
-		rr.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("image headers %v", rr.Header())
+	seedOutputChatAttachment(t, h, store, wsID, chatID, "att-old-png", "old.png", "old-png-bytes")
+	for id, want := range map[string]string{resp.ID: "png-bytes", "att-old-png": "old-png-bytes"} {
+		if _, err := h.db.Exec(`UPDATE attachments SET content_type = 'image/png' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		rr := downloadChatAttachment(t, h, userID, wsID, agentID, chatID, id)
+		if rr.Code != http.StatusOK || rr.Body.String() != want {
+			t.Fatalf("download %s: %d %q", id, rr.Code, rr.Body.String())
+		}
+		if rr.Header().Get("Content-Type") != "image/png" || !strings.HasPrefix(rr.Header().Get("Content-Disposition"), "inline") ||
+			rr.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("image headers %v", rr.Header())
+		}
 	}
 
 	code, resp, body = uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "page.html", "<script>alert(1)</script>")
 	if code != http.StatusCreated {
 		t.Fatalf("upload html: %d %s", code, body)
 	}
-	id = attachmentIDForPath(t, h, chatID, resp.Path)
-	if _, err := h.db.Exec(`UPDATE attachments SET content_type = 'text/html' WHERE id = ?`, id); err != nil {
+	if _, err := h.db.Exec(`UPDATE attachments SET content_type = 'text/html' WHERE id = ?`, resp.ID); err != nil {
 		t.Fatal(err)
 	}
-	rr = downloadChatAttachment(t, h, userID, wsID, agentID, chatID, id)
+	rr := downloadChatAttachment(t, h, userID, wsID, agentID, chatID, resp.ID)
 	if rr.Header().Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(rr.Header().Get("Content-Disposition"), "attachment") {
 		t.Fatalf("html must download, not render: %v", rr.Header())
+	}
+}
+
+// A blob download is resolved from (workspace, digest), never from
+// storage_key: a key that drifted (a forked restore, a hand edit) still serves
+// the row's own bytes, and cannot point the read at another tenant's tree.
+func TestDownloadChatAttachment_BlobIgnoresStorageKey(t *testing.T) {
+	h, _, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	code, resp, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "notes.txt", "notes")
+	if code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", code, body)
+	}
+	if _, err := h.db.Exec(`UPDATE attachments SET storage_key = 'attachments/other-ws/ab/abc' WHERE id = ?`, resp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rr := downloadChatAttachment(t, h, userID, wsID, agentID, chatID, resp.ID); rr.Code != http.StatusOK || rr.Body.String() != "notes" {
+		t.Fatalf("drifted key: %d %q", rr.Code, rr.Body.String())
+	}
+	// A row whose blob is gone is a 404, not an error page or a fallback.
+	if _, err := h.db.Exec(`UPDATE attachments SET sha256 = ? WHERE id = ?`, attachmentDigest([]byte("other")), resp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rr := downloadChatAttachment(t, h, userID, wsID, agentID, chatID, resp.ID); rr.Code != http.StatusNotFound {
+		t.Fatalf("missing blob: %d %s", rr.Code, rr.Body.String())
+	}
+	// Something that is not a regular file at the blob path is a 404 too.
+	if err := os.MkdirAll(blobPathFor(h.storagePath, wsID, attachmentDigest([]byte("other"))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rr := downloadChatAttachment(t, h, userID, wsID, agentID, chatID, resp.ID); rr.Code != http.StatusNotFound {
+		t.Fatalf("directory at the blob path: %d %s", rr.Code, rr.Body.String())
 	}
 }
 
@@ -62,7 +96,7 @@ func TestDownloadChatAttachment_Refusals(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("upload: %d %s", code, body)
 	}
-	id := attachmentIDForPath(t, h, chatID, resp.Path)
+	id := resp.ID
 
 	foreignUser, foreignWS := seedForeignTenant(t, h)
 	if rr := downloadChatAttachment(t, h, foreignUser, foreignWS, agentID, chatID, id); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "secret") {
@@ -77,16 +111,14 @@ func TestDownloadChatAttachment_Refusals(t *testing.T) {
 	}
 }
 
-// The row names the bytes, and the door checks the row before any IPC: a
-// stored key outside this chat's attachment directory, or one naming a
-// protected generated config file, is 404 even for a reader of the chat.
+// For an output attachment the row names the bytes, and the door checks the
+// row before any IPC: a stored key outside this chat's attachment directory,
+// or one naming a protected generated config file, is 404 even for a reader
+// of the chat.
 func TestDownloadChatAttachment_RefusesKeyOutsideTheChat(t *testing.T) {
-	h, _, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
-	code, resp, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "notes.txt", "notes")
-	if code != http.StatusCreated {
-		t.Fatalf("upload: %d %s", code, body)
-	}
-	id := attachmentIDForPath(t, h, chatID, resp.Path)
+	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	id := "att-notes"
+	seedOutputChatAttachment(t, h, store, wsID, chatID, id, "notes.txt", "notes")
 	var key string
 	if err := h.db.QueryRow(`SELECT storage_key FROM attachments WHERE id = ?`, id).Scan(&key); err != nil {
 		t.Fatal(err)

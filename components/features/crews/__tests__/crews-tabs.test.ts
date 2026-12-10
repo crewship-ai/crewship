@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest"
 
-import { AGENT_TABS, CREW_TABS, agentTabFromParam, crewTabFromParam, tabParam } from "@/components/features/crews/crews-tabs"
+import { AGENT_TABS, CREW_TABS, agentTabFromParam, crewTabFromParam, opensFilesDock, tabParam } from "@/components/features/crews/crews-tabs"
 import { activityHrefFor } from "@/components/features/crews/crews-bar"
 import { restartsContainer } from "@/components/features/crews/crew-environment"
 import { crewCommands } from "@/components/features/crews/crew-settings"
@@ -24,6 +24,16 @@ describe("crew and agent tabs", () => {
     expect(agentTabFromParam("credentials")).toBe("tools")
     expect(agentTabFromParam("work")).toBe("overview")
     expect(agentTabFromParam("settings")).toBe("settings")
+  })
+
+  it("Files is the dock, not a tab: ?tab=files opens the dock and the page stays on Overview", () => {
+    expect(opensFilesDock("files")).toBe(true)
+    expect(opensFilesDock("shared")).toBe(true)
+    expect(opensFilesDock("output")).toBe(true)
+    expect(opensFilesDock("settings")).toBe(false)
+    expect(opensFilesDock(null)).toBe(false)
+    expect(crewTabFromParam("files")).toBe("overview")
+    expect(agentTabFromParam("files")).toBe("overview")
   })
 
   it("Overview stays out of the URL", () => {
