@@ -9,12 +9,14 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1396,6 +1398,17 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			}
 			return nil
 		})
+		// Rows the restored workspaces already held before this restore
+		// must not be upgraded by a replay (see snapshotReplayGuard). Taken
+		// after the --replace wipe, so a replaced workspace guards nothing.
+		var replayGuard restoreReplayGuard
+		if len(replayVersions) > 0 {
+			preInsertSteps = append(preInsertSteps, func(ctx context.Context, tx *sql.Tx) error {
+				var err error
+				replayGuard, err = snapshotReplayGuard(ctx, tx, replayVersions, restoredWorkspaceIDs(extracted.DBDump))
+				return err
+			})
+		}
 		var commitTx *sql.Tx
 		importedEnvironmentCrews := map[string]bool{}
 		var existingTranscriptChats map[string]bool
@@ -1413,6 +1426,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 				// can retire a grant or add an approval they depend on.
 				if migrationReplays, err = runRestoreReplays(ctx, tx, replayVersions, restoredWorkspaceIDs(extracted.DBDump), opts.Logger); err != nil {
 					return err
+				}
+				if err := replayGuard.restore(ctx, tx); err != nil {
+					return errors.Join(ErrRestoreBackfillFailed, err)
 				}
 				if _, err := checkedTranscriptChats(ctx, tx, extracted.DBDump, true); err != nil {
 					return err
@@ -2000,4 +2016,101 @@ func runRestoreReplays(ctx context.Context, tx *sql.Tx, versions []int, workspac
 		ran = append(ran, v)
 	}
 	return ran, nil
+}
+
+// Migrations whose replay widens what a row allows rather than narrowing it:
+// the MCP binding approval marker and the routine http step approvals. Their
+// replays are scoped by workspace, so on a restore into a workspace that is
+// live here (a plain restore under the bundle's own names, or a crew bundle
+// landing in its parent) they would also reach the target's own rows.
+const (
+	replayMCPBindingApproval   = 20261205151434
+	replayRoutineHTTPApprovals = 20261205185757
+)
+
+// restoreReplayGuard holds the target's own rows, present in a restored
+// workspace before the restore inserted anything, that a widening replay
+// must leave as they are. After the upgrade ran here, an unapproved MCP
+// binding or a routine without step approvals is a deliberate state (a
+// MANAGER binding, an approval dropped by a non-admin change); a restore of
+// an old bundle must not approve it.
+type restoreReplayGuard struct {
+	bindings  []string
+	pipelines []string
+}
+
+// snapshotReplayGuard records those rows. It runs inside the restore
+// transaction before the inserts, after any --replace wipe.
+func snapshotReplayGuard(ctx context.Context, tx *sql.Tx, versions []int, workspaceIDs []string) (restoreReplayGuard, error) {
+	var g restoreReplayGuard
+	if len(workspaceIDs) == 0 {
+		return g, nil
+	}
+	scope, err := json.Marshal(workspaceIDs)
+	if err != nil {
+		return g, err
+	}
+	if slices.Contains(versions, replayMCPBindingApproval) {
+		if g.bindings, err = queryIDs(ctx, tx,
+			`SELECT b.id FROM agent_mcp_bindings b JOIN agents a ON a.id = b.agent_id
+			  WHERE b.credential_approved_by IS NULL
+			    AND a.workspace_id IN (SELECT value FROM json_each(?))`, string(scope)); err != nil {
+			return g, fmt.Errorf("backup: record the target's unapproved MCP bindings before the restore replay: %w", err)
+		}
+	}
+	if slices.Contains(versions, replayRoutineHTTPApprovals) {
+		if g.pipelines, err = queryIDs(ctx, tx,
+			`SELECT p.id FROM pipelines p
+			  WHERE p.workspace_id IN (SELECT value FROM json_each(?))
+			    AND NOT EXISTS (SELECT 1 FROM routine_http_credential_approvals ap WHERE ap.pipeline_id = p.id)`, string(scope)); err != nil {
+			return g, fmt.Errorf("backup: record the target's unapproved routines before the restore replay: %w", err)
+		}
+	}
+	return g, nil
+}
+
+// restore puts the guarded rows back as they were before the replays ran.
+// A guarded routine had no approval row before the restore, and a bundle
+// that predates the approvals table carries none, so every approval row it
+// has now came from the replay.
+func (g restoreReplayGuard) restore(ctx context.Context, tx *sql.Tx) error {
+	if len(g.bindings) > 0 {
+		ids, err := json.Marshal(g.bindings)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE agent_mcp_bindings SET credential_approved_by = NULL
+			  WHERE credential_approved_by IS NOT NULL AND id IN (SELECT value FROM json_each(?))`, string(ids)); err != nil {
+			return fmt.Errorf("backup: keep the target's unapproved MCP bindings unapproved after the restore replay: %w", err)
+		}
+	}
+	if len(g.pipelines) > 0 {
+		ids, err := json.Marshal(g.pipelines)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM routine_http_credential_approvals WHERE pipeline_id IN (SELECT value FROM json_each(?))`, string(ids)); err != nil {
+			return fmt.Errorf("backup: keep the target's unapproved routines unapproved after the restore replay: %w", err)
+		}
+	}
+	return nil
+}
+
+func queryIDs(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

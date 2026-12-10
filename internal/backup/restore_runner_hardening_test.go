@@ -281,6 +281,72 @@ func TestRestore_PreRC4Bundle_ReplaysMCPAndRoutineApprovals(t *testing.T) {
 	})
 }
 
+// #12: the approval replays are scoped by workspace, and a plain restore lands
+// in the live workspace of the same name. The replays approve the bundle's
+// rows, but a binding or routine the target already held unapproved stays
+// unapproved: after the upgrade that is a deliberate state, not a gap.
+func TestRestore_PreRC4Bundle_ReplayLeavesTargetOwnRowsUnapproved(t *testing.T) {
+	ctx := context.Background()
+	db := openMigratedDBCov(t)
+	ws, crew := seedCovWorkspace(t, db, "guard")
+	user, agent := "u_cov_guard", "a_cov_guard"
+	const def = `{"name":"r","steps":[{"id":"one","type":"http","http":{"method":"GET","url":"https://api.partner.com/a","credential_ref":{"type":"API_KEY"}}}]}`
+	execAll(t, db,
+		[]any{`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m_guard',?,?,'ADMIN')`, ws, user},
+		[]any{`INSERT INTO credentials(id,workspace_id,name,encrypted_value,type,provider,sensitivity,scope,status,created_by,created_at)
+			VALUES('cred_guard',?,'key','cipher','API_KEY','CUSTOM','STANDARD','WORKSPACE','ACTIVE',?,'2026-01-01T00:00:00Z')`, ws, user},
+		[]any{`INSERT INTO workspace_mcp_servers(id,workspace_id,name,display_name,transport,endpoint)
+			VALUES('srv_guard',?,'srv','d','streamable-http','https://mcp.example.com')`, ws},
+		[]any{`INSERT INTO workspace_mcp_servers(id,workspace_id,name,display_name,transport,endpoint)
+			VALUES('srv_guard_native',?,'srv-native','d','streamable-http','https://mcp2.example.com')`, ws},
+		[]any{`INSERT INTO agent_mcp_bindings(id,agent_id,mcp_server_id,mcp_server_scope,credential_id)
+			VALUES('b_guard',?,'srv_guard','workspace','cred_guard')`, agent},
+	)
+	dump, err := DumpWorkspace(ctx, db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := plaintextBundleFromDump(t, dump, withoutVersions(AppliedMigrationVersions(ctx, db), 20261205151434, 20261205185757))
+	// After the bundle was taken: the bundle's binding is gone here (so the
+	// restore lands it), and the workspace gained its own unapproved binding
+	// (a MANAGER's) and an admin-authored routine without step approvals.
+	execAll(t, db,
+		[]any{`DELETE FROM agent_mcp_bindings WHERE id='b_guard'`},
+		[]any{`INSERT INTO agent_mcp_bindings(id,agent_id,mcp_server_id,mcp_server_scope,credential_id)
+			VALUES('b_guard_native',?,'srv_guard_native','workspace','cred_guard')`, agent},
+		[]any{`INSERT INTO pipelines(id,workspace_id,slug,name,dsl_version,definition_json,definition_hash,authored_via,author_crew_id)
+			VALUES('p_guard_native',?,'p-guard-native','p','1','{}','h','user_api',?)`, ws, crew},
+		[]any{`INSERT INTO pipeline_versions(id,pipeline_id,version,definition_json,definition_hash,author_type,author_id)
+			VALUES('v_guard_native','p_guard_native',1,?,'hash1','user',?)`, def, user},
+	)
+	res, err := RestoreBackup(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if !slices.Equal(res.MigrationReplays, []int{20261205151434, 20261205185757}) {
+		t.Fatalf("MigrationReplays = %v; the replays must run for the guard to be tested", res.MigrationReplays)
+	}
+	approval := func(id string) string {
+		var v sql.NullString
+		if err := db.QueryRow(`SELECT credential_approved_by FROM agent_mcp_bindings WHERE id=?`, id).Scan(&v); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if !v.Valid {
+			return "<null>"
+		}
+		return v.String
+	}
+	if got := approval("b_guard"); got != "legacy" {
+		t.Errorf("restored binding credential_approved_by = %q, want legacy", got)
+	}
+	if got := approval("b_guard_native"); got != "<null>" {
+		t.Errorf("the target's own unapproved binding became %q; a restore must not approve it", got)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM routine_http_credential_approvals WHERE pipeline_id='p_guard_native'`); n != 0 {
+		t.Errorf("the target's own routine gained %d step approval(s) from the restore replay", n)
+	}
+}
+
 // #12: a bundle from before 20261119175019 carries grants of tombstoned
 // agents. The restore drops them, with one REVOKE audit row each, inside the
 // restore transaction; a live agent's grant is kept.

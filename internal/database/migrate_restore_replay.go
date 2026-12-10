@@ -37,8 +37,10 @@ import (
 //     restored copy and the upgraded copy drift too.
 //
 // The caller (internal/backup) runs the replay for every version the target
-// has applied and the bundle's manifest does not list, in version order, each
-// in its own transaction.
+// has applied and the bundle's manifest does not list, in version order,
+// inside the restore transaction. The scope is a workspace, which on a plain
+// restore is live and also holds the target's own rows; the caller keeps
+// the target's own rows out of the replays that approve something.
 //
 // TestFileMigrationsWithDMLDeclareRestoreReplay keeps this list honest: a new
 // file migration that rewrites rows must either register a replay here or be
