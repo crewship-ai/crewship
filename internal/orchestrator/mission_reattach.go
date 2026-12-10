@@ -125,7 +125,13 @@ func (e *MissionEngine) ReattachInProgressMissionsAfterHold(ctx context.Context)
 			if queueHeld() {
 				continue
 			}
-			if n := e.ReattachInProgressMissions(ctx); n > 0 {
+			n := e.ReattachInProgressMissions(ctx)
+			if n == 0 && queueHeld() {
+				// The hold came back before the scan ran; nothing was
+				// re-attached, so keep waiting instead of dropping them.
+				continue
+			}
+			if n > 0 {
 				e.logger.Info("re-attached in-progress missions after the queue hold was resumed", "count", n)
 			}
 			return

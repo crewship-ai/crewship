@@ -1274,13 +1274,15 @@ var startCmd = &cobra.Command{
 						// it never double-enters a run started by THIS
 						// process lifetime.
 						WithResumeCutoff(pipelineBootCutoff)
-					resumeScan := func() {
+					// resumeScan reports false when the hold came back between
+					// the wait and the scan; the rows are then untouched and
+					// the caller waits again rather than dropping them.
+					resumeScan := func() bool {
 						resumed, interrupted, err := resumeExec.ResumeInterruptedRuns(ctx, logger)
 						switch {
 						case errors.Is(err, pipeline.ErrResumeQueueHeld):
-							// The hold came back between the check below and
-							// the scan; the rows are untouched. Wait again.
 							logger.Warn("pipeline boot resume deferred again: the instance queue hold is set")
+							return false
 						case err != nil:
 							logger.Warn("pipeline run resume scan failed; falling back to interrupted stamp", "error", err)
 							if n, rerr := runStore.RecoverInterruptedAtBoot(ctx); rerr != nil {
@@ -1292,6 +1294,14 @@ var startCmd = &cobra.Command{
 							logger.Info("pipeline boot recovery done (resume-from-step)",
 								"resumed", resumed, "interrupted", interrupted)
 						}
+						return true
+					}
+					scanAfterHold := func() {
+						for pipeline.WaitQueueHoldReleased(ctx, 0) == nil {
+							if resumeScan() {
+								return
+							}
+						}
 					}
 					if quiesce.DefaultHolds().Held(quiesce.HoldQueue) {
 						// A recovered instance keeps its queue hold until an
@@ -1302,13 +1312,10 @@ var startCmd = &cobra.Command{
 						// process starts in the meantime.
 						logger.Warn("pipeline boot resume deferred: the instance queue hold is set; " +
 							"in-flight runs resume after `crewship holds resume queue`")
-						go func() {
-							if pipeline.WaitQueueHoldReleased(ctx, 0) == nil {
-								resumeScan()
-							}
-						}()
-					} else {
-						resumeScan()
+						go scanAfterHold()
+					} else if !resumeScan() {
+						// The hold was set between the check and the scan.
+						go scanAfterHold()
 					}
 				} else {
 					// Resume disabled (env gate) or no runner wired —
