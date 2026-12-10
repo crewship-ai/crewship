@@ -364,11 +364,18 @@ func TestConvert_OutputSealing(t *testing.T) {
 		dir := t.TempDir()
 		src := filepath.Join(dir, "plain.tar.zst")
 		writeBundle(t, src, manifestAt(1), v1Payload(t), backup.WriteBundleOptions{NoEncrypt: true})
-		if _, err := Convert(ctx, Options{BundlePath: src, OutPath: filepath.Join(dir, "a.tar.zst")}); !errors.Is(err, ErrNoOutputKey) {
+		// Refused outright unless the operator vouches for the legacy file.
+		if _, err := Convert(ctx, Options{BundlePath: src, OutPath: filepath.Join(dir, "p.tar.zst"), Recipients: []age.Recipient{other.Recipient()}}); !errors.Is(err, ErrPlaintextSource) {
+			t.Fatalf("err = %v; want ErrPlaintextSource", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "p.tar.zst")); !os.IsNotExist(err) {
+			t.Fatal("a refused plaintext source left an output file")
+		}
+		if _, err := Convert(ctx, Options{AllowPlaintextSource: true, BundlePath: src, OutPath: filepath.Join(dir, "a.tar.zst")}); !errors.Is(err, ErrNoOutputKey) {
 			t.Fatalf("err = %v; want ErrNoOutputKey", err)
 		}
 		out := filepath.Join(dir, "b.tar.zst")
-		if _, err := Convert(ctx, Options{BundlePath: src, OutPath: out, Recipients: []age.Recipient{other.Recipient()}}); err != nil {
+		if _, err := Convert(ctx, Options{AllowPlaintextSource: true, BundlePath: src, OutPath: out, Recipients: []age.Recipient{other.Recipient()}}); err != nil {
 			t.Fatal(err)
 		}
 		m, _ := readConverted(t, out, other)

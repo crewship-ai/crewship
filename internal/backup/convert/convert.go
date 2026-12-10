@@ -45,6 +45,17 @@ var (
 	// to: the source was unencrypted (legacy) and no recipient or
 	// passphrase was supplied. New bundles are always encrypted.
 	ErrNoOutputKey = errors.New("convert: no key to encrypt the converted bundle to")
+	// ErrUnconfirmedRecipients means the source manifest names recipients
+	// none of the supplied identities belongs to. MANIFEST.json is not
+	// authenticated, so convert never re-seals to keys only it names.
+	// Wrapped together with ErrNoOutputKey.
+	ErrUnconfirmedRecipients = errors.New("convert: the source manifest names recipients the operator did not supply")
+	// ErrPlaintextSource refuses an unencrypted source bundle. No supported
+	// writer produces one, and its payload is not authenticated by any key,
+	// so converting it would turn unverified content into a sealed bundle
+	// that looks genuine. Options.AllowPlaintextSource (the CLI's
+	// --allow-plaintext-source) accepts a known legacy bundle.
+	ErrPlaintextSource = errors.New("convert: the source bundle is unencrypted")
 )
 
 // StepReport is what one converter step did.
@@ -182,10 +193,16 @@ type Options struct {
 	Identities []age.Identity
 	Passphrase string
 
-	// Output sealing. Both empty: reuse the source's recipients (from its
-	// manifest) or the passphrase that opened it.
+	// Output sealing. Both empty: the passphrase that opened the source,
+	// or the public keys of the identities that opened it — and only when
+	// the source manifest names no recipient beyond those (the manifest is
+	// not authenticated; see ErrUnconfirmedRecipients).
 	Recipients    []age.Recipient
 	OutPassphrase string
+
+	// AllowPlaintextSource accepts an unencrypted (legacy) source bundle;
+	// without it Convert returns ErrPlaintextSource.
+	AllowPlaintextSource bool
 
 	// Registry defaults to Default(). Target defaults to
 	// backup.FormatVersion; tests use it to exercise synthetic chains.
@@ -237,7 +254,11 @@ func Convert(ctx context.Context, opts Options) (*Report, error) {
 	}
 	if manifest.FormatVersion > target {
 		_ = src.Close()
-		return nil, fmt.Errorf("%w: bundle is v%d, this converter targets v%d", backup.ErrFormatTooNew, manifest.FormatVersion, target)
+		return nil, fmt.Errorf("%w (this converter targets v%d)", &backup.FormatTooNewError{Written: manifest.FormatVersion}, target)
+	}
+	if !manifest.Encryption.Enabled && !opts.AllowPlaintextSource {
+		_ = src.Close()
+		return nil, fmt.Errorf("%w: current Crewship never writes plaintext bundles, and no key authenticates this one's contents. If you know it is a legacy unencrypted bundle you made, pass --allow-plaintext-source", ErrPlaintextSource)
 	}
 	idx, err := indexPayload(src, opts, ctx)
 	_ = src.Close()
@@ -675,6 +696,14 @@ func rewriteDump(data []byte, chain []Step, reports []StepReport) ([]byte, error
 }
 
 // outputSealing decides what the converted bundle is encrypted to.
+//
+// Keys the operator passed win. Otherwise the converted bundle is sealed to
+// what opened the source: the same passphrase, or the public keys of the
+// identities that opened it. The recipients listed in the source manifest
+// are only a cross-check — MANIFEST.json is plaintext and unauthenticated,
+// so anyone able to edit the stored bundle could list their own key there.
+// A listed recipient none of the supplied identities belongs to is refused
+// rather than silently dropped or trusted.
 func outputSealing(src *backup.Manifest, opts Options) (backup.WriteBundleOptions, string, error) {
 	switch {
 	case len(opts.Recipients) > 0:
@@ -685,26 +714,50 @@ func outputSealing(src *backup.Manifest, opts Options) (backup.WriteBundleOption
 	if !src.Encryption.Enabled {
 		return backup.WriteBundleOptions{}, "", fmt.Errorf("%w: the source bundle is unencrypted; pass --recipient", ErrNoOutputKey)
 	}
-	if len(src.Encryption.Recipients) > 0 {
-		var rs []age.Recipient
-		for _, s := range src.Encryption.Recipients {
-			r, err := age.ParseX25519Recipient(s)
-			if err != nil {
-				if opts.Passphrase != "" {
-					// A recipient string we cannot re-use (e.g. an scrypt
-					// marker): the passphrase that opened it seals it again.
-					return backup.WriteBundleOptions{Passphrase: opts.Passphrase}, "passphrase (the one that opened the source)", nil
-				}
-				return backup.WriteBundleOptions{}, "", fmt.Errorf("%w: cannot re-encrypt to recorded recipient %q; pass --recipient", ErrNoOutputKey, s)
-			}
-			rs = append(rs, r)
-		}
-		return backup.WriteBundleOptions{Recipients: rs}, "recipients: " + joinRecipients(rs) + " (same as the source)", nil
-	}
 	if opts.Passphrase != "" {
 		return backup.WriteBundleOptions{Passphrase: opts.Passphrase}, "passphrase (the one that opened the source)", nil
 	}
-	return backup.WriteBundleOptions{}, "", fmt.Errorf("%w: the source records no recipients and was not opened with a passphrase; pass --recipient", ErrNoOutputKey)
+	if len(src.Encryption.Recipients) == 0 {
+		return backup.WriteBundleOptions{}, "", fmt.Errorf("%w: the source records no recipients and was not opened with a passphrase; pass --recipient", ErrNoOutputKey)
+	}
+	opener := map[string]age.Recipient{}
+	for _, id := range opts.Identities {
+		if r, ok := backup.IdentityRecipient(id); ok {
+			opener[recipientString(r)] = r
+		}
+	}
+	var rs []age.Recipient
+	var unconfirmed []string
+	seen := map[string]bool{}
+	for _, s := range src.Encryption.Recipients {
+		s = strings.TrimSpace(s)
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		if r, ok := opener[s]; ok {
+			rs = append(rs, r)
+			continue
+		}
+		unconfirmed = append(unconfirmed, shortRecipient(s))
+	}
+	if len(unconfirmed) > 0 {
+		return backup.WriteBundleOptions{}, "", fmt.Errorf(
+			"%w: %w: %s. The manifest is not authenticated, so convert re-seals only to keys you supply: pass --recipient for every key that should open the converted bundle (repeatable)",
+			ErrNoOutputKey, ErrUnconfirmedRecipients, strings.Join(unconfirmed, ", "))
+	}
+	return backup.WriteBundleOptions{Recipients: rs}, "recipients: " + joinRecipients(rs) + " (the identity that opened the source)", nil
+}
+
+// shortRecipient abbreviates a recipient string from an untrusted manifest
+// for an error message: post-quantum keys are about 2000 characters long.
+func shortRecipient(s string) string {
+	const limit = 24
+	r := []rune(s)
+	if len(r) <= limit {
+		return fmt.Sprintf("%q", s)
+	}
+	return fmt.Sprintf("%q", string(r[:16])+"…"+string(r[len(r)-6:]))
 }
 
 func encryptionFor(o backup.WriteBundleOptions) backup.Encryption {
@@ -766,8 +819,8 @@ func samePath(a, b string) (bool, error) {
 	return os.SameFile(ai, bi), nil
 }
 
-// ParseIdentityFile reads age identities (AGE-SECRET-KEY-1… lines;
-// `#` comments allowed) from path.
+// ParseIdentityFile reads age identities (AGE-SECRET-KEY-1… or post-quantum
+// AGE-SECRET-KEY-PQ-1… lines; `#` comments allowed) from path.
 func ParseIdentityFile(path string) ([]age.Identity, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -781,11 +834,12 @@ func ParseIdentityFile(path string) ([]age.Identity, error) {
 	return ids, nil
 }
 
-// ParseRecipients parses age1… public keys.
+// ParseRecipients parses age public keys: classic (age1…) or post-quantum
+// hybrid (age1pq1…).
 func ParseRecipients(keys []string) ([]age.Recipient, error) {
 	var out []age.Recipient
 	for _, k := range keys {
-		r, err := age.ParseX25519Recipient(strings.TrimSpace(k))
+		r, err := backup.ParseRecipient(k)
 		if err != nil {
 			return nil, fmt.Errorf("convert: recipient %q: %w", k, err)
 		}
