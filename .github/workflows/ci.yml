@@ -2952,7 +2952,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Craft packages build
     runs-on: ubuntu-latest
-    # Five Craft applications (Word, Sheet, PDF, CAD, FigCraft) build in about 90 minutes on a hosted runner.
+    # Four Craft applications (Word, Sheet, CAD, FigCraft) build in about 90 minutes on a hosted runner.
     timeout-minutes: 165
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
