@@ -792,7 +792,11 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 				where, args = st.WorkspaceScopeFilter(workspaceID)
 			}
 		}
-		query := fmt.Sprintf("SELECT * FROM %s WHERE %s", table, where)
+		order, err := dumpRowOrder(ctx, tx, table)
+		if err != nil {
+			return nil, err
+		}
+		query := fmt.Sprintf("SELECT * FROM %s WHERE %s%s", table, where, order)
 		filters[table] = dumpScopeFilter{where: where, args: args}
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -946,8 +950,12 @@ func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
 				continue
 			}
 		}
+		order, err := dumpRowOrder(ctx, tx, f.table)
+		if err != nil {
+			return nil, err
+		}
 		rows, err := tx.QueryContext(ctx,
-			fmt.Sprintf("SELECT * FROM %s WHERE %s", f.table, f.where),
+			fmt.Sprintf("SELECT * FROM %s WHERE %s%s", f.table, f.where, order),
 			f.args...,
 		)
 		if err != nil {
@@ -1071,7 +1079,9 @@ func quoteIdent(name string) string {
 //     credentials.security_level, which is not data but the input to a
 //     security control: a level the tier table does not define is
 //     written at the strictest tier and reported through
-//     RestoreStats.SecurityLevelClamps (#1603).
+//     RestoreStats.SecurityLevelClamps (#1603). Instance-level state is
+//     never taken from a bundle either: users.instance_role lands NULL and
+//     login lockout counters start clean (RestoreStats.InstanceRolesDropped).
 //
 // Rows are inserted in the order recorded in BackupTables so parent
 // rows land before children and FK enforcement does not explode on
@@ -1148,6 +1158,24 @@ type RestoreStats struct {
 	// noticing a shortfall in aggregate the way the RowsSeen/RowsInserted
 	// no-op check already does.
 	RowsInsertedByTable map[string]int
+	// UsersCreated is how many bundle users this restore created on the
+	// target. A user whose id or email already existed is not counted: it
+	// keeps its target row. Every created user is an identity that can sign
+	// in on this installation, so a caller reports the number.
+	UsersCreated int
+	// InstanceRolesDropped is how many of those users carried an instance
+	// role in the bundle. A workspace or crew bundle never grants instance
+	// authority: the role is written as NULL.
+	InstanceRolesDropped int
+	// RevokedRowsKept counts, per table, bundle rows that were not restored
+	// because the target holds a deleted (revoked) row with the same id.
+	// See revocationTombstoneTables.
+	RevokedRowsKept map[string]int
+	// EnvironmentRebuilds names the restored crews (by slug, or id when the
+	// slug is empty) whose recorded environment image this restore did not
+	// land and the target does not have. Their cached_image and config_hash
+	// were cleared, so the next start rebuilds the environment.
+	EnvironmentRebuilds []string
 }
 
 // RestoreDumpTx is RestoreDump with a caller-supplied preflight hook
@@ -1249,6 +1277,10 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	defer releaseImages()
 	// Restore preserves exact captured selections. Image ownership is not
 	// authority to replace an environment with newly resolved dependencies.
+	// The one exception is a live crew whose environment this restore did not
+	// land and whose image the target lacks: it is marked for a rebuild and
+	// reported (RestoreStats.EnvironmentRebuilds) rather than refusing the
+	// whole workspace. See markMissingEnvironmentsForRebuild.
 
 	if err := rejectMooringCollaborationCollision(ctx, db, dump); err != nil {
 		return RestoreStats{}, err
@@ -1261,6 +1293,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		hooks = &RestoreDumpHooks{}
 	}
 	var restoredImageCrews []string
+	insertedCrewImages := map[string]string{}
 	var stats RestoreStats
 	if err := rejectRunAdmissionInput(dump, false); err != nil {
 		return stats, err
@@ -1420,13 +1453,33 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		// — see the "no-op restore detection" path in runner_restore.go.
 		// The semantic: a restore re-asserts the bundle's truth, so a
 		// tombstone with the same PK is overwritten on user request.
+		//
+		// Revocation-bearing tables are the exception: a deleted webhook,
+		// credential or invitation on the target is a revocation made after
+		// the bundle, and restoring old data never restores revoked
+		// authority. Their tombstones stay, the colliding bundle rows are
+		// ignored, and the count is reported (see revocationTombstoneTables).
 		if allowed["id"] && allowed["deleted_at"] {
-			if err := purgeTombstonesTx(ctx, tx, table, rows); err != nil {
+			if revocationTombstoneTables[table] {
+				kept, err := countTargetTombstonesTx(ctx, tx, table, rows)
+				if err != nil {
+					return stats, err
+				}
+				if kept > 0 {
+					if stats.RevokedRowsKept == nil {
+						stats.RevokedRowsKept = map[string]int{}
+					}
+					stats.RevokedRowsKept[table] += kept
+				}
+			} else if err := purgeTombstonesTx(ctx, tx, table, rows); err != nil {
 				return stats, err
 			}
 		}
 		if table == "chat_entity_refs" {
 			rows = orderedChatEntityRefs(rows)
+		}
+		if column, ok := selfParentColumns[table]; ok && allowed[column] {
+			rows = parentFirstRows(rows, column)
 		}
 		tableInserted := 0
 		for _, originalRow := range rows {
@@ -1513,6 +1566,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			// admin to go re-tier a credential this restore never touched
 			// would send them after a row that is already correct.
 			var pendingClamp *SecurityLevelClamp
+			pendingInstanceRoleDrop := false
 			cols := make([]string, 0, len(row))
 			placeholders := make([]string, 0, len(row))
 			args := make([]any, 0, len(row))
@@ -1583,6 +1637,24 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 					case "locked":
 						val = 0
 					case "locked_by", "locked_at":
+						val = nil
+					}
+				}
+				// Instance authority and login lockout state belong to the
+				// installation, not to a workspace. A bundle user new to
+				// this target lands without an instance role and with a
+				// clean lockout counter; a user already on the target is
+				// ignored by INSERT OR IGNORE and keeps its own values.
+				if table == "users" {
+					switch k {
+					case "instance_role":
+						if val != nil {
+							pendingInstanceRoleDrop = true
+						}
+						val = nil
+					case "failed_login_count":
+						val = 0
+					case "locked_until", "last_failed_login_at":
 						val = nil
 					}
 				}
@@ -1669,6 +1741,13 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			if table == "crews" && landed {
 				if id, ok := row["id"].(string); ok {
 					restoredImageCrews = append(restoredImageCrews, id)
+					insertedCrewImages[id] = rowString(row, "cached_image")
+				}
+			}
+			if table == "users" && landed {
+				stats.UsersCreated++
+				if pendingInstanceRoleDrop {
+					stats.InstanceRolesDropped++
 				}
 			}
 			if table == "missions" && landed {
@@ -1743,12 +1822,20 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		}
 	}
 	if len(restoredImageCrews) > 0 && imageUse.ReferenceProtectionEnabled() {
-		refs, err := resourcelifecycle.RestoredImageReferences(ctx, tx, time.Now(), restoredImageCrews...)
+		unlanded, err := unlandedRestoredEnvironments(ctx, tx, insertedCrewImages)
+		if err != nil {
+			return stats, err
+		}
+		refs, err := resourcelifecycle.RestoredImageReferencesUnlanded(ctx, tx, time.Now(), unlanded, restoredImageCrews...)
 		if err != nil {
 			return stats, fmt.Errorf("backup: read restored image references: %w", err)
 		}
-		if _, err := imageUse.Preserve(ctx, refs); err != nil {
+		resolved, err := imageUse.Preserve(ctx, refs)
+		if err != nil {
 			return stats, fmt.Errorf("backup: retain restored environments: %w", err)
+		}
+		if stats.EnvironmentRebuilds, err = markMissingEnvironmentsForRebuild(ctx, tx, unlanded, resolved); err != nil {
+			return stats, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
