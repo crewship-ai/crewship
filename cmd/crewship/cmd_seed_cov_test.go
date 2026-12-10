@@ -505,9 +505,9 @@ func TestRunSeedCov_HappyPathFreshBootstrap(t *testing.T) {
 		t.Fatalf("runSeed: %v\noutput:\n%s", err, out)
 	}
 
-	// Default dev password is announced and sent in the bootstrap body.
-	if !strings.Contains(out, "Using dev default admin password: password123") {
-		t.Errorf("missing default-password notice:\n%s", out)
+	// The bootstrap still uses the demo password. Both output streams stay safe.
+	if strings.Contains(out, devDefaultPassword) || !strings.Contains(out, "Using dev default admin password") {
+		t.Error("expected a password-free default-password notice")
 	}
 	if !strings.Contains(out, "Seed complete:") {
 		t.Errorf("missing summary line:\n%s", out)
@@ -550,6 +550,21 @@ func TestRunSeedCov_HappyPathFreshBootstrap(t *testing.T) {
 	cfg := string(cfgBytes)
 	if !strings.Contains(cfg, "tok-seeded-123") || !strings.Contains(cfg, covSeedWSID) {
 		t.Errorf("saved config missing token/workspace:\n%s", cfg)
+	}
+}
+
+func TestRunSeedCov_CustomPasswordStaysOutOfOutput(t *testing.T) {
+	s := covSeedStub(t)
+	covSetupRunSeed(t, s)
+	const password = "seed-output-regression"
+	covSetFlag(t, seedCmd, "password", password)
+	covSetFlag(t, seedCmd, "skip-issues", "true")
+	out, err := covCaptureStdout(t, func() error { return seedCmd.RunE(seedCmd, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, password) || !strings.Contains(out, "Login: demo@crewship.ai") {
+		t.Error("expected a login hint containing only the demo account")
 	}
 }
 

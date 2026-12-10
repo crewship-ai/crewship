@@ -149,7 +149,7 @@ func TestRepositoryInvariantMainReportsSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(got), "5 checkable NEVER DO entries hold") != 2 {
+	if strings.Count(string(got), "6 checkable NEVER DO entries hold") != 2 {
 		t.Fatalf("unexpected success output: %s", got)
 	}
 }

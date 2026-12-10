@@ -170,7 +170,7 @@ func runSeed(cmd *cobra.Command, args []string) error {
 	password, _ := cmd.Flags().GetString("password")
 	if password == "" {
 		password = devDefaultPassword
-		fmt.Fprintf(os.Stderr, "  Using dev default admin password: %s\n", password)
+		fmt.Fprintln(os.Stderr, "  Using dev default admin password")
 		fmt.Fprintln(os.Stderr, "  (override with --password for production)")
 	}
 
@@ -182,10 +182,10 @@ func runSeed(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runSeedBase(cmd, client, userID, password, false)
+	return runSeedBase(cmd, client, userID, false)
 }
 
-func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string, full bool) error {
+func runSeedBase(cmd *cobra.Command, client *cli.Client, userID string, full bool) error {
 	ctx := cmd.Context()
 	offlineDemo, _ := cmd.Flags().GetBool("offline-demo")
 	nuke, _ := cmd.Flags().GetBool("nuke")
@@ -550,7 +550,7 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID, password string
 	fmt.Fprintln(os.Stderr, "")
 	cli.PrintSuccess(fmt.Sprintf("Seed complete: %d crews, %d agents", len(crewIDs), len(agentIDs)))
 	if !full {
-		fmt.Fprintln(os.Stderr, "Login: demo@crewship.ai / "+password)
+		fmt.Fprintln(os.Stderr, "Login: demo@crewship.ai")
 	}
 
 	// ── Phase 12: Smoke test (optional) ──

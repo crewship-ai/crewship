@@ -82,6 +82,5 @@ jobs:
             ${{ runner.temp }}/text-context/image-inspect.json
             ${{ runner.temp }}/text-context/tested-source.txt
             ${{ steps.scan.outputs.sarif }}
-            ${{ runner.temp }}/text-worker-tests.jsonl
           if-no-files-found: warn
           retention-days: 14

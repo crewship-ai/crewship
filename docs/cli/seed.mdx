@@ -187,7 +187,7 @@ integration-kind Inbox item; the demo must not present one as real.
 ```bash
 crewship seed
 # Bootstrapping...
-#   Using dev default admin password: password123
+#   Using dev default admin password
 #   (override with --password for production)
 #   Bootstrapped admin: demo@crewship.ai
 #   Workspace: w_abc123
@@ -197,7 +197,7 @@ crewship seed
 #   Status: crewship crew provision status <slug>   (or re-run `crewship seed --wait-provision`)
 #
 # ✓ Seed complete: 3 crews, 9 agents
-# Login: demo@crewship.ai / password123
+# Login: demo@crewship.ai
 ```
 
 The token + workspace are saved to `~/.crewship/cli-config.yaml`, so any follow-up command picks up the demo session.

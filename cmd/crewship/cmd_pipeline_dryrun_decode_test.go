@@ -21,9 +21,6 @@ import (
 // CLI's local response type, asserting field-by-field round-trip.
 // Subtest 2 documents the original buggy shape as a negative case so
 // a future copy-paste fix can't accidentally weaken the contract.
-//
-// Table-driven + t.Parallel per repo .coderabbit.yaml conventions for
-// `**/*_test.go`.
 func TestDryRunCLIDecode(t *testing.T) {
 	t.Parallel()
 

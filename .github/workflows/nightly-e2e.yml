@@ -490,20 +490,6 @@ jobs:
               ' bash "$spec" "$index"
           done
 
-      - name: Upload Playwright artifacts
-        # if: always() — a nightly nobody watched is undiagnosable without the
-        # report, the traces and the failure screenshots.
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: playwright-nightly-gate
-          path: |
-            playwright-report/
-            playwright-nightly-report.json
-            drift-summary.json
-            test-results/
-          retention-days: 14
-
       - name: Dump server log on failure
         if: failure()
         run: tail -300 /tmp/crewship.log || true
@@ -652,16 +638,6 @@ jobs:
             echo "::error::Harbor 2 specs failed:$failed"
             exit 1
           fi
-
-      - name: Upload Playwright artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: playwright-nightly-harbor2
-          path: |
-            harbor2-reports/
-            harbor2-test-results/
-          retention-days: 14
 
       - name: Dump server log on failure
         if: failure()
@@ -884,16 +860,12 @@ jobs:
           jq '.totals, .regressions' drift-summary.json
           jq -e '.regressions | length == 0' drift-summary.json
 
-      - name: Upload Playwright artifacts
+      - name: Upload drift counts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: playwright-nightly-drift
-          path: |
-            playwright-report/
-            playwright-nightly-report.json
-            drift-summary.json
-            test-results/
+          path: drift-summary.json
           retention-days: 14
 
       - name: Dump server log on failure
@@ -987,8 +959,8 @@ jobs:
 
           Run: $RUN_URL
 
-          - **e2e-gate** red = a real regression in a spec that was verified green. Download the \`playwright-nightly-gate\` artifact for the HTML report, traces and failure screenshots.
-          - **e2e-harbor2** red = a Harbor 2 acceptance spec failed against the RBAC demo seed. The \`playwright-nightly-harbor2\` artifact has the report, traces and screenshots.
+          - **e2e-gate** red = a real regression in a spec that was verified green.
+          - **e2e-harbor2** red = a Harbor 2 acceptance spec failed against the RBAC demo seed.
           - **coverage-guard** red = a spec was added or renamed and now belongs to no nightly bucket. Add it to \`GATE_SPECS\`, \`DRIFT_SPECS\` or \`HARBOR2_SPECS\` in this workflow.
           - **e2e-drift** red = the drift job's own scaffolding broke (server never came up, JSON report never written). New outcomes outside the measured baseline also fail this job; known debt remains in the separate \`e2e-drift\` tracking issue.
 

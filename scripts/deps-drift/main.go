@@ -3,9 +3,7 @@
 // markdown table. It exists because of #2237: two Dependabot PRs moved
 // `@sentry/nextjs` 10.71.0 → 10.72.0 without either PR's `package.json`
 // asking for it — Dependabot regenerates the whole lockfile per branch — and
-// nothing in the review path was positioned to notice. CodeRabbit is
-// configured not to read bot PRs and not to read `pnpm-lock.yaml` at all, and
-// a 12,000-line generated file is not something a person reads either.
+// the undeclared bump was buried in a 12,000-line generated file.
 //
 // Run from the repository root:
 //

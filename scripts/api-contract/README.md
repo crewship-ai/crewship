@@ -6,10 +6,10 @@ loads the running instance's generated OpenAPI route catalog from
 
 The required PR job builds and starts Crewship from the same commit as the
 tests, seeds a disposable database, mints a short-lived CLI token, then runs
-the `auth` and read-only `positive` phases. It uploads the sanitized summary,
-OpenAPI snapshot, JUnit report, and Schemathesis log as CI evidence. The script
-itself remains composable for local or nightly use: it does not start Crewship
-or bootstrap an account.
+the `auth` and read-only `positive` phases. The PR job uploads the sanitized summary JSON for each phase.
+Setting `API_CONTRACT_ARTIFACT_DIR` also writes the OpenAPI snapshot, JUnit
+report and Schemathesis log to the local output directory. Callers provide
+the running server and account.
 
 ## Prerequisites
 
@@ -218,7 +218,7 @@ What advisory does *not* mean:
   it is a broken gate. `continue-on-error` on the step would excuse all of
   them; `scripts/api-contract-gate-test.sh` fails the build if it appears.
 - **It does not reduce the evidence.** The summary, OpenAPI snapshot,
-  JUnit report and sanitized log are still written and uploaded.
+  JUnit report and sanitized log are written locally. CI uploads the summary.
 - **It does not launder the verdict.** The summary still says
   `"status":"failed"`, plus `"advisory":true` and the finding count, so a
   reader of the artifact cannot mistake an excused run for a clean one.
