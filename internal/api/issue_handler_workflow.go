@@ -485,6 +485,10 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "IN_PROGRESS", "identifier": ident})
 }
 
+// errIssueStopConflict rolls back Stop's transaction when the issue left
+// IN_PROGRESS/REVIEW between the handler's first read and the write.
+var errIssueStopConflict = errors.New("issue no longer running")
+
 // ── 16. Stop — POST /api/v1/crews/{crewId}/issues/{identifier}/stop ────────
 
 func (h *IssueHandler) Stop(w http.ResponseWriter, r *http.Request) {
@@ -602,7 +606,22 @@ func (h *IssueHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	// starting any further work (assignments_run.go's runAssignment) and
 	// consults when an already-in-flight run finishes late (finishAssignment)
 	// so it records CANCELLED instead of resurrecting the row as COMPLETED.
+	//
+	// The status read above ran outside this transaction, so a Review
+	// approve or the engine may have moved the issue on since. Re-read it
+	// here, under the writer lock this transaction holds, and refuse
+	// before touching anything when it is no longer running: a stale
+	// REVIEW must never turn a just-approved DONE into CANCELLED.
+	var stopConflict bool
 	err = database.WithTx(r.Context(), h.db, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(r.Context(),
+			`SELECT status FROM missions WHERE id = ?`, missionID).Scan(&status); err != nil {
+			return err
+		}
+		if status != "IN_PROGRESS" && status != "REVIEW" {
+			stopConflict = true
+			return errIssueStopConflict
+		}
 		if err := cancelParkedIssueRoutinesTx(r.Context(), tx, missionID, now); err != nil {
 			return err
 		}
@@ -625,12 +644,17 @@ func (h *IssueHandler) Stop(w http.ResponseWriter, r *http.Request) {
 
 		// Update issue status → CANCELLED
 		if _, err := tx.ExecContext(r.Context(), `
-			UPDATE missions SET status = 'CANCELLED', completed_at = ?, updated_at = ? WHERE id = ?`,
+			UPDATE missions SET status = 'CANCELLED', completed_at = ?, updated_at = ?
+			WHERE id = ? AND status IN ('IN_PROGRESS', 'REVIEW')`,
 			now, now, missionID); err != nil {
 			return err
 		}
 		return nil
 	})
+	if stopConflict {
+		writeProblem(w, r, http.StatusConflict, "Issue is no longer running (current: "+status+")")
+		return
+	}
 	if err != nil {
 		internalError(w, r, h.logger, "stop issue: update", err)
 		return
