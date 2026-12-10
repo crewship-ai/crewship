@@ -45,7 +45,9 @@ package api
 // reads the durable work ledger (work_items / work_attempts, migration
 // 20260910200255_durable_work_ledger.sql) and refuses unless the named run is
 // this agent's, in this workspace, still live, and carrying the CURRENT
-// generation on both the attempt and the item. internal/memory must not import
+// generation on both the attempt and the item. A run the ledger does not hold
+// (a routine step, a legacy assignment) is checked against its host-admitted
+// run record in the journal instead. internal/memory must not import
 // internal/work, which is why it arrives as a closure; this file queries the
 // two tables directly rather than through work.Store so that it does not couple
 // to a package under active construction on the same branch.
@@ -91,6 +93,17 @@ type MemoryMutationHandler struct {
 	// from inside the crew container. Nil keeps such a write a 500.
 	dockerOps     backup.DockerOps
 	findContainer func(ctx context.Context, crewID, slug string) (string, error)
+
+	// now is the clock the lease check reads; nil means time.Now. Tests set
+	// it to put the check exactly on a lease boundary.
+	now func() time.Time
+}
+
+func (h *MemoryMutationHandler) clock() time.Time {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now()
 }
 
 // SetContainerWriter wires the container-side publication used when the
@@ -397,11 +410,19 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 	// caller that omits the generation gets the attempt's own, so the
 	// provenance recorded on the mutation is the live term rather than zero.
 	// authorizeRun re-verifies it under the file lock, against the work item.
+	//
+	// A run outside the work ledger (a routine step, a legacy assignment) has
+	// no generation; it keeps 0 and authorizeRun verifies it against its
+	// durable run record instead.
 	generation := req.Generation
 	if generation == 0 {
 		var err error
 		if generation, err = h.attemptGeneration(r.Context(), req.RunID); err != nil {
-			replyError(w, http.StatusForbidden, "memory mutation refused: run is not the current live attempt for this agent: "+err.Error())
+			if h.logger != nil {
+				h.logger.Warn("internal memory mutation: read attempt generation", "error", err, "run_id", req.RunID)
+			}
+			w.Header().Set("Retry-After", "1")
+			replyError(w, http.StatusServiceUnavailable, "memory mutation authority could not be verified; retry the same operation_id")
 			return
 		}
 	}
@@ -445,6 +466,9 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 
 		// I4. Not a closure that returns nil — see authorizeRun.
 		Authorize: h.authorizeRun(wsID, target.agentID, req.RunID, generation),
+		// The same check, for the run of an intent a crashed or interrupted
+		// writer left behind, before recovery publishes it.
+		RecoverAuthorize: h.recoveryAuthority,
 
 		BlobRoot:    h.blobRoot,
 		DeniedWrite: h.deniedWrite(target),
@@ -710,6 +734,17 @@ func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.
 	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun), errors.Is(err, errMemoryEntryAgentGone):
 		replyError(w, http.StatusForbidden, err.Error())
 		return
+	case errors.Is(err, memory.ErrAuthorityUnavailable):
+		// Not a verdict on the run. The intent, if any, stays pending, and a
+		// retry under the same operation id completes it once the authority
+		// can be read.
+		if h.logger != nil {
+			h.logger.Warn("internal memory mutation authority unavailable",
+				"error", err, "audit_path", t.auditPath, "agent_id", t.agentID)
+		}
+		w.Header().Set("Retry-After", "1")
+		replyError(w, http.StatusServiceUnavailable, "memory mutation authority could not be verified; retry the same operation_id")
+		return
 	case errors.Is(err, memory.ErrProfileUnmet),
 		errors.Is(err, memory.ErrLedgerRequired),
 		errors.Is(err, memory.ErrNotCanonical),
@@ -754,9 +789,12 @@ var errMemoryRunNotCurrent = errors.New("memory mutation refused: run is not the
 // The guaranteed profile refuses a nil Authorize. Satisfying that with a
 // closure that returns nil would pass the gate while checking nothing — worse
 // than an admitted gap, because the gate then certifies an unchecked write.
-// This closure instead proves, under Mutate's own per-file lock:
+// This closure instead proves, under Mutate's own per-file lock, one of two
+// things.
 //
-//   - the run names a real attempt in the durable work ledger;
+// A run with an attempt in the durable work ledger (chat, webhook, schedule,
+// mission work) must be its CURRENT live attempt:
+//
 //   - the work item is in THIS workspace and belongs to THIS acting agent (the
 //     one the internal token's binding plus X-Acting-Agent-Slug resolved, never
 //     one the body claimed);
@@ -769,6 +807,18 @@ var errMemoryRunNotCurrent = errors.New("memory mutation refused: run is not the
 //     its generation until recovery ends it, so the generation alone would
 //     still let a worker whose lease lapsed publish memory.
 //
+// A run the ledger does not hold (a routine step admitted through
+// POST /internal/runs, a legacy assignment) has no attempt, no generation and
+// no lease. Its authority is its durable run record, the same one every other
+// run-scoped internal route reads (see liveJournalRun): exactly one host
+// admitted run.started for this agent, in this workspace and crew, and no
+// terminal entry yet. Such a run must declare generation 0; a run that names a
+// generation claims a ledger attempt it does not have.
+//
+// Every refusal is definitive (the intent is settled as conflicted). A read
+// that fails is wrapped in memory.ErrAuthorityUnavailable instead, which is not
+// a verdict: Mutate keeps the intent pending and the caller retries.
+//
 // Mutate calls it twice: as the permission check and again right before the
 // publication rename, so authority lost in between publishes nothing.
 //
@@ -779,58 +829,22 @@ var errMemoryRunNotCurrent = errors.New("memory mutation refused: run is not the
 // 20260910200255_durable_work_ledger.sql.
 func (h *MemoryMutationHandler) authorizeRun(wsID, agentID, runID string, generation int64) func(context.Context) error {
 	return func(ctx context.Context) error {
-		var (
-			itemWorkspace  string
-			itemAgent      string
-			itemState      string
-			itemGeneration int64
-			attemptGen     int64
-			endedAt        sql.NullString
-			leaseExpiresAt string
-		)
-		err := h.db.QueryRowContext(ctx, `
-			SELECT wi.workspace_id, wi.agent_id, wi.state, wi.generation,
-			       wa.generation, wa.ended_at, wa.lease_expires_at
-			  FROM work_attempts wa
-			  JOIN work_items wi ON wi.id = wa.work_id
-			 WHERE wa.run_id = ?`, runID).
-			Scan(&itemWorkspace, &itemAgent, &itemState, &itemGeneration, &attemptGen, &endedAt, &leaseExpiresAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: run %q is not in the work ledger", errMemoryRunNotCurrent, runID)
-		}
+		inLedger, err := h.authorizeLedgerRun(ctx, wsID, agentID, runID, generation)
 		if err != nil {
-			// Not an authorization decision. Fail the write rather than
-			// letting an unavailable ledger read as permission.
-			return fmt.Errorf("verify run generation: %w", err)
+			return err
 		}
-		if itemWorkspace != wsID || itemAgent != agentID {
-			return fmt.Errorf("%w: run %q belongs to another agent or workspace", errMemoryRunNotCurrent, runID)
-		}
-		if endedAt.Valid && endedAt.String != "" {
-			return fmt.Errorf("%w: attempt %q has already ended", errMemoryRunNotCurrent, runID)
-		}
-		if !memoryRunStateIsLive(itemState) {
-			return fmt.Errorf("%w: work item is %s", errMemoryRunNotCurrent, itemState)
-		}
-		if attemptGen != itemGeneration {
-			return fmt.Errorf("%w: attempt carries generation %d but the work item is at %d",
-				errMemoryRunNotCurrent, attemptGen, itemGeneration)
-		}
-		if generation != itemGeneration {
-			return fmt.Errorf("%w: request declared generation %d but the live term is %d",
-				errMemoryRunNotCurrent, generation, itemGeneration)
-		}
-		expires, perr := time.Parse(time.RFC3339Nano, leaseExpiresAt)
-		if perr != nil {
-			// An unreadable lease is not a valid one.
-			return fmt.Errorf("%w: attempt %q has an unreadable lease %q", errMemoryRunNotCurrent, runID, leaseExpiresAt)
-		}
-		if !time.Now().Before(expires) {
-			return fmt.Errorf("%w: attempt %q lease expired at %s", errMemoryRunNotCurrent, runID, leaseExpiresAt)
+		if !inLedger {
+			if generation != 0 {
+				return fmt.Errorf("%w: run %q has no work-ledger attempt, so it has no generation %d",
+					errMemoryRunNotCurrent, runID, generation)
+			}
+			if err := h.authorizeJournalRun(ctx, wsID, agentID, runID); err != nil {
+				return err
+			}
 		}
 		scoped, err := artifactScopedRun(ctx, h.db, runID)
 		if err != nil {
-			return fmt.Errorf("verify run artifact scope: %w", err)
+			return fmt.Errorf("%w: verify run artifact scope: %w", memory.ErrAuthorityUnavailable, err)
 		}
 		if scoped {
 			return errMemoryArtifactRun
@@ -839,15 +853,125 @@ func (h *MemoryMutationHandler) authorizeRun(wsID, agentID, runID string, genera
 	}
 }
 
+// authorizeLedgerRun checks a run against the work ledger. inLedger=false with
+// a nil error means the ledger holds no attempt for the run at all.
+func (h *MemoryMutationHandler) authorizeLedgerRun(ctx context.Context, wsID, agentID, runID string, generation int64) (inLedger bool, err error) {
+	var (
+		itemWorkspace  string
+		itemAgent      string
+		itemState      string
+		itemGeneration int64
+		attemptGen     int64
+		endedAt        sql.NullString
+		leaseExpiresAt string
+	)
+	err = h.db.QueryRowContext(ctx, `
+		SELECT wi.workspace_id, wi.agent_id, wi.state, wi.generation,
+		       wa.generation, wa.ended_at, wa.lease_expires_at
+		  FROM work_attempts wa
+		  JOIN work_items wi ON wi.id = wa.work_id
+		 WHERE wa.run_id = ?`, runID).
+		Scan(&itemWorkspace, &itemAgent, &itemState, &itemGeneration, &attemptGen, &endedAt, &leaseExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		// Not an authorization decision. Fail the write rather than letting
+		// an unavailable ledger read as permission, and say it is retryable.
+		return true, fmt.Errorf("%w: verify run generation: %w", memory.ErrAuthorityUnavailable, err)
+	}
+	if itemWorkspace != wsID || itemAgent != agentID {
+		return true, fmt.Errorf("%w: run %q belongs to another agent or workspace", errMemoryRunNotCurrent, runID)
+	}
+	if endedAt.Valid && endedAt.String != "" {
+		return true, fmt.Errorf("%w: attempt %q has already ended", errMemoryRunNotCurrent, runID)
+	}
+	if !memoryRunStateIsLive(itemState) {
+		return true, fmt.Errorf("%w: work item is %s", errMemoryRunNotCurrent, itemState)
+	}
+	if attemptGen != itemGeneration {
+		return true, fmt.Errorf("%w: attempt carries generation %d but the work item is at %d",
+			errMemoryRunNotCurrent, attemptGen, itemGeneration)
+	}
+	if generation != itemGeneration {
+		return true, fmt.Errorf("%w: request declared generation %d but the live term is %d",
+			errMemoryRunNotCurrent, generation, itemGeneration)
+	}
+	expires, perr := time.Parse(time.RFC3339Nano, leaseExpiresAt)
+	if perr != nil {
+		// An unreadable lease is not a valid one.
+		return true, fmt.Errorf("%w: attempt %q has an unreadable lease %q", errMemoryRunNotCurrent, runID, leaseExpiresAt)
+	}
+	if !h.clock().Before(expires) {
+		return true, fmt.Errorf("%w: attempt %q lease expired at %s", errMemoryRunNotCurrent, runID, leaseExpiresAt)
+	}
+	return true, nil
+}
+
+// authorizeJournalRun is the authority of a run the work ledger does not hold.
+// The journal's run.started is the durable record such a run was admitted
+// under (POST /internal/runs for a routine step, the assignment runner for a
+// legacy assignment), and a terminal run entry is how it ends — including
+// run.recovered_stop, which boot recovery writes for a run a crash orphaned.
+//
+// The start must be host admitted (the orchestrator wrote it, or the host
+// called POST /internal/runs): a crew-bound token can record a run start of
+// its own, and that must not mint memory authority. It must name this agent,
+// in this workspace and in the agent's current crew, and be the only start
+// recorded under the run id.
+func (h *MemoryMutationHandler) authorizeJournalRun(ctx context.Context, wsID, agentID, runID string) error {
+	var live bool
+	err := h.db.QueryRowContext(ctx, `
+		SELECT EXISTS(
+		  SELECT 1 FROM journal_entries j
+		    JOIN agents a ON a.id = j.agent_id AND a.workspace_id = j.workspace_id
+		                 AND a.deleted_at IS NULL AND COALESCE(a.crew_id, '') = COALESCE(j.crew_id, '')
+		   WHERE j.trace_id = ? AND j.workspace_id = ? AND j.agent_id = ?
+		     AND j.entry_type = 'run.started'
+		     AND (j.actor_type = 'orchestrator' OR json_extract(j.payload, '$.host_admitted') = 1)
+		     AND 1 = (SELECT COUNT(*) FROM journal_entries d
+		               WHERE d.trace_id = j.trace_id AND d.workspace_id = j.workspace_id
+		                 AND d.entry_type = 'run.started')
+		     AND NOT EXISTS (SELECT 1 FROM journal_entries e
+		               WHERE e.trace_id = j.trace_id AND e.workspace_id = j.workspace_id
+		                 AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')))`,
+		runID, wsID, agentID).Scan(&live)
+	if err != nil {
+		return fmt.Errorf("%w: verify run record: %w", memory.ErrAuthorityUnavailable, err)
+	}
+	if !live {
+		return fmt.Errorf("%w: run %q is neither a live work-ledger attempt nor a live run of this agent", errMemoryRunNotCurrent, runID)
+	}
+	return nil
+}
+
+// recoveryAuthority is memory.RunAuthority for this handler: the intent's run
+// must still pass authorizeRun under the generation the intent recorded. An
+// intent not written by an agent run is not fenced by a run.
+func (h *MemoryMutationHandler) recoveryAuthority(ctx context.Context, intent memory.IntentAuthority) error {
+	if intent.RunID == "" || intent.ActorType != "agent" {
+		return nil
+	}
+	return h.authorizeRun(intent.WorkspaceID, intent.ActorID, intent.RunID, intent.Generation)(ctx)
+}
+
+// MemoryRecoveryAuthority is the run authority boot recovery consults before it
+// republishes an intent a crashed writer left behind.
+func MemoryRecoveryAuthority(db *sql.DB) memory.RunAuthority {
+	h := &MemoryMutationHandler{db: db}
+	return h.recoveryAuthority
+}
+
 // attemptGeneration answers the generation of a run's attempt, for a caller
 // that presented the run capability but not the term. It is a lookup, not an
 // authorization: authorizeRun still verifies the attempt is open, the work
-// item live, and the two generations equal, under the file lock.
+// item live, and the two generations equal, under the file lock. A run with
+// no attempt answers 0, the generation of a run outside the work ledger.
 func (h *MemoryMutationHandler) attemptGeneration(ctx context.Context, runID string) (int64, error) {
 	var generation int64
 	err := h.db.QueryRowContext(ctx, `SELECT generation FROM work_attempts WHERE run_id = ?`, runID).Scan(&generation)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("run %q is not in the work ledger", runID)
+		return 0, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("read the attempt's generation: %w", err)

@@ -150,7 +150,45 @@ var (
 	// a silent normalisation. Set MutateRequest.Import to perform that
 	// import as part of this mutation.
 	ErrNotCanonical = errors.New("memory_not_canonical")
+
+	// ErrAuthorityUnavailable is an Authorize (or RunAuthority) answer that
+	// is NOT a verdict: the authority could not be read (database busy, a
+	// deadline, a cancelled request). An implementation wraps it so Mutate
+	// can tell "this run may not publish" from "nobody could tell". The first
+	// settles the durable intent as conflicted; this one leaves it pending
+	// and returns a retryable error, so a retry under the same operation id
+	// completes the write once the authority can be read again. Context
+	// cancellation and deadline errors are treated the same way.
+	ErrAuthorityUnavailable = errors.New("memory_authority_unavailable")
 )
+
+// authorityUnavailable reports whether err is a transient Authorize failure
+// rather than a refusal.
+func authorityUnavailable(err error) bool {
+	return errors.Is(err, ErrAuthorityUnavailable) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+// IntentAuthority is the run identity a durable intent was recorded under: the
+// run and the fencing generation its Authorize verified. Recovery hands it to
+// a RunAuthority before it publishes the intent on that run's behalf.
+type IntentAuthority struct {
+	WorkspaceID string
+	ActorType   string
+	ActorID     string
+	RunID       string
+	Generation  int64
+}
+
+// RunAuthority re-verifies, at recovery time, that the run which recorded an
+// intent may still publish it. It returns nil when it may, an error wrapping
+// ErrAuthorityUnavailable when that cannot be known now, and any other error
+// when the authority is definitively gone. Recovery consults it only for an
+// intent that carries a run id and whose rename never happened: an intent
+// whose bytes are already on disk was renamed under an authority checked
+// immediately before the rename, so confirming it records what was published.
+type RunAuthority func(ctx context.Context, intent IntentAuthority) error
 
 // Diff budget. memdiff's own doc records the cost on the reference dev box:
 // two files of n lines with nothing in common cost 17 ms / 16 MiB at n=1000,
@@ -383,6 +421,11 @@ type MutateRequest struct {
 	// pre-existing behaviour, not an improvement on it.
 	Authorize func(ctx context.Context) error
 
+	// RecoverAuthorize re-verifies the run of an unconfirmed intent that the
+	// recovery step (step 2) finds for this key before it republishes it. nil
+	// keeps the pre-fencing behaviour: the intent is replayed unchecked.
+	RecoverAuthorize RunAuthority
+
 	// Screen runs at the "protected records and cap" step, on the exact
 	// bytes that would land on disk, before the cap. It is how the MCP
 	// dispatcher keeps its prompt-injection scan and quarantine on the write
@@ -588,7 +631,7 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 
 	// 2. Recovery, before serving any new write for this key.
 	if db != nil {
-		recovered, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true)
+		recovered, _, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true, req.RecoverAuthorize)
 		if err != nil {
 			return res, err
 		}
@@ -739,8 +782,28 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 	// newer generation. Check again as the last step before the rename and,
 	// when it is gone, settle the durable intent so recovery never publishes
 	// it on the lost attempt's behalf.
+	//
+	// A check that could not be made (ErrAuthorityUnavailable, a deadline, a
+	// cancelled request) is not a loss of authority. The intent stays
+	// pending and the caller gets a retryable error: a retry under the same
+	// operation id passes step 1, and step 2 republishes the intent only after
+	// RecoverAuthorize confirms the run still holds its authority. Marking it
+	// conflicted here would turn a database blip into a permanent
+	// memory_conflict for that operation id.
+	//
+	// The rename is the publication point and nothing re-checks after it.
+	// What remains is the window between this check and the rename (the
+	// tempfile write and its fsync); the confirmation in step 9 records bytes
+	// that are already on disk and were published under the authority
+	// verified here, so it does not re-check either.
 	if req.Authorize != nil {
 		if err := req.Authorize(ctx); err != nil {
+			if authorityUnavailable(err) {
+				if errors.Is(err, ErrAuthorityUnavailable) {
+					return res, err
+				}
+				return res, fmt.Errorf("%w: %w", ErrAuthorityUnavailable, err)
+			}
 			if mutationID != "" {
 				if merr := markConflicted(context.WithoutCancel(ctx), db, mutationID); merr != nil {
 					return res, errors.Join(err, merr)
