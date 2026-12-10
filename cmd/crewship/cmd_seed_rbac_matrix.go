@@ -94,7 +94,7 @@ func newSeedRBACMatrixCmd() *cobra.Command {
 		if err := seedUserRoster(cmd.Context(), client, append(append([]demoUser{}, demoUsers...), demoCapabilityUsers()...)); err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stderr, "New variant accounts use rbac-demo-1234. Existing passwords and grants were preserved.")
+		fmt.Fprintln(os.Stderr, "New variant accounts use the documented demo credentials. Existing passwords and grants were preserved.")
 		return nil
 	}}
 }

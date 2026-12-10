@@ -12,6 +12,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WorkflowContracts(unittest.TestCase):
+    def test_artifact_uploads_exclude_generated_logs_and_browser_captures(self):
+        for workflow in (ROOT / '.github/workflows').glob('*.yml'):
+            for step in re.split(r'^      - ', workflow.read_text(), flags=re.M):
+                if 'uses: actions/upload-artifact@' not in step:
+                    continue
+                paths = re.search(r'^          path: (.*)(?:\n((?: {12}[^\n]*\n)*))', step, re.M)
+                self.assertIsNotNone(paths, workflow.name)
+                for path in (paths[1] + '\n' + paths[2]).split():
+                    self.assertNotRegex(path, r'(?i)\.(log|har|webm|pcap|pcapng)(\.|$)|trace\.zip|go-test\.jsonl|text-worker-tests\.jsonl')
+                    self.assertNotRegex(path, r'playwright.*report|(?:test|gate)-results/|harbor2-reports/')
+                    self.assertNotIn(path, {'.ci-results/', '.ci-api-template/', '/tmp/crewship-pages-ci',
+                                            'api-contract-artifacts/', '.ci-results/cli-subprocess-race*'})
+
     def test_live_chat_targets_require_exact_authorized_origins(self):
         import runpy
         allowed = runpy.run_path(str(ROOT / 'e2e/chat-rebuild-live.py'))['allowed_origin']
