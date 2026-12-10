@@ -61,7 +61,7 @@ func TestHashSpan(t *testing.T) {
 	}
 }
 
-// TestHashSpanTrailingNewline pins §8's "poslední řádek LF nemít může": the
+// TestHashSpanTrailingNewline covers files without a final LF. The
 // same visible last line hashes differently depending on whether the base file
 // ends in a newline. Both values are pinned as literals so a change to the
 // hashing rule shows up as a diff in this file.
@@ -351,7 +351,7 @@ func TestVerifyRemovals(t *testing.T) {
 }
 
 // TestVerifyRemovalsAcceptsDifferentChunking documents a deliberate reading of
-// §8. The merge rule ("sloučit sousední deletions") constrains the reference
+// §8. The rule to merge adjacent deletions constrains the reference
 // diff, not the client's declaration, so a client that splits one contiguous
 // removal into two touching spans has declared exactly the same set of removed
 // lines and is accepted. What it may never do is remove a line it did not

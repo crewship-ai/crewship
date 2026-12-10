@@ -981,7 +981,7 @@ test.describe("role matrix", () => {
       const headAfter = returned
         ? await expect.poll(async () => (await getDesign(request, ws.id, d.slug)).nodes.some((n) => n.text === WORK), { timeout: 30_000 }).toBe(true).then(() => true, () => false)
         : false
-      const toldKept = messages.some((m) => /neodeslané změny zůstaly v tomto prohlížeči/.test(m))
+      const toldKept = messages.some((m) => /unsent changes stay in this browser/.test(m))
       await prd.evidence("result.json", {
         mode: prd.mode, appSha: prd.appSha, workspace: ws.id, design: d.slug, messages, workStillOnCanvas: onCanvas.includes(WORK), serverTookWork: midOnServer, returnedAfterRegrant: returned, serverHasItAfterRegrant: headAfter,
       })

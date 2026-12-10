@@ -31,8 +31,8 @@ describe("a sealed panel is a permission decision, not an error (§7.1 rule 2)",
     const { container } = render(<PanelRenderer {...sealedFixtures.withCrew} now={FIXTURE_NOW} />)
     const sealed = container.querySelector('[data-slot="panel-sealed"]')
     expect(sealed).toBeTruthy()
-    expect(sealed!.textContent).toBe("Hidden · crew Účetní")
-    expect(sealed!.getAttribute("data-owner-crew")).toBe("Účetní")
+    expect(sealed!.textContent).toBe("Hidden · crew Accounting")
+    expect(sealed!.getAttribute("data-owner-crew")).toBe("Accounting")
   })
 
   it("never shows the unknown-schema copy", () => {

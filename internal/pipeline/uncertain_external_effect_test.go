@@ -1,8 +1,8 @@
 package pipeline
 
 // Uncertain external effect and the at-least-once boundary of
-// resume-from-step (PRD §9: "HTTP chyba po možném externím zápisu" and
-// "Restart u waitpointu a rozpracovaného kroku").
+// resume-from-step (PRD §9: "HTTP failure after a possible external write" and
+// "Restart at a waitpoint with a step in progress").
 //
 // Every assertion here is made against a service that COUNTS what really
 // reached it, not against the executor's own belief about what it did. That
@@ -169,7 +169,7 @@ func newEffectRig(t *testing.T, slug, definitionJSON string) *effectRig {
 }
 
 // TestUncertainEffect_ResponseLostAfterWrite_FailsHonestly is the §9 row
-// "HTTP chyba po možném externím zápisu": the far side applied the effect and
+// "HTTP failure after a possible external write": the far side applied the effect and
 // the answer never arrived. The run must fail naming the step and the
 // transport reason, must keep the earlier step's output, and must not run the
 // step after the uncertain one — "continue safely" is a claim the executor is

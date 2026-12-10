@@ -1,6 +1,6 @@
 package api
 
-// PRD §9, "Dvě současná rozhodnutí / timeout / Issue takeover": the
+// PRD §9, "Concurrent decisions, timeout and issue takeover": the
 // SIMULTANEOUS pairs are covered (TestInboxAnswerAndTakeoverCommitOnlyWinningAction,
 // TestIssueWorkConcurrentTransfersHaveOneWinner,
 // TestInternalStatusUpdateCannotRacePastHumanTakeover). What none of them

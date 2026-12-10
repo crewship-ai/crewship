@@ -20,7 +20,7 @@ empty directory does not recover ownership of previously provisioned accounts.
 It adds two explicitly labelled fictional colleagues, Klára and Tomáš, through
 normal member provisioning, account setup, separate CLI login and self-service
 profile updates. Their `.invalid` email addresses receive no email. The owner’s
-profile and avatar are unchanged. It creates/reuses `Týmové plánování · demo`,
+profile and avatar are unchanged. It creates/reuses `Team planning · demo`,
 a three-author fictional planning exchange and one synthetic private greeting
 from each demo colleague to the owner. It never adds an agent, executes a model,
 creates an issue or enables automated activity. Channel visibility follows the

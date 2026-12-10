@@ -4,8 +4,8 @@
 // The save label ("Saved · version N") only says that *some* save happened. A
 // step earlier in the same cycle (inserting a table, a picture, a second sheet)
 // saves too, so its label can already sit on screen before the cycle types
-// anything (#4871, RC-4: the table step left "verze 14", the typing never reached
-// the document, and "verze 14" was taken as the cycle's save). The server head is
+// anything (#4871, RC-4: the table step left "version 14", the typing never reached
+// the document, and "version 14" was taken as the cycle's save). The server head is
 // the judge: a cycle's markers count as saved only when the head holds every one.
 // No imports: node --test loads this file directly (type stripping, no resolver).
 
@@ -80,8 +80,8 @@ export function cellInTable(raw: string, cell: string): boolean {
 }
 
 /**
- * What a passed hour row must not hide: the row keeps going by pressing "Ověřit
- * výsledek", so a pass alone reads as if saving recovered by itself. Intervals are
+ * What a passed hour row must not hide: the row keeps going by pressing "Check the
+ * result", so a pass alone reads as if saving recovered by itself. Intervals are
  * the page-poll gaps (pageStalls) and the unconfirmed spells up to each press,
  * merged so that an overlap is not counted twice. `longestStallMs` (name kept for
  * the evidence readers) is the longest merged interruption, not a measured
@@ -130,8 +130,8 @@ export function hourInterruptions(verifications: readonly VerifyPress[], stalls:
 // it carries no trigger, and the editor queues captures one after another
 // (lib/mooring/single-editor-save.ts, `preparations`), so an autosave queued behind
 // a slow capture can leave any time later, exactly like the forced save. No time
-// window proves which one it was. A write sent after a harness Ctrl+S, "Ověřit
-// výsledek" (a reconcile that proves an attempt absent lets the editor send a fresh
+// window proves which one it was. A write sent after a harness Ctrl+S, "Check the
+// result" (a reconcile that proves an attempt absent lets the editor send a fresh
 // save) or release flush is therefore "unknown" until that editor instance ended (its page closed):
 // a closed page sends nothing more. The harness cannot tell a forced save from an
 // autosave; it only counts the presses, exactly.

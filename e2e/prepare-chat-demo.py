@@ -131,21 +131,28 @@ def main():
         if page.get('next_offset') is None:
             break
         offset = page['next_offset']
-    channel = next((r for r in rooms if r['kind'] == 'channel' and r['title'] == 'Týmové plánování · demo'), None)
+    channel = next((r for r in rooms if r['kind'] == 'channel' and r['title'] in ('Team planning · demo', 'Týmové plánování · demo')), None)
     if channel is None:
-        channel = call('owner', 'chat', 'room', 'create', '--kind', 'channel', '--title', 'Týmové plánování · demo')
+        channel = call('owner', 'chat', 'room', 'create', '--kind', 'channel', '--title', 'Team planning · demo')
     state['channel_id'] = channel['id']
     for actor in ('klara', 'tomas'):
         dm = call(actor, 'chat', 'room', 'direct', owner)
         state['accounts'][actor]['direct_conversation_id'] = dm['id']
-        greeting = ('Ahoj! Jsem ' + state['accounts'][actor]['full_name'] +
-                    '. Toto je výslovně syntetická ukázka soukromé zprávy pro ověření Chatu; nejde o skutečného kolegu ani pracovní požadavek.')
-        call(actor, 'chat', 'room', 'send', dm['id'], '-m', greeting, '--client-id', 'persistent-chat-demo-greeting-v1')
+        greeting = ('Hello! I am ' + state['accounts'][actor]['full_name'] +
+                    '. This is a fictional private message for testing chat.')
+        prior = call(actor, 'chat', 'room', 'messages', dm['id'], '--after-sequence', '0')['messages']
+        if not any(m['client_id'] == 'persistent-chat-demo-greeting-v1' and m['author_user_id'] == state['accounts'][actor]['user_id'] for m in prior):
+            call(actor, 'chat', 'room', 'send', dm['id'], '-m', greeting, '--client-id', 'persistent-chat-demo-greeting-v1')
+    history = call('owner', 'chat', 'room', 'messages', channel['id'], '--after-sequence', '0')['messages']
+    seeded_authors = {m['author_user_id'] for m in history if m['client_id'] == 'persistent-chat-demo-planning-v1'}
     for actor, message in (
-        ('owner', 'DEMO: Tento kanál obsahuje pouze smyšlenou ukázku týmové komunikace. Klára a Tomáš jsou testovací účty. Zprávy nevytvářejí skutečné úkoly ani závazky.'),
-        ('klara', 'Smyšlený příklad plánování: pro ukázkový projekt bych navrhla nejdřív projít návrh obrazovky. Žádné skutečné issue tím nevzniká.'),
-        ('tomas', 'V rámci této smyšlené ukázky bych pak ověřil přístupnost a mobilní zobrazení. Tohle je demo výměna zpráv mezi dvěma samostatnými účty.'),
+        ('owner', 'Demo: This fictional team conversation uses test accounts for Klára and Tomáš. Messages here are examples.'),
+        ('klara', 'For this sample project, I suggest reviewing the screen design first.'),
+        ('tomas', 'Then I would check accessibility and the mobile layout.'),
     ):
+        author = owner if actor == 'owner' else state['accounts'][actor]['user_id']
+        if author in seeded_authors:
+            continue
         call(actor, 'chat', 'room', 'send', channel['id'], '-m', message,
              '--client-id', 'persistent-chat-demo-planning-v1')
     # Verify persisted authors and retry deduplication, allowing later real demo use.

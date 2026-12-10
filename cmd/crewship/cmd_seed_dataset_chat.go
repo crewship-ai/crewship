@@ -61,32 +61,32 @@ func datasetFinalLine(text string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// datasetNotRunTurn returns the id of the turn's prompt when the server saved
+// datasetNotRunTurn returns the saved prompt ID and exact text when the server saved
 // it without running it (the agent was busy) and no answer followed, so the
-// seed may send it again; otherwise "".
-func datasetNotRunTurn(rows []map[string]any, turn datasetChatTurn) string {
-	prompt, notRun := "", false
+// seed may resend it.
+func datasetNotRunTurn(rows []map[string]any, turn datasetChatTurn) (id, text string) {
+	notRun := false
 	for _, row := range rows {
-		id, _ := row["id"].(string)
+		rowID, _ := row["id"].(string)
 		switch row["role"] {
 		case "user":
-			if text, _ := retryContent(row); turn.matchesPrompt(text) && prompt == "" {
-				prompt = id
+			if content, _ := retryContent(row); turn.matchesPrompt(content) && id == "" {
+				id, text = rowID, content
 			}
 		case "assistant":
-			if prompt != "" {
-				return ""
+			if id != "" {
+				return "", ""
 			}
 		default:
-			if prompt != "" && id == "notrun-"+prompt {
+			if id != "" && rowID == "notrun-"+id {
 				notRun = true
 			}
 		}
 	}
 	if notRun {
-		return prompt
+		return id, text
 	}
-	return ""
+	return "", ""
 }
 
 func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID, expected string) {
@@ -185,7 +185,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 	if cli.CheckError(r) != nil || cli.ReadJSON(r, &chat) != nil || chat.ID != id {
 		return result, errors.New("server did not confirm scenario chat identity")
 	}
-	notRun := ""
+	notRun, resendPrompt := "", ""
 	query := turn.expected
 	read := func() (bool, string, error) {
 		rows, err := fetchChatMessages(client, id)
@@ -194,7 +194,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 		}
 		sent, complete, expected := datasetTurnState(rows, turn)
 		query = expected
-		notRun = datasetNotRunTurn(rows, turn)
+		notRun, resendPrompt = datasetNotRunTurn(rows, turn)
 		return sent, complete, nil
 	}
 	var socket *cli.WSClient
@@ -273,7 +273,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 				for k, v := range turn.metadata {
 					metadata[k] = v
 				}
-				_ = sendRunMessage(socket, "agent:"+turn.agent, id, turn.prompt, 8, metadata)
+				_ = sendRunMessage(socket, "agent:"+turn.agent, id, resendPrompt, 8, metadata)
 			}
 		}
 	}

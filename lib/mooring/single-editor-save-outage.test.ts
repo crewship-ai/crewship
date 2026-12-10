@@ -1,7 +1,7 @@
 // @vitest-environment node
 // UX walkthrough RC-4, R05: the browser went offline BEFORE an autosave left
-// it, so nothing reached the server. The save ended "uncertain"; "Ověřit
-// výsledek" asked the server, which answered 409 (no commit of those bytes as
+// it, so nothing reached the server. The save ended "uncertain"; "Check the
+// result" asked the server, which answered 409 (no commit of those bytes as
 // base+1). The coordinator then fenced every later save as a conflict: further
 // typing was never saved and the server stayed on its version.
 //

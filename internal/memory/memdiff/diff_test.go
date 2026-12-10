@@ -112,7 +112,7 @@ func TestDiff(t *testing.T) {
 			},
 		},
 		{
-			// §8: "sloučit sousední deletions". Three consecutive removed
+			// Section 8 merges adjacent deletions. Three consecutive removed
 			// lines are ONE op, not three.
 			name:   "adjacent deletions merge into one op",
 			base:   "a\nb\nc\nd\ne\n",
@@ -136,8 +136,7 @@ func TestDiff(t *testing.T) {
 			},
 		},
 		{
-			// §8: "Přepsaný řádek je delete + insert." Never one "change" op,
-			// and the delete comes first.
+			// A rewritten line is a deletion followed by an insertion.
 			name:   "a rewritten line is delete then insert",
 			base:   "a\nb\nc\n",
 			target: "a\nx\nc\n",
@@ -356,8 +355,7 @@ func equalLines(a, b [][]byte) bool {
 	return true
 }
 
-// TestDiffNeverEmitsInsertBeforeDelete pins §8's "při shodě preferovat delete
-// před insert" as a structural property of every script this package emits:
+// TestDiffNeverEmitsInsertBeforeDelete checks the deletion-first tie-break:
 // an insert is never immediately followed by a delete. Where both orders are
 // shortest, Myers' tie-break reaches the shared endpoint one column further to
 // the right through the delete-first path, so delete-first always wins.
@@ -386,8 +384,7 @@ func TestDiffNeverEmitsInsertBeforeDelete(t *testing.T) {
 	}
 }
 
-// TestDiffRepeatedLines is the §8 "Opakované řádky určuje jejich pozice v
-// původní revizi" case, pinned in prose here and in
+// TestDiffRepeatedLines checks that the original line positions determine the diff, as recorded in
 // testdata/repeated_lines_abab.json as a golden file.
 //
 // base   a b a b a   (lines 1..5)

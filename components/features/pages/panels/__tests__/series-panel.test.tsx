@@ -141,9 +141,9 @@ describe("max 5 series, the sixth merges into 'other' (§3, §14)", () => {
     const { container } = render(<PanelRenderer {...seriesFixtures.sevenSeries} now={FIXTURE_NOW} />)
     const names = legendNames(container)
     expect(names).toHaveLength(MAX_RENDERABLE_SERIES)
-    expect(names).toEqual(["ucetni", "lookout", "devops", "produkt", OVERFLOW_SERIES_NAME])
+    expect(names).toEqual(["accounting", "lookout", "devops", "product", OVERFLOW_SERIES_NAME])
 
-    // podpora + prodej + pravni = 5 + 6 + 7 = 18 at each of the two labels.
+    // support + sales + legal = 5 + 6 + 7 = 18 at each of the two labels.
     const other = barsFor(container, OVERFLOW_SERIES_NAME)
     expect(other).toHaveLength(2)
     for (const bar of other) {
@@ -216,7 +216,7 @@ describe("max 5 series, the sixth merges into 'other' (§3, §14)", () => {
  * announces the change.
  */
 describe("colour belongs to the entity, not the ordinal (§3)", () => {
-  const names = ["ucetni", "lookout", "devops", "produkt", "podpora"]
+  const names = ["accounting", "lookout", "devops", "product", "support"]
 
   it("gives the same name the same colour whatever order it arrives in", () => {
     const forward = assignSeriesColors(names)

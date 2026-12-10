@@ -3,7 +3,7 @@ package manifest
 import "testing"
 
 // TestCrewBodyDiffers_DriftMatrix is the regression backstop for the
-// "apply hlásil 0 updated po reálné změně manifestu" class of bugs.
+// "apply reported zero updates after the manifest changed" class of bugs.
 // Each row is one of: a field the manifest can change, plus the
 // expectation about whether crewBodyDiffers picks the change up.
 //

@@ -80,8 +80,8 @@ for (const { app, label } of KINDS) {
       } finally {
         // The evidence chain on disk however the row ends (a thrown session, a failed
         // assertion below, a pass), written after the run so late replies are in it.
-        // How each save happened (autosave, forced Ctrl+S, automatic reconcile, Ověřit
-        // výsledek): accounting for the reader, never a reason to fail the row.
+        // How each save happened (autosave, forced Ctrl+S, automatic reconcile, Check the
+        // result): accounting for the reader, never a reason to fail the row.
         const accounting = saveAccounting({ waits: evidence.saveWaits, forced: evidence.forcedCtrlS, ops, verifications: evidence.verifications, releases: evidence.releases, editorEnds: evidence.editorEnds })
         const interruptions = hourInterruptions(evidence.verifications, pageStalls(trail), accounting)
         prd.note(interruptions.note)
