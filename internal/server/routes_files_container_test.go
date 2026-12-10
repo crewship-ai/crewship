@@ -272,10 +272,12 @@ func TestHandleFileSave_UnchangedSharedIsNoOp(t *testing.T) {
 	}
 }
 
-// TestHandleFileSave_ChangedSharedStillErrorsOnStoppedCrew guards the gate: a
-// CHANGED file on a stopped crew must still surface the clean 409, not be
-// wrongly short-circuited.
-func TestHandleFileSave_ChangedSharedStillErrorsOnStoppedCrew(t *testing.T) {
+// TestHandleFileSave_ChangedSharedIsStagedOnStoppedCrew guards the gate from
+// the other side: a CHANGED file on a stopped crew is not short-circuited as
+// unchanged. It is accepted and staged — an idle crew is the usual case — and
+// says so with status "staged"; the old content stays in the tree until the
+// crew runtime comes up and the staged copy is delivered.
+func TestHandleFileSave_ChangedSharedIsStagedOnStoppedCrew(t *testing.T) {
 	base, _ := localfs.New(t.TempDir())
 	key := "crews/crewX/shared/scripts/parse_check.sh"
 	if err := base.Write(context.Background(), key, strings.NewReader("echo OLD\n")); err != nil {
@@ -291,14 +293,39 @@ func TestHandleFileSave_ChangedSharedStillErrorsOnStoppedCrew(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("changed content on stopped crew: status = %d, want 409, body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"staged"`) {
+		t.Fatalf("changed content on stopped crew: status = %d, want 200 staged, body=%s", rec.Code, rec.Body.String())
+	}
+	staged, err := base.Read(context.Background(), ".staged-uploads/crewX/.crew-shared/scripts/parse_check.sh")
+	if err != nil {
+		t.Fatalf("staged copy: %v", err)
+	}
+	b, _ := io.ReadAll(staged)
+	staged.Close()
+	if string(b) != "echo NEW\n" {
+		t.Errorf("staged copy = %q", b)
+	}
+
+	// The download returns the accepted version, and the listing marks it pending.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/crews/crewX/files/download?path=shared/scripts/parse_check.sh", nil)
+	req.SetPathValue("id", "crewX")
+	s.ipcMux.ServeHTTP(rec, req)
+	if rec.Body.String() != "echo NEW\n" {
+		t.Errorf("download while staged = %q, want the staged version", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/crews/crewX/files?subdir=shared/scripts", nil)
+	req.SetPathValue("id", "crewX")
+	s.ipcMux.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"pending":true`) || strings.Count(rec.Body.String(), "parse_check.sh\"") != 2 {
+		t.Errorf("listing should show the file once, pending: %s", rec.Body.String())
 	}
 }
 
-// TestHandleFileSave_OverwriteContainerDown: when the crew container is not
-// running, the overwrite can't complete — surface a clear 409, not a 500.
-func TestHandleFileSave_OverwriteContainerDown(t *testing.T) {
+// TestHandleFileSave_NewSharedFileOnStoppedCrewIsStaged: a NEW file in the
+// shared tree of an idle crew is accepted too.
+func TestHandleFileSave_NewSharedFileOnStoppedCrewIsStaged(t *testing.T) {
 	base, _ := localfs.New(t.TempDir())
 	key := "crews/crewX/shared/scripts/parse_check.sh"
 	stor := &permOverwriteStorage{StorageProvider: base, failKey: key}
@@ -311,8 +338,8 @@ func TestHandleFileSave_OverwriteContainerDown(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("container-down overwrite: status = %d, want 409, body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"staged"`) {
+		t.Fatalf("container-down write: status = %d, want 200 staged, body=%s", rec.Code, rec.Body.String())
 	}
 }
 

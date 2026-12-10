@@ -131,6 +131,29 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 	}
 	defer file.Close()
 
+	// Who besides the chat's audience may use the file, chosen by the uploader
+	// and stored with it: "crew" shares it with the crew of the chat's agent
+	// (the message text stays private), anything else keeps it in the chat.
+	// The default is the chat: a client shares only after it showed the
+	// audience to the person uploading.
+	sharedCrew := ""
+	switch r.FormValue("share") {
+	case "", "chat":
+	case "crew":
+		if scope.crewID == "" {
+			replyError(w, http.StatusBadRequest, "this chat's agent has no crew to share the file with")
+			return
+		}
+		// Only someone who can use the crew's files shares into them.
+		if !requireCrewReach(w, r, h.db, scope.crewID) {
+			return
+		}
+		sharedCrew = scope.crewID
+	default:
+		replyError(w, http.StatusBadRequest, `share must be "chat" or "crew"`)
+		return
+	}
+
 	// Sanitise filename: keep only basename (strip directory components),
 	// reject empties, hidden, and traversal attempts. Length cap mirrors
 	// most filesystems (255 bytes).
@@ -153,7 +176,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	ref, status, msg := h.storeChatAttachment(r, workspaceID, chatID, filename, body, scope)
+	ref, status, msg := h.storeChatAttachment(r, workspaceID, chatID, filename, body, scope, sharedCrew)
 	if status != 0 {
 		replyError(w, status, msg)
 		return
@@ -162,7 +185,17 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 	if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
 		return
 	}
-	writeJSON(w, http.StatusCreated, ref.uploadResponse(filename, len(body), scope))
+	// The stored rule, not the requested one: a re-upload keeps an earlier share.
+	var stored sql.NullString
+	if err := h.db.QueryRowContext(r.Context(), `SELECT shared_crew_id FROM attachments WHERE id = ?`, ref.id).Scan(&stored); err != nil {
+		replyInternalError(w, h.logger, "read chat attachment audience", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, struct {
+		chatStartAttachment
+		// Who may use the file: "chat" (the chat's audience) or "crew".
+		Audience map[string]string `json:"audience"`
+	}{ref.uploadResponse(filename, len(body), scope), attachmentAudience(stored.String)})
 }
 
 // ListAgentChatAttachments returns every published attachment on one chat.
@@ -622,6 +655,9 @@ type chatAttachmentRef struct {
 	// published is true when the reservation resolved to a row that is
 	// already stored and needs no write (an identical re-upload).
 	published bool
+	// sharedCrewID, when set, shares the attachment with that crew as it is
+	// published. Only its uploader widens it; a re-upload never narrows it.
+	sharedCrewID string
 }
 
 // uploadResponse is the wire answer of both upload doors.
@@ -655,7 +691,7 @@ func (ref chatAttachmentRef) uploadResponse(filename string, size int, scope cha
 // the refcounted unlink of a concurrent delete cannot remove the blob between
 // the write and the row naming it as stored. The pending row already names
 // the blob before the write, so the hourly sweep cannot collect it either.
-func (h *ProxyHandler) storeChatAttachment(r *http.Request, workspaceID, chatID, filename string, body []byte, scope chatAttachmentScope) (chatAttachmentRef, int, string) {
+func (h *ProxyHandler) storeChatAttachment(r *http.Request, workspaceID, chatID, filename string, body []byte, scope chatAttachmentScope, sharedCrewID string) (chatAttachmentRef, int, string) {
 	if h.storagePath == "" {
 		return chatAttachmentRef{}, http.StatusServiceUnavailable, "Attachment storage is not configured on this instance"
 	}
@@ -667,7 +703,14 @@ func (h *ProxyHandler) storeChatAttachment(r *http.Request, workspaceID, chatID,
 		h.logger.Error("reserve chat attachment", "error", err)
 		return chatAttachmentRef{}, http.StatusInternalServerError, "The attachment could not be saved."
 	}
+	ref.sharedCrewID = sharedCrewID
 	if ref.published {
+		// No write and no publish: an identical re-upload of a stored row may
+		// still widen it to the crew, under the same rule as publish.
+		if err := h.shareChatAttachment(r, ref); err != nil {
+			h.logger.Error("share chat attachment", "error", err)
+			return chatAttachmentRef{}, http.StatusInternalServerError, "The attachment could not be saved."
+		}
 		return ref, 0, ""
 	}
 
@@ -793,8 +836,10 @@ func (h *ProxyHandler) reserveChatAttachment(r *http.Request, workspaceID, chatI
 // reservation, which removes the blob it wrote unless another row names it.
 func (h *ProxyHandler) publishChatAttachment(r *http.Request, ref chatAttachmentRef) error {
 	res, err := h.db.ExecContext(r.Context(),
-		`UPDATE attachments SET state = ?, storage = ?, storage_key = ? WHERE id = ?`,
-		attachmentStateStored, ref.storage, ref.storageKey, ref.id)
+		`UPDATE attachments SET state = ?, storage = ?, storage_key = ?,
+		        shared_crew_id = CASE WHEN shared_crew_id IS NULL AND uploaded_by_user_id = ? THEN ? ELSE shared_crew_id END
+		  WHERE id = ?`,
+		attachmentStateStored, ref.storage, ref.storageKey, requestUserID(r), nullIfEmpty(ref.sharedCrewID), ref.id)
 	if err != nil {
 		return err
 	}
@@ -806,6 +851,20 @@ func (h *ProxyHandler) publishChatAttachment(r *http.Request, ref chatAttachment
 		return fmt.Errorf("promote attachment %s: the reservation is gone", ref.id)
 	}
 	return nil
+}
+
+// shareChatAttachment widens an already stored row to its crew under the rule
+// publishChatAttachment applies: only while it is unshared and only by its
+// uploader. A row shared earlier keeps its share; nothing here narrows it.
+func (h *ProxyHandler) shareChatAttachment(r *http.Request, ref chatAttachmentRef) error {
+	if ref.sharedCrewID == "" {
+		return nil
+	}
+	_, err := h.db.ExecContext(r.Context(),
+		`UPDATE attachments SET shared_crew_id = ?
+		  WHERE id = ? AND shared_crew_id IS NULL AND uploaded_by_user_id = ?`,
+		ref.sharedCrewID, ref.id, requestUserID(r))
+	return err
 }
 
 // abandonChatAttachment removes a reservation whose bytes never landed, and
@@ -924,4 +983,12 @@ func attachmentIPCErrorMessage(verb string, body []byte) string {
 		return "failed to " + verb + " attachment"
 	}
 	return "failed to " + verb + " attachment: " + msg
+}
+
+// requestUserID is the signed-in caller's id, or "".
+func requestUserID(r *http.Request) string {
+	if u := UserFromContext(r.Context()); u != nil {
+		return u.ID
+	}
+	return ""
 }

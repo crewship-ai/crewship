@@ -69,11 +69,15 @@ func NewInternalChatAttachmentHandler(db *sql.DB, logger *slog.Logger, internalT
 // attachments a run may read, as a SQL condition over `a` (attachments) and
 // `c` (the attachment's chat).
 //
-// Today a run reads the attachments of its own chat, and only when that chat
-// is a chat with the run's own agent. A future audience — an attachment the
-// person shared with the crew — is a second OR branch here, and nowhere else.
+// Today a run reads the attachments of its own chat, and only when it is a
+// turn of that chat itself, with the chat's own agent. A run that only
+// inherits the chat as its origin — an assignment, a mission or a pipeline
+// started from the chat, by this agent or another, possibly much later — is
+// not a turn of the chat, and a file kept in the chat is not its to read. A
+// future audience — an attachment the person shared with the crew — is a
+// second OR branch here, and nowhere else.
 func chatAttachmentRunAudience(auth runauthority.Authority) (string, []any) {
-	if auth.ChatID == "" || auth.AgentID == "" {
+	if auth.ChatID == "" || auth.AgentID == "" || auth.ChatOriginID != "" {
 		return "0", nil
 	}
 	return "(a.chat_id = ? AND c.agent_id = ?)", []any{auth.ChatID, auth.AgentID}

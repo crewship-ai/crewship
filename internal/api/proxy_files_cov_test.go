@@ -33,7 +33,7 @@ func covPFRigServer(t *testing.T) (sock string, calls *[]covPFCall, respond func
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"files":[{"name":"a.txt"}]}`))
+		_, _ = w.Write([]byte(`{"files":[{"path":"crew-pf2/pf-agent/a.txt","name":"a.txt"}]}`))
 	}))
 	return sock, &recorded, func(w http.ResponseWriter, r *http.Request) {}
 }
@@ -212,6 +212,11 @@ func TestAgentFileDownload_SidecarNon200Maps404(t *testing.T) {
 
 func TestAgentFileDownload_ProtectedConfigNeverReachesIPC(t *testing.T) {
 	h, userID, wsID, crewID, agentID, calls := covPFRig(t)
+	// The VIEWER is enrolled in the crew, so the protected-path rule (not the
+	// crew boundary) is what refuses them.
+	if _, err := h.db.Exec(`INSERT INTO crew_members (id, crew_id, user_id) VALUES ('pf-cm', ?, ?)`, crewID, userID); err != nil {
+		t.Fatal(err)
+	}
 	paths := []string{
 		".mcp.json",
 		crewID + "/pf-agent/.codex/config.toml",
@@ -396,7 +401,7 @@ func TestCrewFileDownload_Matrix(t *testing.T) {
 		}
 	})
 	t.Run("sidecar 404 maps to 404", func(t *testing.T) {
-		rr := run("?path=missing.csv", crewID)
+		rr := run("?path=shared/missing.csv", crewID)
 		if rr.Code != http.StatusNotFound {
 			t.Errorf("status = %d, want 404", rr.Code)
 		}

@@ -224,6 +224,8 @@ var TableCategory = map[string]string{
 	// Crews, agents and their settings.
 	"crew_network_requests": CategoryAgents, "crew_network_request_feedback": CategoryAgents,
 	"crews": CategoryAgents, "service_runtime_intents": CategoryAgents, "crew_members": CategoryAgents,
+	"crew_file_grants": CategoryAgents,
+	"crew_file_events": CategoryAgents, "crew_file_trash": CategoryAgents,
 	"agents": CategoryAgents, "crew_connections": CategoryAgents, "crew_mcp_servers": CategoryAgents,
 	"agent_skills": CategoryAgents, "agent_mcp_bindings": CategoryAgents, "agent_config_history": CategoryAgents, "agent_slug_reservations": CategoryAgents,
 	"crew_templates": CategoryAgents, "workspace_members": CategoryAgents, "access_grants": CategoryAgents,
@@ -281,6 +283,7 @@ var TableCategory = map[string]string{
 	// Pages and their files.
 	"page_folders": CategoryPages, "page_folder_acl": CategoryPages, "pages": CategoryPages,
 	"craft_native_documents":         CategoryPages,
+	"crew_shared_documents":          CategoryPages,
 	"craft_version_ops":              CategoryPages,
 	"craft_version_undos":            CategoryPages,
 	"craft_version_signature_breaks": CategoryPages,

@@ -280,8 +280,10 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	// the agent reads it by id) or "output" (uploaded before the blob store;
 	// `agent_path` is the file inside the container). The list adds the row's
 	// own identity and checksum, which is what the delete takes.
+	// audience was added for crew sharing: audience.kind is "chat" (the chat's
+	// audience) or "crew" (with crew_id), as stored.
 	attachmentStorage := map[string]any{"type": "string", "enum": []string{"output", "blob"}}
-	add("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentV1", object(map[string]any{"id": str(), "filename": str(), "size": integer(), "path": str(), "agent_path": str(), "storage": attachmentStorage}))
+	add("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentV1", object(map[string]any{"id": str(), "filename": str(), "size": integer(), "path": str(), "agent_path": str(), "storage": attachmentStorage, "audience": object(map[string]any{"kind": str(), "crew_id": str()})}))
 	add("GET", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentListV1", array(object(map[string]any{
 		"id": str(), "workspace_id": str(), "owner_type": str(), "owner_id": str(),
 		"filename": str(), "content_type": str(), "size_bytes": integer(), "sha256": str(),

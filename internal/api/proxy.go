@@ -452,6 +452,9 @@ func (h *ProxyHandler) AgentGitLog(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Agent not found or not assigned to a crew")
 		return
 	}
+	if !requireCrewReach(w, r, h.db, crewID.String) {
+		return
+	}
 
 	ipcPath := fmt.Sprintf("/crews/%s/git-log", url.PathEscape(crewID.String))
 	if slug.Valid {
@@ -496,6 +499,10 @@ func (h *ProxyHandler) CrewGitDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		replyError(w, http.StatusInternalServerError, "Failed to resolve crew")
+		return
+	}
+	// The diff carries the crew's file contents: members only, like its files.
+	if !requireCrewReach(w, r, h.db, crewID) {
 		return
 	}
 

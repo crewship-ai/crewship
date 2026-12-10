@@ -1,6 +1,6 @@
 "use client"
 
-import { createContext, useCallback, useContext, useRef } from "react"
+import { createContext, useCallback, useContext, useEffect, useRef } from "react"
 import { cn } from "@/lib/utils"
 import { Camera } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -15,6 +15,7 @@ import { useComposerStore, type ComposerAttachment } from "@/stores/composer-sto
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useAttachmentScope } from "@/hooks/use-attachment-scope"
 import { useSheetIntake } from "../artifact-context/sheet/sheet-intake"
+import { AttachmentAudienceNotice, attachmentShare, useAgentCrew } from "./attachment-audience"
 import {
   abortIfPending,
   clearAbort,
@@ -168,9 +169,12 @@ async function uploadOne(
   workspaceId: string,
   file: File,
   signal?: AbortSignal,
+  share: "crew" | "chat" = "chat",
 ): Promise<{ path: string; agent_path: string }> {
   const form = new FormData()
   form.append("file", file)
+  // Who besides the chat may use the file; the server stores it with the file.
+  form.append("share", share)
   // workspace_id is required by the wsCtx middleware — without it the
   // request 400s before reaching the handler. Same pattern as every
   // other agent-scoped endpoint on the canvas. encodeURIComponent on
@@ -221,6 +225,10 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
   const { key: storeKey, ready } = useAttachmentScope(sessionId)
   const sheetIntake = useSheetIntake()
   const onRefused = useContext(AttachmentRefusalContext)
+  // Read when each upload starts: the audience the person saw then.
+  const crew = useAgentCrew()
+  const crewRef = useRef(crew)
+  useEffect(() => { crewRef.current = crew }, [crew])
 
   /** One file, start to finish. The chip already exists in the store and is
    *  patched IN PLACE — never removed and re-added, which would move it to the
@@ -261,7 +269,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
           if (identityConfirmed()) break // re-read synchronously right before sending
         }
         if (stale() || ac.signal.aborted || !(useComposerStore.getState().attachments[storeKey] ?? []).some((a) => a.id === att.id)) return
-        const { path, agent_path } = await uploadOne(agentId, sessionId, wsId, file, ac.signal)
+        const { path, agent_path } = await uploadOne(agentId, sessionId, wsId, file, ac.signal, attachmentShare(agentId, crewRef.current))
         // `path` (relative to the agent's working directory) is what the
         // outgoing message names — without it the file lands in the
         // container and nothing ever tells the agent it is there.
@@ -438,6 +446,7 @@ export function AttachmentZone({
   const sessionAttachments = sessionAttachmentsRaw ?? []
 
   const { upload, retry, cancel } = useAttachmentUpload(agentId, sessionId)
+  const crew = useAgentCrew()
 
   const handleFiles = useCallback((files: File[]) => void upload(files, "drop"), [upload])
   const handleRetry = useCallback((id: string) => void retry(id), [retry])
@@ -486,6 +495,7 @@ export function AttachmentZone({
 
   return (
     <div className="flex flex-col gap-2">
+      <AttachmentAudienceNotice agentId={agentId} crew={crew} />
       {chipsBeforeInput && chips}
       <AttachmentDropZone onFiles={handleFiles} onPasteCapture={handlePasteCapture} className="rounded-xl">
         {children}

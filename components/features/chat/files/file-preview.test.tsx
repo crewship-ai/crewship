@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FilePreview } from './file-preview'
+import { FilePreview, noPreviewText } from './file-preview'
 import { readPreviewBytes } from './file-preview-data'
 vi.mock('./file-preview-data', async original => ({...await original<typeof import('./file-preview-data')>(),readPreviewBytes:vi.fn()}))
 const pdf = vi.hoisted(() => ({destroy:vi.fn(),cancel:vi.fn(),getPage:vi.fn(),getDocument:vi.fn(),worker:{workerSrc:''}}))
@@ -34,10 +34,16 @@ describe('FilePreview',()=>{
   await screen.findByAltText('new.png');await act(async()=>resolve(pdfBytes))
   expect(pdf.getDocument).not.toHaveBeenCalled();expect(screen.queryByText('old.pdf')).not.toBeInTheDocument()
  })
+ it('names the app a Word, Excel or PowerPoint file opens in',()=>{
+  expect(noPreviewText('smlouva.docx')).toBe('There is no preview for Word files here yet. Download it to open it in Word.')
+  expect(noPreviewText('plan.XLSX')).toContain('Excel')
+  expect(noPreviewText('deck.pptx')).toContain('PowerPoint')
+  expect(noPreviewText('archive.zip')).toContain('no preview for this kind of file')
+ })
  it('does not render disguised HTML or SVG and offers a download',async()=>{
   read.mockResolvedValue(new TextEncoder().encode('<svg onload="alert(1)"></svg>'))
   render(<FilePreview url="/api/file" name="claimed.png" onClose={()=>{}} />)
-  await screen.findByText(/Preview is available/)
+  await screen.findByText(/no preview for this kind of file/)
   expect(screen.queryByRole('img')).not.toBeInTheDocument();expect(document.querySelector('iframe')).toBeNull()
   expect(screen.getByRole('button',{name:'Download file'})).toBeEnabled()
  })

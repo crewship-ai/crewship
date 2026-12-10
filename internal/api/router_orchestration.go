@@ -885,7 +885,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/debug", authed(wsCtx(http.HandlerFunc(proxy.AgentDebug))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/files", authed(wsCtx(http.HandlerFunc(proxy.AgentFiles))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/files/download", authed(wsCtx(http.HandlerFunc(proxy.AgentFileDownload))))
-	r.authedMut("PUT", "/api/v1/agents/{agentId}/files/save", roleCreate, proxy.AgentFileSave)
+	r.authedMut("PUT", "/api/v1/agents/{agentId}/files/save", roleInline, proxy.AgentFileSave)
 	// Multipart upload tied to a (agent, chat) pair. Lands at
 	// /output/<slug>/attachments/<chatId>/<attachmentId>/<filename> on the
 	// agent side — one upload, one identity, one location.
@@ -906,13 +906,30 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	// openapi: query dry_run:boolean; query limit:integer; responses 200,400,401,403,500,503
 	r.authedMut("POST", "/api/v1/admin/attachments/chat-blob-migration", roleManage, proxy.MigrateChatAttachmentsToBlobs)
 	r.mux.Handle("GET /api/v1/crews/{crewId}/files", authed(wsCtx(http.HandlerFunc(proxy.CrewFiles))))
+	// Files from chats shared with the crew, named by attachment id only
+	// (crew_shared_files.go): the chat's text and metadata stay private.
+	r.mux.Handle("GET /api/v1/crews/{crewId}/shared-files", authed(wsCtx(http.HandlerFunc(proxy.ListCrewSharedFiles))))
+	r.mux.Handle("GET /api/v1/crews/{crewId}/shared-files/{attachmentId}", authed(wsCtx(http.HandlerFunc(proxy.DownloadCrewSharedFile))))
 	// A failed scan is represented in the 200 body. Authentication can return 503
 	// when credential state changes while the request is being checked.
 	// openapi: responses 200,400,401,403,404,500,503
 	r.mux.Handle("GET /api/v1/crews/{crewId}/home-folders", authed(wsCtx(http.HandlerFunc(proxy.CrewHomeFolders))))
 	r.mux.Handle("GET /api/v1/crews/{crewId}/files/download", authed(wsCtx(http.HandlerFunc(proxy.CrewFileDownload))))
-	r.authedMut("PUT", "/api/v1/crews/{crewId}/files/save", roleCreate, proxy.CrewFileSave)
-	r.authedMut("DELETE", "/api/v1/crews/{crewId}/files/delete", roleCreate, proxy.CrewFileDelete)
+	r.authedMut("PUT", "/api/v1/crews/{crewId}/files/save", roleInline, proxy.CrewFileSave)
+	r.authedMut("DELETE", "/api/v1/crews/{crewId}/files/delete", roleInline, proxy.CrewFileDelete)
+	// Explicit access to one crew file or folder (internal/files/authz).
+	r.mux.Handle("GET /api/v1/crews/{crewId}/files/grants", authed(wsCtx(http.HandlerFunc(proxy.CrewFileGrants))))
+	r.mux.Handle("GET /api/v1/crews/{crewId}/files/shared-with-me", authed(wsCtx(http.HandlerFunc(proxy.SharedCrewFiles))))
+	r.authedMut("POST", "/api/v1/crews/{crewId}/files/grants", roleInline, proxy.CreateCrewFileGrant)
+	r.authedMut("DELETE", "/api/v1/crews/{crewId}/files/grants/{grantId}", roleInline, proxy.DeleteCrewFileGrant)
+	// Folder operations, trash and activity (docs/specs/crew-files.md).
+	r.authedMut("POST", "/api/v1/crews/{crewId}/files/mkdir", roleInline, proxy.CrewFileMkdir)
+	r.authedMut("POST", "/api/v1/crews/{crewId}/files/move", roleInline, proxy.CrewFileMove)
+	r.authedMut("POST", "/api/v1/crews/{crewId}/files/trash", roleInline, proxy.CrewFileTrash)
+	r.mux.Handle("GET /api/v1/crews/{crewId}/files/trash", authed(wsCtx(http.HandlerFunc(proxy.CrewFileTrashList))))
+	r.authedMut("POST", "/api/v1/crews/{crewId}/files/trash/{trashId}/restore", roleInline, proxy.CrewFileRestore)
+	r.authedMut("DELETE", "/api/v1/crews/{crewId}/files/trash/{trashId}", roleInline, proxy.CrewFilePurge)
+	r.mux.Handle("GET /api/v1/crews/{crewId}/files/activity", authed(wsCtx(http.HandlerFunc(proxy.CrewFileActivity))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/container-files", authed(wsCtx(http.HandlerFunc(proxy.AgentContainerFiles))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/git-log", authed(wsCtx(http.HandlerFunc(proxy.AgentGitLog))))
 	r.mux.Handle("GET /api/v1/crews/{crewId}/git-diff", authed(wsCtx(http.HandlerFunc(proxy.CrewGitDiff))))

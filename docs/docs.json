@@ -360,6 +360,7 @@
             "pages": [
               "cli/capacity",
               "cli/crew",
+              "cli/files",
               "cli/project",
               "cli/workspace",
               "cli/share",

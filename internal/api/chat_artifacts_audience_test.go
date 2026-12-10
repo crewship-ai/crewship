@@ -38,13 +38,13 @@ func TestChatArtifactsAudience(t *testing.T) {
 		t.Fatalf("only the chat owner in the workspace: %d %+v", code, out)
 	}
 
-	// Another member can read the agent's files: not confirmed.
+	// A member outside the crew cannot read the agent's files: still confirmed.
 	execOrFatal(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('aa-m2','aa-ws','aa-u2','VIEWER')`)
 	_, out = artifactsAudienceFor(t, h, "aa-u1", "")
-	if out.AudienceConfirmed || *out.OutsideReaders != 1 || len(out.Reasons) != 1 || out.Reasons[0] != "agent_files_workspace_readable" {
-		t.Fatalf("outside reader %+v", out)
+	if !out.AudienceConfirmed || *out.OutsideReaders != 0 {
+		t.Fatalf("member outside the crew counted as a reader %+v", out)
 	}
-	// In the crew, they are inside again.
+	// In the crew, they stay inside.
 	execOrFatal(t, db, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('aa-cm','aa-crew','aa-u2')`)
 	if _, out = artifactsAudienceFor(t, h, "aa-u1", ""); !out.AudienceConfirmed {
 		t.Fatalf("crew member counted as outside %+v", out)

@@ -66,7 +66,7 @@ func TestAgentReadHandlers_EmptyRole_Forbidden(t *testing.T) {
 
 func TestCrewFileSave_VIEWER_Forbidden(t *testing.T) {
 	h, userID, wsID, crewID := newProxyHandlerWithCrewWorkspace(t, "/tmp/no-such-socket")
-	req := httptest.NewRequest("PUT", "/x?path=foo.txt", strings.NewReader("body"))
+	req := httptest.NewRequest("PUT", "/x?path=shared/foo.txt", strings.NewReader("body"))
 	req.SetPathValue("crewId", crewID)
 	req = withWorkspaceUser(req, userID, wsID, "VIEWER")
 	rr := httptest.NewRecorder()
@@ -90,7 +90,7 @@ func TestCrewFileSave_MissingPathParam_400(t *testing.T) {
 
 func TestCrewFileSave_UnknownCrew_404(t *testing.T) {
 	h, userID, wsID, _ := newProxyHandlerWithCrewWorkspace(t, "/tmp/no-such-socket")
-	req := httptest.NewRequest("PUT", "/x?path=foo.txt", strings.NewReader("body"))
+	req := httptest.NewRequest("PUT", "/x?path=shared/foo.txt", strings.NewReader("body"))
 	req.SetPathValue("crewId", "missing-crew")
 	req = withWorkspaceUser(req, userID, wsID, "OWNER")
 	rr := httptest.NewRecorder()
@@ -110,7 +110,7 @@ func TestCrewFileSave_CrossWorkspaceCrew_404(t *testing.T) {
 	}
 	seedCrewRow(t, h.db, "crew-foreign-pf", wsB, "F", "f-pf")
 
-	req := httptest.NewRequest("PUT", "/x?path=foo.txt", strings.NewReader("body"))
+	req := httptest.NewRequest("PUT", "/x?path=shared/foo.txt", strings.NewReader("body"))
 	req.SetPathValue("crewId", "crew-foreign-pf")
 	req = withWorkspaceUser(req, userID, wsA, "OWNER")
 	rr := httptest.NewRecorder()
@@ -142,7 +142,7 @@ func TestCrewFileSave_PathTraversal_400(t *testing.T) {
 
 func TestCrewFileSave_IPCUnreachable_502(t *testing.T) {
 	h, userID, wsID, crewID := newProxyHandlerWithCrewWorkspace(t, "/tmp/no-such-socket-pf")
-	req := httptest.NewRequest("PUT", "/x?path=foo.txt", strings.NewReader("body"))
+	req := httptest.NewRequest("PUT", "/x?path=shared/foo.txt", strings.NewReader("body"))
 	req.SetPathValue("crewId", crewID)
 	req = withWorkspaceUser(req, userID, wsID, "OWNER")
 	rr := httptest.NewRecorder()
@@ -173,7 +173,7 @@ func TestCrewFileSave_HappyPath_ForwardsBodyAndPathToIPC(t *testing.T) {
 	}))
 	h, userID, wsID, crewID := newProxyHandlerWithCrewWorkspace(t, sock)
 
-	req := httptest.NewRequest("PUT", "/x?path=foo.txt", strings.NewReader("hello bytes"))
+	req := httptest.NewRequest("PUT", "/x?path=shared/foo.txt", strings.NewReader("hello bytes"))
 	req.SetPathValue("crewId", crewID)
 	req = withWorkspaceUser(req, userID, wsID, "OWNER")
 	rr := httptest.NewRecorder()
@@ -181,7 +181,7 @@ func TestCrewFileSave_HappyPath_ForwardsBodyAndPathToIPC(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
-	wantPath := "/crews/" + crewID + "/files/save?path=foo.txt"
+	wantPath := "/crews/" + crewID + "/files/save?path=shared%2Ffoo.txt"
 	if gotPath != wantPath {
 		t.Errorf("IPC path = %q, want %q", gotPath, wantPath)
 	}
@@ -379,7 +379,7 @@ func TestAgentContainerFiles_HappyPath_UnwrapsFilesArray(t *testing.T) {
 			gotPath += "?" + r.URL.RawQuery
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"files":[{"name":"a.txt"},{"name":"b.txt"}],"unrelated":"x"}`))
+		_, _ = w.Write([]byte(`{"files":[{"path":"/output/a.txt","name":"a.txt"},{"path":"/output/b.txt","name":"b.txt"}],"unrelated":"x"}`))
 	}))
 	h := newProxyHandlerForTest(t, sock)
 	userID := seedTestUser(t, h.db)

@@ -2,6 +2,8 @@
 // Kept in a .ts (no JSX) so they can be imported anywhere — including
 // hooks and helpers — without dragging React in.
 
+import type { CrewFilesPeople } from "@/components/features/crew-files/places"
+
 // Crew/agent tabs (the original set) + the context-aware tabs added for
 // the Issues / Routines / Activity docks. A page passes only the subset
 // that makes sense for its entity via BottomPanelProps.tabs.
@@ -56,15 +58,17 @@ export interface PeerMessage {
 
 export interface FileEntry {
   name: string
-  /** Full storage-rooted path returned by the list endpoint —
-   *  `<crewID>/<slug>/<rest>`. Use this verbatim when issuing
-   *  download / save / subdir queries; the IPC layer expects the
-   *  full path (prefix-checks against crewID). */
+  /** Storage key returned by the list endpoint — `<crewID>/<slug>/<rest>`
+   *  or `crews/<crewID>/shared/<rest>`. It is the entry's identity. Turn it
+   *  into a request path with lib/crew-files/paths: the content routes and
+   *  the listing's `subdir` take different shapes. */
   path?: string
   size?: number
   is_dir?: boolean
   modified?: string
   mod_time?: string
+  /** Accepted while the crew was idle; the agent sees it when the crew next starts. */
+  pending?: boolean
 }
 
 export interface LogEntry {
@@ -80,8 +84,8 @@ export interface LogEntry {
 }
 
 export type BottomPanelContext =
-  | { kind: "agent"; agentId: string; agentSlug: string; agentName: string; crewId: string | null; crewSlug: string | null }
-  | { kind: "crew"; crewId: string; crewSlug: string }
+  | { kind: "agent"; agentId: string; agentSlug: string; agentName: string; crewId: string | null; crewSlug: string | null; crewName?: string | null; people?: CrewFilesPeople | null }
+  | { kind: "crew"; crewId: string; crewSlug: string; crewName?: string | null; people?: CrewFilesPeople | null }
   // An issue/mission in focus on the Issues page. crewId/crewSlug are the
   // owning crew (needed because issue routes are nested under the crew).
   | { kind: "mission"; missionId: string; identifier: string; title?: string; crewId: string; crewSlug: string }

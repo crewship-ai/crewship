@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -306,7 +309,9 @@ func TestChatAttachment_ResponseShape(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("decode response: %v (body=%s)", err, rr.Body.String())
 	}
-	want := []string{"agent_path", "filename", "id", "path", "size", "storage"}
+	// id and audience (who may use the file) were added for crew sharing,
+	// storage (blob or output) for the blob store.
+	want := []string{"agent_path", "audience", "filename", "id", "path", "size", "storage"}
 	got := make([]string, 0, len(raw))
 	for k := range raw {
 		got = append(got, k)
@@ -401,5 +406,52 @@ func TestChatAttachment_ReuploadOntoAnOutputRow(t *testing.T) {
 	}
 	if store.saves != 0 {
 		t.Errorf("adoption wrote into the output tree")
+	}
+}
+
+// An identical re-upload onto an old output-tree row writes nothing, yet its
+// uploader can still share it with the crew, under the same rule as a fresh
+// upload: only the uploader widens it, and nothing narrows it again.
+func TestChatAttachment_ReuploadOntoAnOutputRowSharesWithTheCrew(t *testing.T) {
+	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	seedOutputChatAttachment(t, h, store, wsID, chatID, "att-old", "old.txt", "old bytes")
+	if _, err := h.db.Exec(`UPDATE attachments SET uploaded_by_user_id = ? WHERE id = 'att-old'`, userID); err != nil {
+		t.Fatal(err)
+	}
+	upload := func(share string) (int, string) {
+		t.Helper()
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile("file", "old.txt")
+		_, _ = fw.Write([]byte("old bytes"))
+		_ = mw.WriteField("share", share)
+		_ = mw.Close()
+		req := httptest.NewRequest("POST", "/api/v1/agents/"+agentID+"/chats/"+chatID+"/attachments", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.SetPathValue("agentId", agentID)
+		req.SetPathValue("chatId", chatID)
+		rr := httptest.NewRecorder()
+		h.AgentChatAttachment(rr, withWorkspaceUser(req, userID, wsID, "OWNER"))
+		return rr.Code, rr.Body.String()
+	}
+	shared := func() string {
+		t.Helper()
+		var crew sql.NullString
+		if err := h.db.QueryRow(`SELECT shared_crew_id FROM attachments WHERE id = 'att-old'`).Scan(&crew); err != nil {
+			t.Fatal(err)
+		}
+		return crew.String
+	}
+	if code, body := upload("crew"); code != http.StatusCreated || !strings.Contains(body, `"kind":"crew"`) {
+		t.Fatalf("share on re-upload: %d %s", code, body)
+	}
+	if shared() == "" {
+		t.Fatal("the re-upload did not share the row with the crew")
+	}
+	if code, body := upload("chat"); code != http.StatusCreated || !strings.Contains(body, `"kind":"crew"`) || shared() == "" {
+		t.Fatalf("a re-upload narrowed the share: %d %s", code, body)
+	}
+	if store.saves != 0 || len(blobFiles(t, h)) != 0 {
+		t.Errorf("re-upload wrote something (ipc saves=%d, blobs=%v)", store.saves, blobFiles(t, h))
 	}
 }

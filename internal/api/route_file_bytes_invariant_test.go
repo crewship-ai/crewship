@@ -59,6 +59,10 @@ var fileBytesFunnelHandlers = map[string]string{
 	"ProxyHandler.DownloadAgentChatAttachment": "proxies to the same funnel with the storage_key of a stored " +
 		"attachment row of a chat the caller can read; also runs its own pre-IPC chatAttachmentKeyInChat check " +
 		"(key under <crew>/.../attachments/<chatId>/, never a protected config path)",
+	"ProxyHandler.DownloadCrewSharedFile": "proxies to the same funnel with the storage_key of a stored chat " +
+		"attachment row shared with this crew; loadCrewSharedFile (crew_shared_files.go) first requires the key " +
+		"under <crew>/ and inside a chat attachments folder (chatAttachmentFolderChat), never a protected " +
+		"config path, and the bytes are served only when they match the upload's sha256",
 }
 
 // fileBytesExemptHandlers answer with file bytes from somewhere other than

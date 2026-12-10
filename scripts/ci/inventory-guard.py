@@ -26,7 +26,11 @@ NAMESPACES = ('.github/', 'scripts/ci/')
 SCRIPT_REF = re.compile(r'(?<![\w./-])(scripts/[A-Za-z0-9_./-]+)')
 CONTEXT = 'CI Inventory Guard'
 LIMIT = 256 * 1024
-TREE_LIMIT = 5 * 1024 * 1024
+# The recursive tree is about 256 bytes per entry. 8 MiB covers the 30000
+# entries candidate_tree accepts and GitHub's own 7 MB recursive-tree cap, so
+# the guard refuses a truncated or oversized tree and never a merely larger
+# repository (main's tree reached 5 MiB in December 2026).
+TREE_LIMIT = 8 * 1024 * 1024
 REPOSITORY = 'crewship-ai/crewship'
 SHA = re.compile(r'[0-9a-f]{40}')
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
@@ -188,6 +189,9 @@ var BackupTables = []string{
 	"credentials",
 	// Depth 2: workspace via crews
 	"crew_members",
+	"crew_file_grants", // FK crews, users; one person's access to one crew file
+	"crew_file_events", // FK crews, users; what people did with crew files
+	"crew_file_trash",  // FK crews, users; where a trashed crew file came from
 	"crew_network_requests",
 	"crew_network_request_feedback",
 	"agents",
@@ -329,6 +333,7 @@ var BackupTables = []string{
 	"page_folder_acl", // FK folder_id → page_folders; nullable set_by_user_id → users
 	"pages",
 	"craft_native_documents", // immutable native profile, Page/workspace FKs remap on fork
+	"crew_shared_documents",  // a crew's content access to a shared chat file's document
 	"craft_native_proposals", // agent candidates awaiting a human decision; FK craft_native_documents
 	"artifact_version_heads",
 	"artifact_design_documents",
@@ -404,6 +409,9 @@ type DBDump struct {
 	// Full structured JSONL lives in the encrypted agent-chats section.
 	AgentChatTranscripts map[string]string `json:"agent_chat_transcripts,omitempty"`
 	chatTranscriptRemap  map[string]map[string]string
+	// chatAttachmentPaths holds, per restored crew id, the /output renames a
+	// forked restore owes its output-stored chat attachments.
+	chatAttachmentPaths map[string]*ChatAttachmentPaths
 
 	// WorkspaceID is the scope anchor. All rows in Tables either belong
 	// to this workspace directly (workspace_id column) or transitively
@@ -1735,7 +1743,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		}
 	}
 	if len(restoredImageCrews) > 0 && imageUse.ReferenceProtectionEnabled() {
-		refs, err := resourcelifecycle.SelectedImageReferences(ctx, tx, restoredImageCrews...)
+		refs, err := resourcelifecycle.RestoredImageReferences(ctx, tx, time.Now(), restoredImageCrews...)
 		if err != nil {
 			return stats, fmt.Errorf("backup: read restored image references: %w", err)
 		}
