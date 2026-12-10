@@ -122,6 +122,13 @@ func compactJSON(r io.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// EngineWroteOnly reports whether an engine run printed exactly its success
+// line and nothing else. WordCraft up to 0.18 logs it on stderr; from 0.20 it
+// is a result on stdout (upstream #7070). Either way the other stream is empty.
+func EngineWroteOnly(stdout, stderr, success string) bool {
+	return stdout == "" && stderr == success || stderr == "" && stdout == success
+}
+
 func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(raw) == 0 || len(raw) > 32<<20 || len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(raw) {
@@ -176,9 +183,9 @@ func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 	if v.Application == "gridcraft" {
 		expectedSuccess = "wrote " + seenOutput + " (" + strconv.FormatInt(info.Size(), 10) + " bytes)\n"
 	}
-	// Both qualified engines log a success line on stderr. Any additional
+	// The engine confirms the write with one success line. Any additional
 	// warning or diagnostic refuses publication, even when the run succeeds.
-	if stdout.Len() != 0 || stderr.String() != expectedSuccess {
+	if !EngineWroteOnly(stdout.String(), stderr.String(), expectedSuccess) {
 		return ErrNativeValidation
 	}
 	f, err := os.Open(output)

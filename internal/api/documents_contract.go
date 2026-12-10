@@ -19,6 +19,10 @@ type DocumentAvailability struct {
 	// ("open", "draining" or "closed"), present while native Craft runs, so
 	// "New Word" can say it is turned off rather than unavailable (#5381).
 	Applications map[string]craftapps.Mode `json:"applications,omitempty"`
+	// CraftFiles says, for each file application (pdfcraft, cadcraft,
+	// figcraft), whether a new file of it can be created here: installed,
+	// running and allowed by the administrator.
+	CraftFiles map[string]bool `json:"craft_files,omitempty"`
 }
 type DocumentNode struct {
 	Type    string              `json:"type"`

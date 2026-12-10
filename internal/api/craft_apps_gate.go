@@ -101,3 +101,14 @@ func craftAgentToolOperation(operation string) craftapps.Operation {
 	}
 	return craftapps.OpAlways
 }
+
+// craftAnyApplicationAllows reports whether any bundled application allows op: the early refusal
+// of a creation request before its body (which names the application) is read.
+func craftAnyApplicationAllows(ctx context.Context, g *craftAppsGate, op craftapps.Operation) bool {
+	for _, app := range craftapps.Applications {
+		if g.allows(ctx, app, op) {
+			return true
+		}
+	}
+	return false
+}

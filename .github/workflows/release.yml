@@ -38,7 +38,8 @@ jobs:
   craft-components:
     name: Build the Word and Sheet packages
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Four Craft applications build in about 90 minutes on a hosted runner.
+    timeout-minutes: 165
     needs:
       - verified
     permissions:

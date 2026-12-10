@@ -109,7 +109,7 @@ def check_catalog(catalog: str, directory: Path) -> None:
     pins = catalog.split(",")
     seen = set()
     for pin in pins:
-        m = re.fullmatch(r"(wordcraft|gridcraft)=([A-Za-z0-9.+_-]{1,64})=([0-9a-f]{64})", pin)
+        m = re.fullmatch(r"(wordcraft|gridcraft|pdfcraft|cadcraft|figcraft)=([A-Za-z0-9.+_-]{1,64})=([0-9a-f]{64})", pin)
         if not m:
             raise Fail(f"malformed catalog pin: {pin}")
         app, want = m.group(1), m.group(3)

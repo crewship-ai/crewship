@@ -102,6 +102,55 @@ class LicensePolicy(unittest.TestCase):
                 build.check_licenses([crate], 'wordcraft', lock)
 
 
+    def test_cad_jpeg_exception_is_its_own_pin(self):
+        crate = build.CAD_JPEG_LICENSE
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            lock.write_text('[[package]]\n' + ''.join(
+                f'{key} = {json.dumps(value)}\n' for key, value in build.CAD_JPEG_LOCK_PIN.items()))
+            notices = build.check_licenses([crate], 'cadcraft', lock)
+            self.assertIn(b'Independent JPEG Group', notices['jpeg-encoder-0.6.1/ATTRIBUTION.md'])
+            self.assertIn('jpeg-encoder-0.6.1/IJG-NOTICE.txt', notices)
+            # Word's exception does not admit 0.6.1, and applications without the pin are refused.
+            for app in ('wordcraft', 'gridcraft', 'figcraft'):
+                with self.subTest(app=app), self.assertRaises(ValueError):
+                    build.check_licenses([crate], app, lock)
+
+    def test_figcraft_mpl_exception_is_pinned_and_carries_the_license(self):
+        imbl = {'name': 'imbl', 'version': '7.0.2', 'license': 'MPL-2.0+'}
+        entry = next(e for e in build.LICENSE_EXCEPTIONS if e[0] == 'figcraft' and e[1] == imbl)
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            # A real lock entry lists its dependencies too.
+            lock.write_text('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in entry[2].items())
+                            + 'dependencies = ["archery", "imbl-sized-chunks"]\n')
+            notices = build.check_licenses([imbl], 'figcraft', lock)
+            self.assertIn(b'Mozilla Public License Version 2.0', notices['imbl-7.0.2/LICENCE.md'])
+            self.assertIn(b'crates.io/crates/imbl/7.0.2', notices['imbl-7.0.2/SOURCE.md'])
+            for app, crate in [('wordcraft', imbl), ('figcraft', {**imbl, 'version': '7.0.3'})]:
+                with self.subTest(app=app, crate=crate), self.assertRaises(ValueError):
+                    build.check_licenses([crate], app, lock)
+            # MPL alone is still not an allowed license.
+            self.assertFalse(build.license_allowed('MPL-2.0'))
+
+    def test_every_exception_names_existing_notices(self):
+        for app, _, _, folder, files in build.LICENSE_EXCEPTIONS:
+            for name in files:
+                self.assertTrue((build.RECIPE / 'notices' / folder / name).is_file(), f'{app}: {folder}/{name}')
+
+class ComponentFonts(unittest.TestCase):
+    def test_a_component_may_pin_its_own_fonts(self):
+        recipe = {'fonts': {'commit': 'a' * 40}}
+        self.assertEqual(build.component_fonts_commit(recipe, {'application': 'wordcraft'}), 'a' * 40)
+        self.assertEqual(build.component_fonts_commit(recipe, {'application': 'figcraft', 'fonts_commit': 'b' * 40}), 'b' * 40)
+
+    def test_the_recipe_pins_figcraft_fonts_and_keeps_word_and_sheet_on_the_shared_pin(self):
+        recipe = build.load_recipe()
+        pins = {c['application']: build.component_fonts_commit(recipe, c) for c in recipe['components']}
+        self.assertEqual(pins['wordcraft'], recipe['fonts']['commit'])
+        self.assertEqual(pins['gridcraft'], recipe['fonts']['commit'])
+        self.assertNotEqual(pins['figcraft'], recipe['fonts']['commit'])
+
 class WordArtifactInventory(unittest.TestCase):
     def test_records_only_artifacts_for_the_requested_wasm_target(self):
         target = 'wasm32-unknown-unknown'
@@ -198,7 +247,12 @@ class ExpectedCatalog(unittest.TestCase):
 
     def test_the_committed_catalog_is_well_formed(self):
         catalog = (build.EXPECTED).read_text()
-        self.assertRegex(catalog, r'^gridcraft=[A-Za-z0-9.+_-]+=[0-9a-f]{64},wordcraft=[A-Za-z0-9.+_-]+=[0-9a-f]{64}\n$')
+        pin = r'[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64}'
+        self.assertRegex(catalog, rf'^{pin}(,{pin})*\n$')
+        apps = [p.split('=')[0] for p in catalog.strip().split(',')]
+        self.assertEqual(apps, sorted(apps))
+        recipe = [c['application'] for c in build.load_recipe()['components']]
+        self.assertEqual(sorted(apps), sorted(recipe))
 
 
 class PackageGate(unittest.TestCase):
