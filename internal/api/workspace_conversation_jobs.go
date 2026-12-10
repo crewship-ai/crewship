@@ -113,7 +113,7 @@ func (h *AssignmentHandler) rotateConversationJobs(ctx context.Context, ids []st
 	}
 	stamp := isoMillisNow()
 	if stamp <= last {
-		if t, err := time.Parse(time.RFC3339Nano, last); err == nil {
+		if t, err := time.Parse(time.RFC3339, last); err == nil {
 			stamp = t.UTC().Add(time.Millisecond).Format("2006-01-02T15:04:05.000Z")
 		}
 	}
