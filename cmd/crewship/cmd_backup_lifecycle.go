@@ -351,11 +351,39 @@ var backupRestoreCmd = &cobra.Command{
 			// #2274: capability token rows the fork re-keyed, per table.
 			// nil on a plain restore, which re-keys nothing.
 			CapabilityTokensReminted map[string]int `json:"capability_tokens_reminted" yaml:"capability_tokens_reminted"`
+			// Attachment files written, already there, absent from the
+			// bundle (their downloads will 404) and left alone because a
+			// different file sat at the path.
+			AttachmentsRestored       int `json:"attachments_restored" yaml:"attachments_restored"`
+			AttachmentsAlreadyPresent int `json:"attachments_already_present" yaml:"attachments_already_present"`
+			AttachmentsMissing        int `json:"attachments_missing" yaml:"attachments_missing"`
+			AttachmentsConflicts      int `json:"attachments_conflicts" yaml:"attachments_conflicts"`
+			// Every gap the restore could not close, and each crew's
+			// environment outcome.
+			Incomplete   []backup.IncompleteItem     `json:"incomplete" yaml:"incomplete"`
+			Environments []backup.EnvironmentOutcome `json:"environments" yaml:"environments"`
+			// ok | partial | failed, as the server classified it, and the
+			// restore_reports row it was recorded as. Empty from a server
+			// older than the classification.
+			Result   string `json:"result" yaml:"result"`
+			ReportID string `json:"report_id" yaml:"report_id"`
 		}
-		if err := cli.ReadJSON(resp, &out); err != nil {
+		doc, err := readJSONDocument(resp, &out)
+		if err != nil {
 			return err
 		}
+		// --format json/yaml/ndjson: the server's whole response on stdout,
+		// and the same exit code the human form gets.
+		if f := resolvedFormatter(cmd); !f.RoutesToHuman() {
+			if err := f.Machine(doc); err != nil {
+				return err
+			}
+			return restoreOutcomeError(out.Result, out.ReportID, len(out.Incomplete), dryRun)
+		}
 		prefix := "Restore complete"
+		if out.Result == backup.RestoreResultPartial {
+			prefix = "Restore finished with gaps"
+		}
 		if dryRun {
 			// The admin asked for a verify-only run. No workspace /
 			// crew / agent rows changed and the docker phase was
@@ -574,8 +602,90 @@ var backupRestoreCmd = &cobra.Command{
 					len(more), strings.Join(more, "; ")))
 			}
 		}
-		return nil
+		printRestoreGaps(out.AttachmentsRestored, out.AttachmentsAlreadyPresent, out.AttachmentsMissing, out.AttachmentsConflicts,
+			out.Incomplete, out.Environments, dryRun)
+		if out.Result != "" {
+			line := "Result: " + out.Result
+			if out.ReportID != "" {
+				line += " (report " + out.ReportID + ")"
+			}
+			if out.Result == backup.RestoreResultOK {
+				cli.PrintSuccess(line)
+			} else {
+				cli.PrintWarning(line)
+			}
+		}
+		return restoreOutcomeError(out.Result, out.ReportID, len(out.Incomplete), dryRun)
 	},
+}
+
+// printRestoreGaps prints what the server reported a restore could not bring
+// back: attachment files, the incomplete list and each crew's environment.
+// These used to be dropped by the CLI, so a partial restore read as complete.
+func printRestoreGaps(restored, present, missing, conflicts int, incomplete []backup.IncompleteItem,
+	envs []backup.EnvironmentOutcome, dryRun bool) {
+	if restored > 0 || present > 0 {
+		verb := "restored"
+		if dryRun {
+			verb = "would be restored"
+		}
+		cli.PrintSuccess(fmt.Sprintf("Attachment files: %d %s, %d already present.", restored, verb, present))
+	}
+	if missing > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d attachment file(s) are not in this bundle: their chat attachments will not download.", missing))
+	}
+	if conflicts > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d attachment file(s) were left alone because a different file already sits at the same path.", conflicts))
+	}
+	if len(incomplete) > 0 {
+		lines := make([]string, 0, len(incomplete))
+		for _, it := range incomplete {
+			l := fmt.Sprintf("  %s ×%d — %s", it.Kind, it.Count, it.Detail)
+			if it.Workspace != "" {
+				l += " (workspace " + it.Workspace + ")"
+			}
+			lines = append(lines, l)
+		}
+		cli.PrintWarning(fmt.Sprintf("Not restored (%d gap(s)):\n%s", len(incomplete), strings.Join(lines, "\n")))
+	}
+	for _, e := range envs {
+		line := fmt.Sprintf("Environment %s: %s", e.Crew, e.Result)
+		if e.Reason != "" {
+			line += " — " + e.Reason
+		}
+		for _, u := range e.Unsafe {
+			line += "\n  not carried over for safety: " + u
+		}
+		if e.Result == backup.EnvRestored {
+			cli.PrintSuccess(line)
+		} else {
+			cli.PrintWarning(line)
+		}
+	}
+}
+
+// restoreOutcomeError turns the server's restore classification into the
+// command's exit: nil for ok (or a server too old to classify), a
+// partialResultError (exit 10) for partial, and a plain error (exit 1) for
+// failed. A dry run is judged the same way: it reports what the real restore
+// would do, and a pre-restore gate must not pass a restore that would come
+// back partial.
+func restoreOutcomeError(result, reportID string, gaps int, dryRun bool) error {
+	what := "the restore"
+	if dryRun {
+		what = "the restore (dry run)"
+	}
+	ref := ""
+	if reportID != "" {
+		ref = "; report " + reportID
+	}
+	switch result {
+	case backup.RestoreResultPartial:
+		return newPartialResultError("%s finished as partial: not everything in the bundle came back (%d listed gap(s); see the warnings or the response fields%s)", what, gaps, ref)
+	case backup.RestoreResultFailed:
+		return fmt.Errorf("%s failed%s", what, ref)
+	}
+	return nil
 }
 
 var backupDeleteCmd = &cobra.Command{

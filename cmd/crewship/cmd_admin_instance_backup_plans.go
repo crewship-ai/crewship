@@ -728,13 +728,22 @@ func printRunRow(cmd *cobra.Command, r backupRunRow) {
 }
 
 // runsFailed: a run that failed, was interrupted or was skipped wrote no
-// usable bundle, so the command exits non-zero.
+// usable bundle, so the command exits non-zero (1). A run that finished
+// "incomplete" wrote a bundle with gaps (listed as "missing:"): that is not
+// a success a script may treat as done, so it exits with exitPartial (10).
+// A failure anywhere wins over an incomplete run.
 func runsFailed(runs []backupRunRow) error {
+	var incomplete []string
 	for _, r := range runs {
 		switch r.Status {
 		case "failed", "interrupted", "skipped":
 			return fmt.Errorf("backup run %s %s", r.ID, r.Status)
+		case "incomplete":
+			incomplete = append(incomplete, r.ID)
 		}
+	}
+	if len(incomplete) > 0 {
+		return newPartialResultError("backup run %s incomplete: the bundle was written but is missing what is listed above", strings.Join(incomplete, ", "))
 	}
 	return nil
 }

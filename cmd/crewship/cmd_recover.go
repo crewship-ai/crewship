@@ -234,8 +234,13 @@ Examples:
 		}); err != nil {
 			return err
 		}
-		if rep.Result == backup.RestoreResultFailed {
+		switch rep.Result {
+		case backup.RestoreResultFailed:
 			return errors.New("the test restore failed")
+		case backup.RestoreResultPartial:
+			// Distinct from failed (1): the restore ran, but checks or
+			// gaps listed above did not pass.
+			return newPartialResultError("the test restore was partial: what did not pass is listed above")
 		}
 		return nil
 	},
