@@ -320,36 +320,39 @@ func removeSnapshotArtifacts(dstPath string) {
 // 0 — caller treats this as "fresh install, nothing to back up" via the
 // file-existence check above, but we still report it accurately here for
 // callers that may want the info.
+//
+// pendingCount is a set difference: every registry entry, post-deployment
+// ones included, whose version is not in the ledger. Counting only entries
+// above MAX(version) missed back-dated migrations, which Migrate applies all
+// the same — so an upgrade that only added those took no snapshot.
 func pendingMigrationRange(ctx context.Context, db *sql.DB) (from, to, pending int, err error) {
-	var hasTable int
-	err = db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_migrations'`,
-	).Scan(&hasTable)
+	applied, hasLedger, err := appliedMigrationVersions(ctx, db)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if hasTable == 0 {
+	if !hasLedger {
 		// No migrations table → all migrations are pending, but there's also
 		// no existing schema to protect. Return 0/0/0 to signal "skip backup".
 		return 0, 0, 0, nil
 	}
 
-	var maxApplied sql.NullInt64
-	if err = db.QueryRowContext(ctx, `SELECT MAX(version) FROM _migrations`).Scan(&maxApplied); err != nil {
-		return 0, 0, 0, err
+	appliedSet := make(map[int]bool, len(applied))
+	for _, v := range applied {
+		appliedSet[v] = true
+		if v > from {
+			from = v
+		}
 	}
-	from = int(maxApplied.Int64)
 
 	if len(migrations) == 0 {
 		return from, from, 0, nil
 	}
-	to = migrations[len(migrations)-1].version
+	to = maxKnownMigrationVersion()
 
 	for _, m := range migrations {
-		if m.version <= from {
-			continue
+		if !appliedSet[m.version] {
+			pending++
 		}
-		pending++
 	}
 	return from, to, pending, nil
 }
@@ -395,8 +398,10 @@ func pruneOldSnapshots(dbPath string, keep int, logger *slog.Logger) error {
 }
 
 // PendingMigrations reports the schema upgrade a Migrate call would perform:
-// the highest applied version, the highest known version, and how many would
-// be applied. On a database with no _migrations table it returns 0/0/0 —
+// the highest applied version, the highest known version, and how many
+// registry entries are not yet in the ledger (gaps below the highest applied
+// version and post-deployment entries included). On a database with no
+// _migrations table it returns 0/0/0 —
 // "fresh install", which callers must distinguish from "up to date" (also
 // 0 pending) by the fromVersion.
 //

@@ -331,7 +331,8 @@ func maxKnownMigrationVersion() int {
 
 // guardVersionSkew refuses to run when the database's highest applied
 // migration exceeds what this binary knows how to apply (a downgrade /
-// version skew). Migrations are forward-only and this binary has no code
+// version skew), or when any applied migration is one this binary does not
+// declare at all (a newer build's back-dated migration). Migrations are forward-only and this binary has no code
 // for the newer schema, so the only safe outcomes are: upgrade the binary,
 // or restore the pre-migration snapshot taken before the upgrade. A fresh
 // DB (nothing applied) passes. Read errors are surfaced, not swallowed —
@@ -353,6 +354,26 @@ func guardVersionSkew(ctx context.Context, db *sql.DB) error {
 				"to a build that includes migration v%d (or newer), or restore the pre-migration snapshot "+
 				"taken before the upgrade (named \"<database>.pre-migrate-*.bak\", alongside your database file).",
 			maxApplied.Int64, known, maxApplied.Int64,
+		)
+	}
+	// MAX alone is not enough: timestamped migrations merge out of order, so
+	// a newer build can carry migrations stamped BELOW this binary's highest
+	// version. The ledger is a set; refuse on any member this binary does
+	// not declare, and name them.
+	unknown, err := UnknownAppliedVersions(ctx, db)
+	if err != nil {
+		return fmt.Errorf("version-skew guard: read applied migrations: %w", err)
+	}
+	if len(unknown) > 0 {
+		return fmt.Errorf(
+			"database has migration(s) %s applied that this Crewship binary does not know "+
+				"(its newest is v%d): the database was migrated by a NEWER or different Crewship build. "+
+				"Migrations are forward-only, so this binary cannot safely run against that schema. To recover, "+
+				"either upgrade this binary to a build that includes those migrations, or restore the "+
+				"pre-migration snapshot taken before the upgrade (named \"<database>.pre-migrate-*.bak\", "+
+				"alongside your database file). If a development branch renumbered one of its migrations, "+
+				"`crewship db repair-ledger --dry-run` shows whether the ledger can be moved instead",
+			formatVersionList(unknown), known,
 		)
 	}
 	return nil

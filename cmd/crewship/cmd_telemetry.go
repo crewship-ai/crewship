@@ -320,10 +320,26 @@ func openLocalDB(ctx context.Context) (*database.DB, error) {
 	// A diagnostic command has no business performing a schema upgrade. It
 	// still initializes an empty database, because that is the bootstrap the
 	// original comment was actually about ("no such table: app_settings").
-	from, _, pending, err := database.PendingMigrations(ctx, db.DB)
+	//
+	// "Pending" is the set the boot Migrate would apply: every foreground
+	// registry entry missing from the ledger, including back-dated ones below
+	// the highest applied version. Counting only versions above MAX let an
+	// upgrade that added nothing but back-dated migrations through here, where
+	// Migrate then applied them without the snapshot. Post-deployment entries
+	// are left out on purpose: Migrate defers them, and they may legitimately
+	// be in flight under a running server.
+	from, _, _, err := database.PendingMigrations(ctx, db.DB)
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("check pending migrations: %w", err)
+	}
+	pending := 0
+	if from > 0 {
+		pending, err = database.PendingForegroundMigrations(ctx, db.DB)
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("check pending migrations: %w", err)
+		}
 	}
 	if pending > 0 && from > 0 {
 		db.Close()
