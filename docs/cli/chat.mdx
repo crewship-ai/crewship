@@ -399,14 +399,19 @@ crewship chat state c_abc123
 | --- | --- | --- |
 | `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
 
-A message sent while the agent is still answering waits in the chat's queue
-(at most 20) and runs when the current run ends; after a stop the queue pauses
+A message sent from the web chat while the agent is still answering, or
+while the agent is busy in another chat, an assignment, a routine step, a
+webhook or a schedule, waits in the chat's queue (at most 20) and runs when
+the agent is free, oldest waiting chat first; after a stop the queue pauses
 until someone sends a queued message now. The command sends `queue_list` over
 the WebSocket and prints the `queue_updated` snapshot: `ID`, `POS`, `STATE`
-(`queued` or `paused`), `FROM` (user id) and the message. Messages saved while
-the agent had no usable model credential are listed under it; they run once
-one is added. `--format json` prints the snapshot (`chat_id`, `items`,
-`paused`, `credential_waits`). A restricted member's chat has no queue.
+(`queued`, `paused`, or `starting` for the item being handed to the agent),
+`FROM` (user id) and the message. Messages saved while the agent had no usable
+model credential are listed under it; they run once one is added, and the
+items behind them wait. `--format json` prints the snapshot (`chat_id`,
+`items` with `not_run_reason` on an item that paused because it could not run
+as its author, `paused`, `credential_waits`). A restricted member's chat has no
+queue. See [Several people, one agent](/guides/multi-user-chat).
 
 ### `chat queue remove <chat-id> <item-id>`
 
@@ -526,6 +531,11 @@ same chat (`replayed: true`) instead of creating another. Restricted members
 get `403 restricted_member` and start chats with `crewship run`. With
 `--format json` it prints the start result (`chat_id`, `state`,
 `message_id`, `attachments`).
+
+The command does not ask for the chat queue. When the agent is busy with
+other work, the message is saved but not run (`state: "not_run"`) or the
+request is refused with `409 agent_busy`; the web New chat page instead gets
+the message queued (`202`, `state: "queued"`).
 
 ```bash
 crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
