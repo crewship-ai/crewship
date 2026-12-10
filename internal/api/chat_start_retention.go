@@ -114,7 +114,7 @@ func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logge
 		return expired, 0, err
 	}
 	for _, c := range found {
-		ok, err := deleteAbandonedStartChat(ctx, db, c.workspaceID, c.chatID, cutoff)
+		ok, blobDigests, err := deleteAbandonedStartChat(ctx, db, c.workspaceID, c.chatID, cutoff)
 		if err != nil {
 			logger.Warn("chat start retention: keep abandoned chat", "chat_id", c.chatID, "error", err)
 		}
@@ -130,6 +130,7 @@ func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logge
 		{
 			abandoned++
 			removeChatAttachmentDir(storageRoot, logger, c.crewID, c.slug, c.chatID)
+			reclaimAttachmentDigests(ctx, db, logger, storageRoot, c.workspaceID, blobDigests)
 		}
 	}
 	return expired, abandoned, nil
@@ -139,11 +140,13 @@ var errAbandonedChatInUse = errors.New("chat is in use")
 
 // deleteAbandonedStartChat deletes one never-sent chat in a transaction that
 // re-checks, under the write lock, that it is still never-sent and still
-// abandoned. The key goes by its ON DELETE CASCADE.
-func deleteAbandonedStartChat(ctx context.Context, db *sql.DB, workspaceID, chatID, cutoff string) (bool, error) {
+// abandoned. The key goes by its ON DELETE CASCADE, and so do its attachment
+// rows; the digests of its blob-stored attachments are returned so the caller
+// can reclaim their blobs after the commit.
+func deleteAbandonedStartChat(ctx context.Context, db *sql.DB, workspaceID, chatID, cutoff string) (bool, []string, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var still bool
@@ -153,28 +156,35 @@ func deleteAbandonedStartChat(ctx context.Context, db *sql.DB, workspaceID, chat
 		AND NOT EXISTS (SELECT 1 FROM conversation_messages WHERE session_id = ?)
 		AND NOT EXISTS (SELECT 1 FROM assignments WHERE chat_id = ?)`,
 		chatID, cutoff, chatID, cutoff, chatID, chatID).Scan(&still); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if !still {
-		return false, nil
+		return false, nil, nil
 	}
 	private, err := chataudience.ResolvePrivateArtifactContext(ctx, tx, workspaceID, chatID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, nil, nil
 	}
 	if errors.Is(err, chataudience.ErrPrivateArtifactContext) || (err == nil && private.Sealed) {
-		return false, errAbandonedChatInUse
+		return false, nil, errAbandonedChatInUse
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
+	}
+	digests, err := chatAttachmentBlobDigests(ctx, tx, workspaceID, chatID)
+	if err != nil {
+		return false, nil, err
 	}
 	for _, q := range []string{
 		`DELETE FROM chat_read_cursors WHERE chat_id = ?`,
 		`DELETE FROM chats WHERE id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, chatID); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, nil, err
+	}
+	return true, digests, nil
 }

@@ -42,6 +42,7 @@ crewship agent <subcommand> [flags]
 | `files` | List files in the agent's working directory, or download a single file |
 | `file-write` | Write a file into the agent's working directory |
 | `inbox` | Show peer messages received by the agent |
+| `attachment read` | Inside an agent run: print one attachment of the run's chat |
 | `git-log` | Show git log inside the agent's container |
 
 ---
@@ -830,6 +831,34 @@ crewship agent file-write viktor README.md --content "# hi"
 | `--from` | string | | Local file path to upload. |
 
 Backed by `PUT /api/v1/agents/{id}/files/save?path=<path>`. The handler reads `r.Body` raw — no JSON envelope — so binary uploads round-trip byte-for-byte.
+
+---
+
+## `crewship agent attachment read`
+
+Run inside an agent run. Prints one chat attachment to stdout. Chat
+attachments are stored outside the crew container, so the agent reads them
+with this command instead of opening a path; the message that carries a file
+names its attachment id. The server allows only the attachments of the chat
+that started this run, and answers "not found" for anything else. Nothing is
+written to disk.
+
+Text arrives inside an `<untrusted>` block; other files arrive as base64.
+Large files are cut to a read budget. A one-line note on stderr gives the
+content type, size, encoding and whether the content was truncated, so
+`> file` captures only the content.
+
+```bash
+crewship agent attachment read att_123
+crewship agent attachment read att_123 --json
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+| `--json` | bool | `false` | Print the whole response (metadata and content) as JSON. |
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}`.
 
 ---
 

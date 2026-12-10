@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
@@ -132,20 +134,64 @@ func (h *ProxyHandler) ListCrewSharedFiles(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"files": out})
 }
 
-// loadCrewSharedFile reads one stored attachment shared with crewID. The
-// storage key must lie in that crew's attachment area.
-func loadCrewSharedFile(r *http.Request, db *sql.DB, crewID, workspaceID, attachmentID string) (filename, contentType, storageKey, digest string, err error) {
+// crewSharedFileRow is one stored attachment shared with a crew.
+type crewSharedFileRow struct {
+	filename, contentType, storage, storageKey, digest string
+}
+
+// loadCrewSharedFile reads one stored attachment shared with crewID. A row
+// kept in the crew's output tree must lie in that crew's attachment area; a
+// blob row is named by its digest and read from the blob store.
+func loadCrewSharedFile(r *http.Request, db *sql.DB, crewID, workspaceID, attachmentID string) (crewSharedFileRow, error) {
+	var f crewSharedFileRow
 	var ct sql.NullString
-	err = db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage_key, sha256 FROM attachments
+	err := db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage, storage_key, sha256 FROM attachments
 		WHERE id = ? AND workspace_id = ? AND shared_crew_id = ? AND owner_type = ? AND state = ?`,
-		attachmentID, workspaceID, crewID, string(attachmentOwnerChat), attachmentStateStored).Scan(&filename, &ct, &storageKey, &digest)
+		attachmentID, workspaceID, crewID, string(attachmentOwnerChat), attachmentStateStored).Scan(&f.filename, &ct, &f.storage, &f.storageKey, &f.digest)
 	if err != nil {
-		return "", "", "", "", err
+		return crewSharedFileRow{}, err
 	}
-	if _, inChat := chatAttachmentFolderChat(crewID, storageKey); !inChat || !strings.HasPrefix(storageKey, crewID+"/") {
-		return "", "", "", "", sql.ErrNoRows
+	f.contentType = ct.String
+	if f.storage == attachmentStorageBlob {
+		return f, nil
 	}
-	return filename, ct.String, storageKey, digest, nil
+	if _, inChat := chatAttachmentFolderChat(crewID, f.storageKey); !inChat || !strings.HasPrefix(f.storageKey, crewID+"/") {
+		return crewSharedFileRow{}, sql.ErrNoRows
+	}
+	return f, nil
+}
+
+// crewSharedFileBytes reads the stored bytes of a shared file, at most
+// limit+1 of them so the caller can refuse an oversized one. On failure the
+// status says how to answer: 404 gone, 502 unreadable, 503 no storage, or the
+// status the crew file service answered with.
+func (h *ProxyHandler) crewSharedFileBytes(ctx context.Context, crewID, workspaceID string, f crewSharedFileRow, limit int64) ([]byte, int, error) {
+	if f.storage == attachmentStorageBlob {
+		if h.storagePath == "" {
+			return nil, http.StatusServiceUnavailable, errors.New("attachment storage is not configured")
+		}
+		data, err := readAttachmentBlob(h.storagePath, workspaceID, f.digest)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, http.StatusNotFound, err
+		}
+		if err != nil {
+			return nil, http.StatusBadGateway, err
+		}
+		return data, 0, nil
+	}
+	resp, err := h.ipcGet(ctx, fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID), url.QueryEscape(f.storageKey)))
+	if err != nil {
+		return nil, http.StatusNotFound, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, fmt.Errorf("crew file download: status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	return data, 0, nil
 }
 
 // DownloadCrewSharedFile streams one shared file.
@@ -156,7 +202,7 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	filename, contentType, storageKey, digest, err := loadCrewSharedFile(r, h.db, crewID, workspaceID, r.PathValue("attachmentId"))
+	f, err := loadCrewSharedFile(r, h.db, crewID, workspaceID, r.PathValue("attachmentId"))
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, http.StatusNotFound, "File not found")
 		return
@@ -165,22 +211,23 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 		replyInternalError(w, h.logger, "load crew shared file", err)
 		return
 	}
-	resp, err := h.ipcGet(r.Context(), fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID), url.QueryEscape(storageKey)))
+	filename, contentType, digest := f.filename, f.contentType, f.digest
+	// An output-tree file sits in the agent's folder, which the agent can
+	// write: serve it only while it is still what its uploader shared. Chat
+	// attachments are at most 25 MB, so it is checked whole before anything
+	// is sent.
+	data, status, err := h.crewSharedFileBytes(r.Context(), crewID, workspaceID, f, crewSharedDocumentMaxBytes)
 	if err != nil {
-		replyError(w, http.StatusNotFound, "File not found")
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		forwardFileDownloadError(w, resp.StatusCode)
-		return
-	}
-	// The file sits in the agent's folder, which the agent can write: serve
-	// it only while it is still what its uploader shared. Chat attachments
-	// are at most 25 MB, so it is checked whole before anything is sent.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, crewSharedDocumentMaxBytes+1))
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "The file could not be read")
+		switch status {
+		case http.StatusNotFound:
+			replyError(w, http.StatusNotFound, "File not found")
+		case http.StatusBadGateway:
+			replyError(w, http.StatusBadGateway, "The file could not be read")
+		case http.StatusServiceUnavailable:
+			replyError(w, http.StatusServiceUnavailable, "Attachment storage is not configured on this instance")
+		default:
+			forwardFileDownloadError(w, status)
+		}
 		return
 	}
 	if sum := sha256.Sum256(data); len(data) > crewSharedDocumentMaxBytes || hex.EncodeToString(sum[:]) != digest {

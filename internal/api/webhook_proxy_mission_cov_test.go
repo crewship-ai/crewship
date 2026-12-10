@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -398,60 +399,10 @@ func TestCovWPMAttachmentFilenameTooLong400(t *testing.T) {
 	}
 }
 
-func TestCovWPMAttachmentUnreachableIPC502(t *testing.T) {
-	// Valid request all the way to the IPC PUT, which fails because the
-	// socket doesn't exist → 502.
+func TestCovWPMAttachmentStoresWithoutIPC201(t *testing.T) {
+	// The IPC socket does not exist; a chat upload never needs it, because
+	// the bytes go to the blob store.
 	h := newProxyHandlerForTest(t, "/tmp/cov-no-such-socket-attach")
-	userID := seedTestUser(t, h.db)
-	wsID := seedTestWorkspace(t, h.db, userID)
-	covWPMSeedAttachmentAgent(t, h, wsID, "ag", "ag-slug", "crew-att")
-	covWPMSeedChat(t, h, "ch", "ag", wsID, userID)
-
-	body, ct := covWPMMultipartBody(t, "file", "photo.png", "binary-bytes")
-	req := covWPMAttachmentRequest("ag", "ch", ct, body, userID, wsID, "OWNER")
-	rr := httptest.NewRecorder()
-	h.AgentChatAttachment(rr, req)
-	if rr.Code != http.StatusBadGateway {
-		t.Errorf("status = %d, want 502 (IPC unreachable)", rr.Code)
-	}
-}
-
-func TestCovWPMAttachmentIPCErrorForwarded(t *testing.T) {
-	// Sidecar stub returns 4xx → handler forwards the status verbatim with
-	// the error body wrapped in JSON.
-	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte("disk full"))
-	}))
-	h := newProxyHandlerForTest(t, sock)
-	userID := seedTestUser(t, h.db)
-	wsID := seedTestWorkspace(t, h.db, userID)
-	covWPMSeedAttachmentAgent(t, h, wsID, "ag", "ag-slug", "crew-att")
-	covWPMSeedChat(t, h, "ch", "ag", wsID, userID)
-
-	body, ct := covWPMMultipartBody(t, "file", "photo.png", "data")
-	req := covWPMAttachmentRequest("ag", "ch", ct, body, userID, wsID, "OWNER")
-	rr := httptest.NewRecorder()
-	h.AgentChatAttachment(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Errorf("status = %d, want 409 (IPC error forwarded verbatim)", rr.Code)
-	}
-	if !strings.Contains(rr.Body.String(), "disk full") {
-		t.Errorf("body = %q, want to contain forwarded IPC error", rr.Body.String())
-	}
-}
-
-func TestCovWPMAttachmentHappyPath201(t *testing.T) {
-	// Sidecar stub accepts the save → 201 Created with the relative +
-	// agent-side paths. Covers the success tail of AgentChatAttachment.
-	var gotPath, gotBody string
-	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path + "?" + r.URL.RawQuery
-		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
-		w.WriteHeader(http.StatusOK)
-	}))
-	h := newProxyHandlerForTest(t, sock)
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	covWPMSeedAttachmentAgent(t, h, wsID, "ag", "ag-slug", "crew-att")
@@ -464,27 +415,36 @@ func TestCovWPMAttachmentHappyPath201(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", rr.Code, rr.Body.String())
 	}
-	if gotBody != "pdf-bytes" {
-		t.Errorf("IPC received body = %q, want forwarded upload bytes", gotBody)
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(gotPath, "/crews/crew-att/files/save") {
-		t.Errorf("IPC path = %q, want /crews/crew-att/files/save prefix", gotPath)
+	id, _ := resp["id"].(string)
+	if id == "" || resp["filename"] != "report.pdf" || resp["storage"] != "blob" || resp["agent_path"] != "" ||
+		resp["path"] != "attachments/ch/"+id+"/report.pdf" {
+		t.Errorf("response = %v", resp)
 	}
-	if !strings.Contains(rr.Body.String(), `"report.pdf"`) {
-		t.Errorf("response = %q, want filename echoed", rr.Body.String())
+	if got, err := readAttachmentBlob(h.storagePath, wsID, attachmentDigest([]byte("pdf-bytes"))); err != nil || string(got) != "pdf-bytes" {
+		t.Errorf("blob = %q, %v", got, err)
 	}
-	// The agent path is /output/<slug>/attachments/<chatId>/<attachmentId>/<file>.
-	// The id segment is not pinned literally — it is a generated CUID — but its
-	// presence is: it is what makes one upload's location unique, so a path
-	// without it is the pre-P0.2 shape where a filename could be overwritten.
-	agentPath := "/output/ag-slug/attachments/ch/"
-	if !strings.Contains(rr.Body.String(), agentPath) ||
-		!strings.Contains(rr.Body.String(), "/report.pdf") {
-		t.Errorf("response = %q, want agent_path under %s ending in /report.pdf", rr.Body.String(), agentPath)
-	}
-	if strings.Contains(rr.Body.String(), agentPath+`report.pdf"`) {
-		t.Errorf("response = %q has no attachment-id segment — the filename is the storage identity again",
-			rr.Body.String())
+}
+
+func TestCovWPMAttachmentNoStorage503(t *testing.T) {
+	// Without a storage root there is nowhere outside the container to put
+	// the bytes, and the upload never falls back to the agent's tree.
+	h := newProxyHandlerForTest(t, "/tmp/cov-no-such-socket-attach")
+	h.SetStoragePath("")
+	userID := seedTestUser(t, h.db)
+	wsID := seedTestWorkspace(t, h.db, userID)
+	covWPMSeedAttachmentAgent(t, h, wsID, "ag", "ag-slug", "crew-att")
+	covWPMSeedChat(t, h, "ch", "ag", wsID, userID)
+
+	body, ct := covWPMMultipartBody(t, "file", "photo.png", "data")
+	req := covWPMAttachmentRequest("ag", "ch", ct, body, userID, wsID, "OWNER")
+	rr := httptest.NewRecorder()
+	h.AgentChatAttachment(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503; body=%s", rr.Code, rr.Body.String())
 	}
 }
 

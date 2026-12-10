@@ -201,6 +201,16 @@ func (h *InternalAttachmentHandler) Read(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	writeJSON(w, http.StatusOK, agentAttachmentContentFor(att, data))
+}
+
+// agentAttachmentContentFor builds the agent read response for one attachment:
+// text fenced and cut to the text budget, anything else base64 within the
+// binary budget, with `truncated` saying when a budget bit. Both agent read
+// doors (issue attachments here, chat attachments in
+// chat_attachments_internal.go) answer through it, so the fence and the
+// budgets cannot drift apart between them.
+func agentAttachmentContentFor(att attachmentResponse, data []byte) agentAttachmentContent {
 	resp := agentAttachmentContent{agentAttachment: toAgentAttachment(att)}
 	if attachmentIsText(att.ContentType) {
 		resp.Encoding = "text"
@@ -223,7 +233,7 @@ func (h *InternalAttachmentHandler) Read(w http.ResponseWriter, r *http.Request)
 		}
 		resp.Content = base64.StdEncoding.EncodeToString(data)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 // truncateUTF8 cuts s to at most n bytes without splitting a rune.

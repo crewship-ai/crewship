@@ -40,7 +40,10 @@ type claudeContentBlock struct {
 // claudeNativeKind says how Claude Code takes an attachment natively, or ""
 // when it does not (it then reads the file with its Read tool).
 func claudeNativeKind(a RunAttachment) (kind, mediaType string) {
-	if !validAttachmentPath(a.AgentPath) {
+	if a.Data == nil && !validAttachmentPath(a.AgentPath) {
+		return "", ""
+	}
+	if a.Data != nil && len(a.Data) > claudeMaxBlockBytes {
 		return "", ""
 	}
 	if a.Size > claudeMaxBlockBytes {
@@ -50,7 +53,7 @@ func claudeNativeKind(a RunAttachment) (kind, mediaType string) {
 		return "image", t
 	}
 	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(a.ContentType, ";", 2)[0]))
-	if ct == "application/pdf" || ((ct == "" || ct == "application/octet-stream") && strings.HasSuffix(strings.ToLower(a.AgentPath), ".pdf")) {
+	if ct == "application/pdf" || ((ct == "" || ct == "application/octet-stream") && strings.HasSuffix(strings.ToLower(a.name()), ".pdf")) {
 		return "document", "application/pdf"
 	}
 	return "", ""
@@ -80,10 +83,12 @@ func claudeNativeCandidates(attachments []RunAttachment) []RunAttachment {
 // non-zero. Values are positional arguments, never interpolated.
 const claudeReadAttachmentScript = `[ -f "$1" ] && [ ! -L "$1" ] && n=$(wc -c < "$1") && [ "$n" -le "$2" ] && base64 < "$1"`
 
-// loadClaudeAttachmentBlocks reads the turn's image and PDF attachments from
-// the agent's container, as the agent's own user, into req.claudeBlocks.
-// Any failure leaves that file on the Read-tool path; the run never fails
-// because an attachment could not be sent natively.
+// loadClaudeAttachmentBlocks reads the turn's image and PDF attachments into
+// req.claudeBlocks: a blob-stored attachment from the bytes the host already
+// read (RunAttachment.Data), anything else from the agent's container, as the
+// agent's own user. Any failure leaves that file on its fallback path (the
+// Read tool, or `crewship agent attachment read` for a blob attachment); the
+// run never fails because an attachment could not be sent natively.
 func (o *Orchestrator) loadClaudeAttachmentBlocks(ctx context.Context, req *AgentRunRequest) {
 	req.claudeBlocks = nil
 	if req.CLIAdapter != "CLAUDE_CODE" || len(req.Attachments) == 0 || o.container == nil || req.ContainerID == "" {
@@ -93,6 +98,15 @@ func (o *Orchestrator) loadClaudeAttachmentBlocks(ctx context.Context, req *Agen
 	for _, a := range claudeNativeCandidates(req.Attachments) {
 		kind, mediaType := claudeNativeKind(a)
 		limit := min(claudeMaxBlockBytes, remaining)
+		if a.Data != nil {
+			if len(a.Data) == 0 || len(a.Data) > limit {
+				o.loggerForRun(*req).Info("attachment stays on the attachment tool path", "attachment_id", a.ID, "reason", "size")
+				continue
+			}
+			remaining -= len(a.Data)
+			req.claudeBlocks = append(req.claudeBlocks, claudeContentBlock{Kind: kind, MediaType: mediaType, Data: base64.StdEncoding.EncodeToString(a.Data)})
+			continue
+		}
 		data, err := o.readContainerFileBase64(ctx, req.ContainerID, a.AgentPath, limit)
 		if err != nil {
 			o.loggerForRun(*req).Info("attachment stays on the Read-tool path", "path", a.AgentPath, "reason", err.Error())

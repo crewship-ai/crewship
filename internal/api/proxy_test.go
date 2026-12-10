@@ -54,7 +54,11 @@ func newUnixIPCServer(t *testing.T, handler http.Handler) string {
 
 func newProxyHandlerForTest(t *testing.T, socketPath string) *ProxyHandler {
 	t.Helper()
-	return NewProxyHandler(setupTestDB(t), newTestLogger(), socketPath)
+	h := NewProxyHandler(setupTestDB(t), newTestLogger(), socketPath)
+	// Chat uploads land in the blob store under the storage root, as they do
+	// in a wired server.
+	h.SetStoragePath(t.TempDir())
+	return h
 }
 
 // ---- ipcGet / ipcPost / ipcPut ----

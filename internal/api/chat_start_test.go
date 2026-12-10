@@ -7,6 +7,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -210,16 +212,21 @@ func TestChatStart_ConcurrentSameKey(t *testing.T) {
 // The upload fails after the chat exists: the answer names the chat, the retry
 // with the same key finishes it, and nothing is duplicated.
 func TestChatStart_FailureBetweenCreateAndAttachmentResumes(t *testing.T) {
-	var fail atomic.Bool
-	fail.Store(true)
+	var ipcCalls atomic.Int32
 	h, fake, _, wsID, _ := newChatStartFixture(t, func(w http.ResponseWriter, _ *http.Request) {
-		if fail.Load() {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"failed to save file"}`))
-			return
-		}
+		// The first send's files go to the blob store; nothing may reach the
+		// agent's output tree through crewshipd.
+		ipcCalls.Add(1)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 	})
+	// The seam: a storage root that cannot hold a directory makes the blob
+	// write fail after the chat exists.
+	goodRoot := h.proxy.storagePath
+	badRoot := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(badRoot, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.proxy.SetStoragePath(badRoot)
 	prepare := chatStartReq{key: "key-attach-retry", files: map[string]string{"Loan book.xlsx": "PK\x03\x04"}}
 
 	rr, out := doChatStart(t, h, wsID, prepare)
@@ -234,7 +241,7 @@ func TestChatStart_FailureBetweenCreateAndAttachmentResumes(t *testing.T) {
 		t.Fatalf("failed upload left %d attachment rows", n)
 	}
 
-	fail.Store(false)
+	h.proxy.SetStoragePath(goodRoot)
 	for i := 0; i < 2; i++ { // the retry, and a repeat of it
 		rr, out = doChatStart(t, h, wsID, prepare)
 		if rr.Code != http.StatusOK || out["chat_id"] != chatID {
@@ -258,6 +265,13 @@ func TestChatStart_FailureBetweenCreateAndAttachmentResumes(t *testing.T) {
 	}
 	if got := fake.calls.Load(); got != 1 {
 		t.Fatalf("message sent %d times, want 1", got)
+	}
+	if n := ipcCalls.Load(); n != 0 {
+		t.Fatalf("the first send called crewshipd IPC %d time(s); its files belong in the blob store", n)
+	}
+	var storage string
+	if err := h.db.QueryRow(`SELECT storage FROM attachments WHERE chat_id = ?`, chatID).Scan(&storage); err != nil || storage != attachmentStorageBlob {
+		t.Fatalf("storage = %q (%v), want blob", storage, err)
 	}
 }
 

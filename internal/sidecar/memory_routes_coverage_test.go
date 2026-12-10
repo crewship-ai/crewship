@@ -80,9 +80,12 @@ var sidecarRouteGuards = map[string]routeGuardKind{
 	// Proposals require a verified token-bound live run in both handlers.
 	"POST /chat/proposal/create": guardHandlerIdentity,
 	"POST /chat/proposal/ /edit": guardHandlerIdentity,
-	"POST /query":                guardHandlerIdentity,
-	"POST /escalate":             guardHandlerIdentity,
-	"POST /issue/create":         guardHandlerIdentity,
+	// A chat attachment read forwards the verified live run token; the server
+	// decides per run and attachment.
+	"GET /attachment/":   guardHandlerIdentity,
+	"POST /query":        guardHandlerIdentity,
+	"POST /escalate":     guardHandlerIdentity,
+	"POST /issue/create": guardHandlerIdentity,
 	// The rest of the issue surface (issue_verbs.go). READS are on this list
 	// deliberately: the board is crew data, and a sibling that omits its
 	// header must not fall back to the boot agent's identity to read it.
