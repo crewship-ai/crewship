@@ -26,7 +26,7 @@ import (
 // where the writer is code rather than a model and the guarantee is
 // structural rather than asked for.
 func TestBuildMemoryInstructions_TeachesDeclarativeNotImperative(t *testing.T) {
-	instructions := buildMemoryInstructions("2026-02-19")
+	instructions := buildMemoryInstructions("2026-02-19", true)
 
 	for _, want := range []string{
 		"declarative",
@@ -56,7 +56,7 @@ func TestBuildMemoryInstructions_TeachesDeclarativeNotImperative(t *testing.T) {
 // memory — is the other half of what keeps AGENT.md a profile rather
 // than a transcript.
 func TestBuildMemoryInstructions_TeachesTheStalenessRule(t *testing.T) {
-	instructions := buildMemoryInstructions("2026-02-19")
+	instructions := buildMemoryInstructions("2026-02-19", true)
 	if !strings.Contains(instructions, "stale in a week") {
 		t.Errorf("[MEMORY INSTRUCTIONS] does not state the staleness rule:\n%s", instructions)
 	}
