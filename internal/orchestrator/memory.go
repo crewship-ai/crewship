@@ -44,6 +44,9 @@ const (
 	// twelve execs × 5 s is a 60 s prompt assembly. One deadline per tier
 	// is the budget that keeps the wake bounded.
 	//
+	// The batch (memory_batch.go) normally replaces these execs and has this
+	// deadline per exec. The tier deadlines apply to what it could not read.
+	//
 	// The failure mode is now honest rather than silent: when the deadline
 	// expires mid-scan the later reads come back empty, and the [MEMORY
 	// GAP] block says the day's notes could not be read and hands over the
@@ -113,6 +116,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 		charBudget = defaultMemoryContextChars
 	}
 	today := time.Now().UTC().Format("2006-01-02")
+	ctx = o.withMemoryBatch(ctx, req, today)
 
 	// --- Pins (cap at 10%) ---
 	// Operator-pinned journal entries — small, high-priority,
@@ -1179,6 +1183,12 @@ func (o *Orchestrator) execExitStatus(ctx context.Context, execID, what string) 
 // Entry names are returned raw; callers must validate them before using
 // them to build a path (see parseDailyLogName).
 func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir string) ([]string, error) {
+	if l, ok := memoryBatchFrom(ctx).dir(dir); ok {
+		if l.err != nil {
+			return nil, l.err
+		}
+		return parseListing(dir, l.out)
+	}
 	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
@@ -1191,6 +1201,7 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 		return nil, fmt.Errorf("exec ls %s: %w", dir, err)
 	}
 	defer result.Reader.Close()
+	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
 	var buf bytes.Buffer
 	if _, err := io.Copy(&buf, result.Reader); err != nil {
@@ -1203,7 +1214,12 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 		return nil, err
 	}
 
-	out := strings.TrimSpace(buf.String())
+	return parseListing(dir, buf.String())
+}
+
+// parseListing returns the entries of a successful ls -1.
+func parseListing(dir, out string) ([]string, error) {
+	out = strings.TrimSpace(out)
 	// An empty stream on a clean exit is ambiguous — an empty directory
 	// and a provider that dropped the output look identical — so it stays
 	// a failure and the caller falls back to the fixed pair. Claiming "this
@@ -1226,6 +1242,9 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 // Returns the file content as a string, or empty string + error if the file
 // doesn't exist or can't be read.
 func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, filePath string) (string, error) {
+	if raw, ok := memoryBatchFrom(ctx).file(filePath); ok {
+		return memoryFileContent(filePath, raw), nil
+	}
 	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
@@ -1238,6 +1257,7 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 		return "", fmt.Errorf("exec cat %s: %w", filePath, err)
 	}
 	defer result.Reader.Close()
+	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
 	var buf bytes.Buffer
 	if _, err := io.Copy(&buf, result.Reader); err != nil {
@@ -1261,15 +1281,20 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 		return "", nil
 	}
 
-	content := strings.TrimSpace(buf.String())
+	return memoryFileContent(filePath, buf.String()), nil
+}
+
+// memoryFileContent is the part of a file that counts as memory.
+func memoryFileContent(filePath, raw string) string {
+	content := strings.TrimSpace(raw)
 
 	// Belt and braces for a provider that reports exit 0 on a failed cat:
 	// the literal GNU shape — "cat: <filePath>:" — still reads as missing.
 	// Anchoring on the full path keeps a legitimate memory file whose first
 	// line merely mentions "cat:" out of it.
 	if content == "" || strings.HasPrefix(content, "cat: "+filePath+":") {
-		return "", nil
+		return ""
 	}
 
-	return content, nil
+	return content
 }

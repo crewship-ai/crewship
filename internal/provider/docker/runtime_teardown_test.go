@@ -84,3 +84,38 @@ func TestRestartIdleCrewRuntimeGuardsTeardown(t *testing.T) {
 		})
 	}
 }
+
+func TestTeardownStopsOnlyOptionalRuntimeUse(t *testing.T) {
+	for _, runActive := range []bool{false, true} {
+		p := &Provider{}
+		gate := p.runtimeUseGate("crew1")
+		inventory, err := gate.Use(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runActive {
+			run, err := gate.Use(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer run()
+		}
+		p.SetOptionalRuntimeUseStopper(func(_ context.Context, crewID string) {
+			if crewID != "crew1" {
+				t.Errorf("stopped work of crew %q", crewID)
+			}
+			inventory()
+		})
+		release, err := p.reserveCrewTeardown(t.Context(), "crew1")
+		if runActive {
+			if !errors.Is(err, provider.ErrRuntimeOccupied) {
+				t.Fatalf("teardown during a run: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("teardown refused because of optional work: %v", err)
+		}
+		release()
+	}
+}

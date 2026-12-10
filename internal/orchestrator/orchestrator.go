@@ -815,6 +815,9 @@ type Orchestrator struct {
 	snapshotCtx    context.Context
 	snapshotCancel context.CancelFunc
 	snapshotWg     sync.WaitGroup
+	// deferredInventories maps each of them to its crew, under
+	// snapshotInFlightMu. See YieldCrewInventories.
+	deferredInventories map[*deferredInventory]string
 
 	// journal is the Crew Journal emitter. Nil-safe: SetJournal replaces it
 	// with a no-op. Used by Crow's Nest emit points (exec.command,
@@ -1574,8 +1577,9 @@ func New(
 			"warn_threshold", runSemCapWarnThreshold)
 	}
 	snapshotCtx, snapshotCancel := context.WithCancel(context.Background())
-	return &Orchestrator{
+	orch := &Orchestrator{
 		snapshotCtx:          snapshotCtx,
+		deferredInventories:  make(map[*deferredInventory]string),
 		snapshotCancel:       snapshotCancel,
 		managedLaunchCrews:   managedLaunchPilots(),
 		container:            container,
@@ -1597,6 +1601,12 @@ func New(
 		detachedPollInterval: defaultDetachedPollInterval,
 		detached:             map[string]*detachedHold{},
 	}
+	if managed, ok := container.(interface {
+		SetOptionalRuntimeUseStopper(func(context.Context, string))
+	}); ok {
+		managed.SetOptionalRuntimeUseStopper(orch.YieldCrewInventories)
+	}
+	return orch
 }
 
 // Defaults for the detached-exec monitoring loop in RunAgent. The budget only

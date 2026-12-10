@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -39,11 +40,12 @@ func (e *inventoryEmitter) count() int {
 
 // inventoryRig runs agents whose package listing stops until release is closed.
 type inventoryRig struct {
-	o       *Orchestrator
-	journal *inventoryEmitter
-	probes  atomic.Int32
-	started chan struct{}
-	release chan struct{}
+	o         *Orchestrator
+	container *covContainer
+	journal   *inventoryEmitter
+	probes    atomic.Int32
+	started   chan struct{}
+	release   chan struct{}
 }
 
 func newInventoryRig(t *testing.T) *inventoryRig {
@@ -66,6 +68,7 @@ func newInventoryRig(t *testing.T) *inventoryRig {
 		r.started <- struct{}{}
 		return &provider.ExecResult{ExecID: "inventory", Reader: pr}, nil
 	}
+	r.container = c
 	r.o = New(c, newLockedMemState(), covQuietLogger())
 	r.o.SetJournal(r.journal)
 	return r
@@ -210,5 +213,64 @@ func TestInventoryCutOffByDeadlineIsNotRecorded(t *testing.T) {
 	r.run(t, "a1", nil) // os-release answers, the package listing hangs
 	if r.probes.Load() != 1 || r.journal.count() != 0 {
 		t.Fatalf("%d probes, %d entries, want 1 and 0", r.probes.Load(), r.journal.count())
+	}
+}
+
+// The bookkeeping between the end of the process and the end of RunAgent takes
+// time. A run admitted meanwhile is newer than the one that ended.
+func TestInventoryDoesNotNameARunOvertakenDuringItsBookkeeping(t *testing.T) {
+	for _, deferred := range []bool{true, false} {
+		t.Run(fmt.Sprintf("deferred=%v", deferred), func(t *testing.T) {
+			r := newInventoryRig(t)
+			close(r.release)
+			req := covRunReq()
+			req.AgentID, req.RunID, req.ChatID = "a1", "run-a1", "chat-a1"
+			if deferred {
+				req.InventoryAfter = closedChan()
+			}
+			req.OnExecTerminal = func(int) {
+				r.run(t, "a2", make(chan struct{})) // its own inventory never starts
+			}
+			if err := r.o.RunAgent(journal.WithRunID(context.Background(), req.RunID), req, nil); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(10 * time.Second); r.journal.count() == 0 && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
+			r.o.StopAccepting()
+			if r.journal.count() != 1 {
+				t.Fatalf("entries = %d, want 1", r.journal.count())
+			}
+			if e := r.journal.entries[0]; e.AgentID != "" || e.Payload["run_id"] != nil {
+				t.Fatalf("state after a2 is attributed to %q, run %v", e.AgentID, e.Payload["run_id"])
+			}
+		})
+	}
+}
+
+func TestYieldCrewInventoriesReleasesTheContainer(t *testing.T) {
+	r := newInventoryRig(t)
+	r.run(t, "a1", closedChan())
+	r.waitStarted(t)
+	r.run(t, "a2", make(chan struct{})) // still waits for its caller
+
+	r.o.YieldCrewInventories(t.Context(), "another-crew")
+	if r.holds() != 2 {
+		t.Fatalf("holds = %d after another crew's teardown, want 2", r.holds())
+	}
+	short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	r.o.YieldCrewInventories(short, "crew1")
+	if r.holds() != 1 {
+		t.Fatalf("holds = %d, want only the probe in progress", r.holds())
+	}
+	execs := len(r.container.snapshotCalls())
+	close(r.release)
+	r.o.YieldCrewInventories(t.Context(), "crew1")
+	if r.holds() != 0 || r.journal.count() != 0 {
+		t.Fatalf("after the teardown: %d holds, %d entries, want none", r.holds(), r.journal.count())
+	}
+	if got := len(r.container.snapshotCalls()); got != execs {
+		t.Fatalf("%d more probes started after the teardown asked to stop", got-execs)
 	}
 }

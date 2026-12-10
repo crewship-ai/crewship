@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestLaunchTimingsSplitThePromptPhase(t *testing.T) {
 	base := c.route
 	var reads int
 	c.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
-		if cfg.Cmd[0] == "cat" || cfg.Cmd[0] == "ls" {
+		if cfg.Cmd[0] == "cat" || cfg.Cmd[0] == "ls" || slices.Contains(cfg.Cmd, "crewship-memory") {
 			reads++
 			time.Sleep(readDelay)
 		}
