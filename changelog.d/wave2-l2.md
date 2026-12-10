@@ -1,0 +1,1 @@
+- Escalations raised automatically by the low-confidence gate now show up in the daily standup and sort in the right place in a crew's escalation list. Existing ones are corrected on upgrade.
