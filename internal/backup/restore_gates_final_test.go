@@ -144,7 +144,7 @@ func TestRecoverInstance_TooNewFormatIsNotAChecksumFailure(t *testing.T) {
 	if err := os.WriteFile(bundle, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := RecoverInstance(context.Background(), RecoverOptions{BundlePath: bundle, DataDir: filepath.Join(t.TempDir(), "data")})
+	_, err := RecoverInstance(context.Background(), RecoverOptions{BundlePath: bundle, Passphrase: "a passphrase", DataDir: filepath.Join(t.TempDir(), "data")})
 	if !errors.Is(err, ErrFormatTooNew) {
 		t.Fatalf("err = %v, want ErrFormatTooNew", err)
 	}
