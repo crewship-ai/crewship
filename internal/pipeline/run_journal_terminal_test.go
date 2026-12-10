@@ -355,7 +355,7 @@ func TestReconcileJournalTerminals_PlanNeverScansTheJournal(t *testing.T) {
 			name, sql string
 			args      []any
 		}{
-			{"reconcile", reconcileJournalTerminalsSQL, []any{"2026-03-01T00:00:00.000Z"}},
+			{"reconcile", reconcileJournalTerminalsSQL, []any{"2026-03-01T00:00:00.000Z", "", reconcileBatchSize}},
 			{"has-terminal", hasJournalTerminalSQL, []any{"ws_term", "r1"}},
 		} {
 			plan := explainPlan(t, r.db, q.sql, q.args...)
@@ -496,5 +496,46 @@ func TestRunTerminalEmits_SurviveCancelledRunCtx(t *testing.T) {
 	// Status is still classified from the cancelled ctx.
 	if s, _ := failed.Payload["status"].(string); s != "CANCELLED" {
 		t.Fatalf("payload status = %q, want CANCELLED", s)
+	}
+}
+
+// refuseNthEmitter refuses the nth entry and passes the others on.
+type refuseNthEmitter struct {
+	inner Emitter
+	n     int
+	mu    sync.Mutex
+	seen  int
+}
+
+func (e *refuseNthEmitter) Emit(ctx context.Context, entry journal.Entry) (string, error) {
+	e.mu.Lock()
+	e.seen++
+	refuse := e.seen == e.n
+	e.mu.Unlock()
+	if refuse {
+		return "", errors.New("journal queue closed")
+	}
+	return e.inner.Emit(ctx, entry)
+}
+
+// A refused terminal is reported, not counted, and the next boot writes it.
+// More candidates than one batch all get theirs.
+func TestReconcileJournalTerminals_CountsOnlyAcceptedEntries(t *testing.T) {
+	r := newTerminalRig(t)
+	const runs = reconcileBatchSize + 5
+	for i := range runs {
+		r.seedStartedRun(t, fmt.Sprintf("run_rf_%03d", i), "failed", "2026-01-01T01:00:00.000Z", "boom")
+	}
+	r.flush(t)
+	r.rs.SetJournal(&refuseNthEmitter{inner: r.writer, n: 2})
+	cutoff := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	n, err := r.rs.ReconcileJournalTerminals(context.Background(), cutoff)
+	if err == nil || n != runs-1 {
+		t.Fatalf("first boot = %d, %v; want %d and the refusal", n, err, runs-1)
+	}
+	r.flush(t)
+	r.rs.SetJournal(r.writer)
+	if n, err := r.rs.ReconcileJournalTerminals(context.Background(), cutoff); err != nil || n != 1 {
+		t.Fatalf("next boot = %d, %v; want the refused run", n, err)
 	}
 }

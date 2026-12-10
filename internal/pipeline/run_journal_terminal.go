@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -66,7 +67,7 @@ func (s *RunStore) emitSettledTerminal(ctx context.Context, runID, settledBy str
 	if s.hasJournalTerminal(ctx, rec.WorkspaceID, rec.ID) {
 		return
 	}
-	s.emitTerminalFor(ctx, rec, settledBy)
+	_ = s.emitTerminalFor(ctx, rec, settledBy)
 }
 
 // hasJournalTerminal reports whether the journal already holds a
@@ -86,10 +87,10 @@ func (s *RunStore) hasJournalTerminal(ctx context.Context, workspaceID, runID st
 // pipeline.run.failed with payload status FAILED; cancelled to
 // pipeline.run.failed with payload status CANCELLED (there is no
 // pipeline.run.cancelled type, see emitRunFailed). Any other status is left
-// alone.
-func (s *RunStore) emitTerminalFor(ctx context.Context, rec *RunRecord, settledBy string) {
+// alone. It returns the journal's error when the entry was refused.
+func (s *RunStore) emitTerminalFor(ctx context.Context, rec *RunRecord, settledBy string) error {
 	if s.journal == nil || rec == nil {
-		return
+		return nil
 	}
 	base := []any{"pipeline_id", rec.PipelineID, "pipeline_slug", rec.PipelineSlug, "run_id", rec.ID}
 	entry := journal.Entry{
@@ -138,9 +139,10 @@ func (s *RunStore) emitTerminalFor(ctx context.Context, rec *RunRecord, settledB
 			"settled_by":     settledBy,
 		}, base...)
 	default:
-		return
+		return nil
 	}
-	_, _ = s.journal.Emit(ctx, entry)
+	_, err := s.journal.Emit(ctx, entry)
+	return err
 }
 
 // runEndedAt returns the run's ended_at in UTC. The status hooks stamp it
@@ -177,7 +179,11 @@ FROM pipeline_runs WHERE id = ?`, rec.ID).Scan(&raw); err != nil || !raw.Valid {
 // after it belongs to this lifetime and is skipped. Re-running it is a no-op
 // once the entries are persisted.
 //
-// Returns how many terminals it emitted.
+// Candidates are read as IDs in batches and loaded one at a time, so an
+// upgrade over a long history never holds every row's outputs in memory.
+//
+// Returns how many terminals the journal accepted, and the refusals joined:
+// a refused run keeps no terminal and is tried again at the next boot.
 func (s *RunStore) ReconcileJournalTerminals(ctx context.Context, cutoff time.Time) (int, error) {
 	if s.journal == nil {
 		return 0, nil
@@ -193,32 +199,64 @@ func (s *RunStore) ReconcileJournalTerminals(ctx context.Context, cutoff time.Ti
 	// menu: after ANALYZE SQLite otherwise prefers idx_journal_type_ts and,
 	// per candidate row, walks every workspace's entries of that type.
 	// TestReconcileJournalTerminals_PlanNeverScansTheJournal pins the plan.
-	rows, err := s.db.QueryContext(ctx, reconcileJournalTerminalsSQL, formatRFC3339(cutoff))
-	if err != nil {
-		return 0, fmt.Errorf("pipeline_runs: journal reconcile scan: %w", err)
-	}
-	var recs []*RunRecord
-	for rows.Next() {
-		rec, serr := scanRun(rows)
-		if serr != nil {
-			rows.Close()
-			return 0, fmt.Errorf("pipeline_runs: journal reconcile scan: %w", serr)
+	var (
+		emitted int
+		refused []error
+		after   string
+	)
+	for {
+		ids, err := s.reconcileCandidates(ctx, cutoff, after)
+		if err != nil {
+			return emitted, errors.Join(append(refused, err)...)
 		}
-		recs = append(recs, rec)
+		for _, id := range ids {
+			rec, gerr := s.Get(ctx, id)
+			if gerr != nil || rec == nil {
+				refused = append(refused, fmt.Errorf("pipeline_runs: journal reconcile load %s: %w", id, gerr))
+				continue
+			}
+			if eerr := s.emitTerminalFor(ctx, rec, settledByBootReconcile); eerr != nil {
+				refused = append(refused, fmt.Errorf("pipeline_runs: journal terminal for %s: %w", id, eerr))
+				continue
+			}
+			emitted++
+		}
+		if len(ids) < reconcileBatchSize {
+			return emitted, errors.Join(refused...)
+		}
+		after = ids[len(ids)-1]
 	}
-	rows.Close()
+}
+
+// reconcileBatchSize bounds the IDs one reconcile query returns.
+const reconcileBatchSize = 200
+
+// reconcileCandidates returns the next IDs after the given one, in ID order.
+// A run whose terminal is refused stays a candidate, so the ID cursor, not the
+// shrinking result, moves the scan forward.
+func (s *RunStore) reconcileCandidates(ctx context.Context, cutoff time.Time, after string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, reconcileJournalTerminalsSQL, formatRFC3339(cutoff), after, reconcileBatchSize)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline_runs: journal reconcile scan: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("pipeline_runs: journal reconcile scan: %w", err)
+		}
+		ids = append(ids, id)
+	}
 	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("pipeline_runs: journal reconcile scan: %w", err)
+		return nil, fmt.Errorf("pipeline_runs: journal reconcile scan: %w", err)
 	}
-	for _, rec := range recs {
-		s.emitTerminalFor(ctx, rec, settledByBootReconcile)
-	}
-	return len(recs), nil
+	return ids, nil
 }
 
 // reconcileJournalTerminalsSQL selects the terminal rows that ended before the
 // cutoff, have a pipeline.run.started entry and no run-level terminal.
-const reconcileJournalTerminalsSQL = runSelectColumns + `
+const reconcileJournalTerminalsSQL = `SELECT id FROM pipeline_runs
 WHERE status IN ('completed','failed','cancelled','interrupted')
   AND (ended_at IS NULL OR julianday(ended_at) < julianday(?))
   AND EXISTS (SELECT 1 FROM journal_entries j
@@ -228,4 +266,7 @@ WHERE status IN ('completed','failed','cancelled','interrupted')
   AND NOT EXISTS (SELECT 1 FROM journal_entries j
                   WHERE j.workspace_id = pipeline_runs.workspace_id
                     AND j.run_id = pipeline_runs.id
-                    AND +j.entry_type IN ` + journalTerminalTypesSQL + `)`
+                    AND +j.entry_type IN ` + journalTerminalTypesSQL + `)
+  AND id > ?
+ORDER BY id
+LIMIT ?`
