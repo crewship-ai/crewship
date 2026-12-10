@@ -172,7 +172,7 @@ func ReplaceWorkspaceContentsWithOptions(ctx context.Context, tx *sql.Tx, bundle
 // The two rules can land on two different workspaces: the bundle's
 // workspace was renamed here and a new workspace then took its old name.
 // Wiping both would delete a workspace nobody asked to replace, so when
-// both are live the replace is refused, naming both (#16). A deleted
+// both are live the replace is refused, naming both. A deleted
 // workspace on either side is what the replace brings back, and is wiped.
 func resolveTargetWorkspaceIDs(ctx context.Context, tx *sql.Tx, bundleID, bundleSlug string) ([]string, error) {
 	seen := map[string]bool{}

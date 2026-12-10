@@ -182,9 +182,11 @@ func replayRevokeDeletedAgentCredentialGrants(ctx context.Context, tx *sql.Tx, w
 // Scope: bindings of agents in a restored workspace whose approval is still
 // NULL. The migration ran over a column it had just added, so every row was
 // NULL; here only NULL rows are candidates, so an approval or a deliberate
-// re-save is never overwritten and a second run changes nothing. A NULL
-// binding the target workspace already had and that matches the same rule
-// gets the same marker the upgrade would have given it.
+// re-save is never overwritten and a second run changes nothing. The UPDATE
+// itself also marks NULL bindings the target workspace already had before the
+// restore; the restore caller records those first and sets them back to NULL
+// afterwards (restoreReplayGuard in internal/backup), so only rows the bundle
+// brought in keep the marker. Do not call this replay without that guard.
 func replayMCPBindingCredentialApproval(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
 	return runScopedReplay(ctx, tx, 20261205151434, workspaceIDs,
 		`UPDATE agent_mcp_bindings

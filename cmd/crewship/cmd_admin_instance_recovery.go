@@ -180,7 +180,7 @@ func readIdentityLines(file string) (string, error) {
 		lines = append(lines, s.String())
 	}
 	if len(lines) == 0 {
-		return "", fmt.Errorf("--identity: %s holds no age identity (AGE-SECRET-KEY-1…)", file)
+		return "", fmt.Errorf("--identity: %s holds no age identity (AGE-SECRET-KEY-1… or AGE-SECRET-KEY-PQ-1…)", file)
 	}
 	return strings.Join(lines, "\n") + "\n", nil
 }
@@ -492,7 +492,7 @@ var adminInstanceHoldsResumeCmd = &cobra.Command{
 
 func init() {
 	for _, c := range []*cobra.Command{adminInstanceBackupsCheckCmd, adminInstanceBackupsRestoreChecksCmd} {
-		c.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1…) that opens the bundle; sent for this request only")
+		c.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1… or post-quantum AGE-SECRET-KEY-PQ-1…) that opens the bundle; sent for this request only")
 		c.Flags().String("passphrase-file", "", "Read the passphrase that opens the bundle from a file")
 		c.Flags().Duration("timeout", 30*time.Minute, "How long to wait for the server (a large bundle takes a while to read)")
 	}

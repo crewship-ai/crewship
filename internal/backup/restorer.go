@@ -422,7 +422,7 @@ func ExtractPayload(ctx context.Context, payload io.Reader, stagingParents ...st
 		//
 		// Pre-fix the workspace check was unconditional and broke
 		// restores for any workspace containing a Node.js/Python repo
-		// (bug #1).
+		// (absolute links such as node_modules/.bin).
 		drop, err := payloadLinkPolicy(hdr, name)
 		if err != nil {
 			return nil, err

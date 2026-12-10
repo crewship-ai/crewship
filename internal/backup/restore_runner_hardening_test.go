@@ -61,7 +61,7 @@ func countRows(t *testing.T, db *sql.DB, q string, args ...any) int {
 	return n
 }
 
-// #7: the manifest is not protected by the key, so a bundle whose manifest
+// the manifest is not protected by the key, so a bundle whose manifest
 // says "not encrypted" must not be read when the caller brought a key.
 func TestRestore_RefusesPlaintextBundleWhenKeySupplied(t *testing.T) {
 	ctx := context.Background()
@@ -117,7 +117,7 @@ func covIdentities(t *testing.T) []age.Identity {
 	return []age.Identity{id}
 }
 
-// #15: a bundle whose manifest names one workspace and whose payload carries
+// a bundle whose manifest names one workspace and whose payload carries
 // another is refused before any write, on a dry run too, and with --replace
 // the other workspace is left untouched.
 func TestRestoreBackup_RefusesPayloadWorkspaceMismatch(t *testing.T) {
@@ -192,7 +192,7 @@ func TestRestoreBackup_RefusesPayloadWorkspaceMismatch(t *testing.T) {
 	}
 }
 
-// #12: an rc.1-rc.3 bundle predates the MCP binding approval marker and the
+// an rc.1-rc.3 bundle predates the MCP binding approval marker and the
 // routine http step approvals. Restoring it re-applies both, scoped to the
 // restored workspace, while a bundle that already carries those migrations is
 // restored exactly as it is.
@@ -281,7 +281,7 @@ func TestRestore_PreRC4Bundle_ReplaysMCPAndRoutineApprovals(t *testing.T) {
 	})
 }
 
-// #12: the approval replays are scoped by workspace, and a plain restore lands
+// the approval replays are scoped by workspace, and a plain restore lands
 // in the live workspace of the same name. The replays approve the bundle's
 // rows, but a binding or routine the target already held unapproved stays
 // unapproved: after the upgrade that is a deliberate state, not a gap.
@@ -347,7 +347,7 @@ func TestRestore_PreRC4Bundle_ReplayLeavesTargetOwnRowsUnapproved(t *testing.T) 
 	}
 }
 
-// #12: a bundle from before 20261119175019 carries grants of tombstoned
+// a bundle from before 20261119175019 carries grants of tombstoned
 // agents. The restore drops them, with one REVOKE audit row each, inside the
 // restore transaction; a live agent's grant is kept.
 func TestRestore_PreRevokeBundleDropsTombstonedAgentGrants(t *testing.T) {
@@ -401,7 +401,7 @@ func TestRestore_PreRevokeBundleDropsTombstonedAgentGrants(t *testing.T) {
 	}
 }
 
-// #16: the backup's id belongs to one live workspace and its name to another
+// the backup's id belongs to one live workspace and its name to another
 // (renamed, then the old name reused). Replacing would wipe both; it is
 // refused, naming both, and nothing is deleted.
 func TestReplaceWorkspaceContents_RefusesWhenIDAndSlugMatchDifferentWorkspaces(t *testing.T) {
@@ -453,7 +453,7 @@ func TestReplaceWorkspaceContents_RefusesWhenIDAndSlugMatchDifferentWorkspaces(t
 	}
 }
 
-// #16: the restore target names every workspace a replace wipes, and refuses
+// the restore target names every workspace a replace wipes, and refuses
 // the id/name split before the restore reads the payload.
 func TestValidateRestoreTarget_ReplaceNamesEveryWorkspaceItWipes(t *testing.T) {
 	ctx := context.Background()
@@ -500,7 +500,7 @@ func TestValidateRestoreTarget_ReplaceNamesEveryWorkspaceItWipes(t *testing.T) {
 	}
 }
 
-// Wave-A wiring: the extraction's dropped absolute links reach the restore
+// The extraction's dropped absolute links reach the restore
 // report, dry run included.
 func TestRestoreBackup_ReportsLinksTheExtractionLeftOut(t *testing.T) {
 	m := &Manifest{
@@ -527,7 +527,7 @@ func TestRestoreBackup_ReportsLinksTheExtractionLeftOut(t *testing.T) {
 	}
 }
 
-// Wave-A wiring: a bundle row skipped because the target kept its revocation
+// A bundle row skipped because the target kept its revocation
 // is reported as kept, not a second time as a shortfall.
 func TestExpectedInsertCountsKeeping_DiscountsKeptRevocations(t *testing.T) {
 	recorded := map[string]int{"pipeline_webhooks": 3, "credentials": 1, "crews": 2}
@@ -543,7 +543,7 @@ func TestExpectedInsertCountsKeeping_DiscountsKeptRevocations(t *testing.T) {
 	}
 }
 
-// Wave-A wiring: what the data path counted reaches RestoreResult.
+// What the data path counted reaches RestoreResult.
 func TestRestoreBackup_ResultCarriesKeptRevocationsAndCreatedUsers(t *testing.T) {
 	ctx := context.Background()
 	source := openMigratedDBCov(t)

@@ -284,7 +284,7 @@ func drillPostClient(post string) (*cli.Client, error) {
 func init() {
 	for _, c := range []*cobra.Command{recoverCmd, backupDrillCmd} {
 		c.Flags().String("bundle", "", "Path to the instance bundle (required)")
-		c.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1…) that opens the bundle")
+		c.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1… or post-quantum AGE-SECRET-KEY-PQ-1…) that opens the bundle")
 		c.Flags().String("passphrase-file", "", "Read the passphrase that opens the bundle from a file")
 	}
 	recoverCmd.Flags().String("data-dir", "", "Where to write the restored instance (required; must be empty unless --force)")

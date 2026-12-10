@@ -165,7 +165,7 @@ func TestRecoverInstance_PendingMemoryIntentUnderDifferentRootBoots(t *testing.T
 	}
 }
 
-// The dev3 symptom: persona history rows never had a version-store object.
+// Observed on a real upgrade: persona history rows never had a version-store object.
 // The backup must not call them missing, the drill must not fail on them,
 // and recover keeps them as references instead of pointing them at files
 // that never existed.

@@ -16,7 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
 
-var wp06Time = time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+var fixedRecoverTime = time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 
 // gapMigrationVersion is a version below this binary's newest one that its
 // registry does not declare.
@@ -77,7 +77,7 @@ func plaintextInstanceBundle(t *testing.T) string {
 	t.Helper()
 	m := &Manifest{
 		FormatVersion: FormatVersion, Scope: ScopeInstance, CompatibleTargets: compatibleTargetsFor(ScopeInstance),
-		CreatedAt: wp06Time, CreatedBy: Actor{UserID: "u_test"},
+		CreatedAt: fixedRecoverTime, CreatedBy: Actor{UserID: "u_test"},
 		Contents: Contents{Instance: &InstanceContents{Stores: map[string]StoreSummary{}}},
 	}
 	return writeRawBundle(t, t.TempDir(), m, emptyPayloadTarZst(t), WriteBundleOptions{NoEncrypt: true}, "")
@@ -159,20 +159,20 @@ func kitKey(version string, fill byte) RecoveryKitKey {
 
 func TestParseRecoveryKitRejectsBadCurrentVersion(t *testing.T) {
 	for _, cur := range []string{"v2\nLD_PRELOAD=/tmp/x.so", "2", "v", "v2 ", "latest"} {
-		_, err := ParseRecoveryKit(kitJSON(t, RecoveryKit{Versions: []RecoveryKitKey{kitKey("v1", 1), kitKey("v2", 2)}, CurrentVersion: cur, GeneratedAt: wp06Time}))
+		_, err := ParseRecoveryKit(kitJSON(t, RecoveryKit{Versions: []RecoveryKitKey{kitKey("v1", 1), kitKey("v2", 2)}, CurrentVersion: cur, GeneratedAt: fixedRecoverTime}))
 		if err == nil || !strings.Contains(err.Error(), "current_version") {
 			t.Errorf("current_version %q: err = %v", cur, err)
 		}
 	}
 	for _, cur := range []string{"", "v1", "v2"} {
-		if _, err := ParseRecoveryKit(kitJSON(t, RecoveryKit{Versions: []RecoveryKitKey{kitKey("v1", 1), kitKey("v2", 2)}, CurrentVersion: cur, GeneratedAt: wp06Time})); err != nil {
+		if _, err := ParseRecoveryKit(kitJSON(t, RecoveryKit{Versions: []RecoveryKitKey{kitKey("v1", 1), kitKey("v2", 2)}, CurrentVersion: cur, GeneratedAt: fixedRecoverTime})); err != nil {
 			t.Errorf("current_version %q refused: %v", cur, err)
 		}
 	}
 }
 
 func TestParseRecoveryKitRejectsDuplicateVersions(t *testing.T) {
-	_, err := ParseRecoveryKit(kitJSON(t, RecoveryKit{Versions: []RecoveryKitKey{kitKey("v1", 1), kitKey("v1", 3)}, GeneratedAt: wp06Time}))
+	_, err := ParseRecoveryKit(kitJSON(t, RecoveryKit{Versions: []RecoveryKitKey{kitKey("v1", 1), kitKey("v1", 3)}, GeneratedAt: fixedRecoverTime}))
 	if err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Fatalf("duplicate versions: err = %v", err)
 	}
@@ -261,7 +261,7 @@ func envArchive(t *testing.T, dir, ws string, envs ...Environment) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := tw.WriteFile(environmentsPrefix+e.Crew+".json", 0o600, wp06Time, b); err != nil {
+		if err := tw.WriteFile(environmentsPrefix+e.Crew+".json", 0o600, fixedRecoverTime, b); err != nil {
 			t.Fatal(err)
 		}
 	}

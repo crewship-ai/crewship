@@ -130,7 +130,7 @@ type RestoreOptions struct {
 	// identity. No release writes such a bundle (create refuses
 	// --no-encrypt), and the manifest is not protected by the key, so a
 	// plaintext manifest next to a supplied key is refused by default: it is
-	// the shape of a bundle someone stripped of its encryption (#7). Only a
+	// the shape of a bundle someone stripped of its encryption. Only a
 	// caller that knows it holds a legacy development bundle sets this.
 	AllowPlaintextLegacy bool
 }
@@ -508,7 +508,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	if !opts.FilesOnly {
 		// The payload must be the workspace the manifest (which the caller
 		// was authorized against) names, before any rewrite touches it and
-		// on a dry run too (#15).
+		// on a dry run too.
 		if err := checkPayloadWorkspaceAnchor(manifest, extracted.DBDump); err != nil {
 			return nil, err
 		}
@@ -1932,7 +1932,7 @@ func firstWorkspaceSlug(dump *DBDump) string {
 // ErrInvalidManifest.
 var ErrPlaintextBundleRefused = fmt.Errorf("%w: the bundle claims to be unencrypted although a key was supplied", ErrInvalidManifest)
 
-// checkPlaintextBundle refuses the plaintext downgrade (#7). The manifest is
+// checkPlaintextBundle refuses the plaintext downgrade. The manifest is
 // plain JSON beside the payload and is protected by neither the key nor the
 // payload checksum, so flipping encryption.enabled to false and replacing the
 // payload is all it takes to make a passphrase restore read rows nobody
@@ -2003,8 +2003,8 @@ func restoredWorkspaceIDs(dump *DBDump) []string {
 }
 
 // runRestoreReplays re-applies, inside the restore transaction, the data
-// transform of every file migration in versions to the restored workspaces
-// (#12). An in-place upgrade ran those transforms over the rows that existed
+// transform of every file migration in versions to the restored workspaces.
+// An in-place upgrade ran those transforms over the rows that existed
 // then; a bundle taken before them lands its rows in the old shape after they
 // ran here. Without the replay a restored copy differs from an upgraded one:
 // revoked grants come back, approvals are missing.
