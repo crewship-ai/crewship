@@ -52,10 +52,17 @@ Returns a paginated list of runs with KPI tiles (`stats`) and pagination metadat
 | `mission_id` | string | Only runs that worked on one issue — its mission id or its identifier (`ENG-4`), resolved per workspace. |
 | `trigger` | string | Filter by `payload.trigger_type` on the `run.started` entry (e.g. `USER`, `WEBHOOK`, `CRON`). A routine run's `trigger_type` in the list is derived from its `triggered_via` in the same vocabulary (`manual` → `USER`, `schedule`/`wake_check` → `CRON`, `webhook` → `WEBHOOK`), but the filter reads the journal payload, which routine runs do not populate — they are still excluded by this filter; use `kind` client-side to find them instead. |
 | `tag` | string | Match a single tag inside `payload.metadata.tags` array on the `run.started` entry. |
-
-A `kind: "pipeline"` row also carries `pipeline_slug`, the routine it ran (empty for an agent run), and its `trigger_type` is derived from `pipeline_runs.triggered_via` in the same `USER` / `CRON` / `WEBHOOK` vocabulary as agent runs.
 | `page` | integer | 1-based page index, default `1`. Values below `1` become `1`; values above the server's maximum page are capped. |
 | `limit` | integer | Page size, 1-100, default `50`. Values above 100 are clamped to 100; missing, malformed, zero, or negative values use the default. |
+| `view` | string | `running_agents` returns only the agent runs in flight, newest first, up to `limit`. Any other value → `400`. See [Running agents](#running-agents). |
+
+A `kind: "pipeline"` row also carries `pipeline_slug`, the routine it ran (empty for an agent run), and its `trigger_type` is derived from `pipeline_runs.triggered_via` in the same `USER` / `CRON` / `WEBHOOK` vocabulary as agent runs.
+
+### Running agents
+
+`GET /api/v1/runs?view=running_agents` is for a surface that polls what is running now. Its rows are the `kind: "agent"` rows of `?status=RUNNING`, with the same fields, but the server does not aggregate the finished runs to find them. The response is `{"data": [...]}`, without `stats` and `pagination`.
+
+Only `limit` combines with it; `status`, `agent_id`, `mission_id`, `trigger`, `tag` or `page` beside it → `400`. For routine runs in flight use [`GET /api/v1/workspaces/{workspaceId}/pipeline-runs?status=active`](/api-reference/pipelines).
 
 **Response:** `200 OK`
 
@@ -143,7 +150,7 @@ A `kind: "pipeline"` row also carries `pipeline_slug`, the routine it ran (empty
 
 | Status | Condition |
 |---|---|
-| 400 | Invalid `status` value (must be one of the five enum values). |
+| 400 | Invalid `status` value (must be one of the five enum values), invalid `view` value, or `view` combined with another filter or `page`. |
 | 401 | Not authenticated. |
 | 401 | Authenticated request has no resolved workspace context. |
 | 403 | Authenticated, but not a member of the resolved workspace. |

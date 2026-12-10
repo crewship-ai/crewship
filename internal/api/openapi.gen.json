@@ -25271,9 +25271,7 @@
           }
         },
         "required": [
-          "data",
-          "stats",
-          "pagination"
+          "data"
         ],
         "type": "object"
       },
@@ -191851,6 +191849,14 @@
           {
             "in": "query",
             "name": "trigger",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
             "required": false,
             "schema": {
               "type": "string"

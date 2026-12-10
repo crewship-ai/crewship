@@ -1242,7 +1242,8 @@ func responseComponents() map[string]any {
 		"Label":        object(map[string]any{"id": scalar("string"), "name": scalar("string"), "color": scalar("string"), "label_group": nullable("string")}),
 		"IssueCreator": object(map[string]any{"type": scalar("string"), "id": scalar("string"), "name": scalar("string")}),
 		"Skill":        skill, "SkillList": array(ref("Skill")), "InstalledSkillAgent": object(stringProps("agent_id", "agent_slug", "agent_name", "avatar_url", "crew_id", "crew_slug", "crew_name", "crew_color", "crew_icon", "crew_avatar_style")),
-		"Run": run, "RunList": object(map[string]any{"data": array(ref("Run")), "stats": ref("RunStats"), "pagination": ref("Pagination")}, "data", "stats", "pagination"),
+		// stats and pagination are absent from ?view=running_agents only.
+		"Run": run, "RunList": object(map[string]any{"data": array(ref("Run")), "stats": ref("RunStats"), "pagination": ref("Pagination")}, "data"),
 		"MCPServerError": object(stringProps("name", "type", "message")),
 		// tool_name carries the failure CATEGORY when the CLI named no tool, so
 		// a refusal nobody could name still renders. count is absent on records
