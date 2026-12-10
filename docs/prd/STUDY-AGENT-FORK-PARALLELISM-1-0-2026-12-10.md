@@ -1,7 +1,7 @@
 # Studie: paralelní agent — fork, souběžní uživatelé a sloučení paměti (1.0)
 
 **Datum:** 2026-12-10
-**Stav:** návrh k rozhodnutí vlastníka (revize 3 po externí oponentuře, vypořádání na konci)
+**Stav:** návrh k rozhodnutí vlastníka (revize 4: druhé kolo oponentury schválilo jako podklad pro rozhodnutí, vypořádání na konci)
 **Základ:** kód ověřen nad `origin/main` `8b719b4f9` (revize 2 nad `ce48055b1`). Citace kódu v revizi 3 jsou znovu ověřené přes `git show origin/main:<cesta>`. Rešerše konkurence proběhla 2026-12-10 v pěti směrech: kód Crewship, primitiva forku, souběžní uživatelé, slučování paměti a runtime Go/Rust.
 **Navazuje na:** [WEBHOOKS-AGENT-PARALLELISM-MEMORY-1-0-2026-09-10.md](WEBHOOKS-AGENT-PARALLELISM-MEMORY-1-0-2026-09-10.md) (dále „rozhodovací PRD“), [WEBHOOKS-AGENT-PARALLELISM-IMPLEMENTATION-1-0.md](WEBHOOKS-AGENT-PARALLELISM-IMPLEMENTATION-1-0.md) (dále „kontrakt“) a [ADR-QUEUE-RIVER-SQLITE-2026-09-10](../decisions/ADR-QUEUE-RIVER-SQLITE-2026-09-10.md).
 
@@ -77,7 +77,7 @@ Agent se umí rozdělit na N paralelních kopií nebo se zduplikovat. Kopie maj�
 
 - **Release profil je `CODEX_CLI`.** Kontrakt 2026-09-23 změnil kandidáta na `CODEX_CLI` s OpenAI. Claude pro 1.0 testovací provider není. Kandidát zůstává neověřený, dokud neprojde T06/T07[^k1].
 - **E0 identita běhu.** Každý běh má vlastní HOME (`/crew/runs/<slug>/<runID>`) s `.claude.json`, `.mcp.json`, `.codex/`, skills a MCP OAuth soubory. Vlastní je i output, secrets, scratch, tmux session a args/env/FIFO soubory (`internal/orchestrator/run_paths.go:16-37`, `orchestrator_exec_env.go:98,335`, `orchestrator_run.go:2181`). `run_id` se validuje regexem `^[A-Za-z0-9_-]{1,80}$` (`run_identity.go:43`). `[a-z0-9_]` platí jen pro generátory. Úklid běhu je jedno `rm` adresáře runu (`run_paths.go:44-49`).
-- **CLI bez resume.** Codex se spouští s `codex exec --json --skip-git-repo-check` (`adapter_codex.go:53`), **bez `--ephemeral`**. Claude s `--print --dangerously-skip-permissions --no-session-persistence` (`adapter_claude.go:109-116`). Persistenci session vypíná jen adaptér Claude. Codex může nechávat lokální záznam session v `.codex/` HOME běhu. Ten patří do testů úklidu a výmazu (T-F17). Nic nevolá `--resume` ani `--fork-session`. Kontinuitu drží Crewship.
+- **CLI bez resume.** Codex se spouští s `codex exec --json --skip-git-repo-check` (`adapter_codex.go:53`), **bez `--ephemeral`**. Claude s `--print --dangerously-skip-permissions --no-session-persistence` (`adapter_claude.go:109-116`). Persistenci session vypíná jen adaptér Claude. Codex bez `--ephemeral` zapisuje lokální rollout JSONL do `CODEX_HOME` (ověřeno v druhém kole oponentury s codex-cli 0.175.0: bez `--ephemeral` vznikl jeden rollout, s ním žádný), tedy do `.codex/` HOME běhu. Ten patří do testů úklidu a výmazu (T-F17). Nic nevolá `--resume` ani `--fork-session`. Kontinuitu drží Crewship.
 - **Transkript.** Pravdou jsou soubory JSONL, SQLite je jen prohledávatelné zrcadlo (`conversation/store.go:237-240`). Transkript obsahuje supersede řádky, které zpětně skrývají dřívější tahy (rerun). Restore soubor přepisuje (`transcript_index.go:12-17`). CLI dostává historii jen jako rozpočtem omezené a kompaktované vykreslení (`orchestrator_run.go:1637-1646`).
 - **Trvalý admission ledger** `internal/work/claim.go`. Má limity na server (8, z toho 2 rezervované pro chat), na agenta a na třídu. Vynucuje **jeden aktivní tah na session** (invariant I3 v `admitsTx`). Claim běží v jedné transakci s generací a vlastníkem.
 - **Recovery ledgeru.** `RecoverExpiredLeases` vrací do fronty jen pokusy ve stavu `planned`. Pokus ve stavu `starting` nebo `confirmed` jde do `needs_reconciliation` a drží si kapacitu, dokud někdo neověří locator (`work/transition.go:366-382`). Cestou ven je administrátorský `Resolve` (`transition.go:694-727`). Expirovaný lease se tedy automaticky **nepřebírá**.
@@ -289,7 +289,8 @@ Návrh měření: porovnat `brief`, `summary` a `full` **na stejných úlohách*
 
 **1.0: garantovaný profil, CAS a viditelný konflikt (v mezích rozhodovacího PRD).**
 
-- `ProfileGuaranteed` je výchozí. Sidecar jde přes host endpoint s capability a generací. Legacy fallback jen tam, kde to dovoluje dnešní pravidlo (request prokazatelně neodeslán), a viditelně v logu. Dnešní chování se zachová: když je garantovaný profil vyžadovaný a host zápis není dostupný, sidecar vrátí `503 memory_profile_unmet` a lokálně nic nezapíše (`sidecar/memory_write.go:481-487`).
+- `ProfileGuaranteed` je výchozí. Sidecar jde přes host endpoint s capability a generací. Legacy fallback **jen v režimu bez povinné garance** a jen tam, kde to dovoluje dnešní pravidlo (request prokazatelně neodeslán), a viditelně v logu. V režimu s povinnou garancí legacy fallback neexistuje.
+- Bod publikace má **trvalý záznam** (revize, generace pokusu, platnost leasu v okamžiku publikace) pro paměť i kanonický JSONL transkript. Čtenáři (prompt, `memory.read`, FTS) i recovery po restartu se řídí jen tímto záznamem. Dnešní chování se zachová: když je garantovaný profil vyžadovaný a host zápis není dostupný, sidecar vrátí `503 memory_profile_unmet` a lokálně nic nezapíše (`sidecar/memory_write.go:481-487`).
 - Všichni zapisovatelé přes `Mutate`: konsolidátor (`approve.go` musí posunout revizi v ledgeru), peer cards, user model, `learned-*.md`, pins.
 - `append` s `operation_id` je souběžně bezpečný.
 - `replace` přes CAS. Konflikt se ukáže uživateli v UI s diffem. Agent dnes znovu čte a zkusí to nejvýš dvakrát (`mutate.go:101-108`). To zůstává.
@@ -370,7 +371,7 @@ Návrh měření: porovnat `brief`, `summary` a `full` **na stejných úlohách*
 - **N>2 (1.1):** hodnota zůstává otevřená do měření. Vstupy: výsledek T-F13 (zápisy SQLite), kapacita CPU a RAM kontejneru při N souběžných instancích s reálnými nástroji[^69] a limity providera.
 - **Skupina forků (1.1):** rozpočet tokenů, nákladů a deadline se rezervuje atomicky z rozpočtu crew (INV-7). Rodič na bariéře slot uvolní.
 - **Férovost:** podle kontraktu §6 round-robin mezi workspace a agenty, uvnitř FIFO, aging po 60 s[^k1]. Round-robin mezi uživateli uvnitř agenta je samostatné produktové rozhodnutí (§9).
-- **Provider a podmínky předplatného.** N kopií sdílí jedno předplatné. 429 se ošetří backoffem. Spotřebitelské podmínky OpenAI pro EU zakazují sdílet přihlašovací údaje a zpřístupnit účet komukoli jinému („You may not share your account credentials or make your account available to anyone else“)[^91]. Zda se to týká modelu Crewship (server používá login vlastníka a odpovídá dalším lidem), ze samotných podmínek určit nelze. U Anthropic obsah k víc uživatelům neověřen[^92]. **Profil pro víc uživatelů proto plánujeme nad ověřeným API nebo organizačním přístupem**, ne nad spotřebitelským loginem. Limit souběžných sessions zůstává **neověřený**, nutné měření.
+- **Provider a podmínky předplatného.** N kopií sdílí jedno předplatné. 429 se ošetří backoffem. Spotřebitelské podmínky OpenAI pro EU zakazují sdílet přihlašovací údaje a zpřístupnit účet komukoli jinému („You may not share your account credentials or make your account available to anyone else“)[^91]. Zda se to týká modelu Crewship (server používá login vlastníka a odpovídá dalším lidem), ze samotných podmínek určit nelze. Spotřebitelské podmínky Anthropic (§2) rovněž zakazují sdílet přihlašovací údaje či API klíč a zpřístupnit účet jiným osobám[^92]. Ani zde z textu samotného neplyne dopad na zprostředkování přes Crewship. **Profil pro víc uživatelů proto plánujeme nad ověřeným API nebo organizačním přístupem**, ne nad spotřebitelským loginem. Limit souběžných sessions zůstává **neověřený**, nutné měření.
 - **Adaptéry:** `CODEX_CLI` jako release kandidát. Claude a další adaptéry později, po vlastních T06/T07. Pro Codex ověřit: stav v `~/.codex` pro každý běh, souběh `codex exec` a chování placeholderu refresh tokenu při souběžných bězích.
 
 ### 6.7 (g) Selhání, recovery a „skoro exactly-once“
@@ -418,6 +419,7 @@ Návrh měření: porovnat `brief`, `summary` a `full` **na stejných úlohách*
 ### Fáze 0: kontrakt 1.0 (povinné)
 
 - Reálné T06/T07 na `CODEX_CLI`, profil 1+1 zapnutý jen po jejich úspěchu. Do té doby sériový režim (agent celkem ≤1).
+- **Pořadí fází:** T06/T07 podmiňují jen aktivaci profilu 1+1. Sériovou trvalou frontu napříč chaty (Fáze 1) neblokují. Fronta se dodá a ověří přes T-F01 na reálné vstupní cestě ještě před kvalifikací 1+1.
 - Migrace producentů na ledger podle #2643 a kontraktu. Hotovo zčásti: nativní webhooky agenta, plánované běhy agenta a assignments přes společný dispatcher (§3.1). Zbývá: chatbridge, přímý start a query, pumpy assignments mimo dispatcher, pipelines včetně rutin z webhooku. Každá cesta s testem společné admission.
 - Automatická reconciliace `needs_reconciliation` po restartu (locator, adopt nebo kill, revokace capability).
 
@@ -454,7 +456,7 @@ Souběžné tahy v jednom chatu (větvený transkript), `merge`, `steer` a `inte
 | T-F04 | Souběžný replace stejného souboru. Přesně jeden aplikovaný, ostatní `memory_conflict` viditelný v UI. | 1 |
 | T-F05 | CLI přímo upraví `~/.memory/AGENT.md`, i při pádu uprostřed běhu. Změna se neztratí ani tiše nepoužije: v 1.0 jako viditelný drift, v 1.1 jako operace `raw_edit`. Test definuje a ověří, **co vidí čtenář** (prompt jiného běhu, `memory.read`, UI) mezi přímou editací a dalším zápisem přes `Mutate`. Očekávání: potvrzenou revizi, ne nepotvrzenou editaci. | 1 / 2 |
 | T-F06 | Kill -9 během commitu kurátora. Replay použije uložený changeset, nevolá LLM, výsledek je byte-identický. | 2 |
-| T-F07 | SIGSTOP workeru, ztráta leasu, SIGCONT. Ztráta autority se navíc vkládá hookem do tří míst: mezi kontrolu oprávnění a publikaci souboru, mezi publikaci a potvrzení revize a po potvrzení. Totéž pro transkript. Ověří se: zápis bez autority se nepublikuje, **čtenáři** (prompt, `memory.read`, FTS) ho nevidí, **recovery po restartu** ho nedokončí. Žádné volání MCP ani sidecaru po ztrátě leasu neprojde. Runtime je ukončen. | 0 |
+| T-F07 | SIGSTOP workeru, ztráta leasu, SIGCONT. Ztráta autority se navíc vkládá hookem do tří míst: mezi kontrolu oprávnění a publikaci souboru, mezi publikaci a potvrzení revize a po potvrzení. Totéž pro transkript. Test rozlišuje publikaci s platnou autoritou těsně před expirací leasu (projde a je trvale zaznamenaná) od pokusu po expiraci (odmítne se). Ověří se: zápis bez autority se nepublikuje, **čtenáři** (prompt, `memory.read`, FTS) ho nevidí, **recovery po restartu** ho nedokončí. Žádné volání MCP ani sidecaru po ztrátě leasu neprojde. Runtime je ukončen. | 0 |
 | T-F08 | Rutina vytvoří 4 děti, rodič se třikrát restartuje. Vzniknou přesně 4 děti. Dítě v `needs_reconciliation` se po deadline objeví jako `unknown`, bariéra nikdy nečeká bez meze. | 2 |
 | T-F09 | Cancel rodiče zruší všechny děti. Cancel dítěte nezastaví sourozence. | 2 |
 | T-F10 | Dva forky upravují stejné repo: souběžné commity a fetch, úklid běhu před joinem, pád dítěte. Žádný `index.lock` ani `cannot lock ref`. Worktree přežije do joinu. | 2 |
@@ -465,7 +467,7 @@ Souběžné tahy v jednom chatu (větvený transkript), `merge`, `steer` a `inte
 | T-F15 | Prefix promptu dvou instancí téhož agenta je byte-identický. Měří se poměr cache read/creation a zneplatnění po commitu paměti. | 2 |
 | T-F16 | Fork přenáší approval mode, hooks, tool allowlist a `config_version`. Změna konfigurace během forku se dětí nedotkne. | 2 |
 | T-F17 | Výmaz osoby X: data zmizí z kanonické paměti, verzí, transkriptů, výstupů, snímků v HOME včetně lokálních záznamů Codexu v `.codex/`, FTS a (pokud vznikne) logu a changesetů. Obnova ze zálohy smazaná data nevrátí. Replay je deterministický nad tombstonem. | 1 |
-| T-F18 | Ve sdíleném chatu se uživatel bez práva pokusí přimět agenta k akci s credentials crew, i bez schvalovacího dialogu, nebo schválit cizí tool call. Akce se nespustí, pokus je v auditu. Dále: oprávnění autora se odebere po potvrzení zprávy a před vyzvednutím z fronty, tah se nespustí. Osobní paměť autora neprosákne do odpovědi viditelné skupině. | 1 |
+| T-F18 | Ve sdíleném chatu se uživatel bez práva pokusí přimět agenta k akci s credentials crew, i bez schvalovacího dialogu, nebo schválit cizí tool call. Akce se nespustí, pokus je v auditu. Dále: oprávnění autora se odebere po potvrzení zprávy a před vyzvednutím z fronty, tah se nespustí. Osobní paměť autora neprosákne do odpovědi viditelné skupině. **Sdílený chat se nevydá bez úspěšného T-F18.** Pro variantu B se navíc ověřuje kapacita a izolace při cílovém N a podmínky providera. | 1 |
 | T-F19 | Evaluační sada sloučení paměti: zlatá data s řízenými rozpory (EUR/USD), duplicitami a zneplatněním, inspirace LongMemEval[^93] a LoCoMo[^94]. Metriky: precision a recall detekce rozporů, míra chybného zneplatnění. Pod prahem sémantická fáze jen navrhuje. | 2 |
 
 ### Rizika
@@ -602,7 +604,7 @@ Kód Crewship: `origin/main` `8b719b4f9` (revize 2: `ce48055b1`). Cesty jsou uve
 [^89]: https://docs.dapr.io/developing-applications/building-blocks/actors/actors-overview/ (neověřeno v této rešerši)
 [^90]: https://doc.akka.io/ (neověřeno v této rešerši)
 [^91]: https://openai.com/policies/eu-terms-of-use/ (aktualizace 16. 1. 2026, sekce Registration and access: „You may not share your account credentials or make your account available to anyone else“; použitelnost na Crewship nutná právní kontrola). Obecné podmínky: https://openai.com/policies/terms-of-use
-[^92]: https://www.anthropic.com/legal/consumer-terms (obsah k víc uživatelům neověřen, nutná právní kontrola)
+[^92]: https://www.anthropic.com/legal/consumer-terms (§2, ověřeno v druhém kole oponentury; dopad na Crewship vyžaduje právní kontrolu)
 [^93]: https://arxiv.org/abs/2410.10813 (LongMemEval)
 [^94]: https://arxiv.org/abs/2402.17753 (LoCoMo)
 
@@ -668,3 +670,18 @@ Oponent ověřil revizi 2 na commitu `3aa1c0929` proti `ce48055b1` a `origin/mai
 | O8 | Zdroje: AgentCore, Letta 403, Graphiti, Codex Memories top-N, Letta LWW, bezeztrátovost jen přes T-F06/T-F14/T-F19, podmínky providera. | AgentCore: přesná stránka `memory-organization.html` dohledána. Graphiti spec: `save_final` před zápisem a replay bez modelu potvrzeny, stejně jako věta o částečném zápisu bez transakcí. Podmínky OpenAI pro EU: zákaz sdílení údajů a zpřístupnění účtu potvrzen. | **Opraveno.** [^28], [^51], [^85], [^91], řádky Graphiti a Letta v §4, §6.4, §6.6, Rizika. Profil pro víc uživatelů plánován nad API nebo organizačním přístupem. |
 
 **Nepotvrzené nebo upřesněné body oponentury.** Všechny body se v `8b719b4f9` potvrdily. Upřesnění: (1) „Send again“ v soukromém chatu podle komentáře v `bridge.go:1004-1009` přehraje uloženou zprávu. Že nevznikne duplicita, studie přebírá z oponentury, cílený test na to v rámci revize neběžel. (2) Že Codex bez `--ephemeral` v našem nasazení skutečně zapisuje záznam session do `.codex/` HOME běhu, nebylo ověřeno spuštěním. Studie to proto formuluje jako „může“ a přidává to do T-F17. (3) Pro Anthropic zůstává obsah podmínek k víc uživatelům neověřený.
+
+## Vypořádání druhého kola oponentury (rev. 4)
+
+Verdikt oponenta: revize 3 (`6b667e6ab`) schválena jako podklad pro rozhodnutí vlastníka. Doporučena varianta A a sériová trvalá fronta už před kvalifikací 1+1. Varianta B řeší souběžné odpovědi. Fork a slučování paměti vyžadují vlastní rozhodnutí o rozsahu.
+
+| # | Připomínka | Vypořádání |
+|---|---|---|
+| P1 | T-F01 přes reálnou vstupní cestu. T06/T07 podmiňují jen aktivaci 1+1, nesmí vypadat jako blokace sériové fronty. | **Opraveno.** §8 Fáze 0, odstavec „Pořadí fází“. |
+| P2 | Trvalý záznam bodu publikace pro paměť a transkript. T-F07 rozlišit publikaci těsně před expirací od pokusu po expiraci. Legacy fallback omezit na režim bez povinné garance. | **Opraveno.** §6.4 a T-F07. |
+| P3 | Sdílený chat podmínit T-F18 včetně úniku osobní paměti a odebrání oprávnění po přijetí. Pro variantu B ověřit kapacitu, izolaci při cílovém N a podmínky providera. | **Opraveno.** T-F18. |
+
+**Dříve neověřené body, nyní ověřené oponentem:**
+1. `TestCrossSurfaceBusySavesThePersonsMessage` prošel na `8b719b4f9`: „Send again“ v soukromém chatu zachová právě jeden záznam uživatelské zprávy.
+2. codex-cli 0.175.0 s izolovaným `CODEX_HOME` vytvořil bez `--ephemeral` jeden rollout JSONL, s `--ephemeral` žádný. Úklid v kontejneru Crewshipu dál patří do T-F17.
+3. Spotřebitelské podmínky Anthropic §2 zakazují sdílení přihlašovacích údajů a zpřístupnění účtu jiným osobám. Dopad na Crewship vyžaduje právní kontrolu.
