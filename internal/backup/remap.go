@@ -615,6 +615,9 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 	remapDocumentCreationRuns(dump)
 	remapChatEntityHistory(dump, idMap)
 	remapChatAttachmentKeys(dump, idMap)
+	// After the attachment keys: a crew file key in a chat's attachments
+	// folder follows the directory renames that pass records.
+	remapCrewFileKeys(dump, idMap)
 	if err := remapChatProposals(dump, idMap); err != nil {
 		return err
 	}
