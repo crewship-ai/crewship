@@ -56,12 +56,32 @@ func appliedMigrationVersions(ctx context.Context, db *sql.DB) (versions []int, 
 	return versions, true, nil
 }
 
+// supersededMigrationVersions are versions this binary does not declare but
+// that real databases legitimately carry, because a declared migration adopts
+// the schema they recorded. Each maps to the name of the declared migration
+// that adopts it. They count as known: a ledger or a bundle manifest holding
+// them was not written by a newer build.
+//
+//   - 20261027100940 / 20261027101000: the preview pilot of artifact project
+//     comments and run consents, adopted by 20261027175100 and 20261027175101
+//     (see their headers and TestArtifactProjectMigrationsAdoptOriginalPilot…).
+//
+// Add an entry only together with the migration that adopts the version.
+var supersededMigrationVersions = map[int]string{
+	20261027100940: "artifact_project_comments",
+	20261027101000: "artifact_project_run_consents",
+}
+
 // knownMigrationVersionSet is every version in this binary's registry,
-// post-deployment entries included.
+// post-deployment entries included, plus the superseded versions a declared
+// migration adopts.
 func knownMigrationVersionSet() map[int]bool {
-	known := make(map[int]bool, len(migrations))
+	known := make(map[int]bool, len(migrations)+len(supersededMigrationVersions))
 	for _, m := range migrations {
 		known[m.version] = true
+	}
+	for v := range supersededMigrationVersions {
+		known[v] = true
 	}
 	return known
 }
@@ -79,7 +99,8 @@ func KnownMigrationVersions() []int {
 }
 
 // UnknownVersions returns the versions in the given list that this binary's
-// registry does not declare, ascending and without duplicates. It is the
+// registry does not declare (superseded versions a declared migration adopts
+// count as declared), ascending and without duplicates. It is the
 // check for a manifest's recorded schema_migration_versions: any result means
 // the bundle was written by a Crewship that ran migrations this binary has
 // never heard of, even when the highest version is not above this binary's.

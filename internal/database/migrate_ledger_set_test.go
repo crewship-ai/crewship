@@ -198,3 +198,27 @@ func TestSnapshotBeforeMigrate_GapBelowMax(t *testing.T) {
 		t.Fatalf("a pending migration below the max took %d snapshots, want 1: %v", len(snaps), snaps)
 	}
 }
+
+// Databases from the artifact-project preview pilot carry ledger versions the
+// registry no longer declares; the migrations that replaced them adopt that
+// schema. Those versions must not read as "migrated by a newer build", and
+// each one must name a migration this binary really declares.
+func TestSupersededMigrationVersionsAreAdoptedByDeclaredMigrations(t *testing.T) {
+	declared := map[int]string{}
+	names := map[string]bool{}
+	for _, m := range migrations {
+		declared[m.version] = m.name
+		names[m.name] = true
+	}
+	for v, adopter := range supersededMigrationVersions {
+		if name, ok := declared[v]; ok {
+			t.Errorf("v%d is listed as superseded but is declared (%s); drop it from the list", v, name)
+		}
+		if !names[adopter] {
+			t.Errorf("v%d is adopted by %q, which this binary does not declare", v, adopter)
+		}
+		if got := UnknownVersions([]int{v}); len(got) != 0 {
+			t.Errorf("superseded v%d reported unknown", v)
+		}
+	}
+}
