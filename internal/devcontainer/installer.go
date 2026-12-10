@@ -24,6 +24,9 @@ import (
 
 var featureIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,49}$`)
 
+// featureStagingDir holds a feature's files in the container while it installs.
+const featureStagingDir = "/tmp/devcontainer-features"
+
 // DockerClient is the subset of the Docker API needed for feature installation.
 // A real *client.Client satisfies this interface.
 type DockerClient interface {
@@ -78,7 +81,7 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 		return fmt.Errorf("invalid feature ID %q: must be alphanumeric with dots/hyphens/underscores", featureID)
 	}
 
-	destBase := "/tmp/devcontainer-features"
+	destBase := featureStagingDir
 	destDir := destBase + "/" + featureID
 
 	// Apply a 30-minute timeout for the entire feature installation.
@@ -139,6 +142,22 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 	}
 
 	inst.logger.Info("feature installed", "id", featureID)
+	return nil
+}
+
+// removeStagedFeature deletes the files a failed install left behind. The
+// rootless Podman copy never overwrites (tar -k), so a rerun needs them gone.
+func (inst *Installer) removeStagedFeature(ctx context.Context, containerID, featureID string) error {
+	if !featureIDRe.MatchString(featureID) {
+		return fmt.Errorf("invalid feature ID %q", featureID)
+	}
+	output, code, err := inst.execInContainer(ctx, containerID, []string{"rm", "-rf", featureStagingDir + "/" + featureID}, nil)
+	if err != nil {
+		return fmt.Errorf("remove staged feature %s: %w", featureID, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("remove staged feature %s: exit code %d: %s", featureID, code, output)
+	}
 	return nil
 }
 

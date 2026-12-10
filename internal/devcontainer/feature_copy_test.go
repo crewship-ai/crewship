@@ -126,3 +126,55 @@ func TestFeatureCopyRejectsFailedRootlessExtractionWithoutDaemonRetry(t *testing
 		t.Fatalf("extraction failure = %v, archive calls = %d", err, len(f.copiedTars))
 	}
 }
+
+// retryCopyEngine keeps track of the staged files as a container would: tar -k
+// fails while they exist, and the first install.sh breaks off on a download.
+type retryCopyEngine struct {
+	featureCopyEngine
+	staged   bool
+	installs int
+	exitCode int
+}
+
+func (f *retryCopyEngine) ExecAttach(ctx context.Context, id string, opts client.ExecAttachOptions) (client.ExecAttachResult, error) {
+	last := f.execCreated[len(f.execCreated)-1]
+	f.exitCode = 0
+	switch last.Cmd[0] {
+	case "tar":
+		if f.staged {
+			f.exitCode = 2
+		}
+		f.staged = true
+	case "rm":
+		f.staged = false
+	case "bash":
+		f.installs++
+		if f.installs == 1 {
+			f.exitCode = 56
+			conn := newMockConn("curl: (56) Recv failure: Connection reset by peer\n")
+			return client.ExecAttachResult{HijackedResponse: client.NewHijackedResponse(conn, "application/vnd.docker.raw-stream")}, nil
+		}
+	}
+	return f.featureCopyEngine.ExecAttach(ctx, id, opts)
+}
+
+func (f *retryCopyEngine) ExecInspect(context.Context, string, client.ExecInspectOptions) (client.ExecInspectResult, error) {
+	return client.ExecInspectResult{ExitCode: f.exitCode}, nil
+}
+
+func TestFeatureRetryAfterNetworkFailureReplacesStagedFiles(t *testing.T) {
+	old := buildRetryBackoff
+	buildRetryBackoff = 0
+	t.Cleanup(func() { buildRetryBackoff = old })
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "install.sh"), []byte("true\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &retryCopyEngine{featureCopyEngine: featureCopyEngine{engine: "Podman Engine", rootless: true}}
+	p := &Provisioner{installer: NewInstaller(f, testLogger()), logger: testLogger()}
+	err := p.installFeatureRetryingNetwork(t.Context(), "scratch-id",
+		&ResolvedFeature{Dir: dir, Metadata: FeatureMetadata{ID: "test-feature"}}, nil)
+	if err != nil || f.installs != 2 {
+		t.Fatalf("retry after a broken download: err=%v installs=%d", err, f.installs)
+	}
+}
