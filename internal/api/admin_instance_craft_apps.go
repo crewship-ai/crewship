@@ -419,7 +419,12 @@ const craftApplicationsPath = "/api/v1/admin/instance/artifacts/applications"
 // craftPackageUploadPath matches the install route literal in router_admin.go
 // for an application, the one route here exempt from the API body cap.
 func craftPackageUploadPath(p string) bool {
-	return p == craftApplicationsPath+"/"+craftapps.Word+"/install" || p == craftApplicationsPath+"/"+craftapps.Sheet+"/install"
+	for _, app := range craftapps.Applications {
+		if p == craftApplicationsPath+"/"+app+"/install" {
+			return true
+		}
+	}
+	return false
 }
 
 type craftAppDiagnostics struct {

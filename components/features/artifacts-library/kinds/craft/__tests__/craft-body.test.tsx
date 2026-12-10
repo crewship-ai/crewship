@@ -22,7 +22,7 @@ vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <div data-testid="native-preview" /> }))
 vi.mock("@/components/features/pages/native-craft-reader-history", () => ({ NativeCraftReaderHistory: () => <ol aria-label="Saved versions" /> }))
 vi.mock("@/lib/mooring/native-read-loss", () => ({ verifyNativeReadLoss: () => Promise.resolve() }))
-vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(state.availability) }) }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(state.availability) }), broadcastSessionExpired: vi.fn() }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "u1" } } }) }))
 vi.mock("@/hooks/use-document-viewer-read", () => ({
   useDocumentViewerRead: () => ({ scopeKey: "k", refresh: vi.fn(), read: { status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc" } } } }),

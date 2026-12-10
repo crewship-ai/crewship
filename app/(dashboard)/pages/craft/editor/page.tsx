@@ -7,6 +7,8 @@ import {usePageWorkspace} from "@/hooks/use-page-workspace"
 import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftPreview} from "@/components/features/pages/native-craft-preview"
 import {NativeCraftEditorHost} from "@/components/features/pages/native-craft-editor-host"
+import {FileCraftEditorHost} from "@/components/features/pages/file-craft-editor-host"
+import {isCraftFileApp} from "@/lib/mooring/craft-apps"
 import {verifyNativeReadLoss} from "@/lib/mooring/native-read-loss"
 import {useAccessMode} from "@/hooks/use-access-mode"
 import {artifactsLibrary} from "@/lib/feature-flags"
@@ -15,7 +17,7 @@ import {LegacyPagesRedirect} from "@/components/features/artifacts-library/legac
 import {RestrictedPagesRedirect} from "@/components/features/artifacts-library/restricted-pages-redirect"
 import {appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 
-interface Availability {scope:string;state:"loading"|"enabled"|"preview"|"disabled"|"error";off?:string;preview?:boolean}
+interface Availability {scope:string;state:"loading"|"enabled"|"preview"|"disabled"|"error";off?:string;preview?:boolean;application?:string}
 export default function CraftPage(){return <Suspense fallback={<p className="p-6">Connecting…</p>}><CraftEntry/></Suspense>}
 // With the library on, a trusted session opens the document in its Artifacts
 // detail, /artifacts/<id>, which mounts this same editor host (#5129). Any
@@ -71,7 +73,8 @@ function NativeWordEntry(){
    // An application the administrator turned off never opens for editing (#5381).
    const off=Boolean(value)&&typeof value==='object'&&!Array.isArray(value)?nativeAppOff(value as Record<string,unknown>)??undefined:undefined
    if(abort.signal.aborted)return
-   setAvailability({scope,state:off?'disabled':enabled?'enabled':preview?'preview':'disabled',off,preview})
+   const application=Boolean(value)&&typeof value==='object'&&typeof (value as {application?:unknown}).application==='string'?(value as {application:string}).application:undefined
+   setAvailability({scope,state:off?'disabled':enabled?'enabled':preview?'preview':'disabled',off,preview,application})
    if(!enabled||off)proveReadLoss()
   }).catch(()=>{if(!abort.signal.aborted){setAvailability({scope,state:'error'});proveReadLoss()}})
   return()=>abort.abort()
@@ -82,6 +85,7 @@ function NativeWordEntry(){
  // before effect cleanup or when a transport ignores AbortSignal.
  if(availability?.scope!==scope||availability.state==='loading')return <p className="p-6">Connecting…</p>
  if(availability.state==='error')return <p role="alert" className="p-6">Editor availability was not confirmed.</p>
+ if(isCraftFileApp(availability.application)&&!availability.off&&(availability.state==='enabled'||availability.state==='preview'))return <FileCraftEditorHost key={scope!} workspaceId={workspaceId!} pageId={pageId} applicationId={availability.application!}/>
  if(availability.state==='preview')return <NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>
  if(availability.off)return <><p role="status" className="p-6">{appOffText(availability.off)}</p>{availability.preview&&<NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>}</>
  if(availability.state!=='enabled')return <p className="p-6">The native editor is not turned on.</p>

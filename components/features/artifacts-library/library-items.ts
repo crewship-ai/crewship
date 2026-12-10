@@ -6,7 +6,7 @@ import { artifactsDesign } from "@/lib/feature-flags"
  * A legacy Page whose body is panels is its own kind, Page, and is never
  * called a dashboard: only the server's explicit kind names a Dashboard.
  */
-export type LibraryKind = "project" | "dashboard" | "page" | "word" | "sheet" | "slides" | "design"
+export type LibraryKind = "project" | "dashboard" | "page" | "word" | "sheet" | "slides" | "design" | "file"
 
 /** Web things run in a sandbox; documents are Crafts or decks. */
 export type LibraryFamily = "web" | "document"
@@ -23,6 +23,7 @@ export const LIBRARY_KINDS: { kind: LibraryKind; label: string; plural: string; 
   { kind: "sheet", label: "Sheet", plural: "Sheets", family: "document" },
   { kind: "slides", label: "Slides", plural: "Slides", family: "document" },
   { kind: "design", label: "Design", plural: "Designs", family: "document" },
+  { kind: "file", label: "File", plural: "Files", family: "document" },
 ]
 
 export const kindLabel = (kind: LibraryKind) => LIBRARY_KINDS.find(entry => entry.kind === kind)!.label
@@ -39,6 +40,8 @@ export interface LibraryItem {
   sharedVersion: number | null
   /** A Word or Sheet with a version head is a native Craft and carries an edit lease. */
   native: boolean
+  /** The Craft application of a file (pdfcraft, cadcraft, figcraft), which names its kind. */
+  craftApp?: string
   /** An explicit server kind backed by the artifact VersionStore, never legacy panels. */
   projectBacked: boolean
   /** Nothing in it yet: no kind, no document, no panels. Hidden unless asked for. */
@@ -101,7 +104,8 @@ export function libraryItems(pages: PageView[], options: { keepOrder?: boolean }
       slug: page.slug, name: page.name, kind, family: kindFamily(kind),
       ...(page.immutablePageId ? { pageId: page.immutablePageId } : {}),
       sharedVersion: page.artifactSharedVersion ?? null,
-      native: typedKind === "word" || typedKind === "sheet",
+      native: typedKind === "word" || typedKind === "sheet" || typedKind === "file",
+      ...(page.nativeCraftApplication ? { craftApp: page.nativeCraftApplication } : {}),
       projectBacked: typedKind === "project" || typedKind === "dashboard" || typedKind === "slides" || typedKind === "design",
       empty: isEmpty(page),
       // Only the server's explicit classification; ownership or a missing folder is not privacy.

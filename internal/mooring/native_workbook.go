@@ -132,6 +132,9 @@ func (s *NativeStore) workbookStore() bool { return s.config.Format == NativeFor
 
 // manifest is the version request holding b: the native document.json, or the workbook file.
 func (s *NativeStore) manifest(base int64, b []byte) artifacts.VersionRequest {
+	if s.fileStore() {
+		return s.fileManifest(base, b)
+	}
 	if !s.workbookStore() {
 		return nativeManifest(base, b)
 	}
@@ -143,6 +146,9 @@ func (s *NativeStore) manifest(base int64, b []byte) artifacts.VersionRequest {
 // DocumentFile is the document of version manifest m. A workbook Sheet's native JSON version is
 // returned with ErrNativeLegacy, so historical reads can offer an exact download while current reads and restores reject it.
 func (s *NativeStore) DocumentFile(m artifacts.VersionManifest) (NativeFile, error) {
+	if s.fileStore() {
+		return s.fileDocument(m)
+	}
 	if len(m.Files) != 1 {
 		return NativeFile{}, ErrNativeProfile
 	}
@@ -173,6 +179,9 @@ func (s *NativeStore) Workbook() bool { return s != nil && s.workbookStore() }
 func maxVersionBytes(c NativeStoreConfig) int64 {
 	if c.Format == NativeFormatWorkbook {
 		return MaxWorkbookBytes
+	}
+	if c.Format == NativeFormatFile {
+		return MaxNativeFileBytes
 	}
 	return 0
 }

@@ -52,7 +52,8 @@ type showcaseStats struct {
 	ClosedWord, ClosedGrid, DocsDisabled                 int
 }
 
-var showcaseCraftLabel = map[string]string{"wordcraft": "native Word (WordCraft)", "gridcraft": "native Sheet (GridCraft)"}
+var showcaseCraftLabel = map[string]string{"wordcraft": "native Word (WordCraft)", "gridcraft": "native Sheet (GridCraft)",
+	"pdfcraft": "PDF (PdfCraft)", "cadcraft": "CAD (CADCraft)", "figcraft": "FigCraft"}
 
 func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showcaseStats, error) {
 	var stats showcaseStats
@@ -232,11 +233,17 @@ func seedShowcaseCraftAvailability(client *cli.Client) (map[string]bool, map[str
 		Applications map[string]string `json:"applications" yaml:"applications"`
 		Word         bool              `json:"wordcraft_native" yaml:"wordcraft_native"`
 		Grid         *bool             `json:"gridcraft_native" yaml:"gridcraft_native"`
+		Files        map[string]bool   `json:"craft_files" yaml:"craft_files"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&status); err != nil {
 		return nil, nil, fmt.Errorf("unreadable answer: %w", err)
 	}
-	return map[string]bool{"wordcraft": status.Word, "gridcraft": status.Grid != nil && *status.Grid}, map[string]bool{"wordcraft": status.Applications["wordcraft"] == "closed", "gridcraft": status.Grid != nil && !*status.Grid && status.Applications["gridcraft"] == "closed"}, nil
+	available := map[string]bool{"wordcraft": status.Word, "gridcraft": status.Grid != nil && *status.Grid}
+	// A file application (PDF, CAD, FigCraft) is offered only where its package is installed and allowed.
+	for app, ok := range status.Files {
+		available[app] = ok
+	}
+	return available, map[string]bool{"wordcraft": status.Applications["wordcraft"] == "closed", "gridcraft": status.Grid != nil && !*status.Grid && status.Applications["gridcraft"] == "closed"}, nil
 }
 
 // showcasePage is the part of GET /api/v1/pages/{slug} that says whether the
