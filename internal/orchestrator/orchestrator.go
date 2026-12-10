@@ -179,7 +179,16 @@ type AgentRunRequest struct {
 	// sidecarActive is set by ensureSidecar after the instance-level switch and
 	// peer-reuse decision have been applied. Adapter command builders use it to
 	// emit provider-specific routing only when the loopback proxy really exists.
-	sidecarActive   bool
+	sidecarActive bool
+	// sidecarHealthy is set by ensureSidecar once THIS run has confirmed a
+	// healthy crew sidecar: settleSidecar returned nil, or the Bedrock peer
+	// branch's checkSidecar passed. The MCP writers then advertise the memory
+	// tools on that answer instead of probing /health again (one exec plus a
+	// forced preflight flush). A Bedrock peer query is a SkipSidecar worker
+	// too, and sets it through that check. Every other (non-Bedrock)
+	// SkipSidecar worker, and a run with the sidecar switched off, never sets
+	// it and keeps the live probe, because its run confirmed nothing.
+	sidecarHealthy  bool
 	ApprovalMode    string // "none" | "async" | "sync" — drives Harbor Master gate in RunAgent
 	SkipConvHistory bool   // When true, skip injecting conversation history (used by assignment sub-agents)
 	// SuppressSessionStream opts this run OUT of the automatic publication of

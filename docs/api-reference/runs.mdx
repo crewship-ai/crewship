@@ -22,7 +22,7 @@ Every row carries `kind: "agent" | "pipeline"` so a caller can tell which engine
 Every endpoint is workspace-scoped via the session context.
 
 <Note>
-  Runs are **read-only** — there is no write endpoint. An ad-hoc run comes into existence when the orchestrator emits `run.started` and concludes when a terminal `run.{completed|failed|cancelled|timeout}` lands on the same `trace_id`. A routine run comes into existence when the pipeline engine emits `pipeline.run.started` and concludes when `pipeline.run.{completed|failed}` lands on the same `actor_id`.
+  Runs are **read-only** — there is no write endpoint. An ad-hoc run comes into existence when the orchestrator emits `run.started` and concludes when a terminal `run.{completed|failed|cancelled|timeout}` lands on the same `trace_id`. A routine run comes into existence when the pipeline engine emits `pipeline.run.started` and concludes when `pipeline.run.{completed|failed}` lands on the same `actor_id`. That terminal is also written when a routine ends outside its step loop (interrupted by a server restart, or cancelled while being resumed), and boot repairs a routine whose `pipeline_runs` row ended in a previous lifetime without one, so such a run no longer stays `RUNNING` here.
 </Note>
 
 ## Endpoints

@@ -185,7 +185,11 @@ test.describe("S05/S06 follow-up desktop", () => {
     await page.goto("/issues")
     const id = await firstRow(page).getAttribute("data-issue")
     await page.goto(`/issues/${id}`)
-    const handOff = page.getByRole("region", { name: "Work & control" }).getByRole("button", { name: "Hand off…" })
+    // count() does not wait: let the issue load first, or the skip below
+    // fires on a page that is still loading.
+    const work = page.getByRole("region", { name: "Work & control" })
+    await expect(work).toBeVisible()
+    const handOff = work.getByRole("button", { name: "Hand off…" })
     test.skip((await handOff.count()) === 0, "the first issue offers no handoff")
     await handOff.click()
     const dialog = page.getByRole("dialog")
@@ -204,6 +208,8 @@ test.describe("S05/S06 follow-up desktop", () => {
       await page.goto("/issues")
       const id = await firstRow(page).getAttribute("data-issue")
       await page.goto(`/issues/${id}`)
+      // count() does not wait: let the issue load before the skip below.
+      await expect(page.getByRole("region", { name: "Work & control" })).toBeVisible()
       const handOff = page.getByRole("button", { name: "Hand off…" }).first()
       test.skip((await handOff.count()) === 0, "the first issue offers no handoff")
       await handOff.click()
@@ -273,6 +279,9 @@ test.describe("S05/S06 follow-up desktop", () => {
     await seed(page, PINNED)
     await listView(page)
     await page.goto("/issues")
+    // count() does not wait: until the issues load the page shows a
+    // skeleton with no status group, and the skip below would always fire.
+    await expect(page.locator("[data-slot=issue-group]").first()).toBeVisible()
     const plus = page.getByRole("button", { name: "New issue in Todo" })
     test.skip((await plus.count()) === 0, "no Todo group on screen")
     await plus.click()

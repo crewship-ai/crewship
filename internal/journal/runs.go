@@ -60,8 +60,12 @@ const (
 
 // runStatusFromTerminal maps a run's terminal entry_type onto the
 // legacy RunStatus enum. NULL (no terminal yet) → RUNNING; an empty or
-// unknown terminal_type would only happen in a corrupt row (we always
-// emit terminal alongside DB UPDATE) so it also maps to RUNNING.
+// unknown terminal_type would only happen in a corrupt row, so it also maps
+// to RUNNING. Every path that ends a run writes its terminal: an ad-hoc run
+// alongside its DB UPDATE, a routine from its step loop or, when it is
+// settled outside the loop (interrupted, cancelled while resuming, or left
+// terminal-less by an earlier lifetime), from the RunStore hooks and the boot
+// reconcile in internal/pipeline/run_journal_terminal.go.
 //
 // Pipeline/routine terminals (EntryPipelineRunCompleted/Failed, #2284) map
 // the same way an ad-hoc run's do, with one wrinkle handled by the caller,

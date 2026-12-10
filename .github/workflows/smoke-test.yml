@@ -173,12 +173,24 @@ jobs:
       - name: Probe `crewship doctor --no-color`
         # Proves doctor runs to the end on a fresh host and finds the bundled
         # sidecar. Other checks are not asserted: no server is running yet, and
-        # the macOS runner has no container runtime. doctor exits 0 even when a
-        # check FAILs, so the exit code alone says little.
+        # the macOS runner has no container runtime, so the container runtime
+        # check FAILs and doctor exits 1 by design. Exit 1 is accepted; any
+        # other non-zero code (a crash, a panic) fails the step.
         run: |
           set -euo pipefail
-          ./crewship doctor --no-color
-          if ! ./crewship doctor --format json | jq -e 'any(.checks[]; .name == "sidecar binary" and .status == "PASS")' >/dev/null; then
+          rc=0
+          ./crewship doctor --no-color || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+            echo "::error::crewship doctor did not run to the end (exit $rc)"
+            exit 1
+          fi
+          rc=0
+          OUT=$(./crewship doctor --format json) || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+            echo "::error::crewship doctor --format json did not run to the end (exit $rc)"
+            exit 1
+          fi
+          if ! jq -e 'any(.checks[]; .name == "sidecar binary" and .status == "PASS")' >/dev/null <<< "$OUT"; then
             echo "::error::crewship doctor did not find the bundled sidecar"
             exit 1
           fi

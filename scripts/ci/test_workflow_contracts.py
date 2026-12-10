@@ -163,6 +163,14 @@ class WorkflowContracts(unittest.TestCase):
     def job(self, text, name):
         return re.search(r'^  ' + re.escape(name) + r':\n(.*?)(?=^  [a-z][\w-]*:\n|\Z)', text, re.M | re.S).group(1)
 
+    def test_frontend_checks_first_load_js_budget_after_static_export(self):
+        lane = self.job(self.text('ci.yml'), 'frontend')
+        export = lane.index('      - name: Static export emits the /chat routes\n')
+        budget = lane.index('      - name: First-load JavaScript budget\n')
+        self.assertLess(export, budget)
+        self.assertIn('run: python3 scripts/ci/page-js-budget.py out\n', self.step(lane, 'First-load JavaScript budget'))
+        self.assertNotIn('continue-on-error', self.step(lane, 'First-load JavaScript budget'))
+
     def test_all_actual_mooring_lane_executes_public_build_and_every_case(self):
         ci = self.text('ci.yml')
         lane = self.job(ci, 'mooring-actual')

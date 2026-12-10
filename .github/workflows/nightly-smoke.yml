@@ -245,11 +245,18 @@ jobs:
           fi
 
       - name: Probe `crewship doctor --no-color`
-        # Same contract as the release smoke: exit 0 unless a FAIL check
-        # fires. WARN is acceptable on a fresh CI runner with no Docker.
+        # Proves doctor runs to the end on a fresh runner. doctor exits 1 when
+        # any check FAILs (WARN/INFO stay 0), and a fresh runner with no
+        # server or data dir can FAIL some checks, so exit 1 is accepted;
+        # any other non-zero code (a crash, a panic) fails the step.
         run: |
           set -euo pipefail
-          ./crewship doctor --no-color
+          rc=0
+          ./crewship doctor --no-color || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+            echo "::error::crewship doctor did not run to the end (exit $rc)"
+            exit 1
+          fi
 
       - name: Probe `crewship --help`
         run: |

@@ -23,8 +23,10 @@ import "sync"
 // snapshot-copied config and uses nil-safe helpers). The lock IS held across
 // container execs (health probe, stop wait, sidecar start) — that is the
 // point: the decision is only valid if the state it was based on can't be
-// mutated mid-sequence. Each of those execs is bounded (execPreflight timeout,
-// startSidecar's in-script health deadline), so the hold time is bounded too.
+// mutated mid-sequence. The stop is bounded by preflightExecTimeout and the
+// start by startSidecar's in-script health deadline. The health probe
+// (checkSidecar) has no deadline of its own and is bounded only by the
+// caller's ctx.
 //
 // Returns an idempotent unlock so callers can release early on the happy path
 // and still `defer` it for error returns. Zero-value sidecarLifecycleLocks
