@@ -514,3 +514,51 @@ func TestCredentialWait_SweepBeforeNoteKeepsWait(t *testing.T) {
 		t.Skip("needs par-mailbox: a sweep between AddWait and the not-run note deletes the wait (resend_unavailable) and the kept message is never answered")
 	}
 }
+
+// Audit test 15, at the lock both surfaces share: an assignment (or @mention
+// dispatch) waiting in Acquire for an agent whose chats keep the mailbox full
+// gets the agent on the next release, and the chats still all run after it.
+func TestAgentMailbox_AssignmentWaiterNotStarvedByChatMailbox(t *testing.T) {
+	ctr := successContainer()
+	b, store, _, conv := surfaceBridge(t, queueChatInfo(), ctr)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lock := b.AgentRunLock()
+	lock.TryStart("agent-1") // a chat run holds the agent
+	chats := []string{"chat-m1", "chat-m2", "chat-m3"}
+	for _, chat := range chats {
+		queueSend(t, b, "user-1", chat, "question "+chat)
+	}
+	acquired := make(chan int, 1)
+	go func() {
+		if lock.Acquire(ctx, "agent-1") {
+			ran := 0
+			for _, chat := range chats {
+				ran += chatUserTurns(conv, chat, "")
+			}
+			acquired <- ran
+			time.Sleep(20 * time.Millisecond) // the assignment's run
+			lock.End("agent-1")
+		}
+	}()
+	time.Sleep(20 * time.Millisecond) // the assignment is waiting
+	lock.End("agent-1")
+	select {
+	case ran := <-acquired:
+		if ran > 1 {
+			t.Fatalf("%d queued chats ran before the waiting assignment got the agent, want at most 1", ran)
+		}
+	case <-ctx.Done():
+		t.Fatal("the waiting assignment never got the agent")
+	}
+	for _, chat := range chats {
+		waitFor(t, chat+" to run after the assignment", func() bool {
+			items, _ := store.List(context.Background(), chat)
+			return chatUserTurns(conv, chat, "question "+chat) == 1 && len(items) == 0
+		})
+	}
+	waitFor(t, "the agent to be free", func() bool { return settled(b, chats...) })
+	if got := ctr.runs.Load(); got != 3 {
+		t.Fatalf("%d chat runs, want 3", got)
+	}
+}
