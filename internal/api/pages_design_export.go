@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/design"
@@ -121,8 +122,11 @@ func (h *PageHandler) ExportDesign(w http.ResponseWriter, r *http.Request) {
 	var version int64
 	var slug string
 	// One engine run per Design at a time, and no new version during it.
+	// The lock is released before the file is sent.
 	room := h.designRoom(k)
+	unlock := sync.OnceFunc(room.mu.Unlock)
 	room.mu.Lock()
+	defer unlock()
 	readAuth := func() artifacts.VersionAuthorize { return h.designAuthority(r, k, false) }
 	err := h.designWorkTx(r, k, readAuth, func(ctx context.Context, tx *sql.Tx, _ string, work *designWork) error {
 		if paramErr != nil {
@@ -154,7 +158,7 @@ func (h *PageHandler) ExportDesign(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 	})
-	room.mu.Unlock()
+	unlock()
 	if errors.Is(err, errDesignExportRequest) {
 		replyError(w, 400, "invalid Design export request: use format=html and an optional positive version")
 		return
