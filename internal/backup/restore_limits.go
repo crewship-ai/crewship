@@ -201,7 +201,7 @@ func restoreLimitError(kind string, limit int64) error {
 	case "sinks":
 		unit = "sections"
 	}
-	return fmt.Errorf("%w: the %s allowance of %d %s is used up; raise CREWSHIP_BACKUP_RESTORE_%s on the server (or for this command) and run it again",
+	return fmt.Errorf("%w: %s allowance %d %s is used up; raise CREWSHIP_BACKUP_RESTORE_%s on the server (or for this command) and run it again",
 		ErrRestoreLimit, kind, limit, unit, restoreLimitEnv[kind])
 }
 
