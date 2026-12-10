@@ -30,6 +30,17 @@ type AgentRunLock struct {
 	// released[key] is closed when key's last claim ends, waking Acquire
 	// callers; it exists only while someone waits on a held key.
 	released map[string]chan struct{}
+	// onRelease, when set, runs on its own goroutine each time key's last
+	// claim ends, whichever door held it (chat, assignment, scheduler).
+	onRelease func(key string)
+}
+
+// SetOnRelease registers fn to run after key's last claim ends. The bridge
+// uses it to start the chat messages that wait for the agent (mailbox).
+func (l *AgentRunLock) SetOnRelease(fn func(key string)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.onRelease = fn
 }
 
 // NewAgentRunLock returns an empty AgentRunLock.
@@ -91,6 +102,9 @@ func (l *AgentRunLock) End(key string) {
 		if ch, ok := l.released[key]; ok {
 			close(ch)
 			delete(l.released, key)
+		}
+		if l.onRelease != nil {
+			go l.onRelease(key)
 		}
 		return
 	}

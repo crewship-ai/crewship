@@ -50,6 +50,9 @@ type chatTurn struct {
 	// claimed: this turn owned the chat's run slot (and the agent's), so
 	// its outcome decides what the queue does next.
 	claimed bool
+	// mailboxAgent: the send was queued because this agent was busy
+	// elsewhere (serial mailbox).
+	mailboxAgent string
 }
 
 // Not-run code and note texts for B9. The "will be answered" sentence is
@@ -409,6 +412,7 @@ func (b *Bridge) drainQueue(chatID string) {
 		return
 	}
 	if !ok {
+		b.leaveMailbox(chatID)
 		return
 	}
 	b.runQueuedItem(item)
@@ -471,6 +475,16 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		}
 		b.logger.Info("network continuation did not start; retrying on the next sweep", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
 		b.broadcastQueue(item.ChatID)
+		return
+	}
+	if errors.Is(err, ErrAgentBusyElsewhere) {
+		// The agent works on another chat or run: the item keeps its place
+		// and waits in the mailbox for the agent's release.
+		if relErr := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); relErr != nil {
+			b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
+		}
+		b.broadcastQueue(item.ChatID)
+		b.wakeChatIfAgentFree(b.mailboxAgentOf(item.ChatID), item.ChatID)
 		return
 	}
 	next := chatqueue.StatePaused

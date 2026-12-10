@@ -337,7 +337,12 @@ type Bridge struct {
 	queue            *chatqueue.Store
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
-	keyRetryMu       sync.Mutex
+	// mailbox: chats whose queued messages wait for their busy agent
+	// (agent_mailbox.go), by agent id in arrival order, and each chat's agent.
+	mailboxMu     sync.Mutex
+	mailbox       map[string][]string
+	mailboxChatOf map[string]string
+	keyRetryMu    sync.Mutex
 	// continuationFailures counts failed starts of one network continuation
 	// (queue item ID); guarded by keyRetryMu.
 	continuationFailures map[string]int
@@ -393,7 +398,7 @@ func New(
 	if cfg.DefaultCPUs <= 0 {
 		cfg.DefaultCPUs = 2.0
 	}
-	return &Bridge{
+	b := &Bridge{
 		orch:           orch,
 		container:      container,
 		convStore:      convStore,
@@ -406,6 +411,8 @@ func New(
 		agentRunLock:   NewAgentRunLock(),
 		credentialWake: make(chan struct{}, 1),
 	}
+	b.agentRunLock.SetOnRelease(b.wakeAgentMailbox)
+	return b
 }
 
 // AgentRunLock returns the Bridge's cross-surface per-agent exclusivity
@@ -544,6 +551,11 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// A turn that owned the slot decides what the chat's queue does next.
 	if turn.claimed {
 		b.afterQueuedTurn(chatID, err)
+	}
+	if turn.mailboxAgent != "" {
+		// The agent may have been released while this send still held the
+		// chat's slot, when the mailbox wake could not start it.
+		b.wakeChatIfAgentFree(turn.mailboxAgent, chatID)
 	}
 	return err
 }
@@ -1414,6 +1426,26 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// queued, and the network wake sweep starts it once the agent
 			// is free.
 			return fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy)
+		}
+		// A queued message that lost the agent goes back to its queue
+		// unsaved and waits for the agent's next release.
+		if msgOpt.QueuedItemID != "" {
+			b.waitInMailbox(info.AgentID, chatID)
+			return fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy)
+		}
+		// Serial mailbox (T-F01): an ordinary send of a chat whose agent
+		// works elsewhere is accepted into this chat's durable queue and
+		// runs, in its own chat, once the agent is free. A full or missing
+		// queue keeps the refusal below.
+		if b.queue != nil && !userTurnSaved && queueable(msgOpt, resend) && !instructionOnly &&
+			askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil {
+			queued, err := b.enqueueMessage(ctx, userID, chatID, originalContent, msgOpt)
+			if err == nil {
+				b.waitInMailbox(info.AgentID, chatID)
+				turn.mailboxAgent = info.AgentID
+				return queued
+			}
+			b.logger.Info("busy agent: send could not be queued", "chat_id", chatID, "error", err)
 		}
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
 		return refusal
