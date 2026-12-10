@@ -379,7 +379,7 @@ func TestAgentContainerFiles_HappyPath_UnwrapsFilesArray(t *testing.T) {
 			gotPath += "?" + r.URL.RawQuery
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"files":[{"name":"a.txt"},{"name":"b.txt"}],"unrelated":"x"}`))
+		_, _ = w.Write([]byte(`{"files":[{"path":"/output/a.txt","name":"a.txt"},{"path":"/output/b.txt","name":"b.txt"}],"unrelated":"x"}`))
 	}))
 	h := newProxyHandlerForTest(t, sock)
 	userID := seedTestUser(t, h.db)

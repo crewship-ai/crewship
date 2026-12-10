@@ -223,3 +223,31 @@ func runIDFromEventPath(relPath string) string {
 	}
 	return parts[2]
 }
+
+// isAttachmentEventPath reports whether a watcher path lies inside an
+// attachments folder at any depth, in any letter case and with either
+// separator: <agent>/attachments/<chat>/<id>/<file> and anything an agent
+// nests the same way. Like the crew git diff, it errs toward leaving such a
+// path out.
+func isAttachmentEventPath(p string) bool {
+	for _, segment := range strings.Split(strings.ReplaceAll(p, "\\", "/"), "/") {
+		if strings.EqualFold(segment, "attachments") {
+			return true
+		}
+	}
+	return false
+}
+
+// crewFileEventHandler is the file watcher's callback: every file event goes
+// to the crew channel and the journal, except a chat attachment's. Those
+// reach every workspace member, and an attachment's name, size and chat id
+// belong to its chat's audience.
+func crewFileEventHandler(broadcast, record func(crewID string, event fileserver.FileEvent)) func(string, fileserver.FileEvent) {
+	return func(crewID string, event fileserver.FileEvent) {
+		if isAttachmentEventPath(event.Path) {
+			return
+		}
+		broadcast(crewID, event)
+		record(crewID, event)
+	}
+}

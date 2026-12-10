@@ -33,6 +33,9 @@ import (
 type RestoreOriginCrew struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
+	// AttachmentPaths are the /output renames the --files-only resume
+	// applies to this crew's chat attachments (remap_chat_attachment_paths.go).
+	AttachmentPaths *ChatAttachmentPaths `json:"attachment_paths,omitempty"`
 }
 
 // RestoreOrigin is a workspace's provenance: the bundle it was forked

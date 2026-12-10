@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
@@ -81,5 +82,68 @@ func TestRestoreDoesNotEnrollIgnoredCrewSelections(t *testing.T) {
 	}
 	if len(recorder.refs) != 0 {
 		t.Fatal("restore enrolled existing rows it did not insert")
+	}
+}
+
+// emptyDaemon behaves like a runtime that no longer has any image: an exact
+// requirement fails, an optional one is skipped.
+type emptyDaemon struct {
+	refs []resourcelifecycle.ImageReference
+}
+
+func (p *emptyDaemon) Preserve(_ context.Context, refs []resourcelifecycle.ImageReference) (map[string]string, error) {
+	p.refs = append(p.refs, refs...)
+	for _, ref := range refs {
+		if ref.Required {
+			return nil, errors.New("selected environment " + ref.Ref + " unavailable")
+		}
+	}
+	return nil, nil
+}
+
+func TestRestoreWithADeletedCrewWhoseEnvironmentIsGone(t *testing.T) {
+	for _, deleted := range []bool{true, false} {
+		source := openMigratedDBCov(t)
+		ws, crew := seedCovWorkspace(t, source, "reclaimed")
+		id := "sha256:" + strings.Repeat("d", 64)
+		var deletedAt any
+		if deleted {
+			deletedAt = time.Now().Add(-2 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+		}
+		if _, err := source.Exec(`UPDATE crews SET cached_image=?, deleted_at=? WHERE id=?`, id, deletedAt, crew); err != nil {
+			t.Fatal(err)
+		}
+		dump, err := DumpWorkspace(t.Context(), source, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := openMigratedDBCov(t)
+		target.SetMaxOpenConns(1)
+		daemon := &emptyDaemon{}
+		resourcelifecycle.Images(target).SetReferenceProtector(daemon)
+		_, err = RestoreDumpTxHooks(t.Context(), target, dump, nil)
+		if deleted && err != nil {
+			t.Fatalf("a deleted crew's reclaimed environment refused the workspace restore: %v", err)
+		}
+		if !deleted && err == nil {
+			t.Fatal("a live crew's missing environment was admitted")
+		}
+		seen := false
+		for _, ref := range daemon.refs {
+			if ref.Ref == id {
+				seen = true
+				if deleted && (ref.Required || !ref.IfPresent) {
+					t.Fatalf("deleted crew environment must be kept only if present: %+v", ref)
+				}
+			}
+		}
+		if !seen {
+			t.Fatalf("restore did not ask to keep the crew's environment (deleted=%t)", deleted)
+		}
+		var got string
+		err = target.QueryRow(`SELECT COALESCE(cached_image,'') FROM crews WHERE id=?`, crew).Scan(&got)
+		if deleted && (err != nil || got != id) {
+			t.Fatalf("restored deleted crew lost its selection: %q %v", got, err)
+		}
 	}
 }
