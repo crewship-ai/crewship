@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // IncompleteView is one gap as the console reads it.
@@ -78,13 +79,18 @@ func optTS(t *time.Time) *string {
 	return &s
 }
 
-// Restorability of a bundle format on this server.
-func restorable(format int) *string {
+// Restorability of a bundle on this server, from its format and, when it is
+// known, the schema migrations its manifest lists (schema_migration_versions).
+// A bundle of a format this binary reads can still come from a newer
+// Crewship: when it lists a migration this binary does not have, a restore
+// refuses it (ErrSchemaTooOld), so it is "unsupported" here as well rather
+// than "direct". nil schema means the versions are not known to the caller.
+func restorable(format int, schema []int) *string {
 	var s string
 	switch {
 	case format <= 0:
 		return nil
-	case format > backup.FormatVersion:
+	case format > backup.FormatVersion || schemaNewerThanBinary(schema):
 		s = "unsupported"
 	case format >= backup.MinSupportedFormatVersion:
 		s = "direct"
@@ -92,6 +98,23 @@ func restorable(format int) *string {
 		s = "converter"
 	}
 	return &s
+}
+
+// schemaNewerThanBinary reports whether a bundle's schema lists a migration
+// this binary does not know. Migrations are forward-only and this binary has
+// no code for a version above its newest, so any such version means the
+// bundle was written by a newer Crewship.
+func schemaNewerThanBinary(schema []int) bool {
+	if len(schema) == 0 {
+		return false
+	}
+	known := database.MaxKnownMigrationVersion()
+	for _, v := range schema {
+		if v > known {
+			return true
+		}
+	}
+	return false
 }
 
 // drillNote pulls a one-line note out of a drill report, when it has one.
@@ -198,7 +221,9 @@ func (l *lookups) view(r *Run) RunView {
 		v.ProofLevel, v.Pinned = e.ProofLevel, e.Pinned
 		v.DrillResult, v.DrillAt, v.DrillNote = optStr(e.DrillResult), optTS(e.DrillAt), drillNote(e.DrillReport)
 		fv := e.FormatVersion
-		v.FormatVersion, v.Restorable = &fv, restorable(fv)
+		// The catalog row does not record the bundle's schema versions, so
+		// only the format is judged here; see restorable.
+		v.FormatVersion, v.Restorable = &fv, restorable(fv, nil)
 	}
 	return v
 }
