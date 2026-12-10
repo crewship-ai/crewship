@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -703,23 +704,7 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	// A CREDENTIAL escalation stores no resolution at all (#2376). This column
-	// used to hold the human-typed secret, encrypted — a second vault with no
-	// tier, lease, rotation or audit timeline, read by exactly one caller,
-	// which handed the plaintext to the agent. NULL, not a marker: a marker
-	// would be a value that pretends to be a decision.
-	var storedResolution interface{}
-	if escalationType != "CREDENTIAL" {
-		storedResolution = body.Resolution
-	}
-
-	var redirectToVal interface{}
-	if body.RedirectTo != "" {
-		redirectToVal = body.RedirectTo
-	}
-
+	credentialDecided := false
 	if escalationType != "CREDENTIAL" {
 		replayed, resolveErr := h.resolveTextDecision(r, escalationID, workspaceID, resolverUserID, body.Resolution, body.Action, body.RedirectTo)
 		if resolveErr != nil {
@@ -741,74 +726,36 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 		// turn, whichever surface answered it.
 		h.afterAskPersonAnswered(r.Context(), workspaceID, escalationID, body.Action)
 	} else {
-		result, err := h.db.ExecContext(r.Context(), `
-		UPDATE escalations SET status = 'RESOLVED', resolution = ?, action = ?, redirect_to = ?, resolved_at = ?, resolved_by = 'user'
-		WHERE id = ? AND workspace_id = ? AND status = 'PENDING'
-	`, storedResolution, body.Action, redirectToVal, now, escalationID, workspaceID)
-		if err != nil {
-			replyInternalError(w, h.logger, "resolve escalation update", err)
+		decided, resolveErr := h.resolveCredentialDecision(r.Context(), credentialDecision{
+			workspaceID: workspaceID, escalationID: escalationID, credentialID: credentialID.String,
+			action: body.Action, redirectTo: body.RedirectTo, userID: resolverUserID,
+		})
+		switch {
+		case errors.Is(resolveErr, errEscalationNotPending), errors.Is(resolveErr, errProposalNotPending):
+			replyError(w, http.StatusConflict, resolveErr.Error())
+			return
+		case resolveErr != nil:
+			replyInternalError(w, h.logger, "resolve credential escalation", resolveErr)
 			return
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			replyInternalError(w, h.logger, "resolve escalation rows affected", err)
-			return
-		}
-		if n == 0 {
-			// Lost the compare-and-swap: a cancel, an expiry or another resolve
-			// landed between the read above and this UPDATE.
-			replyError(w, http.StatusConflict, "escalation is no longer pending")
-			return
-		}
+		credentialDecided = decided
 
-	}
+		// The decision is durable. What follows tells others about it, on a
+		// context that outlives the request, so a client hanging up cannot
+		// leave the agent waiting for an answer that exists.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		defer cancel()
+		r = r.WithContext(ctx)
 
-	// Agent-proposed credential: a CREDENTIAL escalation may link a credential
-	// already sitting in the vault as PENDING_APPROVAL. Approve activates it —
-	// attributed to the human approver, which is the named-human gate that makes
-	// the credential usable; reject soft-deletes it. Idempotent + best-effort:
-	// the escalation has already transitioned, so a missing/already-flipped
-	// credential is logged, never a 500.
-	if credentialID.Valid && credentialID.String != "" {
-		approverID := ""
-		if user := UserFromContext(r.Context()); user != nil {
-			approverID = user.ID
-		}
-		switch body.Action {
-		case "approve":
-			res, credErr := h.db.ExecContext(r.Context(), `
-				UPDATE credentials
-				SET status = 'ACTIVE', approved_by_user_id = ?, approved_at = ?, created_by = ?, updated_at = ?
-				WHERE id = ? AND workspace_id = ? AND status = 'PENDING_APPROVAL' AND deleted_at IS NULL
-			`, approverID, now, approverID, now, credentialID.String, workspaceID)
-			if credErr != nil {
-				h.logger.Error("approve pending credential", "error", credErr, "credential_id", credentialID.String)
-			} else if rows, _ := res.RowsAffected(); rows == 0 {
-				h.logger.Warn("approve pending credential: no pending row to activate", "credential_id", credentialID.String)
-			} else {
-				recordCredentialEventBestEffort(r.Context(), h.db, h.logger, credentialID.String,
-					AuditEventApproved, "", "", map[string]any{"approved_by": approverID})
-				// #1373: the approval is the moment access is granted, so it is the
-				// moment to issue a LEASE. Only runs when the workspace has opted
-				// in (auto_lease_seconds > 0) — see grantLeasedCredentialOnApprove
-				// for why the opt-in gate is load-bearing here and not merely a
-				// feature flag.
-				h.grantLeasedCredentialOnApprove(r.Context(), workspaceID, crewID,
-					fromAgentID, fromAgentName, credentialID.String, escalationID)
-			}
-		case "reject":
-			res, credErr := h.db.ExecContext(r.Context(), `
-				UPDATE credentials SET status = 'REJECTED', deleted_at = ?, updated_at = ?
-				WHERE id = ? AND workspace_id = ? AND status IN ('PENDING_APPROVAL', 'REQUESTED') AND deleted_at IS NULL
-			`, now, now, credentialID.String, workspaceID)
-			if credErr != nil {
-				h.logger.Error("reject pending credential", "error", credErr, "credential_id", credentialID.String)
-			} else if rows, _ := res.RowsAffected(); rows == 0 {
-				h.logger.Warn("reject pending credential: no pending row to delete", "credential_id", credentialID.String)
-			} else {
-				recordCredentialEventBestEffort(r.Context(), h.db, h.logger, credentialID.String,
-					AuditEventRejected, "", "", map[string]any{"rejected_by": approverID})
-			}
+		// #1373: the approval is the moment access is granted, so it is the
+		// moment to issue a LEASE. Only runs when the workspace has opted in
+		// (auto_lease_seconds > 0) — see grantLeasedCredentialOnApprove for why
+		// the opt-in gate is load-bearing here and not merely a feature flag.
+		// After the commit: it uses the pool, and without the grant the agent
+		// simply has no access yet.
+		if credentialDecided && body.Action == "approve" {
+			h.grantLeasedCredentialOnApprove(ctx, workspaceID, crewID,
+				fromAgentID, fromAgentName, credentialID.String, escalationID)
 		}
 	}
 
@@ -958,6 +905,23 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 			note += " The decision stands on the record for the next time it is asked."
 		}
 		resp["note"] = note
+	}
+	// Rejecting leaves a credential somebody already decided about alone; the
+	// operator must not walk away believing it is gone.
+	if body.Action == "reject" && credentialID.String != "" && !credentialDecided {
+		var credStatus string
+		err := h.db.QueryRowContext(r.Context(),
+			`SELECT status FROM credentials WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
+			credentialID.String, workspaceID).Scan(&credStatus)
+		if err == nil {
+			note := fmt.Sprintf("The credential was no longer waiting for a decision (it is %s) and was not removed.", credStatus)
+			if prev, ok := resp["note"].(string); ok {
+				note = prev + " " + note
+			}
+			resp["note"] = note
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			h.logger.Warn("resolve escalation: read credential after reject", "error", err, "credential_id", credentialID.String)
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

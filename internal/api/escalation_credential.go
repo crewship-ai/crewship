@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -377,4 +378,95 @@ func (h *QueryHandler) createPendingCredential(ctx context.Context, wsID, fromAg
 			"credential_id", credID, "name", p.Name, "agent_id", fromAgentID)
 	}
 	return credID, pendingCredStaged
+}
+
+// errEscalationNotPending: a cancel, an expiry or another resolve landed
+// between the caller's read and its transaction.
+var errEscalationNotPending = errors.New("escalation is no longer pending")
+
+// errProposalNotPending: approve has nothing to approve, because the linked
+// credential is gone or was decided some other way.
+var errProposalNotPending = errors.New("the credential this escalation proposed is no longer waiting for approval; reject or cancel the escalation to close it")
+
+// credentialDecision is a human's answer to a CREDENTIAL escalation.
+type credentialDecision struct {
+	workspaceID, escalationID string
+	credentialID              string // "" when the escalation staged none
+	action, redirectTo        string
+	userID                    string
+}
+
+// resolveCredentialDecision closes a CREDENTIAL escalation and applies the
+// decision to its linked credential in one transaction, with the credential's
+// audit event. credentialDecided reports whether the credential changed.
+//
+//   - approve activates a PENDING_APPROVAL credential, attributed to the human.
+//     In any other state nothing changes and the answer is
+//     errProposalNotPending: a resolved approval must mean a usable credential.
+//   - reject retires a PENDING_APPROVAL or REQUESTED credential. In any other
+//     state the escalation still closes and the credential is left alone, so
+//     the question always has a way out.
+//   - redirect does not touch the credential.
+func (h *QueryHandler) resolveCredentialDecision(ctx context.Context, d credentialDecision) (credentialDecided bool, err error) {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	// A CREDENTIAL escalation stores no resolution at all (#2376). This column
+	// used to hold the human-typed secret, encrypted — a second vault with no
+	// tier, lease, rotation or audit timeline, read by exactly one caller,
+	// which handed the plaintext to the agent. NULL, not a marker: a marker
+	// would be a value that pretends to be a decision.
+	res, err := tx.ExecContext(ctx, `
+		UPDATE escalations SET status = 'RESOLVED', resolution = NULL, action = ?, redirect_to = ?, resolved_at = ?, resolved_by = 'user'
+		WHERE id = ? AND workspace_id = ? AND status = 'PENDING'`,
+		d.action, nullIfEmpty(d.redirectTo), now, d.escalationID, d.workspaceID)
+	if err != nil {
+		return false, fmt.Errorf("resolve escalation: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, fmt.Errorf("resolve escalation: %w", err)
+	} else if n == 0 {
+		return false, errEscalationNotPending
+	}
+
+	if d.credentialID != "" && d.action != "redirect" {
+		event, meta := AuditEventApproved, map[string]any{"approved_by": d.userID}
+		if d.action == "approve" {
+			res, err = tx.ExecContext(ctx, `
+				UPDATE credentials
+				SET status = 'ACTIVE', approved_by_user_id = ?, approved_at = ?, created_by = ?, updated_at = ?
+				WHERE id = ? AND workspace_id = ? AND status = 'PENDING_APPROVAL' AND deleted_at IS NULL`,
+				d.userID, now, d.userID, now, d.credentialID, d.workspaceID)
+		} else {
+			event, meta = AuditEventRejected, map[string]any{"rejected_by": d.userID}
+			res, err = tx.ExecContext(ctx, `
+				UPDATE credentials SET status = 'REJECTED', deleted_at = ?, updated_at = ?
+				WHERE id = ? AND workspace_id = ? AND status IN ('PENDING_APPROVAL', 'REQUESTED') AND deleted_at IS NULL`,
+				now, now, d.credentialID, d.workspaceID)
+		}
+		if err != nil {
+			return false, fmt.Errorf("%s credential: %w", d.action, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, fmt.Errorf("%s credential: %w", d.action, err)
+		}
+		if n == 0 && d.action == "approve" {
+			return false, errProposalNotPending
+		}
+		if n > 0 {
+			credentialDecided = true
+			if err := RecordCredentialEventTx(ctx, tx, d.credentialID, event, "", "", meta); err != nil {
+				return false, fmt.Errorf("audit credential decision: %w", err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit: %w", err)
+	}
+	return credentialDecided, nil
 }
