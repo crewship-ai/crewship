@@ -80,7 +80,15 @@ type Item struct {
 	// resumes on. Never sent to clients.
 	Authority           string `json:"-"`
 	NetworkContinuation bool   `json:"-"`
+	// AgentID is set while the item waits for its agent to finish work in
+	// another chat or run (the serial mailbox); empty otherwise.
+	AgentID string `json:"-"`
+	// ClientMessageID is the sender's own id for the message, if any.
+	ClientMessageID string `json:"client_message_id,omitempty"`
 }
+
+// MaxClientMessageIDBytes bounds a sender's message id.
+const MaxClientMessageIDBytes = 128
 
 // Item not-run reasons.
 const (
@@ -142,21 +150,76 @@ func (s *Store) Enqueue(ctx context.Context, chatID, userID, content string, att
 
 // EnqueueWithAuthority appends a message with the sender's authority receipt.
 func (s *Store) EnqueueWithAuthority(ctx context.Context, chatID, userID, content string, attachments []Attachment, maxTurns int, authority string) (Item, error) {
-	if chatID == "" || userID == "" || strings.TrimSpace(content) == "" || len(content) > MaxContentBytes || maxTurns < 0 {
-		return Item{}, ErrInvalid
+	it, _, err := s.EnqueueItem(ctx, NewItem{ChatID: chatID, UserID: userID, Content: content, Attachments: attachments, MaxTurns: maxTurns, Authority: authority})
+	return it, err
+}
+
+// NewItem is a message to append to a chat's queue.
+type NewItem struct {
+	ChatID      string
+	UserID      string
+	Content     string
+	Attachments []Attachment
+	MaxTurns    int
+	// Authority is the sender's chat authority receipt (JSON), or "".
+	Authority string
+	// ClientMessageID, when set, makes the enqueue idempotent: the chat's
+	// item that already carries this id is returned instead of a new one.
+	ClientMessageID string
+}
+
+// EnqueueItem appends n at the end of its chat's queue in state queued.
+// existed is true when n.ClientMessageID was already queued in the chat by
+// the same sender; that item is returned and nothing is added. The id of
+// another sender is refused with ErrInvalid.
+func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bool, err error) {
+	if n.ChatID == "" || n.UserID == "" || strings.TrimSpace(n.Content) == "" || len(n.Content) > MaxContentBytes || n.MaxTurns < 0 || len(n.ClientMessageID) > MaxClientMessageIDBytes {
+		return Item{}, false, ErrInvalid
 	}
+	if n.ClientMessageID != "" {
+		if it, found, err := s.byClientMessageID(ctx, n.ChatID, n.UserID, n.ClientMessageID); err != nil || found {
+			return it, found, err
+		}
+	}
+	attachments := n.Attachments
 	if attachments == nil {
 		attachments = []Attachment{}
 	}
 	rawAttachments, err := json.Marshal(attachments)
 	if err != nil {
-		return Item{}, fmt.Errorf("encode attachments: %w", err)
+		return Item{}, false, fmt.Errorf("encode attachments: %w", err)
 	}
-	id, err := insertQueued(ctx, s.db, s.now(), chatID, userID, content, string(rawAttachments), maxTurns, authority)
+	id, err := insertQueuedItem(ctx, s.db, s.now(), n.ChatID, n.UserID, n.Content, string(rawAttachments), n.MaxTurns, n.Authority, n.ClientMessageID)
+	if err != nil && n.ClientMessageID != "" && isUniqueViolation(err) {
+		// A concurrent enqueue of the same id won the insert.
+		if it, found, ferr := s.byClientMessageID(ctx, n.ChatID, n.UserID, n.ClientMessageID); ferr != nil || found {
+			return it, found, ferr
+		}
+	}
 	if err != nil {
-		return Item{}, err
+		return Item{}, false, err
 	}
-	return s.Get(ctx, chatID, id)
+	it, err = s.Get(ctx, n.ChatID, id)
+	return it, false, err
+}
+
+// byClientMessageID finds the chat's item carrying a sender's message id.
+func (s *Store) byClientMessageID(ctx context.Context, chatID, userID, clientMessageID string) (Item, bool, error) {
+	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND client_message_id = ?`, chatID, clientMessageID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Item{}, false, nil
+	}
+	if err != nil {
+		return Item{}, false, fmt.Errorf("find queued message by client id: %w", err)
+	}
+	if it.UserID != userID {
+		return Item{}, false, ErrInvalid
+	}
+	return it, true, nil
+}
+
+func isUniqueViolation(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
 type execer interface {
@@ -167,15 +230,23 @@ type execer interface {
 // position and the insert cannot race a concurrent enqueue into a duplicate
 // position or past the cap.
 func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int, authority string) (string, error) {
+	return insertQueuedItem(ctx, ex, now, chatID, userID, content, rawAttachments, maxTurns, authority, "")
+}
+
+func insertQueuedItem(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int, authority, clientMessageID string) (string, error) {
 	id, err := newID()
 	if err != nil {
 		return "", err
 	}
+	var clientID sql.NullString
+	if clientMessageID != "" {
+		clientID = sql.NullString{String: clientMessageID, Valid: true}
+	}
 	res, err := ex.ExecContext(ctx, `INSERT INTO chat_queued_messages
-		(id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, updated_at, authority)
-		SELECT ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) FROM chat_queued_messages WHERE chat_id = ?), 0) + 1, 'queued', ?, ?, ?
+		(id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, updated_at, authority, client_message_id)
+		SELECT ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) FROM chat_queued_messages WHERE chat_id = ?), 0) + 1, 'queued', ?, ?, ?, ?
 		WHERE (SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ?) < ?`,
-		id, chatID, userID, content, rawAttachments, maxTurns, chatID, formatTime(now), formatTime(now), authority, chatID, MaxQueuedPerChat)
+		id, chatID, userID, content, rawAttachments, maxTurns, chatID, formatTime(now), formatTime(now), authority, clientID, chatID, MaxQueuedPerChat)
 	if err != nil {
 		return "", fmt.Errorf("enqueue chat message: %w", err)
 	}
@@ -185,12 +256,12 @@ func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID,
 	return id, nil
 }
 
-const itemColumns = `id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, not_run_reason, authority,` + isNetworkContinuation
+const itemColumns = `id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, not_run_reason, authority, agent_id, COALESCE(client_message_id, ''),` + isNetworkContinuation
 
 func scanItem(row interface{ Scan(...any) error }) (Item, error) {
 	var it Item
 	var rawAttachments, created string
-	if err := row.Scan(&it.ID, &it.ChatID, &it.UserID, &it.Content, &rawAttachments, &it.MaxTurns, &it.Position, &it.State, &created, &it.NotRunReason, &it.Authority, &it.NetworkContinuation); err != nil {
+	if err := row.Scan(&it.ID, &it.ChatID, &it.UserID, &it.Content, &rawAttachments, &it.MaxTurns, &it.Position, &it.State, &created, &it.NotRunReason, &it.Authority, &it.AgentID, &it.ClientMessageID, &it.NetworkContinuation); err != nil {
 		return Item{}, err
 	}
 	if json.Unmarshal([]byte(rawAttachments), &it.Attachments) != nil || it.Attachments == nil {
@@ -243,21 +314,33 @@ const networkRequestsActive = `NOT EXISTS (
 	WHERE o.queued_message_id=chat_queued_messages.id AND (q.state<>'active' OR o.wait_authority IS NULL)
 )`
 
+// chatMayStart holds a chat's queue while one of its items is already
+// starting (one item at a time, so the chat keeps its order) or while one
+// of its saved messages waits for a model credential (that message goes
+// first; the items behind it stay queued, not paused).
+const chatMayStart = `NOT EXISTS (
+	SELECT 1 FROM chat_queued_messages s WHERE s.chat_id = chat_queued_messages.chat_id AND s.state = 'starting'
+) AND NOT EXISTS (
+	SELECT 1 FROM chat_credential_waits w WHERE w.chat_id = chat_queued_messages.chat_id
+)`
+
 // ClaimNext moves the first queued item of a chat to starting and returns
-// it. ok is false when nothing is queued (paused items are never claimed).
-// The conditional update is the claim: a concurrent caller that picked the
-// same row affects zero rows and tries the next one.
+// it. ok is false when nothing is queued (paused items are never claimed),
+// when another item of the chat is starting, or when a message of the chat
+// waits for a model credential. The conditional update is the claim: a
+// concurrent caller that picked the same row, or claimed another row of the
+// chat first, affects zero rows.
 func (s *Store) ClaimNext(ctx context.Context, chatID string) (Item, bool, error) {
 	for range 4 {
 		var id string
-		err := s.db.QueryRowContext(ctx, `SELECT id FROM chat_queued_messages WHERE chat_id = ? AND state = 'queued' AND `+networkRequestsActive+` ORDER BY position, created_at, id LIMIT 1`, chatID).Scan(&id)
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM chat_queued_messages WHERE chat_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart+` ORDER BY position, created_at, id LIMIT 1`, chatID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Item{}, false, nil
 		}
 		if err != nil {
 			return Item{}, false, fmt.Errorf("claim queued message: %w", err)
 		}
-		res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'starting', updated_at = ? WHERE id = ? AND chat_id = ? AND state = 'queued' AND `+networkRequestsActive, formatTime(s.now()), id, chatID)
+		res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'starting', updated_at = ? WHERE id = ? AND chat_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart, formatTime(s.now()), id, chatID)
 		if err != nil {
 			return Item{}, false, fmt.Errorf("claim queued message: %w", err)
 		}
@@ -369,11 +452,24 @@ func (s *Store) PauseChat(ctx context.Context, chatID string) (int, error) {
 
 // PauseAllAfterRestart pauses ordinary chat turns and resets claimed waits.
 // An explicit network wait keeps its pending wake, including an interrupted
-// claim. User-paused items stay paused.
+// claim. So does a chat whose whole queue waited for its agent to finish
+// elsewhere (the mailbox): nothing it waited for was interrupted, and the
+// mailbox wake starts it. A chat whose queue waited for its own run pauses
+// whole, so nothing overtakes the paused item. User-paused items stay
+// paused.
 func (s *Store) PauseAllAfterRestart(ctx context.Context) error {
 	now := formatTime(s.now())
+	// First, while every row still has its state from before the restart:
+	// a chat with any item that waited for the chat's own run pauses whole.
+	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state='paused', updated_at=?
+		WHERE state IN ('queued', 'starting') AND agent_id <> '' AND chat_id IN (
+			SELECT chat_id FROM chat_queued_messages WHERE state IN ('queued', 'starting') AND agent_id = '' AND NOT `+isNetworkContinuation+`
+		)`, now); err != nil {
+		return fmt.Errorf("pause queues after restart: %w", err)
+	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages
-		SET state=CASE WHEN `+isNetworkContinuation+` AND `+networkRequestsActive+` THEN 'queued' ELSE 'paused' END, updated_at=?
+		SET state=CASE WHEN `+isNetworkContinuation+` AND `+networkRequestsActive+` THEN 'queued'
+			WHEN agent_id <> '' THEN 'queued' ELSE 'paused' END, updated_at=?
 		WHERE state IN ('queued', 'starting')`, now); err != nil {
 		return fmt.Errorf("pause queues after restart: %w", err)
 	}
@@ -381,6 +477,74 @@ func (s *Store) PauseAllAfterRestart(ctx context.Context) error {
 		return fmt.Errorf("reset credential waits after restart: %w", err)
 	}
 	return nil
+}
+
+// MarkAgentWait records that a chat's queue waits for agentID to finish
+// work elsewhere (the serial mailbox). It marks every queued or starting
+// item of the chat, so the mark survives a restart and the agent's release
+// finds the chat.
+func (s *Store) MarkAgentWait(ctx context.Context, chatID, agentID string) error {
+	if chatID == "" || agentID == "" {
+		return ErrInvalid
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET agent_id = ?, updated_at = ? WHERE chat_id = ? AND state IN ('queued', 'starting')`, agentID, formatTime(s.now()), chatID); err != nil {
+		return fmt.Errorf("mark chat waiting for agent: %w", err)
+	}
+	return nil
+}
+
+// MailboxChats lists the chats whose queue waits for agentID and could start
+// now, ordered by the time their oldest queued item was queued, oldest
+// first, at most limit. A chat with a starting item or a credential wait is
+// left out.
+func (s *Store) MailboxChats(ctx context.Context, agentID string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT chat_id FROM chat_queued_messages
+		WHERE agent_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart+`
+		GROUP BY chat_id ORDER BY MIN(created_at), chat_id LIMIT ?`, agentID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list mailbox chats: %w", err)
+	}
+	defer rows.Close()
+	chats := []string{}
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			return nil, fmt.Errorf("list mailbox chats: %w", err)
+		}
+		chats = append(chats, chat)
+	}
+	return chats, rows.Err()
+}
+
+// MailboxAgents lists the agents some queued item waits for.
+func (s *Store) MailboxAgents(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT agent_id FROM chat_queued_messages WHERE agent_id <> '' AND state = 'queued' ORDER BY agent_id`)
+	if err != nil {
+		return nil, fmt.Errorf("list mailbox agents: %w", err)
+	}
+	defer rows.Close()
+	agents := []string{}
+	for rows.Next() {
+		var agent string
+		if err := rows.Scan(&agent); err != nil {
+			return nil, fmt.Errorf("list mailbox agents: %w", err)
+		}
+		agents = append(agents, agent)
+	}
+	return agents, rows.Err()
+}
+
+// HeldByCredentialWait reports whether a chat has a saved message waiting
+// for a model credential, which its queued items wait behind.
+func (s *Store) HeldByCredentialWait(ctx context.Context, chatID string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_credential_waits WHERE chat_id = ?`, chatID).Scan(&n); err != nil {
+		return false, fmt.Errorf("count credential waits: %w", err)
+	}
+	return n > 0, nil
 }
 
 // HasQueued reports whether a chat has at least one queued (not paused)

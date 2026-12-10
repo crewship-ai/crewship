@@ -337,12 +337,10 @@ type Bridge struct {
 	queue            *chatqueue.Store
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
-	// mailbox: chats whose queued messages wait for their busy agent
-	// (agent_mailbox.go), by agent id in arrival order, and each chat's agent.
-	mailboxMu     sync.Mutex
-	mailbox       map[string][]string
-	mailboxChatOf map[string]string
-	keyRetryMu    sync.Mutex
+	// mailbox hands a free agent to the chats waiting for it, one item at
+	// a time (agent_mailbox.go). The waiting itself is durable in queue.
+	mailbox    agentMailbox
+	keyRetryMu sync.Mutex
 	// continuationFailures counts failed starts of one network continuation
 	// (queue item ID); guarded by keyRetryMu.
 	continuationFailures map[string]int
@@ -555,7 +553,7 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	if turn.mailboxAgent != "" {
 		// The agent may have been released while this send still held the
 		// chat's slot, when the mailbox wake could not start it.
-		b.wakeChatIfAgentFree(turn.mailboxAgent, chatID)
+		b.WakeAgentMailbox(turn.mailboxAgent)
 	}
 	return err
 }

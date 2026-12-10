@@ -1,92 +1,154 @@
 package chatbridge
 
+import (
+	"context"
+	"sync"
+
+	"github.com/crewship-ai/crewship/internal/chatqueue"
+)
+
 // Serial mailbox (study STUDY-AGENT-FORK-PARALLELISM §6.2, phase 1, T-F01).
 //
 // An agent runs one live exec at a time (AgentRunLock). A person who writes
 // in another chat of that agent meanwhile does not get a second slot: the
 // send is accepted into that chat's durable queue (B4, chatqueue) and the
-// chat is noted here as waiting for the agent. Each time the agent's last
-// claim ends, every waiting chat tries to drain its queue; one wins the
-// agent, the others go back to waiting for the next release. Each queued
-// message runs in its own chat, in the order that chat queued it.
+// queue rows are marked as waiting for the agent (agent_id). Each time the
+// agent becomes free, exactly one waiting item starts: the head of the chat
+// whose oldest waiting item was queued first. One chat starts one item at a
+// time (chatqueue.ClaimNext refuses while the chat has a starting item), so
+// each chat keeps the order it was written in.
 //
-// The note is process-local. The queued rows are durable; after a restart
-// they are paused like every queued message and "Send now" starts them.
+// The mark is durable. After a restart the marked items stay queued, and
+// the sweeper's mailbox wake starts them once their agent is free.
 
-// waitInMailbox notes chatID as waiting for agentID.
+// mailboxCandidates bounds how many waiting chats one wake looks at to find
+// one that can start.
+const mailboxCandidates = 8
+
+// agentMailbox serialises the hand-off of a free agent to its waiting chats
+// within this process: one waker per agent at a time, and a wake that
+// arrives meanwhile makes that waker look again instead of being lost.
+type agentMailbox struct {
+	mu     sync.Mutex
+	waking map[string]bool
+	again  map[string]bool
+}
+
+// begin makes the caller agentID's waker; false when another waker runs, in
+// which case that waker looks again before it stops.
+func (m *agentMailbox) begin(agentID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.waking == nil {
+		m.waking, m.again = map[string]bool{}, map[string]bool{}
+	}
+	if m.waking[agentID] {
+		m.again[agentID] = true
+		return false
+	}
+	m.waking[agentID] = true
+	return true
+}
+
+// next reports whether the waker should look again: it started an item (the
+// agent may be free again by now), or a wake arrived meanwhile. Otherwise it
+// ends the waker's turn, atomically with begin's check, so no wake is lost.
+func (m *agentMailbox) next(agentID string, started bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if started || m.again[agentID] {
+		delete(m.again, agentID)
+		return true
+	}
+	delete(m.waking, agentID)
+	return false
+}
+
+// waitInMailbox marks chatID's queue as waiting for agentID.
 func (b *Bridge) waitInMailbox(agentID, chatID string) {
-	if agentID == "" || chatID == "" {
+	if b.queue == nil || agentID == "" || chatID == "" {
 		return
 	}
-	b.mailboxMu.Lock()
-	defer b.mailboxMu.Unlock()
-	if b.mailbox == nil {
-		b.mailbox = map[string][]string{}
-		b.mailboxChatOf = map[string]string{}
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	if err := b.queue.MarkAgentWait(ctx, chatID, agentID); err != nil {
+		b.logger.Warn("cannot mark a chat as waiting for its agent", "chat_id", chatID, "agent_id", agentID, "error", err)
 	}
-	if prev, ok := b.mailboxChatOf[chatID]; ok {
-		if prev == agentID {
+}
+
+// WakeAgentMailbox tells the mailbox that agentID may have become free. Any
+// component may call it from any goroutine: it never blocks, and a wake
+// while the agent is still busy, or while another wake is handing it over,
+// costs nothing and loses nothing.
+func (b *Bridge) WakeAgentMailbox(agentID string) {
+	if b.queue == nil || agentID == "" {
+		return
+	}
+	go b.wakeAgentMailbox(agentID)
+}
+
+// wakeAgentMailbox hands a free agent to its waiting chats, one item at a
+// time, oldest first, until the agent is busy or nothing waits. It runs the
+// started item on the calling goroutine (AgentRunLock calls it on its own).
+func (b *Bridge) wakeAgentMailbox(agentID string) {
+	if b.queue == nil || agentID == "" || !b.mailbox.begin(agentID) {
+		return
+	}
+	for {
+		started := false
+		if !b.agentRunLock.InFlight(agentID) {
+			if item, ok := b.claimMailboxItem(agentID); ok {
+				// An item that went back to waiting does not count as
+				// started: the agent's next release wakes the mailbox.
+				started = b.runClaimedItem(item) == ""
+			}
+		}
+		if !b.mailbox.next(agentID, started) {
 			return
 		}
-		b.removeMailboxChatLocked(prev, chatID)
-	}
-	b.mailbox[agentID] = append(b.mailbox[agentID], chatID)
-	b.mailboxChatOf[chatID] = agentID
-}
-
-// leaveMailbox forgets chatID once its queue holds nothing to start.
-func (b *Bridge) leaveMailbox(chatID string) {
-	b.mailboxMu.Lock()
-	defer b.mailboxMu.Unlock()
-	if agentID, ok := b.mailboxChatOf[chatID]; ok {
-		b.removeMailboxChatLocked(agentID, chatID)
 	}
 }
 
-func (b *Bridge) removeMailboxChatLocked(agentID, chatID string) {
-	delete(b.mailboxChatOf, chatID)
-	chats := b.mailbox[agentID]
-	for i, c := range chats {
-		if c == chatID {
-			chats = append(chats[:i:i], chats[i+1:]...)
-			break
+// claimMailboxItem claims the next item of the agent's oldest waiting chat
+// that can start now.
+func (b *Bridge) claimMailboxItem(agentID string) (chatqueue.Item, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	chats, err := b.queue.MailboxChats(ctx, agentID, mailboxCandidates)
+	if err != nil {
+		b.logger.Warn("cannot list the agent's waiting chats", "agent_id", agentID, "error", err)
+		return chatqueue.Item{}, false
+	}
+	for _, chatID := range chats {
+		if b.runInFlight(chatID) {
+			continue
+		}
+		item, ok, err := b.queue.ClaimNext(ctx, chatID)
+		if err != nil {
+			b.logger.Warn("cannot claim a waiting chat message", "chat_id", chatID, "error", err)
+			continue
+		}
+		if ok {
+			return item, true
 		}
 	}
-	if len(chats) == 0 {
-		delete(b.mailbox, agentID)
-	} else {
-		b.mailbox[agentID] = chats
-	}
+	return chatqueue.Item{}, false
 }
 
-// mailboxAgentOf is the agent chatID waits for, "" when it waits for none.
-func (b *Bridge) mailboxAgentOf(chatID string) string {
-	b.mailboxMu.Lock()
-	defer b.mailboxMu.Unlock()
-	return b.mailboxChatOf[chatID]
-}
-
-// wakeAgentMailbox runs after agentID's last claim ended: every waiting chat
-// tries to start its next queued message. A chat stays noted until its queue
-// has nothing to start (drainQueue), so a wake that finds the chat still
-// busy loses nothing.
-func (b *Bridge) wakeAgentMailbox(agentID string) {
+// wakeWaitingMailboxes wakes every agent some queued item waits for: after a
+// restart, and on each sweep as a backstop for a wake that never came.
+func (b *Bridge) wakeWaitingMailboxes(ctx context.Context) {
 	if b.queue == nil {
 		return
 	}
-	b.mailboxMu.Lock()
-	chats := append([]string(nil), b.mailbox[agentID]...)
-	b.mailboxMu.Unlock()
-	for _, chatID := range chats {
-		go b.drainQueue(chatID)
-	}
-}
-
-// wakeChatIfAgentFree starts chatID's queue when its agent is already free,
-// covering a release that happened before the chat could be started.
-func (b *Bridge) wakeChatIfAgentFree(agentID, chatID string) {
-	if b.queue == nil || agentID == "" || b.agentRunLock.InFlight(agentID) {
+	agents, err := b.queue.MailboxAgents(ctx)
+	if err != nil {
+		b.logger.Warn("cannot list agents with waiting chats", "error", err)
 		return
 	}
-	go b.drainQueue(chatID)
+	for _, agentID := range agents {
+		if !b.agentRunLock.InFlight(agentID) {
+			b.WakeAgentMailbox(agentID)
+		}
+	}
 }

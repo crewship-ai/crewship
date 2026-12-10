@@ -1,0 +1,235 @@
+package chatqueue
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// A chat starts one queued item at a time: while one is starting, a second
+// claim of the same chat gets nothing, however many callers race for it, and
+// the released item is claimed again before the one behind it.
+func TestStore_ClaimNextIsSingleFlightPerChat(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	first, _ := s.Enqueue(ctx, "chat", "alice", "first", nil, 0)
+	if _, err := s.Enqueue(ctx, "chat", "alice", "second", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	var claimed atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			it, ok, err := s.ClaimNext(ctx, "chat")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if ok {
+				claimed.Add(1)
+				if it.ID != first.ID {
+					t.Errorf("claimed %q before the first item", it.Content)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if claimed.Load() != 1 {
+		t.Fatalf("%d claims of one chat succeeded, want 1", claimed.Load())
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "chat"); ok {
+		t.Fatal("claimed the second item while the first was starting")
+	}
+	if err := s.Release(ctx, "chat", first.ID, StateQueued); err != nil {
+		t.Fatal(err)
+	}
+	it, ok, err := s.ClaimNext(ctx, "chat")
+	if err != nil || !ok || it.ID != first.ID {
+		t.Fatalf("after release: %+v %v %v, want the first item again", it, ok, err)
+	}
+	// Another chat is not held by this one.
+	if _, err := s.Enqueue(ctx, "other", "alice", "elsewhere", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "other"); !ok {
+		t.Fatal("a starting item in one chat held another chat")
+	}
+}
+
+// A message of the chat that waits for a model credential goes first: the
+// items queued behind it stay queued (not paused) and are not claimed until
+// the wait ends. Other chats are not held.
+func TestStore_CredentialWaitHoldsOnlyItsChat(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	if _, err := s.Enqueue(ctx, "chat", "alice", "behind the wait", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Enqueue(ctx, "other", "alice", "other chat", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddWait(ctx, Wait{ChatID: "chat", MessageID: "m1", UserID: "alice", AgentID: "agent"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "chat"); ok {
+		t.Fatal("claimed an item ahead of the chat's credential wait")
+	}
+	if held, _ := s.HeldByCredentialWait(ctx, "chat"); !held {
+		t.Fatal("chat not reported as held by its credential wait")
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "other"); !ok {
+		t.Fatal("a credential wait held another chat")
+	}
+	items, _ := s.List(ctx, "chat")
+	if len(items) != 1 || items[0].State != StateQueued {
+		t.Fatalf("item behind the wait: %+v, want it still queued", items)
+	}
+	if err := s.DeleteWait(ctx, "chat", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "chat"); !ok {
+		t.Fatal("not claimed after the wait ended")
+	}
+}
+
+// The mailbox lists an agent's waiting chats by the time their first item
+// was queued, oldest first, and leaves out a chat whose item is starting.
+func TestStore_MailboxChatsOldestFirst(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	base := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return base }
+	if _, err := s.Enqueue(ctx, "other", "alice", "queued first", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return base.Add(time.Second) }
+	if _, err := s.Enqueue(ctx, "chat", "alice", "queued second", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if chats, _ := s.MailboxChats(ctx, "agent", 10); len(chats) != 0 {
+		t.Fatalf("chats %v wait in the mailbox before any was marked", chats)
+	}
+	// Marking order does not matter; queue time does.
+	for _, chat := range []string{"chat", "other"} {
+		if err := s.MarkAgentWait(ctx, chat, "agent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chats, err := s.MailboxChats(ctx, "agent", 10)
+	if err != nil || len(chats) != 2 || chats[0] != "other" || chats[1] != "chat" {
+		t.Fatalf("mailbox order: %v %v, want [other chat]", chats, err)
+	}
+	if agents, _ := s.MailboxAgents(ctx); len(agents) != 1 || agents[0] != "agent" {
+		t.Fatalf("mailbox agents: %v", agents)
+	}
+	it, ok, _ := s.ClaimNext(ctx, "other")
+	if !ok || it.AgentID != "agent" {
+		t.Fatalf("claimed %+v, want the item to carry its agent", it)
+	}
+	if chats, _ := s.MailboxChats(ctx, "agent", 10); len(chats) != 1 || chats[0] != "chat" {
+		t.Fatalf("mailbox with a starting chat: %v, want [chat]", chats)
+	}
+	if chats, _ := s.MailboxChats(ctx, "someone-else", 10); len(chats) != 0 {
+		t.Fatalf("another agent's mailbox: %v", chats)
+	}
+}
+
+// After a restart an item that waited for its agent stays queued (a claim in
+// flight goes back to queued), so the server starts it on its own. A chat
+// whose queue waited for its own interrupted run pauses as before, all of it.
+func TestStore_RestartKeepsMailboxItemsQueued(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	a, _ := s.Enqueue(ctx, "other", "alice", "mailbox a", nil, 0)
+	b, _ := s.Enqueue(ctx, "other", "alice", "mailbox b", nil, 0)
+	if err := s.MarkAgentWait(ctx, "other", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "other"); !ok {
+		t.Fatal("claim")
+	}
+	own, _ := s.Enqueue(ctx, "chat", "alice", "own run", nil, 0)
+	if err := s.PauseAllAfterRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		if it, _ := s.Get(ctx, "other", id); it.State != StateQueued {
+			t.Fatalf("mailbox item after restart: %+v, want queued", it)
+		}
+	}
+	if it, _ := s.Get(ctx, "chat", own.ID); it.State != StatePaused {
+		t.Fatalf("own-run item after restart: %+v, want paused", it)
+	}
+	// A chat mixing both pauses whole, so nothing overtakes the paused item.
+	if _, err := s.Enqueue(ctx, "chat", "alice", "later", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkAgentWait(ctx, "chat", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state='queued', agent_id='' WHERE id=?`, own.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PauseAllAfterRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := s.List(ctx, "chat")
+	for _, it := range items {
+		if it.State != StatePaused {
+			t.Fatalf("mixed chat after restart: %+v, want all paused", items)
+		}
+	}
+}
+
+// The sender's own message id makes enqueueing idempotent per chat.
+func TestStore_EnqueueDedupesClientMessageID(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	req := NewItem{ChatID: "chat", UserID: "alice", Content: "hello", ClientMessageID: "c-1"}
+	first, existed, err := s.EnqueueItem(ctx, req)
+	if err != nil || existed || first.ClientMessageID != "c-1" {
+		t.Fatalf("first enqueue: %+v %v %v", first, existed, err)
+	}
+	var wg sync.WaitGroup
+	var dup atomic.Int32
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			again, existed, err := s.EnqueueItem(ctx, req)
+			if err != nil || !existed || again.ID != first.ID {
+				t.Errorf("resend: %+v %v %v, want the item already queued", again, existed, err)
+				return
+			}
+			dup.Add(1)
+		}()
+	}
+	wg.Wait()
+	if items, _ := s.List(ctx, "chat"); len(items) != 1 || dup.Load() != 6 {
+		t.Fatalf("queue after resends: %+v", items)
+	}
+	// The id belongs to its sender: another person cannot reuse it.
+	if _, _, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "bob", Content: "x", ClientMessageID: "c-1"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("another sender's id: %v, want ErrInvalid", err)
+	}
+	// The same id in another chat is another message; no id never dedupes.
+	if _, existed, err := s.EnqueueItem(ctx, NewItem{ChatID: "other", UserID: "alice", Content: "hello", ClientMessageID: "c-1"}); err != nil || existed {
+		t.Fatalf("same id, other chat: %v %v", existed, err)
+	}
+	for range 2 {
+		if _, existed, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "alice", Content: "no id"}); err != nil || existed {
+			t.Fatalf("no id: %v %v", existed, err)
+		}
+	}
+	if items, _ := s.List(ctx, "chat"); len(items) != 3 {
+		t.Fatalf("chat queue: %d items, want 3", len(items))
+	}
+	if _, _, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "alice", Content: "x", ClientMessageID: string(make([]byte, 200))}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversized id: %v", err)
+	}
+}
