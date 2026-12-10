@@ -263,6 +263,11 @@ func (h *CrewHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// the sequence and that collision cannot happen either way. The delete
 	// stays: it is what stops a deleted crew's issues from appearing in the
 	// workspace's lists and searches. Other workspaces were never affected.
+	if err := releaseIssueExecutionRefsTx(r.Context(), tx,
+		"SELECT id FROM missions WHERE crew_id = ?", crewID); err != nil {
+		replyInternalError(w, h.logger, "release issue execution pointers", err)
+		return
+	}
 	if _, err := tx.ExecContext(r.Context(),
 		"DELETE FROM mission_tasks WHERE mission_id IN (SELECT id FROM missions WHERE crew_id = ?)", crewID); err != nil {
 		replyInternalError(w, h.logger, "cascade delete mission_tasks", err)

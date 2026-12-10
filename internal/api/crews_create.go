@@ -320,20 +320,33 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// deleted crew's issues should not show up in the workspace's lists.
 	// Only this workspace's rows are touched, and only this workspace's ever
 	// mattered. Match by exact slug OR already-renamed "{slug}_deleted_*" pattern.
+	//
+	// A failed step fails the request: SQLite undoes only the failing
+	// statement, so carrying on would commit a half-applied cascade.
+	if err := releaseIssueExecutionRefsTx(r.Context(), tx,
+		`SELECT id FROM missions WHERE crew_id IN
+			(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
+			 AND (slug = ? OR slug LIKE ? || '_deleted_%'))`,
+		workspaceID, req.Slug, req.Slug); err != nil {
+		replyInternalError(w, h.logger, "release old crew issue execution pointers", err)
+		return
+	}
 	if _, err := tx.ExecContext(r.Context(),
 		`DELETE FROM mission_tasks WHERE mission_id IN
 			(SELECT id FROM missions WHERE crew_id IN
 				(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
 				 AND (slug = ? OR slug LIKE ? || '_deleted_%')))`,
 		workspaceID, req.Slug, req.Slug); err != nil {
-		h.logger.Warn("cascade delete mission_tasks for old crew", "slug", req.Slug, "error", err)
+		replyInternalError(w, h.logger, "cascade delete mission_tasks for old crew", err)
+		return
 	}
 	if _, err := tx.ExecContext(r.Context(),
 		`DELETE FROM missions WHERE crew_id IN
 			(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
 			 AND (slug = ? OR slug LIKE ? || '_deleted_%'))`,
 		workspaceID, req.Slug, req.Slug); err != nil {
-		h.logger.Warn("cascade delete missions for old crew", "slug", req.Slug, "error", err)
+		replyInternalError(w, h.logger, "cascade delete missions for old crew", err)
+		return
 	}
 	// Free slug from soft-deleted crews so the UNIQUE constraint doesn't block re-creation.
 	if _, err := tx.ExecContext(r.Context(),

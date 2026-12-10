@@ -267,7 +267,21 @@ func (h *MissionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	// Atomic delete with status guard — prevents TOCTOU race where a concurrent
 	// Start flips the row to IN_PROGRESS between a separate check and delete.
-	res, err := h.db.ExecContext(r.Context(),
+	// In a transaction so a cancelled issue that ran can be deleted too: its
+	// execution pointers are released first (releaseIssueExecutionRefsTx).
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		internalError(w, r, h.logger, "delete mission: begin", err)
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := releaseIssueExecutionRefsTx(r.Context(), tx,
+		`SELECT id FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ? AND status IN ('PLANNING', 'CANCELLED')`,
+		missionID, crewID, wsID); err != nil {
+		internalError(w, r, h.logger, "delete mission: release execution pointers", err)
+		return
+	}
+	res, err := tx.ExecContext(r.Context(),
 		`DELETE FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ? AND status IN ('PLANNING', 'CANCELLED')`,
 		missionID, crewID, wsID)
 	if err != nil {
@@ -282,7 +296,7 @@ func (h *MissionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if affected == 0 {
 		// Distinguish "not found" from "exists but wrong status"
 		var currentStatus string
-		qErr := h.db.QueryRowContext(r.Context(),
+		qErr := tx.QueryRowContext(r.Context(),
 			`SELECT status FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ?`,
 			missionID, crewID, wsID).Scan(&currentStatus)
 		if qErr != nil {
@@ -294,6 +308,10 @@ func (h *MissionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeProblem(w, r, http.StatusBadRequest, "Only PLANNING or CANCELLED missions can be deleted")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		internalError(w, r, h.logger, "delete mission: commit", err)
 		return
 	}
 
