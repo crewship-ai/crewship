@@ -25,9 +25,15 @@ async function listView(page: Page) {
   await page.addInitScript((k) => localStorage.setItem(`crewship.pref.${k}`, JSON.stringify("list")), VIEW_MODE)
   await page.route(/\/api\/v1\/me\/preferences$/, async (route) => {
     if (route.request().method() !== "GET") return route.continue()
-    const res = await route.fetch()
-    const json = res.ok() ? await res.json() : {}
-    await route.fulfill({ response: res, json: { ...json, [VIEW_MODE]: "list" } })
+    // A navigation can dispose the response while it is read; the page that
+    // asked is gone then, so there is nothing left to answer.
+    try {
+      const res = await route.fetch()
+      const json = res.ok() ? await res.json() : {}
+      await route.fulfill({ response: res, json: { ...json, [VIEW_MODE]: "list" } })
+    } catch (err) {
+      if (!String(err).includes("disposed")) throw err
+    }
   })
 }
 
@@ -336,6 +342,9 @@ test.describe("#3484 finish desktop", () => {
     const id = await firstIssueId(page)
     await page.goto(`/issues/${id}?from=/issues&fromLabel=Issues`)
     const next = page.getByRole("button", { name: "Next issue" })
+    // The neighbours are known once the list behind the page has loaded.
+    await expect(page.getByRole("button", { name: "Issue options" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Previous issue" })).toBeVisible()
     test.skip(await next.isDisabled(), "only one issue in the seed")
     await next.click()
     await expect(page).not.toHaveURL(new RegExp(`/issues/${id}\\?`))
